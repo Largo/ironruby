@@ -30,6 +30,15 @@ namespace IronRuby.Hosting {
     public sealed class RubyConsoleOptions : ConsoleOptions {
         public string ChangeDirectory;
         public bool DisplayVersion;
+
+        /// <summary>-c: parse the program and print "Syntax OK" instead of running it.</summary>
+        public bool CheckSyntaxOnly;
+
+        /// <summary>--copyright</summary>
+        public bool PrintCopyright;
+
+        /// <summary>-x: skip everything before the first #!...ruby line in the main file.</summary>
+        public bool StripToShebang;
     }
 
     public sealed class RubyOptionsParser : OptionsParser<RubyConsoleOptions> {
@@ -37,6 +46,37 @@ namespace IronRuby.Hosting {
         private readonly List<string>/*!*/ _requiredPaths = new List<string>();
         private RubyEncoding _defaultEncoding;
         private bool _disableRubyGems;
+
+        /// <summary>
+        /// The full argument list, handed to us by the host so that RUBYOPT can be processed
+        /// before the command line (a switch on the command line overrides RUBYOPT) while
+        /// --disable-rubyopt, which appears on the command line, still suppresses it.
+        /// </summary>
+        public string[] RawArguments { get; set; }
+
+        // -n / -p / -a / -l / -i / -F / -0
+        private bool _assumeLoop;
+        private bool _printLine;
+        private bool _autoSplit;
+        private bool _processLineEnds;
+        private string _inPlaceExtension;
+        private string _fieldSeparator;
+        private string _recordSeparator;
+        private bool _recordSeparatorSet;
+
+        // -s
+        private bool _switchParsing;
+
+        // encodings
+        private string _externalEncoding;
+        private string _internalEncoding;
+
+        // --enable / --disable
+        private bool _disableRubyOpt;
+        private bool? _frozenStringLiteral;
+
+        // -- seen, everything that follows is the program and its arguments
+        private bool _optionsTerminated;
 
 #if DEBUG
         private ConsoleTraceListener _debugListener;

@@ -1,0 +1,575 @@
+        // ---- argument stream -------------------------------------------------------
+        //
+        // Switches come either from the command line (the base class owns that stream) or
+        // from RUBYOPT, which is a single string split on whitespace.
+
+        private string[] _rubyOptTokens;
+        private int _rubyOptIndex;
+        private bool _inRubyOpt;
+
+        private string/*!*/ NextArg(string/*!*/ option) {
+            if (_inRubyOpt) {
+                if (_rubyOptIndex < _rubyOptTokens.Length) {
+                    return _rubyOptTokens[_rubyOptIndex++];
+                }
+                throw RubyOptError("missing argument for " + option);
+            }
+            return PopNextArg();
+        }
+
+        private static Exception/*!*/ RubyOptError(string/*!*/ message) {
+            // mimics CRuby, which reports these as a RuntimeError raised before the program runs
+            return new InvalidOptionException("ir: " + message + " (RuntimeError)");
+        }
+
+        private static Exception/*!*/ InvalidRubyOptSwitch(string/*!*/ option) {
+            return RubyOptError("invalid switch in RUBYOPT: " + option);
+        }
+
+        /// <summary>
+        /// RUBYOPT is processed before the command line so that a switch given on the command
+        /// line wins over the same switch in the environment. Only a restricted set of
+        /// switches may appear there; anything else is a RuntimeError.
+        /// </summary>
+        protected override void BeforeParse() {
+            if (IsRubyOptDisabledOnCommandLine()) {
+                return;
+            }
+
+            string rubyOpt;
+            try {
+                rubyOpt = Environment.GetEnvironmentVariable("RUBYOPT");
+            } catch (SecurityException) {
+                return;
+            }
+
+            if (String.IsNullOrEmpty(rubyOpt)) {
+                return;
+            }
+
+            _rubyOptTokens = rubyOpt.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+            _rubyOptIndex = 0;
+            _inRubyOpt = true;
+            try {
+                while (_rubyOptIndex < _rubyOptTokens.Length) {
+                    string token = _rubyOptTokens[_rubyOptIndex++];
+                    if (token.Length < 2 || token[0] != '-') {
+                        throw InvalidRubyOptSwitch(token);
+                    }
+                    ParseRubyOption(token);
+                }
+            } finally {
+                _inRubyOpt = false;
+                _rubyOptTokens = null;
+            }
+        }
+
+        /// <summary>
+        /// --disable-rubyopt suppresses RUBYOPT entirely, but it lives on the command line,
+        /// which is parsed after RUBYOPT. Hence the pre-scan.
+        /// </summary>
+        private bool IsRubyOptDisabledOnCommandLine() {
+            if (RawArguments == null) {
+                return false;
+            }
+            foreach (var arg in RawArguments) {
+                if (arg == "--disable-rubyopt" || arg == "--disable=rubyopt" ||
+                    arg == "--disable-all" || arg == "--disable=all") {
+                    return true;
+                }
+                // the program name, or --, ends option processing
+                if (arg.Length == 0 || arg[0] != '-' || arg == "--") {
+                    break;
+                }
+            }
+            return false;
+        }
+
+        /// <exception cref="Exception">On error.</exception>
+        protected override void ParseArgument(string arg) {
+            ContractUtils.RequiresNotNull(arg, "arg");
+
+            if (_optionsTerminated || arg.Length == 0 || arg[0] != '-' || arg == "-") {
+                SetMainFile(arg);
+                return;
+            }
+
+            if (ParseIronRubyOption(arg)) {
+                return;
+            }
+
+            ParseRubyOption(arg);
+        }
+
+        /// <summary>
+        /// IronRuby's and the DLR's own switches. They are spelled so that Ruby's scanner would
+        /// misread them (-trace would come out as -t -r -a -c -e), so they are matched whole,
+        /// before the Ruby scanner gets a chance.
+        /// </summary>
+        private bool ParseIronRubyOption(string/*!*/ arg) {
+            if (arg.StartsWith("-X:", StringComparison.Ordinal)) {
+                switch (arg.Substring(3)) {
+                    case "AutoIndent":
+                    case "TabCompletion":
+                    case "ColorfulConsole":
+                        throw new InvalidOptionException(String.Format("Option `{0}' not supported", arg));
+                }
+                base.ParseArgument(arg);
+                return true;
+            }
+
+            switch (arg) {
+                case "-D":
+                case "-help":
+                case "-?":
+                case "/?":
+                    base.ParseArgument(arg);
+                    return true;
+
+#if DEBUG
+                case "-DT*":
+                    SetTraceFilter(String.Empty, false);
+                    return true;
+
+                case "-DT":
+                    SetTraceFilter(PopNextArg(), false);
+                    return true;
+
+                case "-ET*":
+                    SetTraceFilter(String.Empty, true);
+                    return true;
+
+                case "-ET":
+                    SetTraceFilter(PopNextArg(), true);
+                    return true;
+
+                case "-ER":
+                    RubyOptions.ShowRules = true;
+                    return true;
+
+                case "-load":
+                    LanguageSetup.Options["LoadFromDisk"] = ScriptingRuntimeHelpers.True;
+                    return true;
+
+                case "-useThreadAbortForSyncRaise":
+                    RubyOptions.UseThreadAbortForSyncRaise = true;
+                    return true;
+
+                case "-compileRegexps":
+                    RubyOptions.CompileRegexps = true;
+                    return true;
+#endif
+                case "-trace":
+                    LanguageSetup.Options["EnableTracing"] = ScriptingRuntimeHelpers.True;
+                    return true;
+
+                case "-profile":
+                    LanguageSetup.Options["Profile"] = ScriptingRuntimeHelpers.True;
+                    return true;
+
+                case "-1.8.6":
+                case "-1.8.7":
+                case "-1.9":
+                case "-2.0":
+                    throw new InvalidOptionException(String.Format("Option `{0}' is no longer supported. The compatible Ruby version is 1.9.", arg));
+            }
+
+#if DEBUG
+            if (arg == "-save" || arg.StartsWith("-save:", StringComparison.Ordinal)) {
+                LanguageSetup.Options["SavePath"] = (arg.Length > 6) ? arg.Substring(6) : AppDomain.CurrentDomain.BaseDirectory;
+                return true;
+            }
+#endif
+            return false;
+        }
+
+        private void ParseRubyOption(string/*!*/ arg) {
+            if (arg.StartsWith("--", StringComparison.Ordinal)) {
+                ParseLongOption(arg);
+            } else {
+                ParseShortOptions(arg);
+            }
+        }
+
+        /// <summary>
+        /// Ruby packs single letter switches: -naF: means -n -a -F:. A switch that takes a
+        /// value consumes the rest of the argument, or the next argument if the rest is empty.
+        /// </summary>
+        private void ParseShortOptions(string/*!*/ arg) {
+            int i = 1;
+            while (i < arg.Length) {
+                char c = arg[i++];
+
+                if (_inRubyOpt && "EIKUWdrvw".IndexOf(c) < 0) {
+                    throw InvalidRubyOptSwitch("-" + c);
+                }
+
+                switch (c) {
+                    case 'a':
+                        _autoSplit = true;
+                        break;
+
+                    case 'n':
+                        _assumeLoop = true;
+                        break;
+
+                    case 'p':
+                        _assumeLoop = true;
+                        _printLine = true;
+                        break;
+
+                    case 'l':
+                        _processLineEnds = true;
+                        break;
+
+                    case 's':
+                        _switchParsing = true;
+                        break;
+
+                    case 'c':
+                        ConsoleOptions.CheckSyntaxOnly = true;
+                        break;
+
+                    case 'd':
+                        LanguageSetup.Options["DebugVariable"] = true; // $DEBUG = true
+                        LanguageSetup.Options["Verbosity"] = 2;        // $VERBOSE = true
+                        break;
+
+                    case 'v':
+                        ConsoleOptions.DisplayVersion = true;
+                        LanguageSetup.Options["Verbosity"] = 2;
+                        break;
+
+                    case 'w':
+                        LanguageSetup.Options["Verbosity"] = 2;
+                        break;
+
+                    case 'y':
+                        // the parser debugger; accepted and ignored, there is nothing to dump
+                        break;
+
+                    case 'W':
+                        i = ParseWarningLevel(arg, i);
+                        break;
+
+                    case 'T':
+                        // $SAFE is gone from Ruby; -T is accepted and ignored
+                        while (i < arg.Length && arg[i] >= '0' && arg[i] <= '9') i++;
+                        break;
+
+                    case '0':
+                        i = ParseRecordSeparator(arg, i);
+                        break;
+
+                    case 'F':
+                        _fieldSeparator = ValueOf(arg, ref i, "-F");
+                        break;
+
+                    case 'i':
+                        _inPlaceExtension = RestOf(arg, ref i);
+                        break;
+
+                    case 'e': {
+                        string command = ValueOf(arg, ref i, "-e");
+                        LanguageSetup.Options["MainFile"] = "-e";
+                        if (CommonConsoleOptions.Command == null) {
+                            CommonConsoleOptions.Command = command;
+                        } else {
+                            CommonConsoleOptions.Command += "\n" + command;
+                        }
+                        break;
+                    }
+
+                    case 'I':
+                        _loadPaths.AddRange(GetPaths(ValueOf(arg, ref i, "-I")));
+                        break;
+
+                    case 'r':
+                        _requiredPaths.Add(ValueOf(arg, ref i, "-r"));
+                        break;
+
+                    case 'K': {
+                        // -K takes exactly one character; an unknown one is ignored
+                        if (i < arg.Length) {
+                            var encoding = RubyEncoding.GetEncodingByNameInitial(arg[i]);
+                            i++;
+                            if (encoding != null) {
+                                _defaultEncoding = encoding;
+                            }
+                        }
+                        break;
+                    }
+
+                    case 'C':
+                    case 'X':
+                        ConsoleOptions.ChangeDirectory = ValueOf(arg, ref i, "-" + c);
+                        break;
+
+                    case 'E':
+                        SetEncodings(ValueOf(arg, ref i, "-E"), "-E");
+                        break;
+
+                    case 'U':
+                        SetInternalEncoding("UTF-8");
+                        break;
+
+                    case 'S':
+                        SetMainFile(FindMainFileFromPath(ValueOf(arg, ref i, "-S")));
+                        return;
+
+                    case 'x':
+                        ConsoleOptions.StripToShebang = true;
+                        if (i < arg.Length) {
+                            ConsoleOptions.ChangeDirectory = RestOf(arg, ref i);
+                        }
+                        break;
+
+                    case 'h':
+                        ConsoleOptions.PrintUsage = true;
+                        ConsoleOptions.Exit = true;
+                        IgnoreRemainingArgs();
+                        return;
+
+                    default:
+                        throw new InvalidOptionException(String.Format("Option `-{0}' not supported", c));
+                }
+            }
+        }
+
+        /// <summary>The rest of the switch, or the next argument when the rest is empty.</summary>
+        private string/*!*/ ValueOf(string/*!*/ arg, ref int i, string/*!*/ option) {
+            if (i < arg.Length) {
+                return RestOf(arg, ref i);
+            }
+            return NextArg(option);
+        }
+
+        /// <summary>The rest of the switch; may be empty. Never consumes the next argument.</summary>
+        private static string/*!*/ RestOf(string/*!*/ arg, ref int i) {
+            string result = arg.Substring(i);
+            i = arg.Length;
+            return result;
+        }
+
+        private int ParseWarningLevel(string/*!*/ arg, int i) {
+            if (i < arg.Length && arg[i] == ':') {
+                string category = arg.Substring(i + 1);
+                switch (category) {
+                    case "deprecated": _deprecatedWarnings = true; break;
+                    case "no-deprecated": _deprecatedWarnings = false; break;
+                    case "experimental": _experimentalWarnings = true; break;
+                    case "no-experimental": _experimentalWarnings = false; break;
+                    default:
+                        throw new InvalidOptionException(String.Format("unknown warning category: `{0}'", category));
+                }
+                return arg.Length;
+            }
+
+            int level = 2;
+            if (i < arg.Length && arg[i] >= '0' && arg[i] <= '2') {
+                level = arg[i] - '0';
+                i++;
+            }
+            LanguageSetup.Options["Verbosity"] = level;
+            return i;
+        }
+
+        private int ParseRecordSeparator(string/*!*/ arg, int i) {
+            int start = i;
+            int value = 0;
+            while (i < arg.Length && arg[i] >= '0' && arg[i] <= '7') {
+                value = value * 8 + (arg[i] - '0');
+                i++;
+            }
+
+            if (i == start) {
+                _recordSeparator = "\0";
+            } else if (value == 0) {
+                _recordSeparator = "\n\n";        // -00 is paragraph mode
+            } else if (value > 0xFF) {
+                _recordSeparator = null;          // -0777 slurps the whole file
+            } else {
+                _recordSeparator = ((char)value).ToString();
+            }
+            _recordSeparatorSet = true;
+            return i;
+        }
+
+        private void ParseLongOption(string/*!*/ arg) {
+            if (arg == "--") {
+                if (CommonConsoleOptions.Command != null) {
+                    LanguageSetup.Options["MainFile"] = "-e";
+                    LanguageSetup.Options["Arguments"] = PopRemainingArgs();
+                } else {
+                    _optionsTerminated = true;
+                }
+                return;
+            }
+
+            string name, value;
+            int eq = arg.IndexOf('=');
+            if (eq >= 0) {
+                name = arg.Substring(0, eq);
+                value = arg.Substring(eq + 1);
+            } else {
+                name = arg;
+                value = null;
+            }
+
+            switch (name) {
+                case "--version":
+                    if (_inRubyOpt) throw InvalidRubyOptSwitch(name);
+                    ConsoleOptions.PrintVersion = true;
+                    ConsoleOptions.Exit = true;
+                    return;
+
+                case "--copyright":
+                    if (_inRubyOpt) throw InvalidRubyOptSwitch(name);
+                    ConsoleOptions.PrintCopyright = true;
+                    ConsoleOptions.Exit = true;
+                    return;
+
+                case "--help":
+                    if (_inRubyOpt) throw InvalidRubyOptSwitch(name);
+                    ConsoleOptions.PrintUsage = true;
+                    ConsoleOptions.Exit = true;
+                    IgnoreRemainingArgs();
+                    return;
+
+                case "--verbose":
+                    LanguageSetup.Options["Verbosity"] = 2;
+                    return;
+
+                case "--debug":
+                    LanguageSetup.Options["DebugVariable"] = true;
+                    LanguageSetup.Options["Verbosity"] = 2;
+                    return;
+
+                case "--yydebug":
+                    if (_inRubyOpt) throw InvalidRubyOptSwitch(name);
+                    return;
+
+                case "--encoding":
+                    SetEncodings(value ?? NextArg(name), name);
+                    return;
+
+                case "--external-encoding":
+                    _externalEncoding = value ?? NextArg(name);
+                    return;
+
+                case "--internal-encoding":
+                    SetInternalEncoding(value ?? NextArg(name));
+                    return;
+
+                case "--backtrace-limit":
+                    // accepted; IronRuby does not truncate backtraces
+                    if (value == null) NextArg(name);
+                    return;
+
+                case "--disable-gems":
+                case "--disable-gem":
+                    _disableRubyGems = true;
+                    return;
+            }
+
+            if (name == "--enable" || name == "--disable") {
+                bool enable = name == "--enable";
+                foreach (var feature in (value ?? NextArg(name)).Split(',')) {
+                    SetFeature(feature.Trim(), enable, name);
+                }
+                return;
+            }
+
+            if (arg.StartsWith("--enable-", StringComparison.Ordinal)) {
+                foreach (var feature in arg.Substring("--enable-".Length).Split(',')) {
+                    SetFeature(feature.Trim(), true, "--enable");
+                }
+                return;
+            }
+
+            if (arg.StartsWith("--disable-", StringComparison.Ordinal)) {
+                foreach (var feature in arg.Substring("--disable-".Length).Split(',')) {
+                    SetFeature(feature.Trim(), false, "--disable");
+                }
+                return;
+            }
+
+            if (_inRubyOpt) {
+                throw InvalidRubyOptSwitch(name);
+            }
+            throw new InvalidOptionException(String.Format("invalid option {0}", arg));
+        }
+
+        private void SetFeature(string/*!*/ feature, bool enable, string/*!*/ option) {
+            switch (feature) {
+                case "gems":
+                case "gem":
+                    _disableRubyGems = !enable;
+                    break;
+
+                case "rubyopt":
+                    // acted on by the pre-scan in BeforeParse
+                    break;
+
+                case "frozen-string-literal":
+                case "frozen_string_literal":
+                    _frozenStringLiteral = enable;
+                    break;
+
+                case "all":
+                    _disableRubyGems = !enable;
+                    _frozenStringLiteral = enable;
+                    break;
+
+                case "did_you_mean":
+                case "error_highlight":
+                case "syntax_suggest":
+                case "jit":
+                case "yjit":
+                case "rjit":
+                case "zjit":
+                    // IronRuby does not ship these; the switch is accepted and does nothing
+                    break;
+
+                default:
+                    Console.Error.WriteLine("ir: warning: unknown argument for {0}: `{1}'", option, feature);
+                    break;
+            }
+        }
+
+        private void SetEncodings(string/*!*/ value, string/*!*/ option) {
+            string[] parts = value.Split(':');
+            if (parts.Length > 2) {
+                throw RubyOptError(String.Format("extra argument for {0}: {1}", option, parts[2]));
+            }
+
+            if (parts[0].Length > 0) {
+                _externalEncoding = parts[0];
+            }
+            if (parts.Length > 1 && parts[1].Length > 0) {
+                SetInternalEncoding(parts[1]);
+            }
+        }
+
+        /// <summary>
+        /// -U and -E:int both set the internal encoding; asking for two different ones on the
+        /// command line is an error. A value inherited from RUBYOPT is simply overridden.
+        /// </summary>
+        private void SetInternalEncoding(string/*!*/ name) {
+            if (_internalEncoding != null && !_internalEncodingFromRubyOpt &&
+                !String.Equals(_internalEncoding, name, StringComparison.OrdinalIgnoreCase)) {
+                throw RubyOptError("default_internal already set to " + _internalEncoding);
+            }
+            _internalEncoding = name;
+            _internalEncodingFromRubyOpt = _inRubyOpt;
+        }
+
+        private void SetMainFile(string/*!*/ arg) {
+            ConsoleOptions.FileName = arg.Trim();
+
+            if (ConsoleOptions.Command == null) {
+                SetupOptionsForMainFile();
+            } else {
+                SetupOptionsForCommand();
+            }
+        }
