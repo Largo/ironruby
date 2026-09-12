@@ -464,8 +464,15 @@ namespace IronRuby.Builtins {
             }
 
             double selfFloat = self.ToFloat64();
-            BigInteger div = new BigInteger(selfFloat / other);
+            // Ruby floors the quotient and gives the remainder the sign of the divisor;
+            // C#'s % takes the sign of the dividend and truncates towards zero.  Derive
+            // the remainder from % rather than from div * other, which loses every
+            // significant digit once self is far outside double's exact integer range.
+            BigInteger div = new BigInteger(Math.Floor(selfFloat / other));
             double mod = selfFloat % other;
+            if (mod != 0.0 && (mod < 0.0) != (other < 0.0)) {
+                mod += other;
+            }
 
             return RubyOps.MakeArray2(Protocols.Normalize(div), mod);
         }
@@ -700,18 +707,6 @@ namespace IronRuby.Builtins {
         [RubyMethod("==")]
         public static bool Equal(RubyContext/*!*/ context, BigInteger/*!*/ self, double other) {
             return !Double.IsNaN(other) && Protocols.ConvertToDouble(context, self) == other;
-        }
-
-        /// <summary>
-        /// Returns true if other has the same value as self, where other is not Fixnum, Bignum or Float.
-        /// Contrast this with Bignum#eql?, which requires other to be a Bignum.
-        /// </summary>
-        /// <returns>true or false</returns>
-        /// <remarks>Dynamically invokes other == self (i.e. swaps self and other around)</remarks>
-        [RubyMethod("==")]
-        public static bool Equal(BinaryOpStorage/*!*/ equals, BigInteger/*!*/ self, object other) {
-            // If we can't convert then swap self and other and try again.
-            return Protocols.IsEqual(equals, other, self);
         }
 
         #endregion

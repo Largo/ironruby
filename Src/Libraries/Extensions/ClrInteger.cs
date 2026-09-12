@@ -79,17 +79,6 @@ namespace IronRuby.Builtins {
             return self << shift;
         }
 
-        /// <summary>
-        /// Returns the value after shifting to the left (right if count is negative) the value in self by other bits.
-        /// (where other is not Fixnum)
-        /// </summary>
-        /// <returns>The value after the shift</returns>
-        /// <remarks>Converts to Bignum if the result cannot fit into Fixnum</remarks>
-        [RubyMethod("<<")]
-        public static object/*!*/ LeftShift(RubyContext/*!*/ context, int self, [DefaultProtocol]IntegerValue other) {
-            return ClrInteger.LeftShift(context, self, other);
-        }
-
         #endregion
 
         #region >>
@@ -115,17 +104,6 @@ namespace IronRuby.Builtins {
             } else {
                 return self >> shift;
             }
-        }
-
-        /// <summary>
-        /// Returns the value after shifting to the right (left if count is negative) the value in self by other bits.
-        /// (where other is not Fixnum)
-        /// </summary>
-        /// <returns>The value after the shift</returns>
-        /// <remarks>Converts to Bignum if the result cannot fit into Fixnum</remarks>
-        [RubyMethod(">>")]
-        public static object/*!*/ RightShift(RubyContext/*!*/ context, int self, [DefaultProtocol]IntegerValue other) {
-            return ClrInteger.RightShift(context, self, other);
         }
 
         #endregion
@@ -200,14 +178,6 @@ namespace IronRuby.Builtins {
             return other ^ self;
         }
 
-        /// <summary>
-        /// Performs bitwise XOR on self and other, where other is not Fixnum or Bignum
-        /// </summary>
-        [RubyMethod("^")]
-        public static object/*!*/ BitwiseXor(RubyContext/*!*/ context, int self, [DefaultProtocol]IntegerValue other) {
-            return ClrInteger.Xor(context, self, other);
-        }
-
         #endregion
 
         #region &
@@ -234,14 +204,6 @@ namespace IronRuby.Builtins {
             }
         }
 
-        /// <summary>
-        /// Performs bitwise AND on self and other, where other is not Fixnum or Bignum
-        /// </summary>
-        [RubyMethod("&")]
-        public static object/*!*/ BitwiseAnd(RubyContext/*!*/ context, int self, [DefaultProtocol]IntegerValue other) {
-            return ClrInteger.And(context, self, other);
-        }
-
         #endregion
 
         #region |
@@ -266,14 +228,6 @@ namespace IronRuby.Builtins {
             } else {
                 return result;
             }
-        }
-
-        /// <summary>
-        /// Performs bitwise OR on self and other, where other is not Fixnum or Bignum
-        /// </summary>
-        [RubyMethod("|")]
-        public static object/*!*/ BitwiseOr(RubyContext/*!*/ context, int self, [DefaultProtocol]IntegerValue other) {
-            return ClrInteger.BitwiseOr(context, self, other);
         }
 
         #endregion
@@ -364,18 +318,6 @@ namespace IronRuby.Builtins {
             return Math.Pow(self, other);
         }
 
-        /// <summary>
-        /// Raises self to the other power, where other is not Integer or Float.
-        /// </summary>
-        /// <remarks>
-        /// Self is first coerced by other and then the ** operator is invoked on the coerced self.
-        /// </remarks>
-        [RubyMethod("**")]
-        public static object/*!*/ Power(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite, 
-            RubyContext/*!*/ context, int self, object other) {
-            return Protocols.CoerceAndApply(coercionStorage, binaryOpSite, "**", self, other);
-        }
-
         #endregion
 
         #region +
@@ -436,21 +378,6 @@ namespace IronRuby.Builtins {
             return (double)self - other;
         }
 
-        /// <summary>
-        /// Subtracts other from self (i.e. self - other), where other is not Fixnum, or Float.
-        /// </summary>
-        /// <returns>
-        /// The class of the resulting object depends on the class of other and on the magnitude of the result. 
-        /// </returns>
-        /// <remarks>
-        /// Self is first coerced by other and then the - operator is invoked on the coerced self.
-        /// </remarks>
-        [RubyMethod("-")]
-        public static object Subtract(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite, 
-            RubyContext/*!*/ context, object self, object other) {
-            return Protocols.CoerceAndApply(coercionStorage, binaryOpSite, "-", self, other);
-        }
-
         #endregion
 
         #region -@
@@ -480,23 +407,14 @@ namespace IronRuby.Builtins {
             return MathUtils.FloorDivideUnchecked(self, other);
         }
 
-        /// <summary>
-        /// Divides self by other, where other is not a Fixnum.
-        /// </summary>
-        /// <returns>
-        /// The class of the resulting object depends on the class of other and on the magnitude of the result. 
-        /// </returns>
-        /// <remarks>
-        /// Self is first coerced by other and then the / operator is invoked on the coerced self.
-        /// </remarks>
-        [RubyMethod("/")]
-        public static object DivideOp(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite, object self, object other) {
-            return Protocols.CoerceAndApply(coercionStorage, binaryOpSite, "/", self, other);
+        [RubyMethod("fdiv", Compatibility = RubyCompatibility.Ruby19)]
+        public static double FDiv([NotNull]BigInteger/*!*/ self, [DefaultProtocol]int other) {
+            return self.ToFloat64() / other;
         }
 
         [RubyMethod("fdiv", Compatibility = RubyCompatibility.Ruby19)]
-        public static double FDiv(int self, [DefaultProtocol]int other) {
-            return self / (double)other;
+        public static double FDiv([NotNull]BigInteger/*!*/ self, double other) {
+            return self.ToFloat64() / other;
         }
         /// <summary>
         /// Returns self modulo other, where other is Fixnum.  See <see cref="FloatOps.Divmod"/> for more information.
@@ -537,18 +455,6 @@ namespace IronRuby.Builtins {
         [RubyMethod("divmod")]
         public static RubyArray/*!*/ DivMod(int self, int other) {
             return RubyOps.MakeArray2(Divide(self, other), Modulo(self, other));
-        }
-
-        /// <summary>
-        /// Returns an array containing the quotient and modulus obtained by dividing self by other.
-        /// </summary>
-        /// <returns>RubyArray of the form: [div, mod], where div is Integer</returns>
-        /// <remarks>
-        /// Self is first coerced by other and then the divmod method is invoked on the coerced self.
-        /// </remarks>
-        [RubyMethod("divmod")]
-        public static object DivMod(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite, int self, object other) {
-            return Protocols.CoerceAndApply(coercionStorage, binaryOpSite, "divmod", self, other);
         }
 
         #endregion
@@ -599,6 +505,11 @@ namespace IronRuby.Builtins {
         [RubyMethod("zero?")]
         public static bool IsZero(int self) {
             return self == 0;
+        }
+
+        [RubyMethod("zero?")]
+        public static bool IsZero([NotNull]BigInteger/*!*/ self) {
+            return self.IsZero();
         }
 
         #endregion
@@ -715,7 +626,7 @@ namespace IronRuby.Builtins {
         /// i.e. call other == self
         /// </remarks>
         [RubyMethod("==")]
-        public static bool Equal(BinaryOpStorage/*!*/ equals, int self, object other) {
+        public static bool Equal(BinaryOpStorage/*!*/ equals, object/*!*/ self, object other) {
             // If self == other doesn't work then try other == self
             return Protocols.IsEqual(equals, other, self);
         }

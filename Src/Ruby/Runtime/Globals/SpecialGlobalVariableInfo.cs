@@ -165,7 +165,7 @@ namespace IronRuby.Runtime {
                     return;
 
                 case GlobalVariableId.LastInputLineNumber:
-                    context.InputProvider.LastInputLineNumber = RequireType<int>(value, name, "Fixnum");
+                    context.InputProvider.LastInputLineNumber = RequireType<int>(value, name, "Integer");
                     return;
 
                 case GlobalVariableId.CommandLineArguments:
@@ -215,7 +215,7 @@ namespace IronRuby.Runtime {
 
                 // misc:
                 case GlobalVariableId.SafeLevel:
-                    context.SetSafeLevel(RequireType<int>(value, name, "Fixnum"));
+                    context.SetSafeLevel(RequireType<int>(value, name, "Integer"));
                     return;
 
                 case GlobalVariableId.Verbose:

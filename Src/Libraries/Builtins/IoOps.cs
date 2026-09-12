@@ -127,7 +127,7 @@ namespace IronRuby.Builtins {
 
             int? desc = toIntSite.Target(toIntSite, descriptor);
             if (!desc.HasValue) {
-                throw RubyExceptions.CreateTypeConversionError(context.GetClassDisplayName(descriptor), "Fixnum");
+                throw RubyExceptions.CreateTypeConversionError(context.GetClassDisplayName(descriptor), "Integer");
             }
             Reinitialize(self, desc.Value, info);
 
