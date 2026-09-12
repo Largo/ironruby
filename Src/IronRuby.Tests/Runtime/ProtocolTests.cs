@@ -160,7 +160,7 @@ p Tests.to_str_to_int(E.new) rescue puts $!
 [""C"", 0]
 to_str
 to_int
-can't convert E into Fixnum
+can't convert E into Integer
 ");
         }
 
@@ -181,7 +181,7 @@ include System
 end
 "), @"
 [1, 1, 1, 1]
-#<RangeError: float * out of range of Fixnum>
+#<RangeError: float * out of range of integer>
 []
 [1]
 [2, 2]

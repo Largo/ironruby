@@ -33,7 +33,8 @@ namespace IronRuby.Builtins {
     // it.  The int-self and BigInteger-self operations therefore have to be
     // overloads of one Ruby method, which is why ClrInteger is a single trait type.
     [RubyClass("Integer", Extends = typeof(int), Inherits = typeof(Numeric)), Includes(typeof(Precision)), Includes(typeof(ClrInteger), Copy = true)]
-    [UndefineMethod("new", IsStatic = true)]
+    // Fixnum and Bignum each undefined the singleton new; Integer cannot, because
+    // System::Byte .. System::UInt64 inherit from it and do construct with new.
     public partial class Integer : Numeric {
         public Integer(RubyClass/*!*/ cls) 
             : base(cls) { 

@@ -3097,7 +3097,6 @@ namespace IronRuby.Builtins {
         }
         
         private static void LoadInteger_Class(IronRuby.Builtins.RubyModule/*!*/ module) {
-            module.UndefineMethodNoEvent("new");
             DefineLibraryMethod(module, "induced_from", 0x61, 
                 0x00000000U, 0x00000002U, 0x00000000U, 0x00000000U, 
                 new Func<IronRuby.Builtins.RubyClass, System.Int32, System.Object>(IronRuby.Builtins.Integer.InducedFrom), 
