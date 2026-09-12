@@ -2086,6 +2086,15 @@ namespace IronRuby.Builtins {
             return context == _context ? _name : _name + "@" + _context.RuntimeId;
         }
 
+        /// <summary>
+        /// Like <see cref="Name"/>, but never null: anonymous modules and classes report the
+        /// MRI-compatible "#&lt;Class:0x...&gt;" display name instead. Use this whenever the name
+        /// is about to be baked into an error message or a compiled rule.
+        /// </summary>
+        public string/*!*/ GetNonNullName() {
+            return _name ?? GetDisplayName(_context, false).ToString();
+        }
+
         public MutableString GetDisplayName(RubyContext/*!*/ context, bool showEmptyName) {
             if (IsSingletonClass) {
                 RubyClass c = (RubyClass)this;

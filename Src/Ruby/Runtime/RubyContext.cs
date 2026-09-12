@@ -1473,7 +1473,8 @@ namespace IronRuby.Runtime {
 
             RubyClass cls = TryGetClassOfRubyObject(obj);
             if (cls != null) {
-                return cls.Name;
+                // anonymous classes (Class.new) have a null name; MRI reports "#<Class:0x...>":
+                return cls.GetNonNullName();
             }
 
             return GetTypeName(obj.GetType(), display);
@@ -1486,7 +1487,7 @@ namespace IronRuby.Runtime {
                     if (display) {
                         return module.GetDisplayName(this, false).ToString();
                     } else {
-                        return module.Name;
+                        return module.GetNonNullName();
                     }
                 } else {
                     return GetQualifiedNameNoLock(type);

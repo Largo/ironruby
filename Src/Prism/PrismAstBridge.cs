@@ -1038,6 +1038,18 @@ namespace IronRuby.Prism {
             }
         }
 
+        /// <summary>
+        /// `target = value`, where the target may be a destructuring one (a block parameter
+        /// like |(a, b)| lowered by hand). SimpleAssignmentExpression rejects a
+        /// CompoundLeftValue outright, so those have to become a parallel assignment.
+        /// </summary>
+        private static Expression/*!*/ AssignTo(LeftValue/*!*/ target, Expression/*!*/ value, SourceSpan span) {
+            var compound = target as CompoundLeftValue;
+            return compound != null
+                ? (Expression)new ParallelAssignmentExpression(compound, new[] { value }, span)
+                : new SimpleAssignmentExpression(target, value, null, span);
+        }
+
         private CompoundLeftValue/*!*/ CompoundTarget(Pm.PmNode[]/*!*/ lefts, Pm.PmNode rest, Pm.PmNode[]/*!*/ rights) {
             var lvs = new List<LeftValue>();
             foreach (var left in lefts) lvs.Add(Target(left));
@@ -1338,8 +1350,7 @@ namespace IronRuby.Prism {
             }
 
             foreach (var required in node.Requireds) {
-                statements.Add(new SimpleAssignmentExpression(Target(required),
-                    new MethodCall(args, "shift", null, span), null, span));
+                statements.Add(AssignTo(Target(required), new MethodCall(args, "shift", null, span), span));
             }
 
             foreach (var opt in node.Optionals) {
@@ -1369,8 +1380,7 @@ namespace IronRuby.Prism {
             }
 
             foreach (var post in node.Posts) {
-                statements.Add(new SimpleAssignmentExpression(Target(post),
-                    new MethodCall(args, "shift", null, span), null, span));
+                statements.Add(AssignTo(Target(post), new MethodCall(args, "shift", null, span), span));
             }
 
             foreach (var statement in BindKeywordsFrom(node, kwVar)) {
