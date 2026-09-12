@@ -42,6 +42,32 @@ namespace IronRuby.Builtins {
             return site.Target(site, self, block, args);
         }
 
+        /// <summary>
+        /// Creates the block that Enumerable methods pass to #each.
+        ///
+        /// The block takes an arbitrary number of arguments (|*vals|), which is what a
+        /// method that yields more than one value at a time needs: MRI's enumerating
+        /// methods see the whole argument list and either pack it into an array
+        /// (rb_enum_values_pack: 0 args =&gt; nil, 1 arg =&gt; the arg, n args =&gt; [args])
+        /// or forward it verbatim to the user block (rb_yield_values2).
+        ///
+        /// <paramref name="step"/> gets both: <c>vals</c> is the raw argument list
+        /// (splat it with BlockParam.YieldSplat to reproduce rb_yield_values2) and
+        /// <c>item</c> is the packed value.
+        /// </summary>
+        internal static Proc/*!*/ EachStep(RubyContext/*!*/ context, Func<BlockParam, RubyArray, object, object>/*!*/ step) {
+            return Proc.Create(context, 0, delegate(BlockParam/*!*/ selfBlock, object _, object[]/*!*/ __, RubyArray/*!*/ vals) {
+                return step(selfBlock, vals, PackValues(vals));
+            });
+        }
+
+        /// <summary>
+        /// MRI's rb_enum_values_pack.
+        /// </summary>
+        internal static object PackValues(RubyArray/*!*/ vals) {
+            return vals.Count == 0 ? null : vals.Count == 1 ? vals[0] : vals;
+        }
+
         #region all?, any?, none?
 
         [RubyMethod("all?")]
@@ -61,10 +87,10 @@ namespace IronRuby.Builtins {
 
         private static object TrueForItems(CallSiteStorage<EachSite>/*!*/ each, BlockParam predicate, object self, bool stop, bool positiveResult) {
             object result = ScriptingRuntimeHelpers.BooleanToObject(!positiveResult);
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 if (predicate != null) {
                     object blockResult;
-                    if (predicate.Yield(item, out blockResult)) {
+                    if (predicate.YieldSplat(vals, out blockResult)) {
                         result = blockResult;
                         return selfBlock.PropagateFlow(predicate, blockResult);
                     }
@@ -112,9 +138,9 @@ namespace IronRuby.Builtins {
 
             if (collector.Proc.Dispatcher.ParameterCount <= 1 && !collector.Proc.Dispatcher.HasUnsplatParameter && !collector.Proc.Dispatcher.HasProcParameter) {
                 // optimize for a block with a single parameter:
-                Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+                Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                     object blockResult;
-                    if (collector.Yield(item, out blockResult)) {
+                    if (collector.YieldSplat(vals, out blockResult)) {
                         result = blockResult;
                         return selfBlock.PropagateFlow(collector, blockResult);
                     }
@@ -155,7 +181,7 @@ namespace IronRuby.Builtins {
             [NotNull]BlockParam/*!*/ predicate, object self, [Optional]object ifNone) {
             object result = Missing.Value;
 
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 object blockResult;
                 if (predicate.Yield(item, out blockResult)) {
                     result = blockResult;
@@ -191,9 +217,9 @@ namespace IronRuby.Builtins {
             int index = 0;
 
             object result = null;
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 object blockResult;
-                if (predicate.Yield(item, out blockResult)) {
+                if (predicate.YieldSplat(vals, out blockResult)) {
                     result = blockResult;
                     return selfBlock.PropagateFlow(predicate, blockResult);
                 }
@@ -218,7 +244,7 @@ namespace IronRuby.Builtins {
 
             int index = 0;
             object result = null;
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 if (Protocols.IsEqual(equals, item, value)) {
                     result = ScriptingRuntimeHelpers.Int32ToObject(index);
                     return selfBlock.Break(null);
@@ -245,7 +271,7 @@ namespace IronRuby.Builtins {
             int index = 0;
             object result = self;
 
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 object blockResult;
                 if (block.Yield(item, index, out blockResult)) {
                     result = blockResult;
@@ -267,7 +293,7 @@ namespace IronRuby.Builtins {
         public static RubyArray/*!*/ ToArray(CallSiteStorage<EachSite>/*!*/ each, object self) {
             RubyArray data = new RubyArray();
 
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 data.Add(item);
                 return null;
             }));
@@ -280,7 +306,7 @@ namespace IronRuby.Builtins {
         public static RubyArray/*!*/ ToArray(CallSiteStorage<EachSiteN>/*!*/ each, object self, params object[] args) {
             RubyArray data = new RubyArray();
 
-            Each(each, self, args, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, args, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 data.Add(item);
                 return null;
             }));
@@ -311,7 +337,7 @@ namespace IronRuby.Builtins {
             RubyArray resultArray = new RubyArray();
             object result = resultArray;
 
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 object blockResult;
                 if (predicate.Yield(item, out blockResult)) {
                     result = blockResult;
@@ -340,7 +366,7 @@ namespace IronRuby.Builtins {
             object result = resultArray;
             var site = caseEquals.GetCallSite("===");
 
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 if (RubyOps.IsTrue(site.Target(site, pattern, item))) {
                     if (action != null && action.Yield(item, out item)) {
                         result = item;
@@ -363,7 +389,7 @@ namespace IronRuby.Builtins {
         public static object Contains(CallSiteStorage<EachSite>/*!*/ each, BinaryOpStorage/*!*/ equals, object self, object value) {
             object result = ScriptingRuntimeHelpers.BooleanToObject(false);
 
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 if (Protocols.IsEqual(equals, item, value)) {
                     result = ScriptingRuntimeHelpers.BooleanToObject(true);
                     return selfBlock.Break(result);
@@ -453,7 +479,7 @@ namespace IronRuby.Builtins {
             bool firstItem = true;
             object result = null;
 
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 if (firstItem) {
                     result = item;
                     firstItem = false;
@@ -486,7 +512,7 @@ namespace IronRuby.Builtins {
 
             object min = null, max = null;
 
-	     Func<IronRuby.Runtime.BlockParam,object,object,object> blockProc = delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+	     Func<BlockParam, RubyArray, object, object> blockProc = delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 if (hasOddItem) {
                     hasOddItem = false;
 
@@ -537,7 +563,7 @@ namespace IronRuby.Builtins {
                 return selfBlock.PropagateFlow(comparer, blockResult);
             };
 
-            Each(each, self, Proc.Create(each.Context, blockProc));
+            Each(each, self, EachStep(each.Context, blockProc));
 
             if (blockJumped) {
                 return blockResult;
@@ -607,7 +633,7 @@ namespace IronRuby.Builtins {
             pair.Add(falseSet);
             object result = pair;
 
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 object blockResult;
                 if (predicate.Yield(item, out blockResult)) {
                     result = blockResult;
@@ -642,7 +668,7 @@ namespace IronRuby.Builtins {
             object result = null;
 
             // Collect the key, value pairs
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 if (keySelector == null) {
                     throw RubyExceptions.NoBlockGiven();
                 }
@@ -686,7 +712,7 @@ namespace IronRuby.Builtins {
             object result = results;
 
             int index = 0;
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 // Collect items
                 RubyArray array = new RubyArray(args.Length + 1);
                 array.Add(item);
@@ -722,7 +748,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("count")]
         public static int Count(CallSiteStorage<EachSite>/*!*/ each, object self) {
             int result = 0;
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 result++;
                 return null;
             }));
@@ -736,7 +762,7 @@ namespace IronRuby.Builtins {
             }
 
             int result = 0;
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 if (Protocols.IsEqual(equals, item, value)) {
                     result++;
                 }
@@ -750,9 +776,9 @@ namespace IronRuby.Builtins {
             int count = 0;
 
             object result = null;
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 object blockResult;
-                if (comparer.Yield(item, out blockResult)) {
+                if (comparer.YieldSplat(vals, out blockResult)) {
                     count = -1;
                     result = blockResult;
                     return selfBlock.PropagateFlow(comparer, blockResult); 
@@ -772,11 +798,11 @@ namespace IronRuby.Builtins {
             int count = 0;
 
             object result = null;
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 object blockResult;
                 if (comparer == null) {
                     blockResult = item;
-                } else if (comparer.Yield(item, out blockResult)) {
+                } else if (comparer.YieldSplat(vals, out blockResult)) {
                     count = -1;
                     result = blockResult;
                     return selfBlock.PropagateFlow(comparer, blockResult);
@@ -798,7 +824,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("first")]
         public static object First(CallSiteStorage<EachSite>/*!*/ each, object self) {
             object result = null;
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 result = item;
                 selfBlock.Break(null);
                 return null;
@@ -818,7 +844,7 @@ namespace IronRuby.Builtins {
                 return result;
             }
 
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 result.Add(item);
                 if (--count == 0) {
                     selfBlock.Break(null);
@@ -839,9 +865,9 @@ namespace IronRuby.Builtins {
             RubyArray resultArray = new RubyArray();
 
             object result = resultArray;
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 object blockResult;
-                if (predicate.Yield(item, out blockResult)) {
+                if (predicate.YieldSplat(vals, out blockResult)) {
                     result = blockResult;
                     return selfBlock.PropagateFlow(predicate, blockResult);
                 }
@@ -866,7 +892,7 @@ namespace IronRuby.Builtins {
             
             var result = new RubyArray();
 
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 if (count > 0) {
                     count--;
                 } else {
@@ -890,7 +916,7 @@ namespace IronRuby.Builtins {
 
             bool dropping = true;
             object result = resultArray; 
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 if (dropping) {
                     object blockResult;
                     if (predicate.Yield(item, out blockResult)) {
@@ -934,7 +960,7 @@ namespace IronRuby.Builtins {
 
             // call "each" only in the first iteration:
             object result = null;
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 if (block.Yield(item, out result)) {
                     iterations = -1;
                     return selfBlock.PropagateFlow(block, result);
@@ -1005,7 +1031,7 @@ namespace IronRuby.Builtins {
 
             object result = null;
 
-            Each(each, self, Proc.Create(each.Context, delegate(BlockParam/*!*/ selfBlock, object _, object item) {
+            Each(each, self, EachStep(each.Context, delegate(BlockParam/*!*/ selfBlock, RubyArray/*!*/ vals, object item) {
                 if (slice == null) {
                     slice = new RubyArray(sliceSize);
                 }
