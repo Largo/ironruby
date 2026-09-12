@@ -30,7 +30,7 @@ namespace IronRuby.Builtins {
     /// TODO: we might want to specialize some of the methods to preserve the exact type if possible (like adding byte and byte).
     /// </summary>
     [RubyModule("Integer", DefineIn = typeof(IronRubyOps.Clr))]
-    public static class ClrInteger {
+    public static partial class ClrInteger {
         public static readonly object Zero = ScriptingRuntimeHelpers.Int32ToObject(0);
         public static readonly object One = ScriptingRuntimeHelpers.Int32ToObject(1);
         public static readonly object MinusOne = ScriptingRuntimeHelpers.Int32ToObject(-1);
@@ -87,7 +87,7 @@ namespace IronRuby.Builtins {
         /// <remarks>Converts to Bignum if the result cannot fit into Fixnum</remarks>
         [RubyMethod("<<")]
         public static object/*!*/ LeftShift(RubyContext/*!*/ context, int self, [DefaultProtocol]IntegerValue other) {
-            return ClrBigInteger.LeftShift(context, self, other);
+            return ClrInteger.LeftShift(context, self, other);
         }
 
         #endregion
@@ -125,7 +125,7 @@ namespace IronRuby.Builtins {
         /// <remarks>Converts to Bignum if the result cannot fit into Fixnum</remarks>
         [RubyMethod(">>")]
         public static object/*!*/ RightShift(RubyContext/*!*/ context, int self, [DefaultProtocol]IntegerValue other) {
-            return ClrBigInteger.RightShift(context, self, other);
+            return ClrInteger.RightShift(context, self, other);
         }
 
         #endregion
@@ -205,7 +205,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("^")]
         public static object/*!*/ BitwiseXor(RubyContext/*!*/ context, int self, [DefaultProtocol]IntegerValue other) {
-            return ClrBigInteger.Xor(context, self, other);
+            return ClrInteger.Xor(context, self, other);
         }
 
         #endregion
@@ -239,7 +239,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("&")]
         public static object/*!*/ BitwiseAnd(RubyContext/*!*/ context, int self, [DefaultProtocol]IntegerValue other) {
-            return ClrBigInteger.And(context, self, other);
+            return ClrInteger.And(context, self, other);
         }
 
         #endregion
@@ -273,7 +273,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("|")]
         public static object/*!*/ BitwiseOr(RubyContext/*!*/ context, int self, [DefaultProtocol]IntegerValue other) {
-            return ClrBigInteger.BitwiseOr(context, self, other);
+            return ClrInteger.BitwiseOr(context, self, other);
         }
 
         #endregion
@@ -330,21 +330,6 @@ namespace IronRuby.Builtins {
         [RubyMethod("*")]
         public static double Multiply(int self, double other) {
             return (double)self * other;
-        }
-
-        /// <summary>
-        /// Returns self multiplied by other.
-        /// </summary>
-        /// <returns>
-        /// The class of the resulting object depends on the class of other and on the magnitude of the result. 
-        /// </returns>
-        /// <remarks>
-        /// Self is first coerced by other and then the * operator is invoked on the coerced self.
-        /// </remarks>
-        [RubyMethod("*")]
-        public static object/*!*/ Multiply(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite, 
-            object/*!*/ self, object other) {
-            return Protocols.CoerceAndApply(coercionStorage, binaryOpSite, "*", self, other);
         }
 
         #endregion
@@ -419,21 +404,6 @@ namespace IronRuby.Builtins {
         [RubyMethod("+")]
         public static double Add(int self, double other) {
             return (double)self + other;
-        }
-
-        /// <summary>
-        /// Returns self added to other.
-        /// </summary>
-        /// <returns>
-        /// The class of the resulting object depends on the class of other and on the magnitude of the result. 
-        /// </returns>
-        /// <remarks>
-        /// Self is first coerced by other and then the + operator is invoked on the coerced self.
-        /// </remarks>
-        [RubyMethod("+")]
-        public static object/*!*/ Add(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite, 
-            object/*!*/ self, object other) {
-            return Protocols.CoerceAndApply(coercionStorage, binaryOpSite, "+", self, other);
         }
 
         #endregion
@@ -524,20 +494,6 @@ namespace IronRuby.Builtins {
             return Protocols.CoerceAndApply(coercionStorage, binaryOpSite, "/", self, other);
         }
 
-        /// <summary>
-        /// Divides self by other, where other is not a Fixnum.
-        /// </summary>
-        /// <returns>
-        /// The class of the resulting object depends on the class of other and on the magnitude of the result. 
-        /// </returns>
-        /// <remarks>
-        /// Self is first coerced by other and then the div method is invoked on the coerced self.
-        /// </remarks>
-        [RubyMethod("div")]
-        public static object Divide(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite, object self, object other) {
-            return Protocols.CoerceAndApply(coercionStorage, binaryOpSite, "div", self, other);
-        }
-
         [RubyMethod("fdiv", Compatibility = RubyCompatibility.Ruby19)]
         public static double FDiv(int self, [DefaultProtocol]int other) {
             return self / (double)other;
@@ -548,28 +504,6 @@ namespace IronRuby.Builtins {
         [RubyMethod("%"), RubyMethod("modulo")]
         public static int Modulo(int self, int other) {
             return MathUtils.FloorRemainder(self, other);
-        }
-
-        /// <summary>
-        /// Returns self % other, where other is not Fixnum.
-        /// </summary>
-        /// <remarks>
-        /// First coerces self on other then calls % on the coerced self value.
-        /// </remarks>
-        [RubyMethod("%")]
-        public static object ModuloOp(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite, object self, object other) {
-            return Protocols.CoerceAndApply(coercionStorage, binaryOpSite, "%", self, other);
-        }
-
-        /// <summary>
-        /// Returns self modulo other, where other is not Fixnum.
-        /// </summary>
-        /// <remarks>
-        /// First coerces self on other then calls modulo on the coerced self value.
-        /// </remarks>
-        [RubyMethod("modulo")]
-        public static object Modulo(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite, object self, object other) {
-            return Protocols.CoerceAndApply(coercionStorage, binaryOpSite, "modulo", self, other);
         }
 
         /// <summary>
@@ -866,27 +800,6 @@ namespace IronRuby.Builtins {
         [RubyMethod("to_s")]
         public static object ToString(object/*!*/ self) {
             return MutableString.CreateAscii(self.ToString());
-        }
-
-        /// <summary>
-        /// Returns a string representing the value of self using base radix.
-        /// </summary>
-        /// <returns>MutableString</returns>
-        /// <example>
-        /// 12345.to_s(2)    #=> "11000000111001"
-        /// 12345.to_s(8)    #=> "30071"
-        /// 12345.to_s(10)   #=> "12345"
-        /// 12345.to_s(16)   #=> "3039"
-        /// 12345.to_s(36)   #=> "9ix"
-        /// </example>
-        [RubyMethod("to_s")]
-        public static object ToString([NotNull]BigInteger/*!*/ self, int radix) {
-            if (radix < 2 || radix > 36) {
-                throw RubyExceptions.CreateArgumentError("illegal radix {0}" , radix);
-            }
-            // TODO: Should we try to use a Fixnum specific ToString?
-            // TODO: Can we do the ToLower in BigInteger?
-            return MutableString.CreateAscii(self.ToString(radix).ToLowerInvariant());
         }
 
         #endregion

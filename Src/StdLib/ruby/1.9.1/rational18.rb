@@ -407,9 +407,9 @@ class Rational < Numeric
   private :initialize
 end
 
-class Fixnum
+class Integer
   undef quo
-  # If Rational is defined, returns a Rational number instead of a Fixnum.
+  # If Rational is defined, returns a Rational number instead of an Integer.
   def quo(other)
     Rational.new!(self,1) / other
   end
@@ -430,28 +430,3 @@ class Fixnum
   end
 end
 
-class Bignum
-  unless defined? Complex
-    alias power! **
-  end
-
-  undef quo
-  # If Rational is defined, returns a Rational number instead of a Bignum.
-  def quo(other)
-    Rational.new!(self,1) / other
-  end
-  alias rdiv quo
-
-  # Returns a Rational number if the result is in fact rational (i.e. +other+ < 0).
-  def rpower (other)
-    if other >= 0
-      self.power!(other)
-    else
-      Rational.new!(self, 1)**other
-    end
-  end
-
-  unless defined? Complex
-    alias ** rpower
-  end
-end

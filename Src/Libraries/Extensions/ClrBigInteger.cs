@@ -27,8 +27,11 @@ namespace IronRuby.Builtins {
     /// Mixed-in all .NET numeric primitive types that cannot be widened to 32 bit signed integer.
     /// (uint, long, ulong, BigInteger). 
     /// </summary>
-    [RubyModule("BigInteger", DefineIn = typeof(IronRubyOps.Clr))]
-    public sealed class ClrBigInteger {
+    // Merged into the Integer class: Ruby 2.4 unified Fixnum and Bignum into a
+    // single Integer, so the int-self and BigInteger-self operations have to live
+    // in one trait type to end up as overloads of one method rather than two
+    // definitions where the second silently replaces the first.
+    public static partial class ClrInteger {
         #region Arithmetic Operators
 
         #region -@
@@ -542,6 +545,74 @@ namespace IronRuby.Builtins {
         #endregion
 
         #region Comparisons
+
+        // Bignum used to inherit <, <=, > and >= from Comparable, because the Bignum
+        // class carried no definitions of its own.  Integer does carry them (they came
+        // from the old Fixnum class), and their catch-all overload coerces and retries,
+        // which for two integers is an infinite recursion.  Define the numeric cases.
+        #region <, <=, >, >=
+
+        [RubyMethod("<")]
+        public static bool LessThan(BigInteger/*!*/ self, [NotNull]BigInteger/*!*/ other) {
+            return self < other;
+        }
+
+        [RubyMethod("<")]
+        public static bool LessThan(BigInteger/*!*/ self, int other) {
+            return self < (BigInteger)other;
+        }
+
+        [RubyMethod("<")]
+        public static bool LessThan(RubyContext/*!*/ context, BigInteger/*!*/ self, double other) {
+            return ToFloat(context, self) < other;
+        }
+
+        [RubyMethod("<=")]
+        public static bool LessThanOrEqual(BigInteger/*!*/ self, [NotNull]BigInteger/*!*/ other) {
+            return self <= other;
+        }
+
+        [RubyMethod("<=")]
+        public static bool LessThanOrEqual(BigInteger/*!*/ self, int other) {
+            return self <= (BigInteger)other;
+        }
+
+        [RubyMethod("<=")]
+        public static bool LessThanOrEqual(RubyContext/*!*/ context, BigInteger/*!*/ self, double other) {
+            return ToFloat(context, self) <= other;
+        }
+
+        [RubyMethod(">")]
+        public static bool GreaterThan(BigInteger/*!*/ self, [NotNull]BigInteger/*!*/ other) {
+            return self > other;
+        }
+
+        [RubyMethod(">")]
+        public static bool GreaterThan(BigInteger/*!*/ self, int other) {
+            return self > (BigInteger)other;
+        }
+
+        [RubyMethod(">")]
+        public static bool GreaterThan(RubyContext/*!*/ context, BigInteger/*!*/ self, double other) {
+            return ToFloat(context, self) > other;
+        }
+
+        [RubyMethod(">=")]
+        public static bool GreaterThanOrEqual(BigInteger/*!*/ self, [NotNull]BigInteger/*!*/ other) {
+            return self >= other;
+        }
+
+        [RubyMethod(">=")]
+        public static bool GreaterThanOrEqual(BigInteger/*!*/ self, int other) {
+            return self >= (BigInteger)other;
+        }
+
+        [RubyMethod(">=")]
+        public static bool GreaterThanOrEqual(RubyContext/*!*/ context, BigInteger/*!*/ self, double other) {
+            return ToFloat(context, self) >= other;
+        }
+
+        #endregion
 
         #region <=>
 
