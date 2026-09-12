@@ -718,42 +718,6 @@ namespace IronRuby.Builtins {
 
         #region eql?
 
-        /// <summary>
-        /// Returns true only if other is a Bignum with the same value as self.
-        /// Contrast this with Bignum#==, which performs type conversions. 
-        /// </summary>
-        /// <returns>true if other is Bignum and self == other</returns>
-        [RubyMethod("eql?")]
-        public static bool Eql(BigInteger/*!*/ self, [NotNull]BigInteger/*!*/ other) {
-            return self == other;
-        }
-
-        /// <summary>
-        /// Returns true only if other is a Bignum with the same value as self, where other is Fixnum.
-        /// Contrast this with Bignum#==, which performs type conversions. 
-        /// </summary>
-        /// <returns>false</returns>
-        /// <remarks>
-        /// Always returns false since other is not Bignum.
-        /// This overload is necessary otherwise the int will be implicitly cast to BigInteger,
-        /// even though it should always then return false in that case since other should
-        /// be too small to be equal to self, it is just a waste of a conversion.</remarks>
-        [RubyMethod("eql?")]
-        public static bool Eql(BigInteger/*!*/ self, int other) {
-            return false;
-        }
-
-        /// <summary>
-        /// Returns true only if other is a Bignum with the same value as self, where other is not Bignum or Fixnum.
-        /// Contrast this with Bignum#==, which performs type conversions. 
-        /// </summary>
-        /// <returns>false</returns>
-        /// <remarks>Always returns false since other is not Bignum</remarks>
-        [RubyMethod("eql?")]
-        public static bool Eql(BigInteger/*!*/ self, object other) {
-            return false;
-        }
-
         #endregion
 
         #endregion
@@ -1010,24 +974,6 @@ namespace IronRuby.Builtins {
         #endregion
 
         #region coerce
-
-        /// <summary>
-        /// Attempts to coerce other to a Bignum.
-        /// </summary>
-        /// <returns>[other, self] as Bignums</returns>
-        [RubyMethod("coerce")]
-        public static RubyArray Coerce(BigInteger/*!*/ self, [NotNull]BigInteger/*!*/ other) {
-            return RubyOps.MakeArray2(other, self);
-        }
-
-        /// <summary>
-        /// Attempts to coerce other to a Bignum, where other is not Fixnum or Bignum.
-        /// </summary>
-        /// <exception cref="InvalidOperationException">For any value of other.</exception>
-        [RubyMethod("coerce")]
-        public static RubyArray Coerce(RubyContext/*!*/ context, BigInteger/*!*/ self, object other) {
-            throw RubyExceptions.CreateTypeError("can't coerce {0} to Bignum", context.GetClassDisplayName(other));
-        }
 
         #endregion
 

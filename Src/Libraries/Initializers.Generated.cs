@@ -3908,12 +3908,6 @@ namespace IronRuby.Builtins {
                 new Func<System.Int32, System.Object>(IronRuby.Builtins.ClrInteger.Abs)
             );
             
-            DefineLibraryMethod(module, "coerce", 0x51, 
-                0x00000002U, 0x00000000U, 
-                new Func<System.Numerics.BigInteger, System.Numerics.BigInteger, IronRuby.Builtins.RubyArray>(IronRuby.Builtins.ClrInteger.Coerce), 
-                new Func<IronRuby.Runtime.RubyContext, System.Numerics.BigInteger, System.Object, IronRuby.Builtins.RubyArray>(IronRuby.Builtins.ClrInteger.Coerce)
-            );
-            
             DefineLibraryMethod(module, "div", 0x51, 
                 new[] { 0x00000002U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U}, 
                 new Func<System.Numerics.BigInteger, System.Numerics.BigInteger, System.Object>(IronRuby.Builtins.ClrInteger.Divide), 
@@ -3931,13 +3925,6 @@ namespace IronRuby.Builtins {
                 new Func<IronRuby.Runtime.BinaryOpStorage, IronRuby.Runtime.BinaryOpStorage, System.Object, System.Object, System.Object>(IronRuby.Builtins.ClrInteger.DivMod), 
                 new Func<System.Int32, System.Int32, IronRuby.Builtins.RubyArray>(IronRuby.Builtins.ClrInteger.DivMod), 
                 new Func<IronRuby.Runtime.BinaryOpStorage, IronRuby.Runtime.BinaryOpStorage, System.Int32, System.Object, System.Object>(IronRuby.Builtins.ClrInteger.DivMod)
-            );
-            
-            DefineLibraryMethod(module, "eql?", 0x51, 
-                0x00000002U, 0x00000000U, 0x00000000U, 
-                new Func<System.Numerics.BigInteger, System.Numerics.BigInteger, System.Boolean>(IronRuby.Builtins.ClrInteger.Eql), 
-                new Func<System.Numerics.BigInteger, System.Int32, System.Boolean>(IronRuby.Builtins.ClrInteger.Eql), 
-                new Func<System.Numerics.BigInteger, System.Object, System.Boolean>(IronRuby.Builtins.ClrInteger.Eql)
             );
             
             DefineLibraryMethod(module, "fdiv", 0x51, 
