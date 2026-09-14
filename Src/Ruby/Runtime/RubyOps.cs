@@ -670,7 +670,7 @@ namespace IronRuby.Runtime {
             if (owner.TryGetConstant(scope.GlobalScope, name, out existing)) {
                 RubyModule module = existing.Value as RubyModule;
                 if (module == null || module.IsClass) {
-                    throw RubyExceptions.CreateTypeError(String.Format("{0} is not a module", name));
+                    throw RubyExceptions.CreateTypeError(AppendPreviousDefinition(String.Format("{0} is not a module", name), owner, name));
                 }
                 return module;
             } else {
@@ -688,7 +688,7 @@ namespace IronRuby.Runtime {
         [Emitted]
         public static RubyClass/*!*/ DefineSingletonClass(RubyScope/*!*/ scope, object obj) {
             if (!RubyUtils.HasSingletonClass(obj)) {
-                throw RubyExceptions.CreateTypeError(String.Format("no virtual class for {0}", scope.RubyContext.GetClassOf(obj).Name));
+                throw RubyExceptions.CreateTypeError("can't define singleton");
             }
             return scope.RubyContext.GetOrCreateSingletonClass(obj);
         }

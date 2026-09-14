@@ -507,7 +507,7 @@ namespace IronRuby.Runtime {
 
         public static void CheckConstantName(string name) {
             if (!Tokenizer.IsConstantName(name)) {
-                throw RubyExceptions.CreateNameError(String.Format("`{0}' is not allowed as a constant name", name));
+                throw RubyExceptions.CreateNameError(String.Format("wrong constant name {0}", name));
             }
         }
 
@@ -813,7 +813,7 @@ namespace IronRuby.Runtime {
         }
 
         internal static Exception/*!*/ CreateNotModuleException(RubyScope/*!*/ scope, object obj) {
-            return RubyExceptions.CreateTypeError(String.Format("{0} is not a class/module", scope.RubyContext.GetClassOf(obj)));
+            return RubyExceptions.CreateTypeError(String.Format("{0} is not a class/module", scope.RubyContext.Inspect(obj)));
         }
 
         public static void RequireMixins(RubyModule/*!*/ target, params RubyModule[]/*!*/ modules) {

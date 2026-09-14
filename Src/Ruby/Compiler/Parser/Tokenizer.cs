@@ -4178,8 +4178,11 @@ namespace IronRuby.Compiler {
         #region Names
 
         public static bool IsConstantName(string name) {
-            return !String.IsNullOrEmpty(name) 
-                && IsUpperLetter(name[0])
+            return !String.IsNullOrEmpty(name)
+                && (IsUpperLetter(name[0]) ||
+                    // Unicode uppercase and titlecase letters are valid initials of a constant name (MRI: rb_enc_symname_type):
+                    name[0] >= 0x80 && (Char.IsUpper(name[0]) ||
+                        CharUnicodeInfo.GetUnicodeCategory(name[0]) == UnicodeCategory.TitlecaseLetter))
                 && IsVariableName(name, 1, 1, AllowMultiByteIdentifier)
                 && IsIdentifier(name[name.Length - 1], AllowMultiByteIdentifier);
         }
