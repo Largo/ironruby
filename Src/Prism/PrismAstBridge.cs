@@ -476,12 +476,11 @@ namespace IronRuby.Prism {
                         CompoundTarget(multiWrite.Lefts, multiWrite.Rest, multiWrite.Rights), RhsFromValue(multiWrite.Value), span);
 
                 case Pm.CallOperatorWriteNode callOp:
-                    return new MemberAssignmentExpression(Expr(callOp.Receiver), callOp.ReadName, callOp.BinaryOperator,
-                        Expr(callOp.Value), span);
+                    return MemberWrite(callOp, callOp.Receiver, callOp.ReadName, callOp.BinaryOperator, callOp.Value, span);
                 case Pm.CallOrWriteNode callOr:
-                    return new MemberAssignmentExpression(Expr(callOr.Receiver), callOr.ReadName, "||", Expr(callOr.Value), span);
+                    return MemberWrite(callOr, callOr.Receiver, callOr.ReadName, "||", callOr.Value, span);
                 case Pm.CallAndWriteNode callAnd:
-                    return new MemberAssignmentExpression(Expr(callAnd.Receiver), callAnd.ReadName, "&&", Expr(callAnd.Value), span);
+                    return MemberWrite(callAnd, callAnd.Receiver, callAnd.ReadName, "&&", callAnd.Value, span);
 
                 case Pm.IndexOperatorWriteNode indexOp:
                     return IndexOperatorAssignment(Expr(indexOp.Receiver), indexOp.Arguments,
@@ -969,9 +968,32 @@ namespace IronRuby.Prism {
             var temp = CurrentScope.ResolveOrAddVariable("?safe" + _tempCounter++ + "?", span);
             var assign = new SimpleAssignmentExpression(temp, Expr(node.Receiver), null, span);
             var test = new MethodCall(assign, "nil?", null, span);
-            var invoke = new MethodCall(temp, node.Name,
-                node.Arguments != null ? BuildArguments(node.Arguments) : null, OptionalBlock(node.Block), span);
+            Expression invoke;
+            if (HasFlag(node, Pm.CallNodeFlags.AttributeWrite) && node.Name.EndsWith("=", StringComparison.Ordinal)) {
+                // recv&.foo = v  =>  the expression value is v (like any assignment), or nil if recv is nil
+                var writeArgs = ((Pm.ArgumentsNode)node.Arguments).Arguments;
+                var rhs = Expr(writeArgs[writeArgs.Length - 1]);
+                invoke = new SimpleAssignmentExpression(
+                    new AttributeAccess(temp, node.Name.TrimEnd('='), span), rhs, null, span);
+            } else {
+                invoke = new MethodCall(temp, node.Name,
+                    node.Arguments != null ? BuildArguments(node.Arguments) : null, OptionalBlock(node.Block), span);
+            }
             return new ConditionalExpression(test, Literal.Nil(span), invoke, span);
+        }
+
+        // recv.m op= value, including the safely navigated form recv&.m op= value
+        private Expression/*!*/ MemberWrite(Pm.PmNode/*!*/ node, Pm.PmNode/*!*/ receiver, string/*!*/ name,
+            string/*!*/ op, Pm.PmNode/*!*/ value, SourceSpan span) {
+            if (!HasFlag(node, Pm.CallNodeFlags.SafeNavigation)) {
+                return new MemberAssignmentExpression(Expr(receiver), name, op, Expr(value), span);
+            }
+            // recv&.m op= v  =>  (?safeN? = recv).nil? ? nil : ?safeN?.m op= v
+            var temp = CurrentScope.ResolveOrAddVariable("?safe" + _tempCounter++ + "?", span);
+            var assign = new SimpleAssignmentExpression(temp, Expr(receiver), null, span);
+            var test = new MethodCall(assign, "nil?", null, span);
+            return new ConditionalExpression(test, Literal.Nil(span),
+                new MemberAssignmentExpression(temp, name, op, Expr(value), span), span);
         }
 
         private Block OptionalBlock(Pm.PmNode block) {
