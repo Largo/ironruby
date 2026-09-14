@@ -65,7 +65,8 @@ namespace IronRuby.Compiler.Ast {
             bool hasImplicitSelf;
             if (_target != null) {
                 transformedTarget = _target.TransformRead(gen);
-                hasImplicitSelf = false;
+                // Since Ruby 2.7 calling any method with a literal self receiver ignores visibility:
+                hasImplicitSelf = _target.NodeType == NodeTypes.SelfReference;
             } else {
                 transformedTarget = gen.CurrentSelfVariable;
                 hasImplicitSelf = true;
