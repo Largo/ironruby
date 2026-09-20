@@ -690,6 +690,10 @@ namespace IronRuby.Hosting {
                         case "ObjectSpace":
                             LanguageSetup.Options["ObjectSpace"] = ScriptingRuntimeHelpers.True;
                             return;
+
+                        case "ObjectSpace-":
+                            LanguageSetup.Options["ObjectSpace"] = ScriptingRuntimeHelpers.False;
+                            return;
                     }
 
                     // -X:StdLib=dir[:dir...] names the standard library directories. They go on
@@ -881,7 +885,7 @@ namespace IronRuby.Hosting {
                 { "-profile",                    "enable support for 'pi = IronRuby::Clr.profile { block_to_profile }'" },
                 
                 { "-X:ExceptionDetail",          "enable ExceptionDetail mode" },
-                { "-X:ObjectSpace",              "let ObjectSpace.each_object find objects, not just modules (slows down Object#new)" },
+                { "-X:ObjectSpace-",             "don't record objects for ObjectSpace.each_object (speeds up Object#new; each_object then only finds modules)" },
                 { "-X:NoAdaptiveCompilation",    "disable adaptive compilation - all code will be compiled" },
                 { "-X:CompilationThreshold",     "the number of iterations before the interpreter starts compiling" },
                 { "-X:PassExceptions",           "do not catch exceptions that are unhandled by script code" },

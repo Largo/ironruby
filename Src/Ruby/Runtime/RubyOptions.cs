@@ -217,8 +217,9 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
-        /// Record every RubyObject weakly, so that ObjectSpace.each_object can find them. Off by
-        /// default: it costs a weak GC handle per object, which about triples the cost of Object#new.
+        /// Record every RubyObject weakly, so that ObjectSpace.each_object can find them. On by
+        /// default, as in MRI; costs a weak GC handle per object, which about triples the cost of
+        /// Object#new - turn it off with -X:ObjectSpace- when each_object is not needed.
         /// </summary>
         public bool ObjectSpace {
             get { return _objectSpace; }
@@ -283,7 +284,7 @@ namespace IronRuby.Runtime {
             _loadFromDisk = GetOption(options, "LoadFromDisk", false);
             _profile = GetOption(options, "Profile", false);
             _noAssemblyResolveHook = GetOption(options, "NoAssemblyResolveHook", false);
-            _objectSpace = GetOption(options, "ObjectSpace", false);
+            _objectSpace = GetOption(options, "ObjectSpace", true);
             _requirePaths = GetStringCollectionOption(options, "RequiredPaths", ';', ',');
             _hasSearchPaths = GetOption<object>(options, "SearchPaths", null) != null;
             _standardLibraryPath = GetOption(options, "StandardLibrary", (string)null);

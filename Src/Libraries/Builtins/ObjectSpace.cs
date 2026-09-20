@@ -193,10 +193,11 @@ namespace IronRuby.Builtins {
         #endregion
 
         // MRI walks its heap. The CLR cannot, so IronRuby records what each_object can find as it is
-        // created (RubyContext.ObjectSpaceModules/Objects): modules and classes, and - with
-        // -X:ObjectSpace - the instances of Ruby classes deriving from Object or BasicObject. What is
-        // not recorded - instances of the builtin types (String, Array, Exception, ...), or any object
-        // without -X:ObjectSpace - is asked for with an error rather than an empty walk, as in JRuby.
+        // created (RubyContext.ObjectSpaceModules/Objects): modules and classes, and - unless
+        // recording is turned off with -X:ObjectSpace- - the instances of Ruby classes deriving from
+        // Object or BasicObject. What is not recorded - instances of the builtin types (String,
+        // Array, Exception, ...), or any object with -X:ObjectSpace- - is asked for with an error
+        // rather than an empty walk, as in JRuby.
         [RubyMethod("each_object", RubyMethodAttributes.PublicSingleton)]
         public static Enumerator/*!*/ GetEachObjectEnumerator(RubyModule/*!*/ self, [Optional]RubyModule theModule) {
             return new Enumerator((_, block) => EachObject(block, self, theModule));
@@ -209,7 +210,7 @@ namespace IronRuby.Builtins {
             if (objects == null) {
                 if (theModule == null || !OnlyModulesAreInstances(theModule)) {
                     throw RubyExceptions.CreateRuntimeError(
-                        "each_object only supported for modules and classes unless ObjectSpace is enabled (-X:ObjectSpace)"
+                        "each_object only supported for modules and classes when object recording is disabled (-X:ObjectSpace-)"
                     );
                 }
             } else if (theModule != null && !CanFindInstances(theModule)) {

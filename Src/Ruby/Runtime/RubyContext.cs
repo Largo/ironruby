@@ -3608,10 +3608,11 @@ namespace IronRuby.Runtime {
 
         #region ObjectSpace
 
-        // What ObjectSpace.each_object can see: every module and class, and - with -X:ObjectSpace
-        // only, since a weak handle per object is not cheap - every RubyObject: the instances of Ruby
-        // classes deriving from Object/BasicObject, structs included. Instances of the builtin types
-        // (String, Array, ...) and their subclasses are never recorded.
+        // What ObjectSpace.each_object can see: every module and class, and - unless recording was
+        // turned off with -X:ObjectSpace-, since a weak handle per object is not cheap - every
+        // RubyObject: the instances of Ruby classes deriving from Object/BasicObject, structs
+        // included. Instances of the builtin types (String, Array, ...) and their subclasses are
+        // never recorded.
         internal readonly ObjectSpaceRegistry/*!*/ ObjectSpaceModules = new ObjectSpaceRegistry();
         internal ObjectSpaceRegistry ObjectSpaceObjects;
 
@@ -3620,7 +3621,7 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
-        /// Null unless objects are recorded (RubyOptions.ObjectSpace).
+        /// Null when object recording is disabled (RubyOptions.ObjectSpace, -X:ObjectSpace-).
         /// </summary>
         public List<object> GetObjectSpaceObjects() {
             var registry = ObjectSpaceObjects;
