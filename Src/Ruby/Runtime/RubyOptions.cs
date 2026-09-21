@@ -58,6 +58,7 @@ namespace IronRuby.Runtime {
         private readonly bool _hasSearchPaths;
         private readonly bool _noAssemblyResolveHook;
         private readonly bool _objectSpace;
+        private readonly bool _bbJit;
 
 #if DEBUG
         public static bool UseThreadAbortForSyncRaise;
@@ -224,6 +225,14 @@ namespace IronRuby.Runtime {
             get { return _objectSpace; }
         }
 
+        /// <summary>
+        /// Enable the lazy-basic-block-versioning JIT for `while` loops (-X:BBJIT). Off by
+        /// default; when off no BBJit code is emitted into the expression trees at all.
+        /// </summary>
+        public bool BBJit {
+            get { return _bbJit; }
+        }
+
         public string StandardLibraryPath {
             get { return _standardLibraryPath; }
         }
@@ -284,6 +293,7 @@ namespace IronRuby.Runtime {
             _profile = GetOption(options, "Profile", false);
             _noAssemblyResolveHook = GetOption(options, "NoAssemblyResolveHook", false);
             _objectSpace = GetOption(options, "ObjectSpace", false);
+            _bbJit = GetOption(options, "BBJIT", false);
             _requirePaths = GetStringCollectionOption(options, "RequiredPaths", ';', ',');
             _hasSearchPaths = GetOption<object>(options, "SearchPaths", null) != null;
             _standardLibraryPath = GetOption(options, "StandardLibrary", (string)null);

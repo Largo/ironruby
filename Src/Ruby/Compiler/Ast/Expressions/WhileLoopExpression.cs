@@ -75,6 +75,20 @@ namespace IronRuby.Compiler.Ast {
 
         // see Ruby Language.doc/Runtime/Control Flow Implementation/While-Until
         internal override MSA.Expression/*!*/ TransformRead(AstGenerator/*!*/ gen) {
+            MSA.Expression interpreted = TransformReadInterpreted(gen);
+
+            // -X:BBJIT: hand the loop to the basic-block-versioning JIT when it can lower it.
+            // Nothing below runs when the flag is off, so the tree is unchanged.
+            if (gen.Context.RubyOptions.BBJit) {
+                MSA.Expression jitted = IronRuby.Runtime.BBJit.BBJitHook.TryTransform(this, gen, interpreted);
+                if (jitted != null) {
+                    return jitted;
+                }
+            }
+            return interpreted;
+        }
+
+        private MSA.Expression/*!*/ TransformReadInterpreted(AstGenerator/*!*/ gen) {
             MSA.Expression resultVariable = gen.CurrentScope.DefineHiddenVariable("#loop-result", typeof(object));
             MSA.Expression redoVariable = gen.CurrentScope.DefineHiddenVariable("#skip-condition", typeof(bool));
             MSA.ParameterExpression unwinder;
