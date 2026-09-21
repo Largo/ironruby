@@ -54,7 +54,54 @@ namespace IronRuby.Runtime.BBJit {
             private readonly Dictionary<long, LocalBuilder> _pool = new Dictionary<long, LocalBuilder>();
             private readonly List<KeyValuePair<Label, ExitState>> _exits = new List<KeyValuePair<Label, ExitState>>();
 
-            public sealed class ExitState { public int Block, Pc; public Slot[] Snapshot; }
+            public sealed class ExitState { public int Block, Pc; public Slot[] Snapshot; public byte[] Tags; }
+
+            // ---- register allocation (merged regions only) ----
+            // Promotes every frame slot to an IL local, so the .NET JIT can keep the loop's
+            // Ruby locals in machine registers.  Only possible when the whole loop is one
+            // method: with a method per block the frame has to be memory, because the
+            // successor block is a different method.
+            public bool RegAlloc;
+            public LocalBuilder[,] Reg;       // [slot, ty]
+
+            public LocalBuilder RegOf(int slot, Ty ty) {
+                var l = Reg[slot, (int)ty];
+                if (l == null) { l = IL.DeclareLocal(ClrType(ty)); Reg[slot, (int)ty] = l; }
+                return l;
+            }
+
+            /// <summary>Loads every promoted slot from the frame at region entry.</summary>
+            public void EmitRegLoad(int slots) {
+                for (int k = 0; k < slots; k++) {
+                    var ty = (Ty)Tag[k];
+                    switch (ty) {
+                        case Ty.Int: IL.Emit(OpCodes.Ldloc, LI); EmitI4(k); IL.Emit(OpCodes.Ldelem_I4); break;
+                        case Ty.Dbl: IL.Emit(OpCodes.Ldloc, LD); EmitI4(k); IL.Emit(OpCodes.Ldelem_R8); break;
+                        default: IL.Emit(OpCodes.Ldloc, LO); EmitI4(k); IL.Emit(OpCodes.Ldelem_Ref); ty = Ty.Obj; break;
+                    }
+                    IL.Emit(OpCodes.Stloc, RegOf(k, ty));
+                }
+            }
+
+            /// <summary>Writes every promoted slot back into the frame, with its tag.</summary>
+            public void EmitRegFlush(byte[] tags) {
+                for (int k = 0; k < tags.Length; k++) {
+                    var ty = (Ty)tags[k];
+                    switch (ty) {
+                        case Ty.Int:
+                            IL.Emit(OpCodes.Ldloc, LI); EmitI4(k); IL.Emit(OpCodes.Ldloc, RegOf(k, Ty.Int)); IL.Emit(OpCodes.Stelem_I4);
+                            break;
+                        case Ty.Dbl:
+                            IL.Emit(OpCodes.Ldloc, LD); EmitI4(k); IL.Emit(OpCodes.Ldloc, RegOf(k, Ty.Dbl)); IL.Emit(OpCodes.Stelem_R8);
+                            break;
+                        default:
+                            IL.Emit(OpCodes.Ldloc, LO); EmitI4(k); IL.Emit(OpCodes.Ldloc, RegOf(k, Ty.Obj)); IL.Emit(OpCodes.Stelem_Ref);
+                            ty = Ty.Obj;
+                            break;
+                    }
+                    IL.Emit(OpCodes.Ldloc, LT); EmitI4(k); EmitI4((int)ty); IL.Emit(OpCodes.Stelem_I1);
+                }
+            }
 
             public LocalBuilder Temp(int depth, Ty ty) {
                 long key = ((long)depth << 8) | (byte)ty;
@@ -103,6 +150,7 @@ namespace IronRuby.Runtime.BBJit {
             }
 
             public void SetTag(int slot, Ty ty) {
+                if (RegAlloc) { Tag[slot] = (byte)ty; return; }
                 if (Tag[slot] == (byte)ty) return;
                 IL.Emit(OpCodes.Ldloc, LT);
                 EmitI4(slot);
@@ -157,7 +205,7 @@ namespace IronRuby.Runtime.BBJit {
             public Label SideExit(int block, int pc) {
                 var lbl = IL.DefineLabel();
                 _exits.Add(new KeyValuePair<Label, ExitState>(lbl,
-                    new ExitState { Block = block, Pc = pc, Snapshot = Stack.ToArray() }));
+                    new ExitState { Block = block, Pc = pc, Snapshot = Stack.ToArray(), Tags = (byte[])Tag.Clone() }));
                 return lbl;
             }
 
@@ -165,6 +213,7 @@ namespace IronRuby.Runtime.BBJit {
                 foreach (var kv in _exits) {
                     IL.MarkLabel(kv.Key);
                     var st = kv.Value;
+                    if (RegAlloc) EmitRegFlush(st.Tags);
                     var stackField = IL.DeclareLocal(typeof(object[]));
                     IL.Emit(OpCodes.Ldarg_1);
                     IL.Emit(OpCodes.Ldfld, BBFrame.StackField);
@@ -230,8 +279,15 @@ namespace IronRuby.Runtime.BBJit {
             var dm = new DynamicMethod(
                 "region" + entryBlock, typeof(int), new[] { typeof(object), typeof(BBFrame) },
                 typeof(BBFrame).Module, true);
-            var e = new Emitter { Plan = plan, IL = dm.GetILGenerator(), RegionMode = true, Tag = entry[entryBlock] };
+            var e = new Emitter {
+                Plan = plan, IL = dm.GetILGenerator(), RegionMode = true,
+                Tag = (byte[])entry[entryBlock].Clone(), RegAlloc = BBJit.RegAlloc,
+            };
             EmitPrologue(e);
+            if (e.RegAlloc) {
+                e.Reg = new LocalBuilder[plan.LocalCount, 4];
+                e.EmitRegLoad(plan.LocalCount);
+            }
             e.BlockLabels = new Label[n];
             for (int i = 0; i < n; i++) e.BlockLabels[i] = e.IL.DefineLabel();
 
@@ -335,6 +391,12 @@ namespace IronRuby.Runtime.BBJit {
                 switch (ins.Op) {
                     case Op.LoadLocal: {
                         int k = ins.A;
+                        if (e.RegAlloc) {
+                            var ty = (Ty)e.Tag[k];
+                            il.Emit(OpCodes.Ldloc, e.RegOf(k, ty));
+                            e.Push(ty);
+                            break;
+                        }
                         switch ((Ty)e.Tag[k]) {
                             case Ty.Int: il.Emit(OpCodes.Ldloc, e.LI); e.EmitI4(k); il.Emit(OpCodes.Ldelem_I4); e.Push(Ty.Int); break;
                             case Ty.Dbl: il.Emit(OpCodes.Ldloc, e.LD); e.EmitI4(k); il.Emit(OpCodes.Ldelem_R8); e.Push(Ty.Dbl); break;
@@ -345,6 +407,13 @@ namespace IronRuby.Runtime.BBJit {
                     case Op.StoreLocal: {
                         int k = ins.A;
                         var s = e.PopSlot();
+                        if (e.RegAlloc) {
+                            var ty = s.Ty == Ty.Bool ? Ty.Obj : s.Ty;
+                            if (s.Ty == Ty.Bool) e.LoadBoxed(s); else e.Load(s);
+                            il.Emit(OpCodes.Stloc, e.RegOf(k, ty));
+                            e.Tag[k] = (byte)ty;
+                            break;
+                        }
                         switch (s.Ty) {
                             case Ty.Int:
                                 il.Emit(OpCodes.Ldloc, e.LI); e.EmitI4(k); e.Load(s); il.Emit(OpCodes.Stelem_I4);
@@ -417,7 +486,10 @@ namespace IronRuby.Runtime.BBJit {
                         break;
                     }
 
-                    case Op.Ret: e.EmitExitLoop(); return true;
+                    case Op.Ret:
+                        if (e.RegAlloc) e.EmitRegFlush(e.Tag);
+                        e.EmitExitLoop();
+                        return true;
                 }
             }
             return false;    // a block must end in a terminator

@@ -82,6 +82,10 @@ namespace IronRuby.Runtime.BBJit {
         internal static readonly int MaxVersions = EnvInt("IR_BBJIT_MAXVER", 4);
         internal static readonly bool MergeMode = Environment.GetEnvironmentVariable("IR_BBJIT_MERGE") == "1";
         internal static readonly bool Stats = Environment.GetEnvironmentVariable("IR_BBJIT_STATS") == "1";
+        // Promote the loop's locals to IL locals inside a merged region. Only meaningful
+        // with IR_BBJIT_MERGE=1: a per-block version cannot keep state out of memory,
+        // because its successor is a different method.
+        internal static readonly bool RegAlloc = Environment.GetEnvironmentVariable("IR_BBJIT_REGALLOC") == "1";
         internal static readonly bool NoCompile = Environment.GetEnvironmentVariable("IR_BBJIT_NOCOMPILE") == "1";
 
         private static int EnvInt(string name, int dflt) {
