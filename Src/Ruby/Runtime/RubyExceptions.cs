@@ -786,6 +786,62 @@ namespace IronRuby.Runtime {
             return new DirectoryIsError(path);
         }
 
+        /// <summary>
+        /// The Errno exception for an errno number, as SystemCallError.new(path, errno) makes it:
+        /// most Errno classes are defined in Ruby (Errno::ERRNO_CLASSES), not in this assembly.
+        /// </summary>
+        public static Exception/*!*/ CreateErrnoError(RubyContext/*!*/ context, int errno, string path) {
+            object systemCallError;
+            if (context.ObjectClass.TryGetConstant(null, "SystemCallError", out systemCallError)) {
+                var site = CallSite<Func<CallSite, object, object, object, object>>.Create(
+                    RubyCallAction.Make(context, "new", RubyCallSignature.WithImplicitSelf(2))
+                );
+                var result = site.Target(site, systemCallError, (path != null) ? context.EncodePath(path) : null, errno) as Exception;
+                if (result != null) {
+                    return result;
+                }
+            }
+            return new ExternalException(path, errno);
+        }
+
+        /// <summary>
+        /// On Unix .NET reports an errno it has no exception type for as a plain IOException with
+        /// the raw errno in HResult - ELOOP, ENOSPC, EROFS, EMFILE and the like. Ruby raises the
+        /// matching Errno class, where the IOException itself would surface as IOError. Anything
+        /// else is answered as it is.
+        /// </summary>
+        public static Exception/*!*/ TranslateIOException(RubyContext/*!*/ context, IOException/*!*/ e, string path) {
+            int errno = e.HResult;
+            if (e.GetType() == typeof(IOException) && errno > 0 && errno < 4096 && Path.DirectorySeparatorChar == '/') {
+                return CreateErrnoError(context, errno, path);
+            }
+            return e;
+        }
+
+        /// <summary>
+        /// .NET throws DirectoryNotFoundException both when a directory on the way to a path is
+        /// missing (ENOENT) and when one of them is not a directory at all (ENOTDIR). The nearest
+        /// ancestor that exists tells the two apart.
+        /// </summary>
+        public static bool IsNotADirectoryPath(string/*!*/ path) {
+            try {
+                string dir = Path.GetDirectoryName(Path.GetFullPath(path));
+                while (!String.IsNullOrEmpty(dir)) {
+                    if (Directory.Exists(dir)) {
+                        return false;
+                    }
+                    if (File.Exists(dir)) {
+                        return true;
+                    }
+                    dir = Path.GetDirectoryName(dir);
+                }
+            } catch (Exception e) when (e is IOException || e is ArgumentException || e is UnauthorizedAccessException ||
+                e is NotSupportedException || e is SecurityException) {
+                // cannot tell: say ENOENT, as before
+            }
+            return false;
+        }
+
         #endregion
     }
 }

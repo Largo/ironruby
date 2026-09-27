@@ -44,6 +44,7 @@ namespace IronRuby.Builtins {
         }
 
         private const int ENXIO = 6;
+        private const int ENAMETOOLONG = 36;
 
         public static Stream/*!*/ OpenFileStream(RubyContext/*!*/ context, string/*!*/ path, IOMode mode) {
             ContractUtils.RequiresNotNull(path, "path");
@@ -86,9 +87,13 @@ namespace IronRuby.Builtins {
                     throw RubyExceptions.CreateENOENT(String.Format("No such file or directory - {0}", path));
 #if FEATURE_FILESYSTEM
                 } catch (DirectoryNotFoundException e) {
+                    // "/etc/passwd/x" is ENOTDIR, "/nonexistent/x" ENOENT; .NET says the same for both
+                    if (RubyExceptions.IsNotADirectoryPath(path)) {
+                        throw new DirectoryNotFoundException("Not a directory - " + path, e);
+                    }
                     throw RubyExceptions.CreateENOENT(e.Message, e);
-                } catch (PathTooLongException e) {
-                    throw RubyExceptions.CreateENOENT(e.Message, e);
+                } catch (PathTooLongException) {
+                    throw RubyExceptions.CreateErrnoError(context, ENAMETOOLONG, path);
 #endif
                 } catch (IOException e) {
                     if ((mode & IOMode.ErrorIfExists) != 0) {
@@ -100,6 +105,11 @@ namespace IronRuby.Builtins {
                     // a bare IOException would have surfaced as IOError.
                     if (e.HResult == ENXIO && System.IO.Path.DirectorySeparatorChar == '/') {
                         throw RubyExceptions.CreateENXIO(path);
+                    }
+                    // any other errno .NET has no type for: ELOOP for a symlink loop, EMFILE, ...
+                    Exception errnoError = RubyExceptions.TranslateIOException(context, e, path);
+                    if (errnoError != e) {
+                        throw errnoError;
                     }
                     throw;
                 } catch (UnauthorizedAccessException) {

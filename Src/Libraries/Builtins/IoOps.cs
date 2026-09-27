@@ -1605,7 +1605,7 @@ namespace IronRuby.Builtins {
                 }
                 return bytesWritten;
             } catch (IOException e) {
-                throw signalOnPipeError ? TranslateWriteError(e, self) : TranslateStreamError(e);
+                throw signalOnPipeError ? TranslateWriteError(e, self) : TranslateStreamError(e, self.Context);
             }
         }
 
@@ -1633,7 +1633,7 @@ namespace IronRuby.Builtins {
                 try {
                     written = pipe.WriteOnce(val.ToByteArray(), 0, count);
                 } catch (IOException e) {
-                    throw TranslateStreamError(e);
+                    throw TranslateStreamError(e, self.Context);
                 }
                 if (written < 0) {
                     throw NonBlockingError(self.Context, false, "write would block");
@@ -1696,7 +1696,7 @@ namespace IronRuby.Builtins {
             try {
                 written = pipe.WriteNonBlocking(val.ToByteArray(), 0, count);
             } catch (IOException e) {
-                throw TranslateStreamError(e);
+                throw TranslateStreamError(e, io.Context);
             }
             if (written < 0) {
                 throw NonBlockingError(io.Context, false, "write would block");
@@ -1728,11 +1728,12 @@ namespace IronRuby.Builtins {
                     return signal;
                 }
             }
-            return TranslateStreamError(e);
+            return TranslateStreamError(e, io.Context);
         }
 
-        private static Exception/*!*/ TranslateStreamError(IOException/*!*/ e) {
-            return e.HResult == DescriptorStream.EPIPE ? new Errno.PipeError() : (Exception)e;
+        // ENOSPC on a full disk, EIO, ... - MRI names the errno, a bare IOException would be IOError
+        private static Exception/*!*/ TranslateStreamError(IOException/*!*/ e, RubyContext/*!*/ context) {
+            return e.HResult == DescriptorStream.EPIPE ? new Errno.PipeError() : RubyExceptions.TranslateIOException(context, e, null);
         }
 
         [RubyMethod("write_nonblock")]

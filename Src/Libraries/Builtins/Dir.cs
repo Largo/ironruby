@@ -442,6 +442,9 @@ namespace IronRuby.Builtins {
 
             string containingDir = platform.GetDirectoryName(strDir);
             if (!String.IsNullOrEmpty(containingDir) && !platform.DirectoryExists(containingDir)) {
+                if (platform.FileExists(containingDir) || RubyExceptions.IsNotADirectoryPath(containingDir)) {
+                    throw new DirectoryNotFoundException("Not a directory - " + strDir);
+                }
                 throw RubyExceptions.CreateENOENT("No such file or directory - {0}", containingDir);
             }
                 
@@ -755,6 +758,17 @@ namespace IronRuby.Builtins {
             return defaultResult;
         }
 
+        /// <summary>
+        /// A path that is not there: ENOTDIR when it, or a directory on the way to it, is
+        /// something other than a directory (Dir.chdir("/etc/passwd")), ENOENT otherwise.
+        /// </summary>
+        private static Exception/*!*/ NotFoundError(string/*!*/ path) {
+            if (File.Exists(path) || RubyExceptions.IsNotADirectoryPath(path)) {
+                return new DirectoryNotFoundException("Not a directory - " + path);
+            }
+            return RubyExceptions.CreateENOENT("No such file or directory - {0}", path);
+        }
+
         // TODO: to match the C-Ruby exception
         private static Exception ToRubyException(Exception/*!*/ ex, string path, DirectoryOperation op) {
             Assert.NotNull(ex);
@@ -766,12 +780,12 @@ namespace IronRuby.Builtins {
                     // .NET reports a missing directory as DirectoryNotFoundException, which
                     // IronRuby's Errno table maps to ENOTDIR; MRI's chdir says ENOENT.
                     if (ex is DirectoryNotFoundException || ex is FileNotFoundException) {
-                        return RubyExceptions.CreateENOENT("No such file or directory - {0}", path);
+                        return NotFoundError(path);
                     }
                     return RubyExceptions.CreateEINVAL(path);
 
                 case DirectoryOperation.Open:
-                    return RubyExceptions.CreateENOENT("No such file or directory - {0}", path);
+                    return NotFoundError(path);
 
                 case DirectoryOperation.Delete:
                     if (ex is ArgumentException) {
