@@ -271,7 +271,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
                     if (NativeStructs.IsStruct(self._returnType)) {
                         return NativeStructs.ToBytes(NativeStructs.Get(self._returnType), result);
                     }
-                    return NativeCall.ToLong(result);
+                    return NativeCall.ToLong(result, self._returnType);
                 } catch (Exception e) {
                     if (async) {
                         ReportAsyncCallbackError(self._context, e);

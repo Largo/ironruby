@@ -300,7 +300,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
                             }
                             converted[i] = NativeStructs.ToBytes(NativeStructs.Get(type), value);
                         } else {
-                            converted[i] = NativeCall.ToLong(values[i]);
+                            converted[i] = NativeCall.ToLong(values[i], type);
                         }
                     }
 

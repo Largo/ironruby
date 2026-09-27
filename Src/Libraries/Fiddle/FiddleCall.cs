@@ -15,6 +15,9 @@
  * chosen unmanaged calling convention, and boxes whatever comes back.  The
  * thunk is cached per signature, so a Function called in a loop emits nothing
  * after the first call, and two Functions with the same signature share one.
+ * A struct passed or returned by value is a value type built at run time for
+ * its layout (FiddleStruct.cs), and a variadic call with doubles among its
+ * variadic arguments may call through a stub instead (FiddleVariadic.cs).
  *
  * The one thing a calli cannot do is errno.  Since .NET 6 the runtime saves the
  * thread's system error before a managed-to-native transition and restores it
@@ -348,11 +351,32 @@ namespace IronRuby.StandardLibrary.Fiddle {
             }
 
             internal static long ToLong(object value) {
+                return ToLong(value, FiddleType.VoidP);
+            }
+
+            /// <summary>
+            /// An integer argument (or callback result) of fiddle type <paramref name="type"/>
+            /// as the Int64 the thunk narrows.  A Bignum has to fit the C type's range, as
+            /// CRuby's NUM2LONG/NUM2ULONG require: an unsigned type takes up to 2**64-1
+            /// (passed as the same bits), and anything else is a RangeError rather than the
+            /// CLR's OverflowException.
+            /// </summary>
+            internal static long ToLong(object value, int type) {
                 if (value is int) {
                     return (int)value;
                 }
                 if (value is BigInteger) {
-                    return (long)(BigInteger)value;
+                    var big = (BigInteger)value;
+                    if (big >= long.MinValue && big <= long.MaxValue) {
+                        return (long)big;
+                    }
+                    bool unsigned = IsUnsigned(type);
+                    if (unsigned && big.Sign > 0 && big <= ulong.MaxValue) {
+                        return unchecked((long)(ulong)big);
+                    }
+                    bool longLong = type == FiddleType.LongLong || type == -FiddleType.LongLong;
+                    throw RubyExceptions.CreateRangeError(String.Format("bignum too big to convert into '{0}{1}'",
+                        unsigned ? "unsigned " : "", longLong ? "long long" : "long"));
                 }
                 if (value is long) {
                     return (long)value;
