@@ -240,11 +240,84 @@ namespace IronRuby.Runtime.Jit {
             return a / b;
         }
 
-        /// <summary>Ruby Float#% takes the sign of the divisor (IEEE remainder does not).</summary>
+        /// <summary>
+        /// Ruby Float#% takes the sign of the divisor (IEEE remainder does not), and a zero
+        /// divisor raises ZeroDivisionError rather than giving NaN - so it deopts, and the generic
+        /// body raises it.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double ModDouble(double a, double b) {
+            if (b == 0.0) { throw DeoptSignal(); }
             double m = a % b;
             if (m != 0.0 && ((m < 0.0) != (b < 0.0))) { m += b; }
             return m;
+        }
+
+        /// <summary>
+        /// Integer &lt;=&gt; Float, exactly: a long beyond 2^53 does not convert to a double without
+        /// rounding, so comparing the converted value would call 2**53 + 1 equal to 2.0**53, which
+        /// Ruby does not. -1, 0 or 1 as a is less than, equal to or greater than b; 2 when b is
+        /// NaN, which compares false every way but !=.
+        /// </summary>
+        public static int CompareLongDouble(long a, double b) {
+            if (Double.IsNaN(b)) { return 2; }
+            if (b >= 9223372036854775808.0) { return -1; }      // 2^63: above every long
+            if (b < -9223372036854775808.0) { return 1; }       // below -2^63
+            // -2^63 <= b < 2^63, so its integral part is a long, exactly.
+            double t = Math.Truncate(b);
+            long bl = (long)t;
+            if (a < bl) { return -1; }
+            if (a > bl) { return 1; }
+            double frac = b - t;
+            return (frac > 0.0) ? -1 : (frac < 0.0) ? 1 : 0;
+        }
+
+        // ---- shifts ----------------------------------------------------------------------
+        // Integer#<< and #>>: a negative count shifts the other way, a left shift that outgrows
+        // an Int64 is a Bignum (deopt), a right shift is a floor division by 2**n.
+
+        public static long ShiftLeftLong(long a, long n) {
+            if (n < 0) {
+                if (n == Int64.MinValue) { throw DeoptSignal(); }
+                return ShiftRightLong(a, -n);
+            }
+            if (a == 0) { return 0; }
+            if (n >= 63) { throw DeoptSignal(); }
+            long r = a << (int)n;
+            if ((r >> (int)n) != a) { throw DeoptSignal(); }
+            return r;
+        }
+
+        public static long ShiftRightLong(long a, long n) {
+            if (n < 0) {
+                if (n == Int64.MinValue) { throw DeoptSignal(); }
+                return ShiftLeftLong(a, -n);
+            }
+            if (n >= 64) { return (a < 0) ? -1 : 0; }
+            return a >> (int)n;
+        }
+
+        /// <summary>Integer#-@ on an Int64: only Int64.MinValue has no negation that fits.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static long NegateLong(long a) {
+            if (a == Int64.MinValue) { throw DeoptSignal(); }
+            return -a;
+        }
+
+        // ---- Ruby truthiness and object state --------------------------------------------
+
+        public static bool IsTruthy(object obj) {
+            return (obj is bool) ? (bool)obj : obj != null;
+        }
+
+        /// <summary>
+        /// A body or loop that writes self's instance variables is only entered while self is not
+        /// frozen: the write would raise FrozenError from inside the typed code, where neither the
+        /// backtrace nor, for a loop, the locals would be what the generic code shows. Nothing in
+        /// a typed body can freeze self, so one check on the way in is enough.
+        /// </summary>
+        public static bool IsFrozen(RubyContext/*!*/ context, object self) {
+            return context.IsObjectFrozen(self);
         }
 
         public static double PowDouble(double a, double b) {
@@ -340,6 +413,21 @@ namespace IronRuby.Runtime.Jit {
 
         public static object SetIVar(RubyContext/*!*/ context, object self, object value, InstanceVariableSite/*!*/ site) {
             return RubyOps.WriteInstanceVariable(context, self, value, site);
+        }
+
+        // ---- backtraces ------------------------------------------------------------------
+
+        /// <summary>
+        /// A frame of JIT-generated code: a specialized method's entry ("jitentry$"), its typed
+        /// body ("jit$"), an outlined loop ("osrjit$") - dynamic methods, with no declaring type.
+        /// The Ruby backtrace leaves them out, as it leaves out the DLR's own rule frames.
+        /// </summary>
+        internal static bool IsJitFrame(MethodBase/*!*/ method) {
+            if (method.DeclaringType != null) { return false; }
+            string name = method.Name;
+            return name.StartsWith("jit$", StringComparison.Ordinal)
+                || name.StartsWith("jitentry$", StringComparison.Ordinal)
+                || name.StartsWith("osrjit$", StringComparison.Ordinal);
         }
 
         // ---- reflection handles the compiler emits ---------------------------------------

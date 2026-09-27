@@ -56,6 +56,21 @@ namespace IronRuby.Runtime.Jit {
         internal JT[]/*!*/ ParameterTypes;
         internal bool CanDeopt;
         internal bool EmittedSelfCall;
+        /// <summary>The body relies on self's class: a self-call, or an inlined attribute reader.</summary>
+        internal bool RequiresReceiverClass;
+        /// <summary>The body writes self's instance variables: enter it only while self is not frozen.</summary>
+        internal bool RequiresUnfrozenSelf;
+    }
+
+    /// <summary>The result of specializing one `while' loop.</summary>
+    internal sealed class JitLoopCode {
+        internal MSA.Expression/*!*/ Body;
+        internal List<JitLoopSlot>/*!*/ Slots;
+        /// <summary>The body's self; the entry assigns it when the body refers to it.</summary>
+        internal MSA.ParameterExpression/*!*/ Self;
+        /// <summary>Non-null when the body relies on self's class: the entry insists on this one.</summary>
+        internal RubyClass ReceiverClass;
+        internal bool RequiresUnfrozenSelf;
     }
 
     internal sealed class JitCompiler {
@@ -84,12 +99,53 @@ namespace IronRuby.Runtime.Jit {
         private JT _selfReturn;
         private Type _selfDelegateType;
 
-        // _pure: nothing in the body is observable part way through, so a deopt may restart it.
-        // _canDeopt: the body contains an operation that can signal a deopt.
-        private bool _pure = true;
+        // Deopts and effects. A deopt restarts the generic code from the top of the restart
+        // region - the method body, or the current iteration of an outlined loop - so it must
+        // not come after anything observable that the region already did: an effect (an ivar
+        // write) followed, in evaluation order, by an operation that can deopt would happen
+        // twice. The emitter meets nodes in evaluation order, so this is tracked as it goes:
+        //   _canDeopt:   the body contains an operation that can signal a deopt.
+        //   _effects:    the body contains an effect.
+        //   _effectSeen: an effect may already have happened on some path to the point being
+        //                emitted, within the current restart region.
+        // NoteDeopt and NoteEffect keep them; a deopt with _effectSeen up is a bailout. Loops,
+        // whose next iteration comes after this one's effects, are handled in EmitWhile.
         private bool _canDeopt;
+        private bool _effects;
+        private bool _effectSeen;
+        private int _deoptPoints, _effectPoints;
         private bool _selfCall;
         private int _nodes;
+
+        // The receiver the body is being compiled for: in a method, the class the profiler saw
+        // (null when it saw more than one) and the object of the call that turned it hot; in a
+        // loop, self itself. The sample is only a type profile - the current values of self's
+        // instance variables - and every use of it is guarded.
+        private RubyClass _receiverClass;
+        private object _sampleSelf;
+        private bool _hasSampleSelf;
+
+        // _classGuard: the code relies on self's class (a self-call, an inlined attribute), so
+        // the entry pins it. _selfWrites: it writes self's instance variables, so the entry
+        // insists that self is not frozen.
+        private bool _classGuard;
+        private bool _selfWrites;
+
+        // `i += 1' statements that cannot overflow: the loop test just established i < n for an
+        // Int32 n, and nothing in between assigned i (see FindSafeIncrements).
+        private HashSet<RExpr> _safeIncrements;
+
+        private void NoteDeopt() {
+            _canDeopt = true;
+            _deoptPoints++;
+            if (_effectSeen) { throw Bail("an operation that can deopt after an effect"); }
+        }
+
+        private void NoteEffect() {
+            _effects = true;
+            _effectPoints++;
+            _effectSeen = true;
+        }
 
         // Explicit `return'. The label is created on the first one met, typed by the return type
         // the round is compiling under (_selfReturn); _returnUnion is what the values actually
@@ -109,12 +165,16 @@ namespace IronRuby.Runtime.Jit {
             return JitBailout.Instance;
         }
 
-        private JitCompiler(MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, JT[]/*!*/ paramTypes) {
+        private JitCompiler(MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, JT[]/*!*/ paramTypes,
+            RubyClass receiverClass, object sampleSelf) {
             _ast = ast;
             _context = context;
             _paramTypes = paramTypes;
             _scopeDepth = ast.DefinedScope.Depth;
             _self = Ast.Parameter(typeof(object), "#self");
+            _receiverClass = receiverClass;
+            _sampleSelf = sampleSelf;
+            _hasSampleSelf = (receiverClass != null);
             PushScope();
 
             var mandatory = ast.Parameters.Mandatory;
@@ -141,7 +201,7 @@ namespace IronRuby.Runtime.Jit {
         private MSA.LabelTarget _breakLabel, _continueLabel;
 
         private JitCompiler(WhileLoopExpression/*!*/ loop, RubyContext/*!*/ context, int scopeDepth,
-            Func<LocalVariable, JT, JitLoopSlot>/*!*/ bindSlot) {
+            Func<LocalVariable, JT, JitLoopSlot>/*!*/ bindSlot, bool hasSelf, object self) {
             _ast = null;
             _loop = loop;
             _context = context;
@@ -151,36 +211,45 @@ namespace IronRuby.Runtime.Jit {
             _paramTypes = new JT[0];
             _paramNames = new string[0];
             _self = Ast.Parameter(typeof(object), "#self");
+            // A running loop's self is the one object it will ever have: it is the receiver
+            // class and the profile both, and the entry pins it (JitLoopCode.ReceiverClass).
+            _hasSampleSelf = hasSelf;
+            _sampleSelf = self;
+            _receiverClass = hasSelf ? JitRuntime.ClassOf(context, self) : null;
             PushScope();
         }
 
         /// <summary>
         /// Emits a typed body for one `while' loop. The slots it bound - the scope locals it
-        /// touched, and the type each of them held when the loop turned hot - come back in
-        /// <paramref name="slots"/>; the caller loads and stores them.
+        /// touched, and the type each of them held when the loop turned hot - come back in the
+        /// result; the caller loads and stores them, and binds Self when the body uses self.
         /// </summary>
-        internal static MSA.Expression TryCompileLoop(WhileLoopExpression/*!*/ loop, RubyContext/*!*/ context,
-            int scopeDepth, Func<LocalVariable, JT, JitLoopSlot>/*!*/ bindSlot, out List<JitLoopSlot> slots, out bool canDeopt) {
+        internal static JitLoopCode TryCompileLoop(WhileLoopExpression/*!*/ loop, RubyContext/*!*/ context,
+            int scopeDepth, Func<LocalVariable, JT, JitLoopSlot>/*!*/ bindSlot, bool hasSelf, object self) {
 
-            slots = null;
-            canDeopt = false;
-            var c = new JitCompiler(loop, context, scopeDepth, bindSlot);
+            var c = new JitCompiler(loop, context, scopeDepth, bindSlot, hasSelf, self);
             MSA.Expression body;
             try {
                 JT type;
                 body = c.EmitWhile(loop, out type);
             } catch (JitBailout) {
+                if (Osr.OsrLoopSite.Verbose) {
+                    Console.Error.WriteLine("[osr]   rejected: {0}", c._bailReason ?? "unsupported construct");
+                }
                 return null;
             }
             // A deopt restores the locals to what they were at the top of the iteration and
-            // hands the loop back, so the iteration is re-run: it must not have been observable.
-            if (c._canDeopt && !c._pure) { return null; }
-            slots = c._slots;
-            // the back-edge safe point hands the loop back through the deopt
-            // catch, so the catch is always needed - but it fires at the top of an iteration,
-            // before anything observable, so it does not make an impure body unspecializable.
-            canDeopt = true;
-            return body;
+            // hands the loop back, so the iteration is re-run: NoteDeopt made sure nothing
+            // observable comes before a deopt within one. The back-edge safe point hands the loop
+            // back through the same catch, so the catch is always needed - but it fires at the
+            // top of an iteration, before anything observable.
+            return new JitLoopCode {
+                Body = body,
+                Slots = c._slots,
+                Self = c._self,
+                ReceiverClass = c._classGuard ? c._receiverClass : null,
+                RequiresUnfrozenSelf = c._selfWrites,
+            };
         }
 
         /// <summary>The key a local is looked up under: names repeat across lexical depths.</summary>
@@ -195,7 +264,7 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         private bool BindLoopLocal(LocalVariable/*!*/ local, JT hint, out MSA.ParameterExpression p, out JT type) {
             var slot = _bindSlot(local, hint);
-            if (slot == null) { p = null; type = JT.None; throw JitBailout.Instance; }
+            if (slot == null) { p = null; type = JT.None; throw Bail("local " + local.Name + " holds nothing a typed slot can carry"); }
             _slots.Add(slot);
             _slotByVariable.Add(slot.Variable, slot);
             _vars[0].Add(Key(local), slot.Variable);
@@ -219,7 +288,7 @@ namespace IronRuby.Runtime.Jit {
         private MSA.Expression/*!*/ LoadLoopSlot(MSA.ParameterExpression/*!*/ p) {
             JitLoopSlot slot;
             if (_loop != null && _slotByVariable.TryGetValue(p, out slot) && slot.Assigned != null) {
-                _canDeopt = true;
+                NoteDeopt();
                 return Ast.Block(p.Type,
                     Ast.IfThen(Ast.Not(slot.Assigned), Ast.Throw(Ast.Call(JitRuntime.M("OsrUnsetSlot")))),
                     p
@@ -228,10 +297,14 @@ namespace IronRuby.Runtime.Jit {
             return p;
         }
 
-        /// <summary>The store into such a slot, which is what puts its flag up.</summary>
+        /// <summary>
+        /// A store into a slot. It marks the slot written - only those are snapshotted and go
+        /// home on the way out - and puts up the flag of a write-first slot.
+        /// </summary>
         private MSA.Expression/*!*/ StoreLoopSlot(MSA.ParameterExpression/*!*/ p, MSA.Expression/*!*/ rhs) {
             JitLoopSlot slot;
-            if (_slotByVariable.TryGetValue(p, out slot) && slot.Assigned != null) {
+            if (_slotByVariable.TryGetValue(p, out slot)) { slot.Written = true; }
+            if (slot != null && slot.Assigned != null) {
                 // The flag goes up after the right hand side has run, not before: `x += 1'
                 // reads x, and that read has to still see the slot as unwritten.
                 return Ast.Block(p.Type, Ast.Assign(p, rhs), Ast.Assign(slot.Assigned, Ast.Constant(true)), p);
@@ -301,14 +374,15 @@ namespace IronRuby.Runtime.Jit {
         /// Compiles a typed body for the given parameter types. Returns null when the method
         /// cannot be specialized.
         /// </summary>
-        internal static JitCode TryCompile(MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, JT[]/*!*/ paramTypes) {
+        internal static JitCode TryCompile(MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, JT[]/*!*/ paramTypes,
+            RubyClass receiverClass, object sampleSelf) {
             // The self-recursive call needs the method's return type before the body has been
             // typed. Guess, compile, and re-run once if the guess was wrong.
             // Rounds: each retry widens the guess (Int -> Lng -> Dbl/Obj), so the lattice bounds
             // how many there can be; a guess that does not settle is rejected.
             JT guess = JT.None;
             for (int round = 0; round < 5; round++) {
-                var c = new JitCompiler(ast, context, paramTypes);
+                var c = new JitCompiler(ast, context, paramTypes, receiverClass, sampleSelf);
                 c._firstRound = (guess == JT.None);
                 c._selfReturn = c._firstRound ? JT.Int : guess;
                 c._selfDelegateType = DelegateType(paramTypes, c._selfReturn);
@@ -348,8 +422,16 @@ namespace IronRuby.Runtime.Jit {
                 actual = result;
 
                 // A body that can deopt mid-flight is only safe to restart if nothing it has
-                // already done is observable.
-                if (c._canDeopt && !c._pure) { return null; }
+                // already done is observable. NoteDeopt saw to that within one invocation; a
+                // self-call is the one thing it cannot see through, since the callee's effects
+                // and its deopt both happen inside the call, before or after the caller's own.
+                if (c._selfCall && c._canDeopt && c._effects) {
+                    if (JitRuntime.Verbose) {
+                        Console.Error.WriteLine("[jit] rejected {0} arity {1}: a self-call in a body with both effects and deopts",
+                            ast.Name, paramTypes.Length);
+                    }
+                    return null;
+                }
 
                 var parameters = new List<MSA.ParameterExpression>(paramTypes.Length + 1);
                 parameters.Add(c._self);
@@ -369,6 +451,8 @@ namespace IronRuby.Runtime.Jit {
                     ParameterTypes = paramTypes,
                     CanDeopt = c._canDeopt,
                     EmittedSelfCall = c._selfCall,
+                    RequiresReceiverClass = c._selfCall || c._classGuard,
+                    RequiresUnfrozenSelf = c._selfWrites,
                 };
             }
             return null;
@@ -449,39 +533,23 @@ namespace IronRuby.Runtime.Jit {
 
             var not = node as NotExpression;
             if (not != null) {
-                // `!x' is a call of x's #! - which the program may have redefined.
+                // `!x' is a call of x's #! - which the program may have redefined. The operand is
+                // taken as a value, so that `!(a && b)' asks the class of whichever one it is.
                 JT operandType;
-                var operand = EmitCondition(not.Expression, out operandType);
+                var operand = Emit(not.Expression, out operandType);
                 RequireBuiltin(operandType, "!");
                 type = JT.Bool;
-                return Ast.Not(operand);
+                return Ast.Not(Truthiness(operand, operandType));
             }
 
             var and = node as AndExpression;
-            if (and != null) {
-                type = JT.Bool;
-                var l = EmitCondition(and.Left);
-                PushScope();
-                var r = EmitCondition(and.Right);
-                if (PopScope().Count > 0) { throw JitBailout.Instance; }
-                return Ast.AndAlso(l, r);
-            }
+            if (and != null) { return EmitAndOr(and.Left, and.Right, true, out type); }
 
             var or = node as OrExpression;
-            if (or != null) {
-                type = JT.Bool;
-                var l = EmitCondition(or.Left);
-                PushScope();
-                var r = EmitCondition(or.Right);
-                if (PopScope().Count > 0) { throw JitBailout.Instance; }
-                return Ast.OrElse(l, r);
-            }
+            if (or != null) { return EmitAndOr(or.Left, or.Right, false, out type); }
 
             var ivar = node as InstanceVariable;
-            if (ivar != null) {
-                type = JT.Obj;
-                return Ast.Call(JitRuntime.M("GetIVar"), Ast.Constant(_context), _self, Ast.Constant(new InstanceVariableSite(ivar.Name)));
-            }
+            if (ivar != null) { return EmitIVarRead(ivar.Name, out type); }
 
             var self = node as SelfReference;
             if (self != null) {
@@ -532,7 +600,7 @@ namespace IronRuby.Runtime.Jit {
         }
 
         private MSA.Expression/*!*/ EmitLocalRead(LocalVariable/*!*/ local, out JT type) {
-            if (_loop == null && local.DefinitionLexicalDepth != _scopeDepth) { throw JitBailout.Instance; }
+            if (_loop == null && local.DefinitionLexicalDepth != _scopeDepth) { throw Bail("read of an outer local: " + local.Name); }
             MSA.ParameterExpression p;
             if (!TryLookup(Key(local), out p, out type)) {
                 if (_loop != null) {
@@ -545,51 +613,255 @@ namespace IronRuby.Runtime.Jit {
             return (_loop != null) ? LoadLoopSlot(p) : p;
         }
 
+        // ---- instance variables and attributes of self -------------------------------------
+
+        /// <summary>
+        /// `@x'. The read goes through an inline cache of its own, as in the interpreter; what
+        /// comes back is typed by what self's @x holds right now - an Integer or a Float is
+        /// unboxed behind a type check, which deopts when a later value is of another class.
+        /// Anything else stays boxed, and is only moved around.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitIVarRead(string/*!*/ name, out JT type) {
+            MSA.Expression read = Ast.Call(JitRuntime.M("GetIVar"), Ast.Constant(_context), _self, Ast.Constant(new InstanceVariableSite(name)));
+
+            object sample;
+            if (!_hasSampleSelf || !_context.TryGetInstanceVariable(_sampleSelf, name, out sample)) {
+                type = JT.Obj;
+                return read;
+            }
+            if (sample is int) { type = JT.Int; }
+            else if (sample is long) { type = JT.Lng; }
+            else if (sample is double) { type = JT.Dbl; }
+            else { type = JT.Obj; return read; }
+            return EmitUnboxGuarded(read, type);
+        }
+
+        /// <summary>A boxed value that is expected to be of type t: unbox it, or deopt.</summary>
+        private MSA.Expression/*!*/ EmitUnboxGuarded(MSA.Expression/*!*/ boxed, JT t) {
+            NoteDeopt();
+            var v = Ast.Variable(typeof(object), "#boxed");
+            MSA.Expression test, unbox;
+            switch (t) {
+                case JT.Int: test = Ast.TypeIs(v, typeof(int)); unbox = Ast.Unbox(v, typeof(int)); break;
+                case JT.Dbl: test = Ast.TypeIs(v, typeof(double)); unbox = Ast.Unbox(v, typeof(double)); break;
+                case JT.Lng:
+                    // An Integer carried as a long takes either representation.
+                    test = Ast.Call(JitRuntime.M("IsIntegral"), v);
+                    unbox = Ast.Call(JitRuntime.M("ToLong"), v);
+                    break;
+                default: throw new InvalidOperationException();
+            }
+            return Ast.Block(ClrType(t), new[] { v },
+                Ast.Assign(v, boxed),
+                Ast.IfThen(Ast.Not(test), ThrowDeopt()),
+                unbox
+            );
+        }
+
+        /// <summary>`@x = v'. An effect; the entry makes sure self is not frozen.</summary>
+        private MSA.Expression/*!*/ EmitIVarWrite(string/*!*/ name, MSA.Expression/*!*/ value, JT vt) {
+            if (vt == JT.Never) { return value; }
+            NoteEffect();
+            _selfWrites = true;
+            if (vt == JT.Obj) {
+                return Ast.Call(JitRuntime.M("SetIVar"), Ast.Constant(_context), _self, value, Ast.Constant(new InstanceVariableSite(name)));
+            }
+            // The assignment's value is the value assigned, typed as it was.
+            var t = Ast.Variable(ClrType(vt), "#assigned");
+            return Ast.Block(t.Type, new[] { t },
+                Ast.Assign(t, value),
+                Ast.Call(JitRuntime.M("SetIVar"), Ast.Constant(_context), _self, Coerce(t, vt, JT.Obj), Ast.Constant(new InstanceVariableSite(name))),
+                t
+            );
+        }
+
+        /// <summary>
+        /// The attribute reader or writer a call on self resolves to, if that is what it is.
+        /// Resolved against the receiver class the entry pins, and the global method version
+        /// every entry checks covers any later redefinition.
+        /// </summary>
+        private RubyAttributeAccessorInfo ResolveSelfAttribute(string/*!*/ name) {
+            if (_receiverClass == null) { return null; }
+            var resolved = _receiverClass.ResolveMethod(name, VisibilityContext.AllVisible);
+            if (!resolved.Found) { return null; }
+            var info = resolved.Info as RubyAttributeAccessorInfo;
+            if (info == null) { return null; }
+            // attr_reader :x reads @x; the method may since have been aliased under another name,
+            // which reads the same @x - the info knows which.
+            return info;
+        }
+
+        /// <summary>`x' / `self.x' calling an attr_reader: the read of its instance variable.</summary>
+        private bool TryEmitAttributeRead(MethodCall/*!*/ node, out MSA.Expression result, out JT type) {
+            result = null;
+            type = JT.None;
+            bool onSelf = (node.Target == null) || (node.Target is SelfReference);
+            if (!onSelf || node.Block != null || (node.Arguments != null && node.Arguments.Expressions.Length != 0)) { return false; }
+            var reader = ResolveSelfAttribute(node.MethodName) as RubyAttributeReaderInfo;
+            if (reader == null) { return false; }
+            _classGuard = true;
+            result = EmitIVarRead(reader.InstanceVariableName, out type);
+            return true;
+        }
+
+        /// <summary>`self.x = v' / `self.x op= v' calling an attr_writer: the write of its instance variable.</summary>
+        private MSA.Expression/*!*/ EmitAttributeWrite(AttributeAccess/*!*/ node, string op, RExpr/*!*/ right, out JT type) {
+            if (!(node.Qualifier is SelfReference)) { throw Bail("attribute assignment on another object"); }
+            var writer = ResolveSelfAttribute(node.Name) as RubyAttributeWriterInfo;
+            if (writer == null) { throw Bail("self." + node.Name + " is not an attribute writer"); }
+            string ivarName = writer.InstanceVariableName;
+            _classGuard = true;
+
+            JT vt;
+            MSA.Expression v;
+            if (op != null) {
+                // `self.x op= v' reads through the reader, which must be the matching attr_reader.
+                string readerName = node.Name.Substring(0, node.Name.Length - 1);
+                var reader = ResolveSelfAttribute(readerName) as RubyAttributeReaderInfo;
+                if (reader == null || reader.InstanceVariableName != ivarName) { throw Bail("self." + readerName + " is not the matching reader"); }
+                JT xt;
+                var x = EmitIVarRead(ivarName, out xt);
+                var rv = Emit(right, out vt);
+                if (!IsNumeric(xt) || !IsNumeric(vt)) { throw Bail("self.x op= v on " + xt + ", " + vt); }
+                v = EmitReadFirstBinary(op, x, xt, rv, vt, "#" + ivarName, out vt);
+            } else {
+                v = Emit(right, out vt);
+                if (vt == JT.Never) { type = JT.Never; return v; }
+            }
+            type = vt;
+            return EmitIVarWrite(ivarName, v, vt);
+        }
+
+        /// <summary>
+        /// `a && b' / `a || b' as a value: Ruby's is the value of whichever operand decided, not
+        /// a boolean - `n > 0 && n' is n or false. In a condition EmitCondition takes the shorter
+        /// way; here the result keeps the class of the operand it came from.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitAndOr(RExpr/*!*/ left, RExpr/*!*/ right, bool isAnd, out JT type) {
+            JT lt;
+            var l = Emit(left, out lt);
+            if (lt == JT.Never) { type = JT.Never; return l; }
+
+            bool before = _effectSeen;
+            PushScope();
+            JT rt;
+            var r = Emit(right, out rt);
+            if (PopScope().Count > 0) { throw Bail("a local first assigned on one side of " + (isAnd ? "&&" : "||")); }
+
+            if (lt == JT.Bool) {
+                // The right operand only runs on one path; its effects join the other path's.
+                if (rt == JT.Bool) { type = JT.Bool; return isAnd ? Ast.AndAlso(l, r) : Ast.OrElse(l, r); }
+                var lv = Ast.Variable(typeof(bool), "#left");
+                var decided = Ast.Constant(!isAnd);    // `false && _' is false, `true || _' is true
+                var joined = isAnd
+                    ? Join(lv, r, rt, decided, JT.Bool, out type)
+                    : Join(lv, decided, JT.Bool, r, rt, out type);
+                return Ast.Block(joined.Type, new[] { lv }, Ast.Assign(lv, l), joined);
+            }
+            if (IsNumeric(lt)) {
+                // A number is always truthy: `n && x' is x, and `n || x' is n, x never runs.
+                if (isAnd) { type = rt; return Ast.Block(r.Type, l, r); }
+                _effectSeen = before;
+                type = lt;
+                return l;
+            }
+            if (lt == JT.Obj) {
+                // Truthiness of a boxed value, which is kept: `x && y' is x when x is nil/false.
+                var lv = Ast.Variable(typeof(object), "#left");
+                var test = Ast.Call(JitRuntime.M("IsTruthy"), lv);
+                var joined = isAnd
+                    ? Join(test, r, rt, lv, JT.Obj, out type)
+                    : Join(test, lv, JT.Obj, r, rt, out type);
+                return Ast.Block(joined.Type, new[] { lv }, Ast.Assign(lv, l), joined);
+            }
+            throw Bail((isAnd ? "&&" : "||") + " on " + lt);
+        }
+
         private MSA.Expression/*!*/ EmitAssignment(SimpleAssignmentExpression/*!*/ node, out JT type) {
             string op = node.Operation;
-            if (op == "&&" || op == "||") { throw JitBailout.Instance; }
+            if (op == "&&" || op == "||") { throw Bail("assignment " + op + "="); }
 
             var ivarTarget = node.Left as InstanceVariable;
             if (ivarTarget != null) {
-                if (op != null) { throw JitBailout.Instance; }
                 JT vt;
-                var v = Emit(node.Right, out vt);
-                _pure = false;      // an ivar write is observable, so the body may not deopt
-                type = JT.Obj;
-                return Ast.Call(JitRuntime.M("SetIVar"), Ast.Constant(_context), _self, Coerce(v, vt, JT.Obj), Ast.Constant(new InstanceVariableSite(ivarTarget.Name)));
+                MSA.Expression v;
+                if (op != null) {
+                    // `@x op= v': @x is read, then v evaluated, then the operator - Ruby's order.
+                    JT xt;
+                    var x = EmitIVarRead(ivarTarget.Name, out xt);
+                    var rv = Emit(node.Right, out vt);
+                    if (!IsNumeric(xt) || !IsNumeric(vt)) { throw Bail("@x op= v on " + xt + ", " + vt); }
+                    v = EmitReadFirstBinary(op, x, xt, rv, vt, "#" + ivarTarget.Name, out vt);
+                } else {
+                    v = Emit(node.Right, out vt);
+                    if (vt == JT.Never) { type = JT.Never; return v; }
+                }
+                type = vt;
+                return EmitIVarWrite(ivarTarget.Name, v, vt);
             }
 
-            var target = node.Left as LocalVariable;
-            if (target == null || (_loop == null && target.DefinitionLexicalDepth != _scopeDepth)) { throw JitBailout.Instance; }
+            var attrTarget = node.Left as AttributeAccess;
+            if (attrTarget != null) { return EmitAttributeWrite(attrTarget, op, node.Right, out type); }
 
-            JT rhsType;
-            var rhs = Emit(node.Right, out rhsType);
+            var target = node.Left as LocalVariable;
+            if (target == null) { throw Bail("assignment to " + node.Left.GetType().Name); }
+            if (_loop == null && target.DefinitionLexicalDepth != _scopeDepth) { throw Bail("assignment to an outer local"); }
 
             MSA.ParameterExpression p;
             JT lt;
             bool known = TryLookup(Key(target), out p, out lt);
-            if (!known && _loop != null) {
-                // The slot exists in the tuple whether or not the loop has read it yet, and it
-                // is written back on the way out, so it has to be bound rather than declared.
-                // `x op= v' reads x before it writes it, so its type is the one it holds now,
-                // guarded at entry - not a write-first slot, whose every read checks a flag.
-                known = BindLoopLocal(target, (op != null) ? JT.None : rhsType, out p, out lt);
-            }
 
+            JT rhsType;
+            MSA.Expression rhs;
             if (op != null) {
-                // `x op= v'  ->  `x = x op v'
-                if (!known) { throw JitBailout.Instance; }
-                if (!IsNumeric(lt) || !IsNumeric(rhsType)) { throw JitBailout.Instance; }
-                rhs = EmitBinary(op, (_loop != null) ? LoadLoopSlot(p) : p, lt, rhs, rhsType, out rhsType);
+                // `x op= v' is `x = x op v', with x read before v is evaluated - which matters
+                // when v assigns x: `x += (x = 5)' adds 5 to the old x.
+                if (!known && _loop != null) {
+                    // x is read first, so it is the type it holds now, guarded at entry - not a
+                    // write-first slot, whose every read checks a flag.
+                    known = BindLoopLocal(target, JT.None, out p, out lt);
+                }
+                if (!known) { throw Bail("x op= v on an unassigned local: " + target.Name); }
+                var x = (_loop != null) ? LoadLoopSlot(p) : (MSA.Expression)p;
+                var v = Emit(node.Right, out rhsType);
+                if (!IsNumeric(lt) || !IsNumeric(rhsType)) { throw Bail("x op= v on " + lt + ", " + rhsType); }
+
+                if (_safeIncrements != null && _safeIncrements.Contains(node) && lt == JT.Int && rhsType == JT.Int) {
+                    // `i += 1' right after the loop test established i < n for an Int32 n: it
+                    // cannot overflow, so it is a plain int add with nothing to deopt.
+                    RequireBuiltin(lt, op);
+                    rhs = (op == "+") ? Ast.Add(x, v) : Ast.Subtract(x, v);
+                } else {
+                    rhs = EmitReadFirstBinary(op, x, lt, v, rhsType, "#" + target.Name, out rhsType);
+                }
+            } else {
+                rhs = Emit(node.Right, out rhsType);
+                if (rhsType == JT.Never) {
+                    // `x = (return v)': only the jump happens.
+                    type = JT.Never;
+                    return rhs;
+                }
+                if (!known && _loop != null) {
+                    // The slot exists in the tuple whether or not the loop has read it yet, and
+                    // it is written back on the way out, so it has to be bound rather than
+                    // declared.
+                    known = BindLoopLocal(target, rhsType, out p, out lt);
+                }
             }
 
             if (known) {
                 if (lt != rhsType) {
-                    // Int and Lng are two representations of one Ruby class, so a store across
-                    // them is a widening or a narrowing, not a type change. Anything else would
-                    // change the value's class, which one typed slot cannot express.
-                    if (!IsInteger(lt) || !IsInteger(rhsType)) { throw JitBailout.Instance; }
-                    rhs = Coerce(rhs, rhsType, lt);
+                    if (lt == JT.Obj) {
+                        // A boxed local holds anything, so the value is boxed into it.
+                        rhs = Coerce(rhs, rhsType, JT.Obj);
+                    } else if (IsInteger(lt) && IsInteger(rhsType)) {
+                        // Int and Lng are two representations of one Ruby class, so a store
+                        // across them is a widening or a narrowing, not a type change.
+                        rhs = Coerce(rhs, rhsType, lt);
+                    } else {
+                        // Anything else would change the class of the value a typed slot holds.
+                        throw Bail("store of " + rhsType + " into a " + lt + " local: " + target.Name);
+                    }
                     rhsType = lt;
                 }
             } else {
@@ -599,36 +871,92 @@ namespace IronRuby.Runtime.Jit {
             return (_loop != null) ? StoreLoopSlot(p, rhs) : (MSA.Expression)Ast.Assign(p, rhs);
         }
 
+        /// <summary>
+        /// `x op v' where x was read before v was evaluated. When v is a constant or a plain local
+        /// its evaluation cannot change x, and x is used as it is; otherwise x is saved first.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitReadFirstBinary(string/*!*/ op, MSA.Expression/*!*/ x, JT xt,
+            MSA.Expression/*!*/ v, JT vt, string/*!*/ name, out JT type) {
+            if (v is MSA.ConstantExpression || v is MSA.ParameterExpression) {
+                return EmitBinary(op, x, xt, v, vt, out type);
+            }
+            var saved = Ast.Variable(x.Type, name);
+            var bin = EmitBinary(op, saved, xt, v, vt, out type);
+            return Ast.Block(bin.Type, new[] { saved }, Ast.Assign(saved, x), bin);
+        }
+
+        /// <summary>
+        /// `if c0; b0; elsif c1; b1; ... else e; end'. Emitted in evaluation order - c0, b0, c1,
+        /// b1, ..., e - so that NoteDeopt sees effects in the order they happen, then folded
+        /// into nested conditionals from the end. Each arm starts from what was seen before it,
+        /// and what may have happened after the whole `if' is the union over the arms.
+        ///
+        /// An elsif condition only runs when every condition before it was false, so a local
+        /// it assigns first would be nil on the other paths - which a typed slot cannot say.
+        /// </summary>
         private MSA.Expression/*!*/ EmitIf(IfExpression/*!*/ node, out JT type) {
-            var clauses = node.ElseIfClauses;
-            MSA.Expression elseExpr = Ast.Constant(null, typeof(object));
+            var tests = new List<MSA.Expression>();
+            var arms = new List<MSA.Expression>();
+            var armTypes = new List<JT>();
+            bool seenAfter = false;
+
+            tests.Add(EmitCondition(node.Condition));
+            bool seenAtTest = _effectSeen;
+            JT t;
+            arms.Add(EmitRegion(node.Body, out t));
+            armTypes.Add(t);
+            seenAfter |= _effectSeen;
+            _effectSeen = seenAtTest;
+
+            MSA.Expression elseExpr = null;
             JT elseType = JT.Obj;
-            int i = (clauses != null) ? clauses.Count - 1 : -1;
-            if (i >= 0 && clauses[i].Condition == null) {
-                elseExpr = EmitRegion(clauses[i].Statements, out elseType);
-                i--;
+            var clauses = node.ElseIfClauses;
+            if (clauses != null) {
+                for (int i = 0; i < clauses.Count; i++) {
+                    var clause = clauses[i];
+                    if (clause.Condition == null) {
+                        if (i != clauses.Count - 1) { throw Bail("else before elsif"); }
+                        elseExpr = EmitRegion(clause.Statements, out elseType);
+                        break;
+                    }
+                    PushScope();
+                    tests.Add(EmitCondition(clause.Condition));
+                    if (PopScope().Count > 0) { throw Bail("a local first assigned in an elsif condition"); }
+                    seenAtTest = _effectSeen;
+                    arms.Add(EmitRegion(clause.Statements, out t));
+                    armTypes.Add(t);
+                    seenAfter |= _effectSeen;
+                    _effectSeen = seenAtTest;
+                }
             }
-            for (; i >= 0; i--) {
-                if (clauses[i].Condition == null) { throw JitBailout.Instance; }
-                JT thenType;
-                var thenExpr = EmitRegion(clauses[i].Statements, out thenType);
-                elseExpr = Join(EmitCondition(clauses[i].Condition), thenExpr, thenType, elseExpr, elseType, out elseType);
+            if (elseExpr == null) {
+                elseExpr = Ast.Constant(null, typeof(object));
             }
-            JT headType;
-            var head = EmitRegion(node.Body, out headType);
-            return Join(EmitCondition(node.Condition), head, headType, elseExpr, elseType, out type);
+            // falling through every test, or running the else, starts from the last test
+            _effectSeen |= seenAfter;
+
+            for (int k = tests.Count - 1; k >= 0; k--) {
+                elseExpr = Join(tests[k], arms[k], armTypes[k], elseExpr, elseType, out elseType);
+            }
+            type = elseType;
+            return elseExpr;
         }
 
         private MSA.Expression/*!*/ EmitUnless(UnlessExpression/*!*/ node, out JT type) {
+            var test = EmitCondition(node.Condition);
+            bool seenAtTest = _effectSeen;
             JT thenType;
             var thenExpr = EmitRegion(node.Statements, out thenType);
+            bool seenAfterThen = _effectSeen;
+            _effectSeen = seenAtTest;
             MSA.Expression elseExpr = Ast.Constant(null, typeof(object));
             JT elseType = JT.Obj;
             if (node.ElseClause != null) {
-                if (node.ElseClause.Condition != null) { throw JitBailout.Instance; }
+                if (node.ElseClause.Condition != null) { throw Bail("unless with elsif"); }
                 elseExpr = EmitRegion(node.ElseClause.Statements, out elseType);
             }
-            return Join(Ast.Not(EmitCondition(node.Condition)), thenExpr, thenType, elseExpr, elseType, out type);
+            _effectSeen |= seenAfterThen;
+            return Join(Ast.Not(test), thenExpr, thenType, elseExpr, elseType, out type);
         }
 
         /// <summary>
@@ -636,33 +964,53 @@ namespace IronRuby.Runtime.Jit {
         /// bail, so the loop has exactly one exit and its value is always nil.
         /// </summary>
         private MSA.Expression/*!*/ EmitWhile(WhileLoopExpression/*!*/ node, out JT type) {
-            if (node.IsPostTest) { throw JitBailout.Instance; }
+            if (node.IsPostTest) { throw Bail("post-test loop"); }
             var exit = Ast.Label("#while-exit");
             var cont = Ast.Label("#while-continue");
             var savedBreak = _breakLabel;
             var savedContinue = _continueLabel;
             _breakLabel = exit;
             _continueLabel = cont;
+
+            // Deopts and effects (see NoteDeopt). Each iteration of the outlined loop is a
+            // restart region of its own: the snapshot is taken at its top. Any other loop runs
+            // its body again after the body's own effects, so a deopt anywhere in it comes
+            // after an effect anywhere in it - the loop may have one kind or the other, not both.
+            bool outlined = (node == _loop);
+            bool seenBefore = _effectSeen;
+            if (outlined) { _effectSeen = false; }
+            int deopts0 = _deoptPoints, effects0 = _effectPoints;
+
             var test = EmitCondition(node.Condition);
             if (!node.IsWhileLoop) { test = Ast.Not(test); }
+
+            // The interrupt check (Thread#raise, Thread#kill, a trap handler), after the snapshot
+            // and the test, before the body. In an outlined loop it hands the loop back through
+            // the deopt path - for an inner loop, to the top of the *outer* iteration.
+            if (_loop != null && !outlined) { NoteDeopt(); }
+            MSA.Expression safePoint = (_loop != null)
+                ? Ast.Call(JitRuntime.M("OsrSafePoint"))
+                : Ast.Call(RubyUtils.SafePointMethod);
+
+            var savedSafe = _safeIncrements;
+            _safeIncrements = FindSafeIncrements(node);
             JT ignored;
             var body = EmitRegion(node.Statements, out ignored);
+            _safeIncrements = savedSafe;
             _breakLabel = savedBreak;
             _continueLabel = savedContinue;
             type = JT.Obj;
 
+            bool effectsInside = _effectPoints > effects0;
+            if (!outlined && effectsInside && _deoptPoints > deopts0) {
+                throw Bail("a loop with both effects and operations that can deopt");
+            }
+            _effectSeen = seenBefore || effectsInside;
+
             // The outlined loop keeps a copy of its locals as they were at the top of the
             // iteration. A deopt part way through one restores them, so the loop is handed back
             // at an iteration boundary and the generic copy re-runs the iteration from there.
-            MSA.Expression snapshot = (node == _loop) ? EmitSnapshot() : null;
-
-            // The interrupt check (Thread#raise, Thread#kill, a trap handler), after the snapshot and the (pure) test, before the body.
-            // An inner loop of an outlined one deopts to the *outer* iteration's top, which
-            // re-runs part of that iteration: only allowed for a pure body, as for any deopt.
-            if (_loop != null && node != _loop) { _canDeopt = true; }
-            MSA.Expression safePoint = (_loop != null)
-                ? Ast.Call(JitRuntime.M("OsrSafePoint"))
-                : Ast.Call(RubyUtils.SafePointMethod);
+            MSA.Expression snapshot = outlined ? EmitSnapshot() : null;
 
             var iteration = (snapshot != null)
                 ? Ast.Block(snapshot, Ast.IfThen(Ast.Not(test), Ast.Break(exit)), safePoint, body)
@@ -674,20 +1022,148 @@ namespace IronRuby.Runtime.Jit {
             );
         }
 
+        // ---- counters that cannot overflow -------------------------------------------------
+
         /// <summary>
-        /// `snap_x = x' for every slot bound so far. Emitted lazily, after the body, because
-        /// the body is what binds them; the DLR block it produces runs before the test.
+        /// The `i += 1' (and `i -= 1') statements of a loop body that cannot overflow, because
+        /// the test the body is guarded by bounds i on that side by an Int32:
+        ///
+        ///   while i &lt; n ... i += 1      i &lt; n &lt;= Int32.MaxValue, so i + 1 fits
+        ///   while i &gt; n ... i -= 1      i &gt; n &gt;= Int32.MinValue, so i - 1 fits
+        ///
+        /// (also `i &lt;= c' / `i &gt;= c' for a literal c short of the limit, and either operand
+        /// order; the test may be one conjunct of an `&amp;&amp;' chain). The increment has to be a
+        /// top-level statement of the body with no assignment to i before it - so i still holds
+        /// the value the test saw. Then it is a plain int add: no check, and no deopt point,
+        /// which is what lets a body with effects (ivar writes) be specialized at all.
+        ///
+        /// Called once the test has been emitted, so the types of its locals are known.
+        /// </summary>
+        private HashSet<RExpr> FindSafeIncrements(WhileLoopExpression/*!*/ node) {
+            if (!node.IsWhileLoop || node.Statements == null) { return null; }
+
+            var up = new List<string>();      // locals bounded above: `+= 1' is safe
+            var down = new List<string>();    // locals bounded below: `-= 1' is safe
+            CollectBounds(node.Condition, up, down);
+            if (up.Count == 0 && down.Count == 0) { return null; }
+
+            // A later conjunct of the test may itself assign the local it bounded.
+            var inTest = new HashSet<string>();
+            var testFinder = new AssignedLocalsFinder(this, inTest);
+            testFinder.Walk(node.Condition);
+            if (testFinder.Opaque) { return null; }
+            up.RemoveAll(inTest.Contains);
+            down.RemoveAll(inTest.Contains);
+
+            HashSet<RExpr> result = null;
+            var assigned = new HashSet<string>();
+            foreach (var statement in node.Statements) {
+                var inc = statement as SimpleAssignmentExpression;
+                var target = (inc != null) ? inc.Left as LocalVariable : null;
+                var one = (inc != null) ? inc.Right as Literal : null;
+                if (target != null && one != null && one.Value is int && (int)one.Value == 1 && !assigned.Contains(Key(target))) {
+                    string key = Key(target);
+                    if ((inc.Operation == "+" && up.Contains(key)) || (inc.Operation == "-" && down.Contains(key))) {
+                        if (result == null) { result = new HashSet<RExpr>(); }
+                        result.Add(inc);
+                    }
+                }
+                // Anything the statement may assign is no longer what the test saw.
+                var finder = new AssignedLocalsFinder(this, assigned);
+                finder.Walk(statement);
+                if (finder.Opaque) { break; }
+            }
+            return result;
+        }
+
+        private void CollectBounds(RExpr/*!*/ condition, List<string>/*!*/ up, List<string>/*!*/ down) {
+            var and = condition as AndExpression;
+            if (and != null) {
+                // `a && b' runs the body only if both held.
+                CollectBounds(and.Left, up, down);
+                CollectBounds(and.Right, up, down);
+                return;
+            }
+            var cmp = condition as MethodCall;
+            if (cmp == null || cmp.Target == null || cmp.Block != null || cmp.Arguments == null || cmp.Arguments.Expressions.Length != 1) {
+                return;
+            }
+            var l = cmp.Target;
+            var r = cmp.Arguments.Expressions[0];
+            switch (cmp.MethodName) {
+                case "<":  AddBound(l, r, false, up); AddBound(r, l, false, down); break;   // l < r: l bounded above, r below
+                case ">":  AddBound(l, r, false, down); AddBound(r, l, false, up); break;
+                case "<=": AddBound(l, r, true, up); AddBound(r, l, true, down); break;
+                case ">=": AddBound(l, r, true, down); AddBound(r, l, true, up); break;
+            }
+        }
+
+        /// <summary>
+        /// `v OP bound' bounds v by an Int32 on one side. When inclusive the bound itself must not be
+        /// the limit, so only a literal short of it will do.
+        /// </summary>
+        private void AddBound(RExpr/*!*/ v, RExpr/*!*/ bound, bool inclusive, List<string>/*!*/ into) {
+            var local = v as LocalVariable;
+            if (local == null) { return; }
+            MSA.ParameterExpression p;
+            JT vt;
+            if (!TryLookup(Key(local), out p, out vt) || vt != JT.Int) { return; }
+
+            var literal = bound as Literal;
+            if (literal != null) {
+                if (!(literal.Value is int)) { return; }
+                int c = (int)literal.Value;
+                if (inclusive && (c == Int32.MaxValue || c == Int32.MinValue)) { return; }
+                into.Add(Key(local));
+                return;
+            }
+            if (inclusive) { return; }
+            var other = bound as LocalVariable;
+            JT bt;
+            if (other == null || !TryLookup(Key(other), out p, out bt) || bt != JT.Int) { return; }
+            into.Add(Key(local));
+        }
+
+        /// <summary>The locals a statement may assign; Opaque when it has a form this does not follow.</summary>
+        private sealed class AssignedLocalsFinder : Walker {
+            private readonly JitCompiler/*!*/ _compiler;
+            private readonly HashSet<string>/*!*/ _assigned;
+            internal bool Opaque;
+
+            internal AssignedLocalsFinder(JitCompiler/*!*/ compiler, HashSet<string>/*!*/ assigned) {
+                _compiler = compiler;
+                _assigned = assigned;
+            }
+
+            public override bool Enter(SimpleAssignmentExpression/*!*/ node) {
+                var local = node.Left as LocalVariable;
+                if (local != null) { _assigned.Add(_compiler.Key(local)); }
+                return true;
+            }
+
+            // Forms that assign locals in ways not worth following here - and that the emitter
+            // does not compile anyway. Stop looking.
+            public override bool Enter(ParallelAssignmentExpression/*!*/ node) { Opaque = true; return false; }
+            public override bool Enter(ForLoopExpression/*!*/ node) { Opaque = true; return false; }
+            public override bool Enter(BlockDefinition/*!*/ node) { Opaque = true; return false; }
+            public override bool Enter(MethodDefinition/*!*/ node) { Opaque = true; return false; }
+        }
+
+        /// <summary>
+        /// `snap_x = x' for every slot the loop writes. Emitted lazily, after the body, because
+        /// the body is what binds them; the DLR block it produces runs before the test. A slot
+        /// the loop only reads still holds its entry value in the tuple, so it needs neither.
         /// </summary>
         private MSA.Expression/*!*/ EmitSnapshot() {
-            if (_slots.Count == 0) { return AstUtils.Empty(); }
             var copies = new List<MSA.Expression>(_slots.Count);
             foreach (var slot in _slots) {
+                if (!slot.Written) { continue; }
                 copies.Add(Ast.Assign(slot.Snapshot, slot.Variable));
                 if (slot.Assigned != null) {
                     copies.Add(Ast.Assign(slot.AssignedSnapshot, slot.Assigned));
                 }
             }
-            return Ast.Block(copies);
+            return (copies.Count == 0) ? AstUtils.Empty() : Ast.Block(copies);
         }
 
         /// <summary>
@@ -739,9 +1215,13 @@ namespace IronRuby.Runtime.Jit {
 
         private MSA.Expression/*!*/ EmitIfLike(RExpr/*!*/ c, RExpr/*!*/ t, RExpr/*!*/ f, out JT type) {
             var test = EmitCondition(c);
+            bool seenAtTest = _effectSeen;
             JT tt, ft;
             var te = EmitRegion(t, out tt);
+            bool seenAfterTrue = _effectSeen;
+            _effectSeen = seenAtTest;
             var fe = EmitRegion(f, out ft);
+            _effectSeen |= seenAfterTrue;
             return Join(test, te, tt, fe, ft, out type);
         }
 
@@ -792,7 +1272,7 @@ namespace IronRuby.Runtime.Jit {
                 // Only where the value has to be an int again: an int local, an int parameter of
                 // the direct self-call. Out of range means the Ruby value really did outgrow an
                 // Int32, and the generic body takes it from there.
-                _canDeopt = true;
+                NoteDeopt();
                 return FuseIntOp(e) ?? Ast.Call(JitRuntime.M("DemoteToInt"), e);
             }
             if (to == JT.Obj) {
@@ -815,12 +1295,31 @@ namespace IronRuby.Runtime.Jit {
         }
 
         private MSA.Expression/*!*/ EmitCondition(RExpr/*!*/ node, out JT t) {
+            // `a && b' / `a || b' tested for truth: only the truth of the operands matters here,
+            // not which value the expression would have had.
+            var and = node as AndExpression;
+            var or = node as OrExpression;
+            if (and != null || or != null) {
+                var l = EmitCondition((and != null) ? and.Left : or.Left);
+                PushScope();
+                var r = EmitCondition((and != null) ? and.Right : or.Right);
+                if (PopScope().Count > 0) { throw Bail("a local first assigned on one side of && or ||"); }
+                t = JT.Bool;
+                return (and != null) ? Ast.AndAlso(l, r) : Ast.OrElse(l, r);
+            }
+
             var e = Emit(node, out t);
+            return Truthiness(e, t);
+        }
+
+        private MSA.Expression/*!*/ Truthiness(MSA.Expression/*!*/ e, JT t) {
             switch (t) {
                 case JT.Bool: return e;
                 case JT.Int:
                 case JT.Lng:
                 case JT.Dbl: return Ast.Block(e, Ast.Constant(true));
+                case JT.Obj: return Ast.Call(JitRuntime.M("IsTruthy"), e);
+                case JT.Never: return Ast.Block(e, Ast.Constant(false));
                 default: throw Bail("condition of type " + t);
             }
         }
@@ -850,17 +1349,72 @@ namespace IronRuby.Runtime.Jit {
                 );
             }
 
-            // Binary operators on Fixnum/Float.
-            if (node.Target != null && argc == 1) {
+            // `x' / `self.x' reading an attribute of self.
+            MSA.Expression attr;
+            if (TryEmitAttributeRead(node, out attr, out type)) {
+                return attr;
+            }
+
+            // Unary operators on Integer/Float: `-x', `+x', `~x'.
+            if (node.Target != null && argc == 0 && (node.MethodName == "-@" || node.MethodName == "+@" || node.MethodName == "~")) {
+                JT ot;
+                var operand = Emit(node.Target, out ot);
+                if (IsNumeric(ot)) {
+                    return EmitUnary(node.MethodName, operand, ot, out type);
+                }
+                throw Bail("unary " + node.MethodName + " on " + ot);
+            }
+
+            // Binary operators on Integer/Float.
+            if (node.Target != null && argc == 1 && !(args.Expressions[0] is SplattedArgument)) {
                 JT lt, rt;
                 var l = Emit(node.Target, out lt);
                 var r = Emit(args.Expressions[0], out rt);
                 if (IsNumeric(lt) && IsNumeric(rt)) {
                     return EmitBinary(node.MethodName, l, lt, r, rt, out type);
                 }
+                throw Bail("call: " + node.MethodName + " on " + lt + ", " + rt);
             }
 
             throw Bail("call: " + node.MethodName + "/" + argc);
+        }
+
+        private MSA.Expression/*!*/ EmitUnary(string/*!*/ op, MSA.Expression/*!*/ operand, JT t, out JT type) {
+            RequireBuiltin(t, op);
+            switch (op) {
+                case "+@":
+                    type = t;
+                    return operand;
+                case "-@":
+                    if (t == JT.Dbl) {
+                        // The library has no Float#-@: Numeric#-@ answers `0 - x' through coerce,
+                        // which is 0.0 - x - and so 0.0, not -0.0, for x = 0.0. Do what it does;
+                        // should Float get a -@ of its own, negate.
+                        type = JT.Dbl;
+                        var resolved = ClassOfType(JT.Dbl, false).ResolveMethod("-@", VisibilityContext.AllVisible);
+                        bool viaNumeric = resolved.Found && resolved.Info.DeclaringModule != ClassOfType(JT.Dbl, false);
+                        if (!viaNumeric) { return Ast.Negate(operand); }
+                        // ... and Numeric#-@ calls Float#coerce and Float#-, which must be the
+                        // library's too.
+                        RequireBuiltin(JT.Dbl, "coerce");
+                        RequireBuiltin(JT.Dbl, "-");
+                        return Ast.Subtract(Ast.Constant(0.0), operand);
+                    }
+                    if (t == JT.Int) {
+                        // -Int32.MinValue is an Int64: negate in long, which cannot overflow.
+                        type = JT.Lng;
+                        return Ast.Negate(Ast.Convert(operand, typeof(long)));
+                    }
+                    NoteDeopt();
+                    type = JT.Lng;
+                    return Ast.Call(JitRuntime.M("NegateLong"), operand);
+                case "~":
+                    if (t == JT.Dbl) { throw Bail("~ on a Float"); }
+                    type = t;
+                    return Ast.Not(operand);    // bitwise complement of an integer
+                default:
+                    throw Bail("unary " + op);
+            }
         }
 
         private static bool IsNumeric(JT t) {
@@ -995,6 +1549,8 @@ namespace IronRuby.Runtime.Jit {
 
         /// <summary>`op' called on a receiver of type t is the built-in method; bail out if not.</summary>
         private void RequireBuiltin(JT t, string/*!*/ op) {
+            // A boxed value's class is not known here, so neither is the method it would call.
+            if (t != JT.Int && t != JT.Lng && t != JT.Dbl && t != JT.Bool) { throw Bail("operator " + op + " on " + t); }
             bool ok = (t == JT.Bool)
                 ? IsBuiltinMethod(ClassOfType(t, true), op) && IsBuiltinMethod(ClassOfType(t, false), op)
                 : IsBuiltinMethod(ClassOfType(t, false), op);
@@ -1010,6 +1566,10 @@ namespace IronRuby.Runtime.Jit {
             RequireBuiltin(lt, op);
 
             if (operand == JT.Dbl) {
+                if ((lt == JT.Lng || rt == JT.Lng) && IsComparison(op)) {
+                    // An Int64 does not always convert to a double exactly; compare exactly.
+                    return EmitCompareLongDouble(op, l, lt, r, rt, out type);
+                }
                 l = Coerce(l, lt, JT.Dbl);
                 r = Coerce(r, rt, JT.Dbl);
                 switch (op) {
@@ -1017,7 +1577,11 @@ namespace IronRuby.Runtime.Jit {
                     case "-": type = JT.Dbl; return Ast.Subtract(l, r);
                     case "*": type = JT.Dbl; return Ast.Multiply(l, r);
                     case "/": type = JT.Dbl; return Ast.Call(JitRuntime.M("DivDouble"), l, r);
-                    case "%": type = JT.Dbl; return Ast.Call(JitRuntime.M("ModDouble"), l, r);
+                    case "%":
+                        // x % 0.0 raises ZeroDivisionError: the helper deopts on it.
+                        NoteDeopt();
+                        type = JT.Dbl;
+                        return Ast.Call(JitRuntime.M("ModDouble"), l, r);
                     default: return EmitCompare(op, l, r, out type);
                 }
             }
@@ -1043,18 +1607,72 @@ namespace IronRuby.Runtime.Jit {
                     if (op == "|") { return Ast.Or(bl, br); }
                     return Ast.ExclusiveOr(bl, br);
                 }
+
+                case "<<": case ">>":
+                    // A negative count shifts the other way; a left shift out of Int64 deopts.
+                    NoteDeopt();
+                    type = JT.Lng;
+                    return Ast.Call(JitRuntime.M(op == "<<" ? "ShiftLeftLong" : "ShiftRightLong"),
+                        Coerce(l, lt, JT.Lng), Coerce(r, rt, JT.Lng));
             }
 
             l = Coerce(l, lt, JT.Lng);
             r = Coerce(r, rt, JT.Lng);
             type = JT.Lng;
             switch (op) {
-                case "+": if (bothInt) { return Ast.Add(l, r); } _canDeopt = true; return EmitCheckedLong(MSA.ExpressionType.Add, l, r);
-                case "-": if (bothInt) { return Ast.Subtract(l, r); } _canDeopt = true; return EmitCheckedLong(MSA.ExpressionType.Subtract, l, r);
-                case "*": if (bothInt) { return Ast.Multiply(l, r); } _canDeopt = true; return Ast.Call(JitRuntime.M("MulLong"), l, r);
-                case "/": _canDeopt = true; return Ast.Call(JitRuntime.M("DivLong"), l, r);
-                case "%": _canDeopt = true; return Ast.Call(JitRuntime.M("ModLong"), l, r);
+                case "+": if (bothInt) { return Ast.Add(l, r); } NoteDeopt(); return EmitCheckedLong(MSA.ExpressionType.Add, l, r);
+                case "-": if (bothInt) { return Ast.Subtract(l, r); } NoteDeopt(); return EmitCheckedLong(MSA.ExpressionType.Subtract, l, r);
+                case "*": if (bothInt) { return Ast.Multiply(l, r); } NoteDeopt(); return Ast.Call(JitRuntime.M("MulLong"), l, r);
+                case "/": NoteDeopt(); return Ast.Call(JitRuntime.M("DivLong"), l, r);
+                case "%": NoteDeopt(); return Ast.Call(JitRuntime.M("ModLong"), l, r);
                 default: throw Bail("integer operator " + op);
+            }
+        }
+
+        private static bool IsComparison(string/*!*/ op) {
+            switch (op) {
+                case "<": case ">": case "<=": case ">=": case "==": case "!=": return true;
+                default: return false;
+            }
+        }
+
+        /// <summary>
+        /// An Integer carried as a long against a Float, exactly: JitRuntime.CompareLongDouble
+        /// answers -1/0/1, or 2 when the Float is NaN - false for every operator but !=.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitCompareLongDouble(string/*!*/ op, MSA.Expression/*!*/ l, JT lt, MSA.Expression/*!*/ r, JT rt, out JT type) {
+            type = JT.Bool;
+            if (lt == JT.Dbl && (op == "==" || op == "!=")) {
+                // Float#== with an Int64 argument is answered by the library's Float#==(Float),
+                // the Integer converted - inexactly past 2**53. That is not what CRuby answers, but
+                // it is what the generic code answers, and a specialization must not differ from it.
+                throw Bail("Float " + op + " an Int64");
+            }
+            MSA.Expression c;
+            if (lt == JT.Dbl) {
+                // `f OP i' is `i OP' f' with the operator mirrored; f is still evaluated first.
+                var f = Ast.Variable(typeof(double), "#f");
+                c = Ast.Block(typeof(int), new[] { f },
+                    Ast.Assign(f, l),
+                    Ast.Call(JitRuntime.M("CompareLongDouble"), Coerce(r, rt, JT.Lng), f)
+                );
+                switch (op) {
+                    case "<": op = ">"; break;
+                    case ">": op = "<"; break;
+                    case "<=": op = ">="; break;
+                    case ">=": op = "<="; break;
+                }
+            } else {
+                c = Ast.Call(JitRuntime.M("CompareLongDouble"), Coerce(l, lt, JT.Lng), r);
+            }
+            switch (op) {
+                case "<": return Ast.Equal(c, Ast.Constant(-1));
+                case ">": return Ast.Equal(c, Ast.Constant(1));
+                case "<=": return Ast.LessThanOrEqual(c, Ast.Constant(0));
+                case ">=": return Ast.LessThanOrEqual(Ast.Convert(c, typeof(uint)), Ast.Constant(1u));    // 0 or 1
+                case "==": return Ast.Equal(c, Ast.Constant(0));
+                case "!=": return Ast.NotEqual(c, Ast.Constant(0));
+                default: throw Bail("comparison " + op);
             }
         }
 
@@ -1157,24 +1775,21 @@ namespace IronRuby.Runtime.Jit {
         }
 
         /// <summary>
-        /// Mirrors JitCompiler.EmitCondition, whose operand has to end up Bool or numeric. Only
-        /// the forms that are unconditionally JT.Obj can be ruled out here - `if @x', `while
-        /// self', `x ? a : b' on nil - and those are common enough to be worth ruling out.
+        /// Mirrors JitCompiler.EmitCondition, which takes a value of any type it can emit - a
+        /// boxed one is tested for truth - so this is simply Walk.
         /// </summary>
         private bool WalkCondition(RExpr/*!*/ node) {
-            if (node is InstanceVariable || node is SelfReference) { return No(node); }
-            var literal = node as Literal;
-            if (literal != null && literal.Value == null) { return No(node); }
             return Walk(node);
         }
 
         /// <summary>
-        /// An operand of a binary operator, or the right side of `x op= v': EmitCall and
-        /// EmitAssignment only go on when both sides are numeric, and an instance variable, self,
-        /// or a nil/true/false literal never is - `@count + 1' is refused whatever gets profiled.
+        /// An operand of an arithmetic operator, or the right side of `x op= v': EmitCall and
+        /// EmitAssignment only go on when both sides are numeric. self and a nil/true/false
+        /// literal never are, whatever gets profiled. (An instance variable may be: its type is
+        /// read off the receiver when the body is compiled.)
         /// </summary>
         private bool WalkOperand(RExpr/*!*/ node) {
-            if (node is InstanceVariable || node is SelfReference) { return No(node); }
+            if (node is SelfReference) { return No(node); }
             var literal = node as Literal;
             if (literal != null && !(literal.Value is int || literal.Value is long || literal.Value is double)) { return No(node); }
             return Walk(node);
@@ -1211,7 +1826,13 @@ namespace IronRuby.Runtime.Jit {
 
                 var ivarTarget = assign.Left as InstanceVariable;
                 if (ivarTarget != null) {
-                    return (op == null) ? Walk(assign.Right) : No(node);
+                    return (op == null) ? Walk(assign.Right) : WalkOperand(assign.Right);
+                }
+                // `self.x = v': an attribute writer, if that is what x= resolves to.
+                var attrTarget = assign.Left as AttributeAccess;
+                if (attrTarget != null) {
+                    if (!(attrTarget.Qualifier is SelfReference)) { return No(node); }
+                    return (op == null) ? Walk(assign.Right) : WalkOperand(assign.Right);
                 }
                 var target = assign.Left as LocalVariable;
                 if (target == null || target.DefinitionLexicalDepth != _scopeDepth) { return No(node); }
@@ -1254,14 +1875,15 @@ namespace IronRuby.Runtime.Jit {
                 return WalkCondition(unless.Condition) && WalkStatements(unless.Statements);
             }
 
+            // `!x' asks x's class for #!, which is only known for a number or a boolean.
             var not = node as NotExpression;
-            if (not != null) { return WalkCondition(not.Expression); }
+            if (not != null) { return !(not.Expression is SelfReference) ? Walk(not.Expression) : No(not.Expression); }
 
             var and = node as AndExpression;
-            if (and != null) { return WalkCondition(and.Left) && WalkCondition(and.Right); }
+            if (and != null) { return Walk(and.Left) && Walk(and.Right); }
 
             var or = node as OrExpression;
-            if (or != null) { return WalkCondition(or.Left) && WalkCondition(or.Right); }
+            if (or != null) { return Walk(or.Left) && Walk(or.Right); }
 
             if (node is InstanceVariable || node is SelfReference) { return true; }
 
@@ -1292,14 +1914,25 @@ namespace IronRuby.Runtime.Jit {
             return No(node);
         }
 
-        /// <summary>Mirrors JitCompiler.EmitCall: a self-recursive call, or a binary operator.</summary>
+        /// <summary>
+        /// Mirrors JitCompiler.EmitCall: a self-recursive call, an attribute reader of self, a
+        /// unary or a binary operator.
+        /// </summary>
         private bool WalkCall(MethodCall/*!*/ node) {
             if (node.Block != null) { return No(node); }
             var args = node.Arguments;
             int argc = (args == null) ? 0 : args.Expressions.Length;
 
+            // `x' / `self.x' with no arguments may be an attr_reader, which depends on what the
+            // name resolves to on the receiver's class: say yes.
+            if (argc == 0 && (node.Target == null || node.Target is SelfReference)) {
+                return true;
+            }
+
             if (node.Target == null) {
                 if (node.IsVariableCall || node.MethodName != _methodName || argc != _arity) { return No(node); }
+            } else if (argc == 0 && IsUnaryOperator(node.MethodName)) {
+                return WalkOperand(node.Target);
             } else if (argc != 1 || !IsBinaryOperator(node.MethodName)) {
                 // Emit only reaches EmitBinary for a one-argument call on a target, and only
                 // EmitBinary's own operators survive there whatever the operand types are.
@@ -1321,11 +1954,16 @@ namespace IronRuby.Runtime.Jit {
             switch (op) {
                 case "+": case "-": case "*": case "/": case "%":
                 case "<": case ">": case "<=": case ">=": case "==": case "!=":
-                case "&": case "|": case "^":
+                case "&": case "|": case "^": case "<<": case ">>":
                     return true;
                 default:
                     return false;
             }
+        }
+
+        /// <summary>The operators JitCompiler.EmitUnary handles.</summary>
+        private static bool IsUnaryOperator(string/*!*/ op) {
+            return op == "-@" || op == "+@" || op == "~";
         }
     }
 }

@@ -142,7 +142,7 @@ namespace IronRuby.Runtime.Jit {
             _calls = 0;
 
             try {
-                if (!TrySpecialize()) {
+                if (!TrySpecialize(self)) {
                     GiveUp();
                 }
             } catch (Exception) {
@@ -171,7 +171,7 @@ namespace IronRuby.Runtime.Jit {
             Settle(_generic);
         }
 
-        private bool TrySpecialize() {
+        private bool TrySpecialize(object self) {
             if (JitRuntime.Disabled || _context.HasRefinements) { return false; }
 
             var types = new JT[_arity];
@@ -185,16 +185,21 @@ namespace IronRuby.Runtime.Jit {
             }
 
             long start = Stopwatch.GetTimestamp();
-            var code = JitCompiler.TryCompile(_ast, _context, types);
+            // The receiver the profile saw: its class, when it only ever saw one, is what an
+            // inlined attribute is resolved against; the object itself is a type profile of its
+            // instance variables. Both are guarded, never assumed.
+            var receiverClass = _polymorphicReceiver ? null : _receiverClass;
+            var code = JitCompiler.TryCompile(_ast, _context, types, receiverClass, self);
             if (code == null) { return false; }
 
-            bool needsClassGuard = code.EmittedSelfCall;
+            bool needsClassGuard = code.RequiresReceiverClass;
             if (needsClassGuard) {
-                if (_receiverClass == null || _polymorphicReceiver) { return false; }
-                if (!SelfCallResolvesHere(_receiverClass)) { return false; }
+                if (receiverClass == null) { return false; }
+                if (code.EmittedSelfCall && !SelfCallResolvesHere(receiverClass)) { return false; }
             }
 
             int version = RubyModule.GlobalMethodVersion;
+            _entryVersion = version;
 
             // The typed body only has to exist as a delegate of its own when it calls itself: the
             // direct self-call goes through SelfCell. Otherwise the entry invokes the lambda
@@ -209,14 +214,16 @@ namespace IronRuby.Runtime.Jit {
                 callee = code.Lambda;
             }
 
-            var entry = BuildEntry(code, callee, version, needsClassGuard ? _receiverClass : null);
+            var entry = BuildEntry(code, callee, needsClassGuard ? receiverClass : null);
             Settle(entry.Compile());
 
             JitRuntime.CompileTicks += Stopwatch.GetTimestamp() - start;
             JitRuntime.Specialized++;
             if (JitRuntime.Verbose) {
-                Console.Error.WriteLine("[jit] specialized {0}/{1} arity {2} -> {3}{4}",
-                    _declaringModule.Name ?? "main", _ast.Name, _arity, code.ReturnType, needsClassGuard ? " (self-call)" : "");
+                Console.Error.WriteLine("[jit] specialized {0}/{1} arity {2} -> {3}{4}{5}",
+                    _declaringModule.Name ?? "main", _ast.Name, _arity, code.ReturnType,
+                    code.EmittedSelfCall ? " (self-call)" : needsClassGuard ? " (class pinned)" : "",
+                    code.RequiresUnfrozenSelf ? " (writes self)" : "");
             }
             return true;
         }
@@ -234,7 +241,36 @@ namespace IronRuby.Runtime.Jit {
 
         // ---- entry lambda ------------------------------------------------------------------
 
-        private MSA.LambdaExpression/*!*/ BuildEntry(JitCode/*!*/ code, MSA.Expression/*!*/ callee, int version, RubyClass pinnedClass) {
+        /// <summary>
+        /// The global method version the entry was built under - or -1 once the specialized body
+        /// has deopted often enough that it is only getting in the way (see OnDeopt). A field, not
+        /// a constant in the entry, so that it can be switched off without re-binding anything.
+        /// </summary>
+        private int _entryVersion = -1;
+        private int _deopts;
+        internal const int MaxDeopts = 32;
+
+        private static readonly System.Reflection.FieldInfo/*!*/ EntryVersionField =
+            typeof(JitStub).GetField("_entryVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+        /// <summary>
+        /// A deopt costs a CLR exception, microseconds rather than nanoseconds, so a body whose
+        /// assumption keeps failing - an instance variable that changed class for good, an
+        /// accumulator that now overflows on every call - would be far slower than no
+        /// specialization at all. After MaxDeopts the entry stops trying and goes straight to the
+        /// generic body.
+        /// </summary>
+        internal void OnDeopt() {
+            if (++_deopts >= MaxDeopts && _entryVersion != -1) {
+                _entryVersion = -1;
+                if (JitRuntime.Verbose) {
+                    Console.Error.WriteLine("[jit] {0}/{1}: {2} deopts, specialization switched off",
+                        _declaringModule.Name ?? "main", _ast.Name, _deopts);
+                }
+            }
+        }
+
+        private MSA.LambdaExpression/*!*/ BuildEntry(JitCode/*!*/ code, MSA.Expression/*!*/ callee, RubyClass pinnedClass) {
             var self = Ast.Parameter(typeof(object), "self");
             var blk = Ast.Parameter(typeof(Proc), "block");
             var args = new MSA.ParameterExpression[_arity];
@@ -242,11 +278,16 @@ namespace IronRuby.Runtime.Jit {
                 args[i] = Ast.Parameter(typeof(object), "a" + i);
             }
 
-            MSA.Expression test = Ast.Call(JitRuntime.M("VersionOk"), Ast.Constant(version));
+            MSA.Expression test = Ast.Call(JitRuntime.M("VersionOk"), Ast.Field(Ast.Constant(this), EntryVersionField));
             if (pinnedClass != null) {
                 test = Ast.AndAlso(test, Ast.ReferenceEqual(
                     Ast.Call(JitRuntime.M("ClassOf"), Ast.Constant(_context), self),
                     Ast.Constant(pinnedClass, typeof(RubyClass))));
+            }
+            if (code.RequiresUnfrozenSelf) {
+                // The body writes self's instance variables; on a frozen self that raises, which
+                // the generic body does with the right backtrace.
+                test = Ast.AndAlso(test, Ast.Not(Ast.Call(JitRuntime.M("IsFrozen"), Ast.Constant(_context), self)));
             }
             for (int i = 0; i < _arity; i++) {
                 switch (code.ParameterTypes[i]) {
@@ -280,7 +321,9 @@ namespace IronRuby.Runtime.Jit {
 
             if (code.CanDeopt) {
                 fast = Ast.TryCatch(fast,
-                    Ast.Catch(typeof(JitDeoptException), GenericCall(self, blk, args)));
+                    Ast.Catch(typeof(JitDeoptException), Ast.Block(
+                        Ast.Call(Ast.Constant(this), typeof(JitStub).GetMethod("OnDeopt", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)),
+                        GenericCall(self, blk, args))));
             }
 
             var body = Ast.Condition(test, fast, GenericCall(self, blk, args), typeof(object));

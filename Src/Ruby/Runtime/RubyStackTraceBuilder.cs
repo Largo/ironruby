@@ -484,6 +484,13 @@ namespace IronRuby.Runtime {
                 return false;
             }
 
+            // -X:JIT / -X:OSR code: a specialized method's entry, its typed body, an outlined loop.
+            // They stand in for (or call) the Ruby frame of the method itself, which is what the
+            // backtrace shows; they are not frames of their own.
+            if (IronRuby.Runtime.Jit.JitRuntime.IsJitFrame(method)) {
+                return false;
+            }
+
             Type type = method.DeclaringType;
             if (type != null) {
                 if (type.Assembly == typeof(RubyOps).Assembly || type.Namespace != null && 

@@ -118,7 +118,8 @@ namespace IronRuby.Compiler.Ast {
 
             // The tuples the specialized copy addresses the loop's locals through: this scope's
             // own, and one per outer scope the body reached into. Read after the body has been
-            // transformed, which is what creates the closure variables.
+            // transformed, which is what creates the closure variables. Then self, which the
+            // copy reads instance variables and attributes through.
             MSA.Expression osrArguments = null;
             if (osr) {
                 var tupleArgIndex = new Dictionary<int, int>();
@@ -130,6 +131,8 @@ namespace IronRuby.Compiler.Ast {
                     }
                 }
                 osrSite.TupleArgIndex = tupleArgIndex;
+                osrSite.SelfArgIndex = tupleArguments.Count;
+                tupleArguments.Add(AstUtils.Box(gen.CurrentSelfVariable));
                 osrArguments = Ast.NewArrayInit(typeof(object), tupleArguments);
             }
 

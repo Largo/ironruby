@@ -57,22 +57,32 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         internal MSA.ParameterExpression Assigned;
         internal MSA.ParameterExpression AssignedSnapshot;
+        /// <summary>
+        /// The loop assigns the slot. One it only reads still holds its entry value in the tuple,
+        /// so it is neither snapshotted per iteration nor stored on the way out.
+        /// </summary>
+        internal bool Written;
     }
 
     internal static class JitLoopCompiler {
         /// <summary>The boxed form a slot's value goes home as.</summary>
-        private static MSA.Expression/*!*/ Box(MSA.Expression/*!*/ value, bool isLong) {
-            return isLong ? Ast.Call(JitRuntime.M("NarrowLong"), value) : (MSA.Expression)Ast.Convert(value, typeof(object));
+        private static MSA.Expression/*!*/ Box(MSA.Expression/*!*/ value, JT type) {
+            switch (type) {
+                case JT.Lng: return Ast.Call(JitRuntime.M("NarrowLong"), value);
+                case JT.Obj: return value;
+                default: return Ast.Convert(value, typeof(object));
+            }
         }
 
         /// <summary>
         /// Builds a typed entry for a loop, or returns null when the loop is not the shape
         /// this can specialize. <paramref name="args"/> are the locals tuples the site passes,
-        /// one per lexical depth; they carry the live values the types are read from, which is
-        /// a type profile a loop that is already running gets for free.
+        /// one per lexical depth, and - at <paramref name="selfArgIndex"/>, when it is not
+        /// negative - the loop's self. They carry the live values the types are read from,
+        /// which is a type profile a loop that is already running gets for free.
         /// </summary>
         internal static Func<object[], object> TryCompile(WhileLoopExpression/*!*/ loop, RubyContext/*!*/ context,
-            int scopeDepth, Dictionary<int, int>/*!*/ tupleArgIndex, object[]/*!*/ args) {
+            int scopeDepth, Dictionary<int, int>/*!*/ tupleArgIndex, int selfArgIndex, object[]/*!*/ args) {
 
             if (JitRuntime.Disabled || context.HasRefinements) { return null; }
 
@@ -125,6 +135,10 @@ namespace IronRuby.Runtime.Jit {
                     // rather than a guard: reads before the first write deopt, and the exits
                     // leave the slot alone until the flag is up.
                     type = hint;
+                } else if (hint == JT.Obj || hint == JT.Bool) {
+                    // Written first with a boxed value (or a boolean, which is boxed to be stored):
+                    // a boxed slot, whatever it holds now.
+                    type = JT.Obj;
                 } else if (current is int) {
                     type = JT.Int;
                 } else if (current is long) {
@@ -134,11 +148,13 @@ namespace IronRuby.Runtime.Jit {
                 } else if (current is double) {
                     type = JT.Dbl;
                 } else {
-                    if (OsrLoopSite.Verbose) { Console.Error.WriteLine("[osr]   {0} holds {1}", local.Name, current == null ? "nil" : current.GetType().Name); }
-                    return null;
+                    // Anything else - an Array, a String, nil - is carried boxed: moved around,
+                    // stored, tested for truth, never operated on. A boxed slot holds whatever it
+                    // holds, so it needs neither a type guard nor a written flag.
+                    type = JT.Obj;
                 }
 
-                Type clr = (type == JT.Int) ? typeof(int) : (type == JT.Lng) ? typeof(long) : typeof(double);
+                Type clr = (type == JT.Int) ? typeof(int) : (type == JT.Lng) ? typeof(long) : (type == JT.Dbl) ? typeof(double) : typeof(object);
                 return new JitLoopSlot {
                     Type = type,
                     Variable = Ast.Parameter(clr, local.Name),
@@ -149,17 +165,19 @@ namespace IronRuby.Runtime.Jit {
                 };
             };
 
-            List<JitLoopSlot> slots;
-            bool canDeopt;
-            MSA.Expression body = JitCompiler.TryCompileLoop(loop, context, scopeDepth, bind, out slots, out canDeopt);
-            if (body == null || slots.Count == 0) {
-                if (OsrLoopSite.Verbose) { Console.Error.WriteLine("[osr]   emitter gave up (body={0} slots={1})", body != null, slots == null ? -1 : slots.Count); }
+            bool hasSelf = selfArgIndex >= 0 && selfArgIndex < args.Length;
+            object self = hasSelf ? args[selfArgIndex] : null;
+            JitLoopCode code = JitCompiler.TryCompileLoop(loop, context, scopeDepth, bind, hasSelf, self);
+            if (code == null || code.Slots.Count == 0) {
+                if (OsrLoopSite.Verbose) { Console.Error.WriteLine("[osr]   emitter gave up (body={0} slots={1})", code != null, code == null ? -1 : code.Slots.Count); }
                 return null;
             }
+            var slots = code.Slots;
 
             var locals = new List<MSA.ParameterExpression>(tuples.Values);
             var probe = Ast.Parameter(typeof(object), "#probe");
             locals.Add(probe);
+            locals.Add(code.Self);
 
             // The scope this loop belongs to always makes tuples of the same shape, but nothing
             // in the type system says so: check before the cast rather than let an unexpected
@@ -171,17 +189,43 @@ namespace IronRuby.Runtime.Jit {
             prologue.AddRange(tupleInit);
 
             // Nothing may have redefined Integer#+ (or anything else) since the types were
-            // read: one global version covers every def, undef, alias and include.
+            // read: one global version covers every def, undef, alias and include. When it has
+            // moved, the copy is rebuilt against the methods as they are now rather than written
+            // off - a program that defines a method anywhere, once, should not lose its loops.
             prologue.Add(Ast.IfThen(
                 Ast.Not(Ast.Call(JitRuntime.M("VersionOk"), Ast.Constant(RubyModule.GlobalMethodVersion))),
-                Ast.Return(exit, Ast.Call(JitRuntime.M("OsrGuardFailed"), Ast.Constant("method version")))
+                Ast.Return(exit, Ast.Call(JitRuntime.M("OsrTypeGuardFailed"), Ast.Constant("method version")))
             ));
+
+            // self: every entry of one site has the same self in the common case, but not in
+            // general (a method entered for different receivers), so what the body relies on
+            // about it is checked here rather than assumed.
+            if (hasSelf) {
+                prologue.Add(Ast.Assign(code.Self, Ast.ArrayIndex(argsParameter, Ast.Constant(selfArgIndex))));
+                if (code.ReceiverClass != null) {
+                    // An inlined attribute accessor resolved against this class.
+                    prologue.Add(Ast.IfThen(
+                        Ast.Not(Ast.ReferenceEqual(Ast.Call(JitRuntime.M("ClassOf"), Ast.Constant(context), code.Self),
+                            Ast.Constant(code.ReceiverClass, typeof(RubyClass)))),
+                        Ast.Return(exit, Ast.Call(JitRuntime.M("OsrGuardFailed"), Ast.Constant("receiver class")))
+                    ));
+                }
+                if (code.RequiresUnfrozenSelf) {
+                    // An ivar write would raise FrozenError from inside the typed loop, where the
+                    // locals are not in the tuples: let the generic loop raise it instead.
+                    prologue.Add(Ast.IfThen(
+                        Ast.Call(JitRuntime.M("IsFrozen"), Ast.Constant(context), code.Self),
+                        Ast.Return(exit, Ast.Call(JitRuntime.M("OsrGuardFailed"), Ast.Constant("frozen self")))
+                    ));
+                }
+            } else if (code.ReceiverClass != null || code.RequiresUnfrozenSelf) {
+                return null;
+            }
 
             var storeCurrent = new List<MSA.Expression>();
             var storeSnapshot = new List<MSA.Expression>();
             foreach (var slot in slots) {
                 locals.Add(slot.Variable);
-                locals.Add(slot.Snapshot);
                 Type clr = slot.Variable.Type;
 
                 // A long goes home through the representation funnel - a value that fits in an
@@ -189,15 +233,19 @@ namespace IronRuby.Runtime.Jit {
                 // or an Int64, since both are the same Ruby Integer and only the magnitude says
                 // which one a given value is.
                 bool isLong = (slot.Type == JT.Lng);
+                bool isObj = (slot.Type == JT.Obj);
                 MSA.Expression holds = isLong
                     ? Ast.Call(JitRuntime.M("IsIntegral"), probe)
                     : (MSA.Expression)Ast.TypeIs(probe, clr);
                 MSA.Expression read = isLong
                     ? Ast.Call(JitRuntime.M("ToLong"), probe)
-                    : (MSA.Expression)Ast.Unbox(probe, clr);
+                    : isObj ? (MSA.Expression)probe : Ast.Unbox(probe, clr);
 
-                MSA.Expression store = Ast.Assign(slot.Accessor, Box(slot.Variable, isLong));
-                MSA.Expression storeSnap = Ast.Assign(slot.Accessor, Box(slot.Snapshot, isLong));
+                MSA.Expression store = Ast.Assign(slot.Accessor, Box(slot.Variable, slot.Type));
+                MSA.Expression storeSnap = Ast.Assign(slot.Accessor, Box(slot.Snapshot, slot.Type));
+                if (slot.Written) {
+                    locals.Add(slot.Snapshot);
+                }
                 if (slot.Assigned != null) {
                     locals.Add(slot.Assigned);
                     locals.Add(slot.AssignedSnapshot);
@@ -211,6 +259,9 @@ namespace IronRuby.Runtime.Jit {
                     prologue.Add(Ast.Assign(slot.AssignedSnapshot, slot.Assigned));
                     store = Ast.IfThen(slot.Assigned, store);
                     storeSnap = Ast.IfThen(slot.AssignedSnapshot, storeSnap);
+                } else if (isObj) {
+                    prologue.Add(Ast.Assign(slot.Variable, slot.Accessor));
+                    if (slot.Written) { prologue.Add(Ast.Assign(slot.Snapshot, slot.Variable)); }
                 } else {
                     prologue.Add(Ast.Assign(probe, slot.Accessor));
                     prologue.Add(Ast.IfThen(
@@ -218,23 +269,27 @@ namespace IronRuby.Runtime.Jit {
                         Ast.Return(exit, Ast.Call(JitRuntime.M("OsrTypeGuardFailed"), Ast.Constant(slot.Variable.Name)))
                     ));
                     prologue.Add(Ast.Assign(slot.Variable, read));
-                    prologue.Add(Ast.Assign(slot.Snapshot, slot.Variable));
+                    if (slot.Written) { prologue.Add(Ast.Assign(slot.Snapshot, slot.Variable)); }
                 }
-                storeCurrent.Add(store);
-                storeSnapshot.Add(storeSnap);
+                // A slot the loop only reads still holds its entry value in the tuple.
+                if (slot.Written) {
+                    storeCurrent.Add(store);
+                    storeSnapshot.Add(storeSnap);
+                }
             }
 
             // The loop runs, the locals go home, and the value is nil: a `while' has no other
             // value here, since a `break' with an argument makes the emitter give up.
+            storeCurrent.Add(Ast.Constant(null, typeof(object)));
             MSA.Expression run = Ast.Block(typeof(object),
-                body, Ast.Block(storeCurrent.ToArray()), Ast.Constant(null, typeof(object))
+                code.Body, Ast.Block(typeof(object), storeCurrent.ToArray())
             );
 
-            if (canDeopt) {
-                storeSnapshot.Add(Ast.Constant(OsrLoopSite.Retry, typeof(object)));
-                run = Ast.TryCatch(run,
-                    Ast.Catch(typeof(JitDeoptException), Ast.Block(typeof(object), storeSnapshot.ToArray())));
-            }
+            // The back-edge safe point hands the loop back through the deopt catch, so the catch
+            // is always needed.
+            storeSnapshot.Add(Ast.Constant(OsrLoopSite.Retry, typeof(object)));
+            run = Ast.TryCatch(run,
+                Ast.Catch(typeof(JitDeoptException), Ast.Block(typeof(object), storeSnapshot.ToArray())));
 
             prologue.Add(run);
 
@@ -246,7 +301,8 @@ namespace IronRuby.Runtime.Jit {
 
             try {
                 return lambda.Compile();
-            } catch (Exception) {
+            } catch (Exception e) {
+                if (OsrLoopSite.Verbose) { Console.Error.WriteLine("[osr]   compile failed: {0}", e.Message); }
                 return null;
             }
         }

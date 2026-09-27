@@ -400,6 +400,504 @@ warm { |i| no_splat_return(i) }
 t('return of a splat') { no_splat_return(4) }
 t('return from inside a hot loop (OSR)') { [no_osr_return(100000), no_osr_return(10)] }
 
+# ---------------------------------------------------------------- 10. Float edge cases
+# (Sections 10-19 come before 8, which redefines Integer#- for good.)
+
+# One method per operator and operand order, so that each is profiled - and specialized - on
+# one pair of types: an Integer (as an Int64) against a Float, and a Float against an Integer.
+%w[< <= > >= == !=].each_with_index do |op, k|
+  eval "def sp_cmp_if#{k}(a, b) a #{op} b end"
+  eval "def sp_cmp_fi#{k}(a, b) a #{op} b end"
+end
+
+def sp_fmod(a, b)
+  a % b
+end
+
+def sp_fdiv2(a, b)
+  a / b
+end
+
+def sp_fcmp(a, b)
+  [a < b, a <= b, a > b, a >= b, a == b, a != b]
+end
+
+puts
+puts '--- 10. Float edge cases ---'
+LD = [[2**53 + 1, 2.0**53], [2**53, 2.0**53], [2**53 - 1, 2.0**53], [2**62, 2.0**62], [2**62 + 1, 2.0**62],
+      [-(2**53) - 1, -(2.0**53)], [2**40, 2.0**40 + 0.5], [2**40, 2.0**40 - 0.5], [-(2**40), -(2.0**40) - 0.5],
+      [2**62, Float::INFINITY], [2**62, -Float::INFINITY], [2**62, Float::NAN], [2**63 - 1, 2.0**63], [-(2**63), -(2.0**63)],
+      [2**40, 1.0e300], [2**40, -0.0]]
+%w[< <= > >= == !=].each_with_index do |op, k|
+  mi = method("sp_cmp_if#{k}")
+  mf = method("sp_cmp_fi#{k}")
+  warm { |i| mi.call(2**40 + i, i * 1.5) }
+  warm { |i| mf.call(i * 1.5, 2**40 + i) }
+  t("Integer #{op} Float, exact past 2**53") { LD.map { |a, b| mi.call(a, b) } }
+  # (Float#== and #!= with an Integer past 2**53 are left out: IronRuby's library answers them
+  # inexactly, JIT or not - see JitCompiler.EmitCompareLongDouble.)
+  next if op == "==" || op == "!="
+  t("Float #{op} Integer, exact past 2**53") { LD.map { |a, b| mf.call(b, a) } }
+end
+warm { |i| sp_fmod(i * 1.5 + 0.25, (i % 7) + 0.5) }
+t('Float % 0.0 raises') { sp_fmod(5.0, 0.0) }
+t('Float % -0.0 raises') { sp_fmod(5.0, -0.0) }
+t('Float % Integer 0 raises') { sp_fmod(5.0, 0) }
+t('Float % Infinity') { [sp_fmod(5.0, Float::INFINITY), sp_fmod(-5.0, Float::INFINITY), sp_fmod(5.0, -Float::INFINITY)] }
+t('Float % NaN') { sp_fmod(5.0, Float::NAN).nan? }
+t('Infinity % Float') { sp_fmod(Float::INFINITY, 2.0).nan? }
+t('-4.0 % 2.0 is -0.0') { sp_fmod(-4.0, 2.0) }
+t('Float % keeps the divisor sign') { [sp_fmod(5.5, -2.0), sp_fmod(-5.5, 2.0), sp_fmod(-5.5, -2.0)] }
+warm { |i| sp_fmod(i * 7, (i % 5) + 0.5) }
+t('Integer % 0.0 raises') { sp_fmod(5, 0.0) }
+t('Integer % Float') { [sp_fmod(7, 2.5), sp_fmod(-7, 2.5)] }
+warm { |i| sp_fdiv2(i * 1.5, i % 4) }
+t('Float / Integer 0') { [sp_fdiv2(1.5, 0), sp_fdiv2(-1.5, 0), sp_fdiv2(0.0, 0).nan?] }
+t('Float / Integer') { sp_fdiv2(7.5, 2) }
+warm { |i| sp_fcmp(i * 0.5, 3.0) }
+t('Float comparisons with NaN') { sp_fcmp(Float::NAN, 1.0) + sp_fcmp(1.0, Float::NAN) + sp_fcmp(Float::NAN, Float::NAN) }
+t('Float comparisons with -0.0') { sp_fcmp(-0.0, 0.0) }
+t('Float comparisons with Infinity') { sp_fcmp(Float::INFINITY, 1.0e308) + sp_fcmp(-Float::INFINITY, -1.0e308) }
+t('Float compared with an Integer argument') { sp_fcmp(3.0, 3) + sp_fcmp(2.5, 3) }
+
+# ---------------------------------------------------------------- 11. && and || are values
+
+def sp_and_val(n)
+  n > 0 && n
+end
+
+def sp_or_val(n)
+  n < 0 || n
+end
+
+def sp_and_num(n)
+  1 && n * 2
+end
+
+def sp_or_num(n)
+  n || 5
+end
+
+def sp_and_ivar(n)
+  @sp_flag && n
+end
+
+def sp_not_and(a, b)
+  !(a > 0 && b > 0)
+end
+
+def sp_and_in_if(a, b)
+  if a > 0 && b > 0 || a == b
+    1
+  else
+    2
+  end
+end
+
+puts
+puts '--- 11. && and || are values, not booleans ---'
+warm { |i| sp_and_val(i - 50) }
+t('n > 0 && n') { [sp_and_val(5), sp_and_val(-5), sp_and_val(0)] }
+warm { |i| sp_or_val(i - 50) }
+t('n < 0 || n') { [sp_or_val(5), sp_or_val(-5), sp_or_val(0)] }
+warm { |i| sp_and_num(i) }
+t('1 && n * 2') { sp_and_num(21) }
+warm { |i| sp_or_num(i) }
+t('n || 5') { sp_or_num(7) }
+@sp_flag = true
+warm { |i| sp_and_ivar(i) }
+t('@flag && n, flag true') { sp_and_ivar(3) }
+@sp_flag = nil
+t('@flag && n, flag nil') { sp_and_ivar(3) }
+@sp_flag = false
+t('@flag && n, flag false') { sp_and_ivar(3) }
+warm { |i| sp_not_and(i % 3 - 1, i % 5 - 2) }
+t('!(a > 0 && b > 0)') { [sp_not_and(1, 1), sp_not_and(1, -1), sp_not_and(-1, 1)] }
+warm { |i| sp_and_in_if(i % 3 - 1, i % 5 - 2) }
+t('&& and || in a condition') { [sp_and_in_if(1, 1), sp_and_in_if(-1, -1), sp_and_in_if(-1, 2)] }
+
+# ---------------------------------------------------------------- 12. evaluation order
+
+def sp_elsif_assign(a)
+  if a > 0
+    1
+  elsif (x = 5) > 3
+    2
+  end
+  x
+end
+
+def sp_opassign_order(n)
+  x = n
+  x += (x = 5)
+  x
+end
+
+def sp_ivar_opassign_order(n)
+  @sp_o = n
+  @sp_o += (@sp_o = 5)
+end
+
+def sp_unless_order(n)
+  unless n > 5
+    n * 2
+  else
+    n - 1
+  end
+end
+
+puts
+puts '--- 12. evaluation order ---'
+warm { |i| sp_elsif_assign(i - 50) }
+t('a local assigned in an elsif condition') { [sp_elsif_assign(1), sp_elsif_assign(-1)] }
+warm { |i| sp_opassign_order(i) }
+t('x += (x = 5) reads x first') { sp_opassign_order(10) }
+warm { |i| sp_ivar_opassign_order(i) }
+t('@x += (@x = 5) reads @x first') { [sp_ivar_opassign_order(10), @sp_o] }
+warm { |i| sp_unless_order(i % 10) }
+t('unless/else') { [sp_unless_order(3), sp_unless_order(8)] }
+
+# ---------------------------------------------------------------- 13. instance variables
+
+class JitIv
+  attr_accessor :a, :b
+  def initialize(a, b); @a = a; @b = b; end
+  def sum3; @a + @b + @a; end
+  def fmul; @a * @b; end
+  def bump(n); @a += n; end
+  def set_then_div(n); @c = n; n / @b; end
+  def div_then_set(n); r = n / @b; @c = r; r; end
+  def c; @c; end
+  def missing_plus(n); @nope.nil? ? n : 0; end
+  def ivar_cond(n); @a ? n : -n; end
+end
+
+puts
+puts '--- 13. instance variables ---'
+jv = JitIv.new(3, 4)
+warm { jv.sum3 }
+t('@a + @b + @a') { jv.sum3 }
+jv.a = 2**40
+t('@a grew to Int64') { jv.sum3 }
+jv.a = 2**62
+t('@a + @b + @a overflows Int64') { jv.sum3 }
+jv.a = 2**70
+t('@a is a Bignum') { jv.sum3 }
+jv.a = 1.5
+t('@a is a Float now') { jv.sum3 }
+jv.a = nil
+t('@a is nil now') { jv.sum3 }
+jv.a = 'str'
+jv.b = 'ing'
+t('@a, @b are Strings now') { jv.sum3 }
+jv.a = 3; jv.b = 4
+t('back to Integers') { jv.sum3 }
+100.times { jv.a = 1.5; jv.sum3 rescue nil; jv.a = 3 }
+t('after many deopts') { [jv.sum3, (jv.a = 2.5; jv.sum3)] }
+jf = JitIv.new(1.5, 2.0)
+warm { jf.fmul }
+t('@a * @b on Floats') { jf.fmul }
+jf.b = 3
+t('@b became an Integer') { jf.fmul }
+jb = JitIv.new(1, 1)
+warm { |i| jb.bump(1) }
+t('@a += n') { [jb.bump(5), jb.a] }
+jb.a = 2**62
+t('@a += n past Int64') { [jb.bump(2**62), jb.a] }
+jd = JitIv.new(1, 2)
+warm { |i| jd.set_then_div(i) }
+t('ivar write, then a division that may deopt') { [jd.set_then_div(9), jd.c] }
+jd.b = 0
+t('... by zero: the write happened once') { [(jd.set_then_div(7) rescue $!.class), jd.c] }
+jd.b = 2
+warm { |i| jd.div_then_set(i) }
+t('a division that may deopt, then an ivar write') { [jd.div_then_set(9), jd.c] }
+jd.b = 0
+t('... by zero: no write') { [(jd.div_then_set(7) rescue $!.class), jd.c] }
+warm { |i| jv.missing_plus(i) }
+t('an unset instance variable is nil') { jv.missing_plus(4) }
+warm { |i| jv.ivar_cond(i) }
+t('an instance variable as a condition') { jv.ivar_cond(4) }
+jv.a = nil
+t('... when nil') { jv.ivar_cond(4) }
+jv.a = false
+t('... when false') { jv.ivar_cond(4) }
+jz = JitIv.new(1, 2)
+warm { |i| jz.bump(1) }
+jz.freeze
+t('@a += n on a frozen object') { [(jz.bump(1) rescue $!.class), jz.a] }
+
+# ---------------------------------------------------------------- 14. attribute readers and writers of self
+
+class JitAttr
+  attr_accessor :v, :w
+  attr_reader :r
+  def initialize; @v = 1; @w = 2.5; @r = 10; end
+  def get2; v + v; end
+  def getw; self.w * 2.0; end
+  def setv(n); self.v = n; v; end
+  def incv(n); self.v += n; end
+  def getr; r + 1; end
+end
+
+class JitAttrSub < JitAttr
+  def v; 1000; end
+end
+
+puts
+puts '--- 14. attribute readers and writers of self ---'
+ja = JitAttr.new
+warm { ja.get2 }
+t('v + v through attr_reader') { ja.get2 }
+warm { ja.getw }
+t('self.w * 2.0') { ja.getw }
+warm { |i| ja.setv(i) }
+t('self.v = n') { [ja.setv(77), ja.v] }
+warm { |i| ja.incv(1) }
+t('self.v += n') { [ja.incv(5), ja.v] }
+warm { ja.getr }
+t('attr_reader only') { ja.getr }
+t('a subclass overriding the reader') { JitAttrSub.new.get2 }
+jsing = JitAttr.new
+def jsing.v; -1; end
+t('a singleton overriding the reader') { jsing.get2 }
+t('the original still right') { ja.get2 }
+class JitAttr
+  def r; @r * 100; end
+end
+t('reader redefined as a method') { ja.getr }
+warm { ja.getr }
+t('... and hot again') { ja.getr }
+class JitAttr
+  attr_reader :r
+end
+t('... and back to an attr_reader') { ja.getr }
+ja.freeze
+t('self.v = n on a frozen object') { [(ja.setv(3) rescue $!.class), ja.v] }
+
+# ---------------------------------------------------------------- 15. unary operators and shifts
+
+def sp_neg(n)
+  -n
+end
+
+def sp_negf(x)
+  -x * 2.0
+end
+
+def sp_inv(n)
+  ~n
+end
+
+def sp_shl(a, b)
+  a << b
+end
+
+def sp_shr(a, b)
+  a >> b
+end
+
+puts
+puts '--- 15. unary operators and shifts ---'
+warm { |i| sp_neg(i) }
+t('-n') { [sp_neg(5), sp_neg(-5), sp_neg(0)] }
+t('-Int32.min is an Int64') { [sp_neg(-2**31), sp_neg(-2**31).class] }
+t('-Int64.min is a Bignum') { sp_neg(-2**63) }
+t('-Float') { sp_neg(1.5) }
+warm { |i| sp_negf(i * 0.5) }
+# (-0.0 is left out: IronRuby has no Float#-@, and Numeric#-@ answers 0.0 - x, JIT or not.)
+t('-x on a Float') { [sp_negf(1.5), sp_negf(-2.5), sp_negf(1e300)] }
+warm { |i| sp_inv(i) }
+t('~n') { [sp_inv(0), sp_inv(-1), sp_inv(2**31 - 1), sp_inv(2**40)] }
+warm { |i| sp_shl(i, i % 8) }
+t('a << b') { [sp_shl(1, 3), sp_shl(1, 31), sp_shl(1, 32), sp_shl(-1, 31), sp_shl(5, -1), sp_shl(-5, -1)] }
+t('a << b past Int64') { [sp_shl(1, 63), sp_shl(1, 64), sp_shl(3, 62), sp_shl(-1, 63), sp_shl(0, 100)] }
+t('a << b with a huge negative count') { [sp_shl(7, -100), sp_shl(-7, -100)] }
+warm { |i| sp_shr(i * 1000, i % 8) }
+t('a >> b') { [sp_shr(1000, 3), sp_shr(-1000, 3), sp_shr(-1, 1), sp_shr(7, -2), sp_shr(2**40, 64), sp_shr(-(2**40), 64)] }
+t('a >> b with a negative count past Int64') { sp_shr(1, -64) }
+
+# ---------------------------------------------------------------- 16. loops (OSR) with self, ivars and effects
+
+class JitLoop
+  attr_accessor :lv
+  def initialize; @lv = 1; @acc = 0; end
+
+  def getivar_loop(n)
+    sum = 0
+    i = 0
+    while i < n
+      sum += @lv
+      sum += @lv
+      i += 1
+    end
+    sum
+  end
+
+  def setivar_loop(n)
+    i = 0
+    while i < n
+      @acc = i
+      @acc = i
+      i += 1
+    end
+    @acc
+  end
+
+  def attr_loop(n)
+    sum = 0
+    i = 0
+    while i < n
+      sum += lv
+      i += 1
+    end
+    sum
+  end
+
+  def flip_loop(n)
+    sum = 0
+    i = 0
+    while i < n
+      @lv = 2.5 if i == 3000
+      sum += @lv
+      i += 1
+    end
+    sum
+  end
+
+  def write_then_overflow_loop(n)
+    sum = 2**62
+    i = 0
+    while i < n
+      @acc = i
+      sum += 2**40
+      i += 1
+    end
+    [sum, @acc]
+  end
+
+  def obj_slot_loop(n, obj)
+    i = 0
+    while i < n
+      @acc = obj
+      i += 1
+    end
+    @acc
+  end
+end
+
+def osr_count_down(n)
+  k = n
+  s = 0
+  while k > 0
+    s += k & 3
+    k -= 1
+  end
+  s
+end
+
+def osr_near_max(n)
+  i = 2147483648 - n
+  lim = 2147483647
+  c = 0
+  while i < lim
+    c += 1
+    i += 1
+  end
+  [i, c]
+end
+
+def osr_assigned_before_increment(n)
+  i = 0
+  c = 0
+  while i < n
+    i = i + 0
+    c += 1
+    i += 1
+  end
+  c
+end
+
+def osr_until(n)
+  i = 0
+  s = 0
+  until i >= n
+    s += i
+    i += 1
+  end
+  s
+end
+
+def osr_break_next(n)
+  i = 0
+  s = 0
+  while i < n
+    i += 1
+    next if i % 3 == 0
+    break if i > n - 5
+    s += i
+  end
+  [i, s]
+end
+
+puts
+puts '--- 16. loops with self, instance variables and effects ---'
+jl = JitLoop.new
+t('sum += @ivar in a loop') { jl.getivar_loop(20_000) }
+t('@ivar = i in a loop') { jl.setivar_loop(20_000) }
+t('sum += attr_reader in a loop') { jl.attr_loop(20_000) }
+t('@ivar changes class mid-loop') { jl.flip_loop(20_000) }
+jl.lv = 1
+t('an ivar write, then an overflow') { jl.write_then_overflow_loop(20_000) }
+t('a boxed local stored in an ivar') { jl.obj_slot_loop(20_000, 'x') }
+jfr = JitLoop.new
+jfr.freeze
+t('@ivar = i on a frozen self') { [(jfr.setivar_loop(20_000) rescue $!.class)] }
+t('count down') { osr_count_down(20_000) }
+t('counting up to Int32 max') { osr_near_max(10_000) }
+t('the counter assigned before its increment') { osr_assigned_before_increment(20_000) }
+t('until') { osr_until(20_000) }
+t('break and next') { osr_break_next(20_000) }
+jl2 = JitLoop.new
+class << jl2
+  def lv; 7; end
+end
+t('attr_reader loop on an object whose reader is overridden') { jl2.attr_loop(20_000) }
+
+# ---------------------------------------------------------------- 17. the new operators redefined
+
+def sp_shl_redef(a, b)
+  a << b
+end
+
+def sp_neg_redef(n)
+  -n
+end
+
+def sp_neg_late(n)
+  -n
+end
+
+puts
+puts '--- 17. <<, -@ redefined before and after specialization ---'
+warm { |i| sp_shl_redef(i, 2) }
+warm { |i| sp_neg_redef(i) }
+t('before') { [sp_shl_redef(3, 2), sp_neg_redef(4)] }
+class Integer
+  alias_method :__jit_matrix_shl, :<<
+  alias_method :__jit_matrix_neg, :-@
+  def <<(o); o == 2 ? :shl_redefined : __jit_matrix_shl(o); end
+  def -@; self == 4 ? :neg_redefined : __jit_matrix_neg; end
+end
+t('after') { [sp_shl_redef(3, 2), sp_neg_redef(4)] }
+warm { |i| sp_neg_late(i) }
+t('first specialized after') { sp_neg_late(4) }
+class Integer
+  alias_method :<<, :__jit_matrix_shl
+  alias_method :-@, :__jit_matrix_neg
+end
+t('restored') { [sp_shl_redef(3, 2), sp_neg_redef(4), sp_neg_late(4)] }
+
 # ---------------------------------------------------------------- 8. Integer#+ redefined
 
 def sp_plus(a, b)
