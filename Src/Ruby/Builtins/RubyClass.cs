@@ -82,6 +82,14 @@ namespace IronRuby.Builtins {
 
         public bool IsUninitializedAllocation { get { return _isUninitializedAllocation; } }
 
+        /// <summary>
+        /// Where the RubyObject constructor records an instance of this class for
+        /// ObjectSpace.each_object; null - for every class, in a program that never asks - when
+        /// its instances are not recorded. A subclass takes its superclass's when it is created;
+        /// RubyContext sets it on existing classes. Written under the class hierarchy lock.
+        /// </summary>
+        internal ObjectSpaceRegistry InstanceRecorder;
+
         // immutable:
         private readonly Delegate/*!*/[]/*!*/ _factories;
 
@@ -354,9 +362,11 @@ namespace IronRuby.Builtins {
                 // the same list and has to see a class nobody has touched yet.
                 using (context.ClassHierarchyLocker()) {
                     InitializeDependencies();
+                    InstanceRecorder = context.RecordsAllObjects ? context.ObjectSpaceObjects : superClass.InstanceRecorder;
                 }
             } else {
                 _level = 0;
+                InstanceRecorder = context.RecordsAllObjects ? context.ObjectSpaceObjects : null;
             }
         }
 

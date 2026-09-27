@@ -96,43 +96,52 @@ namespace IronRuby.Runtime {
     }
 
     /// <summary>
-    /// Without -X:ObjectSpace, a RubyContext starts recording the instances of Ruby classes when
-    /// code that looks for them is parsed: a call to each_object - but not each_object(Class) or
-    /// each_object(Module), which only walk modules, and those are always recorded - or to _id2ref,
-    /// or a symbol naming either (send, method). The code is parsed before it runs, so each_object
-    /// finds every object created from then on: by that code, by what it loads, and by the rest of
-    /// a file that defines a method calling each_object. What was created before the code was
-    /// loaded is not found; -X:ObjectSpace records from the start. A program that never asks never
-    /// pays for the recording - a weak GC handle per object, which is several times the cost of
-    /// Object#new itself.
+    /// Without -X:ObjectSpace, a RubyContext records the instances of Ruby classes only once code
+    /// that looks for them has been parsed - and parsing comes before running, so each_object finds
+    /// what is created from then on: by that code, by what it loads, and by the rest of a file that
+    /// defines a method calling each_object. What was created before is not found; -X:ObjectSpace
+    /// records from the start. A program that never asks pays nothing: the recording costs a weak
+    /// GC handle per object, which is several times the cost of Object#new itself.
+    ///
+    /// What is recorded depends on what the code asks for:
+    ///  * each_object(Class), each_object(Module) walk only modules, which are always recorded.
+    ///  * each_object(Name) or each_object(Outer::Name) - a constant - records the instances of the
+    ///    classes held by constants called Name, and of their subclasses
+    ///    (RubyContext.RecordInstancesOf), so that a library looking up its own objects costs only
+    ///    those objects. concurrent-ruby's Promises does, and Rails loads it.
+    ///  * Any other each_object, _id2ref, or a symbol naming either (send, method) records every
+    ///    object (RubyContext.StartRecordingObjects).
     /// </summary>
     internal static class ObjectSpaceUse {
-        /// <summary>
-        /// Set while parsing, on the parsing thread; RubyContext.ParseSourceCode clears it before a
-        /// parse and acts on it afterwards.
-        /// </summary>
+        // Set while parsing, on the parsing thread; RubyContext.ParseSourceCode clears them before
+        // a parse and acts on them afterwards.
         [ThreadStatic]
-        internal static bool Parsed;
+        internal static bool AllObjects;
+        [ThreadStatic]
+        internal static List<string> ClassNames;
+
+        internal static void Reset() {
+            AllObjects = false;
+            ClassNames = null;
+        }
 
         internal static void CallParsed(string/*!*/ methodName, Arguments args) {
-            if (methodName == "each_object" ? !WalksOnlyModules(args) : methodName == "_id2ref") {
-                Parsed = true;
+            if (methodName == "each_object") {
+                var constant = (args != null && args.Expressions.Length == 1) ? args.Expressions[0] as ConstantVariable : null;
+                if (constant == null) {
+                    AllObjects = true;
+                } else if (constant.Qualifier != null || (constant.Name != "Class" && constant.Name != "Module")) {
+                    (ClassNames ?? (ClassNames = new List<string>())).Add(constant.Name);
+                }
+            } else if (methodName == "_id2ref") {
+                AllObjects = true;
             }
         }
 
         internal static void SymbolParsed(string/*!*/ name) {
             if (name == "each_object" || name == "_id2ref") {
-                Parsed = true;
+                AllObjects = true;
             }
-        }
-
-        // each_object(Class), each_object(::Module), ... - what test-unit and irb ask for.
-        private static bool WalksOnlyModules(Arguments args) {
-            if (args == null || args.Expressions.Length != 1) {
-                return false;
-            }
-            var constant = args.Expressions[0] as ConstantVariable;
-            return constant != null && constant.Qualifier == null && (constant.Name == "Class" || constant.Name == "Module");
         }
     }
 }

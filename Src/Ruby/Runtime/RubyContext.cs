@@ -563,7 +563,9 @@ namespace IronRuby.Runtime {
             ContractUtils.RequiresNotNull(manager, "manager");
             _options = new RubyOptions(options);
             if (_options.ObjectSpace) {
+                // before any class exists: every class takes the registry when it is created
                 ObjectSpaceObjects = new ObjectSpaceRegistry();
+                _recordsAllObjects = true;
             }
 
             _runtimeId = Interlocked.Increment(ref _RuntimeIdGenerator);
@@ -3487,19 +3489,26 @@ namespace IronRuby.Runtime {
         internal MSA.Expression<T> ParseSourceCode<T>(SourceUnit/*!*/ sourceUnit, RubyCompilerOptions/*!*/ options, ErrorSink/*!*/ errorSink) {
             Debug.Assert(sourceUnit.LanguageContext == this);
 
-            ObjectSpaceUse.Parsed = false;
+            ObjectSpaceUse.Reset();
             SourceUnitTree ast = (AlternativeParser != null)
                 ? AlternativeParser(sourceUnit, options, errorSink)
                 : new Parser().Parse(sourceUnit, options, errorSink);
+
+            // code that looks objects up in ObjectSpace: record them from now on, before it runs
+            bool allObjects = ObjectSpaceUse.AllObjects;
+            var classNames = ObjectSpaceUse.ClassNames;
+            ObjectSpaceUse.Reset();
 
             if (ast == null) {
                 return null;
             }
 
-            // code that looks objects up in ObjectSpace: record them from now on, before it runs
-            if (ObjectSpaceUse.Parsed) {
-                ObjectSpaceUse.Parsed = false;
+            if (allObjects) {
                 StartRecordingObjects();
+            } else if (classNames != null) {
+                foreach (var name in classNames) {
+                    RecordInstancesOf(name);
+                }
             }
 
             MSA.Expression<T> lambda;
@@ -3695,24 +3704,149 @@ namespace IronRuby.Runtime {
 
         #region ObjectSpace
 
-        // What ObjectSpace.each_object can see: every module and class, and - since a weak handle per
-        // object is not cheap, only with -X:ObjectSpace or once code calling each_object has been
-        // parsed (ObjectSpaceUse) - every RubyObject: the instances of Ruby classes deriving from
-        // Object/BasicObject, structs included. Instances of the builtin types (String, Array, ...)
-        // and their subclasses are never recorded.
+        // What ObjectSpace.each_object can see: every module and class, and the RubyObjects - the
+        // instances of Ruby classes deriving from Object/BasicObject, structs included - of the classes
+        // whose RubyClass.InstanceRecorder is set. A weak handle per object is not cheap, so that is
+        // every class only with -X:ObjectSpace or once code calling each_object has been parsed, and
+        // otherwise just the classes such code names (ObjectSpaceUse). Instances of the builtin types
+        // (String, Array, ...) and their subclasses are never recorded.
         internal readonly ObjectSpaceRegistry/*!*/ ObjectSpaceModules = new ObjectSpaceRegistry();
         internal ObjectSpaceRegistry ObjectSpaceObjects;
+        private volatile bool _recordsAllObjects;
+        // Constant names each_object has been asked about (RecordInstancesOf); a class assigned to
+        // such a constant later is recorded from then on. Guarded by the class hierarchy lock.
+        private HashSet<string> _recordedConstantNames;
 
         public List<object>/*!*/ GetObjectSpaceModules() {
             return ObjectSpaceModules.GetObjects();
         }
 
         /// <summary>
-        /// Records every RubyObject created from now on, unless that is already being done.
+        /// True when the instances of every class are recorded (-X:ObjectSpace, or ObjectSpaceUse);
+        /// read by the RubyClass constructor.
         /// </summary>
-        internal void StartRecordingObjects() {
+        internal bool RecordsAllObjects {
+            get { return _recordsAllObjects; }
+        }
+
+        /// <summary>
+        /// Whether the objects ObjectSpace.each_object(<paramref name="module"/>) looks for are
+        /// being recorded - for a null module, every object. Only the instances of Ruby classes
+        /// deriving from Object or BasicObject ever are.
+        /// </summary>
+        public bool AreInstancesRecorded(RubyModule module) {
+            if (_recordsAllObjects) {
+                return true;
+            }
+            var cls = module as RubyClass;
+            if (cls == null) {
+                return false;
+            }
+            while (cls.IsSingletonClass) {
+                cls = cls.SuperClass;
+            }
+            return cls.InstanceRecorder != null;
+        }
+
+        private ObjectSpaceRegistry/*!*/ GetOrCreateObjectRegistry() {
             if (ObjectSpaceObjects == null) {
                 Interlocked.CompareExchange(ref ObjectSpaceObjects, new ObjectSpaceRegistry(), null);
+            }
+            return ObjectSpaceObjects;
+        }
+
+        /// <summary>
+        /// Records the instances of every class from now on, unless that is already being done.
+        /// </summary>
+        internal void StartRecordingObjects() {
+            if (_recordsAllObjects) {
+                return;
+            }
+            using (ClassHierarchyLocker()) {
+                if (_recordsAllObjects) {
+                    return;
+                }
+                var registry = GetOrCreateObjectRegistry();
+                // a class created from here on takes the registry in its constructor
+                _recordsAllObjects = true;
+                foreach (object module in ObjectSpaceModules.GetObjects()) {
+                    var cls = module as RubyClass;
+                    if (cls != null) {
+                        cls.InstanceRecorder = registry;
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Records from now on the instances of the classes held by constants called
+        /// <paramref name="name"/> - now or later - and of their subclasses: what
+        /// each_object(Name) will look for. A module there means the instances of every class that
+        /// includes it, so everything is recorded.
+        /// </summary>
+        internal void RecordInstancesOf(string/*!*/ name) {
+            if (_recordsAllObjects) {
+                return;
+            }
+            using (ClassHierarchyLocker()) {
+                if (_recordedConstantNames == null) {
+                    _recordedConstantNames = new HashSet<string>();
+                }
+                if (!_recordedConstantNames.Add(name)) {
+                    return;
+                }
+                foreach (object obj in ObjectSpaceModules.GetObjects()) {
+                    var module = (RubyModule)obj;
+                    ConstantStorage storage;
+                    if (module.TryGetConstantNoAutoloadNoInit(name, out storage)) {
+                        RecordInstancesOfNoLock(storage.Value as RubyModule);
+                    }
+                    // a class defined under that name whose constant has not been read in yet
+                    if (module is RubyClass && module.Name != null && SimpleName(module.Name) == name) {
+                        RecordInstancesOfNoLock(module);
+                    }
+                    if (_recordsAllObjects) {
+                        return;
+                    }
+                }
+            }
+        }
+
+        private static string/*!*/ SimpleName(string/*!*/ qualifiedName) {
+            int separator = qualifiedName.LastIndexOf("::", StringComparison.Ordinal);
+            return separator < 0 ? qualifiedName : qualifiedName.Substring(separator + 2);
+        }
+
+        /// <summary>
+        /// A constant was set: a class assigned to a name each_object has been asked about is
+        /// recorded from now on.
+        /// </summary>
+        internal void ConstantAssignedNoLock(string/*!*/ name, object value) {
+            RequiresClassHierarchyLock();
+            if (_recordedConstantNames != null && !_recordsAllObjects && _recordedConstantNames.Contains(name)) {
+                RecordInstancesOfNoLock(value as RubyModule);
+            }
+        }
+
+        private void RecordInstancesOfNoLock(RubyModule module) {
+            if (module == null) {
+                return;
+            }
+            var cls = module as RubyClass;
+            if (cls == null || cls.IsSingletonClass) {
+                StartRecordingObjects();
+                return;
+            }
+            if (cls.InstanceRecorder != null) {
+                // and so are its subclasses: they were marked with it, or took it when created
+                return;
+            }
+            var registry = GetOrCreateObjectRegistry();
+            foreach (object obj in ObjectSpaceModules.GetObjects()) {
+                var c = obj as RubyClass;
+                if (c != null && c.InstanceRecorder == null && c.IsSubclassOf(cls)) {
+                    c.InstanceRecorder = registry;
+                }
             }
         }
 

@@ -45,7 +45,7 @@ namespace IronRuby.Builtins {
             Assert.NotNull(cls);
             Debug.Assert(!cls.IsSingletonClass);
             _immediateClass = cls;
-            var registry = cls.Context.ObjectSpaceObjects;
+            var registry = cls.InstanceRecorder;
             if (registry != null) {
                 registry.Add(this);
             }

@@ -129,9 +129,10 @@ on prism, the way CRuby 4.0 implements it, and `io/console` over termios, so the
 
 What is left is mostly what .NET cannot do: `fork`, a controlling TTY, `setproctitle`,
 C-extension APIs (`fiddle`, `mkmf` compiling), and heap walking: `ObjectSpace.each_object`
-finds the instances of Ruby classes created from the moment code calling it is loaded (a weak
-handle per object would cost every program several times the price of `Object.new`, so
-recording starts only then), and `-X:ObjectSpace` records them from startup.
+finds the instances of Ruby classes created from the moment code calling it is loaded - of the
+class it names, when it names one with a constant (a weak handle per object would cost every
+program several times the price of `Object.new`, so only what is asked for is recorded, and
+only from then on) - and `-X:ObjectSpace` records every object from startup.
 
 ### Default gems
 

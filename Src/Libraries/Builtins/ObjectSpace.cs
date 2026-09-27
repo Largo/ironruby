@@ -289,12 +289,12 @@ namespace IronRuby.Builtins {
 
         // MRI walks its heap. The CLR cannot, so IronRuby records what each_object can find as it is
         // created (RubyContext.ObjectSpaceModules/Objects): modules and classes, and the instances of
-        // Ruby classes deriving from Object or BasicObject - those from the start with -X:ObjectSpace,
-        // otherwise from when code calling each_object is parsed (ObjectSpaceUse), which is before
-        // that code runs. What is never recorded - instances of the builtin types (String, Array,
-        // Exception, ...), or any object when nothing started the recording (each_object reached
-        // through a name built at run time) - is asked for with an error rather than an empty walk,
-        // as in JRuby.
+        // Ruby classes deriving from Object or BasicObject - of every such class from the start with
+        // -X:ObjectSpace, otherwise from when code calling each_object is parsed, which is before that
+        // code runs, and only of the classes that code names when it names them (ObjectSpaceUse).
+        // What is not recorded - instances of the builtin types (String, Array, Exception, ...), or of
+        // a class nothing asked about (each_object reached through a name built at run time) - is
+        // asked for with an error rather than an empty walk, as in JRuby.
         [RubyMethod("each_object", RubyMethodAttributes.PublicSingleton)]
         public static Enumerator/*!*/ GetEachObjectEnumerator(RubyModule/*!*/ self, [Optional]RubyModule theModule) {
             return new Enumerator((_, block) => EachObject(block, self, theModule));
@@ -303,18 +303,19 @@ namespace IronRuby.Builtins {
         [RubyMethod("each_object", RubyMethodAttributes.PublicSingleton)]
         public static object EachObject([NotNull]BlockParam/*!*/ block, RubyModule/*!*/ self, [Optional]RubyModule theModule) {
             var context = self.Context;
-            var objects = context.GetObjectSpaceObjects();
-            if (objects == null) {
-                if (theModule == null || !OnlyModulesAreInstances(theModule)) {
+            if (theModule == null || !OnlyModulesAreInstances(theModule)) {
+                if (!context.AreInstancesRecorded(theModule)) {
                     throw RubyExceptions.CreateRuntimeError(
                         "each_object only supported for modules and classes unless ObjectSpace is enabled (-X:ObjectSpace)"
                     );
                 }
-            } else if (theModule != null && !CanFindInstances(theModule)) {
-                throw RubyExceptions.CreateRuntimeError(
-                    "each_object only supported for modules, classes and objects of classes derived from Object or BasicObject"
-                );
+                if (theModule != null && !CanFindInstances(theModule)) {
+                    throw RubyExceptions.CreateRuntimeError(
+                        "each_object only supported for modules, classes and objects of classes derived from Object or BasicObject"
+                    );
+                }
             }
+            var objects = context.GetObjectSpaceObjects();
 
             int matches = 0;
             foreach (var list in new[] { context.GetObjectSpaceModules(), objects }) {

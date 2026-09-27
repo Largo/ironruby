@@ -1686,6 +1686,7 @@ namespace IronRuby.Builtins {
             }
 
             _constants[name] = new ConstantStorage(value);
+            _context.ConstantAssignedNoLock(name, value);
         }
 
         // An autoload finished: what its file assigned to the constant becomes the constant, unless
@@ -1699,6 +1700,7 @@ namespace IronRuby.Builtins {
                 Mutate();
                 _context.ConstantAccessVersion++;
                 _constants[name] = new ConstantStorage(value);
+                _context.ConstantAssignedNoLock(name, value);
                 if (sourcePath != null) {
                     SetConstantLocationNoLock(name, sourcePath, sourceLine);
                 }
