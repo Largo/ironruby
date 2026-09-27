@@ -16,62 +16,6 @@
 load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.OpenSsl'
 
 module OpenSSL
-  module SSL
-    VERIFY_NONE = 0
-    VERIFY_PEER = 1
-    VERIFY_FAIL_IF_NO_PEER_CERT = 2
-    VERIFY_CLIENT_ONCE = 4
-
-    # The settings an SSLSocket is made with.  Only #verify_mode is acted on
-    # (see openssl/ssl.rb): the TLS behind SSLSocket is .NET's SslStream, which
-    # takes its trust anchors, protocol versions and cipher list from the
-    # platform rather than from a context object.
-    class SSLContext
-      SESSION_CACHE_OFF = 0x0000
-      SESSION_CACHE_CLIENT = 0x0001
-      SESSION_CACHE_SERVER = 0x0002
-      SESSION_CACHE_BOTH = 0x0003
-      SESSION_CACHE_NO_AUTO_CLEAR = 0x0080
-      SESSION_CACHE_NO_INTERNAL_LOOKUP = 0x0100
-      SESSION_CACHE_NO_INTERNAL_STORE = 0x0200
-      SESSION_CACHE_NO_INTERNAL = 0x0300
-
-      DEFAULT_PARAMS = {
-        :verify_mode => VERIFY_PEER,
-        :verify_hostname => true
-      }.freeze
-
-      attr_accessor :verify_mode, :verify_hostname, :cert_store, :ca_file,
-                    :ca_path, :cert, :key, :options, :ssl_version,
-                    :min_version, :max_version, :ciphers, :session_cache_mode,
-                    :session_id_context, :timeout, :verify_callback,
-                    :verify_depth, :servername_cb, :session_new_cb,
-                    :alpn_protocols, :npn_protocols, :extra_chain_cert
-
-      def set_params(params = {})
-        DEFAULT_PARAMS.each do |name, value|
-          send("#{name}=", value) unless params.key?(name)
-        end
-        params.each do |name, value|
-          send("#{name}=", value) if respond_to?("#{name}=")
-        end
-        params
-      end
-
-      def setup
-        nil
-      end
-
-      def session_cache_stats
-        {}
-      end
-
-      def flush_sessions(time = nil)
-        self
-      end
-    end
-  end
-
   class Digest
     # CRuby defines OpenSSL::Digest::SHA256 and friends in C (ossl_digest.c);
     # each is a subclass that pins the algorithm name.
@@ -356,6 +300,26 @@ module OpenSSL
         end
 
         alias parse parse_openssl
+
+        # An X500DistinguishedName, entry by entry in encoding order (its string form is
+        # most-specific first, the reverse of the order MRI's X509::Name keeps).
+        def __from_clr(dn) # :nodoc:
+          entries = dn.EnumerateRelativeDistinguishedNames(false).map do |rdn|
+            oid = rdn.GetSingleElementType.Value.to_s
+            attr = Name.__attribute(oid)
+            [attr ? attr[0] : oid, rdn.GetSingleElementValue.to_s]
+          end
+          new(entries)
+        rescue StandardError
+          parse_openssl(dn.Name.to_s.split(/,\s*(?=[A-Za-z0-9.]+=)/).reverse.join(","))
+        end
+
+        # A distinguished name in .NET's string form ("CN=CA, DC=ruby-lang, DC=org").
+        def __from_clr_dn(text) # :nodoc:
+          __from_clr(IronRubyOpenSSL__::X509::X500DistinguishedName.new(text.to_s.to_clr_string))
+        rescue StandardError
+          parse_openssl(text.to_s.split(/,\s*(?=[A-Za-z0-9.]+=)/).reverse.join(","))
+        end
       end
 
       def initialize(name = nil, template = OBJECT_TYPE_TEMPLATE)
@@ -749,6 +713,12 @@ module OpenSSL
         @clr
       end
 
+      # The signed certificate as an X509Certificate2, for SslStream.
+      def __clr_certificate # :nodoc:
+        raise CertificateError, "certificate is not signed" if @clr.nil?
+        @clr
+      end
+
       def extensions
         @extensions.dup
       end
@@ -827,8 +797,8 @@ module OpenSSL
         @clr = IronRubyOpenSSL__::X509::X509Certificate2.new(IronRubyOpenSSL__.clr_bytes(der))
         @serial = @clr.SerialNumber.to_s.to_i(16)
         @version = @clr.Version - 1
-        @subject = Name.parse_openssl(@clr.Subject.to_s)
-        @issuer = Name.parse_openssl(@clr.Issuer.to_s)
+        @subject = Name.__from_clr(@clr.SubjectName)
+        @issuer = Name.__from_clr(@clr.IssuerName)
         # UTC, as MRI answers.  This used Time.parse, which only exists once "time" is
         # required - and the `rescue nil` after it turned that NoMethodError into a
         # certificate with no validity period at all.
@@ -877,8 +847,19 @@ module OpenSSL
         self
       end
 
+      # The platform's trust store joins the certificates added here: what an SSLContext with
+      # this store verifies a peer against (DEFAULT_CERT_STORE, which set_params installs).
       def set_default_paths
+        @default_paths = true
         self
+      end
+
+      def __certificates # :nodoc:
+        @certificates.dup
+      end
+
+      def __default_paths? # :nodoc:
+        @default_paths ? true : false
       end
 
       def verify(certificate, chain = nil)
@@ -952,6 +933,212 @@ module OpenSSL
 
     def self.pbkdf2_hmac_sha1(pass, salt, iter, keylen)
       pbkdf2_hmac(pass, salt, iter, keylen, "SHA1")
+    end
+  end
+end
+
+module OpenSSL
+  module X509
+    # X509_V_OK and the X509_V_ERR_* verification results, with OpenSSL 3.5's numbers.
+    V_OK = 0 unless const_defined?(:V_OK, false)
+    V_ERR_UNSPECIFIED = 1 unless const_defined?(:V_ERR_UNSPECIFIED, false)
+    V_ERR_UNABLE_TO_GET_ISSUER_CERT = 2 unless const_defined?(:V_ERR_UNABLE_TO_GET_ISSUER_CERT, false)
+    V_ERR_UNABLE_TO_GET_CRL = 3 unless const_defined?(:V_ERR_UNABLE_TO_GET_CRL, false)
+    V_ERR_UNABLE_TO_DECRYPT_CERT_SIGNATURE = 4 unless const_defined?(:V_ERR_UNABLE_TO_DECRYPT_CERT_SIGNATURE, false)
+    V_ERR_UNABLE_TO_DECRYPT_CRL_SIGNATURE = 5 unless const_defined?(:V_ERR_UNABLE_TO_DECRYPT_CRL_SIGNATURE, false)
+    V_ERR_UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY = 6 unless const_defined?(:V_ERR_UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY, false)
+    V_ERR_CERT_SIGNATURE_FAILURE = 7 unless const_defined?(:V_ERR_CERT_SIGNATURE_FAILURE, false)
+    V_ERR_CRL_SIGNATURE_FAILURE = 8 unless const_defined?(:V_ERR_CRL_SIGNATURE_FAILURE, false)
+    V_ERR_CERT_NOT_YET_VALID = 9 unless const_defined?(:V_ERR_CERT_NOT_YET_VALID, false)
+    V_ERR_CERT_HAS_EXPIRED = 10 unless const_defined?(:V_ERR_CERT_HAS_EXPIRED, false)
+    V_ERR_CRL_NOT_YET_VALID = 11 unless const_defined?(:V_ERR_CRL_NOT_YET_VALID, false)
+    V_ERR_CRL_HAS_EXPIRED = 12 unless const_defined?(:V_ERR_CRL_HAS_EXPIRED, false)
+    V_ERR_ERROR_IN_CERT_NOT_BEFORE_FIELD = 13 unless const_defined?(:V_ERR_ERROR_IN_CERT_NOT_BEFORE_FIELD, false)
+    V_ERR_ERROR_IN_CERT_NOT_AFTER_FIELD = 14 unless const_defined?(:V_ERR_ERROR_IN_CERT_NOT_AFTER_FIELD, false)
+    V_ERR_ERROR_IN_CRL_LAST_UPDATE_FIELD = 15 unless const_defined?(:V_ERR_ERROR_IN_CRL_LAST_UPDATE_FIELD, false)
+    V_ERR_ERROR_IN_CRL_NEXT_UPDATE_FIELD = 16 unless const_defined?(:V_ERR_ERROR_IN_CRL_NEXT_UPDATE_FIELD, false)
+    V_ERR_OUT_OF_MEM = 17 unless const_defined?(:V_ERR_OUT_OF_MEM, false)
+    V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT = 18 unless const_defined?(:V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT, false)
+    V_ERR_SELF_SIGNED_CERT_IN_CHAIN = 19 unless const_defined?(:V_ERR_SELF_SIGNED_CERT_IN_CHAIN, false)
+    V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY = 20 unless const_defined?(:V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY, false)
+    V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE = 21 unless const_defined?(:V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE, false)
+    V_ERR_CERT_CHAIN_TOO_LONG = 22 unless const_defined?(:V_ERR_CERT_CHAIN_TOO_LONG, false)
+    V_ERR_CERT_REVOKED = 23 unless const_defined?(:V_ERR_CERT_REVOKED, false)
+    V_ERR_PATH_LENGTH_EXCEEDED = 25 unless const_defined?(:V_ERR_PATH_LENGTH_EXCEEDED, false)
+    V_ERR_INVALID_PURPOSE = 26 unless const_defined?(:V_ERR_INVALID_PURPOSE, false)
+    V_ERR_CERT_UNTRUSTED = 27 unless const_defined?(:V_ERR_CERT_UNTRUSTED, false)
+    V_ERR_CERT_REJECTED = 28 unless const_defined?(:V_ERR_CERT_REJECTED, false)
+    V_ERR_SUBJECT_ISSUER_MISMATCH = 29 unless const_defined?(:V_ERR_SUBJECT_ISSUER_MISMATCH, false)
+    V_ERR_AKID_SKID_MISMATCH = 30 unless const_defined?(:V_ERR_AKID_SKID_MISMATCH, false)
+    V_ERR_AKID_ISSUER_SERIAL_MISMATCH = 31 unless const_defined?(:V_ERR_AKID_ISSUER_SERIAL_MISMATCH, false)
+    V_ERR_KEYUSAGE_NO_CERTSIGN = 32 unless const_defined?(:V_ERR_KEYUSAGE_NO_CERTSIGN, false)
+    V_ERR_UNABLE_TO_GET_CRL_ISSUER = 33 unless const_defined?(:V_ERR_UNABLE_TO_GET_CRL_ISSUER, false)
+    V_ERR_UNHANDLED_CRITICAL_EXTENSION = 34 unless const_defined?(:V_ERR_UNHANDLED_CRITICAL_EXTENSION, false)
+    V_ERR_KEYUSAGE_NO_CRL_SIGN = 35 unless const_defined?(:V_ERR_KEYUSAGE_NO_CRL_SIGN, false)
+    V_ERR_UNHANDLED_CRITICAL_CRL_EXTENSION = 36 unless const_defined?(:V_ERR_UNHANDLED_CRITICAL_CRL_EXTENSION, false)
+    V_ERR_INVALID_NON_CA = 37 unless const_defined?(:V_ERR_INVALID_NON_CA, false)
+    V_ERR_PROXY_PATH_LENGTH_EXCEEDED = 38 unless const_defined?(:V_ERR_PROXY_PATH_LENGTH_EXCEEDED, false)
+    V_ERR_KEYUSAGE_NO_DIGITAL_SIGNATURE = 39 unless const_defined?(:V_ERR_KEYUSAGE_NO_DIGITAL_SIGNATURE, false)
+    V_ERR_PROXY_CERTIFICATES_NOT_ALLOWED = 40 unless const_defined?(:V_ERR_PROXY_CERTIFICATES_NOT_ALLOWED, false)
+    V_ERR_INVALID_EXTENSION = 41 unless const_defined?(:V_ERR_INVALID_EXTENSION, false)
+    V_ERR_INVALID_POLICY_EXTENSION = 42 unless const_defined?(:V_ERR_INVALID_POLICY_EXTENSION, false)
+    V_ERR_NO_EXPLICIT_POLICY = 43 unless const_defined?(:V_ERR_NO_EXPLICIT_POLICY, false)
+    V_ERR_DIFFERENT_CRL_SCOPE = 44 unless const_defined?(:V_ERR_DIFFERENT_CRL_SCOPE, false)
+    V_ERR_UNSUPPORTED_EXTENSION_FEATURE = 45 unless const_defined?(:V_ERR_UNSUPPORTED_EXTENSION_FEATURE, false)
+    V_ERR_UNNESTED_RESOURCE = 46 unless const_defined?(:V_ERR_UNNESTED_RESOURCE, false)
+    V_ERR_PERMITTED_VIOLATION = 47 unless const_defined?(:V_ERR_PERMITTED_VIOLATION, false)
+    V_ERR_EXCLUDED_VIOLATION = 48 unless const_defined?(:V_ERR_EXCLUDED_VIOLATION, false)
+    V_ERR_SUBTREE_MINMAX = 49 unless const_defined?(:V_ERR_SUBTREE_MINMAX, false)
+    V_ERR_APPLICATION_VERIFICATION = 50 unless const_defined?(:V_ERR_APPLICATION_VERIFICATION, false)
+    V_ERR_UNSUPPORTED_CONSTRAINT_TYPE = 51 unless const_defined?(:V_ERR_UNSUPPORTED_CONSTRAINT_TYPE, false)
+    V_ERR_UNSUPPORTED_CONSTRAINT_SYNTAX = 52 unless const_defined?(:V_ERR_UNSUPPORTED_CONSTRAINT_SYNTAX, false)
+    V_ERR_UNSUPPORTED_NAME_SYNTAX = 53 unless const_defined?(:V_ERR_UNSUPPORTED_NAME_SYNTAX, false)
+    V_ERR_CRL_PATH_VALIDATION_ERROR = 54 unless const_defined?(:V_ERR_CRL_PATH_VALIDATION_ERROR, false)
+    V_ERR_PATH_LOOP = 55 unless const_defined?(:V_ERR_PATH_LOOP, false)
+    V_ERR_HOSTNAME_MISMATCH = 62 unless const_defined?(:V_ERR_HOSTNAME_MISMATCH, false)
+    V_ERR_EMAIL_MISMATCH = 63 unless const_defined?(:V_ERR_EMAIL_MISMATCH, false)
+    V_ERR_IP_ADDRESS_MISMATCH = 64 unless const_defined?(:V_ERR_IP_ADDRESS_MISMATCH, false)
+    V_ERR_EE_KEY_TOO_SMALL = 66 unless const_defined?(:V_ERR_EE_KEY_TOO_SMALL, false)
+    V_ERR_CA_KEY_TOO_SMALL = 67 unless const_defined?(:V_ERR_CA_KEY_TOO_SMALL, false)
+    V_ERR_CA_MD_TOO_WEAK = 68 unless const_defined?(:V_ERR_CA_MD_TOO_WEAK, false)
+    V_ERR_INVALID_CALL = 69 unless const_defined?(:V_ERR_INVALID_CALL, false)
+    V_ERR_STORE_LOOKUP = 70 unless const_defined?(:V_ERR_STORE_LOOKUP, false)
+    V_ERR_INVALID_CA = 79 unless const_defined?(:V_ERR_INVALID_CA, false)
+
+    PURPOSE_SSL_CLIENT = 1 unless const_defined?(:PURPOSE_SSL_CLIENT, false)
+    PURPOSE_SSL_SERVER = 2 unless const_defined?(:PURPOSE_SSL_SERVER, false)
+    PURPOSE_NS_SSL_SERVER = 3 unless const_defined?(:PURPOSE_NS_SSL_SERVER, false)
+    PURPOSE_SMIME_SIGN = 4 unless const_defined?(:PURPOSE_SMIME_SIGN, false)
+    PURPOSE_SMIME_ENCRYPT = 5 unless const_defined?(:PURPOSE_SMIME_ENCRYPT, false)
+    PURPOSE_CRL_SIGN = 6 unless const_defined?(:PURPOSE_CRL_SIGN, false)
+    PURPOSE_ANY = 7 unless const_defined?(:PURPOSE_ANY, false)
+    PURPOSE_OCSP_HELPER = 8 unless const_defined?(:PURPOSE_OCSP_HELPER, false)
+    PURPOSE_TIMESTAMP_SIGN = 9 unless const_defined?(:PURPOSE_TIMESTAMP_SIGN, false)
+
+    VERIFY_ERROR_STRINGS__ = { # :nodoc:
+      0 => "ok",
+      1 => "unspecified certificate verification error",
+      2 => "unable to get issuer certificate",
+      3 => "unable to get certificate CRL",
+      4 => "unable to decrypt certificate's signature",
+      5 => "unable to decrypt CRL's signature",
+      6 => "unable to decode issuer public key",
+      7 => "certificate signature failure",
+      8 => "CRL signature failure",
+      9 => "certificate is not yet valid",
+      10 => "certificate has expired",
+      11 => "CRL is not yet valid",
+      12 => "CRL has expired",
+      13 => "format error in certificate's notBefore field",
+      14 => "format error in certificate's notAfter field",
+      15 => "format error in CRL's lastUpdate field",
+      16 => "format error in CRL's nextUpdate field",
+      17 => "out of memory",
+      18 => "self-signed certificate",
+      19 => "self-signed certificate in certificate chain",
+      20 => "unable to get local issuer certificate",
+      21 => "unable to verify the first certificate",
+      22 => "certificate chain too long",
+      23 => "certificate revoked",
+      25 => "path length constraint exceeded",
+      26 => "unsuitable certificate purpose",
+      27 => "certificate not trusted",
+      28 => "certificate rejected",
+      29 => "subject issuer mismatch",
+      30 => "authority and subject key identifier mismatch",
+      31 => "authority and issuer serial number mismatch",
+      32 => "key usage does not include certificate signing",
+      33 => "unable to get CRL issuer certificate",
+      34 => "unhandled critical extension",
+      35 => "key usage does not include CRL signing",
+      36 => "unhandled critical CRL extension",
+      37 => "invalid non-CA certificate (has CA markings)",
+      38 => "proxy path length constraint exceeded",
+      39 => "key usage does not include digital signature",
+      40 => "proxy certificates not allowed, please set the appropriate flag",
+      41 => "invalid or inconsistent certificate extension",
+      42 => "invalid or inconsistent certificate policy extension",
+      43 => "no explicit policy",
+      44 => "different CRL scope",
+      45 => "unsupported extension feature",
+      46 => "RFC 3779 resource not subset of parent's resources",
+      47 => "permitted subtree violation",
+      48 => "excluded subtree violation",
+      49 => "name constraints minimum and maximum not supported",
+      50 => "application verification failure",
+      51 => "unsupported name constraint type",
+      52 => "unsupported or invalid name constraint syntax",
+      53 => "unsupported or invalid name syntax",
+      54 => "CRL path validation error",
+      55 => "path loop",
+      62 => "hostname mismatch",
+      63 => "email address mismatch",
+      64 => "IP address mismatch",
+      66 => "EE certificate key too weak",
+      67 => "CA certificate key too weak",
+      68 => "CA signature digest algorithm too weak",
+      69 => "invalid certificate verification context",
+      70 => "issuer certificate lookup error",
+      79 => "invalid CA certificate",
+    }.freeze
+
+    class StoreContextError < OpenSSLError; end unless const_defined?(:StoreContextError, false)
+
+    # X509_STORE_CTX: one verification.  Built by #verify here, and handed to an SSLContext's
+    # verify_callback during a handshake with the verdict SslStream's chain check reached.
+    class StoreContext
+      attr_reader :chain, :current_cert, :current_crl
+      attr_accessor :error_depth, :flags, :purpose, :trust, :time
+
+      def initialize(store, cert = nil, chain = nil)
+        @store = store
+        @cert = cert
+        @untrusted = chain
+        @error = 0
+        @error_depth = 0
+        @chain = nil
+        @current_cert = cert
+        @current_crl = nil
+      end
+
+      def self.__for_callback(chain, error) # :nodoc:
+        ctx = allocate
+        ctx.__init_callback(chain, error)
+        ctx
+      end
+
+      def __init_callback(chain, error) # :nodoc:
+        @chain = chain
+        @current_cert = chain.first
+        @error = error
+        @error_depth = 0
+        @current_crl = nil
+      end
+
+      def verify
+        raise StoreContextError, "no certificate to verify" if @cert.nil?
+        result = @store.verify(@cert, @untrusted)
+        @error = @store.error
+        @chain = @store.chain
+        result = @store.verify_callback.call(result, self) ? true : false if @store.verify_callback
+        result
+      end
+
+      def error
+        @error
+      end
+
+      def error=(code)
+        @error = Integer(code)
+      end
+
+      def error_string
+        VERIFY_ERROR_STRINGS__[@error] || "unknown certificate verification error"
+      end
+
+      def cleanup
+        raise NotImplementedError, "cleanup is not supported"
+      end
     end
   end
 end

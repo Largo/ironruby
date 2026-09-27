@@ -11853,20 +11853,25 @@ namespace IronRuby.StandardLibrary.OpenSsl {
             IronRuby.Builtins.RubyModule def10 = DefineModule("OpenSSL::SSL", typeof(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL), 0x00000008, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
             #endif
             #if FEATURE_CRYPTOGRAPHY
-            IronRuby.Builtins.RubyClass def12 = DefineClass("OpenSSL::SSL::Transport__", typeof(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport), 0x00000008, classRef0, LoadOpenSSL__SSL__Transport___Instance, null, null, IronRuby.Builtins.RubyModule.EmptyArray, 
-                new Func<IronRuby.Builtins.RubyClass, System.Object, IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport.Create)
+            IronRuby.Builtins.RubyClass def11 = DefineClass("OpenSSL::SSL::Engine__", typeof(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine), 0x00000008, classRef0, LoadOpenSSL__SSL__Engine___Instance, null, null, IronRuby.Builtins.RubyModule.EmptyArray, 
+                new Func<IronRuby.Builtins.RubyClass, System.Object, System.Boolean, IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.Create)
             );
             #endif
             #if FEATURE_CRYPTOGRAPHY
-            IronRuby.Builtins.RubyModule def13 = DefineModule("OpenSSL::X509", typeof(IronRuby.StandardLibrary.OpenSsl.OpenSsl.X509), 0x00000008, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def12 = DefineClass("OpenSSL::SSL::Settings__", typeof(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings), 0x00000008, classRef0, LoadOpenSSL__SSL__Settings___Instance, LoadOpenSSL__SSL__Settings___Class, null, IronRuby.Builtins.RubyModule.EmptyArray, 
+                new Func<IronRuby.Builtins.RubyClass, IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings.Create)
+            );
             #endif
             #if FEATURE_CRYPTOGRAPHY
-            IronRuby.Builtins.RubyClass def15 = DefineClass("OpenSSL::X509::CertificateError", typeof(System.Security.Cryptography.CryptographicException), 0x00000000, classRef2, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray, 
+            IronRuby.Builtins.RubyModule def14 = DefineModule("OpenSSL::X509", typeof(IronRuby.StandardLibrary.OpenSsl.OpenSsl.X509), 0x00000008, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            #endif
+            #if FEATURE_CRYPTOGRAPHY
+            IronRuby.Builtins.RubyClass def16 = DefineClass("OpenSSL::X509::CertificateError", typeof(System.Security.Cryptography.CryptographicException), 0x00000000, classRef2, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray, 
                 new Func<IronRuby.Builtins.RubyClass, IronRuby.Builtins.MutableString, System.Security.Cryptography.CryptographicException>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.X509.CryptographicExceptionOps.Create)
             );
             #endif
             #if FEATURE_CRYPTOGRAPHY
-            IronRuby.Builtins.RubyClass def14 = DefineClass("OpenSSL::X509::Name", typeof(IronRuby.StandardLibrary.OpenSsl.OpenSsl.X509.Name), 0x00000008, classRef0, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def15 = DefineClass("OpenSSL::X509::Name", typeof(IronRuby.StandardLibrary.OpenSsl.OpenSsl.X509.Name), 0x00000008, classRef0, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
             #endif
             #if FEATURE_CRYPTOGRAPHY
             IronRuby.Builtins.RubyClass def4 = DefineClass("OpenSSL::Digest::DigestError", typeof(IronRuby.StandardLibrary.OpenSsl.OpenSsl.Digest.DigestError), 0x00000008, def8, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray, 
@@ -11877,7 +11882,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
             new Func<IronRuby.Builtins.RubyClass, System.Object, System.Exception>(OpenSslLibraryInitializer.ExceptionFactory__OpenSSL__KDFError));
             #endif
             #if FEATURE_CRYPTOGRAPHY
-            IronRuby.Builtins.RubyClass def11 = DefineClass("OpenSSL::SSL::SSLError", typeof(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.SSLError), 0x00000008, def8, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray, 
+            IronRuby.Builtins.RubyClass def13 = DefineClass("OpenSSL::SSL::SSLError", typeof(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.SSLError), 0x00000008, def8, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray, 
             new Func<IronRuby.Builtins.RubyClass, System.Object, System.Exception>(OpenSslLibraryInitializer.ExceptionFactory__OpenSSL__SSL__SSLError));
             #endif
             #if FEATURE_CRYPTOGRAPHY
@@ -11902,16 +11907,19 @@ namespace IronRuby.StandardLibrary.OpenSsl {
             SetConstant(def1, "SSL", def10);
             #endif
             #if FEATURE_CRYPTOGRAPHY
-            SetConstant(def10, "Transport__", def12);
+            SetConstant(def10, "Engine__", def11);
             #endif
             #if FEATURE_CRYPTOGRAPHY
-            SetConstant(def1, "X509", def13);
+            SetConstant(def10, "Settings__", def12);
             #endif
             #if FEATURE_CRYPTOGRAPHY
-            SetConstant(def13, "CertificateError", def15);
+            SetConstant(def1, "X509", def14);
             #endif
             #if FEATURE_CRYPTOGRAPHY
-            SetConstant(def13, "Name", def14);
+            SetConstant(def14, "CertificateError", def16);
+            #endif
+            #if FEATURE_CRYPTOGRAPHY
+            SetConstant(def14, "Name", def15);
             #endif
             #if FEATURE_CRYPTOGRAPHY
             SetConstant(def3, "DigestError", def4);
@@ -11920,7 +11928,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
             SetConstant(def1, "KDFError", def7);
             #endif
             #if FEATURE_CRYPTOGRAPHY
-            SetConstant(def10, "SSLError", def11);
+            SetConstant(def10, "SSLError", def13);
             #endif
         }
         
@@ -12092,45 +12100,160 @@ namespace IronRuby.StandardLibrary.OpenSsl {
         #endif
         
         #if FEATURE_CRYPTOGRAPHY
-        private static void LoadOpenSSL__SSL__Transport___Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
-            DefineLibraryMethod(module, "cipher", 0x11, 
+        private static void LoadOpenSSL__SSL__Engine___Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "acceptable_issuers", 0x11, 
                 0x00000000U, 
-                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport.Cipher)
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.AcceptableIssuers)
+            );
+            
+            DefineLibraryMethod(module, "alpn_protocol", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.AlpnProtocol)
+            );
+            
+            DefineLibraryMethod(module, "cipher_suite", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.CipherSuite)
             );
             
             DefineLibraryMethod(module, "close", 0x11, 
                 0x00000000U, 
-                new Action<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport.Close)
+                new Action<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.Close)
             );
             
-            DefineLibraryMethod(module, "connect", 0x11, 
-                0x00010000U, 
-                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport, IronRuby.Builtins.MutableString, System.Boolean, IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport.Connect)
-            );
-            
-            DefineLibraryMethod(module, "peer_cert", 0x11, 
+            DefineLibraryMethod(module, "established?", 0x11, 
                 0x00000000U, 
-                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport.PeerCertificate)
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, System.Boolean>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.Established)
+            );
+            
+            DefineLibraryMethod(module, "extract", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.Extract)
+            );
+            
+            DefineLibraryMethod(module, "handshake", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, System.Object>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.Handshake)
+            );
+            
+            DefineLibraryMethod(module, "inject", 0x11, 
+                0x00000002U, 
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, IronRuby.Builtins.MutableString, System.Int32>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.Inject)
+            );
+            
+            DefineLibraryMethod(module, "local_certificate", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.LocalCertificate)
+            );
+            
+            DefineLibraryMethod(module, "peer_certificate", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.PeerCertificate)
+            );
+            
+            DefineLibraryMethod(module, "peer_chain", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.PeerChain)
             );
             
             DefineLibraryMethod(module, "pending", 0x11, 
                 0x00000000U, 
-                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport, System.Int32>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport.Pending)
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, System.Int32>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.Pending)
             );
             
             DefineLibraryMethod(module, "protocol", 0x11, 
                 0x00000000U, 
-                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport.Protocol)
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.Protocol)
             );
             
             DefineLibraryMethod(module, "read", 0x11, 
-                0x00010000U, 
-                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport, System.Int32, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport.Read)
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, System.Int32, IronRuby.Builtins.MutableString, System.Object>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.Read)
+            );
+            
+            DefineLibraryMethod(module, "server_name", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.ServerName)
+            );
+            
+            DefineLibraryMethod(module, "shutdown", 0x11, 
+                0x00000000U, 
+                new Action<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.Shutdown)
+            );
+            
+            DefineLibraryMethod(module, "start", 0x11, 
+                0x00000002U, 
+                new Action<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings, IronRuby.Builtins.MutableString, System.Boolean, IronRuby.Builtins.Proc, IronRuby.Builtins.Proc, IronRuby.Builtins.Proc>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.Start)
+            );
+            
+            DefineLibraryMethod(module, "started?", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, System.Boolean>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.Started)
+            );
+            
+            DefineLibraryMethod(module, "verify_result", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, System.Int32>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.VerifyResult)
             );
             
             DefineLibraryMethod(module, "write", 0x11, 
-                0x00010002U, 
-                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport, IronRuby.Builtins.MutableString, System.Int32>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Transport.Write)
+                0x00000002U, 
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, IronRuby.Builtins.MutableString, System.Object>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.Write)
+            );
+            
+        }
+        #endif
+        
+        #if FEATURE_CRYPTOGRAPHY
+        private static void LoadOpenSSL__SSL__Settings___Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "alpn", 0x11, 
+                0x00000000U, 
+                new Action<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings, System.Collections.Generic.IList<System.Object>>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings.SetAlpn)
+            );
+            
+            DefineLibraryMethod(module, "certificate", 0x11, 
+                0x00000000U, 
+                new Action<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings, System.Security.Cryptography.X509Certificates.X509Certificate2, System.Collections.Generic.IList<System.Object>>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings.SetCertificate)
+            );
+            
+            DefineLibraryMethod(module, "cipher_suites", 0x11, 
+                0x00000000U, 
+                new Action<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings, System.Collections.Generic.IList<System.Object>>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings.SetCipherSuites)
+            );
+            
+            DefineLibraryMethod(module, "client_cas", 0x11, 
+                0x00000000U, 
+                new Action<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings, System.Collections.Generic.IList<System.Object>>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings.SetClientCas)
+            );
+            
+            DefineLibraryMethod(module, "protocols", 0x11, 
+                0x00000000U, 
+                new Action<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings, System.Int32, System.Int32>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings.SetProtocols)
+            );
+            
+            DefineLibraryMethod(module, "trust", 0x11, 
+                0x00000000U, 
+                new Action<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings, System.Collections.Generic.IList<System.Object>, System.Collections.Generic.IList<System.Object>, System.Boolean>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings.SetTrust)
+            );
+            
+            DefineLibraryMethod(module, "verify", 0x11, 
+                0x00000000U, 
+                new Action<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings, System.Boolean, System.Boolean>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings.SetVerify)
+            );
+            
+        }
+        #endif
+        
+        #if FEATURE_CRYPTOGRAPHY
+        private static void LoadOpenSSL__SSL__Settings___Class(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "certificate_with_key", 0x21, 
+                0x00000006U, 
+                new Func<IronRuby.Builtins.RubyClass, System.Security.Cryptography.X509Certificates.X509Certificate2, System.Security.Cryptography.AsymmetricAlgorithm, System.Security.Cryptography.X509Certificates.X509Certificate2>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings.CertificateWithKey)
+            );
+            
+            DefineLibraryMethod(module, "platform_cipher_suites", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Builtins.RubyClass, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings.PlatformCipherSuites)
             );
             
         }
