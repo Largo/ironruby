@@ -295,7 +295,8 @@ namespace IronRuby.Builtins {
             Regex result;
             try {
                 bool hasGAnchor;
-                result = new Regex(RegexpTransformer.Transform(GetClrPatternSource(encoding, kc), _options, out hasGAnchor, true), plain.Options, timeout);
+                result = new Regex(RegexpTransformer.Transform(GetClrPatternSource(encoding, kc), _options, out hasGAnchor, true, IsAsciiOnlyFold(encoding)),
+                    plain.Options, timeout);
             } catch (Exception) {
                 result = plain;
             }
@@ -304,6 +305,14 @@ namespace IronRuby.Builtins {
             _cachedAstralKCode = kc;
             _cachedAstralRegex = result;
             return result;
+        }
+
+        /// <summary>
+        /// Whether /i folds A-Z and a-z only: Onigmo's ASCII-8BIT encoding knows no other case
+        /// pairs, and a binary pattern's characters above U+007F stand for bytes.
+        /// </summary>
+        private bool IsAsciiOnlyFold(RubyEncoding encoding) {
+            return encoding == RubyEncoding.Binary || encoding == null && _pattern.Encoding == RubyEncoding.Binary && !_pattern.IsAscii();
         }
 
         private string/*!*/ GetClrPatternSource(RubyEncoding encoding, RubyRegexOptions kc) {
@@ -322,7 +331,10 @@ namespace IronRuby.Builtins {
 
             Regex result;
             try {
-                result = new Regex(RegexpTransformer.Transform(pattern, _options, out _hasGAnchor), ToClrOptions(_options), timeout);
+                // /i is spelled out by the translation (RegexpTransformer._ignoreCase): .NET's own
+                // IgnoreCase folds differently from Onigmo
+                result = new Regex(RegexpTransformer.Transform(pattern, _options, out _hasGAnchor, false, IsAsciiOnlyFold(encoding)),
+                    ToClrOptions(_options) & ~RegexOptions.IgnoreCase, timeout);
             } catch (Exception e) {
                 throw new RegexpError(e.Message);
             }

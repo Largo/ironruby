@@ -65,6 +65,20 @@ namespace IronRuby.Builtins {
         // text lands wherever the copy is emitted and so cannot know.
         private bool? _dotAll;
 
+        // Whether /i is in effect here; (?i) and (?-i) switch it. .NET's RegexOptions.IgnoreCase
+        // is never used for it (it folds differently, see UnicodeCaseFolding): literals, classes
+        // and properties are expanded to what Onigmo matches them with, and only a backreference
+        // is left to .NET's (?i:...).
+        private bool _ignoreCase;
+
+        // Whether /x is in effect here: whitespace and # comments separate tokens.
+        private bool _extended;
+
+        // Inside (?<=...) or (?<!...), where Onigmo does not expand a /i literal to the multi-char
+        // folds of its characters; and inside anything .NET matches right to left.
+        private int _lookbehindDepth;
+        private int _rightToLeftDepth;
+
         /// <summary>
         /// A capturing group as a subexpression call or a loop copy needs it: its Ruby body and
         /// the parser state at the start of that body, so that the body can be transformed again
@@ -77,6 +91,8 @@ namespace IronRuby.Builtins {
             public int Occurrence;
             public Dictionary<string, int> OccurrencesBefore;
             public CharacterClassMode Mode;
+            public bool IgnoreCase;
+            public bool Extended;
         }
 
         /// <summary>
@@ -106,6 +122,12 @@ namespace IronRuby.Builtins {
             public int Emitted;
             // see Transform(..., astralSafe)
             public bool AstralSafe;
+            // /i folds only A-Z and a-z: the pattern is binary (ASCII-8BIT), whose Onigmo
+            // encoding knows no other case pairs.
+            public bool AsciiOnlyFold;
+            // /i and /x as the options give them, for \g<0>
+            public bool RootIgnoreCase;
+            public bool RootExtended;
         }
 
         private sealed class ExpansionTooLargeException : Exception {
@@ -147,6 +169,8 @@ namespace IronRuby.Builtins {
             public int EmptyCaptureCountBefore;
             public Dictionary<string, int> OccurrencesBefore;
             public CharacterClassMode Mode;
+            public bool IgnoreCase;
+            public bool Extended;
         }
 
         // Onigmo's warnings about a quantifier applied to a quantifier (regparse.c set_quantifier).
@@ -216,15 +240,25 @@ namespace IronRuby.Builtins {
         /// with no pairs needs and is what keeps the common case as fast as it was.
         /// </summary>
         internal static string Transform(string/*!*/ rubyPattern, RubyRegexOptions options, out bool hasGAnchor, bool astralSafe) {
+            return Transform(rubyPattern, options, out hasGAnchor, astralSafe, false);
+        }
+
+        /// <summary>
+        /// The result is for a .NET Regex without RegexOptions.IgnoreCase, whatever the options:
+        /// /i is spelled out in the pattern (see _ignoreCase). <paramref name="asciiOnlyFold"/>
+        /// is for a binary pattern, whose /i folds A-Z and a-z only.
+        /// </summary>
+        internal static string Transform(string/*!*/ rubyPattern, RubyRegexOptions options, out bool hasGAnchor, bool astralSafe, bool asciiOnlyFold) {
             // TODO: surrogates (REXML uses this pattern)
             if (rubyPattern == "^[\t\n\r -\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF]*$") {
                 hasGAnchor = false;
                 return "^(?:[\t\n\r -\uD7FF\uE000-\uFFFD]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$";
             }
-            
+
             RegexpTransformer transformer = new RegexpTransformer(rubyPattern);
             transformer._clrOptions = RubyRegex.ToClrOptions(options);
             transformer._state.AstralSafe = astralSafe;
+            transformer._state.AsciiOnlyFold = asciiOnlyFold;
             var result = transformer.Transform();
             hasGAnchor = transformer._hasGAnchor;
             return result;
@@ -243,17 +277,23 @@ namespace IronRuby.Builtins {
         /// numbers and names they have in the whole pattern.
         /// </summary>
         private RegexpTransformer(RegexpTransformer/*!*/ parent, string/*!*/ source, int groupCount,
-            Dictionary<string, int> occurrences, CharacterClassMode mode, int callDepth) {
+            Dictionary<string, int> occurrences, CharacterClassMode mode, bool ignoreCase, bool extended, int callDepth) {
             _rubyPattern = source;
             _groupNameCounts = parent._groupNameCounts;
             _hasNamedGroup = parent._hasNamedGroup;
             _state = parent._state;
+            _clrOptions = parent._clrOptions;
             _copyGroups = true;
             _groupCount = groupCount;
             if (occurrences != null) {
                 _groupNameOccurrences = new Dictionary<string, int>(occurrences);
             }
             _characterClassMode = mode;
+            _ignoreCase = ignoreCase;
+            _extended = extended;
+            // the copy's text lands where the parent is
+            _lookbehindDepth = parent._lookbehindDepth;
+            _rightToLeftDepth = parent._rightToLeftDepth;
             _callDepth = callDepth;
             // a copy is never the top level of the pattern (\K)
             _groupDepth = 1;
@@ -624,14 +664,22 @@ namespace IronRuby.Builtins {
 
             for (int depth = DefaultMaxCallDepth; ; depth /= 2) {
                 bool astralSafe = _state.AstralSafe;
+                bool asciiOnlyFold = _state.AsciiOnlyFold;
                 _state = new SharedState();
                 _state.AstralSafe = astralSafe;
+                _state.AsciiOnlyFold = asciiOnlyFold;
                 _state.MaxCallDepth = depth;
-                _state.ClrOptions = _clrOptions;
+                // the pattern spells /i out itself
+                _state.ClrOptions = _clrOptions & ~RegexOptions.IgnoreCase;
                 _state.RootPattern = _rubyPattern;
+                _state.RootIgnoreCase = (_clrOptions & RegexOptions.IgnoreCase) != 0;
+                _state.RootExtended = (_clrOptions & RegexOptions.IgnorePatternWhitespace) != 0;
                 if (prescan) {
                     var collector = new RegexpTransformer(_rubyPattern);
                     collector._state = _state;
+                    collector._clrOptions = _clrOptions;
+                    collector._ignoreCase = _state.RootIgnoreCase;
+                    collector._extended = _state.RootExtended;
                     _state.Collecting = true;
                     collector.TransformBody();
                     _state.Collecting = false;
@@ -642,11 +690,15 @@ namespace IronRuby.Builtins {
                 _groupCount = 0;
                 _groupDepth = 0;
                 _absentDepth = 0;
+                _lookbehindDepth = 0;
+                _rightToLeftDepth = 0;
                 _hasGAnchor = false;
                 _warnings = null;
                 _backrefCount = 0;
                 _characterClassMode = CharacterClassMode.Default;
                 _dotAll = (_clrOptions & RegexOptions.Singleline) != 0;
+                _ignoreCase = _state.RootIgnoreCase;
+                _extended = _state.RootExtended;
                 _groupNameOccurrences.Clear();
                 try {
                     string result = TransformBody();
@@ -687,6 +739,12 @@ namespace IronRuby.Builtins {
             bool lastWasQuantifier = false;
             int c;
             while (true) {
+                if (_extended && SkipExtendedSpace(true)) {
+                    // whitespace and comments are not tokens: what was before them stays the
+                    // entity a quantifier after them applies to
+                    continue;
+                }
+
                 // set by AppendCharacterSet for the token right after it only
                 bool loopGuard = _loopGuardPending;
                 _loopGuardPending = false;
@@ -696,12 +754,17 @@ namespace IronRuby.Builtins {
                             throw MakeError("end pattern in group");
                         }
                         return;
-                    
+
                     case '\\':
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
+                        _literalRunLastNode = -1;
                         ParseEscape();
+                        if (_literalRunLastNode >= 0) {
+                            // a /i literal run: a quantifier applies to its last node
+                            lastEntityIndex = _literalRunLastNode;
+                        }
                         break;
 
                     case '?':
@@ -786,6 +849,8 @@ namespace IronRuby.Builtins {
                             EmptyCaptureCountBefore = _emptyCaptureCount,
                             OccurrencesBefore = _hasNamedGroup ? new Dictionary<string, int>(_groupNameOccurrences) : null,
                             Mode = _characterClassMode,
+                            IgnoreCase = _ignoreCase,
+                            Extended = _extended,
                         };
                         int entityStart = _index - 1;
                         ParseGroup();
@@ -811,8 +876,17 @@ namespace IronRuby.Builtins {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
-                        bool topLevelPosixClass;
-                        AppendCharacterSet(ParseCharacterGroup(false, out topLevelPosixClass), true);
+                        if (_ignoreCase) {
+                            _literalRunLastNode = -1;
+                            ParseFoldedCharacterClass();
+                            if (_literalRunLastNode >= 0) {
+                                lastEntityIndex = _literalRunLastNode;
+                            }
+                        } else {
+                            bool topLevelPosixClass;
+                            CharacterSet asc;
+                            AppendCharacterSet(ParseCharacterGroup(false, out topLevelPosixClass, out asc), true);
+                        }
                         break;
 
                     case '.':
@@ -844,6 +918,14 @@ namespace IronRuby.Builtins {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
+                        if (_ignoreCase) {
+                            if (Char.IsHighSurrogate((char)c) && Peek() >= 0xdc00 && Peek() <= 0xdfff) {
+                                c = Char.ConvertToUtf32((char)c, (char)Read());
+                            }
+                            ParseLiteralRun(new List<int> { c }, false);
+                            lastEntityIndex = _literalRunLastNode;
+                            break;
+                        }
                         if (Char.IsHighSurrogate((char)c) && Peek() >= 0xdc00 && Peek() <= 0xdfff) {
                             // A literal character above U+FFFF is a surrogate pair, and a quantifier
                             // after it applies to the whole of it, not to its trailing half.
@@ -866,8 +948,61 @@ namespace IronRuby.Builtins {
         }
 
         private bool IsQuantifierNext() {
-            int next = Peek();
+            int next = Peek(SignificantOffset(_index) - _index);
             return next == '*' || next == '+' || next == '?' || next == '{';
+        }
+
+        /// <summary>
+        /// Under /x: skips one whitespace character or one # comment at the current position, and
+        /// returns whether there was one. Whitespace is kept in the output when
+        /// <paramref name="emit"/> says so - .NET, which has the x option too, ignores it - but a
+        /// comment is dropped: .NET would read its text as pattern.
+        /// </summary>
+        private bool SkipExtendedSpace(bool emit) {
+            Debug.Assert(_extended);
+            int c = Peek();
+            if (c == '#') {
+                while ((c = Peek()) != -1 && c != '\n') {
+                    Skip();
+                }
+                return true;
+            }
+            if (!IsExtendedSpace(c)) {
+                return false;
+            }
+            Skip();
+            if (emit) {
+                Append((char)c);
+            }
+            return true;
+        }
+
+        // what Onigmo's fetch_token skips under /x (not \v, which .NET's x option also skips)
+        private static bool IsExtendedSpace(int c) {
+            return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+        }
+
+        /// <summary>
+        /// The index of the next token at or after <paramref name="index"/>: past whitespace and
+        /// comments under /x.
+        /// </summary>
+        private int SignificantOffset(int index) {
+            if (!_extended) {
+                return index;
+            }
+            while (index < _rubyPattern.Length) {
+                char c = _rubyPattern[index];
+                if (c == '#') {
+                    while (index < _rubyPattern.Length && _rubyPattern[index] != '\n') {
+                        index++;
+                    }
+                } else if (IsExtendedSpace(c)) {
+                    index++;
+                } else {
+                    break;
+                }
+            }
+            return index;
         }
 
         // Onigmo's word characters - the Unicode "word" property - as a .NET entity that takes a
@@ -902,8 +1037,11 @@ namespace IronRuby.Builtins {
         /// <paramref name="end"/> is the index just past the '}'.
         /// </summary>
         private bool TryReadInterval(out int min, out int max, out int end) {
+            return TryReadIntervalAt(_index, out min, out max, out end);
+        }
+
+        private bool TryReadIntervalAt(int i, out int min, out int max, out int end) {
             min = max = end = -1;
-            int i = _index;
             int n = -1, m = -1;
             bool comma = false;
             while (true) {
@@ -1038,7 +1176,8 @@ namespace IronRuby.Builtins {
         }
 
         private string/*!*/ CopyLoopBody(LoopBody/*!*/ entity) {
-            return TransformCopy(new RegexpTransformer(this, entity.Source, entity.GroupCountBefore, entity.OccurrencesBefore, entity.Mode, _callDepth));
+            return TransformCopy(new RegexpTransformer(this, entity.Source, entity.GroupCountBefore, entity.OccurrencesBefore, entity.Mode,
+                entity.IgnoreCase, entity.Extended, _callDepth));
         }
 
         // {n,m}
@@ -1146,6 +1285,7 @@ namespace IronRuby.Builtins {
             Debug.Assert(_rubyPattern[_index - 1] == '(');
             int groupNumber = -1;
             string groupName = null;
+            bool isLookbehind = false;
             if (Read('?')) {
                 int c = Read();
                 if (c == '#') {
@@ -1201,6 +1341,7 @@ namespace IronRuby.Builtins {
                             // positive/negative lookbehind assertion
                             Append('<');
                             Append((char)c);
+                            isLookbehind = true;
                         } else {
                             _groupCount++;
                             groupNumber = _groupCount;
@@ -1276,6 +1417,8 @@ namespace IronRuby.Builtins {
             }
             var savedMode = _characterClassMode;
             var savedDotAll = _dotAll;
+            bool savedIgnoreCase = _ignoreCase;
+            bool savedExtended = _extended;
             int bodyStart = _index;
             GroupDefinition definition = null;
             bool hasLevelGroup = false;
@@ -1296,14 +1439,26 @@ namespace IronRuby.Builtins {
                         Occurrence = occurrence,
                         OccurrencesBefore = _hasNamedGroup ? new Dictionary<string, int>(_groupNameOccurrences) : null,
                         Mode = _characterClassMode,
+                        IgnoreCase = _ignoreCase,
+                        Extended = _extended,
                     };
                 }
             }
             _groupDepth++;
+            if (isLookbehind) {
+                _lookbehindDepth++;
+                _rightToLeftDepth++;
+            }
             Parse(true);
+            if (isLookbehind) {
+                _lookbehindDepth--;
+                _rightToLeftDepth--;
+            }
             _groupDepth--;
             _characterClassMode = savedMode;
             _dotAll = savedDotAll;
+            _ignoreCase = savedIgnoreCase;
+            _extended = savedExtended;
             if (groupNumber >= 0) {
                 CloseGroup("#" + groupNumber);
                 if (groupName != null) {
@@ -1337,22 +1492,30 @@ namespace IronRuby.Builtins {
         // no such flag, so they are not emitted; they change how those classes are expanded.
         //
         private void ParseGroupOptions(int c) {
-            var flags = new StringBuilder();
+            // .NET flags: on, then off; 'i' never goes to .NET (see _ignoreCase)
+            var on = new StringBuilder();
+            var off = new StringBuilder();
             var mode = _characterClassMode;
             var dotAll = _dotAll;
+            bool ignoreCase = _ignoreCase;
+            bool extended = _extended;
             bool isScoped = false;
             bool negative = false;
 
             while (true) {
                 if (c == 'm') {
                     // Map (?m) to (?s) ie. RegexOptions.SingleLine
-                    flags.Append('s');
+                    (negative ? off : on).Append('s');
                     if (dotAll != null) {
                         dotAll = !negative;
                     }
-                } else if (c == 'i' || c == 'x' || c == '-') {
-                    negative |= c == '-';
-                    flags.Append((char)c);
+                } else if (c == 'i') {
+                    ignoreCase = !negative;
+                } else if (c == 'x') {
+                    (negative ? off : on).Append('x');
+                    extended = !negative;
+                } else if (c == '-') {
+                    negative = true;
                 } else if (c == 'a') {
                     mode = CharacterClassMode.Ascii;
                 } else if (c == 'd') {
@@ -1372,15 +1535,14 @@ namespace IronRuby.Builtins {
                 c = Read();
             }
 
-            string options = flags.ToString();
-            if (options == "-") {
-                // a lone '-' turns nothing off and .NET rejects it
-                options = "";
-            }
+            // a lone '-' turns nothing off and .NET rejects it
+            string options = on.ToString() + (off.Length != 0 ? "-" + off.ToString() : "");
 
             if (!isScoped) {
                 _characterClassMode = mode;
                 _dotAll = dotAll;
+                _ignoreCase = ignoreCase;
+                _extended = extended;
                 if (options.Length != 0) {
                     _sb.Append("(?").Append(options).Append(')');
                 }
@@ -1390,13 +1552,19 @@ namespace IronRuby.Builtins {
             _sb.Append("(?").Append(options).Append(':');
             var savedMode = _characterClassMode;
             var savedDotAll = _dotAll;
+            bool savedIgnoreCase = _ignoreCase;
+            bool savedExtended = _extended;
             _characterClassMode = mode;
             _dotAll = dotAll;
+            _ignoreCase = ignoreCase;
+            _extended = extended;
             _groupDepth++;
             Parse(true);
             _groupDepth--;
             _characterClassMode = savedMode;
             _dotAll = savedDotAll;
+            _ignoreCase = savedIgnoreCase;
+            _extended = savedExtended;
             _sb.Append(')');
         }
 
@@ -1422,7 +1590,14 @@ namespace IronRuby.Builtins {
             var outer = _sb;
             _sb = new StringBuilder();
             _absentDepth++;
+            // the body ends up in a lookbehind
+            _rightToLeftDepth++;
+            bool savedIgnoreCase = _ignoreCase;
+            bool savedExtended = _extended;
             Parse(true);
+            _ignoreCase = savedIgnoreCase;
+            _extended = savedExtended;
+            _rightToLeftDepth--;
             _absentDepth--;
             string absent = _sb.ToString();
             _sb = outer;
@@ -1578,6 +1753,10 @@ namespace IronRuby.Builtins {
                     break;
 
                 case 'u':
+                    if (_ignoreCase) {
+                        ParseFoldedUnicodeEscape();
+                        break;
+                    }
                     if (Peek() == '{') {
                         // \u{1234 12345 123}
                         var codepoints = new List<int>(ParseUnicodeEscapeList());
@@ -1604,6 +1783,19 @@ namespace IronRuby.Builtins {
                     }
 
                     var set = ParseCharacterEscape(escape);
+                    if (_ignoreCase) {
+                        if (set.IsSingleCharacter) {
+                            // \xHH, \cX, \C-X and \M-X are raw bytes to Onigmo, a string of their own
+                            bool rawByte = escape == 'x' || escape == 'c' || escape == 'C' || escape == 'M';
+                            ParseLiteralRun(new List<int> { set.SingleCodepoint }, rawByte);
+                            break;
+                        }
+                        if ((escape == 'p' || escape == 'P') && !_lastPropertyIsAscii) {
+                            // \p{...} is case folded, \w \d \s \h and \p{ASCII} are not
+                            AppendFoldedProperty(set);
+                            break;
+                        }
+                    }
                     if ((escape == 'w' || escape == 'W') && _characterClassMode == CharacterClassMode.Unicode) {
                         // Outside a class Onigmo tests a (?u)\w below U+0100 against its ISO-8859-1
                         // ctype table, which also counts the superscripts and vulgar fractions
@@ -1664,7 +1856,9 @@ namespace IronRuby.Builtins {
             if (name == "0") {
                 // \g<0> calls the whole pattern
                 key = "#0";
-                definition = new GroupDefinition { Source = _state.RootPattern, Number = 0 };
+                definition = new GroupDefinition {
+                    Source = _state.RootPattern, Number = 0, IgnoreCase = _state.RootIgnoreCase, Extended = _state.RootExtended,
+                };
             } else if (IsGroupNumber(name)) {
                 if (_hasNamedGroup) {
                     throw MakeError("numbered backref/call is not allowed. (use name)");
@@ -1688,7 +1882,8 @@ namespace IronRuby.Builtins {
             }
 
             int depth = _callDepth + 1;
-            var copy = new RegexpTransformer(this, definition.Source, definition.Number, definition.OccurrencesBefore, definition.Mode, depth);
+            var copy = new RegexpTransformer(this, definition.Source, definition.Number, definition.OccurrencesBefore, definition.Mode,
+                definition.IgnoreCase, definition.Extended, depth);
             string numberKey = "#" + definition.Number;
             OpenGroup(numberKey);
             if (definition.Name != null) {
@@ -1743,7 +1938,7 @@ namespace IronRuby.Builtins {
             if (firstDigit == '0') {
                 // A leading zero always means an octal escape: (a)\01 matches "a\x01", not "aa".
                 Back();
-                AppendEscaped(ParseSingleByteCharacterEscape(Read()));
+                AppendOctalEscape(ParseSingleByteCharacterEscape(Read()));
                 return;
             }
 
@@ -1777,7 +1972,7 @@ namespace IronRuby.Builtins {
                 // Not a group that exists, and too long to be a forward reference: Ruby re-reads
                 // the digits as an octal escape, so \10 is "\b".
                 _index = start;
-                AppendEscaped(ParseSingleByteCharacterEscape(Read()));
+                AppendOctalEscape(ParseSingleByteCharacterEscape(Read()));
                 return;
             }
 
@@ -1798,10 +1993,31 @@ namespace IronRuby.Builtins {
             _backrefCount++;
             if (IsOpenGroup("#" + number)) {
                 _sb.Append("(?!)");
-            } else if (bracketed) {
-                _sb.Append("\\k<").Append(number).Append('>');
             } else {
-                _sb.Append('\\').Append(number);
+                OpenBackreference();
+                if (bracketed) {
+                    _sb.Append("\\k<").Append(number).Append('>');
+                } else {
+                    _sb.Append('\\').Append(number);
+                }
+                CloseBackreference();
+            }
+        }
+
+        /// <summary>
+        /// Under /i a backreference is the one thing left to .NET's own case-insensitive
+        /// comparison, which is close to Onigmo's (each character folded, same length) but for
+        /// the pairs .NET does not know (see UnicodeCaseFolding).
+        /// </summary>
+        private void OpenBackreference() {
+            if (_ignoreCase) {
+                _sb.Append("(?i:");
+            }
+        }
+
+        private void CloseBackreference() {
+            if (_ignoreCase) {
+                _sb.Append(')');
             }
         }
 
@@ -1867,7 +2083,7 @@ namespace IronRuby.Builtins {
             int count;
             if (_groupNameCounts.TryGetValue(name, out count) && count > 1) {
                 // a name several groups share refers to whichever of them has matched
-                _sb.Append("(?:");
+                _sb.Append(_ignoreCase ? "(?i:" : "(?:");
                 for (int i = count; i >= 1; i--) {
                     _sb.Append("\\k<").Append(DuplicateGroupName(name, i)).Append('>');
                     if (i > 1) {
@@ -1883,7 +2099,9 @@ namespace IronRuby.Builtins {
                 _sb.Append("(?!)");
                 return;
             }
+            OpenBackreference();
             _sb.Append("\\k<").Append(name).Append('>');
+            CloseBackreference();
         }
 
         /// <summary>
@@ -1928,7 +2146,9 @@ namespace IronRuby.Builtins {
             if (level < 0 || _state.Collecting) {
                 _sb.Append("(?!)");
             } else {
+                OpenBackreference();
                 _sb.Append("\\k<").Append(GetLevelGroup(key, level)).Append('>');
+                CloseBackreference();
             }
         }
 
@@ -2360,6 +2580,20 @@ namespace IronRuby.Builtins {
                 get { return !_negated && _ranges.Length == 0; }
             }
 
+            /// <summary>The members, a complement spelled out as ranges.</summary>
+            internal int[]/*!*/ GetMembers() {
+                return _negated ? CodePointRanges.Complement(_ranges) : _ranges;
+            }
+
+            /// <summary>The property table the set is, or is the complement of; -1 for any other set.</summary>
+            internal int Table {
+                get { return _table; }
+            }
+
+            internal bool IsNegated {
+                get { return _negated; }
+            }
+
             internal CharacterSet/*!*/ Complement() {
                 return new CharacterSet(_ranges, !_negated, _text, -1, _table);
             }
@@ -2676,7 +2910,14 @@ namespace IronRuby.Builtins {
         //
         // negation_opt ::= '^' | <empty>
         //
-        private CharacterSet/*!*/ ParseCharacterGroup(bool nested, out bool posixClass) {
+        // While /i is in effect <paramref name="asc"/> is the class's companion that Onigmo's
+        // case folding consults (asc_cc in regparse.c parse_char_class): the same members, but
+        // for \w, \p{ASCII}, [[:word:]], [[:ascii:]] and - under (?a) - the POSIX brackets, which
+        // it leaves out. Folding adds the other case of a member only when the two are both
+        // ASCII or both not, or the member is also in asc: [a-z]/i matches KELVIN SIGN, but
+        // [[:ascii:]]/i and (?a)[[:alpha:]]/i do not. Null otherwise.
+        //
+        private CharacterSet/*!*/ ParseCharacterGroup(bool nested, out bool posixClass, out CharacterSet asc) {
             Debug.Assert(_rubyPattern[_index - 1] == '[');
 
             posixClass = false;
@@ -2685,36 +2926,60 @@ namespace IronRuby.Builtins {
             // [:^alnum:]
             // ([^:alnum:] is not one: it is the class of anything but ':', 'a', 'l', 'n', 'u' and 'm')
             if (nested) {
-                var parsed = ParsePosixCharacterClass();
+                string posixName;
+                var parsed = ParsePosixCharacterClass(out posixName);
                 if (parsed != null) {
                     posixClass = true;
+                    asc = null;
+                    if (_ignoreCase) {
+                        asc = (posixName == "word" || posixName == "ascii" || _characterClassMode == CharacterClassMode.Ascii)
+                            ? CharacterSet.Empty
+                            : parsed;
+                    }
                     return parsed;
                 }
             }
 
-            bool positive = !Read('^');
-
-            var result = ParseCharacterGroupIntersections();
-            if (!positive) {
+            bool negated;
+            CharacterSet result;
+            ParseCharacterGroupBody(out negated, out result, out asc);
+            if (negated) {
                 result = result.Complement();
+                if (asc != null) {
+                    asc = asc.Complement();
+                }
             }
-            Debug.Assert(Peek() == -1 || Peek() == ']');
-            Read(']');
             return result;
         }
 
-        // 
+        /// <summary>
+        /// The part of a class after its '[': whether it is negated, and its members before the
+        /// negation - Onigmo negates after case folding - with their companion for case folding.
+        /// </summary>
+        private void ParseCharacterGroupBody(out bool negated, out CharacterSet body, out CharacterSet asc) {
+            negated = Read('^');
+            body = ParseCharacterGroupIntersections(out asc);
+            Debug.Assert(Peek() == -1 || Peek() == ']');
+            Read(']');
+        }
+
+        //
         // intersection ::= intersection '&' '&' union
         //                | union
-        // 
-        private CharacterSet/*!*/ ParseCharacterGroupIntersections() {
+        //
+        private CharacterSet/*!*/ ParseCharacterGroupIntersections(out CharacterSet asc) {
             CharacterSet result = null;
+            asc = null;
             int c;
             while ((c = Peek()) != -1 && c != ']') {
                 // eats &&
-                var set = ParseCharacterGroupUnion();
+                CharacterSet setAsc;
+                var set = ParseCharacterGroupUnion(out setAsc);
 
                 // result = result and set
+                if (setAsc != null) {
+                    asc = (result != null) ? asc.Intersect(setAsc) : setAsc;
+                }
                 result = (result != null) ? result.Intersect(set) : set;
             }
 
@@ -2737,15 +3002,17 @@ namespace IronRuby.Builtins {
         //
         // posix_character_class ::= '[' negation_opt ':' posix_character_class_name ':' ']' 
         //
-        private CharacterSet ParseCharacterGroupUnion() {
+        private CharacterSet ParseCharacterGroupUnion(out CharacterSet asc) {
             CharacterSet result = CharacterSet.Empty;
+            asc = _ignoreCase ? CharacterSet.Empty : null;
 
             // \u{1 2 3} produces multiple characters, the first and the last might be range bounds:
             IEnumerator<int> codepoints = null;
 
             while (true) {
                 bool mayStartRange;
-                var set = ParseCharacter(ref codepoints, out mayStartRange);
+                CharacterSet setAsc;
+                var set = ParseCharacter(ref codepoints, out mayStartRange, out setAsc);
                 if (set == null) {
                     break;
                 }
@@ -2758,15 +3025,22 @@ namespace IronRuby.Builtins {
                     // for the nested-class case.)
                     if (!mayStartRange) {
                         result = result.Union(set).Union(CharacterSet.MakeCharacter('-', @"\-"));
+                        if (asc != null) {
+                            asc = asc.Union(setAsc).Union(CharacterSet.MakeCharacter('-', @"\-"));
+                        }
                         continue;
                     }
 
                     // [a-]
                     // [a-&&b]
                     bool mayEndRange;
-                    var rangeEnd = ParseCharacter(ref codepoints, out mayEndRange);
+                    CharacterSet rangeEndAsc;
+                    var rangeEnd = ParseCharacter(ref codepoints, out mayEndRange, out rangeEndAsc);
                     if (rangeEnd == null) {
                         result = result.Union(set).Union(CharacterSet.MakeCharacter('-', @"\-"));
+                        if (asc != null) {
+                            asc = asc.Union(setAsc).Union(CharacterSet.MakeCharacter('-', @"\-"));
+                        }
                         break;
                     }
 
@@ -2791,14 +3065,31 @@ namespace IronRuby.Builtins {
                     // as surrogate pairs. ActionView's token pattern is one of these:
                     // [0-9A-Za-z_\u0080-\u{10ffff}-].
                     set = CharacterSet.MakeRange(low, high, (high < 0x10000) ? set.Text + "-" + rangeEnd.Text : null);
+                    setAsc = set;
                 }
 
                 result = result.Union(set);
+                if (asc != null) {
+                    asc = asc.Union(setAsc);
+                }
             }
             return result;
         }
 
-        private CharacterSet ParseCharacter(ref IEnumerator<int> codepoints, out bool mayStartRange) {
+        /// <summary>
+        /// One term of a class; while /i is in effect <paramref name="asc"/> is the term's part of
+        /// the class's companion for case folding (see ParseCharacterGroup), else null.
+        /// </summary>
+        private CharacterSet ParseCharacter(ref IEnumerator<int> codepoints, out bool mayStartRange, out CharacterSet asc) {
+            asc = null;
+            var result = ParseClassTerm(ref codepoints, out mayStartRange, ref asc);
+            if (_ignoreCase && asc == null) {
+                asc = result;
+            }
+            return result;
+        }
+
+        private CharacterSet ParseClassTerm(ref IEnumerator<int> codepoints, out bool mayStartRange, ref CharacterSet asc) {
             if (codepoints != null) {
                 mayStartRange = true;
                 int current = codepoints.Current;
@@ -2845,7 +3136,12 @@ namespace IronRuby.Builtins {
                         return MakeCodePointSet(codepoint);
                     } else {
                         mayStartRange = true;
-                        return ParseCharacterEscape(escape);
+                        var set = ParseCharacterEscape(escape);
+                        if (_ignoreCase && (escape == 'w' || escape == 'W' || (escape == 'p' || escape == 'P') && _lastPropertyIsAscii)) {
+                            // not seen by Onigmo's case folding (ONIGENC_CTYPE_WORD and _ASCII)
+                            asc = CharacterSet.Empty;
+                        }
+                        return set;
                     }
 
                 case '[': {
@@ -2854,7 +3150,7 @@ namespace IronRuby.Builtins {
                     // reads the '-' after it as an ordinary member instead of complaining.
                     // mayStartRange tells the two apart for the caller.
                     bool posixClass;
-                    var group = ParseCharacterGroup(true, out posixClass);
+                    var group = ParseCharacterGroup(true, out posixClass, out asc);
                     mayStartRange = posixClass;
                     return group;
                 }
@@ -2921,12 +3217,18 @@ namespace IronRuby.Builtins {
             if (table < 0) {
                 throw MakeError("invalid character property name {" + name + "}");
             }
+            // ONIGENC_CTYPE_ASCII, which /i leaves alone - unlike In_Basic_Latin, the same table
+            _lastPropertyIsAscii = normalized == "ascii";
             return CharacterSet.MakeProperty(table, positive);
         }
 
+        // whether the last \p{...} parsed was \p{ASCII}
+        private bool _lastPropertyIsAscii;
+
         // [:xxx:] in character class
         // [^:xxx:] in character class
-        private CharacterSet ParsePosixCharacterClass() {
+        private CharacterSet ParsePosixCharacterClass(out string name) {
+            name = null;
             int i = 0;
             if (Peek(i) == ':') {
                 i++;
@@ -2951,7 +3253,7 @@ namespace IronRuby.Builtins {
                 return null;
             }
 
-            string name = _rubyPattern.Substring(start, _index + i - start);
+            name = _rubyPattern.Substring(start, _index + i - start);
             _index += i + 2;
 
             int table = UnicodeProperties.FindPosix(name);
@@ -2973,6 +3275,868 @@ namespace IronRuby.Builtins {
             }
             return positive ? result : result.Complement();
         }
+
+        #endregion
+
+        #region Case folding (/i)
+
+        //
+        // Onigmo matches /i by case folding (UnicodeCaseFolding), in three ways that differ:
+        //
+        // - A literal string (regcomp.c expand_case_fold_string) is compared with the subject
+        //   folded a character at a time. Only where a character can take part in a fold to
+        //   several characters - "ss" and "ß", "ff" and "ﬀ" - is it expanded to
+        //   alternatives, and after too many of those (THRESHOLD_CASE_FOLD_ALT_FOR_EXPANSION) the
+        //   rest of the string is compared folded again. So /ß/i matches "ss" and /ss/i
+        //   matches "ß", but /s/i does not match "ß".
+        // - A character class (regparse.c cclass_case_fold) gains, for each member, the characters
+        //   it folds together with - the "asc" rule of ParseCharacterGroup aside - and, unless it
+        //   is negated, the strings a member folds to as alternatives. A class of one character
+        //   is a literal instead.
+        // - \p{...} is folded as a class of its own; \w, \d, \s, \h, \p{ASCII} and '.' are not
+        //   folded at all.
+        //
+        // All of it is spelled out here and the .NET regex runs without IgnoreCase.
+        //
+
+        // Set by the methods that emit a /i literal: where in _sb the last string node they
+        // emitted starts, the one a quantifier after them applies to; -1 when none was.
+        private int _literalRunLastNode = -1;
+
+        private void AppendOctalEscape(int code) {
+            if (_ignoreCase) {
+                // a raw byte to Onigmo, a string of its own
+                ParseLiteralRun(new List<int> { code }, true);
+            } else {
+                AppendEscaped(code);
+            }
+        }
+
+        /// <summary>
+        /// \uXXXX and \u{...} under /i. CRuby hands Onigmo the characters themselves, but those
+        /// below U+0080 as \xHH, a raw byte and so a string of its own.
+        /// </summary>
+        private void ParseFoldedUnicodeEscape() {
+            if (Peek() != '{') {
+                int codepoint = ParseUnicodeEscape();
+                ParseLiteralRun(new List<int> { codepoint }, codepoint < 0x80);
+                return;
+            }
+
+            var codepoints = new List<int>(ParseUnicodeEscapeList());
+            var pending = new List<int>();
+            for (int i = 0; i < codepoints.Count; i++) {
+                int codepoint = codepoints[i];
+                if (codepoint >= 0xd800 && codepoint <= 0xdfff || codepoint > 0x10ffff) {
+                    throw MakeError("invalid Unicode range");
+                }
+                if (codepoint >= 0x80) {
+                    pending.Add(codepoint);
+                    continue;
+                }
+                if (pending.Count != 0) {
+                    _literalRunLastNode = _sb.Length;
+                    EmitFoldedString(pending.ToArray(), 0, pending.Count, false);
+                    pending.Clear();
+                }
+                _literalRunLastNode = _sb.Length;
+                EmitFoldedString(new[] { codepoint }, 0, 1, i == codepoints.Count - 1 && IsQuantifierAhead());
+            }
+            if (pending.Count != 0) {
+                ParseLiteralRun(pending, false);
+            }
+        }
+
+        /// <summary>
+        /// Under /i: <paramref name="codes"/>, just read, start a literal string. Unless
+        /// <paramref name="standalone"/>, the literal characters after them belong to the same
+        /// string, as in Onigmo (plain characters, escaped ones, \n and the like, and \u escapes
+        /// of non-ASCII characters). Emits the string's case-fold expansion; a quantifier after
+        /// the string applies to its last character only.
+        /// </summary>
+        private void ParseLiteralRun(List<int>/*!*/ codes, bool standalone) {
+            if (!standalone) {
+                while (true) {
+                    int save = _index;
+                    _index = SignificantOffset(_index);
+                    if (!TryReadRunLiteral(codes)) {
+                        _index = save;
+                        break;
+                    }
+                }
+            }
+
+            int[] text = codes.ToArray();
+            bool quantified = IsQuantifierAhead();
+            if (quantified && text.Length > 1) {
+                EmitFoldedString(text, 0, text.Length - 1, false);
+                _literalRunLastNode = _sb.Length;
+                EmitFoldedString(text, text.Length - 1, text.Length, true);
+            } else {
+                _literalRunLastNode = _sb.Length;
+                EmitFoldedString(text, 0, text.Length, quantified);
+            }
+        }
+
+        /// <summary>
+        /// Reads the next character of a literal string, if what follows is one that Onigmo
+        /// appends to the string (fetch_token's TK_STRING and TK_CODE_POINT).
+        /// </summary>
+        private bool TryReadRunLiteral(List<int>/*!*/ codes) {
+            int c = Peek();
+            switch (c) {
+                case '(':
+                    if (Peek(1) == '?' && Peek(2) == '#') {
+                        // a comment is not a token: the string goes on after it
+                        int close = _rubyPattern.IndexOf(')', _index + 3);
+                        if (close >= 0) {
+                            _index = close + 1;
+                            return true;
+                        }
+                    }
+                    return false;
+
+                case -1:
+                case ')':
+                case '[':
+                case '|':
+                case '.':
+                case '^':
+                case '$':
+                case '?':
+                case '*':
+                case '+':
+                    return false;
+
+                case '{':
+                    if (LooksLikeInterval(_index + 1)) {
+                        return false;
+                    }
+                    break;
+
+                case '\\': {
+                    int escape = Peek(1);
+                    switch (escape) {
+                        case 'n': case 't': case 'r': case 'f': case 'v': case 'a': case 'e':
+                            Skip(2);
+                            codes.Add(ParseSingleByteCharacterEscape(escape));
+                            return true;
+
+                        case 'u': {
+                            // the characters themselves, unless one is ASCII
+                            int save = _index;
+                            Skip(2);
+                            try {
+                                if (Peek() == '{') {
+                                    var list = new List<int>(ParseUnicodeEscapeList());
+                                    foreach (int codepoint in list) {
+                                        if (codepoint < 0x80 || codepoint >= 0xd800 && codepoint <= 0xdfff || codepoint > 0x10ffff) {
+                                            _index = save;
+                                            return false;
+                                        }
+                                    }
+                                    codes.AddRange(list);
+                                    return true;
+                                }
+                                int single = ParseUnicodeEscape();
+                                if (single >= 0x80) {
+                                    codes.Add(single);
+                                    return true;
+                                }
+                            } catch (RegexpError) {
+                                // reported when it is parsed as a token of its own
+                            }
+                            _index = save;
+                            return false;
+                        }
+
+                        case -1:
+                        case 'b': case 'B': case 'A': case 'Z': case 'z': case 'g': case 'k': case 'X': case 'R': case 'K': case 'G':
+                        case 'h': case 'H': case 'p': case 'P': case 's': case 'S': case 'd': case 'D': case 'w': case 'W':
+                        // raw bytes
+                        case 'x': case 'c': case 'C': case 'M':
+                            return false;
+
+                        default:
+                            if (Tokenizer.IsDecimalDigit(escape)) {
+                                return false;
+                            }
+                            // an escaped character that means itself
+                            Skip(2);
+                            if (Char.IsHighSurrogate((char)escape) && Peek() >= 0xdc00 && Peek() <= 0xdfff) {
+                                escape = Char.ConvertToUtf32((char)escape, (char)Read());
+                            }
+                            codes.Add(escape);
+                            return true;
+                    }
+                }
+            }
+
+            Skip();
+            if (Char.IsHighSurrogate((char)c) && Peek() >= 0xdc00 && Peek() <= 0xdfff) {
+                c = Char.ConvertToUtf32((char)c, (char)Read());
+            }
+            codes.Add(c);
+            return true;
+        }
+
+        /// <summary>
+        /// Whether a quantifier comes next - one that applies to the last thing before it.
+        /// </summary>
+        private bool IsQuantifierAhead() {
+            int i = SignificantOffset(_index);
+            if (i >= _rubyPattern.Length) {
+                return false;
+            }
+            char c = _rubyPattern[i];
+            if (c == '?' || c == '*' || c == '+') {
+                return true;
+            }
+            int min, max, end;
+            return c == '{' && TryReadIntervalAt(i + 1, out min, out max, out end);
+        }
+
+        /// <summary>
+        /// Whether the text at <paramref name="i"/>, just after a '{', is what Parse hands to
+        /// ParseConstrainedQuantifier: digits and at most one comma up to a '}'.
+        /// </summary>
+        private bool LooksLikeInterval(int i) {
+            bool comma = false;
+            while (i < _rubyPattern.Length) {
+                char c = _rubyPattern[i++];
+                if (c == '}') {
+                    return true;
+                }
+                if (c == ',') {
+                    if (comma) {
+                        return false;
+                    }
+                    comma = true;
+                } else if (!Tokenizer.IsDecimalDigit(c)) {
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        #region Literal strings
+
+        // Onigmo's expansion of a /i string (regcomp.c expand_case_fold_string): exact strings,
+        // strings compared folded, lists and alternatives.
+        private abstract class FoldNode {
+        }
+
+        private sealed class FoldExact : FoldNode {
+            public readonly int[]/*!*/ Codes;
+
+            public FoldExact(int[]/*!*/ codes) {
+                Codes = codes;
+            }
+        }
+
+        private sealed class FoldAmbiguous : FoldNode {
+            // the characters as written; they are compared folded
+            public readonly List<int>/*!*/ Codes = new List<int>();
+
+            public FoldAmbiguous() {
+            }
+
+            public FoldAmbiguous(int[]/*!*/ text, int start, int end) {
+                for (int i = start; i < end; i++) {
+                    Codes.Add(text[i]);
+                }
+            }
+        }
+
+        private sealed class FoldList : FoldNode {
+            public readonly List<FoldNode>/*!*/ Items = new List<FoldNode>();
+
+            public FoldList(params FoldNode[]/*!*/ items) {
+                Items.AddRange(items);
+            }
+        }
+
+        private sealed class FoldAlternation : FoldNode {
+            public readonly List<FoldNode>/*!*/ Branches = new List<FoldNode>();
+        }
+
+        // THRESHOLD_CASE_FOLD_ALT_FOR_EXPANSION
+        private const int MaxCaseFoldAlternatives = 8;
+
+        private void EmitFoldedString(int[]/*!*/ text, int start, int end, bool atomic) {
+            var node = ExpandCaseFoldString(text, start, end);
+            var sb = new StringBuilder();
+            if (!AppendFoldNode(sb, node) && atomic) {
+                _sb.Append("(?:").Append(sb).Append(')');
+            } else {
+                _sb.Append(sb);
+            }
+        }
+
+        private void GetFoldItems(int[]/*!*/ text, int position, int end, List<UnicodeCaseFolding.FoldItem>/*!*/ items) {
+            if (_state.AsciiOnlyFold) {
+                items.Clear();
+                int other = AsciiOtherCase(text[position]);
+                if (other >= 0) {
+                    items.Add(new UnicodeCaseFolding.FoldItem(1, new[] { other }));
+                }
+                return;
+            }
+            UnicodeCaseFolding.GetCaseFoldItems(text, position, end, items);
+        }
+
+        private static int AsciiOtherCase(int c) {
+            if (c >= 'a' && c <= 'z') {
+                return c - ('a' - 'A');
+            }
+            if (c >= 'A' && c <= 'Z') {
+                return c + ('a' - 'A');
+            }
+            return -1;
+        }
+
+        private List<int>/*!*/ FoldCodes(List<int>/*!*/ codes) {
+            var result = new List<int>(codes.Count);
+            foreach (int c in codes) {
+                if (_state.AsciiOnlyFold) {
+                    result.Add(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c);
+                } else {
+                    UnicodeCaseFolding.AppendFold(result, c);
+                }
+            }
+            return result;
+        }
+
+        /// <summary>regcomp.c expand_case_fold_string, for text[start..end).</summary>
+        private FoldNode/*!*/ ExpandCaseFoldString(int[]/*!*/ text, int start, int end) {
+            bool inLookbehind = _lookbehindDepth > 0;
+            FoldList root = null;
+            FoldNode topRoot = null, previous = null;
+            FoldAmbiguous current = null;
+            int alternatives = 1;
+            var items = new List<UnicodeCaseFolding.FoldItem>();
+
+            int p = start;
+            for (; p < end; p++) {
+                GetFoldItems(text, p, end, items);
+                bool variableLength = false;
+                foreach (var item in items) {
+                    if (item.Length != 1 || item.Codes.Length != 1) {
+                        variableLength = true;
+                        break;
+                    }
+                }
+
+                if (items.Count == 0 || !variableLength || inLookbehind) {
+                    // compared folded, together with its neighbors
+                    if (current == null) {
+                        if (root == null && previous != null) {
+                            topRoot = root = new FoldList(previous);
+                        }
+                        previous = current = new FoldAmbiguous();
+                        if (root != null) {
+                            root.Items.Add(current);
+                        }
+                    }
+                    current.Codes.Add(text[p]);
+                    continue;
+                }
+
+                alternatives *= items.Count + 1;
+                if (alternatives > MaxCaseFoldAlternatives) {
+                    break;
+                }
+
+                if (root == null && previous != null) {
+                    topRoot = root = new FoldList(previous);
+                }
+                FoldList firstBranch;
+                previous = ExpandCaseFoldAlternatives(items, text, p, end, out firstBranch);
+                if (firstBranch != null) {
+                    // the rest of the string goes on in the branch of the character as written
+                    if (root == null) {
+                        topRoot = previous;
+                    } else {
+                        root.Items.Add(previous);
+                    }
+                    root = firstBranch;
+                } else if (root != null) {
+                    root.Items.Add(previous);
+                }
+                current = null;
+            }
+
+            if (p < end) {
+                // the rest, compared folded
+                var rest = new FoldAmbiguous(text, p, end);
+                if (previous != null && root == null) {
+                    topRoot = root = new FoldList(previous);
+                }
+                if (root == null) {
+                    previous = rest;
+                } else {
+                    root.Items.Add(rest);
+                }
+            }
+
+            return topRoot ?? previous;
+        }
+
+        /// <summary>
+        /// regcomp.c expand_case_fold_string_alt: the character at <paramref name="p"/> or one of
+        /// its alternatives. When an alternative stands for several characters of the string
+        /// ("ß" for "ss") the result is an alternation whose first branch,
+        /// <paramref name="firstBranch"/>, the rest of the string is to be added to; the other
+        /// branches carry the rest themselves, compared folded.
+        /// </summary>
+        private FoldNode/*!*/ ExpandCaseFoldAlternatives(List<UnicodeCaseFolding.FoldItem>/*!*/ items, int[]/*!*/ text, int p, int end,
+            out FoldList firstBranch) {
+
+            bool variableLength = false;
+            foreach (var item in items) {
+                if (item.Length != 1) {
+                    variableLength = true;
+                    break;
+                }
+            }
+
+            var alternation = new FoldAlternation();
+            alternation.Branches.Add(new FoldExact(new[] { text[p] }));
+
+            FoldAlternation outer = null;
+            FoldNode result;
+            if (variableLength) {
+                outer = new FoldAlternation();
+                firstBranch = new FoldList(alternation);
+                outer.Branches.Add(firstBranch);
+                result = outer;
+            } else {
+                firstBranch = null;
+                result = alternation;
+            }
+
+            foreach (var item in items) {
+                var exact = new FoldExact(item.Codes);
+                if (item.Length != 1) {
+                    int q = p + item.Length;
+                    outer.Branches.Add(q < end ? (FoldNode)new FoldList(exact, new FoldAmbiguous(text, q, end)) : exact);
+                } else {
+                    alternation.Branches.Add(exact);
+                }
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Appends the .NET spelling of <paramref name="node"/>; returns whether it is a single
+        /// atom, that a quantifier can follow as it is.
+        /// </summary>
+        private bool AppendFoldNode(StringBuilder/*!*/ sb, FoldNode/*!*/ node) {
+            var exact = node as FoldExact;
+            if (exact != null) {
+                foreach (int code in exact.Codes) {
+                    AppendUnicodeCodePoint(sb, code);
+                }
+                return exact.Codes.Length == 1 && exact.Codes[0] < 0x10000;
+            }
+
+            var ambiguous = node as FoldAmbiguous;
+            if (ambiguous != null) {
+                return AppendFoldedText(sb, FoldCodes(ambiguous.Codes));
+            }
+
+            var list = node as FoldList;
+            if (list != null) {
+                bool atomic = false;
+                foreach (var item in list.Items) {
+                    atomic = AppendFoldNode(sb, item);
+                }
+                return list.Items.Count == 1 && atomic;
+            }
+
+            // an alternation; the branches that are one character each go in a class together
+            var branches = ((FoldAlternation)node).Branches;
+            var singles = new List<int>();
+            foreach (var branch in branches) {
+                var e = branch as FoldExact;
+                if (e != null && e.Codes.Length == 1) {
+                    singles.Add(e.Codes[0]);
+                }
+            }
+            if (singles.Count == branches.Count) {
+                AppendCodePointClass(sb, singles);
+                return true;
+            }
+
+            sb.Append("(?:");
+            for (int i = 0; i < branches.Count; ) {
+                if (i > 0) {
+                    sb.Append('|');
+                }
+                var run = new List<int>();
+                while (i < branches.Count) {
+                    var e = branches[i] as FoldExact;
+                    if (e == null || e.Codes.Length != 1) {
+                        break;
+                    }
+                    run.Add(e.Codes[0]);
+                    i++;
+                }
+                if (run.Count != 0) {
+                    AppendCodePointClass(sb, run);
+                } else {
+                    AppendFoldNode(sb, branches[i]);
+                    i++;
+                }
+            }
+            sb.Append(')');
+            return true;
+        }
+
+        /// <summary>
+        /// A class of the given code points (a single one as itself). Always an atom but for a
+        /// lone non-BMP character.
+        /// </summary>
+        private void AppendCodePointClass(StringBuilder/*!*/ sb, List<int>/*!*/ codes) {
+            if (codes.Count == 1) {
+                AppendUnicodeCodePoint(sb, codes[0]);
+                return;
+            }
+            codes.Sort();
+            var ranges = new List<int>();
+            foreach (int c in codes) {
+                if (ranges.Count > 0 && c <= ranges[ranges.Count - 1] + 1) {
+                    ranges[ranges.Count - 1] = Math.Max(ranges[ranges.Count - 1], c);
+                } else {
+                    ranges.Add(c);
+                    ranges.Add(c);
+                }
+            }
+            CharacterSet.MakeSet(ranges.ToArray(), null).AppendTo(sb, true);
+        }
+
+        /// <summary>The characters whose folding is <paramref name="folded"/>: it, and those that fold to it.</summary>
+        private List<int>/*!*/ GetFoldClass(int folded) {
+            var result = new List<int> { folded };
+            if (_state.AsciiOnlyFold) {
+                int other = AsciiOtherCase(folded);
+                if (other >= 0) {
+                    result.Add(other);
+                }
+            } else {
+                int[] others = UnicodeCaseFolding.Unfold1(folded);
+                if (others != null) {
+                    result.AddRange(others);
+                }
+            }
+            return result;
+        }
+
+        // A cluster of positions with this many ways of matching is expanded to them all; past
+        // it the positions are chained with balancing groups instead.
+        private const int MaxExpandedFoldTilings = 64;
+
+        /// <summary>
+        /// A string Onigmo compares folded: <paramref name="folded"/> (already folded) against
+        /// the subject folded a character at a time. A subject character matches one folded code
+        /// point - it is one of GetFoldClass - or, where the string holds a sequence some
+        /// character folds to ("ss", "ffi"), two or three at once. Returns whether the result is
+        /// a single atom.
+        ///
+        /// Within a lookbehind Onigmo steps back as many characters as the string has, so only
+        /// the one-to-one matches count there.
+        /// </summary>
+        private bool AppendFoldedText(StringBuilder/*!*/ sb, List<int>/*!*/ folded) {
+            int n = folded.Count;
+            int[][] two = new int[n][], three = new int[n][];
+            bool multi = _lookbehindDepth == 0 && !_state.AsciiOnlyFold;
+            if (multi) {
+                for (int i = 0; i + 1 < n; i++) {
+                    two[i] = UnicodeCaseFolding.Unfold2(folded[i], folded[i + 1]);
+                    if (i + 2 < n) {
+                        three[i] = UnicodeCaseFolding.Unfold3(folded[i], folded[i + 1], folded[i + 2]);
+                    }
+                }
+            }
+
+            int pieces = 0;
+            bool atomic = false;
+            for (int i = 0; i < n; ) {
+                // the positions a character folding to several could span from here
+                int last = i;
+                for (int j = i; j <= last; j++) {
+                    if (two[j] != null) {
+                        last = Math.Max(last, j + 1);
+                    }
+                    if (three[j] != null) {
+                        last = Math.Max(last, j + 2);
+                    }
+                }
+
+                pieces++;
+                if (last == i) {
+                    var codes = GetFoldClass(folded[i]);
+                    AppendCodePointClass(sb, codes);
+                    atomic = codes.Count > 1 || folded[i] < 0x10000;
+                    i++;
+                    continue;
+                }
+
+                long tilings = CountFoldTilings(two, three, i, last);
+                if (tilings <= MaxExpandedFoldTilings) {
+                    AppendFoldTilings(sb, folded, two, three, i, last);
+                    atomic = true;
+                } else if (_rightToLeftDepth == 0) {
+                    AppendFoldChain(sb, folded, two, three, i, last);
+                    atomic = false;
+                    pieces++;
+                } else {
+                    // .NET would run a chain backwards: one-to-one matches only, as in a lookbehind
+                    for (int j = i; j <= last; j++) {
+                        AppendCodePointClass(sb, GetFoldClass(folded[j]));
+                    }
+                    pieces++;
+                }
+                i = last + 1;
+            }
+            return pieces == 1 && atomic;
+        }
+
+        private static long CountFoldTilings(int[][]/*!*/ two, int[][]/*!*/ three, int first, int last) {
+            // ways[i]: the ways of matching positions i..last
+            var ways = new long[last - first + 4];
+            ways[last - first + 1] = 1;
+            for (int i = last; i >= first; i--) {
+                int k = i - first;
+                long w = ways[k + 1];
+                if (two[i] != null && i + 1 <= last) {
+                    w += ways[k + 2];
+                }
+                if (three[i] != null && i + 2 <= last) {
+                    w += ways[k + 3];
+                }
+                ways[k] = Math.Min(w, Int32.MaxValue);
+            }
+            return ways[0];
+        }
+
+        /// <summary>
+        /// Positions i..last as alternatives: position i matched by a character that folds to
+        /// its code point, then the rest; or by one that folds to it and the next one or two.
+        /// </summary>
+        private void AppendFoldTilings(StringBuilder/*!*/ sb, List<int>/*!*/ folded, int[][]/*!*/ two, int[][]/*!*/ three, int i, int last) {
+            if (i > last) {
+                return;
+            }
+            bool hasTwo = two[i] != null && i + 1 <= last;
+            bool hasThree = three[i] != null && i + 2 <= last;
+            if (!hasTwo && !hasThree) {
+                AppendCodePointClass(sb, GetFoldClass(folded[i]));
+                AppendFoldTilings(sb, folded, two, three, i + 1, last);
+                return;
+            }
+            sb.Append("(?:");
+            AppendCodePointClass(sb, GetFoldClass(folded[i]));
+            AppendFoldTilings(sb, folded, two, three, i + 1, last);
+            if (hasTwo) {
+                sb.Append('|');
+                AppendCodePointClass(sb, new List<int>(two[i]));
+                AppendFoldTilings(sb, folded, two, three, i + 2, last);
+            }
+            if (hasThree) {
+                sb.Append('|');
+                AppendCodePointClass(sb, new List<int>(three[i]));
+                AppendFoldTilings(sb, folded, two, three, i + 3, last);
+            }
+            sb.Append(')');
+        }
+
+        /// <summary>
+        /// Positions first..last in sequence, for too many ways to spell out. A character that
+        /// folds to several code points pushes a hidden group, and each position it spans after
+        /// its own is then skipped - the last one popping the group - instead of matched.
+        /// Pushes and pops pair up within one pass, so a loop around it starts afresh.
+        /// </summary>
+        private void AppendFoldChain(StringBuilder/*!*/ sb, List<int>/*!*/ folded, int[][]/*!*/ two, int[][]/*!*/ three, int first, int last) {
+            var twoGroup = new int[last + 1];
+            var threeGroup = new int[last + 1];
+            for (int i = first; i <= last; i++) {
+                twoGroup[i] = (two[i] != null && i + 1 <= last) ? AllocateHiddenGroup() : -1;
+                threeGroup[i] = (three[i] != null && i + 2 <= last) ? AllocateHiddenGroup() : -1;
+            }
+
+            for (int i = first; i <= last; i++) {
+                var consume = new StringBuilder();
+                consume.Append("(?:");
+                AppendCodePointClass(consume, GetFoldClass(folded[i]));
+                if (twoGroup[i] >= 0) {
+                    consume.Append("|(?<").Append(twoGroup[i]).Append('>');
+                    AppendCodePointClass(consume, new List<int>(two[i]));
+                    consume.Append(')');
+                }
+                if (threeGroup[i] >= 0) {
+                    consume.Append("|(?<").Append(threeGroup[i]).Append('>');
+                    AppendCodePointClass(consume, new List<int>(three[i]));
+                    consume.Append(')');
+                }
+                consume.Append(')');
+
+                string result = consume.ToString();
+                // the last position a three-character fold spans: pop it
+                if (i - 2 >= first && threeGroup[i - 2] >= 0) {
+                    result = "(?(" + threeGroup[i - 2] + ")(?<-" + threeGroup[i - 2] + ">)|" + result + ")";
+                }
+                // the middle one: skip
+                if (i - 1 >= first && threeGroup[i - 1] >= 0) {
+                    result = "(?(" + threeGroup[i - 1] + ")|" + result + ")";
+                }
+                if (i - 1 >= first && twoGroup[i - 1] >= 0) {
+                    result = "(?(" + twoGroup[i - 1] + ")(?<-" + twoGroup[i - 1] + ">)|" + result + ")";
+                }
+                sb.Append(result);
+            }
+        }
+
+        #endregion
+
+        #region Classes
+
+        /// <summary>
+        /// A top-level class under /i. One of a single character is a literal string to Onigmo,
+        /// going on with the literals after it ([s]s/i matches "ß"); any other is folded.
+        /// </summary>
+        private void ParseFoldedCharacterClass() {
+            bool negated;
+            CharacterSet body, asc;
+            ParseCharacterGroupBody(out negated, out body, out asc);
+
+            int[] members = body.GetMembers();
+            if (!negated && members.Length == 2 && members[0] == members[1]) {
+                ParseLiteralRun(new List<int> { members[0] }, false);
+                return;
+            }
+
+            var multi = new List<int[]>();
+            int[] folded = FoldClassMembers(members, asc.GetMembers(), negated, multi);
+            var set = ReferenceEquals(folded, members) ? body : CharacterSet.MakeSet(folded, null);
+            AppendFoldedSet(negated ? set.Complement() : set, multi);
+        }
+
+        // \p{...} under /i, folded once per property: the set, and the strings its members fold to
+        private static readonly Dictionary<int, KeyValuePair<CharacterSet, List<int[]>>> _foldedProperties =
+            new Dictionary<int, KeyValuePair<CharacterSet, List<int[]>>>();
+
+        /// <summary>\p{...} under /i (but \p{ASCII}), which Onigmo folds as a class of its own.</summary>
+        private void AppendFoldedProperty(CharacterSet/*!*/ property) {
+            Debug.Assert(property.Table >= 0);
+            int key = (property.Table * 2 + (property.IsNegated ? 1 : 0)) * 2 + (_state.AsciiOnlyFold ? 1 : 0);
+            KeyValuePair<CharacterSet, List<int[]>> folded;
+            bool found;
+            lock (_foldedProperties) {
+                found = _foldedProperties.TryGetValue(key, out folded);
+            }
+            if (!found) {
+                int[] members = UnicodeProperties.GetRanges(property.Table);
+                var multi = new List<int[]>();
+                // the property itself is what decides which folds apply (asc_cc is cc)
+                int[] foldedMembers = FoldClassMembers(members, null, property.IsNegated, multi);
+                CharacterSet set = ReferenceEquals(foldedMembers, members) ? property : CharacterSet.MakeSet(foldedMembers, null);
+                if (!ReferenceEquals(set, property) && property.IsNegated) {
+                    set = set.Complement();
+                }
+                folded = new KeyValuePair<CharacterSet, List<int[]>>(set, multi);
+                lock (_foldedProperties) {
+                    _foldedProperties[key] = folded;
+                }
+            }
+            AppendFoldedSet(folded.Key, folded.Value);
+        }
+
+        private void AppendFoldedSet(CharacterSet/*!*/ set, List<int[]>/*!*/ multi) {
+            if (multi.Count == 0) {
+                AppendCharacterSet(set, true);
+                return;
+            }
+            _sb.Append("(?:");
+            set.AppendTo(_sb, true);
+            foreach (int[] codes in multi) {
+                _sb.Append('|');
+                AppendFoldedText(_sb, new List<int>(codes));
+            }
+            _sb.Append(')');
+        }
+
+        /// <summary>
+        /// regparse.c cclass_case_fold: <paramref name="members"/> (a class's members before its
+        /// negation) with what onigenc_unicode_apply_all_case_fold adds, walking the fold pairs in
+        /// Onigmo's order - what it adds can depend on it. A pair (from, to) adds 'to' when 'from'
+        /// is a member, and, when <paramref name="asc"/> is given (see ParseCharacterGroup), the
+        /// two are both ASCII or both not or 'from' is in asc. A member that folds to several
+        /// characters adds them to <paramref name="multi"/> as a string alternative, unless the
+        /// class is negated. Returns <paramref name="members"/> itself when nothing is added.
+        /// </summary>
+        private int[]/*!*/ FoldClassMembers(int[]/*!*/ members, int[] asc, bool negated, List<int[]>/*!*/ multi) {
+            HashSet<int> added = null;
+
+            if (_state.AsciiOnlyFold) {
+                for (int c = 'a'; c <= 'z'; c++) {
+                    int upper = c - ('a' - 'A');
+                    if (CodePointRanges.Contains(members, c, c) || CodePointRanges.Contains(members, upper, upper)) {
+                        (added ?? (added = new HashSet<int>())).Add(c);
+                        added.Add(upper);
+                    }
+                }
+            } else {
+                if (!UnicodeCaseFolding.HasCased(members)) {
+                    return members;
+                }
+
+                int[] pairFrom, pairStart, pairCodes;
+                UnicodeCaseFolding.GetPairs(out pairFrom, out pairStart, out pairCodes);
+                var seen = new HashSet<string>();
+                for (int pair = 0; pair < pairFrom.Length; pair++) {
+                    int from = pairFrom[pair];
+                    if (!CodePointRanges.Contains(members, from, from) && (added == null || !added.Contains(from))) {
+                        continue;
+                    }
+
+                    int start = pairStart[pair], length = pairStart[pair + 1] - start;
+                    if (length == 1) {
+                        int to = pairCodes[start];
+                        if (asc == null || (from < 0x80) == (to < 0x80) || CodePointRanges.Contains(asc, from, from)) {
+                            if (!CodePointRanges.Contains(members, to, to)) {
+                                (added ?? (added = new HashSet<int>())).Add(to);
+                            }
+                        }
+                    } else if (!negated) {
+                        var codes = new int[length];
+                        Array.Copy(pairCodes, start, codes, 0, length);
+                        if (seen.Add(String.Join(",", codes))) {
+                            multi.Add(codes);
+                        }
+                    }
+                }
+            }
+
+            if (added == null) {
+                return members;
+            }
+            var list = new List<int>(added);
+            list.Sort();
+            var ranges = new List<int>();
+            foreach (int c in list) {
+                if (ranges.Count > 0 && c <= ranges[ranges.Count - 1] + 1) {
+                    ranges[ranges.Count - 1] = Math.Max(ranges[ranges.Count - 1], c);
+                } else {
+                    ranges.Add(c);
+                    ranges.Add(c);
+                }
+            }
+            int[] result = CodePointRanges.Union(members, ranges.ToArray());
+            return CodePointRanges.Equals(result, members) ? members : result;
+        }
+
+        #endregion
 
         #endregion
     }
