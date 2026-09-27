@@ -467,8 +467,15 @@ namespace IronRuby.Builtins {
 
         /// <summary>The broken-down wall-clock fields in this Time's own zone.</summary>
         public Fields GetFields() {
-            BigInteger wall = _seconds + UtcOffsetExact.Floor();
+            return FieldsAt(_seconds + UtcOffsetExact.Floor());
+        }
 
+        /// <summary>The broken-down fields of the instant in UTC, whatever zone this Time is shown in.</summary>
+        public Fields GetUtcFields() {
+            return FieldsAt(_seconds);
+        }
+
+        private static Fields FieldsAt(BigInteger wall) {
             Fields result;
             int month, day, secondOfDay;
             bool leapYear;

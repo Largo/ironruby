@@ -872,16 +872,26 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("_dump", RubyMethodAttributes.PrivateInstance)]
         public static MutableString/*!*/ Dump(RubyContext/*!*/ context, RubyTime/*!*/ self, [Optional]int depth) {
-            DateTime value = self.UtcDateTime;
-            if (value.Year < 1900 || value.Year > 2038) {
-                throw RubyExceptions.CreateTypeError("unable to marshal time");
+            RubyTime.Fields value = self.GetUtcFields();
+
+            // The year field holds 1900..1900+0xffff. MRI marshals any other year as well: the
+            // field says 1900 or the maximum and the distance from it follows the eight bytes,
+            // as a Marshal long byte count and that many little-endian bytes.
+            BigInteger year = value.Year;
+            BigInteger yearExtend = BigInteger.Zero;
+            if (year > MarshalMaxYear) {
+                yearExtend = year - MarshalMaxYear;
+                year = MarshalMaxYear;
+            } else if (year < MarshalMinYear) {
+                yearExtend = MarshalMinYear - year;
+                year = MarshalMinYear;
             }
 
             // Little Endian
             //            32            |                32                  |
             // minute:6|second:6|usec:20|1|utc:1|year:16|month:4|day:5|hour:5|
             uint dword1 = self.IsUtc ? 0xC0000000 : 0x80000000;
-            dword1 |= (unchecked((uint)(value.Year - 1900)) << 14);
+            dword1 |= (unchecked((uint)((int)year - MarshalMinYear)) << 14);
             dword1 |= (unchecked((uint)(value.Month - 1)) << 10);
             dword1 |= ((uint)value.Day << 5);
             dword1 |= ((uint)value.Hour);
@@ -894,6 +904,15 @@ namespace IronRuby.Builtins {
             MemoryStream buf = new MemoryStream(8);
             RubyEncoder.Write(buf, dword1, !BitConverter.IsLittleEndian);
             RubyEncoder.Write(buf, dword2, !BitConverter.IsLittleEndian);
+            if (!yearExtend.IsZero) {
+                byte[] extend = yearExtend.ToByteArray(isUnsigned: true, isBigEndian: false);
+                if (extend.Length > 122) {
+                    throw RubyExceptions.CreateArgumentError("year too {0} to marshal: {1} UTC",
+                        year == MarshalMinYear ? "small" : "big", value.Year.ToString(CultureInfo.InvariantCulture));
+                }
+                buf.WriteByte((byte)(extend.Length + 5));   // a Marshal long below 123 is one byte, n + 5
+                buf.Write(extend, 0, extend.Length);
+            }
             var result = MutableString.CreateBinary(buf.ToArray());
 
             // The time's own instance variables travel on the string as well: Marshal writes the
@@ -902,6 +921,25 @@ namespace IronRuby.Builtins {
                 object ivarValue;
                 if (context.TryGetInstanceVariable(self, name, out ivarValue)) {
                     context.SetInstanceVariable(result, name, ivarValue);
+                }
+            }
+
+            // Anything finer than a microsecond does not fit in the eight bytes either. MRI
+            // carries the remainder as a Rational number of nanoseconds, and the whole
+            // nanoseconds of it once more as "submicro", packed decimal digits that Ruby 1.9.1
+            // read. The order of these instance variables is MRI's, so the bytes are the same.
+            ExactNum nano = (self.Subsec * ExactNum.FromInteger(1000000) - ExactNum.FromInteger(self.Microseconds))
+                * ExactNum.FromInteger(1000);
+            if (!nano.IsZero) {
+                context.SetInstanceVariable(result, "nano_num", Protocols.Normalize(nano.Numerator));
+                context.SetInstanceVariable(result, "nano_den", Protocols.Normalize(nano.Denominator));
+
+                int nsec = (int)nano.Floor();
+                if (nsec != 0) {
+                    byte[] bcd = new byte[2];
+                    bcd[1] = (byte)((nsec % 10) << 4);
+                    bcd[0] = (byte)((nsec / 10) % 10 | ((nsec / 100) % 10) << 4);
+                    context.SetInstanceVariable(result, "submicro", MutableString.CreateBinary((bcd[1] == 0) ? new[] { bcd[0] } : bcd));
                 }
             }
 
@@ -930,14 +968,6 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            // Anything finer than a microsecond does not fit in the eight bytes either. MRI
-            // carries the remainder as a Rational number of nanoseconds.
-            ExactNum nano = (self.Subsec * ExactNum.FromInteger(1000000) - ExactNum.FromInteger(self.Microseconds))
-                * ExactNum.FromInteger(1000);
-            if (!nano.IsZero) {
-                context.SetInstanceVariable(result, "nano_num", Protocols.Normalize(nano.Numerator));
-                context.SetInstanceVariable(result, "nano_den", Protocols.Normalize(nano.Denominator));
-            }
 
             return result;
         }
@@ -968,8 +998,11 @@ namespace IronRuby.Builtins {
             return result;
         }
 
+        private const int MarshalMinYear = 1900;
+        private const int MarshalMaxYear = 1900 + 0xffff;
+
         /// <summary>The instance variables a dumped Time carries that are not the time itself.</summary>
-        private static readonly string[] TimeMarshalIVars = { "offset", "zone", "nano_num", "nano_den", "submicro" };
+        private static readonly string[] TimeMarshalIVars = { "offset", "zone", "nano_num", "nano_den", "submicro", "year" };
 
         /// <summary>
         /// Anything the dumped string carries beyond the time's own fields belongs to the object:
@@ -1015,7 +1048,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("_load", RubyMethodAttributes.PrivateSingleton)]
         public static RubyTime/*!*/ Load(RubyContext/*!*/ context, RubyClass/*!*/ self, [NotNull]MutableString/*!*/ time) {
             byte[] data = time.ConvertToBytes();
-            if (data.Length != 8) {
+            if (data.Length < 8) {
                 throw RubyExceptions.CreateTypeError("marshaled time format differ");
             }
 
@@ -1051,8 +1084,34 @@ namespace IronRuby.Builtins {
                         hasOffset, offsetSeconds, zoneName));
             } else {
                 bool isUtc = (data[3] & 0x40) != 0;
-                int year = 1900 + (int)((dword1 >> 14) & 0xffff);
                 int month = 1 + (int)((dword1 >> 10) & 0x0f);
+
+                object yearValue;
+                BigInteger year;
+                if (!context.TryGetInstanceVariable(time, "year", out yearValue) || !TryToBigInteger(yearValue, out year)) {
+                    year = MarshalMinYear + (int)((dword1 >> 14) & 0xffff);
+                }
+
+                // A year outside the 16 bits follows the eight bytes: see _dump.
+                if (data.Length > 8) {
+                    int length = data[8];               // a Marshal long: 0, or n + 5 for n below 123
+                    if (length > 5 && length < 128) {
+                        length -= 5;
+                    } else if (length != 0) {
+                        throw RubyExceptions.CreateTypeError("marshaled time format differ");
+                    }
+                    if (9 + length > data.Length) {
+                        throw RubyExceptions.CreateTypeError("marshaled time format differ");
+                    }
+                    var extend = new BigInteger(new ReadOnlySpan<byte>(data, 9, length), isUnsigned: true, isBigEndian: false);
+                    year = (year == MarshalMinYear) ? year - extend : year + extend;
+                }
+
+                // MRI tolerates a month field of 12..15, as the months of the following year.
+                if (month > 12) {
+                    month -= 12;
+                    year += BigInteger.One;
+                }
                 int day = (int)((dword1 >> 5) & 0x01f);
                 int hour = (int)(dword1 & 0x01f);
 
