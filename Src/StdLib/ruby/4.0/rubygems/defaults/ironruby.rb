@@ -779,7 +779,7 @@ module Gem
   # add_spec or remove_spec): from then on the record is not a picture of the
   # directories any more.  IRONRUBY_NO_GEM_CACHE=1 turns the index off.
 
-  IRONRUBY_PATH_INDEX_VERSION = 2 # :nodoc:
+  IRONRUBY_PATH_INDEX_VERSION = 3 # :nodoc:
 
   # Keep answers for this many different sets of gem directories: a plain run,
   # `bundle exec` and a GEM_HOME or two.
@@ -826,15 +826,40 @@ module Gem
   def self.ironruby_load_path_index(dirs) # :nodoc:
     stamp = ironruby_path_index_stamp(dirs)
     map = nil
+    names = nil
     data = ironruby_read_cache(ironruby_path_index_file)
     if data && data[:version] == IRONRUBY_PATH_INDEX_VERSION && data[:lib] == ironruby_lib_dir &&
        data[:platform] == RUBY_PLATFORM && data[:rubygems] == Gem::VERSION && data[:keys].is_a?(Hash)
       entry = data[:keys][dirs.join("\n")]
-      map = entry[:map] if entry.is_a?(Hash) && entry[:stamp] == stamp && entry[:map].is_a?(Hash)
+      if entry.is_a?(Hash) && entry[:stamp] == stamp && entry[:map].is_a?(Hash) && entry[:names].is_a?(Hash)
+        map = entry[:map]
+        names = entry[:names]
+      end
     end
     # Keyed by one string rather than by the array: a Hash probe with an Array
     # key hashes it in Ruby.
-    { dirs: dirs.join("\n"), stamp: stamp, map: map || {} }
+    { dirs: dirs.join("\n"), stamp: stamp, map: map || {}, names: names || {} }
+  end
+
+  ##
+  # Write +index+ back when the process ends rather than at every new answer:
+  # a first `require "rails"` records about a hundred of them.  A process that
+  # exec's or dies before that just leaves the answers for the next one to
+  # find again.
+
+  def self.ironruby_save_path_index_later(index) # :nodoc:
+    pending = (@ironruby_pending_indexes ||= {})
+    return if pending.key?(index.object_id)
+
+    pending[index.object_id] = index
+    return if @ironruby_save_registered
+
+    @ironruby_save_registered = true
+    at_exit do
+      indexes = @ironruby_pending_indexes.values
+      @ironruby_pending_indexes = {}
+      indexes.each {|i| ironruby_save_path_index(i) }
+    end
   end
 
   def self.ironruby_save_path_index(index) # :nodoc:
@@ -842,17 +867,20 @@ module Gem
     data = ironruby_read_cache(file)
     keys = {}
     map = index[:map]
+    names = index[:names]
     if data && data[:version] == IRONRUBY_PATH_INDEX_VERSION && data[:lib] == ironruby_lib_dir &&
        data[:platform] == RUBY_PLATFORM && data[:rubygems] == Gem::VERSION && data[:keys].is_a?(Hash)
       keys = data[:keys]
       # Another process may have recorded answers of its own under the same stamp.
       other = keys.delete(index[:dirs])
-      if other.is_a?(Hash) && other[:stamp] == index[:stamp] && other[:map].is_a?(Hash)
+      if other.is_a?(Hash) && other[:stamp] == index[:stamp] &&
+         other[:map].is_a?(Hash) && other[:names].is_a?(Hash)
         map = other[:map].merge(map)
+        names = other[:names].merge(names)
       end
       keys.delete(keys.keys.first) while keys.size >= IRONRUBY_PATH_INDEX_KEYS
     end
-    keys[index[:dirs]] = { stamp: index[:stamp], map: map }
+    keys[index[:dirs]] = { stamp: index[:stamp], map: map, names: names }
     ironruby_write_cache(file, version: IRONRUBY_PATH_INDEX_VERSION, lib: ironruby_lib_dir,
                                platform: RUBY_PLATFORM, rubygems: Gem::VERSION, keys: keys)
   end
@@ -861,18 +889,36 @@ module Gem
   # The stub a remembered answer names, if it still holds: nil otherwise.
 
   def self.ironruby_path_index_stub(entry, path) # :nodoc:
+    stub = ironruby_stub_for_entry(entry)
+    stub && stub.valid? && stub.contains_requirable_file?(path) ? stub : nil
+  rescue StandardError, ScriptError
+    nil
+  end
+
+  ##
+  # The stub for a remembered [gemspec file, default?] pair, made the way the
+  # upstream scan makes it, or nil when the gemspec is gone.
+
+  def self.ironruby_stub_for_entry(entry) # :nodoc:
     file, default = entry
     return nil unless file.is_a?(String) && File.file?(file)
 
-    stub = if default
+    if default
       Gem::StubSpecification.default_gemspec_stub(file, default_dir, File.join(default_dir, "gems"))
     else
       base = File.dirname(File.dirname(file))
       Gem::StubSpecification.gemspec_stub(file, base, File.join(base, "gems"))
     end
-    stub.valid? && stub.contains_requirable_file?(path) ? stub : nil
-  rescue StandardError, ScriptError
-    nil
+  end
+
+  ##
+  # What to remember of a stub: its gemspec file and whether it is a default
+  # gem's, or nil for something that is not a plain on-disk stub.
+
+  def self.ironruby_index_entry(stub) # :nodoc:
+    return nil unless stub.is_a?(Gem::StubSpecification) && stub.loaded_from
+
+    [stub.loaded_from, stub.default_gem?]
   end
 
   ##
@@ -957,6 +1003,43 @@ module Gem
       spec = super
       ironruby_path_index_record(index, key, memo[key]) unless index[:map].key?(key)
       spec
+    end
+
+    ##
+    # The installed and default stubs of one gem, by name - what Kernel#gem,
+    # Gem::Dependency#to_specs and so every activation asks, once per name.
+    # Upstream globs "<name>-*.gemspec" in every specification directory, reads
+    # the head of each match, drops the host trees' copies of IronRuby's own
+    # gems and sorts what is left.  The index remembers the resulting list of
+    # gemspec files, in order, under the same stamp as find_by_path's answers,
+    # and a later process makes the stubs straight from it.
+
+    def stubs_for(name)
+      return super if instance_variable_get(:@stubs)
+
+      by_name = instance_variable_get(:@stubs_by_name)
+      return by_name[name] if by_name[name]
+
+      index = ironruby_path_index
+      return super unless index
+
+      entries = index[:names][name]
+      if entries
+        stubs = entries.map {|entry| Gem.ironruby_stub_for_entry(entry) }
+        return by_name[name] = stubs unless stubs.include?(nil)
+
+        index[:names].delete(name)
+      end
+
+      stubs = super
+      entries = stubs.map {|stub| Gem.ironruby_index_entry(stub) }
+      unless entries.include?(nil) || !@ironruby_path_index
+        index[:names][name] = entries
+        Gem.ironruby_save_path_index_later(index)
+      end
+      stubs
+    rescue StandardError
+      super
     end
 
     ##
@@ -1045,7 +1128,7 @@ module Gem
       return if answer.nil?
 
       index[:map][key] = answer
-      Gem.ironruby_save_path_index(index)
+      Gem.ironruby_save_path_index_later(index)
     rescue StandardError
       nil
     end
