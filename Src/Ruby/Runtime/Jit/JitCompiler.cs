@@ -135,6 +135,9 @@ namespace IronRuby.Runtime.Jit {
         // Int32 n, and nothing in between assigned i (see FindSafeIncrements).
         private HashSet<RExpr> _safeIncrements;
 
+        // The comparisons emitted with an Int32 on both sides.
+        private HashSet<MethodCall> _intCompares;
+
         private void NoteDeopt() {
             _canDeopt = true;
             _deoptPoints++;
@@ -166,7 +169,7 @@ namespace IronRuby.Runtime.Jit {
         }
 
         private JitCompiler(MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, JT[]/*!*/ paramTypes,
-            RubyClass receiverClass, object sampleSelf) {
+            RubyClass receiverClass, object sampleSelf, object[] sampleArgs) {
             _ast = ast;
             _context = context;
             _paramTypes = paramTypes;
@@ -186,8 +189,17 @@ namespace IronRuby.Runtime.Jit {
                 var p = Ast.Parameter(ClrType(paramTypes[i]), lv.Name);
                 _vars[0].Add(lv.Name, p);
                 _types[0].Add(lv.Name, paramTypes[i]);
+                if (sampleArgs != null && i < sampleArgs.Length && paramTypes[i] == JT.Obj) {
+                    _localSamples[p] = sampleArgs[i];
+                }
             }
         }
+
+        /// <summary>
+        /// Method mode: what a boxed local held in the call that turned the method hot (a
+        /// parameter), or what the value assigned to it held then. Only a profile - see SampleOf.
+        /// </summary>
+        private readonly Dictionary<MSA.ParameterExpression, object> _localSamples = new Dictionary<MSA.ParameterExpression, object>();
 
         // ---- loop mode -------------------------------------------------------------------
         // -X:OSR points the same emitter at a `while' loop rather than a method body. The
@@ -375,14 +387,14 @@ namespace IronRuby.Runtime.Jit {
         /// cannot be specialized.
         /// </summary>
         internal static JitCode TryCompile(MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, JT[]/*!*/ paramTypes,
-            RubyClass receiverClass, object sampleSelf) {
+            RubyClass receiverClass, object sampleSelf, object[] sampleArgs) {
             // The self-recursive call needs the method's return type before the body has been
             // typed. Guess, compile, and re-run once if the guess was wrong.
             // Rounds: each retry widens the guess (Int -> Lng -> Dbl/Obj), so the lattice bounds
             // how many there can be; a guess that does not settle is rejected.
             JT guess = JT.None;
             for (int round = 0; round < 5; round++) {
-                var c = new JitCompiler(ast, context, paramTypes, receiverClass, sampleSelf);
+                var c = new JitCompiler(ast, context, paramTypes, receiverClass, sampleSelf, sampleArgs);
                 c._firstRound = (guess == JT.None);
                 c._selfReturn = c._firstRound ? JT.Int : guess;
                 c._selfDelegateType = DelegateType(paramTypes, c._selfReturn);
@@ -581,10 +593,15 @@ namespace IronRuby.Runtime.Jit {
             var body = node as Body;
             if (body != null) {
                 if (body.RescueClauses != null || body.ElseStatements != null || body.EnsureStatements != null) {
-                    throw JitBailout.Instance;
+                    throw Bail("begin with rescue/else/ensure");
                 }
                 return EmitStatements(body.Statements, out type);
             }
+
+            // `(a; b)' - and what the parser makes of `a[i] op= v' with a non-literal index: the
+            // index evaluated once into a temporary, then the assignment through it.
+            var block = node as BlockExpression;
+            if (block != null) { return EmitStatements(block.Statements, out type); }
 
             throw Bail("node: " + node.GetType().Name);
         }
@@ -803,6 +820,9 @@ namespace IronRuby.Runtime.Jit {
             var attrTarget = node.Left as AttributeAccess;
             if (attrTarget != null) { return EmitAttributeWrite(attrTarget, op, node.Right, out type); }
 
+            var itemTarget = node.Left as ArrayItemAccess;
+            if (itemTarget != null) { return EmitArrayWrite(itemTarget, op, node.Right, out type); }
+
             var target = node.Left as LocalVariable;
             if (target == null) { throw Bail("assignment to " + node.Left.GetType().Name); }
             if (_loop == null && target.DefinitionLexicalDepth != _scopeDepth) { throw Bail("assignment to an outer local"); }
@@ -866,6 +886,10 @@ namespace IronRuby.Runtime.Jit {
                 }
             } else {
                 p = Declare(target.Name, rhsType);
+                if (rhsType == JT.Obj) {
+                    object sample;
+                    if (TrySampleOf(node.Right, out sample)) { _localSamples[p] = sample; }
+                }
             }
             type = rhsType;
             return (_loop != null) ? StoreLoopSlot(p, rhs) : (MSA.Expression)Ast.Assign(p, rhs);
@@ -1088,6 +1112,8 @@ namespace IronRuby.Runtime.Jit {
             if (cmp == null || cmp.Target == null || cmp.Block != null || cmp.Arguments == null || cmp.Arguments.Expressions.Length != 1) {
                 return;
             }
+            // Only a comparison emitted on two Int32s says anything about Int32 limits.
+            if (_intCompares == null || !_intCompares.Contains(cmp)) { return; }
             var l = cmp.Target;
             var r = cmp.Arguments.Expressions[0];
             switch (cmp.MethodName) {
@@ -1099,8 +1125,9 @@ namespace IronRuby.Runtime.Jit {
         }
 
         /// <summary>
-        /// `v OP bound' bounds v by an Int32 on one side. When inclusive the bound itself must not be
-        /// the limit, so only a literal short of it will do.
+        /// `v OP bound', compared as two Int32s, bounds v by an Int32 on one side - whatever the
+        /// bound is (`i &lt; a.size' will do). When inclusive the bound itself must not be the
+        /// limit, so only a literal short of it will do.
         /// </summary>
         private void AddBound(RExpr/*!*/ v, RExpr/*!*/ bound, bool inclusive, List<string>/*!*/ into) {
             var local = v as LocalVariable;
@@ -1109,18 +1136,12 @@ namespace IronRuby.Runtime.Jit {
             JT vt;
             if (!TryLookup(Key(local), out p, out vt) || vt != JT.Int) { return; }
 
-            var literal = bound as Literal;
-            if (literal != null) {
-                if (!(literal.Value is int)) { return; }
+            if (inclusive) {
+                var literal = bound as Literal;
+                if (literal == null || !(literal.Value is int)) { return; }
                 int c = (int)literal.Value;
-                if (inclusive && (c == Int32.MaxValue || c == Int32.MinValue)) { return; }
-                into.Add(Key(local));
-                return;
+                if (c == Int32.MaxValue || c == Int32.MinValue) { return; }
             }
-            if (inclusive) { return; }
-            var other = bound as LocalVariable;
-            JT bt;
-            if (other == null || !TryLookup(Key(other), out p, out bt) || bt != JT.Int) { return; }
             into.Add(Key(local));
         }
 
@@ -1355,6 +1376,22 @@ namespace IronRuby.Runtime.Jit {
                 return attr;
             }
 
+            // a[i], a.size / a.length on an Array.
+            if (node.Target != null && node.Block == null) {
+                if (node.MethodName == "[]" && argc == 1 && !(args.Expressions[0] is SplattedArgument)) {
+                    return EmitArrayRead(node, out type);
+                }
+                if ((node.MethodName == "size" || node.MethodName == "length") && argc == 0 && !(node.Target is SelfReference)) {
+                    JT at;
+                    var a = Emit(node.Target, out at);
+                    if (at != JT.Obj) { throw Bail(node.MethodName + " on " + at); }
+                    RequireArrayBuiltin(node.MethodName);
+                    NoteDeopt();
+                    type = JT.Int;
+                    return Ast.Call(JitRuntime.M("ArraySize"), a);
+                }
+            }
+
             // Unary operators on Integer/Float: `-x', `+x', `~x'.
             if (node.Target != null && argc == 0 && (node.MethodName == "-@" || node.MethodName == "+@" || node.MethodName == "~")) {
                 JT ot;
@@ -1371,12 +1408,159 @@ namespace IronRuby.Runtime.Jit {
                 var l = Emit(node.Target, out lt);
                 var r = Emit(args.Expressions[0], out rt);
                 if (IsNumeric(lt) && IsNumeric(rt)) {
-                    return EmitBinary(node.MethodName, l, lt, r, rt, out type);
+                    var result = EmitBinary(node.MethodName, l, lt, r, rt, out type);
+                    if (lt == JT.Int && rt == JT.Int && IsComparison(node.MethodName)) {
+                        // Both sides are Int32s: FindSafeIncrements can rely on the bound.
+                        if (_intCompares == null) { _intCompares = new HashSet<MethodCall>(); }
+                        _intCompares.Add(node);
+                    }
+                    return result;
                 }
                 throw Bail("call: " + node.MethodName + " on " + lt + ", " + rt);
             }
 
             throw Bail("call: " + node.MethodName + "/" + argc);
+        }
+
+        // ---- arrays ----------------------------------------------------------------------
+        // a[i], a[i] = v, a[i] op= v and a.size where a holds a plain Array (JitRuntime.ArrayGet
+        // and friends deopt on anything else). What an element read produces is typed by the
+        // elements of the array the same expression held when the code was compiled - a loop
+        // that has been running for a while, or the call that turned a method hot, has one to
+        // look at - and guarded like any other boxed value that is expected to be a number.
+
+        private RubyClass _arrayClass;
+
+        /// <summary>
+        /// Array#name is the library's, and no Array has a singleton method of that name - the same
+        /// question the DLR asks before it binds a call on a CLR object without a singleton check
+        /// (MetaObjectBuilder.AddTargetTypeTest). A change to either bumps the method version.
+        /// </summary>
+        private void RequireArrayBuiltin(string/*!*/ name) {
+            if (_arrayClass == null) { _arrayClass = _context.GetClassOf(new RubyArray()); }
+            var cls = _arrayClass;
+            bool plain;
+            using (_context.ClassHierarchyLocker()) {
+                plain = !cls.HasAdoptedInstances && (cls.ClrSingletonMethods == null || !cls.ClrSingletonMethods.ContainsKey(name));
+            }
+            if (!plain || !IsBuiltinMethod(cls, name)) { throw Bail("Array#" + name + " is not the built-in one"); }
+        }
+
+        /// <summary>
+        /// A value the expression produced when the code was compiled - a profile, never an
+        /// assumption. Known for locals (a loop's slots, a method's parameters and the locals
+        /// assigned from them), self's instance variables, and element reads of those.
+        /// </summary>
+        private bool TrySampleOf(RExpr/*!*/ node, out object sample) {
+            sample = null;
+            var local = node as LocalVariable;
+            if (local != null) {
+                MSA.ParameterExpression p;
+                JT t;
+                if (!TryLookup(Key(local), out p, out t)) { return false; }
+                JitLoopSlot slot;
+                if (_loop != null && _slotByVariable.TryGetValue(p, out slot)) { sample = slot.Sample; return true; }
+                return _localSamples.TryGetValue(p, out sample);
+            }
+            var ivar = node as InstanceVariable;
+            if (ivar != null) {
+                return _hasSampleSelf && _context.TryGetInstanceVariable(_sampleSelf, ivar.Name, out sample);
+            }
+            var call = node as MethodCall;
+            if (call != null && call.MethodName == "[]" && call.Target != null && call.Arguments != null && call.Arguments.Expressions.Length == 1) {
+                object arraySample, indexSample;
+                var array = TrySampleOf(call.Target, out arraySample) ? arraySample as RubyArray : null;
+                if (array == null || array.GetType() != typeof(RubyArray) || array.Count == 0) { return false; }
+                var index = call.Arguments.Expressions[0];
+                var literal = index as Literal;
+                int i = (literal != null && literal.Value is int) ? (int)literal.Value
+                    : (TrySampleOf(index, out indexSample) && indexSample is int) ? (int)indexSample : 0;
+                if (i < 0) { i += array.Count; }
+                if (i < 0 || i >= array.Count) { i = 0; }
+                sample = array[i];
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>What reading an element of the array <paramref name="array"/> held is likely to produce.</summary>
+        private JT GuessElementType(RExpr/*!*/ array) {
+            object sample;
+            var a = TrySampleOf(array, out sample) ? sample as RubyArray : null;
+            if (a == null || a.GetType() != typeof(RubyArray) || a.Count == 0) { return JT.Obj; }
+            int n = Math.Min(a.Count, 16);
+            bool allInt = true, allIntegral = true, allDouble = true;
+            for (int k = 0; k < n; k++) {
+                object e = a[k];
+                allInt &= e is int;
+                allIntegral &= (e is int || e is long);
+                allDouble &= e is double;
+            }
+            return allInt ? JT.Int : allIntegral ? JT.Lng : allDouble ? JT.Dbl : JT.Obj;
+        }
+
+        private MSA.Expression/*!*/ EmitArrayRead(MethodCall/*!*/ node, out JT type) {
+            JT at, it;
+            var a = Emit(node.Target, out at);
+            if (at != JT.Obj) { throw Bail("[] on " + at); }
+            var i = Emit(node.Arguments.Expressions[0], out it);
+            if (it == JT.Lng) { i = Coerce(i, JT.Lng, JT.Int); it = JT.Int; }    // `a[-i]': -i is a long
+            if (it != JT.Int) { throw Bail("an index of type " + it); }
+            RequireArrayBuiltin("[]");
+            NoteDeopt();
+            var read = Ast.Call(JitRuntime.M("ArrayGet"), a, i);
+            JT element = GuessElementType(node.Target);
+            if (IsNumeric(element)) {
+                type = element;
+                return EmitUnboxGuarded(read, element);
+            }
+            type = JT.Obj;
+            return read;
+        }
+
+        /// <summary>`a[i] = v' / `a[i] op= v': a and i evaluated once, then v, then the store.</summary>
+        private MSA.Expression/*!*/ EmitArrayWrite(ArrayItemAccess/*!*/ node, string op, RExpr/*!*/ right, out JT type) {
+            if (node.Block != null || node.Arguments.Expressions.Length != 1 || node.Arguments.Expressions[0] is SplattedArgument) {
+                throw Bail("a[...] = v with other than one index");
+            }
+            JT at, it;
+            var a = Emit(node.Array, out at);
+            if (at != JT.Obj) { throw Bail("[]= on " + at); }
+            var i = Emit(node.Arguments.Expressions[0], out it);
+            if (it == JT.Lng) { i = Coerce(i, JT.Lng, JT.Int); it = JT.Int; }
+            if (it != JT.Int) { throw Bail("an index of type " + it); }
+            RequireArrayBuiltin("[]=");
+
+            var ta = Ast.Variable(typeof(object), "#array");
+            var ti = Ast.Variable(typeof(int), "#index");
+            JT vt;
+            MSA.Expression v;
+            if (op != null) {
+                RequireArrayBuiltin("[]");
+                JT xt = GuessElementType(node.Array);
+                if (!IsNumeric(xt)) { throw Bail("a[i] op= v on elements that are not numbers"); }
+                NoteDeopt();
+                var x = EmitUnboxGuarded(Ast.Call(JitRuntime.M("ArrayGet"), ta, ti), xt);
+                var rv = Emit(right, out vt);
+                if (!IsNumeric(vt)) { throw Bail("a[i] op= v on " + xt + ", " + vt); }
+                v = EmitReadFirstBinary(op, x, xt, rv, vt, "#element", out vt);
+            } else {
+                v = Emit(right, out vt);
+                if (vt == JT.Never) { type = JT.Never; return v; }
+            }
+
+            // The store checks, then writes: a deopt point, then an effect.
+            NoteDeopt();
+            NoteEffect();
+            var tv = Ast.Variable(ClrType(vt), "#value");
+            type = vt;
+            return Ast.Block(tv.Type, new[] { ta, ti, tv },
+                Ast.Assign(ta, a),
+                Ast.Assign(ti, i),
+                Ast.Assign(tv, v),
+                Ast.Call(JitRuntime.M("ArraySet"), ta, ti, Coerce(tv, vt, JT.Obj)),
+                tv
+            );
         }
 
         private MSA.Expression/*!*/ EmitUnary(string/*!*/ op, MSA.Expression/*!*/ operand, JT t, out JT type) {
@@ -1723,23 +1907,25 @@ namespace IronRuby.Runtime.Jit {
         private readonly int _scopeDepth;
         private readonly string/*!*/ _methodName;
         private readonly int _arity;
+        private readonly RubyModule _declaringModule;
         private int _nodes;
 
         /// <summary>The node kind that said no, for the histogram.</summary>
         private string _rejectedBy;
 
-        private JitScreen(MethodDeclaration/*!*/ ast) {
+        private JitScreen(MethodDeclaration/*!*/ ast, RubyModule declaringModule) {
             _scopeDepth = ast.DefinedScope.Depth;
             _methodName = ast.Name;
             _arity = ast.Parameters.Mandatory.Length;
+            _declaringModule = declaringModule;
         }
 
         /// <summary>
         /// False when no assignment of parameter types could ever make TryCompile succeed for
         /// this body. <paramref name="rejectedBy"/> names the node kind that decided it.
         /// </summary>
-        internal static bool CanEverCompile(MethodDeclaration/*!*/ ast, out string rejectedBy) {
-            var s = new JitScreen(ast);
+        internal static bool CanEverCompile(MethodDeclaration/*!*/ ast, RubyModule declaringModule, out string rejectedBy) {
+            var s = new JitScreen(ast, declaringModule);
             bool ok;
             try {
                 ok = s.WalkBody(ast.Body);
@@ -1831,8 +2017,16 @@ namespace IronRuby.Runtime.Jit {
                 // `self.x = v': an attribute writer, if that is what x= resolves to.
                 var attrTarget = assign.Left as AttributeAccess;
                 if (attrTarget != null) {
-                    if (!(attrTarget.Qualifier is SelfReference)) { return No(node); }
+                    if (!(attrTarget.Qualifier is SelfReference) || !ResolvesTo<RubyAttributeWriterInfo>(attrTarget.Name)) { return No(node); }
                     return (op == null) ? Walk(assign.Right) : WalkOperand(assign.Right);
+                }
+                // `a[i] = v' on an Array.
+                var itemTarget = assign.Left as ArrayItemAccess;
+                if (itemTarget != null) {
+                    var index = itemTarget.Arguments.Expressions;
+                    if (itemTarget.Block != null || index.Length != 1 || index[0] is SplattedArgument) { return No(node); }
+                    return Walk(itemTarget.Array) && WalkOperand(index[0])
+                        && ((op != null) ? WalkOperand(assign.Right) : Walk(assign.Right));
                 }
                 var target = assign.Left as LocalVariable;
                 if (target == null || target.DefinitionLexicalDepth != _scopeDepth) { return No(node); }
@@ -1911,6 +2105,9 @@ namespace IronRuby.Runtime.Jit {
             var body = node as Body;
             if (body != null) { return WalkBody(body); }
 
+            var block = node as BlockExpression;
+            if (block != null) { return WalkStatements(block.Statements); }
+
             return No(node);
         }
 
@@ -1923,10 +2120,22 @@ namespace IronRuby.Runtime.Jit {
             var args = node.Arguments;
             int argc = (args == null) ? 0 : args.Expressions.Length;
 
-            // `x' / `self.x' with no arguments may be an attr_reader, which depends on what the
-            // name resolves to on the receiver's class: say yes.
-            if (argc == 0 && (node.Target == null || node.Target is SelfReference)) {
+            // `x' / `self.x' with no arguments is compiled when it calls an attr_reader, which is
+            // a question about the receiver's class. Asked of the declaring module now, the
+            // answer is usually the one the compiler will get - and a plain call to a helper
+            // method, by far the more common thing, is not worth wrapping the method for.
+            if (argc == 0 && (node.Target == null || node.Target is SelfReference) && ResolvesTo<RubyAttributeReaderInfo>(node.MethodName)) {
                 return true;
+            }
+
+            // a[i], a.size, a.length on an Array.
+            if (node.Target != null && !(node.Target is SelfReference)) {
+                if (node.MethodName == "[]" && argc == 1 && !(args.Expressions[0] is SplattedArgument)) {
+                    return Walk(node.Target) && WalkOperand(args.Expressions[0]);
+                }
+                if ((node.MethodName == "size" || node.MethodName == "length") && argc == 0) {
+                    return Walk(node.Target);
+                }
             }
 
             if (node.Target == null) {
@@ -1959,6 +2168,13 @@ namespace IronRuby.Runtime.Jit {
                 default:
                     return false;
             }
+        }
+
+        /// <summary>Whether <paramref name="name"/> currently resolves, on the declaring module, to a T.</summary>
+        private bool ResolvesTo<T>(string/*!*/ name) where T : RubyMemberInfo {
+            if (_declaringModule == null) { return false; }
+            var resolved = _declaringModule.ResolveMethod(name, VisibilityContext.AllVisible);
+            return resolved.Found && resolved.Info is T;
         }
 
         /// <summary>The operators JitCompiler.EmitUnary handles.</summary>

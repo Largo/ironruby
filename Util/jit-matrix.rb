@@ -898,6 +898,130 @@ class Integer
 end
 t('restored') { [sp_shl_redef(3, 2), sp_neg_redef(4), sp_neg_late(4)] }
 
+# ---------------------------------------------------------------- 18. arrays
+
+def sp_arr_sum(a)
+  s = 0
+  i = 0
+  while i < a.size
+    s += a[i]
+    i += 1
+  end
+  s
+end
+
+def sp_arr_fsum(a)
+  s = 0.0
+  i = 0
+  while i < a.length
+    s += a[i]
+    i += 1
+  end
+  s
+end
+
+def sp_arr_at(a, i)
+  a[i]
+end
+
+def sp_arr_set(a, i, v)
+  a[i] = v
+end
+
+def sp_arr_inc(a, i)
+  a[i] += 1
+end
+
+def sp_arr_scale(a, f)
+  i = 0
+  while i < a.size
+    a[i] *= f
+    i += 1
+  end
+  a
+end
+
+def sp_matmul(a, b)
+  m = a.length
+  n = a[0].length
+  p = b[0].length
+  c = Array.new(m) { Array.new(p, 0.0) }
+  i = 0
+  while i < m
+    ci = c[i]
+    ai = a[i]
+    k = 0
+    while k < n
+      aik = ai[k]
+      bk = b[k]
+      j = 0
+      while j < p
+        ci[j] += aik * bk[j]
+        j += 1
+      end
+      k += 1
+    end
+    i += 1
+  end
+  c
+end
+
+class SubArr < Array
+  def [](i); 1000; end
+  def size; 3; end
+end
+
+puts
+puts '--- 18. arrays ---'
+ints = (1..3000).to_a
+t('sum of an Integer Array in a loop') { sp_arr_sum(ints) }
+t('... again') { sp_arr_sum(ints) }
+t('... Int64 elements') { sp_arr_sum(ints.map { |x| x * 2**40 }) }
+t('... overflowing Int64') { sp_arr_sum(ints.map { |x| x * 2**52 }) }
+t('... a nil element') { sp_arr_sum([1, nil, 3] * 1000) }
+t('... mixed Integers and Floats') { sp_arr_sum((1..3000).map { |x| x.even? ? x : x + 0.5 }) }
+t('... an Array subclass') { sp_arr_sum(SubArr.new([1, 2, 3])) }
+t('sum of a Float Array') { sp_arr_fsum((1..3000).map { |x| x * 0.25 }) }
+warm { |i| sp_arr_at(ints, i) }
+t('a[i]') { [sp_arr_at(ints, 0), sp_arr_at(ints, 2999), sp_arr_at(ints, -1), sp_arr_at(ints, -3000)] }
+t('a[i] out of range') { [sp_arr_at(ints, 3000), sp_arr_at(ints, -3001), sp_arr_at([], 0)] }
+t('a[i] with an Int64 index') { [sp_arr_at(ints, 2**40), sp_arr_at(ints, -2**40)] }
+t('a[i] on a Hash') { sp_arr_at({ 1 => :one }, 1) }
+t('a[i] on an Integer') { sp_arr_at(5, 0) }
+t('a[i] on a String') { sp_arr_at('hello', 1) }
+t('a[i] on an Array subclass') { sp_arr_at(SubArr.new([1, 2]), 0) }
+sa = [0] * 10
+warm { |i| sp_arr_set(sa, i % 10, i) }
+t('a[i] = v') { [sp_arr_set(sa, 3, 77), sa[3], sp_arr_set(sa, -1, 5), sa[9]] }
+t('a[i] = v growing the Array') { [sp_arr_set(sa, 12, 1), sa.size, sa[11]] }
+t('a[i] = v below -size') { sp_arr_set(sa, -100, 1) }
+t('a[i] = v on a frozen Array') { [sp_arr_set([1, 2].freeze, 0, 5)] }
+t('a[i] = v on a Hash') { h = {}; sp_arr_set(h, 1, 2); h }
+ia = [1, 2, 3]
+warm { |i| sp_arr_inc(ia, i % 3) }
+t('a[i] += 1') { [sp_arr_inc(ia, 0), ia] }
+ia[1] = 2**63 - 1
+t('a[i] += 1 past Int64') { [sp_arr_inc(ia, 1), ia[1]] }
+ia[2] = 1.5
+t('a[i] += 1 on a Float element') { [sp_arr_inc(ia, 2), ia[2]] }
+t('a[i] *= f') { sp_arr_scale((1..3000).map(&:to_f), 0.5).last(2) }
+t('a[i] *= f, Integer elements') { sp_arr_scale((1..3000).to_a, 2).last(2) }
+t('a[i] *= f, a frozen Array') { [(sp_arr_scale((1..3000).to_a.freeze, 2) rescue $!.class)] }
+mg = Array.new(30) { |i| Array.new(30) { |j| (i - j) * 0.125 } }
+t('matmul') { r = sp_matmul(mg, mg); [r[3][7], r[29][0], r.flatten.sum] }
+class Array
+  alias_method :__jit_matrix_aref, :[]
+  def [](*a); a == [1] ? :aref_redefined : __jit_matrix_aref(*a); end
+end
+t('Array#[] redefined') { [sp_arr_at(ints, 1), sp_arr_at(ints, 2), sp_arr_sum([1, 2, 3])] }
+class Array
+  alias_method :[], :__jit_matrix_aref
+end
+t('Array#[] restored') { [sp_arr_at(ints, 1), sp_arr_sum([1, 2, 3])] }
+sing = [5, 6, 7]
+def sing.[](i); -1; end
+t('a singleton Array#[]') { [sp_arr_at(sing, 0), sp_arr_sum(sing), sp_arr_at(ints, 0)] }
+
 # ---------------------------------------------------------------- 8. Integer#+ redefined
 
 def sp_plus(a, b)

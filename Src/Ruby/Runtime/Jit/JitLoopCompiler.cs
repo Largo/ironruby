@@ -62,6 +62,12 @@ namespace IronRuby.Runtime.Jit {
         /// so it is neither snapshotted per iteration nor stored on the way out.
         /// </summary>
         internal bool Written;
+        /// <summary>
+        /// What the slot held when the loop turned hot - after the iterations the generic loop has
+        /// already run, a representative value. Only a profile: an Array's elements say what its
+        /// reads are likely to produce, and those reads are guarded.
+        /// </summary>
+        internal object Sample;
     }
 
     internal static class JitLoopCompiler {
@@ -162,6 +168,7 @@ namespace IronRuby.Runtime.Jit {
                     Accessor = accessor,
                     Assigned = writeFirst ? Ast.Parameter(typeof(bool), local.Name + "#set") : null,
                     AssignedSnapshot = writeFirst ? Ast.Parameter(typeof(bool), local.Name + "#set-snap") : null,
+                    Sample = current,
                 };
             };
 

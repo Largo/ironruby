@@ -142,7 +142,7 @@ namespace IronRuby.Runtime.Jit {
             _calls = 0;
 
             try {
-                if (!TrySpecialize(self)) {
+                if (!TrySpecialize(self, args)) {
                     GiveUp();
                 }
             } catch (Exception) {
@@ -171,7 +171,7 @@ namespace IronRuby.Runtime.Jit {
             Settle(_generic);
         }
 
-        private bool TrySpecialize(object self) {
+        private bool TrySpecialize(object self, object[] args) {
             if (JitRuntime.Disabled || _context.HasRefinements) { return false; }
 
             var types = new JT[_arity];
@@ -189,7 +189,7 @@ namespace IronRuby.Runtime.Jit {
             // inlined attribute is resolved against; the object itself is a type profile of its
             // instance variables. Both are guarded, never assumed.
             var receiverClass = _polymorphicReceiver ? null : _receiverClass;
-            var code = JitCompiler.TryCompile(_ast, _context, types, receiverClass, self);
+            var code = JitCompiler.TryCompile(_ast, _context, types, receiverClass, self, args);
             if (code == null) { return false; }
 
             bool needsClassGuard = code.RequiresReceiverClass;
@@ -369,7 +369,7 @@ namespace IronRuby.Runtime.Jit {
             // into call site rules, so a method declined later still pays one extra indirect
             // call on every call for the life of the process.
             string rejectedBy;
-            if (!JitScreen.CanEverCompile(ast, out rejectedBy)) {
+            if (!JitScreen.CanEverCompile(ast, declaringModule, out rejectedBy)) {
                 JitRuntime.RecordScreenRejection(rejectedBy);
                 return generic;
             }

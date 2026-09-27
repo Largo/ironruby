@@ -304,6 +304,42 @@ namespace IronRuby.Runtime.Jit {
             return -a;
         }
 
+        // ---- arrays ----------------------------------------------------------------------
+        // a[i], a[i] = v and a.size on an Array, for the one receiver the compiler checked the
+        // methods of: a plain RubyArray - not a subclass, which may override them. The compiler
+        // makes sure at compile time that Array#[], #[]= and #size are the library's and that no
+        // Array has a singleton method of that name; anything that changes either bumps the
+        // global method version the entry checks. Everything outside the plain case - another
+        // class, a frozen array, an index a[i] = v would have to grow the array for or raise on -
+        // deopts, and the generic code does what Ruby does.
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static object ArrayGet(object a, int i) {
+            var array = a as RubyArray;
+            if (array == null || array.GetType() != typeof(RubyArray)) { throw DeoptSignal(); }
+            int n = array.Count;
+            if (i < 0) { i += n; }
+            return ((uint)i < (uint)n) ? array[i] : null;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static object ArraySet(object a, int i, object value) {
+            var array = a as RubyArray;
+            if (array == null || array.GetType() != typeof(RubyArray) || array.IsFrozen) { throw DeoptSignal(); }
+            int n = array.Count;
+            if (i < 0) { i += n; }
+            if ((uint)i >= (uint)n) { throw DeoptSignal(); }
+            array[i] = value;
+            return value;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static int ArraySize(object a) {
+            var array = a as RubyArray;
+            if (array == null || array.GetType() != typeof(RubyArray)) { throw DeoptSignal(); }
+            return array.Count;
+        }
+
         // ---- Ruby truthiness and object state --------------------------------------------
 
         public static bool IsTruthy(object obj) {
