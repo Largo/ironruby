@@ -361,7 +361,7 @@ namespace IronRuby.Runtime.Calls {
         /// The binder finds the mismatch before any frame of the method exists, so the rule's error
         /// carries the frame for the backtrace to put on top (RubyExceptionData.SetCalleeFrame).
         /// </summary>
-        private void AddCalleeFrameToArityError(MetaObjectBuilder/*!*/ metaBuilder, string/*!*/ name) {
+        internal void AddCalleeFrameToArityError(MetaObjectBuilder/*!*/ metaBuilder, string/*!*/ name) {
             var call = metaBuilder.ErrorFactoryCall;
             if (call == null || (call.Method != Methods.MakeWrongNumberOfArgumentsError && call.Method != Methods.MakeWrongNumberOfArgumentsErrorN)) {
                 return;

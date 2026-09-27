@@ -180,9 +180,9 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
-        /// The exception has reached a handler, or is being raised again: the frames it passes
-        /// from now on are not the ones its backtrace was taken in, so they must not fill in
-        /// the lines of those (see CompiledFrameLines).
+        /// The exception has been handled, or is being raised again from somewhere else: the frames
+        /// it passes from now on are not the ones its backtrace was taken in, so they must not fill
+        /// in the lines of those (see CompiledFrameLines).
         /// </summary>
         public void StopCompletingBacktrace() {
 #if FEATURE_STACK_TRACE
@@ -208,6 +208,41 @@ namespace IronRuby.Runtime {
                     Create(RubyCallAction.MakeShared("set_backtrace", RubyCallSignature.WithImplicitSelf(1))), null);
             }
             _setBacktraceCallSite.Target(_setBacktraceCallSite, context, _exception, backtrace);
+        }
+
+        [ThreadStatic]
+        private static bool _formattingErrorReport;
+
+        private static CallSite<Func<CallSite, RubyContext, object, object>> _errorReportSite;
+
+        /// <summary>
+        /// The report of an uncaught exception, as Exception#__error_report__ (the prelude) makes it
+        /// with #full_message and #detailed_message; or null when that cannot be had - the prelude
+        /// is not loaded, the exception is not a Ruby object, or Ruby code raised or answered
+        /// something other than a String - and the runtime's own report has to do.
+        /// </summary>
+        internal static string TryFormatErrorReport(RubyContext/*!*/ context, Exception/*!*/ exception) {
+            if (_formattingErrorReport) {
+                return null;
+            }
+            _formattingErrorReport = true;
+            try {
+                object self = RubyUtils.GetVisibleException(exception) ?? exception;
+                var method = context.ResolveMethod(self, "__error_report__", VisibilityContext.AllVisible).Info;
+                if (method == null) {
+                    return null;
+                }
+                if (_errorReportSite == null) {
+                    Interlocked.CompareExchange(ref _errorReportSite, CallSite<Func<CallSite, RubyContext, object, object>>.
+                        Create(RubyCallAction.MakeShared("__error_report__", RubyCallSignature.WithImplicitSelf(0))), null);
+                }
+                var report = _errorReportSite.Target(_errorReportSite, context, self) as MutableString;
+                return (report != null && !report.IsBinary && !report.ContainsInvalidCharacters()) ? report.ToString() : null;
+            } catch (Exception) {
+                return null;
+            } finally {
+                _formattingErrorReport = false;
+            }
         }
 
         private bool IsCoreSetBacktrace(RubyContext/*!*/ context) {
@@ -463,7 +498,6 @@ namespace IronRuby.Runtime {
             Debug.Assert(RubyUtils.GetVisibleException(visibleException) == visibleException);
 
             RubyExceptionData data = RubyExceptionData.GetInstance(visibleException);
-            data.StopCompletingBacktrace();
             if (data._exception != visibleException) {
                 // The exception was raised asynchronously with Thread.Abort. We can not just catch and ignore 
                 // the ThreadAbortException as the CLR keeps trying to re-raise it unless ResetAbort is called.
@@ -478,11 +512,7 @@ namespace IronRuby.Runtime {
             }
         }
 #else
-        public static void ActiveExceptionHandled(Exception visibleException) {
-            if (visibleException != null) {
-                TryGetInstance(visibleException)?.StopCompletingBacktrace();
-            }
-        }
+        public static void ActiveExceptionHandled(Exception visibleException) {}
 #endif
     }
 }

@@ -724,9 +724,9 @@ namespace IronRuby.Builtins {
             var data = RubyExceptionData.GetInstance(exception);
             if (data.Backtrace == null) {
                 exception.SetData(typeof(Microsoft.Scripting.Interpreter.InterpretedFrameInfo), null);
-            } else {
-                // raised again: it keeps the backtrace of its first raise, which the frames it is
-                // about to pass have nothing to do with
+            } else if (exception != context.CurrentException) {
+                // raised again, and not by the rescue clause handling it: it keeps the backtrace
+                // of its first raise, which the frames it is about to pass have nothing to do with
                 data.StopCompletingBacktrace();
             }
             return exception;

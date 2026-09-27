@@ -638,11 +638,37 @@ namespace IronRuby.Runtime {
             }
             bool singleton = chosen == null;
             chosen = chosen ?? (RubyMethodAttribute)attrs[0];
+            chosen = PreferCommonName(attrs, chosen);
 
             string owner = GetLibraryModuleName(method.DeclaringType);
             label = (owner != null) ? owner + (singleton ? "." : "#") + chosen.Name : chosen.Name;
             _libraryMethodLabels.TryAdd(method, label);
             return label;
+        }
+
+        // MRI's frame carries the name a builtin was called by, which a stack walk cannot know for a
+        // method registered under several; of those, the spelling Ruby code uses far more often is
+        // the better guess than whichever the library happens to list first.
+        private static readonly Dictionary<string, string>/*!*/ _preferredNames = new Dictionary<string, string> {
+            { "collect", "map" },
+            { "collect!", "map!" },
+            { "module_eval", "class_eval" },
+            { "module_exec", "class_exec" },
+            { "reduce", "inject" },
+            { "detect", "find" },
+            { "find_all", "select" },
+        };
+
+        private static RubyMethodAttribute/*!*/ PreferCommonName(object[]/*!*/ attrs, RubyMethodAttribute/*!*/ chosen) {
+            string preferred;
+            if (_preferredNames.TryGetValue(chosen.Name, out preferred)) {
+                foreach (RubyMethodAttribute attr in attrs) {
+                    if (attr.Name == preferred && attr.MethodAttributes == chosen.MethodAttributes) {
+                        return attr;
+                    }
+                }
+            }
+            return chosen;
         }
 
         private string GetLibraryModuleName(Type type) {
@@ -883,19 +909,20 @@ namespace IronRuby.Runtime {
     /// A frame of compiled code has no line of its own to report: .NET keeps no IL offsets for
     /// dynamic methods, so a stack walk cannot tell where in one it is. What the compiled code
     /// does keep is its RubyScope's CompiledLocation, written at each sequence point - but a stack
-    /// walk cannot reach a frame's scope either. The exception can: on its way out it passes the
-    /// exception filter every Ruby method, block and file body is wrapped in (RubyOps.
-    /// IsMethodUnwinderTargetFrame, FilterBlockException, IsTopLevelReturn, CanRescue), and each
-    /// hands its own scope to RubyExceptionData.CaptureExceptionTrace. So the backtrace is built at
-    /// the first of them, and each of them - the first included - then fills in the line of its
-    /// own frame, found by the lambda id the scope's location carries. Filters run in the first
-    /// pass of exception handling, before any handler, so no Ruby code sees the backtrace before
-    /// the frames between the raise and the rescue have their lines.
+    /// walk cannot reach a frame's scope either. The exception can: on its way out it passes every
+    /// Ruby method, block, class body and file, each of which catches it to trace it and throws it
+    /// on (RubyOps.IsMethodUnwinderTargetFrame, FilterBlockException, IsTopLevelReturn, CanRescue -
+    /// "filters" that are catch blocks, see TryStatementBuilder), handing its own scope to
+    /// RubyExceptionData.CaptureExceptionTrace. So the backtrace is built at the first of them, and
+    /// each of them - the first included - then fills in the line of its own frame, found by the
+    /// lambda id the scope's location carries. They do so innermost first and before a rescue
+    /// clause of theirs runs; an ensure clause that runs as its frame unwinds puts the location
+    /// back when it is done (PreserveCompiledLocationExpression).
     ///
-    /// The frames outside the one that rescues are not passed, and keep the line their lambda
-    /// starts on; so do the compiled frames of a Kernel#caller, which no exception passes at all.
-    /// Nothing is paid for any of this while no exception is raised but one store per statement
-    /// of compiled code.
+    /// The frames outside the one that rescues are not passed - unless the rescue clause raises the
+    /// exception again - and keep the line their lambda starts on; so do the compiled frames of a
+    /// Kernel#caller, which no exception passes at all. Nothing is paid for any of this while no
+    /// exception is raised but one store per statement of compiled code.
     /// </summary>
     internal sealed class CompiledFrameLines {
         internal sealed class Frame {

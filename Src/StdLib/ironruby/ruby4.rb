@@ -13174,6 +13174,23 @@ class Exception
     result
   end
 
+  # What an uncaught exception prints on $stderr (the runtime's RubyContext.FormatException
+  # asks for it). MRI's error printer and #full_message are the same code, so the report is
+  # this exception's #full_message - and so goes through #detailed_message, which a class
+  # may override, and is highlighted when $stderr is a terminal. did_you_mean, which MRI loads
+  # at startup to add its suggestions to #detailed_message, is loaded here instead, on the way
+  # to reporting an error it has suggestions for: it takes too long to load for every program.
+  def __error_report__
+    if (::NameError === self || ::KeyError === self) && !defined?(::DidYouMean::Correctable)
+      begin
+        require 'did_you_mean'
+      rescue ::ScriptError, ::StandardError
+      end
+    end
+    full_message(highlight: ::Exception.to_tty?, order: :top)
+  end
+  private :__error_report__
+
   def self.__check_highlight__(highlight)
     unless highlight == true || highlight == false
       raise ArgumentError, "expected true or false as highlight: #{highlight.inspect}"

@@ -116,7 +116,11 @@ namespace IronRuby.Compiler.Ast {
                 transformedEnsure = Ast.Block(
                     // ensure:
                     Ast.Assign(oldExceptionVariable, Methods.GetCurrentException.OpCall(gen.CurrentScopeVariable)),
-                    gen.TransformStatements(_ensureStatements, ResultOperation.Ignore),
+                    new PreserveCompiledLocationExpression(
+                        gen.CurrentScopeVariable,
+                        gen.CurrentScope.DefineHiddenVariable("#location", typeof(long)),
+                        gen.TransformStatements(_ensureStatements, ResultOperation.Ignore)
+                    ),
                     Methods.SetCurrentException.OpCall(gen.CurrentScopeVariable, oldExceptionVariable),
 
                     // rethrow:

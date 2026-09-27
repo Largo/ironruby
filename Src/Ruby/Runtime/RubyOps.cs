@@ -155,8 +155,8 @@ namespace IronRuby.Runtime {
         }
 
         [Emitted]
-        public static RubyModuleScope/*!*/ CreateModuleScope(MutableTuple locals, string[] variableNames, 
-            RubyScope/*!*/ parent, RubyModule/*!*/ module) {
+        public static RubyModuleScope/*!*/ CreateModuleScope(MutableTuple locals, string[] variableNames,
+            RubyScope/*!*/ parent, RubyModule/*!*/ module, InterpretedFrame interpretedFrame) {
 
             if (parent.RubyContext != module.Context) {
                 throw RubyExceptions.CreateTypeError("Cannot open a module `{0}' defined in a foreign runtime #{1}", module.Name, module.Context.RuntimeId);
@@ -165,6 +165,9 @@ namespace IronRuby.Runtime {
             RubyModuleScope scope = new RubyModuleScope(parent, module);
             scope.SetDebugName((module.IsClass ? "class" : "module") + " " + module.Name);
             scope.SetLocals(locals, variableNames ?? ArrayUtils.EmptyStrings);
+            // an exception passing the body's frame is traced from here (FilterBlockException), and
+            // an interpreted frame is told apart from a compiled one by this
+            scope.InterpretedFrame = interpretedFrame;
             return scope;
         }
 

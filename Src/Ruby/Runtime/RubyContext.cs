@@ -3977,6 +3977,14 @@ namespace IronRuby.Runtime {
                     syntaxError.File, syntaxError.Line, syntaxError.Column, syntaxError.LineSourceCode);
             }
 
+            // MRI prints what #full_message makes of the exception (both are rb_error_write), so the
+            // report goes through #detailed_message, which a class may override. The report below is
+            // for when Ruby code cannot run.
+            string report = RubyExceptionData.TryFormatErrorReport(this, exception);
+            if (report != null && !Options.ShowClrExceptions) {
+                return report;
+            }
+
             StringBuilder sb = new StringBuilder();
             AppendExceptionReport(sb, exception);
 

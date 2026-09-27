@@ -130,27 +130,37 @@ namespace IronRuby.Compiler.Ast {
             var bodyResult = Ast.Variable(typeof(object), "#result");
             var moduleFrame = gen.GetEnclosingModuleFrame();
 
+            MSA.Expression runBody = gen.Traceable ? Ast.Block(
+                // TracePoint :class and :end (class bodies are rare, a plain call is cheap enough)
+                Methods.TraceClassEvent.OpCall(scopeVariable, gen.SourcePathConstant, AstUtils.Constant(Location.Start.Line)),
+                Ast.Assign(bodyResult, new TraceReturnExpression(
+                    scopeVariable, moduleFrame.AddReturnTarget(AstUtils.Box(transformedBody)), TraceEvents.End, gen.SourcePath, Location.End.Line
+                )),
+                AstUtils.Empty()
+            ) : Ast.Block(
+                Ast.Assign(bodyResult, moduleFrame.AddReturnTarget(AstUtils.Box(transformedBody))),
+                AstUtils.Empty()
+            );
+
+            // As a block's body is: an exception on its way out passes the scope here, for the
+            // backtrace to learn the line the frame is at when it is compiled (CompiledFrameLines).
+            MSA.ParameterExpression filterVariable;
+            runBody = AstUtils.Try(runBody).Filter(filterVariable = Ast.Parameter(typeof(Exception), "#e"),
+                Methods.FilterBlockException.OpCall(scopeVariable, filterVariable)
+            );
+
             var bodyLambda = Ast.Lambda<Func<RubyScope, RubyModule, object>>(
                 Ast.Block(new[] { bodyResult },
                     scope.CreateScope(
                         scopeVariable,
                         Methods.CreateModuleScope.OpCall(
                             scope.MakeLocalsStorage(),
-                            scope.GetVariableNamesExpression(), 
-                            parentParameter, 
-                            selfParameter
+                            scope.GetVariableNamesExpression(),
+                            parentParameter,
+                            selfParameter,
+                            EnterInterpretedFrameExpression.Instance
                         ),
-                        gen.Traceable ? Ast.Block(
-                            // TracePoint :class and :end (class bodies are rare, a plain call is cheap enough)
-                            Methods.TraceClassEvent.OpCall(scopeVariable, gen.SourcePathConstant, AstUtils.Constant(Location.Start.Line)),
-                            Ast.Assign(bodyResult, new TraceReturnExpression(
-                                scopeVariable, moduleFrame.AddReturnTarget(AstUtils.Box(transformedBody)), TraceEvents.End, gen.SourcePath, Location.End.Line
-                            )),
-                            AstUtils.Empty()
-                        ) : Ast.Block(
-                            Ast.Assign(bodyResult, moduleFrame.AddReturnTarget(AstUtils.Box(transformedBody))),
-                            AstUtils.Empty()
-                        )
+                        runBody
                     ),
                     bodyResult
                 ),

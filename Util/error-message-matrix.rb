@@ -647,7 +647,7 @@ RUBY
 snippet "Thread#raise into hot loop in method", <<~'RUBY'
   def busy
     n = 0
-    loop do
+    until n < 0
       n += 1
     end
   end
@@ -672,10 +672,10 @@ snippet "full_message with cause", <<~'RUBY'
     begin
       raise 'inner cause'
     rescue
-      raise ArgumentError, 'outer'
+      raise IOError, 'outer'
     end
   rescue => e
-    raise e.full_message(highlight: false, order: :top).lines.grep_v(/matrix|tmpdir/).join.gsub(/^.*\//, '')
+    raise e.full_message(highlight: false, order: :top).lines.grep_v(/error-message-matrix|tmpdir\.rb/).join.gsub(/^.*\//, '')
   end
 RUBY
 snippet "detailed_message override", <<~'RUBY'
@@ -694,7 +694,7 @@ snippet "message multi-line full_message", <<~'RUBY'
   begin
     raise "line one\nline two"
   rescue => e
-    raise e.full_message(highlight: false).lines.grep_v(/matrix|tmpdir/).join.sub(/^.*\//, '')
+    raise e.full_message(highlight: false).lines.grep_v(/error-message-matrix|tmpdir\.rb/).join.sub(/^.*\//, '')
   end
 RUBY
 

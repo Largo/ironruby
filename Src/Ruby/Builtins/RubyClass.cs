@@ -1603,6 +1603,7 @@ namespace IronRuby.Builtins {
 
             if (initializer is RubyMethodInfo || initializer is RubyLambdaMethodInfo) {
                 initializer.BuildCallNoFlow(metaBuilder, args, Symbols.Initialize);
+                initializer.AddCalleeFrameToArityError(metaBuilder, Symbols.Initialize);
             } else {
                 // TODO: we need more refactoring of RubyMethodGroupInfo.BuildCall to be able to inline this:
                 metaBuilder.Result = AstUtils.LightDynamic(

@@ -71,6 +71,58 @@ namespace IronRuby.Compiler.Ast {
         }
     }
 
+    /// <summary>
+    /// An ensure clause. It runs while an exception unwinds its frame - before the exception gets
+    /// to the frame's filter, which is where a backtrace learns what line a compiled frame is at
+    /// (CompiledFrameLines) - so, compiled, it puts back the location it found when it is done: the
+    /// frame is reported where it raised, not at the clause's last statement. A clause that raises
+    /// leaves its own line. Interpreted, it is the clause and nothing else.
+    /// </summary>
+    internal sealed class PreserveCompiledLocationExpression : MSA.Expression, IInstructionProvider {
+        private readonly MSA.Expression/*!*/ _scope;
+        private readonly MSA.Expression/*!*/ _saved;
+        private readonly MSA.Expression/*!*/ _body;
+
+        public PreserveCompiledLocationExpression(MSA.Expression/*!*/ scope, MSA.Expression/*!*/ saved, MSA.Expression/*!*/ body) {
+            _scope = scope;
+            _saved = saved;
+            _body = (body.Type == typeof(void)) ? body : Ast.Block(typeof(void), body);
+        }
+
+        public sealed override MSA.ExpressionType NodeType {
+            get { return MSA.ExpressionType.Extension; }
+        }
+
+        public sealed override Type/*!*/ Type {
+            get { return typeof(void); }
+        }
+
+        public override bool CanReduce {
+            get { return true; }
+        }
+
+        public void AddInstructions(LightCompiler/*!*/ compiler) {
+            compiler.Compile(_body);
+        }
+
+        public override MSA.Expression/*!*/ Reduce() {
+            var location = Ast.Field(AstUtils.Convert(_scope, typeof(RubyScope)), RubyScope.CompiledLocationField);
+            return Ast.Block(
+                Ast.Assign(_saved, location),
+                _body,
+                Ast.Assign(location, _saved),
+                AstUtils.Empty()
+            );
+        }
+
+        protected override MSA.Expression/*!*/ VisitChildren(MSA.ExpressionVisitor/*!*/ visitor) {
+            var scope = visitor.Visit(_scope);
+            var saved = visitor.Visit(_saved);
+            var body = visitor.Visit(_body);
+            return (scope == _scope && saved == _saved && body == _body) ? this : new PreserveCompiledLocationExpression(scope, saved, body);
+        }
+    }
+
     // TracePoint hooks in compiled code. When no TracePoint listens for the event they cost one
     // instruction in the interpreter (a guard that jumps over the hook) and a static field test
     // once compiled.
