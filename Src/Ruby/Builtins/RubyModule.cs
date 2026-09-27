@@ -2749,6 +2749,17 @@ namespace IronRuby.Builtins {
         /// </remarks>
         public void ForEachMember(bool inherited, RubyMethodAttributes attributes, IEnumerable<string> foreignMembers, 
             Action<string/*!*/, RubyModule/*!*/, RubyMemberInfo/*!*/>/*!*/ action) {
+            ForEachMember(inherited, attributes, foreignMembers, false, action);
+        }
+
+        /// <summary>
+        /// With <paramref name="objectMethods"/> an instance-method listing that is not inherited is
+        /// Kernel#public_methods(false) and friends rather than Module#instance_methods(false): it
+        /// takes in the singleton classes up to, and including, the first real class (MRI's
+        /// class_instance_method_list with obj set), where the module's own listing is just the module.
+        /// </summary>
+        public void ForEachMember(bool inherited, RubyMethodAttributes attributes, IEnumerable<string> foreignMembers,
+            bool objectMethods, Action<string/*!*/, RubyModule/*!*/, RubyMemberInfo/*!*/>/*!*/ action) {
 
             Context.RequiresClassHierarchyLock();
 
@@ -2783,6 +2794,7 @@ namespace IronRuby.Builtins {
             }
 
             bool stop = false;
+            bool skipModule = false;
             ForEachInstanceMethod(true, delegate(RubyModule/*!*/ module, string name, RubyMemberInfo member) {
 
                 if (member == null) {
@@ -2792,8 +2804,21 @@ namespace IronRuby.Builtins {
                         return true;
                     }
 
-                    if (instanceMethods) {
+                    skipModule = false;
+                    if (instanceMethods && objectMethods) {
                         stop = !inherited && (!IsClass || module.IsClass && !module.IsSingletonClass);
+                    } else if (instanceMethods) {
+                        if (!inherited) {
+                            // #instance_methods(false) is what the module itself defines, as in MRI: not
+                            // what a module prepended to it defines (visited before it), and for a
+                            // singleton class not what its superclass defines - M.singleton_class
+                            // .instance_methods(false) listed all of Module's methods.
+                            if (module == this) {
+                                stop = true;
+                            } else {
+                                skipModule = true;
+                            }
+                        }
                     } else if (singletonMethods) {
                         if (!inherited && module != this || classOwned.Contains(module)) {
                             return true;
@@ -2802,6 +2827,8 @@ namespace IronRuby.Builtins {
                         stop = !inherited;
                     }
 
+                } else if (skipModule) {
+                    return false;
                 } else if (!visited.ContainsKey(name)) {
                     // yield the member only if it has the right visibility:
                     if (!member.IsUndefined && !member.IsHidden && (((RubyMethodAttributes)member.Visibility & attributes) != 0)) {
