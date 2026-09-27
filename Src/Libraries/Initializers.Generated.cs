@@ -14838,7 +14838,7 @@ namespace IronRuby.StandardLibrary.Ripper {
             
             DefineLibraryMethod(module, "__parse__", 0x21, 
                 0x00010002U, 
-                new Func<IronRuby.Builtins.RubyClass, IronRuby.Builtins.MutableString, IronRuby.Builtins.Hash>(IronRuby.StandardLibrary.Ripper.RipperOps.Parse)
+                new Func<IronRuby.Builtins.RubyClass, IronRuby.Builtins.MutableString, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.Ripper.RipperOps.Parse)
             );
             
         }

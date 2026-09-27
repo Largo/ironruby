@@ -23,16 +23,29 @@ namespace IronRuby.StandardLibrary.Ripper {
 
     /// <summary>
     /// The two primitives Ripper is built on, both of them prism's: its token stream and
-    /// its syntax tree. Everything Ripper-shaped - MRI's event names, its s-expressions
-    /// and its lexer state objects - is Ruby, in Src/StdLib/ironruby/ripper.rb. This is
-    /// the same arrangement CRuby 4.0 uses, where Ripper is Prism::Translation::Ripper.
+    /// its syntax tree. Everything Ripper-shaped - MRI's parser and scanner events, the
+    /// order they are dispatched in and the positions they report - is Ruby, in
+    /// Src/StdLib/ironruby/ripper/ironruby.rb, and CRuby's own lib/ripper/*.rb (the
+    /// s-expression builders, Ripper::Lexer, Ripper::Filter) run on top of it unchanged.
     ///
     /// The tree is handed over generically (a Hash per node, keyed by prism's own field
     /// names, values raw byte offsets) rather than as typed objects, so that adding
     /// Ripper coverage for another node never needs a C# change.
+    ///
+    /// Ripper itself is an ordinary class: everything that uses its event API -
+    /// Ripper::SexpBuilder, Ripper::Lexer, YARD, rdoc - subclasses it, so an instance is
+    /// a plain RubyObject whose state lives in an instance variable.
     /// </summary>
-    [RubyClass("Ripper")]
-    public static class RipperOps {
+    [RubyClass("Ripper", Inherits = typeof(object))]
+    public class RipperOps : RubyObject {
+
+        public RipperOps(RubyClass/*!*/ rubyClass)
+            : base(rubyClass) {
+        }
+
+        protected override RubyObject/*!*/ CreateInstance() {
+            return new RipperOps(ImmediateClass.NominalClass);
+        }
 
         /// <summary>
         /// prism's tokens as [type, start, length, lex_state]; offsets are byte offsets
@@ -53,16 +66,28 @@ namespace IronRuby.StandardLibrary.Ripper {
         }
 
         /// <summary>
-        /// prism's tree, or nil when the source does not parse. Each node is a Hash with
-        /// "type", "start", "length", "flags" and one entry per prism field.
+        /// prism's tree and its syntax errors, as [tree, [[message, start, length], ...]].
+        /// Each node is a Hash with "type", "start", "length", "flags" and one entry per
+        /// prism field. prism recovers from errors, so there is a tree either way; Ripper
+        /// only walks it for a source without them.
         /// </summary>
         [RubyMethod("__parse__", RubyMethodAttributes.PublicSingleton)]
-        public static Hash Parse(RubyClass/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ source) {
+        public static RubyArray/*!*/ Parse(RubyClass/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ source) {
             PrismParseResult result = PrismParser.ParseBytes(source.ToByteArray());
-            if (result.Errors != null && result.Errors.Count > 0) {
-                return null;
+            var errors = new RubyArray();
+            if (result.Errors != null) {
+                foreach (PrismError error in result.Errors) {
+                    var entry = new RubyArray(3);
+                    entry.Add(MutableString.CreateMutable(error.Message, RubyEncoding.UTF8));
+                    entry.Add(error.Location.Start);
+                    entry.Add(error.Location.Length);
+                    errors.Add(entry);
+                }
             }
-            return (Hash)ToRuby(self.Context, result.Root);
+            var pair = new RubyArray(2);
+            pair.Add(ToRuby(self.Context, result.Root));
+            pair.Add(errors);
+            return pair;
         }
 
         private static object ToRuby(RubyContext/*!*/ context, PmNode node) {
