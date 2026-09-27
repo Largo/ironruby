@@ -122,16 +122,6 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                     }
                 }
 
-                /// <summary>The suite names this platform can negotiate, for SSLContext#ciphers.</summary>
-                [RubyMethod("platform_cipher_suites", RubyMethodAttributes.PublicSingleton)]
-                public static RubyArray/*!*/ PlatformCipherSuites(RubyClass/*!*/ self) {
-                    var result = new RubyArray();
-                    foreach (string name in Enum.GetNames(typeof(TlsCipherSuite))) {
-                        result.Add(MutableString.CreateAscii(name));
-                    }
-                    return result;
-                }
-
                 internal static X509Certificate2Collection Certificates(IList<object> list) {
                     if (list == null) {
                         return null;
@@ -214,6 +204,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                         FailIfNoPeerCert = s.FailIfNoPeerCert, Anchors = s.Anchors, Intermediates = s.Intermediates,
                         TrustSystem = s.TrustSystem, Protocols = s.Protocols, NoProtocols = s.NoProtocols, Alpn = s.Alpn, HostName = s.HostName,
                         CheckHostName = s.CheckHostName, CipherSuites = s.CipherSuites, ClientCas = s.ClientCas,
+                        Contexts = s.Contexts,
                     };
                 }
 

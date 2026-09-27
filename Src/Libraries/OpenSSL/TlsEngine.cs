@@ -500,6 +500,36 @@ namespace IronRuby.StandardLibrary.OpenSsl {
         public bool CheckHostName;                           // client: verify_hostname
         public List<TlsCipherSuite> CipherSuites;
         public X509Certificate2Collection ClientCas;         // server: sent in CertificateRequest
+
+        // Building a certificate context builds a chain, which costs more than the rest of a
+        // handshake's setup; every connection made from one SSLContext shares the result.
+        public CertificateContexts Contexts = new CertificateContexts();
+
+        public sealed class CertificateContexts {
+            private SslStreamCertificateContext _server, _client;
+
+            internal SslStreamCertificateContext Server(TlsSettings/*!*/ settings) {
+                lock (this) {
+                    if (_server == null) {
+                        SslCertificateTrust trust = null;
+                        if (settings.ClientCas != null && settings.ClientCas.Count > 0) {
+                            // SChannel can only announce the CAs of a certificate store, not of a
+                            // list; there the client picks its certificate without the hint.
+                            trust = SslCertificateTrust.CreateForX509Collection(settings.ClientCas, !OperatingSystem.IsWindows());
+                        }
+                        _server = SslStreamCertificateContext.Create(
+                            settings.Certificate, settings.Chain ?? new X509Certificate2Collection(), true, trust);
+                    }
+                    return _server;
+                }
+            }
+
+            internal SslStreamCertificateContext Client(TlsSettings/*!*/ settings) {
+                lock (this) {
+                    return _client ?? (_client = SslStreamCertificateContext.Create(settings.Certificate, settings.Chain, true));
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -679,7 +709,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                 if (settings.Chain != null && settings.Chain.Count > 0) {
                     // What OpenSSL sends after the client certificate: extra_chain_cert, or the
                     // issuers found in the context's store.
-                    options.ClientCertificateContext = SslStreamCertificateContext.Create(settings.Certificate, settings.Chain, true);
+                    options.ClientCertificateContext = settings.Contexts.Client(settings);
                 }
             }
             if (settings.Alpn != null && settings.Alpn.Count > 0) {
@@ -692,12 +722,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
         private SslServerAuthenticationOptions/*!*/ ServerOptions(TlsSettings/*!*/ settings, string alpnSelected) {
             var options = new SslServerAuthenticationOptions();
             if (settings.Certificate != null) {
-                SslCertificateTrust trust = null;
-                if (settings.ClientCas != null && settings.ClientCas.Count > 0) {
-                    trust = SslCertificateTrust.CreateForX509Collection(settings.ClientCas, true);
-                }
-                options.ServerCertificateContext = SslStreamCertificateContext.Create(
-                    settings.Certificate, settings.Chain ?? new X509Certificate2Collection(), true, trust);
+                options.ServerCertificateContext = settings.Contexts.Server(settings);
             }
             options.ClientCertificateRequired = settings.VerifyPeer;
             options.RemoteCertificateValidationCallback = ValidatePeer;
@@ -1082,12 +1107,14 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                 if (operation.IsCompleted) {
                     return sent ? TlsWant.None : TlsWant.Write;
                 }
-                if (!sent) {
-                    return TlsWant.Write;
+                if (_pipe.Fill()) {
+                    continue;
                 }
-                if (!_pipe.Fill()) {
-                    return TlsWant.Read;
-                }
+                // Nothing to read.  If what is stuck in the queue is the protocol's own (a handshake
+                // flight), the peer may be waiting for it before it says anything more, so the socket
+                // has to take it first.  If it is the rest of a write_nonblock the caller will retry,
+                // a read does not wait for it -- as SSL_read does not wait for SSL_write.
+                return (!sent && _unsent < 0) ? TlsWant.Write : TlsWant.Read;
             }
         }
 

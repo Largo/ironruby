@@ -10,13 +10,19 @@
 # What differs from MRI, because SslStream does not offer it:
 #
 #   * no session resumption objects (SSLSocket#session is nil, session_new_cb is never called),
-#     no NPN, no renegotiation_cb, no keylog_cb, no tmp_dh/ecdh_curves/groups/sigalgs (the
-#     platform chooses), no finished messages or export_keying_material;
+#     no NPN, no renegotiation (renegotiation_cb sees the first handshake only), no keylog_cb,
+#     no tmp_dh/ecdh_curves/groups/sigalgs (the platform chooses; #tmp_key is nil), no
+#     finished messages or export_keying_material;
 #   * a context has one certificate: add_certificate keeps the first key type added;
+#   * a self-signed root in the chain is not sent (SslStreamCertificateContext drops it), so a
+#     peer's #peer_cert_chain ends at the last intermediate;
 #   * #ciphers= narrows the TLS 1.2 suites where the platform allows it (Linux/macOS; SChannel
 #     takes them from system policy), and #security_level is recorded, not enforced;
 #   * verify_callback is called once, for the peer's certificate, with the verdict on the whole
-#     chain -- not once per chain element.
+#     chain -- not once per chain element;
+#   * the certificate check runs where .NET runs it, once the rest of the handshake is done; a
+#     rejected certificate still fails #connect/#accept (our Finished is withheld and an alert
+#     sent instead), as with OpenSSL.
 #
 # The non-blocking contract is MRI's: #connect_nonblock, #accept_nonblock, #read_nonblock and
 # #write_nonblock raise SSLErrorWaitReadable / SSLErrorWaitWritable (or return :wait_readable /
@@ -1037,7 +1043,6 @@ module OpenSSL
       # Server: the ClientHello is in.  Answers [settings of the context to continue with or nil,
       # the ALPN protocol chosen or nil].
       def __hello(servername, offered)
-        @hostname = servername
         settings = nil
         if servername && (cb = @context.servername_cb)
           chosen = cb.call([self, servername])

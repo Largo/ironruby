@@ -12256,11 +12256,6 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                 new Func<IronRuby.Builtins.RubyClass, System.Security.Cryptography.X509Certificates.X509Certificate2, System.Security.Cryptography.AsymmetricAlgorithm, System.Security.Cryptography.X509Certificates.X509Certificate2>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings.CertificateWithKey)
             );
             
-            DefineLibraryMethod(module, "platform_cipher_suites", 0x21, 
-                0x00000000U, 
-                new Func<IronRuby.Builtins.RubyClass, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings.PlatformCipherSuites)
-            );
-            
         }
         #endif
         

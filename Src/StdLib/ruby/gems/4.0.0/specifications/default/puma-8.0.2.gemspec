@@ -10,8 +10,8 @@ Gem::Specification.new do |s|
   s.required_rubygems_version = Gem::Requirement.new(">= 0".freeze)
   s.require_paths = ["lib".freeze]
   s.authors = ["IronRuby".freeze]
-  s.description = "Puma, with its HTTP parser in C#; single mode only, no TLS.  Provided by IronRuby itself.".freeze
-  s.summary = "Puma, with its HTTP parser in C#; single mode only, no TLS".freeze
+  s.description = "Puma, with its HTTP parser in C# and TLS on SslStream; single mode only.  Provided by IronRuby itself.".freeze
+  s.summary = "Puma, with its HTTP parser in C# and TLS on SslStream; single mode only".freeze
   s.homepage = "https://github.com/IronLanguages/ironruby".freeze
   s.licenses = ["Ruby".freeze, "BSD-2-Clause".freeze]
   s.metadata = { "ironruby_pinned".freeze => "true".freeze }
@@ -44,6 +44,7 @@ Gem::Specification.new do |s|
     "lib/puma/log_writer.rb".freeze,
     "lib/puma/minissl.rb".freeze,
     "lib/puma/minissl/context_builder.rb".freeze,
+    "lib/puma/minissl_engine.rb".freeze,
     "lib/puma/null_io.rb".freeze,
     "lib/puma/plugin.rb".freeze,
     "lib/puma/plugin/systemd.rb".freeze,
@@ -64,5 +65,6 @@ Gem::Specification.new do |s|
     "lib/puma/util.rb".freeze,
     "lib/rack/handler/puma.rb".freeze,
   ]
-  s.add_runtime_dependency "nio4r".freeze, ["~> 2.0".freeze]
+
+  s.add_runtime_dependency("nio4r".freeze, ["~> 2.0".freeze])
 end
