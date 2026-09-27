@@ -15,6 +15,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using IronRuby.Builtins;
 using IronRuby.Compiler.Ast;
@@ -570,7 +571,9 @@ namespace IronRuby.Runtime.Jit {
             if (!known && _loop != null) {
                 // The slot exists in the tuple whether or not the loop has read it yet, and it
                 // is written back on the way out, so it has to be bound rather than declared.
-                known = BindLoopLocal(target, rhsType, out p, out lt);
+                // `x op= v' reads x before it writes it, so its type is the one it holds now,
+                // guarded at entry - not a write-first slot, whose every read checks a flag.
+                known = BindLoopLocal(target, (op != null) ? JT.None : rhsType, out p, out lt);
             }
 
             if (op != null) {
@@ -879,16 +882,16 @@ namespace IronRuby.Runtime.Jit {
         private static MSA.Expression FuseIntOp(MSA.Expression/*!*/ e) {
             var bin = e as MSA.BinaryExpression;
             if (bin != null) {
-                string name;
                 switch (bin.NodeType) {
-                    case MSA.ExpressionType.Add: name = "AddInt"; break;
-                    case MSA.ExpressionType.Subtract: name = "SubInt"; break;
-                    case MSA.ExpressionType.Multiply: name = "MulInt"; break;
+                    case MSA.ExpressionType.Add:
+                    case MSA.ExpressionType.Subtract:
+                    case MSA.ExpressionType.Multiply:
+                        break;
                     default: return null;
                 }
                 var l = Narrowed(bin.Left);
                 var r = Narrowed(bin.Right);
-                return (l != null && r != null) ? Ast.Call(JitRuntime.M(name), l, r) : null;
+                return (l != null && r != null) ? EmitCheckedInt(bin.NodeType, l, r) : null;
             }
             var call = e as MSA.MethodCallExpression;
             if (call != null && call.Object == null && call.Arguments.Count == 2) {
@@ -900,6 +903,51 @@ namespace IronRuby.Runtime.Jit {
                 return (l != null && r != null) ? Ast.Call(JitRuntime.M(name), l, r) : null;
             }
             return null;
+        }
+
+        // ---- overflow-checked arithmetic, inline ------------------------------------------
+        // What JitRuntime.AddInt/SubInt/MulInt and AddLong/SubLong compute, as expression trees
+        // rather than calls: the .NET JIT's inliner declines a helper with a throw in it often
+        // enough (a large dynamic method, non-constant operands) that every `+' in a hot loop
+        // was a call. Here the hot path is the operation, a compare and a branch; only the cold
+        // path calls out, to make the deopt signal.
+
+        private static MSA.Expression/*!*/ ThrowDeopt() {
+            return Ast.Throw(Ast.Call(JitRuntime.M("DeoptSignal")));
+        }
+
+        /// <summary>int op int -> int, deopting when the exact result does not fit in an Int32.</summary>
+        private static MSA.Expression/*!*/ EmitCheckedInt(MSA.ExpressionType op, MSA.Expression/*!*/ l, MSA.Expression/*!*/ r) {
+            Debug.Assert(l.Type == typeof(int) && r.Type == typeof(int));
+            // Two Int32s added, subtracted or multiplied in 64 bits never overflow; the result
+            // fits back iff narrowing it and widening it again gives the same value.
+            var wide = Ast.Variable(typeof(long), "#wide");
+            return Ast.Block(typeof(int), new[] { wide },
+                Ast.Assign(wide, Ast.MakeBinary(op, Ast.Convert(l, typeof(long)), Ast.Convert(r, typeof(long)))),
+                Ast.IfThen(Ast.NotEqual(Ast.Convert(Ast.Convert(wide, typeof(int)), typeof(long)), wide), ThrowDeopt()),
+                Ast.Convert(wide, typeof(int))
+            );
+        }
+
+        /// <summary>long + long or long - long, deopting on signed overflow out of Int64.</summary>
+        private static MSA.Expression/*!*/ EmitCheckedLong(MSA.ExpressionType op, MSA.Expression/*!*/ l, MSA.Expression/*!*/ r) {
+            Debug.Assert(l.Type == typeof(long) && r.Type == typeof(long));
+            Debug.Assert(op == MSA.ExpressionType.Add || op == MSA.ExpressionType.Subtract);
+            var a = Ast.Variable(typeof(long), "#a");
+            var b = Ast.Variable(typeof(long), "#b");
+            var t = Ast.Variable(typeof(long), "#t");
+            // add: overflow iff both operands differ in sign from the result;
+            // sub: overflow iff the operands differ in sign and the result differs from a.
+            MSA.Expression overflow = (op == MSA.ExpressionType.Add)
+                ? Ast.And(Ast.ExclusiveOr(a, t), Ast.ExclusiveOr(b, t))
+                : Ast.And(Ast.ExclusiveOr(a, b), Ast.ExclusiveOr(a, t));
+            return Ast.Block(typeof(long), new[] { a, b, t },
+                Ast.Assign(a, l),
+                Ast.Assign(b, r),
+                Ast.Assign(t, Ast.MakeBinary(op, a, b)),
+                Ast.IfThen(Ast.LessThan(overflow, Ast.Constant(0L)), ThrowDeopt()),
+                t
+            );
         }
 
         /// <summary>The int this long operand was widened from, if it was one.</summary>
@@ -1001,8 +1049,8 @@ namespace IronRuby.Runtime.Jit {
             r = Coerce(r, rt, JT.Lng);
             type = JT.Lng;
             switch (op) {
-                case "+": if (bothInt) { return Ast.Add(l, r); } _canDeopt = true; return Ast.Call(JitRuntime.M("AddLong"), l, r);
-                case "-": if (bothInt) { return Ast.Subtract(l, r); } _canDeopt = true; return Ast.Call(JitRuntime.M("SubLong"), l, r);
+                case "+": if (bothInt) { return Ast.Add(l, r); } _canDeopt = true; return EmitCheckedLong(MSA.ExpressionType.Add, l, r);
+                case "-": if (bothInt) { return Ast.Subtract(l, r); } _canDeopt = true; return EmitCheckedLong(MSA.ExpressionType.Subtract, l, r);
                 case "*": if (bothInt) { return Ast.Multiply(l, r); } _canDeopt = true; return Ast.Call(JitRuntime.M("MulLong"), l, r);
                 case "/": _canDeopt = true; return Ast.Call(JitRuntime.M("DivLong"), l, r);
                 case "%": _canDeopt = true; return Ast.Call(JitRuntime.M("ModLong"), l, r);

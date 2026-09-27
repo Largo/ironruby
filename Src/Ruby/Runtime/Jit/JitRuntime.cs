@@ -45,7 +45,10 @@ namespace IronRuby.Runtime.Jit {
         /// <summary>
         /// Statistics, printed by -X:JITStats.
         /// </summary>
-        internal static int Specialized, Rejected, Deopts, Invalidations, ScreenRejected;
+        internal static int Specialized, Rejected, Deopts, ScreenRejected;
+
+        /// <summary>Call site binds that called a settled stub's target directly (JitStub.GetCallTarget).</summary>
+        internal static int DirectBinds;
         internal static long CompileTicks;
 
         /// <summary>
@@ -77,8 +80,8 @@ namespace IronRuby.Runtime.Jit {
         internal static void HookStats() {
             if (!Verbose || System.Threading.Interlocked.Exchange(ref _statsHooked, 1) != 0) { return; }
             AppDomain.CurrentDomain.ProcessExit += (s, e) => {
-                Console.Error.WriteLine("[jit] specialized={0} rejected={1} screen-rejected={2} deopts={3} invalidations={4} compile={5:F1}ms",
-                    Specialized, Rejected, ScreenRejected, Deopts, Invalidations,
+                Console.Error.WriteLine("[jit] specialized={0} rejected={1} screen-rejected={2} deopts={3} direct-binds={4} compile={5:F1}ms",
+                    Specialized, Rejected, ScreenRejected, Deopts, DirectBinds,
                     CompileTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
                 PrintScreenReasons();
             };
@@ -113,6 +116,12 @@ namespace IronRuby.Runtime.Jit {
         // The int-in, int-out shapes. `a + b' on two ints is a long, but where it is stored
         // straight back into an int local the whole thing is one operation with one check, and
         // the compiler fuses it back into these rather than widen and narrow around a check.
+        //
+        // Add and subtract (int and long) are not called at all: JitCompiler emits the same
+        // check inline (EmitCheckedInt, EmitCheckedLong), because the .NET JIT's inliner does not
+        // reliably take a helper with a throw in it into a large dynamic method, and then every
+        // `+' in a hot loop is a call. These stay as the reference for what that code computes.
+        // The rest are small and marked for inlining; their cold path is DeoptSignal.
 
         public static int AddInt(int a, int b) {
             long r = (long)a + b;
@@ -128,24 +137,27 @@ namespace IronRuby.Runtime.Jit {
             return i;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int MulInt(int a, int b) {
             long r = (long)a * b;
             int i = (int)r;
-            if (i != r) { throw Deopt(); }
+            if (i != r) { throw DeoptSignal(); }
             return i;
         }
 
         /// <summary>Ruby Integer#/ is floor division and raises on a zero divisor.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int DivInt(int a, int b) {
-            if (b == 0 || (a == Int32.MinValue && b == -1)) { throw Deopt(); }
+            if (b == 0 || (a == Int32.MinValue && b == -1)) { throw DeoptSignal(); }
             int q = a / b;
             if ((a % b != 0) && ((a < 0) != (b < 0))) { q--; }
             return q;
         }
 
         /// <summary>Ruby Integer#% takes the sign of the divisor.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int ModInt(int a, int b) {
-            if (b == 0 || (a == Int32.MinValue && b == -1)) { throw Deopt(); }
+            if (b == 0 || (a == Int32.MinValue && b == -1)) { throw DeoptSignal(); }
             int m = a % b;
             if (m != 0 && ((m < 0) != (b < 0))) { m += b; }
             return m;
@@ -165,25 +177,28 @@ namespace IronRuby.Runtime.Jit {
             return r;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static long MulLong(long a, long b) {
             long low;
             long high = Math.BigMul(a, b, out low);
             // The 128-bit product fits in 64 bits iff the high half is the sign extension.
-            if (high != (low >> 63)) { throw Deopt(); }
+            if (high != (low >> 63)) { throw DeoptSignal(); }
             return low;
         }
 
         /// <summary>Ruby Integer#/ is floor division and raises on a zero divisor.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static long DivLong(long a, long b) {
-            if (b == 0 || (a == Int64.MinValue && b == -1)) { throw Deopt(); }
+            if (b == 0 || (a == Int64.MinValue && b == -1)) { throw DeoptSignal(); }
             long q = a / b;
             if ((a % b != 0) && ((a < 0) != (b < 0))) { q--; }
             return q;
         }
 
         /// <summary>Ruby Integer#% takes the sign of the divisor.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static long ModLong(long a, long b) {
-            if (b == 0 || (a == Int64.MinValue && b == -1)) { throw Deopt(); }
+            if (b == 0 || (a == Int64.MinValue && b == -1)) { throw DeoptSignal(); }
             long m = a % b;
             if (m != 0 && ((m < 0) != (b < 0))) { m += b; }
             return m;
@@ -215,8 +230,9 @@ namespace IronRuby.Runtime.Jit {
         /// parameter of a self-call. It only fits when the value fits, and if it does not the
         /// Ruby value has genuinely grown past Int32: deopt and let the generic body carry it.
         /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int DemoteToInt(long v) {
-            if (v < Int32.MinValue || v > Int32.MaxValue) { throw Deopt(); }
+            if (v < Int32.MinValue || v > Int32.MaxValue) { throw DeoptSignal(); }
             return (int)v;
         }
 
@@ -238,6 +254,15 @@ namespace IronRuby.Runtime.Jit {
         internal static Exception Deopt() {
             Deopts++;
             return JitDeoptException.Instance;
+        }
+
+        /// <summary>
+        /// The cold path of every inline guard: `throw DeoptSignal()'. Kept out of line so the
+        /// hot path the JIT inlines is a compare and a branch.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static Exception/*!*/ DeoptSignal() {
+            return Deopt();
         }
 
         // ---- safe points -----------------------------------------------------------------

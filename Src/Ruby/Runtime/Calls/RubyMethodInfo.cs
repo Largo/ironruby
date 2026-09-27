@@ -217,8 +217,18 @@ namespace IronRuby.Runtime.Calls {
                 return null;
             }
 
+            // -X:JIT: a precompiled dispatcher tests nothing but the class version, so it cannot
+            // carry the condition that re-binds a call once the method's JIT stub settles. While
+            // the stub is still profiling the call gets a rule instead (see BuildCallNoFlow);
+            // once it has settled, the dispatcher calls the settled target directly.
+            MSA.Expression unsettled;
+            var method = IronRuby.Runtime.Jit.JitStub.GetCallTarget(GetDelegate(), out unsettled);
+            if (unsettled != null) {
+                return null;
+            }
+
             return MethodDispatcher.CreateRubyObjectDispatcher(
-                delegateType, GetDelegate(), Parameters.Mandatory.Length, signature.HasScope, signature.HasBlock, version
+                delegateType, method, Parameters.Mandatory.Length, signature.HasScope, signature.HasBlock, version
             );
         }
 
@@ -268,7 +278,13 @@ namespace IronRuby.Runtime.Calls {
                 boxedArguments[i] = AstUtils.Box(boxedArguments[i]);
             }
 
-            var method = GetDelegate();
+            // -X:JIT: call a settled stub's target directly rather than through its trampoline; a
+            // rule that has to bake in a trampoline still profiling re-binds once it settles.
+            MSA.Expression unsettled;
+            var method = IronRuby.Runtime.Jit.JitStub.GetCallTarget(GetDelegate(), out unsettled);
+            if (unsettled != null) {
+                metaBuilder.AddCondition(unsettled);
+            }
             if (method.GetType() == ParamsArrayDelegateType) {
                 // Func<object, Proc, object[], object>
                 boxedArguments = new[] {

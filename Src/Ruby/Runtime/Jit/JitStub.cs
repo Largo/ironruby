@@ -70,6 +70,55 @@ namespace IronRuby.Runtime.Jit {
         protected abstract void Install(Delegate/*!*/ entry);
         internal abstract Delegate/*!*/ Trampoline { get; }
 
+        /// <summary>What the trampoline forwards to once it has settled; null while profiling.</summary>
+        protected abstract Delegate Fast { get; }
+
+        // ---- getting the trampoline out of the call path -------------------------------------
+        // The trampoline is what RubyMethodBody caches, so it is what a call site rule bakes in -
+        // and once the stub has settled (specialized, or declined) every call through it is one
+        // delegate hop that does nothing but forward. Settling is final: the specialized entry
+        // does its own guarding and falls through to the generic body itself, so the stub never
+        // goes back to profiling. That makes the fix a one-time re-bind rather than a versioning
+        // scheme: a rule built while the stub is still profiling carries one extra condition,
+        // "not settled yet" (this field); the call that finds it settled misses, the site
+        // re-binds, and the new rule bakes in the settled delegate with no condition at all.
+        //
+        // It cannot be RubyModule.GlobalMethodVersion that forces the re-bind: that is the
+        // version every JIT entry guard and every OSR copy checks, so bumping it to re-bind one
+        // method's callers would throw away every other specialization in the process.
+
+        /// <summary>Set, once and for good, when Fast is.</summary>
+        private volatile bool _settled;
+
+        private static readonly System.Reflection.FieldInfo/*!*/ SettledField =
+            typeof(JitStub).GetField("_settled", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+        private void Settle(Delegate/*!*/ target) {
+            Install(target);
+            _settled = true;
+        }
+
+        /// <summary>
+        /// The delegate a call site should call in place of <paramref name="method"/>: the settled
+        /// target when <paramref name="method"/> is a trampoline that has settled, otherwise
+        /// <paramref name="method"/> itself. When it is a trampoline still profiling,
+        /// <paramref name="unsettled"/> is the condition a rule that bakes it in must carry
+        /// (true until the stub settles), and null otherwise.
+        /// </summary>
+        internal static Delegate/*!*/ GetCallTarget(Delegate/*!*/ method, out MSA.Expression unsettled) {
+            unsettled = null;
+            var stub = method.Target as JitStub;
+            if (stub == null || !ReferenceEquals(method, stub.Trampoline)) { return method; }
+            if (stub._settled) {
+                var target = stub.Fast;
+                Debug.Assert(target != null && target.GetType() == method.GetType());
+                JitRuntime.DirectBinds++;
+                return target;
+            }
+            unsettled = Ast.Not(Ast.Field(Ast.Constant(stub), SettledField));
+            return method;
+        }
+
         /// <summary>Called by the trampoline on every call until the method is specialized.</summary>
         protected void Profile(object self, object[] args) {
             if (_givenUp) { return; }
@@ -106,7 +155,8 @@ namespace IronRuby.Runtime.Jit {
         /// Leaving the slot empty would be much worse than doing nothing: the trampoline would
         /// go on allocating an argument array and calling Profile - which returns immediately -
         /// on every call for the rest of the process.  A method the JIT declined is the common
-        /// case, so that path has to cost one delegate hop and nothing else.
+        /// case: a call through a trampoline that forwards to the generic body costs one delegate
+        /// hop, and once each call site has re-bound (GetCallTarget) not even that.
         /// </summary>
         private void GiveUp() {
             _givenUp = true;
@@ -118,15 +168,7 @@ namespace IronRuby.Runtime.Jit {
                 Console.Error.WriteLine("[jit] declined {0}/{1} arity {2} (passed the pre-screen)",
                     _declaringModule.Name ?? "main", _ast.Name, _arity);
             }
-            Install(_generic);
-        }
-
-        /// <summary>Deoptimize: drop the specialized entry and let profiling start over.</summary>
-        internal void Invalidate() {
-            JitRuntime.Invalidations++;
-            // A method that was already declined must not fall back into profiling here.
-            Install(_givenUp ? _generic : null);
-            _calls = 0;
+            Settle(_generic);
         }
 
         private bool TrySpecialize() {
@@ -168,7 +210,7 @@ namespace IronRuby.Runtime.Jit {
             }
 
             var entry = BuildEntry(code, callee, version, needsClassGuard ? _receiverClass : null);
-            Install(entry.Compile());
+            Settle(entry.Compile());
 
             JitRuntime.CompileTicks += Stopwatch.GetTimestamp() - start;
             JitRuntime.Specialized++;
@@ -318,6 +360,7 @@ namespace IronRuby.Runtime.Jit {
 
         internal override Delegate/*!*/ Trampoline { get { return _tramp; } }
         protected override void Install(Delegate entry) { _fast = (Func<object, Proc, object>)entry; }
+        protected override Delegate Fast { get { return _fast; } }
 
         private object Call(object self, Proc block) {
             var f = _fast;
@@ -341,6 +384,7 @@ namespace IronRuby.Runtime.Jit {
 
         internal override Delegate/*!*/ Trampoline { get { return _tramp; } }
         protected override void Install(Delegate entry) { _fast = (Func<object, Proc, object, object>)entry; }
+        protected override Delegate Fast { get { return _fast; } }
 
         private object Call(object self, Proc block, object a0) {
             var f = _fast;
@@ -364,6 +408,7 @@ namespace IronRuby.Runtime.Jit {
 
         internal override Delegate/*!*/ Trampoline { get { return _tramp; } }
         protected override void Install(Delegate entry) { _fast = (Func<object, Proc, object, object, object>)entry; }
+        protected override Delegate Fast { get { return _fast; } }
 
         private object Call(object self, Proc block, object a0, object a1) {
             var f = _fast;
@@ -387,6 +432,7 @@ namespace IronRuby.Runtime.Jit {
 
         internal override Delegate/*!*/ Trampoline { get { return _tramp; } }
         protected override void Install(Delegate entry) { _fast = (Func<object, Proc, object, object, object, object>)entry; }
+        protected override Delegate Fast { get { return _fast; } }
 
         private object Call(object self, Proc block, object a0, object a1, object a2) {
             var f = _fast;
