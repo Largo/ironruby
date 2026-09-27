@@ -15,6 +15,7 @@
 
 using System;
 using System.IO;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using IronRuby.Builtins;
 using Microsoft.Scripting.Runtime;
@@ -106,8 +107,9 @@ namespace IronRuby.Runtime {
                 if (!_canSeek) {
                     throw new NotSupportedException();
                 }
-                // TODO: conversion
-                return (long)_tellSite.Target(_tellSite, _obj);
+                // The Ruby object is ahead of us by what we have read but not handed out yet,
+                // and behind by what we have buffered but not written yet.
+                return Tell() - (_readLen - _readPos) + _writePos;
             }
             set {
                 if (!_canSeek) {
@@ -139,7 +141,8 @@ namespace IronRuby.Runtime {
 
         private void FlushRead() {
             if (_canSeek && (_readPos < _readLen)) {
-                Seek(this._readPos - this._readLen, SeekOrigin.Current);
+                // moves the object back over the bytes read ahead and not handed out
+                Seek(0, SeekOrigin.Current);
             }
             _readPos = 0;
             _readLen = 0;
@@ -226,8 +229,45 @@ namespace IronRuby.Runtime {
                     break;
             }
 
-            _seekSite.Target(_seekSite, _obj, offset, rubyOrigin);
-            return Position;
+            // Whatever is buffered belongs to the old position: write it out, and for a relative
+            // seek count from the logical position rather than from where the object's cursor is.
+            FlushWrite();
+            if (origin == SeekOrigin.Current) {
+                offset -= _readLen - _readPos;
+            }
+            _readPos = 0;
+            _readLen = 0;
+
+            _seekSite.Target(_seekSite, _obj, Protocols.Normalize(offset), rubyOrigin);
+            return Tell();
+        }
+
+        /// <summary>
+        /// IO#tell answers an Integer, which is an int, a long or a BigInteger depending on its size.
+        /// </summary>
+        private long Tell() {
+            object result = _tellSite.Target(_tellSite, _obj);
+            if (result is int) {
+                return (int)result;
+            }
+            if (result is long) {
+                return (long)result;
+            }
+            if (result is BigInteger) {
+                return (long)(BigInteger)result;
+            }
+            throw new IOException(String.Format("tell returned {0}, not an Integer", result == null ? "nil" : result.GetType().Name));
+        }
+
+        protected override void Dispose(bool disposing) {
+            try {
+                // Stream.Close does not flush: without this the last buffered bytes never reach the Ruby object.
+                if (disposing && _canWrite) {
+                    FlushWrite();
+                }
+            } finally {
+                base.Dispose(disposing);
+            }
         }
 
         public override void SetLength(long value) {
