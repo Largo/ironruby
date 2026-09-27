@@ -12,7 +12,42 @@
  * and so do the answers: the same casts from the same bytes, the same encodings on the
  * same strings, the same errors with the same messages and error numbers, and the same
  * state machine for multiple result sets that libmysqlclient keeps (MYSQL_STATUS_READY,
- * GET_RESULT, USE_RESULT, "Commands out of sync").
+ * GET_RESULT, USE_RESULT, "Commands out of sync").  Where libmysqlclient and MariaDB
+ * Connector/C - the two libraries mysql2 is built against - disagree, this follows
+ * Connector/C 3.4, which is what Debian and Ubuntu build it with.
+ *
+ * What is not the same, and why:
+ *
+ *   - Mysql2::Client.info reports the client library, which is MySqlConnector (2.6.2 is
+ *     {id: 20602, version: "2.6.2"}), the way mysql2 on Connector/C reports that.
+ *   - TLS defaults to SSL_MODE_PREFERRED, as with libmysqlclient 8; Connector/C only uses
+ *     TLS when asked, so #ssl_cipher is nil there and a cipher name here.  :sslcapath and
+ *     :sslcipher are not supported by MySqlConnector and are ignored; :sslkey, :sslcert,
+ *     :sslca, :sslverify and :ssl_mode are honoured.
+ *   - MySqlConnector's handshake asks for utf8mb4 (general_ci); another :encoding is set
+ *     with SET NAMES right after connecting.  :write_timeout has no equivalent and does
+ *     nothing; :read_timeout bounds the wait for a query's first response, as mysql2's own
+ *     select does, but not the reads of the rows after it.
+ *   - :default_file reads the [client] and :default_group sections for host, user,
+ *     password, port, socket, database, default-character-set, init-command, ssl-ca,
+ *     ssl-cert, ssl-key and connect-timeout - not every option libmysqlclient knows.
+ *     :default_auth and :enable_cleartext_plugin are accepted; MySqlConnector picks the
+ *     authentication plugin the server asks for (and sends a clear-text password only over
+ *     TLS).  Custom :connect_attrs are sent after MySqlConnector's own _client_* ones.
+ *   - #socket is the socket's descriptor, but IronRuby's IO.select does not wait on an
+ *     IO.for_fd over it: a select loop on it returns at once and #async_result then
+ *     blocks.  query(async: true) + async_result themselves work.
+ *   - Thread#raise and Timeout reach a query while it waits for the server's first answer
+ *     (mysql2 waits in select there too); a query interrupted then leaves the connection
+ *     closed, as in mysql2.  Reading rows is not interruptible.
+ *   - With no fork on IronRuby, automatic_close = false only means a collected client is
+ *     not sent COM_QUIT; its socket is still closed.
+ *   - Mysql2::EM needs eventmachine, which does not run here.
+ *   - A streamed prepared statement reads its cursor 256 rows per COM_STMT_FETCH instead of
+ *     libmysqlclient's one; the rows are the same.
+ *   - Error text arrives decoded by MySqlConnector as UTF-8: bytes that are not UTF-8 come
+ *     out as '?', which is what Mysql2::Error#clean_message makes of them anyway, but a
+ *     connection with a non-UTF-8 :encoding gets its non-ASCII error text mangled.
  *
  * This source code is subject to terms and conditions of the Apache License,
  * Version 2.0. A copy of the license can be found in the License.html file at
