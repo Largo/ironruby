@@ -1291,6 +1291,11 @@ namespace IronRuby.Runtime {
         private int _coreLibraryState;
         private readonly object/*!*/ _coreLibraryLock = new object();
 
+        /// <summary>True on the thread that is loading the core library, while it does.</summary>
+        internal bool IsLoadingCoreLibrary {
+            get { return Volatile.Read(ref _coreLibraryState) == 1 && Monitor.IsEntered(_coreLibraryLock); }
+        }
+
         /// <summary>The files that load the core library when required first (RequiredPaths).</summary>
         internal static bool IsCorePrelude(string path) {
             return path == "gem_prelude.rb" || path == "ruby4.rb";

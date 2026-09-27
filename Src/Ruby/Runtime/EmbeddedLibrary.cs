@@ -79,7 +79,9 @@ namespace IronRuby.Runtime {
             }
             string root = location.Replace('\\', '/').TrimEnd('/');
 
-            var files = new Dictionary<string, string>(StringComparer.Ordinal);
+            // Windows paths may come back with the drive letter or a directory in another case.
+            var files = new Dictionary<string, string>(
+                RubyUtils.FileSystemUsesDriveLetters ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             foreach (string name in assembly.GetManifestResourceNames()) {
                 if (name.StartsWith(ResourcePrefix, StringComparison.Ordinal)) {
                     files[root + "/" + name.Substring(ResourcePrefix.Length)] = name;

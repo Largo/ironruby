@@ -802,8 +802,17 @@ namespace IronRuby.Runtime {
 
             // Fast path: the interpreter's frame chain already knows where we are; a CLR stack walk
             // with file info costs ~1ms and this is called once per Module#const_set.
-            if (RubyStackTraceBuilder.TryGetInterpretedFrameLocation(out sourcePath, out sourceLine)) {
+            bool calledFromCoreLibrary;
+            if (RubyStackTraceBuilder.TryGetInterpretedFrameLocation(out sourcePath, out sourceLine, out calledFromCoreLibrary)) {
                 return true;
+            }
+
+            // The core library defining its own constants as it loads (the Errno classes, the
+            // autoloads of Set and Pathname): MRI's are defined by C code and have no location, and
+            // the stack walk - which skips the core library's frames too - would only come up with
+            // whatever first loaded it. It would also cost a millisecond for each of them.
+            if (calledFromCoreLibrary && context.Loader.IsLoadingCoreLibrary) {
+                return false;
             }
             sourcePath = null;
             sourceLine = 0;

@@ -272,6 +272,15 @@ jobs:
           echo "$out"
           [ "$out" = "$(printf 'plugin1 fib=6765 yaml=a: 1 json=[1] eval=3 Helper\nplugin2 fib=6765 yaml=a: 2 json=[2] eval=3 Helper')" ]
 
+      # A .NET program that embeds IronRuby the plain way - Ruby.CreateEngine() and nothing
+      # else - run from a directory holding only its build output, so the Ruby half of the
+      # core library (ruby4.rb and what it loads) can only come from inside
+      # IronRuby.Libraries.dll.  Its output is compared with CRuby 4.0.6's, checked in as
+      # Util/embed-test/checks.expected.
+      - name: Embedding host
+        working-directory: ironruby
+        run: Util/embed-test/run.sh
+
       - name: Bridge the bundled standard libraries
         working-directory: ironruby
         run: |

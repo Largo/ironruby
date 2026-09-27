@@ -152,11 +152,13 @@ namespace IronRuby.Runtime {
         /// Module#autoload, which the core library runs hundreds of times at startup.
         ///
         /// Returns false when there is no interpreted frame to read, in which case the caller falls
-        /// back to the stack walk.
+        /// back to the stack walk. <paramref name="calledFromCoreLibrary"/> then says whether the
+        /// frames it did find were all the core library's own (see IsInternalFile).
         /// </summary>
-        internal static bool TryGetInterpretedFrameLocation(out string file, out int line) {
+        internal static bool TryGetInterpretedFrameLocation(out string file, out int line, out bool calledFromCoreLibrary) {
             file = null;
             line = 0;
+            calledFromCoreLibrary = false;
 #if FEATURE_STACK_TRACE
             var frame = InterpretedFrame.CurrentFrame.Value;
             for (int depth = 0; frame != null && depth < MaxThreadBacktraceDepth; depth++, frame = frame.Parent) {
@@ -183,10 +185,12 @@ namespace IronRuby.Runtime {
                 // A frame of the Ruby half of the core library is reported at its caller's location,
                 // so it is not the answer either - keep walking out.
                 if (IsInternalFile(frameFile)) {
+                    calledFromCoreLibrary = true;
                     continue;
                 }
 
                 if (frameFile == null) {
+                    calledFromCoreLibrary = false;
                     return false;
                 }
 
