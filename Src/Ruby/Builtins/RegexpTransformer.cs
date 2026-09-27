@@ -25,6 +25,20 @@ using System.Collections.Generic;
 
 namespace IronRuby.Builtins {
     /// <summary>
+    /// A warning Onigmo gives about a pattern, as MRI prints it after "warning: ", and whether
+    /// it is given only when $VERBOSE is true (ruby -w).
+    /// </summary>
+    internal struct RegexpWarning {
+        public readonly string/*!*/ Message;
+        public readonly bool IsVerbose;
+
+        public RegexpWarning(string/*!*/ message, bool isVerbose) {
+            Message = message;
+            IsVerbose = isVerbose;
+        }
+    }
+
+    /// <summary>
     /// Converts a Ruby regexp pattern to a CLR pattern
     /// </summary>
     internal sealed class RegexpTransformer {
@@ -128,6 +142,8 @@ namespace IronRuby.Builtins {
             // /i and /x as the options give them, for \g<0>
             public bool RootIgnoreCase;
             public bool RootExtended;
+            // see IsMultiByte
+            public bool MultiByte;
         }
 
         private sealed class ExpansionTooLargeException : Exception {
@@ -173,15 +189,257 @@ namespace IronRuby.Builtins {
             public bool Extended;
         }
 
-        // Onigmo's warnings about a quantifier applied to a quantifier (regparse.c set_quantifier).
-        private List<string> _warnings;
+        #region Warnings
+
+        // The warnings Onigmo gives while parsing the pattern (regparse.c onig_syntax_warn and the
+        // warning macros around it), in the order it gives them.
+        private List<RegexpWarning> _warnings;
+
+        // "character class has duplicated range" is given once per pattern (warnings_flag).
+        private bool _duplicatedRangeWarned;
+
+        private void Warn(string/*!*/ message, bool verbose) {
+            if (_warnings == null) {
+                _warnings = new List<RegexpWarning>();
+            }
+            string pattern = _state.RootPattern ?? _rubyPattern;
+            bool extended = (_clrOptions & RegexOptions.IgnorePatternWhitespace) != 0;
+            _warnings.Add(new RegexpWarning(message + FormatPatternForWarning(PreprocessForWarning(pattern, extended), message.Length), verbose));
+        }
+
+        // WARN_BUFSIZE: onig_vsnprintf_with_pattern leaves the pattern out of a message it would not fit in
+        private const int WarningBufferSize = 256;
+
+        /// <summary>
+        /// The ": /pattern/" Onigmo appends to a warning (regerror.c onig_vsnprintf_with_pattern),
+        /// of the pattern as CRuby hands it over - \u escapes already turned into the characters,
+        /// or into \xHH below U+0080 (re.c rb_reg_preprocess) - with '/' escaped and other
+        /// unprintable ASCII as \xHH. Empty when the message and the pattern, each byte of it
+        /// counted four times, would not fit Onigmo's buffer.
+        /// </summary>
+        internal static string/*!*/ FormatPatternForWarning(string/*!*/ source, int messageLength) {
+            int bytes = Encoding.UTF8.GetByteCount(source);
+            if (messageLength + bytes * 4 + 4 >= WarningBufferSize) {
+                return String.Empty;
+            }
+
+            var sb = new StringBuilder(": /");
+            for (int i = 0; i < source.Length; i++) {
+                char c = source[i];
+                if (c >= 0x80) {
+                    sb.Append(c);
+                } else if (c == '\\') {
+                    sb.Append(c);
+                    if (i + 1 < source.Length) {
+                        sb.Append(source[++i]);
+                    }
+                } else if (c == '/') {
+                    sb.Append("\\/");
+                } else if (c < 0x20 || c == 0x7f) {
+                    sb.Append("\\x").Append(((int)c).ToString("X2"));
+                } else {
+                    sb.Append(c);
+                }
+            }
+            return sb.Append('/').ToString();
+        }
+
+        private sealed class PreprocessFrame {
+            public bool Extended;
+            public int Parens = 1;
+            public bool Scoped;
+            public PreprocessFrame Outer;
+        }
+
+        /// <summary>
+        /// The pattern as re.c rb_reg_preprocess hands it to Onigmo, which is what Onigmo's
+        /// warnings show: \uXXXX and \u{...} become the characters, or \xHH below U+0080; an ASCII
+        /// \xHH, \0 octal, \cX, \C-X and \M-X become \xHH with uppercase digits; (?#...) comments
+        /// go, and so do # comments under /x - (?x) and (?-x) switching it as the preprocessor
+        /// sees them (a (?x) inside a group lasts past the group but in a (?x:...) or (?-x:...)).
+        /// </summary>
+        private static string/*!*/ PreprocessForWarning(string/*!*/ pattern, bool extended) {
+            if (pattern.IndexOf('\\') < 0 && pattern.IndexOf('#') < 0) {
+                return pattern;
+            }
+
+            var frame = new PreprocessFrame { Extended = extended };
+            int inClass = 0;
+            var sb = new StringBuilder(pattern.Length);
+            for (int i = 0; i < pattern.Length; i++) {
+                char c = pattern[i];
+                if (c == '#' && frame.Extended && inClass == 0) {
+                    // a comment, its newline included
+                    while (i < pattern.Length && pattern[i] != '\n') {
+                        i++;
+                    }
+                    continue;
+                }
+                if (c == '[') {
+                    inClass++;
+                } else if (c == ']') {
+                    if (inClass > 0) {
+                        inClass--;
+                    }
+                } else if (c == ')' && inClass == 0 && frame.Scoped) {
+                    sb.Append(c);
+                    if (--frame.Parens == 0) {
+                        frame = frame.Outer;
+                    }
+                    continue;
+                } else if (c == '(' && inClass == 0) {
+                    if (i + 2 < pattern.Length && pattern[i + 1] == '?' && pattern[i + 2] == '#') {
+                        int close = i + 3;
+                        while (close < pattern.Length && pattern[close] != ')') {
+                            close += (pattern[close] == '\\') ? 2 : 1;
+                        }
+                        if (close < pattern.Length) {
+                            // (?#...) is dropped whole
+                            i = close;
+                            continue;
+                        }
+                    } else if (i + 1 < pattern.Length && pattern[i + 1] == '?') {
+                        if (frame.Scoped) {
+                            frame.Parens++;
+                        }
+                        // an option group that switches /x
+                        int local = 0;
+                        bool invert = false;
+                        for (int s = i + 2; s < pattern.Length; s++) {
+                            char o = pattern[s];
+                            if (o == 'x') {
+                                local = invert ? -1 : 1;
+                            } else if (o == '-') {
+                                invert = true;
+                            } else if (o == ':' || o == ')') {
+                                if (local != 0 && (local == 1) != frame.Extended) {
+                                    if (o == ':') {
+                                        frame = new PreprocessFrame { Extended = local == 1, Scoped = true, Outer = frame };
+                                    } else {
+                                        frame.Extended = local == 1;
+                                    }
+                                }
+                                break;
+                            } else if (o != 'i' && o != 'm' && o != 'a' && o != 'd' && o != 'u') {
+                                break;
+                            }
+                        }
+                    } else if (frame.Scoped) {
+                        frame.Parens++;
+                    }
+                }
+
+                if (c != '\\' || i + 1 == pattern.Length) {
+                    sb.Append(c);
+                    continue;
+                }
+
+                char e = pattern[i + 1];
+                int j = i + 2;
+                if (e == 'u') {
+                    var codes = new List<int>();
+                    if (j < pattern.Length && pattern[j] == '{') {
+                        j++;
+                        while (true) {
+                            int start = j, value = 0;
+                            while (j < pattern.Length && j - start < 6 && Tokenizer.ToDigit(pattern[j]) < 16) {
+                                value = value * 16 + Tokenizer.ToDigit(pattern[j++]);
+                            }
+                            if (j == start) {
+                                codes = null;
+                                break;
+                            }
+                            codes.Add(value);
+                            if (j < pattern.Length && pattern[j] == ' ') {
+                                j++;
+                            } else {
+                                break;
+                            }
+                        }
+                        if (codes == null || j >= pattern.Length || pattern[j] != '}') {
+                            codes = null;
+                        } else {
+                            j++;
+                        }
+                    } else {
+                        int value = 0, start = j;
+                        while (j < pattern.Length && j - start < 4 && Tokenizer.ToDigit(pattern[j]) < 16) {
+                            value = value * 16 + Tokenizer.ToDigit(pattern[j++]);
+                        }
+                        if (j - start == 4) {
+                            codes.Add(value);
+                        } else {
+                            codes = null;
+                        }
+                    }
+                    if (codes != null) {
+                        foreach (int code in codes) {
+                            if (code < 0x80) {
+                                sb.Append("\\x").Append(code.ToString("X2"));
+                            } else if (code <= 0x10ffff && (code < 0xd800 || code > 0xdfff)) {
+                                sb.Append(Char.ConvertFromUtf32(code));
+                            }
+                        }
+                        i = j - 1;
+                        continue;
+                    }
+                } else if (e == 'x' || e == '0') {
+                    int value = 0, start = j, max = (e == 'x') ? 2 : 2;
+                    int radix = (e == 'x') ? 16 : 8;
+                    while (j < pattern.Length && j - start < max && Tokenizer.ToDigit(pattern[j]) < radix) {
+                        value = value * radix + Tokenizer.ToDigit(pattern[j++]);
+                    }
+                    if ((e == '0' || j > start) && value < 0x80) {
+                        sb.Append("\\x").Append(value.ToString("X2"));
+                        i = j - 1;
+                        continue;
+                    }
+                } else if (e == 'c' && j < pattern.Length && pattern[j] < 0x80 && pattern[j] != '\\') {
+                    sb.Append("\\x").Append((pattern[j] & 0x9f).ToString("X2"));
+                    i = j;
+                    continue;
+                } else if (e == 'C' && j + 1 < pattern.Length && pattern[j] == '-' && pattern[j + 1] < 0x80 && pattern[j + 1] != '\\') {
+                    sb.Append("\\x").Append((pattern[j + 1] & 0x9f).ToString("X2"));
+                    i = j + 1;
+                    continue;
+                }
+                sb.Append(c).Append(e);
+                i++;
+            }
+            return sb.ToString();
+        }
+
+        // Letters Onigmo knows escaped outside a class (regparse.c fetch_token) and in one
+        // (fetch_token_in_cc), their own and those fetch_escaped_value knows. Any other stands for
+        // itself, with a warning under -w (UNKNOWN_ESC_WARN).
+        private const string KnownEscapeLetters = "wWbBsSdDhHAZzGxuokgQpPRXK" + "ntrfaevMCc";
+        private const string KnownClassEscapeLetters = "wWdDsShHpPxuo" + "ntrfabevMCc";
+
+        private void WarnUnknownEscape(int escape, bool inClass) {
+            if ((escape >= 'a' && escape <= 'z' || escape >= 'A' && escape <= 'Z') &&
+                (inClass ? KnownClassEscapeLetters : KnownEscapeLetters).IndexOf((char)escape) < 0) {
+                Warn("Unknown escape \\" + (char)escape + " is ignored", true);
+            }
+        }
+
+        /// <summary>A ']' outside a class stands for itself, with a warning unless it starts the pattern.</summary>
+        private void WarnCloseBracket(int index) {
+            if (index > 0) {
+                Warn("regular expression has ']' without escape", false);
+            }
+        }
 
         // The last quantifier as one of Onigmo's "popular" ones - ? * + ?? *? +? - or null.
         private string _lastQuantifierKind;
 
+        // Set by Parse at the end of a group's body: the kind of the quantifier the body is when
+        // it is one quantified entity, else null; kept by ParseGroup for (?:...) alone, which
+        // Onigmo reduces to its body.
+        private string _groupBodyQuantifierKind;
+
         private static readonly string[] PopularQuantifiers = { "?", "*", "+", "??", "*?", "+?" };
 
-        // ReduceTypeTable[inner, outer]: 0 as is, 1 redundant, otherwise the index into ReducedQuantifiers
+        // regparse.c ReduceTypeTable[inner, outer]: 0 as is, 1 redundant, otherwise the index into ReducedQuantifiers
         private static readonly int[,] ReduceTypeTable = {
             /* '?' '*' '+' '??' '*?' '+?'   outer / inner */
             { 1, 2, 2, 4, 3, 0 },  /* '?'  */
@@ -189,7 +447,7 @@ namespace IronRuby.Builtins {
             { 2, 2, 1, 0, 5, 1 },  /* '+'  */
             { 1, 3, 3, 1, 3, 3 },  /* '??' */
             { 1, 1, 1, 1, 1, 1 },  /* '*?' */
-            { 0, 6, 1, 3, 3, 1 },  /* '+?' */
+            { 0, 0, 0, 3, 3, 1 },  /* '+?' */
         };
 
         private static readonly string[] ReducedQuantifiers = { "", "", "*", "*?", "??", "+ and ??", "+? and ?" };
@@ -206,28 +464,74 @@ namespace IronRuby.Builtins {
                 return;
             }
 
-            if (_warnings == null) {
-                _warnings = new List<string>();
-            }
-            _warnings.Add(reduction == 1
+            Warn(reduction == 1
                 ? "regular expression has redundant nested repeat operator '" + inner + "'"
-                : "nested repeat operator '" + inner + "' and '" + outer + "' was replaced with '" + ReducedQuantifiers[reduction] + "' in regular expression"
+                : "nested repeat operator '" + inner + "' and '" + outer + "' was replaced with '" + ReducedQuantifiers[reduction] + "' in regular expression",
+                false
             );
         }
 
         /// <summary>
-        /// The warnings Onigmo gives while compiling the pattern, without the ": /pattern/" MRI
-        /// appends. Null if there are none or the pattern does not compile.
+        /// The warnings Onigmo gives while compiling the pattern with the given options, each with
+        /// the ": /pattern/" MRI appends. Null if there are none; those given before an error
+        /// when the pattern does not compile.
         /// </summary>
-        internal static List<string> GetWarnings(string/*!*/ rubyPattern) {
+        internal static List<RegexpWarning> GetWarnings(string/*!*/ rubyPattern, RubyRegexOptions options) {
             var transformer = new RegexpTransformer(rubyPattern);
+            transformer._clrOptions = RubyRegex.ToClrOptions(options);
+            transformer._state.MultiByte = IsMultiByte(rubyPattern, options);
             try {
                 transformer.Transform();
             } catch (Exception) {
-                return null;
+                // the warnings Onigmo gave before the error
             }
             return transformer._warnings;
         }
+
+        /// <summary>
+        /// Whether CRuby compiles the pattern in a multibyte encoding (UTF-8) rather than as
+        /// US-ASCII: a pattern that is all ASCII is US-ASCII, unless a \p{...} or a \u escape of
+        /// a non-ASCII character fixes its encoding. It changes which duplicated class members
+        /// Onigmo notices (see TrackClassMember).
+        /// </summary>
+        private static bool IsMultiByte(string/*!*/ pattern, RubyRegexOptions options) {
+            if ((options & RubyRegexOptions.UTF8) != 0) {
+                return true;
+            }
+            for (int i = 0; i < pattern.Length; i++) {
+                char c = pattern[i];
+                if (c >= 0x80) {
+                    return true;
+                }
+                if (c == '\\' && i + 1 < pattern.Length) {
+                    char e = pattern[i + 1];
+                    if (e == 'p' || e == 'P') {
+                        return true;
+                    }
+                    if (e == 'u') {
+                        // \u00e9 and \u{e9}: anything that is not a run of zeros and 0-7 first
+                        int j = i + 2;
+                        if (j < pattern.Length && pattern[j] == '{') {
+                            j++;
+                        }
+                        while (j < pattern.Length && pattern[j] == '0') {
+                            j++;
+                        }
+                        int k = j;
+                        while (k < pattern.Length && Tokenizer.ToDigit(pattern[k]) < 16) {
+                            k++;
+                        }
+                        if (k - j > 2 || k - j == 2 && pattern[j] >= '8') {
+                            return true;
+                        }
+                    }
+                    i++;
+                }
+            }
+            return false;
+        }
+
+        #endregion
 
         internal static string Transform(string/*!*/ rubyPattern, RubyRegexOptions options, out bool hasGAnchor) {
             return Transform(rubyPattern, options, out hasGAnchor, false);
@@ -249,9 +553,19 @@ namespace IronRuby.Builtins {
         /// is for a binary pattern, whose /i folds A-Z and a-z only.
         /// </summary>
         internal static string Transform(string/*!*/ rubyPattern, RubyRegexOptions options, out bool hasGAnchor, bool astralSafe, bool asciiOnlyFold) {
+            List<RegexpWarning> warnings;
+            return Transform(rubyPattern, options, out hasGAnchor, astralSafe, asciiOnlyFold, out warnings);
+        }
+
+        /// <summary>
+        /// <paramref name="warnings"/>: what Onigmo warns about the pattern (see GetWarnings), or null.
+        /// </summary>
+        internal static string Transform(string/*!*/ rubyPattern, RubyRegexOptions options, out bool hasGAnchor, bool astralSafe, bool asciiOnlyFold,
+            out List<RegexpWarning> warnings) {
             // TODO: surrogates (REXML uses this pattern)
             if (rubyPattern == "^[\t\n\r -\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF]*$") {
                 hasGAnchor = false;
+                warnings = null;
                 return "^(?:[\t\n\r -\uD7FF\uE000-\uFFFD]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$";
             }
             
@@ -259,9 +573,30 @@ namespace IronRuby.Builtins {
             transformer._clrOptions = RubyRegex.ToClrOptions(options);
             transformer._state.AstralSafe = astralSafe;
             transformer._state.AsciiOnlyFold = asciiOnlyFold;
-            var result = transformer.Transform();
+            transformer._state.MultiByte = IsMultiByte(rubyPattern, options);
+            string result;
+            try {
+                result = transformer.Transform();
+            } catch (RegexpError e) {
+                // Onigmo gives the warnings it has come across before the error
+                AttachWarnings(e, transformer._warnings);
+                throw;
+            }
             hasGAnchor = transformer._hasGAnchor;
+            warnings = transformer._warnings;
             return result;
+        }
+
+        private const string WarningsKey = "IronRuby.RegexpWarnings";
+
+        internal static void AttachWarnings(Exception/*!*/ error, List<RegexpWarning> warnings) {
+            if (warnings != null && !error.Data.Contains(WarningsKey)) {
+                error.Data[WarningsKey] = warnings;
+            }
+        }
+
+        internal static List<RegexpWarning> GetAttachedWarnings(Exception/*!*/ error) {
+            return error.Data[WarningsKey] as List<RegexpWarning>;
         }
 
         private RegexpTransformer(string/*!*/ rubyPattern) {
@@ -665,9 +1000,11 @@ namespace IronRuby.Builtins {
             for (int depth = DefaultMaxCallDepth; ; depth /= 2) {
                 bool astralSafe = _state.AstralSafe;
                 bool asciiOnlyFold = _state.AsciiOnlyFold;
+                bool multiByte = _state.MultiByte;
                 _state = new SharedState();
                 _state.AstralSafe = astralSafe;
                 _state.AsciiOnlyFold = asciiOnlyFold;
+                _state.MultiByte = multiByte;
                 _state.MaxCallDepth = depth;
                 // the pattern spells /i out itself
                 _state.ClrOptions = _clrOptions & ~RegexOptions.IgnoreCase;
@@ -694,6 +1031,7 @@ namespace IronRuby.Builtins {
                 _rightToLeftDepth = 0;
                 _hasGAnchor = false;
                 _warnings = null;
+                _duplicatedRangeWarned = false;
                 _backrefCount = 0;
                 _characterClassMode = CharacterClassMode.Default;
                 _dotAll = (_clrOptions & RegexOptions.Singleline) != 0;
@@ -737,6 +1075,12 @@ namespace IronRuby.Builtins {
             // Ruby allows a quantifier to be quantified again (a***, a+?*); .NET rejects that as a
             // nested quantifier, so the whole quantified entity has to be wrapped first.
             bool lastWasQuantifier = false;
+            // For Onigmo's nested-quantifier warnings: a (?:...) group whose body is a single
+            // quantified entity is that quantifier to Onigmo, so (?:a+)+ nests too - groupKind
+            // is its kind - and the entities of this body, whether it is one.
+            string groupKind = null;
+            int entities = 0;
+            bool alternation = false;
             int c;
             while (true) {
                 if (_extended && SkipExtendedSpace(true)) {
@@ -759,18 +1103,23 @@ namespace IronRuby.Builtins {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
+                        groupKind = null;
+                        entities++;
                         _literalRunLastNode = -1;
+                        _literalRunNodes = 1;
                         ParseEscape();
                         if (_literalRunLastNode >= 0) {
                             // a /i literal run: a quantifier applies to its last node
                             lastEntityIndex = _literalRunLastNode;
                         }
+                        entities += _literalRunNodes - 1;
                         break;
 
                     case '?':
                     case '*':
                     case '+': {
-                        string inner = lastWasQuantifier ? _lastQuantifierKind : null;
+                        string inner = lastWasQuantifier ? _lastQuantifierKind : groupKind;
+                        groupKind = null;
                         if (c != '?' && !lastWasQuantifier && Peek() != '+' &&
                             RewriteLoop(lastEntity, lastEntityIndex, c == '+' ? 1 : 0, -1, Peek() == '?')) {
                             _lastQuantifierKind = ((char)c).ToString() + (Peek() == '?' ? "?" : "");
@@ -802,7 +1151,8 @@ namespace IronRuby.Builtins {
 
                     case '{': {
                         bool isExactCount;
-                        string inner = lastWasQuantifier ? _lastQuantifierKind : null;
+                        string inner = lastWasQuantifier ? _lastQuantifierKind : groupKind;
+                        groupKind = null;
                         int start = _index;
                         int min, max, end;
                         if (!lastWasQuantifier && lastEntity != null && TryReadInterval(out min, out max, out end) &&
@@ -819,11 +1169,23 @@ namespace IronRuby.Builtins {
                             break;
                         }
                         if (ParseConstrainedQuantifier(lastWasQuantifier, lastEntityIndex, out isExactCount)) {
-                            // {0,1} is Onigmo's ?, the one interval that counts as a popular quantifier here
+                            // Onigmo tells the popular quantifiers by their counts (regparse.c
+                            // popular_quantifier_num): {0,1} and {,1} are ?, {0,} is *, {1,} is +
                             int next = Peek();
-                            string kind = (_rubyPattern.Substring(start, _index - start) == "0,1}")
-                                ? (next == '?' ? "??" : "?")
-                                : null;
+                            int intervalMin, intervalMax, intervalEnd;
+                            string kind = null;
+                            if (TryReadIntervalAt(start, out intervalMin, out intervalMax, out intervalEnd)) {
+                                if (intervalMin == 0 && intervalMax == 1) {
+                                    kind = "?";
+                                } else if (intervalMin == 0 && intervalMax < 0) {
+                                    kind = "*";
+                                } else if (intervalMin == 1 && intervalMax < 0) {
+                                    kind = "+";
+                                }
+                                if (kind != null && next == '?') {
+                                    kind += "?";
+                                }
+                            }
                             if (inner != null && kind != null) {
                                 CheckNestedQuantifier(inner, kind);
                             }
@@ -843,6 +1205,7 @@ namespace IronRuby.Builtins {
                     case '(': {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
+                        entities++;
                         lastEntity = new LoopBody {
                             GroupCountBefore = _groupCount,
                             BackrefCountBefore = _backrefCount,
@@ -853,7 +1216,10 @@ namespace IronRuby.Builtins {
                             Extended = _extended,
                         };
                         int entityStart = _index - 1;
+                        _groupBodyQuantifierKind = null;
                         ParseGroup();
+                        groupKind = _groupBodyQuantifierKind;
+                        _groupBodyQuantifierKind = null;
                         lastEntity.Source = _rubyPattern.Substring(entityStart, _index - entityStart);
                         lastEntity.GroupCountAfter = _groupCount;
                         if (lastEntity.GroupCountBefore == _groupCount ||
@@ -867,6 +1233,7 @@ namespace IronRuby.Builtins {
 
                     case ')':
                         if (isSubexpression) {
+                            _groupBodyQuantifierKind = (entities == 1 && !alternation) ? (lastWasQuantifier ? _lastQuantifierKind : groupKind) : null;
                             return;
                         } else {
                             throw MakeError("unmatched close parenthesis");
@@ -876,12 +1243,16 @@ namespace IronRuby.Builtins {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
+                        groupKind = null;
+                        entities++;
                         if (_ignoreCase) {
                             _literalRunLastNode = -1;
+                            _literalRunNodes = 1;
                             ParseFoldedCharacterClass();
                             if (_literalRunLastNode >= 0) {
                                 lastEntityIndex = _literalRunLastNode;
                             }
+                            entities += _literalRunNodes - 1;
                         } else {
                             bool topLevelPosixClass;
                             CharacterSet asc;
@@ -893,6 +1264,8 @@ namespace IronRuby.Builtins {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
+                        groupKind = null;
+                        entities++;
                         AppendAnyCharacter();
                         break;
 
@@ -901,6 +1274,8 @@ namespace IronRuby.Builtins {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
+                        groupKind = null;
+                        alternation = true;
                         break;
 
                     case '^':
@@ -911,6 +1286,8 @@ namespace IronRuby.Builtins {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
+                        groupKind = null;
+                        entities++;
                         _sb.Append("(?:\\A|(?<=\\n)(?!\\z))");
                         break;
 
@@ -918,12 +1295,19 @@ namespace IronRuby.Builtins {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
+                        groupKind = null;
+                        entities++;
+                        if (c == ']') {
+                            WarnCloseBracket(_index - 1);
+                        }
                         if (_ignoreCase) {
                             if (Char.IsHighSurrogate((char)c) && Peek() >= 0xdc00 && Peek() <= 0xdfff) {
                                 c = Char.ConvertToUtf32((char)c, (char)Read());
                             }
+                            _literalRunNodes = 1;
                             ParseLiteralRun(new List<int> { c }, false);
                             lastEntityIndex = _literalRunLastNode;
+                            entities += _literalRunNodes - 1;
                             break;
                         }
                         if (Char.IsHighSurrogate((char)c) && Peek() >= 0xdc00 && Peek() <= 0xdfff) {
@@ -1286,6 +1670,7 @@ namespace IronRuby.Builtins {
             int groupNumber = -1;
             string groupName = null;
             bool isLookbehind = false;
+            bool isPlainGroup = false;
             if (Read('?')) {
                 int c = Read();
                 if (c == '#') {
@@ -1297,17 +1682,24 @@ namespace IronRuby.Builtins {
                         if (c == ')') {
                             break;
                         }
+                        if (c == '\\') {
+                            // an escaped ')' does not end the comment (re.c rb_reg_preprocess)
+                            Read();
+                        }
                     }
                     return;
                 }
 
                 if (c == '~') {
                     ParseAbsentExpression();
+                    _groupBodyQuantifierKind = null;
                     return;
                 }
 
                 if (c == '-' || c == 'i' || c == 'm' || c == 'x' || c == 'a' || c == 'd' || c == 'u') {
+                    // (?i:...) is an option node to Onigmo, not its body
                     ParseGroupOptions(c);
+                    _groupBodyQuantifierKind = null;
                     return;
                 }
 
@@ -1318,6 +1710,7 @@ namespace IronRuby.Builtins {
                     case ':':
                         // non-captured group
                         Append(':');
+                        isPlainGroup = true;
                         break;
 
                     case '=':
@@ -1453,6 +1846,10 @@ namespace IronRuby.Builtins {
             if (isLookbehind) {
                 _lookbehindDepth--;
                 _rightToLeftDepth--;
+            }
+            if (!isPlainGroup) {
+                // only (?:...) is its body to Onigmo; a capture, a lookaround... is a node of its own
+                _groupBodyQuantifierKind = null;
             }
             _groupDepth--;
             _characterClassMode = savedMode;
@@ -1732,12 +2129,29 @@ namespace IronRuby.Builtins {
                 // \g<name>
                 // \g'name'
                 case 'g':
-                    ParseSubexpressionCall();
-                    break;
-                
                 case 'k':
-                    ParseBackreference();
+                    if (Peek() != '<' && Peek() != '\'') {
+                        // not a call or reference: Onigmo warns (unless the pattern ends here)
+                        // and goes on with the letter itself
+                        if (Peek() != -1) {
+                            Warn(escape == 'k' ? "invalid back reference" : "invalid subexp call", false);
+                        }
+                        AppendEscapedLiteral(escape);
+                    } else if (escape == 'k') {
+                        ParseBackreference();
+                    } else {
+                        ParseSubexpressionCall();
+                    }
                     break;
+
+                case 'p':
+                case 'P':
+                    if (Peek() != '{') {
+                        Warn("invalid Unicode Property \\" + (char)escape, false);
+                        AppendEscapedLiteral(escape);
+                        break;
+                    }
+                    goto default;
 
                 case 'X':
                     // An extended grapheme cluster, which .NET has no escape for. This covers what
@@ -1805,6 +2219,7 @@ namespace IronRuby.Builtins {
                         break;
                     }
 
+                    WarnUnknownEscape(escape, false);
                     var set = ParseCharacterEscape(escape);
                     if (_ignoreCase) {
                         if (set.IsSingleCharacter) {
@@ -2943,25 +3358,8 @@ namespace IronRuby.Builtins {
         private CharacterSet/*!*/ ParseCharacterGroup(bool nested, out bool posixClass, out CharacterSet asc) {
             Debug.Assert(_rubyPattern[_index - 1] == '[');
 
+            // a nested [:alnum:] is taken care of by ParseClassTerm
             posixClass = false;
-
-            // [:alnum:]
-            // [:^alnum:]
-            // ([^:alnum:] is not one: it is the class of anything but ':', 'a', 'l', 'n', 'u' and 'm')
-            if (nested) {
-                string posixName;
-                var parsed = ParsePosixCharacterClass(out posixName);
-                if (parsed != null) {
-                    posixClass = true;
-                    asc = null;
-                    if (_ignoreCase) {
-                        asc = (posixName == "word" || posixName == "ascii" || _characterClassMode == CharacterClassMode.Ascii)
-                            ? CharacterSet.Empty
-                            : parsed;
-                    }
-                    return parsed;
-                }
-            }
 
             bool negated;
             CharacterSet result;
@@ -2981,10 +3379,19 @@ namespace IronRuby.Builtins {
         /// </summary>
         private void ParseCharacterGroupBody(out bool negated, out CharacterSet body, out CharacterSet asc) {
             negated = Read('^');
+            if (Peek() == ']' && _rubyPattern.IndexOf(']', _index + 1) >= 0) {
+                // []a] and [^]a]: a ']' first is a member when another follows anywhere after it
+                // (regparse.c code_exist_check, which in effect sees escaped ones too)
+                Warn("character class has ']' without escape", false);
+                _literalCloseBracket = true;
+            }
             body = ParseCharacterGroupIntersections(out asc);
             Debug.Assert(Peek() == -1 || Peek() == ']');
             Read(']');
         }
+
+        // set when the ']' about to be read is a member of the class, not its end
+        private bool _literalCloseBracket;
 
         // 
         // intersection ::= intersection '&' '&' union
@@ -2994,10 +3401,10 @@ namespace IronRuby.Builtins {
             CharacterSet result = null;
             asc = null;
             int c;
-            while ((c = Peek()) != -1 && c != ']') {
+            while ((c = Peek()) != -1 && (c != ']' || _literalCloseBracket)) {
                 // eats &&
                 CharacterSet setAsc;
-                var set = ParseCharacterGroupUnion(out setAsc);
+                var set = ParseCharacterGroupUnion(out setAsc, result != null);
 
                 // result = result and set
                 if (setAsc != null) {
@@ -3013,6 +3420,18 @@ namespace IronRuby.Builtins {
             return result;
         }
 
+        /// <summary>What a term of a class is, as far as ranges and duplicate warnings go.</summary>
+        private enum ClassTerm {
+            // a character: [a], [\n], [\u3042]
+            Value,
+            // \w \d \s \h and their negations, \p{...}, [:alpha:]
+            Type,
+            // the same, but one Onigmo adds as an ASCII-only work class (see TrackClassMember)
+            AsciiRangeType,
+            // [[a-z]]
+            Nested,
+        }
+
         //
         // union ::= union term
         //         | term
@@ -3025,20 +3444,48 @@ namespace IronRuby.Builtins {
         //
         // posix_character_class ::= '[' negation_opt ':' posix_character_class_name ':' ']' 
         //
-        private CharacterSet ParseCharacterGroupUnion(out CharacterSet asc) {
+        // <paramref name="afterAnd"/>: the union follows a '&&'.
+        //
+        private CharacterSet ParseCharacterGroupUnion(out CharacterSet asc, bool afterAnd) {
             CharacterSet result = CharacterSet.Empty;
             asc = _ignoreCase ? CharacterSet.Empty : null;
 
             // \u{1 2 3} produces multiple characters, the first and the last might be range bounds:
             IEnumerator<int> codepoints = null;
 
+            // What Onigmo's parse_char_class has added to this operand so far, for its duplicate
+            // warning; and the character it has read but not yet added (it adds a character when
+            // the next term comes, as that might make it the start of a range).
+            var tracker = new ClassTracker();
+
+            // whether the last term was a range (Onigmo's CCS_COMPLETE): a '-' after it is a
+            // member, with a warning unless the class ends there
+            bool afterRange = false;
+            bool atStart = true;
+
             while (true) {
+                if (codepoints == null && Peek() == '-' && (atStart || afterRange)) {
+                    int next = Peek(1);
+                    if (atStart) {
+                        // [-a] is fine, [--a] and [a&&-b] are not
+                        if (next == '-' || afterAnd) {
+                            Warn("character class has '-' without escape", false);
+                        }
+                    } else if (next != ']') {
+                        // [a-b-c] and [a-b-&&c], but not [a-b-]
+                        Warn("character class has '-' without escape", false);
+                    }
+                }
+                atStart = false;
+
                 bool mayStartRange;
                 CharacterSet setAsc;
-                var set = ParseCharacter(ref codepoints, out mayStartRange, out setAsc);
+                ClassTerm kind;
+                var set = ParseCharacter(ref codepoints, out mayStartRange, out setAsc, out kind);
                 if (set == null) {
                     break;
                 }
+                afterRange = false;
 
                 if (codepoints == null && Read('-')) {
                     // A '-' straight after a nested character class is a literal member of the
@@ -3046,23 +3493,37 @@ namespace IronRuby.Builtins {
                     // kramdown's autolink pattern, as alnum plus '-', '_' and '.'. (A '-' after
                     // \p{...} is an error there, and still is below: mayStartRange is false only
                     // for the nested-class case.)
+                    var dash = CharacterSet.MakeCharacter('-', @"\-");
                     if (!mayStartRange) {
-                        result = result.Union(set).Union(CharacterSet.MakeCharacter('-', @"\-"));
+                        TrackClassMember(tracker, set, kind);
+                        TrackClassMember(tracker, dash, ClassTerm.Value);
+                        result = result.Union(set).Union(dash);
                         if (asc != null) {
-                            asc = asc.Union(setAsc).Union(CharacterSet.MakeCharacter('-', @"\-"));
+                            asc = asc.Union(setAsc).Union(dash);
                         }
                         continue;
                     }
 
                     // [a-]
                     // [a-&&b]
+                    if (codepoints == null && Peek() == '-' && kind == ClassTerm.Value) {
+                        // [!--x]: the range ends at '-' ([\w--] is an error before it gets here)
+                        Warn("character class has '-' without escape", false);
+                    }
                     bool mayEndRange;
                     CharacterSet rangeEndAsc;
-                    var rangeEnd = ParseCharacter(ref codepoints, out mayEndRange, out rangeEndAsc);
+                    ClassTerm endKind;
+                    var rangeEnd = ParseCharacter(ref codepoints, out mayEndRange, out rangeEndAsc, out endKind);
                     if (rangeEnd == null) {
-                        result = result.Union(set).Union(CharacterSet.MakeCharacter('-', @"\-"));
+                        if (Peek() != ']') {
+                            // the '&&' has been read
+                            Warn("character class has '-' without escape", false);
+                        }
+                        TrackClassMember(tracker, set, kind);
+                        TrackClassMember(tracker, dash, ClassTerm.Value);
+                        result = result.Union(set).Union(dash);
                         if (asc != null) {
-                            asc = asc.Union(setAsc).Union(CharacterSet.MakeCharacter('-', @"\-"));
+                            asc = asc.Union(setAsc).Union(dash);
                         }
                         break;
                     }
@@ -3086,9 +3547,15 @@ namespace IronRuby.Builtins {
 
                     // A range reaching past U+FFFF has non-BMP members, which CharacterSet emits
                     // as surrogate pairs. ActionView's token pattern is one of these:
-                    // [0-9A-Za-z_\u0080-\u{10ffff}-].
+                    // [0-9A-Za-z_ and U+0080 to U+10FFFF, then '-'].
                     set = CharacterSet.MakeRange(low, high, (high < 0x10000) ? set.Text + "-" + rangeEnd.Text : null);
                     setAsc = set;
+                    // the character before it is added now, the range right away
+                    TrackClassMember(tracker, null, ClassTerm.Value);
+                    TrackRange(tracker, set);
+                    afterRange = true;
+                } else {
+                    TrackClassMember(tracker, set, kind);
                 }
 
                 result = result.Union(set);
@@ -3096,23 +3563,91 @@ namespace IronRuby.Builtins {
                     asc = asc.Union(setAsc);
                 }
             }
+            TrackClassMember(tracker, null, ClassTerm.Value);
             return result;
+        }
+
+        private sealed class ClassTracker {
+            public int[] Members = CodePointRanges.Empty;
+            public CharacterSet Pending;
+        }
+
+        private static readonly int[] _nonAsciiRange = new int[] { 0x80, CodePointRanges.MaxCodePoint };
+
+        /// <summary>
+        /// Follows what Onigmo's parse_char_class adds to a class operand, for its warning
+        /// "character class has duplicated range" (regparse.c CC_DUP_WARN, -w only, once per
+        /// pattern): a member added again, except where the class is merged by or_cclass - a
+        /// nested class, or \w \d \s \h and (?a)'s POSIX brackets, which it builds on the side -
+        /// whose ASCII part is a bitset merged unchecked. A pattern all ASCII is US-ASCII to
+        /// CRuby, a single-byte encoding: all of it is bitset there, and those two never warn.
+        /// A character is added when the term after it comes (<paramref name="set"/> null: the
+        /// end of the operand, or a range it started); <paramref name="set"/> is the next term.
+        /// </summary>
+        private void TrackClassMember(ClassTracker/*!*/ tracker, CharacterSet set, ClassTerm kind) {
+            if (set != null && kind != ClassTerm.Value) {
+                // a type is added before the pending character, a nested class leaves it pending
+                int[] members = set.GetMembers();
+                if (kind == ClassTerm.Type || kind == ClassTerm.AsciiRangeType && !_state.MultiByte) {
+                    CheckDuplicate(tracker, members);
+                } else if (_state.MultiByte) {
+                    // merged by or_cclass: only the part that is not in the bitset is checked
+                    CheckDuplicate(tracker, CodePointRanges.Intersect(members, _nonAsciiRange));
+                }
+                tracker.Members = CodePointRanges.Union(tracker.Members, members);
+                if (kind == ClassTerm.Nested) {
+                    return;
+                }
+            }
+
+            if (tracker.Pending != null) {
+                int[] members = tracker.Pending.GetMembers();
+                CheckDuplicate(tracker, members);
+                tracker.Members = CodePointRanges.Union(tracker.Members, members);
+                tracker.Pending = null;
+            }
+            if (set != null && kind == ClassTerm.Value) {
+                tracker.Pending = set;
+            }
+        }
+
+        private void TrackRange(ClassTracker/*!*/ tracker, CharacterSet/*!*/ range) {
+            // the range's start was the pending character, now part of the range
+            int[] members = range.GetMembers();
+            CheckDuplicate(tracker, members);
+            tracker.Members = CodePointRanges.Union(tracker.Members, members);
+        }
+
+        private void CheckDuplicate(ClassTracker/*!*/ tracker, int[]/*!*/ members) {
+            if (_duplicatedRangeWarned || tracker.Members.Length == 0 || members.Length == 0) {
+                return;
+            }
+            int[] overlap = CodePointRanges.Intersect(tracker.Members, members);
+            if (!_state.MultiByte) {
+                // US-ASCII: what the bitset holds
+                overlap = CodePointRanges.Intersect(overlap, _asciiRange);
+            }
+            if (overlap.Length != 0) {
+                _duplicatedRangeWarned = true;
+                Warn("character class has duplicated range", true);
+            }
         }
 
         /// <summary>
         /// One term of a class; while /i is in effect <paramref name="asc"/> is the term's part of
         /// the class's companion for case folding (see ParseCharacterGroup), else null.
         /// </summary>
-        private CharacterSet ParseCharacter(ref IEnumerator<int> codepoints, out bool mayStartRange, out CharacterSet asc) {
+        private CharacterSet ParseCharacter(ref IEnumerator<int> codepoints, out bool mayStartRange, out CharacterSet asc, out ClassTerm kind) {
             asc = null;
-            var result = ParseClassTerm(ref codepoints, out mayStartRange, ref asc);
+            var result = ParseClassTerm(ref codepoints, out mayStartRange, ref asc, out kind);
             if (_ignoreCase && asc == null) {
                 asc = result;
             }
             return result;
         }
 
-        private CharacterSet ParseClassTerm(ref IEnumerator<int> codepoints, out bool mayStartRange, ref CharacterSet asc) {
+        private CharacterSet ParseClassTerm(ref IEnumerator<int> codepoints, out bool mayStartRange, ref CharacterSet asc, out ClassTerm kind) {
+            kind = ClassTerm.Value;
             if (codepoints != null) {
                 mayStartRange = true;
                 int current = codepoints.Current;
@@ -3128,6 +3663,11 @@ namespace IronRuby.Builtins {
                     throw MakeError("premature end of char-class");
 
                 case ']':
+                    if (_literalCloseBracket) {
+                        _literalCloseBracket = false;
+                        mayStartRange = true;
+                        return CharacterSet.MakeCharacter(']', @"\]");
+                    }
                     Back();
                     mayStartRange = false;
                     return null;
@@ -3141,6 +3681,7 @@ namespace IronRuby.Builtins {
 
                 case '\\':
                     int escape = Read();
+                    mayStartRange = true;
                     if (escape == 'u') {
                         int codepoint;
                         if (Peek() == '{') {
@@ -3155,31 +3696,65 @@ namespace IronRuby.Builtins {
                         } else {
                             codepoint = ParseUnicodeEscape();
                         }
-                        mayStartRange = true;
                         return MakeCodePointSet(codepoint);
-                    } else {
-                        mayStartRange = true;
-                        var set = ParseCharacterEscape(escape);
-                        if (_ignoreCase && (escape == 'w' || escape == 'W' || (escape == 'p' || escape == 'P') && _lastPropertyIsAscii)) {
-                            // not seen by Onigmo's case folding (ONIGENC_CTYPE_WORD and _ASCII)
-                            asc = CharacterSet.Empty;
-                        }
-                        return set;
                     }
+
+                    if ((escape == 'p' || escape == 'P') && Peek() != '{') {
+                        // the letter itself (at the end of the pattern the class is unterminated anyway)
+                        if (Peek() != -1) {
+                            Warn("invalid Unicode Property \\" + (char)escape, false);
+                        }
+                        return CharacterSet.MakeCharacter(escape, ((char)escape).ToString());
+                    }
+
+                    WarnUnknownEscape(escape, true);
+                    var set = ParseCharacterEscape(escape);
+                    switch (escape) {
+                        case 'w': case 'W': case 'd': case 'D': case 's': case 'S': case 'h': case 'H':
+                            kind = (_characterClassMode == CharacterClassMode.Unicode) ? ClassTerm.Type : ClassTerm.AsciiRangeType;
+                            break;
+                        case 'p': case 'P':
+                            kind = ClassTerm.Type;
+                            break;
+                    }
+                    if (_ignoreCase && (escape == 'w' || escape == 'W' || (escape == 'p' || escape == 'P') && _lastPropertyIsAscii)) {
+                        // not seen by Onigmo's case folding (ONIGENC_CTYPE_WORD and _ASCII)
+                        asc = CharacterSet.Empty;
+                    }
+                    return set;
 
                 case '[': {
                     // A POSIX class - [:alnum:] - may not be a range bound, and MRI says so;
                     // a nested class - [[:alnum:]] or [a-b] - may not either, but there MRI
                     // reads the '-' after it as an ordinary member instead of complaining.
                     // mayStartRange tells the two apart for the caller.
+                    if (Peek() == ':' && HasPosixBracketEnd(_index + 1)) {
+                        string posixName;
+                        var posix = ParsePosixCharacterClass(out posixName);
+                        if (posix == null) {
+                            // not a POSIX bracket after all: the '[' is a member
+                            Warn("character class has '[' without escape", false);
+                            mayStartRange = true;
+                            return CharacterSet.MakeCharacter('[', @"\[");
+                        }
+                        mayStartRange = true;
+                        kind = (_characterClassMode == CharacterClassMode.Ascii) ? ClassTerm.AsciiRangeType : ClassTerm.Type;
+                        if (_ignoreCase) {
+                            asc = (posixName == "word" || posixName == "ascii" || _characterClassMode == CharacterClassMode.Ascii)
+                                ? CharacterSet.Empty
+                                : posix;
+                        }
+                        return posix;
+                    }
                     bool posixClass;
                     var group = ParseCharacterGroup(true, out posixClass, out asc);
-                    mayStartRange = posixClass;
+                    mayStartRange = false;
+                    kind = ClassTerm.Nested;
                     return group;
                 }
 
                 case '-':
-                    // warning: character class has '-' without escape
+                    // [--x]: see ParseCharacterGroupUnion
                     mayStartRange = true;
                     return CharacterSet.MakeCharacter('-', @"\-");
 
@@ -3191,6 +3766,28 @@ namespace IronRuby.Builtins {
                     }
                     return CharacterSet.MakeCharacter(c, ((char)c).ToString());
             }
+        }
+
+        /// <summary>
+        /// Whether a [: in a class starts a POSIX bracket to Onigmo: a ":]" comes before the first
+        /// ']' that is not escaped (regparse.c str_exist_check_with_esc); otherwise the '[' opens
+        /// a nested class. <paramref name="i"/> is just past the ':'.
+        /// </summary>
+        private bool HasPosixBracketEnd(int i) {
+            bool escaped = false;
+            for (; i < _rubyPattern.Length; i++) {
+                char c = _rubyPattern[i];
+                if (escaped) {
+                    escaped = false;
+                } else if (c == ':' && i + 1 < _rubyPattern.Length && _rubyPattern[i + 1] == ']') {
+                    return true;
+                } else if (c == ']') {
+                    return false;
+                } else if (c == '\\') {
+                    escaped = true;
+                }
+            }
+            return false;
         }
 
         //
@@ -3248,42 +3845,58 @@ namespace IronRuby.Builtins {
         // whether the last \p{...} parsed was \p{ASCII}
         private bool _lastPropertyIsAscii;
 
-        // [:xxx:] in character class
-        // [^:xxx:] in character class
-        private CharacterSet ParsePosixCharacterClass(out string name) {
-            name = null;
-            int i = 0;
-            if (Peek(i) == ':') {
-                i++;
-            } else {
-                return null;
-            }
+        // Onigmo's POSIX bracket names, in the order it tries them as prefixes
+        private static readonly string[] _posixBracketNames = {
+            "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit", "ascii", "word",
+        };
 
+        /// <summary>
+        /// [:xxx:] or [:^xxx:] in a class, the '[' read and a ":]" known to follow before any ']'
+        /// (see HasPosixBracketEnd) - regparse.c parse_posix_bracket. Null when it is no POSIX
+        /// bracket after all, nothing consumed then; an error for [:foo:], a name Onigmo does not know.
+        /// </summary>
+        private CharacterSet ParsePosixCharacterClass(out string name) {
+            Debug.Assert(Peek() == ':');
+            name = null;
+            int i = _index + 1;
             bool positive = true;
-            if (Peek(i) == '^') {
+            if (i < _rubyPattern.Length && _rubyPattern[i] == '^') {
                 positive = false;
                 i++;
             }
 
-            int start = _index + i;
+            // POSIX_BRACKET_NAME_MIN_LEN + 3
+            if (_rubyPattern.Length - i >= 7) {
+                foreach (string candidate in _posixBracketNames) {
+                    if (String.CompareOrdinal(_rubyPattern, i, candidate, 0, candidate.Length) == 0) {
+                        int end = i + candidate.Length;
+                        if (end + 1 >= _rubyPattern.Length || _rubyPattern[end] != ':' || _rubyPattern[end + 1] != ']') {
+                            throw MakeError("invalid POSIX bracket type");
+                        }
+                        name = candidate;
+                        _index = end + 2;
+                        return MakePosixCharacterClass(UnicodeProperties.FindPosix(candidate), positive);
+                    }
+                }
+            }
 
-            int c;
-            while ((c = Peek(i)) != ':' && c != -1) {
+            // not a name: an error if what follows looks like one ([:foo:]), else a plain '['
+            // (POSIX_BRACKET_CHECK_LIMIT_LENGTH)
+            int count = 0;
+            int c = -1;
+            while (i < _rubyPattern.Length && (c = _rubyPattern[i]) != ':' && c != ']') {
                 i++;
+                if (++count > 20) {
+                    break;
+                }
             }
-
-            if (c == -1 || Peek(i + 1) != ']') {
-                return null;
+            if (c == ':' && i < _rubyPattern.Length) {
+                i++;
+                if (i < _rubyPattern.Length && _rubyPattern[i] == ']') {
+                    throw MakeError("invalid POSIX bracket type");
+                }
             }
-
-            name = _rubyPattern.Substring(start, _index + i - start);
-            _index += i + 2;
-
-            int table = UnicodeProperties.FindPosix(name);
-            if (table < 0) {
-                throw MakeError("invalid POSIX bracket type");
-            }
-            return MakePosixCharacterClass(table, positive);
+            return null;
         }
 
         private static readonly int[] _asciiRange = new int[] { 0, 0x7f };
@@ -3323,8 +3936,10 @@ namespace IronRuby.Builtins {
         //
 
         // Set by the methods that emit a /i literal: where in _sb the last string node they
-        // emitted starts, the one a quantifier after them applies to; -1 when none was.
+        // emitted starts, the one a quantifier after them applies to; -1 when none was. And how
+        // many nodes they emitted (see Parse's entities).
         private int _literalRunLastNode = -1;
+        private int _literalRunNodes;
 
         private void AppendOctalEscape(int code) {
             if (_ignoreCase) {
@@ -3332,6 +3947,15 @@ namespace IronRuby.Builtins {
                 ParseLiteralRun(new List<int> { code }, true);
             } else {
                 AppendEscaped(code);
+            }
+        }
+
+        /// <summary>An escaped character that stands for itself (\k not followed by a name, \pa).</summary>
+        private void AppendEscapedLiteral(int c) {
+            if (_ignoreCase) {
+                ParseLiteralRun(new List<int> { c }, false);
+            } else {
+                AppendEscaped(c);
             }
         }
 
@@ -3348,6 +3972,7 @@ namespace IronRuby.Builtins {
 
             var codepoints = new List<int>(ParseUnicodeEscapeList());
             var pending = new List<int>();
+            int nodes = 0;
             for (int i = 0; i < codepoints.Count; i++) {
                 int codepoint = codepoints[i];
                 if (codepoint >= 0xd800 && codepoint <= 0xdfff || codepoint > 0x10ffff) {
@@ -3361,12 +3986,16 @@ namespace IronRuby.Builtins {
                     _literalRunLastNode = _sb.Length;
                     EmitFoldedString(pending.ToArray(), 0, pending.Count, false);
                     pending.Clear();
+                    nodes++;
                 }
                 _literalRunLastNode = _sb.Length;
                 EmitFoldedString(new[] { codepoint }, 0, 1, i == codepoints.Count - 1 && IsQuantifierAhead());
+                nodes++;
             }
+            _literalRunNodes = nodes;
             if (pending.Count != 0) {
                 ParseLiteralRun(pending, false);
+                _literalRunNodes += nodes;
             }
         }
 
@@ -3397,11 +4026,13 @@ namespace IronRuby.Builtins {
                 if (!TryEmitRepeatedString(text[text.Length - 1])) {
                     EmitFoldedString(text, text.Length - 1, text.Length, true);
                 }
+                _literalRunNodes = 2;
             } else {
                 _literalRunLastNode = _sb.Length;
                 if (!quantified || text.Length != 1 || !TryEmitRepeatedString(text[0])) {
                     EmitFoldedString(text, 0, text.Length, quantified);
                 }
+                _literalRunNodes = 1;
             }
         }
 
@@ -3411,7 +4042,7 @@ namespace IronRuby.Builtins {
         /// <summary>
         /// A character compared folded with a count {n,m} after it, n at least 2: Onigmo turns
         /// the n it must match into one string of n copies (regcomp.c setup_tree, "expand
-        /// string"), compared folded as a whole - so s{2}/i matches "ß" - followed by the
+        /// string"), compared folded as a whole - so s{2}/i matches "\u00df" - followed by the
         /// character for the rest of the count. Consumes the count (and a lazy '?') when so.
         /// </summary>
         private bool TryEmitRepeatedString(int c) {
@@ -3556,6 +4187,7 @@ namespace IronRuby.Builtins {
                                 return false;
                             }
                             // an escaped character that means itself
+                            WarnUnknownEscape(escape, false);
                             Skip(2);
                             if (Char.IsHighSurrogate((char)escape) && Peek() >= 0xdc00 && Peek() <= 0xdfff) {
                                 escape = Char.ConvertToUtf32((char)escape, (char)Read());
@@ -3566,6 +4198,9 @@ namespace IronRuby.Builtins {
                 }
             }
 
+            if (c == ']') {
+                WarnCloseBracket(_index);
+            }
             Skip();
             if (Char.IsHighSurrogate((char)c) && Peek() >= 0xdc00 && Peek() <= 0xdfff) {
                 c = Char.ConvertToUtf32((char)c, (char)Read());

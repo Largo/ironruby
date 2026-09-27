@@ -495,12 +495,12 @@ namespace IronRuby.Prism {
                     return StatementsAsExpression(embedded.Statements, span);
 
                 case Pm.RegularExpressionNode regex:
-                    WarnRegexp(regex.Unescaped, span);
+                    WarnRegexp(regex.Unescaped, RegexOptions(regex), span);
                     return new RegularExpression(
                         new List<Expression> { new StringLiteral(LiteralValue(regex.Unescaped, _encoding), _encoding, span) },
                         RegexOptions(regex), false, span);
                 case Pm.MatchLastLineNode matchLast:
-                    WarnRegexp(matchLast.Unescaped, span);
+                    WarnRegexp(matchLast.Unescaped, RegexOptions(matchLast), span);
                     return new RegularExpression(
                         new List<Expression> { new StringLiteral(LiteralValue(matchLast.Unescaped, _encoding), _encoding, span) },
                         RegexOptions(matchLast), true, span);
@@ -964,16 +964,19 @@ namespace IronRuby.Prism {
         /// <summary>
         /// MRI compiles a regexp literal along with the code around it, so Onigmo's warnings about
         /// the pattern come when the file is compiled, whether or not the literal is ever reached.
+        /// (One with interpolation is compiled, and warned about, each time it is evaluated: see
+        /// RubyOps.ReportRegexpWarnings.)
         /// </summary>
-        private void WarnRegexp(byte[]/*!*/ pattern, SourceSpan span) {
+        private void WarnRegexp(byte[]/*!*/ pattern, RubyRegexOptions options, SourceSpan span) {
             if (_errorSink == null || _sourceUnit == null) {
                 return;
             }
             string text = System.Text.Encoding.UTF8.GetString(pattern);
-            var warnings = RegexpTransformer.GetWarnings(text);
+            var warnings = RegexpTransformer.GetWarnings(text, options);
             if (warnings != null) {
                 foreach (var warning in warnings) {
-                    _errorSink.Add(_sourceUnit, warning + ": /" + text + "/", span, Errors.RuntimeWarning, Severity.Warning);
+                    _errorSink.Add(_sourceUnit, warning.Message, span,
+                        warning.IsVerbose ? Errors.RuntimeVerboseWarning : Errors.RuntimeWarning, Severity.Warning);
                 }
             }
         }

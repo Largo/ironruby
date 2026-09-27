@@ -97,7 +97,16 @@ namespace IronRuby.Builtins {
             [DefaultProtocol, NotNull]MutableString/*!*/ pattern, [Optional]object options, [DefaultProtocol, Optional]MutableString encoding) {
 
             double? timeout = TakeTimeout(self.Context, ref options);
-            return new RubyRegex(pattern, MakeOptions(self.Context, options, encoding)) { Timeout = timeout };
+            RubyRegex result;
+            try {
+                result = new RubyRegex(pattern, MakeOptions(self.Context, options, encoding)) { Timeout = timeout };
+            } catch (RegexpError e) {
+                RubyRegex.ReportWarnings(self.Context, e);
+                throw;
+            }
+            // Onigmo's warnings about the pattern, from where Regexp.new was called
+            result.ReportWarnings(self.Context);
+            return result;
         }
 
         [RubyMethod("compile", RubyMethodAttributes.PublicSingleton)]
@@ -738,7 +747,10 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            return new RubyRegex(result, RubyRegexOptions.NONE);
+            var union = new RubyRegex(result, RubyRegexOptions.NONE);
+            // the parts are compiled again, as one pattern, and warned about as such
+            union.ReportWarnings(stringCast.Context);
+            return union;
         }
 
         /// <summary>

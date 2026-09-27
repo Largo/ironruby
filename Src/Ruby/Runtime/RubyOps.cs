@@ -2291,6 +2291,17 @@ namespace IronRuby.Runtime {
             return CreateRegexWorker(options, regexpCache, false, createRegex);
         }
 
+        /// <summary>
+        /// A regexp literal with interpolation is compiled when it is evaluated - every time, but
+        /// once with /o - and MRI warns about its pattern then, from the literal's line. (One
+        /// without interpolation is warned about when the file is compiled.)
+        /// </summary>
+        [Emitted]
+        public static RubyRegex/*!*/ ReportRegexpWarnings(RubyRegex/*!*/ regex, RubyScope/*!*/ scope, string path, int line) {
+            regex.ReportWarnings(scope.RubyContext, path, line);
+            return regex;
+        }
+
         #endregion
 
         #region CreateMutableString

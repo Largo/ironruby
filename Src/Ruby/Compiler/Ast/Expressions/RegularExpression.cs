@@ -76,10 +76,13 @@ namespace IronRuby.Compiler.Ast {
 
 
         MSA.Expression/*!*/ StringConstructor.IFactory.CreateExpressionN(AstGenerator/*!*/ gen, IEnumerable<MSA.Expression>/*!*/ args) {
-            return Methods.CreateRegex("N").OpCall(
-                Ast.NewArrayInit(typeof(MutableString), args),
-                AstUtils.Constant(_options), 
-                AstUtils.Constant(new StrongBox<RubyRegex>(null))
+            return Methods.ReportRegexpWarnings.OpCall(
+                Methods.CreateRegex("N").OpCall(
+                    Ast.NewArrayInit(typeof(MutableString), args),
+                    AstUtils.Constant(_options), 
+                    AstUtils.Constant(new StrongBox<RubyRegex>(null))
+                ),
+                gen.CurrentScopeVariable, gen.SourcePathConstant, AstUtils.Constant(Location.Start.Line)
             );
         }
 
@@ -88,7 +91,9 @@ namespace IronRuby.Compiler.Ast {
             args.Add(gen.Encoding.Expression);
             args.Add(AstUtils.Constant(_options));
             args.Add(AstUtils.Constant(new StrongBox<RubyRegex>(null)));
-            return Methods.CreateRegex(suffix).OpCall(args);
+            // interpolated, so compiled - and warned about, from the literal's line - at run time
+            return Methods.ReportRegexpWarnings.OpCall(Methods.CreateRegex(suffix).OpCall(args),
+                gen.CurrentScopeVariable, gen.SourcePathConstant, AstUtils.Constant(Location.Start.Line));
         }
 
         internal override Expression/*!*/ ToCondition(LexicalScope/*!*/ currentScope) {

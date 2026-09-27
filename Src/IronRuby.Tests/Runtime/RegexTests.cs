@@ -193,12 +193,13 @@ puts(/b#{/a/}/)
             TestCorrectPatternTranslation("(?<name>a)", "(?<name>a)");
             TestCorrectPatternTranslation("(?:a)", "(?:a)");
             TestCorrectPatternTranslation("(?:a)", "(?:a)");
-            TestCorrectPatternTranslation("(?mix-mix)", "(?six-six)");
-            TestCorrectPatternTranslation("(?mix-mix:)", "(?six-six:)");
-            TestCorrectPatternTranslation("(?mix-mix:a)", "(?six-six:a)");
-            TestCorrectPatternTranslation("(?-mix:a)", "(?-six:a)");
+            // i never reaches .NET: the translation spells the case folding out (see RegexpTransformer._ignoreCase)
+            TestCorrectPatternTranslation("(?mix-mix)", "(?sx-sx)");
+            TestCorrectPatternTranslation("(?mix-mix:)", "(?sx-sx:)");
+            TestCorrectPatternTranslation("(?mix-mix:a)", "(?sx-sx:a)");
+            TestCorrectPatternTranslation("(?-mix:a)", "(?-sx:a)");
             TestCorrectPatternTranslation("(?m:a)", "(?s:a)");
-            TestCorrectPatternTranslation("(?mi:a)", "(?si:a)");
+            TestCorrectPatternTranslation("(?mi:a)", "(?s:[Aa])");
             TestCorrectPatternTranslation("(?m)", "(?s)");
             // In Ruby "name1-name2" is just a group name (CRuby: names => ["name2", "name1-name2"]),
             // not a .NET balancing group, so it is given a .NET-safe name.

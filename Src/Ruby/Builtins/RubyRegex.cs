@@ -164,7 +164,63 @@ namespace IronRuby.Builtins {
                 _pattern = pattern.PrepareForCharacterRead().Clone().Freeze();
             }
             
-            TransformPattern(encoding, options & RubyRegexOptions.EncodingMask);
+            _collectWarnings = true;
+            try {
+                TransformPattern(encoding, options & RubyRegexOptions.EncodingMask);
+            } finally {
+                _collectWarnings = false;
+            }
+        }
+
+        // Onigmo's warnings about the pattern, from compiling it on construction, until whoever
+        // constructed it reports them (TakeWarnings).
+        private List<RegexpWarning> _pendingWarnings;
+        private bool _collectWarnings;
+
+        /// <summary>
+        /// What Onigmo warned about the pattern when this regexp was made, once: the caller reports
+        /// them - Regexp.new, or a literal with interpolation - where MRI would.
+        /// </summary>
+        internal List<RegexpWarning> TakeWarnings() {
+            var result = _pendingWarnings;
+            _pendingWarnings = null;
+            return result;
+        }
+
+        /// <summary>Reports what Onigmo warned about the pattern when this regexp was made.</summary>
+        public void ReportWarnings(RubyContext/*!*/ context) {
+            ReportWarnings(context, TakeWarnings());
+        }
+
+        /// <summary>Reports what Onigmo warned about a pattern before the error it failed with.</summary>
+        public static void ReportWarnings(RubyContext/*!*/ context, RegexpError/*!*/ error) {
+            ReportWarnings(context, RegexpTransformer.GetAttachedWarnings(error));
+        }
+
+        private static void ReportWarnings(RubyContext/*!*/ context, List<RegexpWarning> warnings) {
+            if (warnings != null) {
+                foreach (var warning in warnings) {
+                    context.ReportWarning(warning.Message, warning.IsVerbose);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Reports what Onigmo warned about the pattern when this regexp was made, as from
+        /// <paramref name="path"/>:<paramref name="line"/> - a regexp literal's own location.
+        /// </summary>
+        public void ReportWarnings(RubyContext/*!*/ context, string path, int line) {
+            var warnings = TakeWarnings();
+            if (warnings == null || context.Verbose == null) {
+                return;
+            }
+            foreach (var warning in warnings) {
+                if (!warning.IsVerbose || context.Verbose is bool && (bool)context.Verbose) {
+                    context.DispatchWarning(MutableString.Create(
+                        RubyContext.FormatErrorMessage(warning.Message, "warning", path, line, 0, null), RubyEncoding.UTF8
+                    ), null);
+                }
+            }
         }
 
         /// <summary>
@@ -330,13 +386,19 @@ namespace IronRuby.Builtins {
             string pattern = GetClrPatternSource(encoding, kc);
 
             Regex result;
+            List<RegexpWarning> warnings = null;
             try {
                 // /i is spelled out by the translation (RegexpTransformer._ignoreCase): .NET's own
                 // IgnoreCase folds differently from Onigmo
-                result = new Regex(RegexpTransformer.Transform(pattern, _options, out _hasGAnchor, false, IsAsciiOnlyFold(encoding)),
+                result = new Regex(RegexpTransformer.Transform(pattern, _options, out _hasGAnchor, false, IsAsciiOnlyFold(encoding), out warnings),
                     ToClrOptions(_options) & ~RegexOptions.IgnoreCase, timeout);
+                if (_collectWarnings) {
+                    _pendingWarnings = warnings;
+                }
             } catch (Exception e) {
-                throw new RegexpError(e.Message);
+                var error = new RegexpError(e.Message);
+                RegexpTransformer.AttachWarnings(error, RegexpTransformer.GetAttachedWarnings(e) ?? warnings);
+                throw error;
             }
 
             _cachedTimeout = timeout;
