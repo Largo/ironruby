@@ -23,6 +23,10 @@
          what nokogiri's gumbo does; nothing in the .NET base class library parses tag soup. -->
     <PackageReference Include="AngleSharp" Version="1.5.0" />
     <PackageReference Include="AngleSharp.Xml" Version="1.2.0" />
+    <!-- The mysql2 gem (Src/Libraries/Mysql2) connects through MySqlConnector (MIT): sockets,
+         TLS, every authentication plugin, compression and packet framing.  The version is
+         pinned exactly because Protocol.cs binds a few of its internal members. -->
+    <PackageReference Include="MySqlConnector" Version="[2.6.2]" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Ruby\Ruby.csproj" />

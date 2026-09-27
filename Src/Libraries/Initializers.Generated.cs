@@ -38,6 +38,7 @@
 [assembly: IronRuby.Runtime.RubyLibraryAttribute(typeof(IronRuby.StandardLibrary.Termios.TermiosLibraryInitializer))]
 [assembly: IronRuby.Runtime.RubyLibraryAttribute(typeof(IronRuby.StandardLibrary.Prism.PrismLibraryInitializer))]
 [assembly: IronRuby.Runtime.RubyLibraryAttribute(typeof(IronRuby.StandardLibrary.Sqlite3.Sqlite3LibraryInitializer))]
+[assembly: IronRuby.Runtime.RubyLibraryAttribute(typeof(IronRuby.StandardLibrary.Mysql2.Mysql2LibraryInitializer))]
 [assembly: IronRuby.Runtime.RubyLibraryAttribute(typeof(IronRuby.StandardLibrary.Nokogiri.NokogiriLibraryInitializer))]
 [assembly: IronRuby.Runtime.RubyLibraryAttribute(typeof(IronRuby.StandardLibrary.Fiddle.FiddleLibraryInitializer))]
 [assembly: IronRuby.Runtime.RubyLibraryAttribute(typeof(IronRuby.StandardLibrary.WebSocketDriver.WebSocketDriverLibraryInitializer))]
@@ -15448,6 +15449,373 @@ namespace IronRuby.StandardLibrary.Sqlite3 {
         
         public static System.Exception/*!*/ ExceptionFactory__SQLite3__UnsupportedException(IronRuby.Builtins.RubyClass/*!*/ self, [DefaultParameterValueAttribute(null)]object message) {
             return IronRuby.Runtime.RubyExceptionData.InitializeException(new IronRuby.StandardLibrary.Sqlite3.Sqlite3.UnsupportedException(IronRuby.Runtime.RubyExceptionData.GetClrMessage(self, message), (System.Exception)null), message);
+        }
+        
+    }
+}
+
+namespace IronRuby.StandardLibrary.Mysql2 {
+    using System;
+    using Microsoft.Scripting.Utils;
+    using System.Runtime.InteropServices;
+    
+    public sealed class Mysql2LibraryInitializer : IronRuby.Builtins.LibraryInitializer {
+        protected override void LoadModules() {
+            IronRuby.Builtins.RubyClass classRef0 = GetClass(typeof(IronRuby.Builtins.RubyObject));
+            
+            
+            IronRuby.Builtins.RubyModule def1 = DefineGlobalModule("Mysql2", typeof(IronRuby.StandardLibrary.Mysql2.Mysql2), 0x00000008, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def2 = DefineClass("Mysql2::Client", typeof(IronRuby.StandardLibrary.Mysql2.Mysql2.Client), 0x00000008, classRef0, LoadMysql2__Client_Instance, LoadMysql2__Client_Class, LoadMysql2__Client_Constants, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def3 = DefineClass("Mysql2::Result", typeof(IronRuby.StandardLibrary.Mysql2.Mysql2.Result), 0x00000008, classRef0, LoadMysql2__Result_Instance, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def4 = DefineClass("Mysql2::Statement", typeof(IronRuby.StandardLibrary.Mysql2.Mysql2.Statement), 0x00000008, classRef0, LoadMysql2__Statement_Instance, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            SetConstant(def1, "Client", def2);
+            SetConstant(def1, "Result", def3);
+            SetConstant(def1, "Statement", def4);
+        }
+        
+        private static void LoadMysql2__Client_Constants(IronRuby.Builtins.RubyModule/*!*/ module) {
+            SetConstant(module, "COMPRESS", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.COMPRESS);
+            SetConstant(module, "CONNECT_ATTRS", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.CONNECT_ATTRS);
+            SetConstant(module, "CONNECT_WITH_DB", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.CONNECT_WITH_DB);
+            SetConstant(module, "FOUND_ROWS", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.FOUND_ROWS);
+            SetConstant(module, "IGNORE_SIGPIPE", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.IGNORE_SIGPIPE);
+            SetConstant(module, "IGNORE_SPACE", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.IGNORE_SPACE);
+            SetConstant(module, "INTERACTIVE", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.INTERACTIVE);
+            SetConstant(module, "LOCAL_FILES", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.LOCAL_FILES);
+            SetConstant(module, "LONG_FLAG", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.LONG_FLAG);
+            SetConstant(module, "LONG_PASSWORD", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.LONG_PASSWORD);
+            SetConstant(module, "MULTI_STATEMENTS", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.MULTI_STATEMENTS);
+            SetConstant(module, "NO_SCHEMA", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.NO_SCHEMA);
+            SetConstant(module, "ODBC", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.ODBC);
+            SetConstant(module, "OPTION_MULTI_STATEMENTS_OFF", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.OPTION_MULTI_STATEMENTS_OFF);
+            SetConstant(module, "OPTION_MULTI_STATEMENTS_ON", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.OPTION_MULTI_STATEMENTS_ON);
+            SetConstant(module, "PROTOCOL_41", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.PROTOCOL_41);
+            SetConstant(module, "PS_MULTI_RESULTS", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.PS_MULTI_RESULTS);
+            SetConstant(module, "RESERVED", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.RESERVED);
+            SetConstant(module, "SECURE_CONNECTION", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SECURE_CONNECTION);
+            SetConstant(module, "SESSION_TRACK", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SESSION_TRACK);
+            SetConstant(module, "SESSION_TRACK_GTIDS", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SESSION_TRACK_GTIDS);
+            SetConstant(module, "SESSION_TRACK_SCHEMA", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SESSION_TRACK_SCHEMA);
+            SetConstant(module, "SESSION_TRACK_STATE_CHANGE", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SESSION_TRACK_STATE_CHANGE);
+            SetConstant(module, "SESSION_TRACK_SYSTEM_VARIABLES", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SESSION_TRACK_SYSTEM_VARIABLES);
+            SetConstant(module, "SESSION_TRACK_TRANSACTION_CHARACTERISTICS", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SESSION_TRACK_TRANSACTION_CHARACTERISTICS);
+            SetConstant(module, "SESSION_TRACK_TRANSACTION_STATE", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SESSION_TRACK_TRANSACTION_STATE);
+            SetConstant(module, "SSL", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SSL);
+            SetConstant(module, "SSL_MODE_DISABLED", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SSL_MODE_DISABLED);
+            SetConstant(module, "SSL_MODE_PREFERRED", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SSL_MODE_PREFERRED);
+            SetConstant(module, "SSL_MODE_REQUIRED", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SSL_MODE_REQUIRED);
+            SetConstant(module, "SSL_MODE_VERIFY_CA", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SSL_MODE_VERIFY_CA);
+            SetConstant(module, "SSL_MODE_VERIFY_IDENTITY", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SSL_MODE_VERIFY_IDENTITY);
+            SetConstant(module, "SSL_VERIFY_SERVER_CERT", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SSL_VERIFY_SERVER_CERT);
+            SetConstant(module, "TRANSACTIONS", IronRuby.StandardLibrary.Mysql2.Mysql2.Client.TRANSACTIONS);
+            
+        }
+        
+        private static void LoadMysql2__Client_Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "_query", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.Query)
+            );
+            
+            DefineLibraryMethod(module, "abandon_results!", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.AbandonResults)
+            );
+            
+            DefineLibraryMethod(module, "affected_rows", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.AffectedRows)
+            );
+            
+            DefineLibraryMethod(module, "async_result", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.AsyncResult)
+            );
+            
+            DefineLibraryMethod(module, "automatic_close?", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.GetAutomaticClose)
+            );
+            
+            DefineLibraryMethod(module, "automatic_close=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SetAutomaticClose)
+            );
+            
+            DefineLibraryMethod(module, "charset_name=", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SetCharsetName)
+            );
+            
+            DefineLibraryMethod(module, "close", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.Close)
+            );
+            
+            DefineLibraryMethod(module, "closed?", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.IsClosed)
+            );
+            
+            DefineLibraryMethod(module, "connect", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Object, System.Object, System.Object, System.Object, System.Object, System.Object, System.Object, IronRuby.StandardLibrary.Mysql2.Mysql2.Client>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.Connect)
+            );
+            
+            DefineLibraryMethod(module, "connect_timeout=", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SetConnectTimeout)
+            );
+            
+            DefineLibraryMethod(module, "database", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.Database)
+            );
+            
+            DefineLibraryMethod(module, "default_auth=", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SetDefaultAuth)
+            );
+            
+            DefineLibraryMethod(module, "default_file=", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SetDefaultFile)
+            );
+            
+            DefineLibraryMethod(module, "default_group=", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SetDefaultGroup)
+            );
+            
+            DefineLibraryMethod(module, "enable_cleartext_plugin=", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SetEnableCleartextPlugin)
+            );
+            
+            DefineLibraryMethod(module, "encoding", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, IronRuby.Builtins.RubyEncoding>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.GetEncoding)
+            );
+            
+            DefineLibraryMethod(module, "escape", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.RealEscape)
+            );
+            
+            DefineLibraryMethod(module, "get_server_public_key=", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SetGetServerPublicKey)
+            );
+            
+            DefineLibraryMethod(module, "init_command=", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SetInitCommand)
+            );
+            
+            DefineLibraryMethod(module, "initialize_ext", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, IronRuby.StandardLibrary.Mysql2.Mysql2.Client>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.InitializeExt)
+            );
+            
+            DefineLibraryMethod(module, "last_id", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.LastId)
+            );
+            
+            DefineLibraryMethod(module, "local_infile=", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SetLocalInfile)
+            );
+            
+            DefineLibraryMethod(module, "more_results?", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.MoreResults)
+            );
+            
+            DefineLibraryMethod(module, "next_result", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.NextResult)
+            );
+            
+            DefineLibraryMethod(module, "ping", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.Ping)
+            );
+            
+            DefineLibraryMethod(module, "prepare", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, IronRuby.StandardLibrary.Mysql2.Mysql2.Statement>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.Prepare)
+            );
+            
+            DefineLibraryMethod(module, "query_info_string", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.QueryInfoString)
+            );
+            
+            DefineLibraryMethod(module, "read_timeout=", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SetReadTimeout)
+            );
+            
+            DefineLibraryMethod(module, "reconnect=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SetReconnect)
+            );
+            
+            DefineLibraryMethod(module, "secure_auth=", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SetSecureAuth)
+            );
+            
+            DefineLibraryMethod(module, "select_db", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SelectDb)
+            );
+            
+            DefineLibraryMethod(module, "server_info", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Mysql2.Mysql2.Client, IronRuby.Builtins.Hash>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.ServerInfo)
+            );
+            
+            DefineLibraryMethod(module, "session_track", 0x11, 
+                0x00020000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Int32, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SessionTrack)
+            );
+            
+            DefineLibraryMethod(module, "set_server_option", 0x11, 
+                0x00010000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Int32, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SetServerOption)
+            );
+            
+            DefineLibraryMethod(module, "socket", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.Socket)
+            );
+            
+            DefineLibraryMethod(module, "ssl_cipher", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SslCipher)
+            );
+            
+            DefineLibraryMethod(module, "ssl_mode=", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SetSslMode)
+            );
+            
+            DefineLibraryMethod(module, "ssl_set", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Object, System.Object, System.Object, System.Object, IronRuby.StandardLibrary.Mysql2.Mysql2.Client>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SslSet)
+            );
+            
+            DefineLibraryMethod(module, "store_result", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.StoreResult)
+            );
+            
+            DefineLibraryMethod(module, "thread_id", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.ThreadId)
+            );
+            
+            DefineLibraryMethod(module, "warning_count", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Int32>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.WarningCount)
+            );
+            
+            DefineLibraryMethod(module, "write_timeout=", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Client, System.Object, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.SetWriteTimeout)
+            );
+            
+        }
+        
+        private static void LoadMysql2__Client_Class(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "escape", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.RubyClass, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.EscapeString)
+            );
+            
+            DefineLibraryMethod(module, "info", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.RubyClass, IronRuby.Builtins.Hash>(IronRuby.StandardLibrary.Mysql2.Mysql2.Client.Info)
+            );
+            
+        }
+        
+        private static void LoadMysql2__Result_Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "count", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Result, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Result.Count)
+            );
+            
+            DefineLibraryMethod(module, "each", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Mysql2.Mysql2.Result, System.Object, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Result.Each)
+            );
+            
+            DefineLibraryMethod(module, "field_types", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Result, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.Mysql2.Mysql2.Result.GetFieldTypes)
+            );
+            
+            DefineLibraryMethod(module, "fields", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Result, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.Mysql2.Mysql2.Result.GetFields)
+            );
+            
+            DefineLibraryMethod(module, "free", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Result, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Result.Free)
+            );
+            
+            DefineLibraryMethod(module, "size", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Result, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Result.Count)
+            );
+            
+        }
+        
+        private static void LoadMysql2__Statement_Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "_execute", 0x11, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Mysql2.Mysql2.Statement, System.Object[], System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Statement.Execute)
+            );
+            
+            DefineLibraryMethod(module, "affected_rows", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Statement, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Statement.AffectedRows)
+            );
+            
+            DefineLibraryMethod(module, "close", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Statement, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Statement.Close)
+            );
+            
+            DefineLibraryMethod(module, "closed?", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Statement, System.Boolean>(IronRuby.StandardLibrary.Mysql2.Mysql2.Statement.IsClosedQuery)
+            );
+            
+            DefineLibraryMethod(module, "field_count", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Statement, System.Int32>(IronRuby.StandardLibrary.Mysql2.Mysql2.Statement.FieldCount)
+            );
+            
+            DefineLibraryMethod(module, "fields", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Mysql2.Mysql2.Statement, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.Mysql2.Mysql2.Statement.Fields)
+            );
+            
+            DefineLibraryMethod(module, "last_id", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Statement, System.Object>(IronRuby.StandardLibrary.Mysql2.Mysql2.Statement.LastId)
+            );
+            
+            DefineLibraryMethod(module, "param_count", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Mysql2.Mysql2.Statement, System.Int32>(IronRuby.StandardLibrary.Mysql2.Mysql2.Statement.ParamCount)
+            );
+            
         }
         
     }
