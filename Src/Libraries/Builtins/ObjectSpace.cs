@@ -288,10 +288,13 @@ namespace IronRuby.Builtins {
         #endregion
 
         // MRI walks its heap. The CLR cannot, so IronRuby records what each_object can find as it is
-        // created (RubyContext.ObjectSpaceModules/Objects): modules and classes, and - with
-        // -X:ObjectSpace - the instances of Ruby classes deriving from Object or BasicObject. What is
-        // not recorded - instances of the builtin types (String, Array, Exception, ...), or any object
-        // without -X:ObjectSpace - is asked for with an error rather than an empty walk, as in JRuby.
+        // created (RubyContext.ObjectSpaceModules/Objects): modules and classes, and the instances of
+        // Ruby classes deriving from Object or BasicObject - those from the start with -X:ObjectSpace,
+        // otherwise from when code calling each_object is parsed (ObjectSpaceUse), which is before
+        // that code runs. What is never recorded - instances of the builtin types (String, Array,
+        // Exception, ...), or any object when nothing started the recording (each_object reached
+        // through a name built at run time) - is asked for with an error rather than an empty walk,
+        // as in JRuby.
         [RubyMethod("each_object", RubyMethodAttributes.PublicSingleton)]
         public static Enumerator/*!*/ GetEachObjectEnumerator(RubyModule/*!*/ self, [Optional]RubyModule theModule) {
             return new Enumerator((_, block) => EachObject(block, self, theModule));
@@ -368,7 +371,7 @@ namespace IronRuby.Builtins {
         }
 
         // Deprecated in 4.0 but still working. Only an id MRI computes (nil, true, false, an Integer)
-        // or one of the objects each_object can find (with -X:ObjectSpace for anything but modules)
+        // or one of the objects each_object can find (once they are recorded, for anything but modules)
         // is turned back into its object: IronRuby keeps no table from ids to the other objects.
         [RubyMethod("_id2ref", RubyMethodAttributes.PublicSingleton)]
         public static object IdToReference(RubyModule/*!*/ self, [DefaultProtocol]IntegerValue id) {
@@ -433,7 +436,7 @@ namespace IronRuby.Builtins {
 
         /// <summary>
         /// The objects ObjectSpace knows of: every module and class, whatever the allocation
-        /// tracking has recorded, and what each_object can see with -X:ObjectSpace.
+        /// tracking has recorded, and the objects each_object can see once they are recorded.
         /// </summary>
         [RubyMethod("__tracked_objects__", RubyMethodAttributes.PrivateSingleton)]
         public static RubyArray/*!*/ GetTrackedObjects(RubyModule/*!*/ self) {

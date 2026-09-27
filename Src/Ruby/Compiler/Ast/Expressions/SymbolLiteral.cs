@@ -23,6 +23,7 @@ using System.Diagnostics;
 using Microsoft.Scripting;
 using Microsoft.Scripting.Utils;
 using IronRuby.Builtins;
+using IronRuby.Runtime;
 
 namespace IronRuby.Compiler.Ast {
     using Ast = MSA.Expression;
@@ -34,6 +35,7 @@ namespace IronRuby.Compiler.Ast {
     public partial class SymbolLiteral : StringLiteral {
         public SymbolLiteral(string/*!*/ value, RubyEncoding/*!*/ encoding, SourceSpan location)
             : base(value, encoding, location) {
+            ObjectSpaceUse.SymbolParsed(value);
         }
 
         internal override MSA.Expression/*!*/ TransformRead(AstGenerator/*!*/ gen) {

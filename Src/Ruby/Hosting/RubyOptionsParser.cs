@@ -900,7 +900,7 @@ namespace IronRuby.Hosting {
                 { "-profile",                    "enable support for 'pi = IronRuby::Clr.profile { block_to_profile }'" },
                 
                 { "-X:ExceptionDetail",          "enable ExceptionDetail mode" },
-                { "-X:ObjectSpace",              "let ObjectSpace.each_object find objects, not just modules (slows down Object#new)" },
+                { "-X:ObjectSpace",              "let ObjectSpace.each_object find objects created before code calling it was loaded (slows down Object#new)" },
                 { "-X:NoJIT",                    "disable the method JIT (type-specialized method bodies), which is on by default" },
                 { "-X:NoOSR",                    "disable on-stack replacement (specializing a loop while it runs), on by default" },
                 { "-X:NoAdaptiveCompilation",    "disable adaptive compilation - all code will be compiled" },

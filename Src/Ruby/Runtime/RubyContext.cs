@@ -3487,12 +3487,19 @@ namespace IronRuby.Runtime {
         internal MSA.Expression<T> ParseSourceCode<T>(SourceUnit/*!*/ sourceUnit, RubyCompilerOptions/*!*/ options, ErrorSink/*!*/ errorSink) {
             Debug.Assert(sourceUnit.LanguageContext == this);
 
+            ObjectSpaceUse.Parsed = false;
             SourceUnitTree ast = (AlternativeParser != null)
                 ? AlternativeParser(sourceUnit, options, errorSink)
                 : new Parser().Parse(sourceUnit, options, errorSink);
 
             if (ast == null) {
                 return null;
+            }
+
+            // code that looks objects up in ObjectSpace: record them from now on, before it runs
+            if (ObjectSpaceUse.Parsed) {
+                ObjectSpaceUse.Parsed = false;
+                StartRecordingObjects();
             }
 
             MSA.Expression<T> lambda;
@@ -3688,10 +3695,11 @@ namespace IronRuby.Runtime {
 
         #region ObjectSpace
 
-        // What ObjectSpace.each_object can see: every module and class, and - with -X:ObjectSpace
-        // only, since a weak handle per object is not cheap - every RubyObject: the instances of Ruby
-        // classes deriving from Object/BasicObject, structs included. Instances of the builtin types
-        // (String, Array, ...) and their subclasses are never recorded.
+        // What ObjectSpace.each_object can see: every module and class, and - since a weak handle per
+        // object is not cheap, only with -X:ObjectSpace or once code calling each_object has been
+        // parsed (ObjectSpaceUse) - every RubyObject: the instances of Ruby classes deriving from
+        // Object/BasicObject, structs included. Instances of the builtin types (String, Array, ...)
+        // and their subclasses are never recorded.
         internal readonly ObjectSpaceRegistry/*!*/ ObjectSpaceModules = new ObjectSpaceRegistry();
         internal ObjectSpaceRegistry ObjectSpaceObjects;
 
@@ -3700,7 +3708,16 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
-        /// Null unless objects are recorded (RubyOptions.ObjectSpace).
+        /// Records every RubyObject created from now on, unless that is already being done.
+        /// </summary>
+        internal void StartRecordingObjects() {
+            if (ObjectSpaceObjects == null) {
+                Interlocked.CompareExchange(ref ObjectSpaceObjects, new ObjectSpaceRegistry(), null);
+            }
+        }
+
+        /// <summary>
+        /// Null unless objects are recorded (RubyOptions.ObjectSpace, ObjectSpaceUse).
         /// </summary>
         public List<object> GetObjectSpaceObjects() {
             var registry = ObjectSpaceObjects;

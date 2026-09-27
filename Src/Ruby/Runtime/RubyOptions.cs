@@ -219,8 +219,10 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
-        /// Record every RubyObject weakly, so that ObjectSpace.each_object can find them. Off by
-        /// default: it costs a weak GC handle per object, which about triples the cost of Object#new.
+        /// Record every RubyObject weakly from the start, so that ObjectSpace.each_object can find
+        /// them. Off by default: it costs a weak GC handle per object, a few times the cost of
+        /// Object#new. Without it the recording starts when code calling each_object is parsed
+        /// (ObjectSpaceUse), and objects created before that are not found.
         /// </summary>
         public bool ObjectSpace {
             get { return _objectSpace; }

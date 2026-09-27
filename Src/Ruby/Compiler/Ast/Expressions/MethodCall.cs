@@ -63,6 +63,7 @@ namespace IronRuby.Compiler.Ast {
 
             _methodName = methodName;
             _target = target;
+            ObjectSpaceUse.CallParsed(methodName, args);
         }
 
         internal override MSA.Expression/*!*/ TransformRead(AstGenerator/*!*/ gen) {
