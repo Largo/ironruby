@@ -1196,7 +1196,7 @@ namespace IronRuby.Builtins {
                 return RubyUtils.CreateObject(ReadType());
             }
 
-            private object/*!*/ ReadObject() {
+            private object/*!*/ ReadObject(int objectRef) {
                 RubyClass theClass = ReadType();
 
                 // The writing side refuses to put a class backed by a CLR object into an 'o'
@@ -1207,6 +1207,31 @@ namespace IronRuby.Builtins {
                 }
 
                 int count = ReadInt32();
+
+                // MRI allocates the object before it reads the instance variables, which can
+                // then refer back to it (a child's @parent, a tree's @root). A plain Ruby object
+                // is allocated first here too; a built-in one (a Range, an exception) is built
+                // from its attributes, so it has to wait for them all.
+                Type baseType = theClass.GetUnderlyingSystemType();
+                object instance = null;
+                if (typeof(RubyObject).IsAssignableFrom(baseType)) {
+                    try {
+                        instance = RubyUtils.CreateObject(theClass);
+                    } catch (NotSupportedException) {
+                        // no constructor to allocate with: built from its attributes below
+                    }
+                }
+                if (instance != null) {
+                    if (objectRef >= 0) {
+                        _objects[objectRef] = instance;
+                    }
+                    for (int i = 0; i < count; i++) {
+                        string name = ReadIdentifier();
+                        Context.SetInstanceVariable(instance, name, ReadAnObject(false));
+                    }
+                    return instance;
+                }
+
                 var attributes = new Dictionary<string, object>();
                 for (int i = 0; i < count; i++) {
                     string name = ReadIdentifier();
@@ -1611,7 +1636,7 @@ namespace IronRuby.Builtins {
                                 break;
                             }
                             case 'o':
-                                obj = ReadObject();
+                                obj = ReadObject(objectRef);
                                 break;
                             case 'u':
                                 obj = ReadUsingLoad();
