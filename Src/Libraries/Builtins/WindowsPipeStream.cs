@@ -93,7 +93,21 @@ namespace IronRuby.Builtins {
             if (count == 0) {
                 return;
             }
-            Blocking(() => { base.Write(buffer, offset, count); return 0; });
+            try {
+                Blocking(() => { base.Write(buffer, offset, count); return 0; });
+            } catch (IOException e) when (IsBrokenPipe(e)) {
+                // The reader has gone: EPIPE, the way DescriptorStream reports it on Unix and the way
+                // IO's write paths turn into Errno::EPIPE (or SIGPIPE for STDOUT).
+                throw new IOException("write failed", DescriptorStream.EPIPE);
+            }
+        }
+
+        private const int ERROR_BROKEN_PIPE = 109;
+        private const int ERROR_NO_DATA = 232;
+
+        private static bool IsBrokenPipe(IOException/*!*/ e) {
+            int code = e.HResult & 0xFFFF;
+            return code == ERROR_NO_DATA || code == ERROR_BROKEN_PIPE;
         }
 
         private T Blocking<T>(Func<T>/*!*/ io) {

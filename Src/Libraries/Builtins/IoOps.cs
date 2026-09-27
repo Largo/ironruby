@@ -257,7 +257,13 @@ namespace IronRuby.Builtins {
                     1, false
                 );
                 descriptor = self.Context.AllocateFileDescriptor(stream);
+            } else if (RubyProcess.IsWindows && (stream = WindowsSpawn.DuplicateStream(source.GetStream().BaseStream, source.Mode)) != null) {
+                // Windows: DuplicateHandle is dup(2), and the copy is not inheritable - sharing the
+                // table entry shared the handle, so the copy answered close_on_exec? with whatever
+                // the original had been set to.
+                descriptor = self.Context.AllocateFileDescriptor(stream);
             } else {
+                stream = source.GetStream();
                 descriptor = self.Context.DuplicateFileDescriptor(source.GetFileDescriptor());
             }
 

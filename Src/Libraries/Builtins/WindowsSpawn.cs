@@ -857,6 +857,31 @@ namespace IronRuby.Builtins {
             return new RubyArray { reading, writing };
         }
 
+        /// <summary>
+        /// dup(2) for a stream over a Windows handle: a second handle to the same file object, not
+        /// inheritable (MRI's #dup sets close-on-exec on the copy), in a stream of the same kind.
+        /// Null when the stream has no handle to duplicate. A file's position is where the
+        /// original's is: asking a FileStream for its handle puts the file pointer there first.
+        /// </summary>
+        internal static Stream DuplicateStream(Stream stream, IOMode mode) {
+            var file = stream as FileStream;
+            if (file == null) {
+                return null;
+            }
+            SafeFileHandle original = file.SafeFileHandle;
+            if (original == null || original.IsInvalid) {
+                return null;
+            }
+            IntPtr self = GetCurrentProcess();
+            IntPtr copy;
+            if (!DuplicateHandle(self, original.DangerousGetHandle(), self, out copy, 0, false, DUPLICATE_SAME_ACCESS)) {
+                return null;
+            }
+            FileAccess access = mode.CanWrite() ? (mode.CanRead() ? FileAccess.ReadWrite : FileAccess.Write) : FileAccess.Read;
+            var handle = new SafeFileHandle(copy, true);
+            return (file is WindowsPipeStream) ? new WindowsPipeStream(handle, access) : new FileStream(handle, access, 1, false);
+        }
+
         /// <summary>close_on_exec is handle inheritance here, which is the same question.</summary>
         internal static object GetCloseOnExec(RubyContext/*!*/ context, int descriptor) {
             IntPtr handle = HandleOf(context, descriptor);
