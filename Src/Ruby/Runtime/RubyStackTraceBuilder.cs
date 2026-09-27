@@ -82,9 +82,11 @@ namespace IronRuby.Runtime {
                 // a rescue clause): the interpreter runs a handler in a helper called from Run, and the helper is what
                 // caught the exception, so the throw-site trace stops short of the frame's Run method and the frame is
                 // still to come. Skipping it there cost the backtrace its outermost frame (a script's '<main>').
-                // Compiled: skip one frame - the catch-site frame is already included
-                AddBacktrace(catchSiteTrace.GetFrames(), isCatchSiteInterpreted ? 0 : 1,
-                    isCatchSiteInterpreted && EndsInInterpretedFrame(throwSiteFrames));
+                // Compiled: skip the catch-site frame, the first Ruby frame of the trace - it is already included. (Not
+                // the first entry: a core method written in Ruby adds none of its own, and skipping an entry there
+                // dropped the frame of the builtin it called - RubyGems' Kernel#require lost 'Kernel#require'.)
+                AddBacktrace(catchSiteTrace.GetFrames(), 0,
+                    isCatchSiteInterpreted && EndsInInterpretedFrame(throwSiteFrames), !isCatchSiteInterpreted);
             }
         }
 
@@ -302,6 +304,10 @@ namespace IronRuby.Runtime {
         internal const string InterpretedCallSiteName = "CallSite.Target";
 
         private void AddBacktrace(IEnumerable<StackFrame> stackTrace, int skipFrames, bool skipInterpreterRunMethod) {
+            AddBacktrace(stackTrace, skipFrames, skipInterpreterRunMethod, false);
+        }
+
+        private void AddBacktrace(IEnumerable<StackFrame> stackTrace, int skipFrames, bool skipInterpreterRunMethod, bool skipCompiledRubyFrame) {
             if (stackTrace != null) {
                 foreach (var frame in InterpretedFrame.GroupStackFrames(stackTrace)) {
                     string methodName, file;
@@ -324,7 +330,7 @@ namespace IronRuby.Runtime {
 
                         // A cleared sequence point (0xFEEFEE) is where a frame waits on a loop the
                         // interpreter compiled: the line is in the frame's scope, where the loop's own
-                        // compiled sequence points keep it (see GetScopeLine).
+                        // compiled sequence points keep it (see TryGetScopeLine).
                         lineKnown = info.DebugInfo == null || !info.DebugInfo.IsClear;
                         if (info.DebugInfo != null) {
                             file = info.DebugInfo.FileName;
@@ -356,6 +362,11 @@ namespace IronRuby.Runtime {
                                 _deferredMethodNames.Add(methodName);
                             }
                             _lastDeferredIsLibrary = true;
+                            continue;
+                        }
+
+                        if (skipCompiledRubyFrame && frameId != 0) {
+                            skipCompiledRubyFrame = false;
                             continue;
                         }
                     } else {
@@ -796,6 +807,12 @@ namespace IronRuby.Runtime {
         public static bool IsInternalFile(string file) {
             if (file == null) {
                 return false;
+            }
+            // Code evaluated under an "<internal:...>" name is MRI's way of asking for the same
+            // treatment: RubyGems' Kernel#require is (rubygems.rb), and so it is reported as
+            // 'Kernel#require' at the line that called it, once.
+            if (file.StartsWith("<internal:", StringComparison.Ordinal)) {
+                return true;
             }
             foreach (var suffix in _InternalFiles) {
                 if (file.EndsWith(suffix, StringComparison.Ordinal) || file.Replace('\\', '/').EndsWith(suffix, StringComparison.Ordinal)) {

@@ -2243,6 +2243,12 @@ end
 # --------------------------------------------------------------------------
 
 class Encoding
+  # How an error message names an encoding (MRI's rb_enc_inspect_name): by its name, except
+  # the binary one, which MRI 3.4+ calls "BINARY (ASCII-8BIT)".
+  def self.__error_name__(encoding)
+    ::Encoding::BINARY == encoding ? "BINARY (ASCII-8BIT)" : encoding.to_s
+  end
+
   __seen__ = {}
   constants(false).each { |__c__| __seen__[__c__.to_s] = true }
 
@@ -3705,7 +3711,7 @@ class String
         target_encoding = str.encoding
       elsif !str.ascii_only?
         ::Kernel.raise(::Encoding::CompatibilityError,
-          "incompatible character encodings: #{encoding} and #{str.encoding}")
+          "incompatible character encodings: #{::Encoding.__error_name__(encoding)} and #{::Encoding.__error_name__(str.encoding)}")
       end
     end
 
@@ -7963,7 +7969,7 @@ class String
 
     unless encoding == stop.encoding || ascii_only? && stop.ascii_only?
       ::Kernel.raise(::Encoding::CompatibilityError,
-        "incompatible character encodings: #{encoding} and #{stop.encoding}")
+        "incompatible character encodings: #{::Encoding.__error_name__(encoding)} and #{::Encoding.__error_name__(stop.encoding)}")
     end
 
     return to_enum(:upto, stop, exclusive) unless block

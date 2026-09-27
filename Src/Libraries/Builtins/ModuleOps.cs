@@ -857,7 +857,7 @@ namespace IronRuby.Builtins {
             }
             foreach (var methodName in methodNames) {
                 if (!self.ResolveMethod(methodName, VisibilityContext.AllVisible).Found) {
-                    throw RubyExceptions.CreateUndefinedMethodError(self, methodName);
+                    throw RubyExceptions.CreateUndefinedMethodErrorForUndef(self, methodName);
                 }
                 self.UndefineMethod(methodName);
             }

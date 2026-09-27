@@ -302,7 +302,7 @@ namespace IronRuby.Builtins {
             if (rubyInfo != null) {
                 string file = rubyInfo.Document.FileName;
                 // a core method written in Ruby is where MRI's are: <internal:kernel> and the like
-                if (RubyStackTraceBuilder.IsInternalFile(file) && rubyInfo.DeclaringModule.Name != null) {
+                if (RubyStackTraceBuilder.IsInternalFile(file) && !file.StartsWith("<internal:", StringComparison.Ordinal) && rubyInfo.DeclaringModule.Name != null) {
                     file = "<internal:" + rubyInfo.DeclaringModule.Name.ToLowerInvariant() + ">";
                 }
                 return new RubyArray(2) {

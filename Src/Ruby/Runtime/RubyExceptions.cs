@@ -317,6 +317,20 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
+        /// The same for `undef' and Module#undef_method (MRI's rb_undef), which name the singleton
+        /// class of a class or module by the class or module itself - and call it a class either
+        /// way: "undefined method 'x' for class 'M'".
+        /// </summary>
+        public static Exception/*!*/ CreateUndefinedMethodErrorForUndef(RubyModule/*!*/ module, string/*!*/ methodName) {
+            if (module.IsSingletonClass && ((RubyClass)module).SingletonClassOf is RubyModule attached) {
+                return WithNameAndReceiver(module.Context,
+                    CreateNameError("undefined method '{0}' for class '{1}'", methodName, GetModuleErrorName(attached)),
+                    methodName, module);
+            }
+            return CreateUndefinedMethodError(module, methodName);
+        }
+
+        /// <summary>
         /// The class Kernel#method and friends name when the receiver has no such method: its
         /// singleton class when it has one (a class's metaclass, or an object's that something was
         /// defined in), its class otherwise.
@@ -749,7 +763,13 @@ namespace IronRuby.Runtime {
         }
 
         public static Exception/*!*/ CreateEncodingCompatibilityError(RubyEncoding/*!*/ encoding1, RubyEncoding/*!*/ encoding2) {
-            return new EncodingCompatibilityError(FormatMessage("incompatible character encodings: {0} and {1}", encoding1.Name, encoding2.Name));
+            return new EncodingCompatibilityError(FormatMessage("incompatible character encodings: {0} and {1}",
+                EncodingErrorName(encoding1), EncodingErrorName(encoding2)));
+        }
+
+        // MRI 3.4+ names the binary encoding as Encoding#inspect does, "BINARY (ASCII-8BIT)"
+        private static string/*!*/ EncodingErrorName(RubyEncoding/*!*/ encoding) {
+            return (encoding == RubyEncoding.Binary) ? "BINARY (ASCII-8BIT)" : encoding.Name;
         }
 
         #region Errno

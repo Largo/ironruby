@@ -355,15 +355,17 @@ namespace IronRuby.Runtime.Calls {
         }
 
         /// <summary>
-        /// MRI checks the arguments of a call in the method called, so a wrong number of them is
-        /// reported from that method's frame - "file:3:in 'Foo#bar'" at the `def' line of a method
-        /// written in Ruby, at the caller's line for a builtin - with the caller's frame below it.
-        /// The binder finds the mismatch before any frame of the method exists, so the rule's error
-        /// carries the frame for the backtrace to put on top (RubyExceptionData.SetCalleeFrame).
+        /// MRI checks the arguments of a call in the method called, so a wrong number of them - or,
+        /// for a builtin, one that does not convert to what it takes ("no implicit conversion of
+        /// Integer into String") - is reported from that method's frame: "file:3:in 'Foo#bar'" at the
+        /// `def' line of a method written in Ruby, at the caller's line for a builtin, with the
+        /// caller's frame below it. The binder finds the mismatch before any frame of the method
+        /// exists, so the rule's error carries the frame for the backtrace to put on top
+        /// (RubyExceptionData.SetCalleeFrame).
         /// </summary>
         internal void AddCalleeFrameToArityError(MetaObjectBuilder/*!*/ metaBuilder, string/*!*/ name) {
             var call = metaBuilder.ErrorFactoryCall;
-            if (call == null || (call.Method != Methods.MakeWrongNumberOfArgumentsError && call.Method != Methods.MakeWrongNumberOfArgumentsErrorN)) {
+            if (call == null || !IsEntryErrorFactory(call.Method)) {
                 return;
             }
 
@@ -374,6 +376,14 @@ namespace IronRuby.Runtime.Calls {
                     call, AstUtils.Constant(label), AstUtils.Constant(file, typeof(string)), AstUtils.Constant(line)
                 ));
             }
+        }
+
+        private static bool IsEntryErrorFactory(MethodInfo/*!*/ method) {
+            return method == Methods.MakeWrongNumberOfArgumentsError
+                || method == Methods.MakeWrongNumberOfArgumentsErrorN
+                || method == Methods.CreateImplicitConversionError
+                || method == Methods.CreateNotSymbolNorStringErrorFor
+                || method == Methods.CreateArgumentsErrorForProc;
         }
 
         /// <summary>

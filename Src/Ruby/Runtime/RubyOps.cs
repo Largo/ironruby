@@ -955,7 +955,7 @@ namespace IronRuby.Runtime {
             RubyModule owner = scope.GetMethodDefinitionOwner();
 
             if (!owner.ResolveMethod(name, VisibilityContext.AllVisible).Found) {
-                throw RubyExceptions.CreateUndefinedMethodError(owner, name);
+                throw RubyExceptions.CreateUndefinedMethodErrorForUndef(owner, name);
             }
             owner.UndefineMethod(name);
         }

@@ -195,7 +195,7 @@ a = Exception.new
 p a.method(:data) rescue p $!
 p a.method(:Data)
 ", @"
-#<NameError: undefined method `data' for class `Exception'>
+#<NameError: undefined method 'data' for class 'Exception'>
 #<Method: Exception#Data>
 ");
         }
@@ -863,7 +863,7 @@ a.first_or_default rescue p $!
 using_clr_extensions System::Linq
 p a.first_or_default
 ", @"
-#<NoMethodError: undefined method `first_or_default' for [1, 2, 3]:System::Int32[]>
+#<NoMethodError: undefined method 'first_or_default' for an instance of System::Int32[]>
 1
 ");
         }
@@ -1974,8 +1974,8 @@ C[1].new rescue p $!
 C[1].instance_method(:Arity) rescue p $!
 ", @"
 #<Method: InteropTests::Generics1::C[Integer]#Arity>
-#<NoMethodError: undefined method `new' for module InteropTests::Generics1::C[T]>
-#<NameError: undefined method `Arity' for module `InteropTests::Generics1::C[T]'>
+#<NoMethodError: undefined method 'new' for module InteropTests::Generics1::C[T]>
+#<NameError: undefined method 'Arity' for module 'InteropTests::Generics1::C[T]'>
 ");
         }
 

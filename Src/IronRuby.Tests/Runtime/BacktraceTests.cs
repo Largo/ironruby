@@ -89,18 +89,14 @@ rescue
   puts $@[0..4]
 end
 ");
-            }, PreciseSinglePassTraces ? @"
+            // An exception's trace is precise compiled too: each frame it passes fills in its own line
+            // (CompiledFrameLines). Only a live walk - Kernel#caller - still has the imprecise kind.
+            }, @"
 Backtrace2.rb:15:in 'baz'
 Backtrace2.rb:11:in 'bar'
 Backtrace2.rb:7:in 'foo'
 Backtrace2.rb:3:in 'goo'
 Backtrace2.rb:19
-" : @"
-Backtrace2.rb:14:in 'baz'
-Backtrace2.rb:10:in 'bar'
-Backtrace2.rb:6:in 'foo'
-Backtrace2.rb:2:in 'goo'
-Backtrace2.rb:0
 ");
         }
 
@@ -133,18 +129,12 @@ rescue
   puts $@[0..4]
 end
 ");
-            }, PreciseSinglePassTraces ? @"
+            }, @"
 Backtrace3.rb:19:in 'baz'
 Backtrace3.rb:13:in 'bar'
 Backtrace3.rb:9:in 'foo'
 Backtrace3.rb:3:in 'goo'
 Backtrace3.rb:23
-" : @"
-Backtrace3.rb:18:in 'baz'
-Backtrace3.rb:12:in 'bar'
-Backtrace3.rb:8:in 'foo'
-Backtrace3.rb:2:in 'goo'
-Backtrace3.rb:0
 ");
         }
 
@@ -258,20 +248,13 @@ def f3
 end
 
 f1 rescue puts $@[0..5]
-", PreciseSinglePassTraces ? @"
+", @"
 Backtrace6.rb:23:in 'f3'
 Backtrace6.rb:13:in 'block in f2'
 Backtrace6.rb:10:in 'Integer#times'
 Backtrace6.rb:10:in 'f2'
 Backtrace6.rb:3:in 'f1'
 Backtrace6.rb:26
-" : @"
-Backtrace6.rb:22:in 'f3'
-Backtrace6.rb:10:in 'block in f2'
-Backtrace6.rb:6:in 'Integer#times'
-Backtrace6.rb:6:in 'f2'
-Backtrace6.rb:2:in 'f1'
-Backtrace6.rb:0
 ");
         }
         
