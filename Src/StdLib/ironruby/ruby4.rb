@@ -13039,7 +13039,11 @@ class Struct
       return __struct_initialize__(*args)
     end
 
-    args.pop if args.size > 0 && args.last.is_a?(Hash) && args.last.empty? && !keyword_init
+    # An empty trailing Hash is a member's value whenever there is a member left for
+    # it: S.new(1, {}) sets the second member to {}.  (`**{}` at the call site passes
+    # nothing at all, so this is never an empty keyword splat.)  Only one that could
+    # not be a member value is dropped.
+    args.pop if args.size > names.size && args.last.is_a?(Hash) && args.last.empty? && !keyword_init
 
     # Since 3.2 a struct built without keyword_init: takes keywords as well as
     # positional values. Keywords reach this method as a trailing Hash, so the

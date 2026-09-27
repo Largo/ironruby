@@ -231,8 +231,9 @@ namespace IronRuby.StandardLibrary.Mysql2 {
         }
     }
 
-    internal sealed class MalformedPacketException : Exception {
-        public MalformedPacketException() : base("Malformed packet") { }
+    /// <summary>CR_MALFORMED_PACKET: a payload shorter than its own contents say.</summary>
+    internal sealed class MalformedPacketException : MysqlError {
+        public MalformedPacketException() : base(ClientError.MalformedPacket, "HY000", "Malformed packet", false) { }
     }
 
     /// <summary>Builds one payload.</summary>
@@ -442,7 +443,7 @@ namespace IronRuby.StandardLibrary.Mysql2 {
     #region Errors crossing from the wire
 
     /// <summary>An ERR packet, or a client error libmysqlclient would have reported with an errno.</summary>
-    internal sealed class MysqlError : Exception {
+    internal class MysqlError : Exception {
         public readonly int Number;
         public readonly string/*!*/ SqlState;
         /// <summary>The connection is gone (libmysqlclient's end_server()).</summary>
@@ -642,6 +643,14 @@ namespace IronRuby.StandardLibrary.Mysql2 {
         public readonly bool DeprecateEof, QueryAttributes, CacheMetadata, SessionTrack;
         private bool _broken;
 
+        /// <summary>
+        /// Every open session, held strongly.  A Mysql2::Client that is dropped without #close is
+        /// closed by its finalizer; for COM_QUIT to still reach the server then, the socket, the
+        /// TLS stream and MySqlConnector's session must not have been finalized first - and
+        /// being reachable from here is what keeps them from it.
+        /// </summary>
+        private static readonly HashSet<Wire>/*!*/ _open = new HashSet<Wire>();
+
         public Wire(MySqlConnection/*!*/ connection) {
             _connection = connection;
             _session = Connector.GetSession(connection);
@@ -649,6 +658,20 @@ namespace IronRuby.StandardLibrary.Mysql2 {
             QueryAttributes = Connector.QueryAttributes(_session);
             CacheMetadata = Connector.CacheMetadata(_session);
             SessionTrack = Connector.SessionTrack(_session);
+            lock (_open) {
+                _open.Add(this);
+            }
+        }
+
+        private void Unregister() {
+            lock (_open) {
+                _open.Remove(this);
+            }
+        }
+
+        /// <summary>Lets the session go without closing it (automatic_close = false): its own finalizers end it.</summary>
+        public void Abandon() {
+            Unregister();
         }
 
         public MySqlConnection/*!*/ Connection { get { return _connection; } }
@@ -745,6 +768,7 @@ namespace IronRuby.StandardLibrary.Mysql2 {
                 _connection.Dispose();
             } catch (Exception) {
             }
+            Unregister();
         }
 
         /// <summary>COM_QUIT and close.</summary>
@@ -761,6 +785,7 @@ namespace IronRuby.StandardLibrary.Mysql2 {
                 _connection.Dispose();
             } catch (Exception) {
             }
+            Unregister();
         }
 
         /// <summary>

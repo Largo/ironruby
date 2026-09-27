@@ -260,6 +260,24 @@ namespace IronRuby.StandardLibrary.Mysql2 {
                 return new Client(ImmediateClass.NominalClass);
             }
 
+            /// <summary>
+            /// A client the program dropped is closed when it is collected, with COM_QUIT, the
+            /// way mysql2's free function does it - unless automatic_close is off.
+            /// </summary>
+            ~Client() {
+                try {
+                    var wire = _wire;
+                    if (wire != null && !wire.IsBroken) {
+                        if (_automaticClose) {
+                            wire.Close();
+                        } else {
+                            wire.Abandon();
+                        }
+                    }
+                } catch (Exception) {
+                }
+            }
+
             internal RubyContext/*!*/ Context {
                 get { return ImmediateClass.Context; }
             }
@@ -717,10 +735,10 @@ namespace IronRuby.StandardLibrary.Mysql2 {
                 }
 
                 var connection = new MySqlConnection(builder.ConnectionString);
-                if (_connectAttributes.Count > 0) {
-                    Connector.SetConnectionAttributes(connection, ConnectionAttributesPayload());
-                }
                 try {
+                    if (_connectAttributes.Count > 0) {
+                        Connector.SetConnectionAttributes(connection, ConnectionAttributesPayload());
+                    }
                     connection.Open();
                 } catch (MySqlException e) {
                     connection.Dispose();
@@ -797,21 +815,33 @@ namespace IronRuby.StandardLibrary.Mysql2 {
                 return result;
             }
 
+            /// <summary>
+            /// The handshake's connection attributes: the ones MySqlConnector itself sends about
+            /// the client, then mysql2's (program_name and whatever :connect_attrs adds).
+            /// </summary>
             private byte[]/*!*/ ConnectionAttributesPayload() {
                 var w = new PacketWriter();
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var entry in _connectAttributes) {
+                    seen.Add(entry.Key);
+                }
                 Action<string, string> add = (key, value) => {
                     w.WriteLengthEncodedBytes(Encoding.UTF8.GetBytes(key));
                     w.WriteLengthEncodedBytes(Encoding.UTF8.GetBytes(value));
                 };
                 add("_client_name", "MySqlConnector");
                 add("_client_version", ConnectorVersion.ToString(3));
-                add("_os", RuntimeInformation.OSDescription.Length > 0 ? (IsWindows ? "Windows" : RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ? "macOS" : "Linux") : "unknown");
-                add("_platform", RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant());
-                add("_pid", Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+                add("_os", IsWindows ? "Windows" : RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ? "macOS" : "Linux");
+                add("_os_details", RuntimeInformation.OSDescription);
+                add("_platform", RuntimeInformation.ProcessArchitecture.ToString());
+                if (!seen.Contains("_pid")) {
+                    add("_pid", Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+                }
                 foreach (var entry in _connectAttributes) {
                     add(entry.Key, entry.Value);
                 }
-                return w.ToMemory().ToArray();
+                var block = w.ToMemory().ToArray();
+                return new PacketWriter().WriteLengthEncodedBytes(block).ToMemory().ToArray();
             }
 
             private MysqlError/*!*/ TranslateConnectError(MySqlException/*!*/ e, string/*!*/ where, bool unixSocket) {

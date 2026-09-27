@@ -871,12 +871,14 @@ namespace IronRuby.StandardLibrary.Mysql2 {
                     }
                 } else {
                     if (args.CacheRows && _resultFreed) {
+                        // mysql2 yields here without asking whether there is a block.
                         for (int i = 0; i < _numberOfRows; i++) {
-                            if (block != null) {
-                                object blockResult;
-                                if (block.Yield(_rows[i], out blockResult)) {
-                                    return blockResult;
-                                }
+                            if (block == null) {
+                                throw RubyExceptions.NoBlockGiven();
+                            }
+                            object blockResult;
+                            if (block.Yield(_rows[i], out blockResult)) {
+                                return blockResult;
                             }
                         }
                     } else {
