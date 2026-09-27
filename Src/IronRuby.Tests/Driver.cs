@@ -100,6 +100,9 @@ namespace IronRuby.Tests {
             languageSetup.Options["NoAdaptiveCompilation"] = _driver.NoAdaptiveCompilation;
             languageSetup.Options["CompilationThreshold"] = _driver.CompilationThreshold;
             languageSetup.Options["Verbosity"] = 2;
+            // The tests exercise the runtime and its builtins, and were written against them alone;
+            // a context otherwise loads ruby4.rb before its first code (when prism parses).
+            languageSetup.Options["NoPrelude"] = true;
 
             _runtime = Ruby.CreateRuntime(runtimeSetup);
             _engine = Ruby.GetEngine(_runtime);

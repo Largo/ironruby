@@ -60,6 +60,7 @@ namespace IronRuby.Runtime {
         private readonly bool _objectSpace;
         private readonly bool _jit;
         private readonly bool _osr;
+        private readonly bool _noPrelude;
 
 #if DEBUG
         public static bool UseThreadAbortForSyncRaise;
@@ -262,6 +263,15 @@ namespace IronRuby.Runtime {
             get { return _hasSearchPaths; }
         }
 
+        /// <summary>
+        /// "NoPrelude": the context does not load the Ruby half of the core library (ruby4.rb) by
+        /// itself and has the builtins alone - the test driver's setup. A prelude named first in
+        /// RequiredPaths is still loaded. See Loader.LoadCoreLibrary.
+        /// </summary>
+        public bool NoPrelude {
+            get { return _noPrelude; }
+        }
+
         public RubyCompatibility Compatibility {
             get { return RubyCompatibility.Default; }
         }
@@ -308,6 +318,7 @@ namespace IronRuby.Runtime {
             _objectSpace = GetOption(options, "ObjectSpace", false);
             _jit = GetOption(options, "JIT", true);
             _osr = GetOption(options, "OSR", true);
+            _noPrelude = GetOption(options, "NoPrelude", false);
             _requirePaths = GetStringCollectionOption(options, "RequiredPaths", ';', ',');
             _hasSearchPaths = GetOption<object>(options, "SearchPaths", null) != null;
             _standardLibraryPath = GetOption(options, "StandardLibrary", (string)null);

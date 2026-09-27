@@ -1442,19 +1442,20 @@ var closureScope = scope as RubyClosureScope;
                 context.MainGlobalScope = rubyGlobalScope;
                 scope.SetDebugName("top-main");
                 context.ObjectClass.SetConstant("TOPLEVEL_BINDING", new Binding(scope) { SourcePath = "<main>", SourceLine = 0 });
+                context.Loader.LoadCoreLibrary(globalScope, rubyGlobalScope.MainObject);
                 if (context.RubyOptions.RequirePaths != null) {
                     bool first = true;
                     foreach (var path in context.RubyOptions.RequirePaths) {
-                        context.Loader.LoadFile(globalScope, rubyGlobalScope.MainObject, MutableString.Create(path, RubyEncoding.UTF8), LoadFlags.Require);
-                        // the first is the core prelude (gem_prelude.rb or ruby4.rb)
-                        if (first && (path == "gem_prelude.rb" || path == "ruby4.rb")) {
-                            context.Loader.ProvideCoreFeatures();
+                        // a core prelude first (gem_prelude.rb or ruby4.rb) is what LoadCoreLibrary loaded
+                        if (!first || !Loader.IsCorePrelude(path)) {
+                            context.Loader.LoadFile(globalScope, rubyGlobalScope.MainObject, MutableString.Create(path, RubyEncoding.UTF8), LoadFlags.Require);
                         }
                         first = false;
                     }
                 }
             } else {
                 scope.SetDebugName("top-required");
+                context.Loader.LoadCoreLibrary(globalScope, rubyGlobalScope.MainObject);
             }
 
             return scope;
@@ -1462,6 +1463,7 @@ var closureScope = scope as RubyClosureScope;
 
         internal static RubyTopLevelScope/*!*/ CreateHostedTopLevelScope(Scope/*!*/ globalScope, RubyContext/*!*/ context, bool bindGlobals) {
             RubyGlobalScope rubyGlobalScope = context.InitializeGlobalScope(globalScope, true, bindGlobals);
+            context.Loader.LoadCoreLibrary(globalScope, rubyGlobalScope.MainObject);
 
             // Reuse existing top-level scope if available:
             RubyTopLevelScope scope = rubyGlobalScope.TopLocalScope;
@@ -1501,6 +1503,7 @@ var closureScope = scope as RubyClosureScope;
             // in that very module, so its constants and methods are reachable through it afterwards.
             RubyModule module = _pendingWrapModule;
             _pendingWrapModule = null;
+            context.Loader.LoadCoreLibrary(globalScope, rubyGlobalScope.MainObject);
             module = module ?? context.CreateModule(null, null, null, null, null, null, null, ModuleRestrictions.None);
             RubyObject mainObject = new RubyObject(context.ObjectClass);
 

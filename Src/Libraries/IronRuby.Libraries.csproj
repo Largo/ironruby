@@ -25,6 +25,22 @@
     <PackageReference Include="AngleSharp.Xml" Version="1.2.0" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The Ruby half of the core library, for a host with no standard library on disk (see
+         Src/Ruby/Runtime/EmbeddedLibrary.cs): ruby4.rb and every file the core loads by itself -
+         at boot (argf, thread, gem_compat, complex18, rational18), through the autoloads ruby4.rb
+         declares (Set, Pathname, Monitor, ErrorHighlight) and on the first call of a core method
+         (Kernel#pp: pp, prettyprint; Set#divide: tsort; Pathname#mkpath, #rmtree, #find:
+         fileutils, find; Dir.home(user) and friends: etc).  The standard library proper - json,
+         yaml, rubygems - is not here: a host that wants it names a Lib directory.  Each logical
+         name is the prefix plus the file's path in the Lib layout, which is where Ruby sees it. -->
+    <CoreLibraryFile Include="..\StdLib\ironruby\ruby4.rb;..\StdLib\ironruby\argf.rb;..\StdLib\ironruby\thread.rb;..\StdLib\ironruby\set.rb;..\StdLib\ironruby\monitor.rb;..\StdLib\ironruby\error_highlight.rb;..\StdLib\ironruby\etc.rb" Dir="ironruby/" />
+    <CoreLibraryFile Include="..\StdLib\ironruby\ironruby\gem_compat.rb" Dir="ironruby/ironruby/" />
+    <CoreLibraryFile Include="..\StdLib\ruby\1.9.1\complex18.rb;..\StdLib\ruby\1.9.1\rational18.rb;..\StdLib\ruby\1.9.1\pathname.rb" Dir="ruby/1.9.1/" />
+    <CoreLibraryFile Include="..\StdLib\ruby\4.0\pp.rb;..\StdLib\ruby\4.0\prettyprint.rb;..\StdLib\ruby\4.0\tsort.rb;..\StdLib\ruby\4.0\fileutils.rb;..\StdLib\ruby\4.0\find.rb" Dir="ruby/4.0/" />
+    <CoreLibraryFile Include="..\StdLib\ruby\4.0\error_highlight\version.rb" Dir="ruby/4.0/error_highlight/" />
+    <EmbeddedResource Include="@(CoreLibraryFile)" LogicalName="IronRuby.CoreLibrary/%(Dir)%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\Ruby\Ruby.csproj" />
     <ProjectReference Include="..\Prism\IronRuby.Prism.csproj" />
     <ProjectReference Include="$(DlrSourceDir)\Microsoft.Scripting\Microsoft.Scripting.csproj" />

@@ -1,0 +1,74 @@
+Array#sum: 6
+Array#sum floats: 0.6
+Array#sum init: [1, 2]
+Enumerable#sum: 14
+Enumerable#tally: {"a" => 3, "b" => 1, "c" => 1}
+Enumerable#filter_map: [20, 40, 60]
+Enumerable#each_cons: [[1, 2], [2, 3], [3, 4]]
+Enumerable#chunk_while: [[1, 2], [4, 5], [7]]
+Enumerable#compact: [1, 2]
+Enumerable#min(n): [1, 2]
+Array#intersect?: true
+Array#dig: 2
+Array#take_while: [1, 2]
+Array#rotate: [3, 1, 2]
+Range#first(n): [1, 2, 3]
+Range#step: [1, 5, 9]
+Range#overlap?: true
+Range#reverse_each: [3, 2, 1]
+Range#sum: 5050
+Enumerator.produce: [1, 2, 4, 8, 16]
+Enumerator::Lazy: [6, 12, 18]
+Hash#except: {a: 1, c: 3}
+Hash#transform_keys: {x: 1, b: 2}
+Hash#sum: 3
+Hash#dig: 20
+Hash#filter_map: [:b]
+Integer#ceildiv: [4, -3]
+Integer.sqrt: 10000000000
+Integer#digits: [4, 3, 2, 1]
+Integer#pow(mod): 1
+Comparable#clamp(range): [10, 5]
+Rational: (1/2)
+Complex: (-5+10i)
+Float#floor(n): 3.14
+String#bytesplice: "XYllo"
+String#delete_prefix: "4"
+String#byteindex: 3
+String#each_grapheme_cluster: 2
+String#casecmp?: true
+String#unicode_normalize: [233]
+Symbol#name: true
+case/in hash: ["prism", 1]
+case/in find pattern: [42, "x"]
+NoMatchingPatternError: [NoMatchingPatternError, true]
+NoMatchingPatternKeyError: [NoMatchingPatternError, :b, {a: 1}]
+in predicate: true
+deconstruct_keys: 3
+Data.define: [25, {x: 3, y: 0}, true]
+Data pattern: 1
+Struct keyword_init: [1, 2]
+Set: [true, 4, [1, 2, 3]]
+Set#divide: [[1], [3, 4], [6], [9, 10, 11]]
+require set: false
+Pathname: "ruby"
+Kernel#then: 6
+Object#itself: {1 => [1, 1], 2 => [2]}
+Kernel#frozen literals: false
+Module#const_source_location: true
+Method#owner: Array
+Proc#curry: 6
+Kernel#Integer exception:: nil
+{a: 1}
+Kernel#pp: {a: 1}
+endless def: 42
+it: [10, 20]
+hash shorthand: {x: 1, y: 2}
+anonymous args: [[1], {z: 2}]
+Queue: 42
+Thread#value: 42
+Fiber: [1, 2]
+Mutex#synchronize: :locked
+RubyGems: nil
+did_you_mean: nil
+provided features: [true, true, true]

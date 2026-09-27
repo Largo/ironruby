@@ -846,7 +846,8 @@ namespace IronRuby.Runtime {
             string[] loadPaths = GetLoadPathStrings();
 
             if (loadPaths.Length == 0) {
-                return CurrentDirectoryFallback(path, extension, appendExtensions, sourceFileExtensions, searchCurrentDirectory);
+                return EmbeddedLibraryFallback(path, extension, appendExtensions, sourceFileExtensions) ??
+                    CurrentDirectoryFallback(path, extension, appendExtensions, sourceFileExtensions, searchCurrentDirectory);
             }
 
             // If load paths are non-empty and the path starts with .\ or ..\ then MRI also ignores the load paths.
@@ -883,7 +884,8 @@ namespace IronRuby.Runtime {
             }
 
             if (result.Count == 0) {
-                return CurrentDirectoryFallback(path, extension, appendExtensions, sourceFileExtensions, searchCurrentDirectory);
+                return EmbeddedLibraryFallback(path, extension, appendExtensions, sourceFileExtensions) ??
+                    CurrentDirectoryFallback(path, extension, appendExtensions, sourceFileExtensions, searchCurrentDirectory);
             }
 
             // MRI tries each extension over the whole $LOAD_PATH before the next one, so for a
@@ -945,6 +947,36 @@ namespace IronRuby.Runtime {
             }
             ResolvedFile file = ResolveFile(path, extension, appendExtensions, sourceFileExtensions);
             return file != null ? new[] { file } : new ResolvedFile[0];
+        }
+
+        /// <summary>
+        /// A feature no $LOAD_PATH entry has, when the core library is the copy inside
+        /// IronRuby.Libraries.dll: its directories are searched as if they ended $LOAD_PATH. That is
+        /// how ruby4.rb's own `require "argf"` finds argf.rb, and how Kernel#pp finds pp.rb.
+        /// </summary>
+        private ResolvedFile[] EmbeddedLibraryFallback(string/*!*/ path, string/*!*/ extension, bool appendExtensions,
+            string[] sourceFileExtensions) {
+
+            EmbeddedLibrary library = _embeddedLibrary;
+            if (library == null) {
+                return null;
+            }
+            foreach (string dir in library.SearchDirectories) {
+                ResolvedFile file = ResolveFile(RubyUtils.CombinePaths(dir, path), extension, appendExtensions, sourceFileExtensions);
+                if (file != null) {
+                    return new[] { file };
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// A file on disk or, when the core library is served from IronRuby.Libraries.dll, one of its
+        /// files. Those have paths inside the DLL (see EmbeddedLibrary), which no file on disk can
+        /// have, so the two never stand for each other.
+        /// </summary>
+        private bool FileExists(string/*!*/ path) {
+            return Platform.FileExists(path) || (_embeddedLibrary != null && _embeddedLibrary.FileExists(path));
         }
 
         internal string[]/*!*/ GetLoadPathStrings() {
@@ -1019,11 +1051,16 @@ namespace IronRuby.Runtime {
                 language = _context;
             }
 
-            if (!DomainManager.Platform.FileExists(fullPath)) {
-                return null;
+            SourceUnit sourceUnit;
+            if (DomainManager.Platform.FileExists(fullPath)) {
+                sourceUnit = language.CreateFileUnit(path, RubyEncoding.Ascii.Encoding, SourceCodeKind.File);
+            } else {
+                byte[] content = (_embeddedLibrary != null) ? _embeddedLibrary.ReadFile(fullPath) : null;
+                if (content == null) {
+                    return null;
+                }
+                sourceUnit = language.CreateSourceUnit(new BinaryContentProvider(content), path, RubyEncoding.Ascii.Encoding, SourceCodeKind.File);
             }
-
-            var sourceUnit = language.CreateFileUnit(path, RubyEncoding.Ascii.Encoding, SourceCodeKind.File);
             return new ResolvedFile(sourceUnit, fullPath, extensionAppended ? extension : null);
         }
 
@@ -1033,7 +1070,7 @@ namespace IronRuby.Runtime {
             foreach (string extension in extensions) {
                 Debug.Assert(extension != null && extension.StartsWith("."));
                 string fullPath = path + extension;
-                if (Platform.FileExists(fullPath)) {
+                if (FileExists(fullPath)) {
                     result.Add(extension);
                 }
             }
@@ -1226,7 +1263,7 @@ namespace IronRuby.Runtime {
         /// Called once the core prelude has been required: hides the prelude's own files from $"
         /// and lists the provided features instead, as MRI does.
         /// </summary>
-        internal void ProvideCoreFeatures() {
+        private void ProvideCoreFeatures() {
             lock (_loadedFiles) {
                 for (int i = _loadedFiles.Count - 1; i >= 0; i--) {
                     var path = _loadedFiles[i] as MutableString;
@@ -1240,6 +1277,88 @@ namespace IronRuby.Runtime {
                 }
             }
         }
+
+        #region The core library
+
+        // IronRuby.Libraries.dll as LoadBuiltins loaded it: it also carries the Ruby half of the core
+        // library (EmbeddedLibrary).
+        private Assembly _librariesAssembly;
+
+        // That copy of the core library, once LoadCoreLibrary has chosen it; null otherwise.
+        private EmbeddedLibrary _embeddedLibrary;
+
+        // 0: not loaded, 1: being loaded by the thread that holds _coreLibraryLock, 2: done.
+        private int _coreLibraryState;
+        private readonly object/*!*/ _coreLibraryLock = new object();
+
+        /// <summary>The files that load the core library when required first (RequiredPaths).</summary>
+        internal static bool IsCorePrelude(string path) {
+            return path == "gem_prelude.rb" || path == "ruby4.rb";
+        }
+
+        /// <summary>
+        /// Loads the Ruby half of the core library - ruby4.rb and the files it loads - once per
+        /// context, before any Ruby code runs: the main program, code a host runs with
+        /// ScriptEngine.Execute, a file a host requires. MRI has these methods from the start, and so
+        /// does a context, however it was set up.
+        /// </summary>
+        /// <remarks>
+        /// Which file that is:
+        /// - The first of RequiredPaths, when it is gem_prelude.rb or ruby4.rb. ir's command line puts
+        ///   gem_prelude.rb there (it loads ruby4.rb and then RubyGems; ruby4.rb alone under
+        ///   --disable-gems), and so do irubyc's hosts. It is also how any host asks for RubyGems.
+        /// - Otherwise ruby4.rb, and never RubyGems: a host embedding IronRuby gets the core, what
+        ///   `ruby --disable-gems` has. It comes from $LOAD_PATH when a standard library is there (a
+        ///   host run from the source tree, or given "StandardLibrary" or "SearchPaths"), so the copy
+        ///   on disk wins and an edit to Src/StdLib/ironruby/ruby4.rb takes effect; else from the copy
+        ///   inside IronRuby.Libraries.dll, which then also serves every file the core loads later
+        ///   (EmbeddedLibrary). The choice is made once, so the two copies never mix.
+        /// - Nothing when the host set "NoPrelude" (it wants the builtins alone), or when source is
+        ///   parsed by the legacy parser, which cannot read ruby4.rb.
+        /// A thread that arrives while another is loading the library waits for it. The loading
+        /// thread itself comes back here for each file the prelude requires, and returns at once.
+        /// </remarks>
+        internal void LoadCoreLibrary(Scope/*!*/ globalScope, object self) {
+            if (Volatile.Read(ref _coreLibraryState) == 2) {
+                return;
+            }
+            lock (_coreLibraryLock) {
+                if (_coreLibraryState != 0) {
+                    return;
+                }
+                _coreLibraryState = 1;
+                try {
+                    string prelude = ChooseCorePrelude();
+                    if (prelude != null) {
+                        LoadFile(globalScope, self, MutableString.Create(prelude, RubyEncoding.UTF8), LoadFlags.Require);
+                        ProvideCoreFeatures();
+                    }
+                } finally {
+                    Volatile.Write(ref _coreLibraryState, 2);
+                }
+            }
+        }
+
+        private string ChooseCorePrelude() {
+            var requirePaths = _context.RubyOptions.RequirePaths;
+            if (requirePaths != null && requirePaths.Count > 0 && IsCorePrelude(requirePaths[0])) {
+                return requirePaths[0];
+            }
+            if (_context.RubyOptions.NoPrelude || RubyContext.UsesLegacyParser) {
+                return null;
+            }
+            if (FindFile("ruby4.rb", false, DomainManager.Configuration.GetFileExtensions(_context), false).Count > 0) {
+                return "ruby4.rb";
+            }
+            EmbeddedLibrary library = (_librariesAssembly != null) ? EmbeddedLibrary.Create(_librariesAssembly) : null;
+            if (library == null) {
+                return null;
+            }
+            _embeddedLibrary = library;
+            return library.PreludePath;
+        }
+
+        #endregion
 
         private void AddLoadedFile(MutableString/*!*/ path) {
             lock (_loadedFiles) {
@@ -1382,6 +1501,7 @@ namespace IronRuby.Runtime {
             Type initializerType;
             try {
                 Assembly assembly = _context.DomainManager.Platform.LoadAssembly(GetIronRubyAssemblyLongName("IronRuby.Libraries"));
+                _librariesAssembly = assembly;
                 initializerType = assembly.GetType(LibraryInitializer.GetBuiltinsFullTypeName());
             } catch (Exception e) {
                 throw RubyExceptions.CreateLoadError(e);

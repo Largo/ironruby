@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A .NET program that embeds IronRuby the plain way: it references the assemblies and
+       calls Ruby.CreateEngine(), nothing else - no LanguageSetup options, no search paths, no
+       parser choice, no runtimeconfig switches.  Util/embed-test/run.sh builds it, copies the
+       output into an otherwise empty directory and checks that the core library is complete
+       there.  See Util/embed-test/README.txt. -->
+  <PropertyGroup>
+    <TargetFrameworks>$(IronRubyTargetFrameworks)</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>EmbedTest</AssemblyName>
+    <RootNamespace>EmbedTest</RootNamespace>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\Src\Ruby\Ruby.csproj" />
+    <ProjectReference Include="..\..\Src\Libraries\IronRuby.Libraries.csproj" />
+    <ProjectReference Include="..\..\Src\Prism\IronRuby.Prism.csproj" />
+    <ProjectReference Include="$(DlrSourceDir)\Microsoft.Scripting\Microsoft.Scripting.csproj" />
+    <ProjectReference Include="$(DlrSourceDir)\Microsoft.Dynamic\Microsoft.Dynamic.csproj" />
+  </ItemGroup>
+</Project>
