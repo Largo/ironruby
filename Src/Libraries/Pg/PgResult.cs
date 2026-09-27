@@ -24,7 +24,7 @@ namespace IronRuby.StandardLibrary.Pg {
     public static partial class PgModule {
 
         [RubyClass("Result")]
-        public sealed class PgResult : RubyObject {
+        public sealed class PgResult : RubyObject, IMemorySized {
             internal PgResultData Data;
             internal object Connection;          // PG::Connection, nil once frozen
             internal PgTypeMap TypeMap;
@@ -45,6 +45,31 @@ namespace IronRuby.StandardLibrary.Pg {
 
             internal RubyContext/*!*/ Context {
                 get { return ImmediateClass.Context; }
+            }
+
+            /// <summary>
+            /// What PQresultMemorySize would say: the PGresult, its attribute descriptors and
+            /// tuple pointers, the values, all in libpq's 2 kB allocation blocks.
+            /// </summary>
+            long IMemorySized.ExtraMemorySize {
+                get {
+                    var data = Data;
+                    if (data == null) {
+                        return 0;
+                    }
+                    long size = 0;
+                    foreach (var fd in data.Fields) {
+                        size += 32 + (fd.Name != null ? System.Text.Encoding.UTF8.GetByteCount(fd.Name) + 1 : 1);
+                    }
+                    foreach (var row in data.Rows) {
+                        size += 8 + 16 * row.Length;
+                        foreach (var value in row) {
+                            size += value != null ? value.Length + 1 : 0;
+                        }
+                    }
+                    const long block = 2048;
+                    return 208 + (size + block - 1) / block * block + (size == 0 ? block : 0);
+                }
             }
 
             /// <summary>pg_new_result.</summary>
@@ -717,6 +742,8 @@ namespace IronRuby.StandardLibrary.Pg {
                             Data = current.Data, Connection = current.Connection, TypeMap = current.TypeMap,
                             Encoding = current.Encoding, Flags = current.Flags, FieldNames = FieldNames, FieldMap = FieldMap,
                         };
+                        // The copy owns the rows now: an exception in the block leaves this result cleared.
+                        current.Data = null;
                         for (int i = 0; i < ntuples; i++) {
                             if (block.Yield(PgTuple.Create(context, tupleOwner, i), out blockResult)) {
                                 return blockResult;
@@ -729,6 +756,7 @@ namespace IronRuby.StandardLibrary.Pg {
                                 return blockResult;
                             }
                         }
+                        current.Data = null;
                     }
                     if (connection == null || connection.Conn == null) {
                         throw PgRuby.MakeError(context, "ConnectionBad", "connection is closed", RubyEncoding.UTF8, connection);

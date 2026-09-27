@@ -165,6 +165,13 @@ namespace IronRuby.StandardLibrary.Pg {
                 : base(rubyClass) {
             }
 
+            // IronRuby's Class#new calls a library class's #initialize only on Ruby subclasses:
+            // PG::TypeMapByColumn.new itself comes here.
+            [RubyConstructor]
+            public static PgTypeMapByColumn/*!*/ Create(RubyClass/*!*/ self, object coders) {
+                return Initialize(self.Context, new PgTypeMapByColumn(self), coders);
+            }
+
             [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
             public static PgTypeMapByColumn/*!*/ Initialize(RubyContext/*!*/ context, PgTypeMapByColumn/*!*/ self, object coders) {
                 PgCoder.CheckFrozen(self);

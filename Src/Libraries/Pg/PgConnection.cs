@@ -195,6 +195,7 @@ namespace IronRuby.StandardLibrary.Pg {
                 var conn = (PgConnection)PgRuby.Call(context, self, "allocate");
                 var conninfo = PgRuby.StringValueCStr(context, ParseConnectArgs(context, self, args));
                 conn.Conn = PgConn.ConnectStart(conninfo.ToString());
+                conn.Conn.Poll();
                 if (conn.Conn.Status == PgConn.ConnectionBad) {
                     throw ConnError(context, "ConnectionBad", conn, conn.Conn.ErrorMessage);
                 }
@@ -262,9 +263,9 @@ namespace IronRuby.StandardLibrary.Pg {
 
             [RubyMethod("connect_poll")]
             public static int ConnectPoll(PgConnection/*!*/ self) {
-                var conn = GetConn(self);
                 // The connection was made synchronously by connect_start.
-                return conn.Status == PgConn.ConnectionOk ? 3 /*PGRES_POLLING_OK*/ : 0 /*PGRES_POLLING_FAILED*/;
+                self.CloseSocketIO();
+                return GetConn(self).Poll();
             }
 
             [RubyMethod("finish")]
@@ -285,7 +286,9 @@ namespace IronRuby.StandardLibrary.Pg {
             [RubyMethod("sync_reset")]
             public static PgConnection/*!*/ SyncReset(RubyContext/*!*/ context, PgConnection/*!*/ self) {
                 self.CloseSocketIO();
-                GetConn(self).Reset();
+                var conn = GetConn(self);
+                conn.Reset();
+                conn.Poll();
                 return self;
             }
 
@@ -312,8 +315,8 @@ namespace IronRuby.StandardLibrary.Pg {
 
             [RubyMethod("reset_poll")]
             public static int ResetPoll(PgConnection/*!*/ self) {
-                var conn = GetConn(self);
-                return conn.Status == PgConn.ConnectionOk ? 3 : 0;
+                self.CloseSocketIO();
+                return GetConn(self).Poll();
             }
 
             #endregion

@@ -163,6 +163,13 @@ namespace IronRuby.StandardLibrary.Pg {
         internal PgConnOption[] Options;
         private NpgsqlConnection _npg;
         internal int Status = ConnectionBad;
+
+        // PQconnectStart fails at once only on bad options; a server that cannot be reached
+        // shows up in PQconnectPoll.  The connection attempt here is synchronous, so its
+        // failure is held back: the status stays CONNECTION_STARTED until connect_poll.
+        internal const int ConnectionStarted = 2;
+        private bool _attempted;
+        private Socket _pollSocket;
         private StringBuilder _errorMessage = new StringBuilder();
         internal int Verbosity = PgErrorFormat.Default;
         internal int ShowContext = PgErrorFormat.ContextErrors;
@@ -222,7 +229,34 @@ namespace IronRuby.StandardLibrary.Pg {
             }
             PgConnInfo.AddDefaults(conn.Options);
             conn.Connect();
+            conn.DeferFailure();
             return conn;
+        }
+
+        /// <summary>A failed connection attempt (not bad options) waits for connect_poll.</summary>
+        internal void DeferFailure() {
+            if (Status == ConnectionBad && _attempted) {
+                Status = ConnectionStarted;
+            }
+        }
+
+        /// <summary>PQconnectPoll / PQresetPoll: PGRES_POLLING_OK or PGRES_POLLING_FAILED.</summary>
+        internal int Poll() {
+            if (Status == ConnectionStarted) {
+                Status = ConnectionBad;
+                ClosePollSocket();
+            }
+            return Status == ConnectionOk ? 3 : 0;
+        }
+
+        private void ClosePollSocket() {
+            if (_pollSocket != null) {
+                try {
+                    _pollSocket.Dispose();
+                } catch (Exception) {
+                }
+                _pollSocket = null;
+            }
         }
 
         private string Opt(string keyword) {
@@ -304,6 +338,7 @@ namespace IronRuby.StandardLibrary.Pg {
             }
 
             var errors = new StringBuilder();
+            _attempted = true;
             // prefer-standby: a first pass for standbys only, then anything.
             string[] passes = attrs == "prefer-standby" ? new[] { "standby", "any" } : new[] { attrs };
             foreach (string pass in passes) {
@@ -609,7 +644,9 @@ namespace IronRuby.StandardLibrary.Pg {
                 CloseQuietly(_npg);
                 _npg = null;
             }
+            ClosePollSocket();
             Status = ConnectionBad;
+            _attempted = false;
             _pending.Clear();
             _busy = false;
         }
@@ -621,6 +658,7 @@ namespace IronRuby.StandardLibrary.Pg {
             ClientEncoding = RubyEncodingInfo.Utf8;
             _notifies.Clear();
             Connect();
+            DeferFailure();
         }
 
         #endregion
@@ -2033,7 +2071,12 @@ namespace IronRuby.StandardLibrary.Pg {
         #region connection properties (PQdb, PQhost, PQconninfo, ...)
 
         internal int CurrentStatus {
-            get { return Status == ConnectionOk && IsOpen ? ConnectionOk : ConnectionBad; }
+            get {
+                if (Status == ConnectionStarted) {
+                    return ConnectionStarted;
+                }
+                return Status == ConnectionOk && IsOpen ? ConnectionOk : ConnectionBad;
+            }
         }
 
         internal string Db {
@@ -2100,7 +2143,17 @@ namespace IronRuby.StandardLibrary.Pg {
         }
 
         internal Socket Socket {
-            get { return IsOpen ? PgReflect.GetSocket(_npg) : null; }
+            get {
+                if (Status == ConnectionStarted) {
+                    // Something for the polling loop to wait on until connect_poll reports the
+                    // failure: an unconnected UDP socket is writable at once.
+                    if (_pollSocket == null) {
+                        _pollSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                    }
+                    return _pollSocket;
+                }
+                return IsOpen ? PgReflect.GetSocket(_npg) : null;
+            }
         }
 
         internal bool CopyIsBinary {
