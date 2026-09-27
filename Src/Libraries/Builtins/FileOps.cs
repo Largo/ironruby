@@ -1411,7 +1411,10 @@ namespace IronRuby.Builtins {
         private static void SplitTime(RubyTime/*!*/ time, out long seconds, out long nanoseconds) {
             // whole seconds and nanoseconds rather than ticks, which overflow long long before
             // the times a file system can store
-            seconds = time.Seconds;
+            if (time.Seconds < Int64.MinValue || time.Seconds > Int64.MaxValue) {
+                throw RubyExceptions.CreateArgumentError("time out of system range");
+            }
+            seconds = (long)time.Seconds;
             nanoseconds = time.Nanoseconds;
         }
 #endif

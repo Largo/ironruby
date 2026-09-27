@@ -189,6 +189,14 @@ namespace IronRuby.Builtins {
             return (int)exact.Floor();
         }
 
+        // A year is any Integer: Time.utc(10**12) is a real time.
+        private static BigInteger ToYearComponent(RubyContext/*!*/ context, object value) {
+            if (value is int) {
+                return (int)value;
+            }
+            return ToExactComponent(context, value).Floor();
+        }
+
         #endregion
 
         #region UTC offset parsing
@@ -344,13 +352,13 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>Extracts the epoch seconds a timezone object's protocol method returned.</summary>
-        private static long ZoneResultToSeconds(RubyContext/*!*/ context, object value) {
+        private static BigInteger ZoneResultToSeconds(RubyContext/*!*/ context, object value) {
             RubyTime time = value as RubyTime;
             if (time != null) {
                 return time.Seconds;
             }
             if (value != null && RespondTo(context, value, "to_i")) {
-                return (long)ToExact(context, Invoke(context, ref _toISite, "to_i", value)).Floor();
+                return ToExact(context, Invoke(context, ref _toISite, "to_i", value)).Floor();
             }
             throw RubyExceptions.CreateTypeError("can't convert {0} into an exact number", context.GetClassName(value));
         }
@@ -368,11 +376,11 @@ namespace IronRuby.Builtins {
             object mapped = Invoke(context, ref _utcToLocalSite, "utc_to_local", zoneObject, utcView);
 
             RubyTime mappedTime = mapped as RubyTime;
-            long localSeconds = (mappedTime != null)
+            BigInteger localSeconds = (mappedTime != null)
                 ? mappedTime.Seconds + mappedTime.UtcOffsetSeconds
                 : ZoneResultToSeconds(context, mapped);
 
-            long offsetSeconds = localSeconds - instant.Seconds;
+            BigInteger offsetSeconds = localSeconds - instant.Seconds;
             if (offsetSeconds <= -86400 || offsetSeconds >= 86400) {
                 throw RubyExceptions.CreateArgumentError("utc_offset out of range");
             }
@@ -522,7 +530,7 @@ namespace IronRuby.Builtins {
             object zoneObject;
             RubyTimeZoneKind kind = ResolveZone(context, owner, zone, out offset, out zoneObject);
 
-            int year = ToIntComponent(context, args[0]);
+            BigInteger year = ToYearComponent(context, args[0]);
             int month = (args.Length > 1) ? GetMonth(context, args[1]) : 1;
             int day = (args.Length > 2 && args[2] != null) ? ToIntComponent(context, args[2]) : 1;
             int hour = (args.Length > 3 && args[3] != null) ? ToIntComponent(context, args[3]) : 0;
@@ -567,7 +575,7 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            int year = Int32.Parse(m.Groups["y"].Value, CultureInfo.InvariantCulture);
+            BigInteger year = BigInteger.Parse(m.Groups["y"].Value, CultureInfo.InvariantCulture);
             int month = m.Groups["mon"].Success ? Int32.Parse(m.Groups["mon"].Value, CultureInfo.InvariantCulture) : 1;
             int day = m.Groups["d"].Success ? Int32.Parse(m.Groups["d"].Value, CultureInfo.InvariantCulture) : 1;
             int hour = m.Groups["h"].Success ? Int32.Parse(m.Groups["h"].Value, CultureInfo.InvariantCulture) : 0;
@@ -632,7 +640,7 @@ namespace IronRuby.Builtins {
         /// <summary>
         /// Builds a Time from broken-down components interpreted in the given zone.
         /// </summary>
-        private static RubyTime/*!*/ AssembleTime(RubyContext/*!*/ context, int year, int month, int day, int hour, int minute,
+        private static RubyTime/*!*/ AssembleTime(RubyContext/*!*/ context, BigInteger year, int month, int day, int hour, int minute,
             ExactNum second, RubyTimeZoneKind kind, ExactNum offset, object zoneObject, bool allowOverflow, bool preferDst = false) {
 
             // MRI uses a component-specific message for values just outside the valid band
@@ -659,17 +667,10 @@ namespace IronRuby.Builtins {
                 throw RubyExceptions.CreateArgumentError("argument out of range");
             }
 
-            long wallSeconds;
-            try {
-                wallSeconds = checked(RubyTime.DaysFromCivil(year, month, 1) * 86400
-                    + (long)(day - 1) * 86400 + (long)hour * 3600 + (long)minute * 60);
-            } catch (OverflowException) {
-                throw RubyExceptions.CreateArgumentError("argument out of range");
-            }
-
             BigInteger wholeSecond = second.Floor();
             ExactNum fraction = second - ExactNum.FromInteger(wholeSecond);
-            wallSeconds += (long)wholeSecond;
+            BigInteger wallSeconds = RubyTime.DaysFromCivil(year, month, 1) * 86400
+                + ((long)(day - 1) * 86400 + (long)hour * 3600 + (long)minute * 60) + wholeSecond;
 
             if (kind == RubyTimeZoneKind.FixedOffset && zoneObject != null) {
                 return ApplyTimezoneObject(context, wallSeconds, fraction, zoneObject);
@@ -687,7 +688,7 @@ namespace IronRuby.Builtins {
                     break;
 
                 default: {
-                        long zoneOffset = RubyTime._CurrentTimeZone.GetOffsetForWallClock(wallSeconds, preferDst);
+                        long zoneOffset = RubyTime._CurrentTimeZone.GetOffsetForWallClock(RubyTime.ZoneLookupSeconds(wallSeconds), preferDst);
                         utcExact = wallExact - ExactNum.FromInteger(zoneOffset);
                         break;
                     }
@@ -698,16 +699,16 @@ namespace IronRuby.Builtins {
             return result;
         }
 
-        private static RubyTime/*!*/ ApplyTimezoneObject(RubyContext/*!*/ context, long wallSeconds, ExactNum fraction, object/*!*/ zoneObject) {
+        private static RubyTime/*!*/ ApplyTimezoneObject(RubyContext/*!*/ context, BigInteger wallSeconds, ExactNum fraction, object/*!*/ zoneObject) {
             // Hand the zone object a UTC "Time-like" value and let it map it to a real instant.
             if (!RespondTo(context, zoneObject, "local_to_utc")) {
                 throw RubyExceptions.CreateTypeError("can't convert {0} into an exact number", context.GetClassName(zoneObject));
             }
 
             var asUtc = new RubyTime(wallSeconds, ExactNum.Zero, RubyTimeZoneKind.Utc, ExactNum.Zero);
-            long utcSeconds = ZoneResultToSeconds(context, Invoke(context, ref _localToUtcSite, "local_to_utc", zoneObject, asUtc));
+            BigInteger utcSeconds = ZoneResultToSeconds(context, Invoke(context, ref _localToUtcSite, "local_to_utc", zoneObject, asUtc));
 
-            long offsetSeconds = wallSeconds - utcSeconds;
+            BigInteger offsetSeconds = wallSeconds - utcSeconds;
             if (offsetSeconds <= -86400 || offsetSeconds >= 86400) {
                 throw RubyExceptions.CreateArgumentError("utc_offset out of range");
             }
@@ -830,7 +831,7 @@ namespace IronRuby.Builtins {
                 throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..8)", components.Length);
             }
 
-            int year = GetYear(context, components, 0);
+            BigInteger year = GetYear(context, components, 0);
             int month = (components.Length > 1) ? GetMonth(context, components[1]) : 1;
             int day = GetComponent(context, components, 2, 1);
             int hour = GetComponent(context, components, 3, 0);
@@ -856,11 +857,11 @@ namespace IronRuby.Builtins {
             return ToIntComponent(context, components[index]);
         }
 
-        private static int GetYear(RubyContext/*!*/ context, object[]/*!*/ components, int index) {
+        private static BigInteger GetYear(RubyContext/*!*/ context, object[]/*!*/ components, int index) {
             if (index >= components.Length || components[index] == null) {
                 throw RubyExceptions.CreateTypeError("no implicit conversion of nil into Integer");
             }
-            return ToIntComponent(context, components[index]);
+            return ToYearComponent(context, components[index]);
         }
 
         #endregion
@@ -1299,8 +1300,8 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("year")]
-        public static int Year(RubyTime/*!*/ self) {
-            return self.GetFields().Year;
+        public static object/*!*/ Year(RubyTime/*!*/ self) {
+            return Protocols.Normalize(self.GetFields().Year);
         }
 
         [RubyMethod("mon")]
@@ -1417,7 +1418,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("tv_sec")]
         [RubyMethod("to_i")]
         public static object/*!*/ ToSeconds(RubyTime/*!*/ self) {
-            return Protocols.Normalize(new BigInteger(self.Seconds));
+            return Protocols.Normalize(self.Seconds);
         }
 
         [RubyMethod("to_r")]
@@ -1432,18 +1433,24 @@ namespace IronRuby.Builtins {
         public static MutableString/*!*/ CTime(RubyTime/*!*/ self) {
             RubyTime.Fields t = self.GetFields();
             return MutableString.CreateAscii(String.Format(CultureInfo.InvariantCulture,
-                "{0} {1} {2,2} {3:D2}:{4:D2}:{5:D2} {6:D4}",
+                "{0} {1} {2,2} {3:D2}:{4:D2}:{5:D2} {6}",
                 Strftime.DayNamesAbbreviated[t.DayOfWeek], Strftime.MonthNamesAbbreviated[t.Month - 1],
-                t.Day, t.Hour, t.Minute, t.Second, t.Year
+                t.Day, t.Hour, t.Minute, t.Second, FormatYear(t.Year)
             ));
+        }
+
+        /// <summary>At least four digits, after the sign: -0001, 0099, 12345.</summary>
+        private static string/*!*/ FormatYear(BigInteger year) {
+            string digits = BigInteger.Abs(year).ToString(CultureInfo.InvariantCulture).PadLeft(4, '0');
+            return (year.Sign < 0) ? "-" + digits : digits;
         }
 
         [RubyMethod("to_s")]
         public static MutableString/*!*/ ToString(RubyContext/*!*/ context, RubyTime/*!*/ self) {
             RubyTime.Fields t = self.GetFields();
             return MutableString.CreateAscii(String.Format(CultureInfo.InvariantCulture,
-                "{0:D4}-{1:D2}-{2:D2} {3:D2}:{4:D2}:{5:D2} {6}",
-                t.Year, t.Month, t.Day, t.Hour, t.Minute, t.Second,
+                "{0}-{1:D2}-{2:D2} {3:D2}:{4:D2}:{5:D2} {6}",
+                FormatYear(t.Year), t.Month, t.Day, t.Hour, t.Minute, t.Second,
                 self.IsUtc ? "UTC" : self.FormatUtcOffset()
             ));
         }
@@ -1453,8 +1460,8 @@ namespace IronRuby.Builtins {
             RubyTime.Fields t = self.GetFields();
             string subsec = FormatSubsecForInspect(self.Subsec);
             return MutableString.CreateAscii(String.Format(CultureInfo.InvariantCulture,
-                "{0:D4}-{1:D2}-{2:D2} {3:D2}:{4:D2}:{5:D2}{6} {7}",
-                t.Year, t.Month, t.Day, t.Hour, t.Minute, t.Second, subsec,
+                "{0}-{1:D2}-{2:D2} {3:D2}:{4:D2}:{5:D2}{6} {7}",
+                FormatYear(t.Year), t.Month, t.Day, t.Hour, t.Minute, t.Second, subsec,
                 self.IsUtc ? "UTC" : self.FormatUtcOffset()
             ));
         }
@@ -1483,7 +1490,7 @@ namespace IronRuby.Builtins {
             result.Add(t.Hour);
             result.Add(t.Day);
             result.Add(t.Month);
-            result.Add(t.Year);
+            result.Add(Protocols.Normalize(t.Year));
             result.Add(t.DayOfWeek);
             result.Add(t.DayOfYear);
             result.Add(self.IsDaylightSavingTime);
@@ -1536,7 +1543,7 @@ namespace IronRuby.Builtins {
             RubyScope/*!*/ scope, RubyTime/*!*/ self, string/*!*/ name) {
 
             switch (name) {
-                case "year": return ScriptingRuntimeHelpers.Int32ToObject(Year(self));
+                case "year": return Year(self);
                 case "month": return ScriptingRuntimeHelpers.Int32ToObject(Month(self));
                 case "day": return ScriptingRuntimeHelpers.Int32ToObject(Day(self));
                 case "yday": return ScriptingRuntimeHelpers.Int32ToObject(DayOfYear(self));
@@ -1561,12 +1568,7 @@ namespace IronRuby.Builtins {
             RubyTime.Fields t = self.GetFields();
 
             var result = new StringBuilder();
-            if (t.Year < 0) {
-                result.Append('-');
-                result.Append((-(long)t.Year).ToString(CultureInfo.InvariantCulture).PadLeft(4, '0'));
-            } else {
-                result.Append(t.Year.ToString(CultureInfo.InvariantCulture).PadLeft(4, '0'));
-            }
+            result.Append(FormatYear(t.Year));
             result.AppendFormat(CultureInfo.InvariantCulture, "-{0:D2}-{1:D2}T{2:D2}:{3:D2}:{4:D2}",
                 t.Month, t.Day, t.Hour, t.Minute, t.Second);
 

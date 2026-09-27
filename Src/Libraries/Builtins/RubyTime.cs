@@ -58,6 +58,10 @@ namespace IronRuby.Builtins {
         private const long MinRepresentableSeconds = -62135596800L; // 0001-01-01T00:00:00Z
         private const long MaxRepresentableSeconds = 253402300799L; // 9999-12-31T23:59:59Z
 
+        // Instants within this many seconds of the epoch take the calendar arithmetic in longs
+        // (about 146 billion years either way); anything further out takes it in BigIntegers.
+        private const long CalendarFastRange = 1L << 62;
+
         #region Time Zones
 
         internal static RubyTimeZone/*!*/ _CurrentTimeZone;
@@ -149,6 +153,21 @@ namespace IronRuby.Builtins {
             return true;
         }
 
+        /// <summary>
+        /// Zone rules are looked up by a long. An instant further out than that is past the zone's
+        /// last transition (or before its first) anyway, so the nearest long gives the same answer;
+        /// the margin leaves room for the day either side GetOffsetForWallClock looks at.
+        /// </summary>
+        internal static long ZoneLookupSeconds(BigInteger seconds) {
+            if (seconds > CalendarFastRange) {
+                return CalendarFastRange;
+            }
+            if (seconds < -CalendarFastRange) {
+                return -CalendarFastRange;
+            }
+            return (long)seconds;
+        }
+
         public TimeSpan GetCurrentZoneOffset() {
             return TimeSpan.FromSeconds((double)UtcOffsetSeconds);
         }
@@ -182,7 +201,7 @@ namespace IronRuby.Builtins {
         }
 
         public DateTime ToLocalTime() {
-            long offset = _CurrentTimeZone.GetOffset(_seconds);
+            long offset = _CurrentTimeZone.GetOffset(ZoneLookupSeconds(_seconds));
             return ToDateTimeClamped(_seconds + offset, _subsec, DateTimeKind.Local);
         }
 
@@ -194,7 +213,7 @@ namespace IronRuby.Builtins {
 
         #region State
 
-        private long _seconds;              // whole seconds since the epoch, UTC (floor)
+        private BigInteger _seconds;        // whole seconds since the epoch, UTC (floor) - unbounded, like Ruby's Integer
         private ExactNum _subsec;           // 0 <= _subsec < 1
         private RubyTimeZoneKind _zoneKind;
         private ExactNum _fixedOffset;      // seconds, only meaningful when _zoneKind == FixedOffset
@@ -224,7 +243,11 @@ namespace IronRuby.Builtins {
             : this(new DateTime(ticks, kind)) {
         }
 
-        internal RubyTime(long seconds, ExactNum subsec, RubyTimeZoneKind zoneKind, ExactNum fixedOffset) {
+        internal RubyTime(long seconds, ExactNum subsec, RubyTimeZoneKind zoneKind, ExactNum fixedOffset)
+            : this(new BigInteger(seconds), subsec, zoneKind, fixedOffset) {
+        }
+
+        internal RubyTime(BigInteger seconds, ExactNum subsec, RubyTimeZoneKind zoneKind, ExactNum fixedOffset) {
             _seconds = seconds;
             _subsec = subsec;
             _zoneKind = zoneKind;
@@ -237,25 +260,17 @@ namespace IronRuby.Builtins {
                 return;
             }
             var zone = _CurrentTimeZone;
-            _localOffset = zone.GetOffset(_seconds);
-            _localZoneName = zone.GetAbbreviation(_seconds);
-            _localDst = zone.IsDaylightSavingTime(_seconds);
+            long seconds = ZoneLookupSeconds(_seconds);
+            _localOffset = zone.GetOffset(seconds);
+            _localZoneName = zone.GetAbbreviation(seconds);
+            _localDst = zone.IsDaylightSavingTime(seconds);
         }
 
         internal static RubyTime/*!*/ FromExactSeconds(ExactNum secondsSinceEpoch, RubyTimeZoneKind kind, ExactNum fixedOffset) {
+            // Ruby takes any Integer number of seconds: Time.at(2**64) is in the year 584554051223.
             BigInteger whole = secondsSinceEpoch.Floor();
             ExactNum sub = secondsSinceEpoch - ExactNum.FromInteger(whole);
-            return new RubyTime(ClampSeconds(whole), sub, kind, fixedOffset);
-        }
-
-        private static long ClampSeconds(BigInteger value) {
-            if (value > new BigInteger(Int64.MaxValue / 2)) {
-                throw new OverflowException();
-            }
-            if (value < new BigInteger(Int64.MinValue / 2)) {
-                throw new OverflowException();
-            }
-            return (long)value;
+            return new RubyTime(whole, sub, kind, fixedOffset);
         }
 
         private void InitializeFromDateTime(DateTime dateTime) {
@@ -316,12 +331,31 @@ namespace IronRuby.Builtins {
             return q;
         }
 
+        internal static BigInteger FloorDiv(BigInteger value, BigInteger divisor) {
+            BigInteger remainder;
+            BigInteger q = BigInteger.DivRem(value, divisor, out remainder);
+            if (!remainder.IsZero && ((value.Sign < 0) != (divisor.Sign < 0))) {
+                q -= BigInteger.One;
+            }
+            return q;
+        }
+
         internal static long SecondsFromDateTimeTicks(long ticks) {
             return FloorDiv(ticks - Epoch.Ticks, TicksPerSecond);
         }
 
         internal static DateTime ToDateTimeClamped(long seconds, DateTimeKind kind) {
             return ToDateTimeClamped(seconds, ExactNum.Zero, kind);
+        }
+
+        internal static DateTime ToDateTimeClamped(BigInteger seconds, ExactNum subsec, DateTimeKind kind) {
+            if (seconds < MinRepresentableSeconds) {
+                return DateTime.SpecifyKind(DateTime.MinValue, kind);
+            }
+            if (seconds > MaxRepresentableSeconds) {
+                return DateTime.SpecifyKind(DateTime.MaxValue, kind);
+            }
+            return ToDateTimeClamped((long)seconds, subsec, kind);
         }
 
         internal static DateTime ToDateTimeClamped(long seconds, ExactNum subsec, DateTimeKind kind) {
@@ -343,7 +377,7 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>Whole seconds since the epoch (UTC), floored.</summary>
-        public long Seconds {
+        public BigInteger Seconds {
             get { return _seconds; }
         }
 
@@ -359,7 +393,23 @@ namespace IronRuby.Builtins {
         /// which cannot represent year 0 (Time.new(0).year == 0 in Ruby) or years past 9999.
         /// </summary>
         public struct Fields {
-            public int Year, Month, Day, Hour, Minute, Second, DayOfYear, DayOfWeek;
+            public BigInteger Year;         // unbounded: Time.at(2**64).year is 584554051223
+            public int Month, Day, Hour, Minute, Second, DayOfYear, DayOfWeek;
+        }
+
+        public static bool IsLeapYear(long year) {
+            return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        }
+
+        public static bool IsLeapYear(BigInteger year) {
+            return (year % 4).IsZero && (!(year % 100).IsZero || (year % 400).IsZero);
+        }
+
+        private static readonly int[] _DaysBeforeMonth = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
+
+        /// <summary>The 1-based day of the year, 1..366.</summary>
+        public static int DayOfYearFor(bool leapYear, int month, int day) {
+            return _DaysBeforeMonth[month - 1] + day + ((month > 2 && leapYear) ? 1 : 0);
         }
 
         /// <summary>Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's algorithm).</summary>
@@ -370,6 +420,36 @@ namespace IronRuby.Builtins {
             long doy = (153 * (m + ((m > 2) ? -3 : 9)) + 2) / 5 + d - 1;          // [0, 365]
             long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;                     // [0, 146096]
             return era * 146097 + doe - 719468;
+        }
+
+        public static BigInteger DaysFromCivil(BigInteger y, int m, int d) {
+            if (y >= -CalendarFastRange / 1024 && y <= CalendarFastRange / 1024) {
+                return DaysFromCivil((long)y, m, d);
+            }
+            y -= (m <= 2) ? 1 : 0;
+            BigInteger era = FloorDiv(y, 400);
+            long yoe = (long)(y - era * 400);                                     // [0, 399]
+            long doy = (153 * (m + ((m > 2) ? -3 : 9)) + 2) / 5 + d - 1;          // [0, 365]
+            long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;                     // [0, 146096]
+            return era * 146097 + doe - 719468;
+        }
+
+        public static void CivilFromDays(BigInteger z, out BigInteger y, out int m, out int d) {
+            if (z >= -CalendarFastRange / 1024 && z <= CalendarFastRange / 1024) {
+                long year;
+                CivilFromDays((long)z, out year, out m, out d);
+                y = year;
+                return;
+            }
+            z += 719468;
+            BigInteger era = FloorDiv(z, 146097);
+            long doe = (long)(z - era * 146097);                                  // [0, 146096]
+            long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;     // [0, 399]
+            long doy = doe - (365 * yoe + yoe / 4 - yoe / 100);                   // [0, 365]
+            long mp = (5 * doy + 2) / 153;                                        // [0, 11]
+            d = (int)(doy - (153 * mp + 2) / 5 + 1);                              // [1, 31]
+            m = (int)(mp + ((mp < 10) ? 3 : -9));                                 // [1, 12]
+            y = yoe + era * 400 + ((m <= 2) ? 1 : 0);
         }
 
         public static void CivilFromDays(long z, out long y, out int m, out int d) {
@@ -387,25 +467,38 @@ namespace IronRuby.Builtins {
 
         /// <summary>The broken-down wall-clock fields in this Time's own zone.</summary>
         public Fields GetFields() {
-            ExactNum offset = UtcOffsetExact;
-            long wall = _seconds + (long)offset.Floor();
-
-            long days = FloorDiv(wall, 86400);
-            int secondOfDay = (int)(wall - days * 86400);
-
-            long year;
-            int month, day;
-            CivilFromDays(days, out year, out month, out day);
+            BigInteger wall = _seconds + UtcOffsetExact.Floor();
 
             Fields result;
-            result.Year = (year > Int32.MaxValue) ? Int32.MaxValue : (year < Int32.MinValue ? Int32.MinValue : (int)year);
+            int month, day, secondOfDay;
+            bool leapYear;
+            if (wall >= -CalendarFastRange && wall <= CalendarFastRange) {
+                long w = (long)wall;
+                long days = FloorDiv(w, 86400);
+                secondOfDay = (int)(w - days * 86400);
+
+                long year;
+                CivilFromDays(days, out year, out month, out day);
+                result.Year = year;
+                leapYear = IsLeapYear(year);
+                result.DayOfWeek = (int)(((days + 4) % 7 + 7) % 7);
+            } else {
+                BigInteger days = FloorDiv(wall, 86400);
+                secondOfDay = (int)(wall - days * 86400);
+
+                BigInteger year;
+                CivilFromDays(days, out year, out month, out day);
+                result.Year = year;
+                leapYear = IsLeapYear(year);
+                result.DayOfWeek = (int)(((days + 4) % 7 + 7) % 7);
+            }
+
             result.Month = month;
             result.Day = day;
             result.Hour = secondOfDay / 3600;
             result.Minute = (secondOfDay / 60) % 60;
             result.Second = secondOfDay % 60;
-            result.DayOfYear = (int)(days - DaysFromCivil(year, 1, 1)) + 1;
-            result.DayOfWeek = (int)(((days + 4) % 7 + 7) % 7);
+            result.DayOfYear = DayOfYearFor(leapYear, month, day);
             return result;
         }
 
@@ -460,12 +553,12 @@ namespace IronRuby.Builtins {
             get {
                 ExactNum offset = UtcOffsetExact;
                 if (offset.IsInteger) {
-                    return ToDateTimeClamped(_seconds + (long)offset.Numerator, _subsec,
+                    return ToDateTimeClamped(_seconds + offset.Numerator, _subsec,
                         _zoneKind == RubyTimeZoneKind.Utc ? DateTimeKind.Utc : DateTimeKind.Local);
                 }
                 ExactNum total = ExactNum.FromInteger(_seconds) + _subsec + offset;
                 BigInteger whole = total.Floor();
-                return ToDateTimeClamped((long)whole, total - ExactNum.FromInteger(whole), DateTimeKind.Local);
+                return ToDateTimeClamped(whole, total - ExactNum.FromInteger(whole), DateTimeKind.Local);
             }
         }
 
@@ -479,7 +572,7 @@ namespace IronRuby.Builtins {
         }
 
         public long TicksSinceEpoch {
-            get { return _seconds * TicksPerSecond + SubsecTicks(_subsec); }
+            get { return (long)(_seconds * TicksPerSecondBig) + SubsecTicks(_subsec); }
         }
 
         public long Ticks {

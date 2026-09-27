@@ -147,7 +147,7 @@ namespace IronRuby.Builtins {
                 case 'p': return Text(t.Hour < 12 ? "AM" : "PM", modifiers, width);
                 case 'P': return Text(t.Hour < 12 ? "am" : "pm", modifiers, width);
 
-                case 'C': return Number(FloorDiv(t.Year, 100), modifiers, width, 2, '0');
+                case 'C': return Number(RubyTime.FloorDiv(t.Year, 100), modifiers, width, 2, '0');
                 case 'd': return Number(t.Day, modifiers, width, 2, '0');
                 case 'e': return Number(t.Day, modifiers, width, 2, ' ');
                 case 'H': return Number(t.Hour, modifiers, width, 2, '0');
@@ -160,12 +160,12 @@ namespace IronRuby.Builtins {
                 case 'S': return Number(t.Second, modifiers, width, 2, '0');
                 case 'u': return Number((t.DayOfWeek == 0) ? 7 : t.DayOfWeek, modifiers, width, 1, '0');
                 case 'w': return Number(t.DayOfWeek, modifiers, width, 1, '0');
-                case 'y': return Number(Mod(t.Year, 100), modifiers, width, 2, '0');
+                case 'y': return Number(Mod100(t.Year), modifiers, width, 2, '0');
                 // MRI pads a negative year to four digits after the sign: -0001.
                 case 'Y': return Number(t.Year, modifiers, width, t.Year < 0 ? 5 : 4, '0');
 
                 case 'G': return Number(IsoYear(t), modifiers, width, IsoYear(t) < 0 ? 5 : 4, '0');
-                case 'g': return Number(Mod(IsoYear(t), 100), modifiers, width, 2, '0');
+                case 'g': return Number(Mod100(IsoYear(t)), modifiers, width, 2, '0');
                 case 'V': return Number(IsoWeek(t), modifiers, width, 2, '0');
 
                 case 'U': return Number((t.DayOfYear - 1 + 7 - t.DayOfWeek) / 7, modifiers, width, 2, '0');
@@ -241,25 +241,36 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>ISO-8601 week-based year and week number, for %G/%g/%V.</summary>
-        private static void IsoWeekDate(RubyTime.Fields t, out int year, out int week) {
+        private static void IsoWeekDate(RubyTime.Fields t, out BigInteger year, out int week) {
             int isoWeekday = (t.DayOfWeek == 0) ? 7 : t.DayOfWeek;   // Monday = 1 .. Sunday = 7
-            long days = RubyTime.DaysFromCivil(t.Year, t.Month, t.Day);
-            long thursday = days + (4 - isoWeekday);                 // the Thursday of this ISO week
-            long y;
-            int m, d;
-            RubyTime.CivilFromDays(thursday, out y, out m, out d);
-            year = (int)y;
-            week = (int)((thursday - RubyTime.DaysFromCivil(y, 1, 1)) / 7) + 1;
+
+            // The Thursday of this ISO week decides which year the week belongs to; it can fall
+            // in the year before or after this one.
+            int thursday = t.DayOfYear + (4 - isoWeekday);
+            year = t.Year;
+            if (thursday < 1) {
+                year -= BigInteger.One;
+                thursday += RubyTime.IsLeapYear(year) ? 366 : 365;
+            } else {
+                int length = RubyTime.IsLeapYear(year) ? 366 : 365;
+                if (thursday > length) {
+                    year += BigInteger.One;
+                    thursday -= length;
+                }
+            }
+            week = (thursday - 1) / 7 + 1;
         }
 
-        private static int IsoYear(RubyTime.Fields t) {
-            int year, week;
+        private static BigInteger IsoYear(RubyTime.Fields t) {
+            BigInteger year;
+            int week;
             IsoWeekDate(t, out year, out week);
             return year;
         }
 
         private static int IsoWeek(RubyTime.Fields t) {
-            int year, week;
+            BigInteger year;
+            int week;
             IsoWeekDate(t, out year, out week);
             return week;
         }
@@ -269,14 +280,9 @@ namespace IronRuby.Builtins {
             return (result == 0) ? 12 : result;
         }
 
-        private static int FloorDiv(int value, int divisor) {
-            int q = value / divisor;
-            return (value % divisor != 0 && (value < 0) != (divisor < 0)) ? q - 1 : q;
-        }
-
-        private static int Mod(int value, int divisor) {
-            int r = value % divisor;
-            return (r < 0) ? r + divisor : r;
+        private static int Mod100(BigInteger value) {
+            int r = (int)(value % 100);
+            return (r < 0) ? r + 100 : r;
         }
 
         private static string/*!*/ Text(string/*!*/ value, Modifiers modifiers, int width) {
@@ -309,8 +315,19 @@ namespace IronRuby.Builtins {
         }
 
         private static string/*!*/ Number(long value, Modifiers modifiers, int width, int defaultWidth, char defaultPad) {
-            string digits = Math.Abs(value).ToString(CultureInfo.InvariantCulture);
-            string sign = (value < 0) ? "-" : "";
+            if (value == Int64.MinValue) {
+                return Number(new BigInteger(value), modifiers, width, defaultWidth, defaultPad);
+            }
+            return Number(Math.Abs(value).ToString(CultureInfo.InvariantCulture), value < 0, modifiers, width, defaultWidth, defaultPad);
+        }
+
+        // Years and %s are Integers of any size.
+        private static string/*!*/ Number(BigInteger value, Modifiers modifiers, int width, int defaultWidth, char defaultPad) {
+            return Number(BigInteger.Abs(value).ToString(CultureInfo.InvariantCulture), value.Sign < 0, modifiers, width, defaultWidth, defaultPad);
+        }
+
+        private static string/*!*/ Number(string/*!*/ digits, bool negative, Modifiers modifiers, int width, int defaultWidth, char defaultPad) {
+            string sign = negative ? "-" : "";
 
             char pad = modifiers.PadChar(defaultPad);
 

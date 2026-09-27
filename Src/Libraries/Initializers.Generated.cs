@@ -10449,7 +10449,7 @@ namespace IronRuby.Builtins {
             
             DefineLibraryMethod(module, "year", 0x51, 
                 0x00000000U, 
-                new Func<IronRuby.Builtins.RubyTime, System.Int32>(IronRuby.Builtins.RubyTimeOps.Year)
+                new Func<IronRuby.Builtins.RubyTime, System.Object>(IronRuby.Builtins.RubyTimeOps.Year)
             );
             
             DefineLibraryMethod(module, "zone", 0x51, 
