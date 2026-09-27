@@ -5724,25 +5724,26 @@ module Errno
 
   ERRNO_CLASSES = {}
 
-  # A class made here gets its two constants by assignment, not by
-  # klass.const_set: a method call on a receiver that is a different class every
-  # time misses the call site's cache every time, and rebinding it for each of
-  # ~100 classes was a tenth of startup.  The assignment is not a call.
+  # Each class gets its two constants by scoped assignment, not by
+  # klass.const_set / klass.const_defined?: a method call on a receiver that is
+  # a different class every time misses the call site's cache every time, and
+  # rebinding those sites for each of ~130 classes was a tenth of startup.  The
+  # assignment is not a call.
+  #
+  # `||=` keeps the constants a class the runtime defines (ENOENT, EACCES, ...)
+  # may already have.  A scoped lookup does not reach Object - so not the Errno
+  # module - and every Errno class is a direct subclass of SystemCallError, which
+  # has neither constant, so this asks exactly what const_defined?(name, false)
+  # would.
   ERRNO_TABLE.each do |errno, (name, message)|
     if const_defined?(name, false)
       klass = const_get(name)
-      # One the runtime defines (ENOENT, EACCES, ...) may already have them.
-      # const_defined? without the second argument would find the enclosing
-      # Errno module through the lexical scope, so restrict the lookup to the
-      # class.
-      klass.const_set(:Errno, errno) unless klass.const_defined?(:Errno, false)
-      klass.const_set(:Message, message) unless klass.const_defined?(:Message, false)
     else
       klass = Class.new(SystemCallError)
       const_set(name, klass)
-      klass::Errno = errno
-      klass::Message = message
     end
+    klass::Errno ||= errno
+    klass::Message ||= message
     ERRNO_CLASSES[errno] ||= klass
   end
 
