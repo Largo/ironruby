@@ -329,12 +329,46 @@ module Gem
     @ironruby_lib_dir ||= File.expand_path("../..", __dir__)
   end
 
-  def self.ironruby_default_spec_index_file # :nodoc:
+  def self.ironruby_cache_file(kind) # :nodoc:
     # A plain deterministic checksum: String#hash is salted per process, and
     # requiring digest at boot would cost more than this whole cache saves.
     tag = ironruby_lib_dir.each_byte.inject(17) {|a, b| (a * 31 + b) & 0xffffffff }
-    File.join(Gem.cache_home, "ironruby",
-              "default-specs-#{ruby_api_version}-#{tag.to_s(36)}.cache")
+    File.join(Gem.cache_home, "ironruby", "#{kind}-#{ruby_api_version}-#{tag.to_s(36)}.cache")
+  end
+
+  def self.ironruby_default_spec_index_file # :nodoc:
+    ironruby_cache_file("default-specs")
+  end
+
+  ##
+  # Write +data+ to the cache file +file+ with Marshal: into a temporary file
+  # first and renamed over the old one, so that a concurrent reader sees either
+  # the old cache or the new one, never half of one.  A cache that cannot be
+  # written is simply not written.
+
+  def self.ironruby_write_cache(file, data) # :nodoc:
+    return if ENV["IRONRUBY_NO_GEM_CACHE"]
+
+    require "fileutils"
+    FileUtils.mkdir_p File.dirname(file)
+    tmp = "#{file}.#{Process.pid}"
+    File.open(tmp, "wb") {|io| io.write Marshal.dump(data) }
+    File.rename tmp, file
+  rescue StandardError, NotImplementedError
+    begin
+      File.delete tmp if tmp && File.exist?(tmp)
+    rescue StandardError
+      nil
+    end
+  end
+
+  def self.ironruby_read_cache(file) # :nodoc:
+    return nil if ENV["IRONRUBY_NO_GEM_CACHE"]
+
+    data = Marshal.load(File.open(file, "rb", &:read))
+    data.is_a?(Hash) ? data : nil
+  rescue StandardError, NotImplementedError
+    nil
   end
 
   ##
@@ -389,9 +423,8 @@ module Gem
     unless ENV["IRONRUBY_NO_GEM_CACHE"]
       begin
         stamp = ironruby_default_spec_stamp(files)
-        data = File.open(ironruby_default_spec_index_file, "rb", &:read)
-        data = Marshal.load(data)
-        if data.is_a?(Hash) &&
+        data = ironruby_read_cache(ironruby_default_spec_index_file)
+        if data &&
            data[:version] == IRONRUBY_DEFAULT_SPEC_INDEX_VERSION &&
            data[:dir] == dir && data[:lib] == ironruby_lib_dir &&
            data[:stamp] == stamp
@@ -437,24 +470,10 @@ module Gem
   end
 
   def self.ironruby_write_default_spec_index(dir, stamp, map, features) # :nodoc:
-    return if ENV["IRONRUBY_NO_GEM_CACHE"]
-
-    file = ironruby_default_spec_index_file
-    require "fileutils"
-    FileUtils.mkdir_p File.dirname(file)
-    tmp = "#{file}.#{Process.pid}"
-    File.open(tmp, "wb") do |io|
-      io.write Marshal.dump(version: IRONRUBY_DEFAULT_SPEC_INDEX_VERSION,
-                            dir: dir, lib: ironruby_lib_dir,
-                            stamp: stamp, map: map, features: features)
-    end
-    File.rename tmp, file
-  rescue StandardError, NotImplementedError
-    begin
-      File.delete tmp if tmp && File.exist?(tmp)
-    rescue StandardError
-      nil
-    end
+    ironruby_write_cache(ironruby_default_spec_index_file,
+                         version: IRONRUBY_DEFAULT_SPEC_INDEX_VERSION,
+                         dir: dir, lib: ironruby_lib_dir,
+                         stamp: stamp, map: map, features: features)
   end
 
   ##
@@ -533,10 +552,17 @@ module Gem
   # `require` to the implementation in Src/Libraries rather than to the .so that
   # was never built.
   #
-  # Prepended rather than reopened: rubygems/installer.rb is loaded long after
-  # this file and would overwrite a plain definition.
-
-  class Installer; end
+  # Prepended rather than reopened: rubygems/installer.rb would overwrite a
+  # plain definition.
+  #
+  # And prepended from a pre_install hook rather than here.  rubygems.rb
+  # registers Gem::Installer as an autoload before it loads this file, so even
+  # `class Installer; end` here loads rubygems/installer.rb - and with it
+  # rubygems/package, rubygems/security and all of openssl - in every process,
+  # which was a quarter of `ir -e 1`.  Every caller of Installer#build_extensions
+  # runs the pre_install hooks first: Installer#install, Bundler's
+  # RubyGemsGemInstaller#install and Source::Path::Installer#post_install, and
+  # Resolver::GitSpecification#install.
 
   module IronRubyNoExtensionBuild # :nodoc:
     def build_extensions
@@ -548,7 +574,19 @@ module Gem
     end
   end
 
-  Installer.prepend(IronRubyNoExtensionBuild)
+  def self.ironruby_prepend_no_extension_build # :nodoc:
+    installer = Gem::Installer
+    installer.prepend(IronRubyNoExtensionBuild) unless installer <= IronRubyNoExtensionBuild
+  end
+
+  if autoload?(:Installer)
+    pre_install do |_installer|
+      ironruby_prepend_no_extension_build
+      true
+    end
+  else
+    ironruby_prepend_no_extension_build
+  end
 
   class BasicSpecification; end
 
@@ -705,4 +743,209 @@ module Gem
   end
 
   SpecificationRecord.prepend(IronRubyHostGemFilter)
+
+  ##
+  # Which gem has this file?  A persistent answer.
+  #
+  # `require "rake"` - any require of a gem that is not activated yet - fails on
+  # $LOAD_PATH and lands in Gem.try_activate, which asks
+  # Gem::Specification.find_by_path.  Upstream answers by building a stub for
+  # every gemspec on Gem.path (reading the head of each file) and trying each
+  # one's require paths in turn.  Here that is ~90 gemspecs with no host CRuby
+  # and ~300 with one, all of it cold interpreted code: 0.4-0.7 s, paid by the
+  # first activating require of every process.
+  #
+  # So each answer is written down - require path => the gemspec file of the
+  # gem upstream picked, or "in no gem" - and the next process asks the index
+  # first.  An answer is valid only for the specification directories it was
+  # computed over (the record's dirs, which follow GEM_HOME, GEM_PATH and the
+  # host trees) and only while those directories are as they were: the index
+  # carries a stamp of every one of them - its modification time and its
+  # listing - plus the modification time of the gems/ directory beside it.
+  # `gem install`, `gem uninstall`, `gem update`, `gem pristine` and
+  # `bundle install` all add, remove or rewrite a gemspec and replace a gem's
+  # directory, and each of those changes the stamp, which throws every answer
+  # away.  The listing is there for filesystems whose timestamps are too coarse
+  # to tell two changes in the same second apart.
+  #
+  # A remembered gem is still checked before it is used: its gemspec must still
+  # be there and still contain the file (a handful of File.file? calls, the
+  # same check upstream makes).  If it does not, the answer is recomputed the
+  # upstream way.
+  #
+  # Only answers the upstream scan produced after the stamp was taken are
+  # recorded, and none once the record has been changed in memory
+  # (Gem::Specification.all=, which is how Bundler installs a bundle's specs,
+  # add_spec or remove_spec): from then on the record is not a picture of the
+  # directories any more.  IRONRUBY_NO_GEM_CACHE=1 turns the index off.
+
+  IRONRUBY_PATH_INDEX_VERSION = 1 # :nodoc:
+
+  # Keep answers for this many different sets of gem directories: a plain run,
+  # `bundle exec` and a GEM_HOME or two.
+  IRONRUBY_PATH_INDEX_KEYS = 8 # :nodoc:
+
+  def self.ironruby_path_index_file # :nodoc:
+    ironruby_cache_file("find-by-path")
+  end
+
+  def self.ironruby_dir_stamp(dir, list) # :nodoc:
+    mtime = File.stat(dir).mtime
+    stamp = [dir, mtime.to_i, mtime.nsec]
+    # One string rather than an array of them: Marshal is per object.
+    stamp << Dir.children(dir).sort.join("/") if list
+    stamp
+  rescue SystemCallError
+    [dir, nil]
+  end
+
+  ##
+  # The state of everything find_by_path's answer depends on: each
+  # specification directory (listed) and the gems/ directory beside it, and the
+  # default specifications, which are both answers themselves and what
+  # IronRubyHostGemFilter decides by.
+
+  def self.ironruby_path_index_stamp(dirs) # :nodoc:
+    own = File.join(default_dir, "specifications")
+    stamp = (dirs | [own]).map do |dir|
+      [ironruby_dir_stamp(dir, true),
+       ironruby_dir_stamp(File.join(File.dirname(dir), "gems"), false)]
+    end
+    stamp << ironruby_dir_stamp(default_specifications_dir, true)
+    stamp
+  end
+
+  ##
+  # Returns a fresh index for +dirs+: {stamp:, map:}, with the answers the
+  # cache file holds for them if its stamp still matches.
+
+  def self.ironruby_load_path_index(dirs) # :nodoc:
+    stamp = ironruby_path_index_stamp(dirs)
+    map = nil
+    data = ironruby_read_cache(ironruby_path_index_file)
+    if data && data[:version] == IRONRUBY_PATH_INDEX_VERSION && data[:lib] == ironruby_lib_dir &&
+       data[:platform] == RUBY_PLATFORM && data[:rubygems] == Gem::VERSION && data[:keys].is_a?(Hash)
+      entry = data[:keys][dirs]
+      map = entry[:map] if entry.is_a?(Hash) && entry[:stamp] == stamp && entry[:map].is_a?(Hash)
+    end
+    { dirs: dirs.dup, stamp: stamp, map: map || {} }
+  end
+
+  def self.ironruby_save_path_index(index) # :nodoc:
+    file = ironruby_path_index_file
+    data = ironruby_read_cache(file)
+    keys = {}
+    map = index[:map]
+    if data && data[:version] == IRONRUBY_PATH_INDEX_VERSION && data[:lib] == ironruby_lib_dir &&
+       data[:platform] == RUBY_PLATFORM && data[:rubygems] == Gem::VERSION && data[:keys].is_a?(Hash)
+      keys = data[:keys]
+      # Another process may have recorded answers of its own under the same stamp.
+      other = keys.delete(index[:dirs])
+      if other.is_a?(Hash) && other[:stamp] == index[:stamp] && other[:map].is_a?(Hash)
+        map = other[:map].merge(map)
+      end
+      keys.delete(keys.keys.first) while keys.size >= IRONRUBY_PATH_INDEX_KEYS
+    end
+    keys[index[:dirs]] = { stamp: index[:stamp], map: map }
+    ironruby_write_cache(file, version: IRONRUBY_PATH_INDEX_VERSION, lib: ironruby_lib_dir,
+                               platform: RUBY_PLATFORM, rubygems: Gem::VERSION, keys: keys)
+  end
+
+  ##
+  # The stub a remembered answer names, if it still holds: nil otherwise.
+
+  def self.ironruby_path_index_stub(entry, path) # :nodoc:
+    file, default = entry
+    return nil unless file.is_a?(String) && File.file?(file)
+
+    stub = if default
+      Gem::StubSpecification.default_gemspec_stub(file, default_dir, File.join(default_dir, "gems"))
+    else
+      base = File.dirname(File.dirname(file))
+      Gem::StubSpecification.gemspec_stub(file, base, File.join(base, "gems"))
+    end
+    stub.valid? && stub.contains_requirable_file?(path) ? stub : nil
+  rescue StandardError, ScriptError
+    nil
+  end
+
+  module IronRubyPathIndex # :nodoc:
+    def find_by_path(path)
+      index = ironruby_path_index
+      return super unless index
+
+      key = path.to_s
+      memo = instance_variable_get(:@spec_with_requirable_file)
+      unless memo.key?(key)
+        entry = index[:map][key]
+        if entry == false
+          memo[key.dup.freeze] = self.class.const_get(:NOT_FOUND)
+        elsif entry
+          stub = Gem.ironruby_path_index_stub(entry, key)
+          if stub
+            memo[key.dup.freeze] = stub
+          else
+            index[:map].delete(key)
+          end
+        end
+      end
+
+      spec = super
+      ironruby_path_index_record(index, key, memo[key]) unless index[:map].key?(key)
+      spec
+    end
+
+    def all=(specs)
+      @ironruby_path_index = false
+      super
+    end
+
+    def add_spec(spec)
+      @ironruby_path_index = false
+      super
+    end
+
+    def remove_spec(spec)
+      @ironruby_path_index = false
+      super
+    end
+
+    private
+
+    def ironruby_path_index
+      return @ironruby_path_index unless @ironruby_path_index.nil?
+
+      # A record whose stubs were scanned before now cannot be vouched for by
+      # a stamp taken now.
+      @ironruby_path_index =
+        if ENV["IRONRUBY_NO_GEM_CACHE"] || instance_variable_get(:@stubs)
+          false
+        else
+          begin
+            Gem.ironruby_load_path_index(instance_variable_get(:@dirs))
+          rescue StandardError
+            false
+          end
+        end
+    end
+
+    def ironruby_path_index_record(index, key, found)
+      return unless @ironruby_path_index
+
+      answer =
+        if found.equal?(self.class.const_get(:NOT_FOUND))
+          false
+        elsif found.is_a?(Gem::StubSpecification) && found.loaded_from
+          [found.loaded_from, found.default_gem?]
+        end
+      return if answer.nil?
+
+      index[:map][key] = answer
+      Gem.ironruby_save_path_index(index)
+    rescue StandardError
+      nil
+    end
+  end
+
+  SpecificationRecord.prepend(IronRubyPathIndex)
 end
