@@ -617,6 +617,40 @@ namespace IronRuby.Builtins {
 
         #endregion
 
+        #region append_as_bytes
+
+        // Ruby 3.4: the bytes of each argument are appended as they are - no encoding negotiation,
+        // and the receiver keeps its encoding (it may become invalid). An Integer contributes its
+        // low byte. Every argument is checked before anything is appended, as in MRI. This does
+        // not dispatch to #<<: OpenSSL::Buffering::Buffer undefines #<< and appends only through
+        // here, a chunk per read or write.
+        [RubyMethod("append_as_bytes")]
+        public static MutableString/*!*/ AppendAsBytes(RubyContext/*!*/ context, MutableString/*!*/ self,
+            [NotNull]params object/*!*/[]/*!*/ objects) {
+            self.RequireNotFrozen();
+            var pieces = new byte[objects.Length][];
+            for (int i = 0; i < objects.Length; i++) {
+                object obj = objects[i];
+                var str = obj as MutableString;
+                if (str != null) {
+                    pieces[i] = str.ToByteArray();
+                } else if (obj is int) {
+                    pieces[i] = new byte[] { unchecked((byte)((int)obj & 0xff)) };
+                } else if (obj is BigInteger) {
+                    pieces[i] = new byte[] { unchecked((byte)(int)((BigInteger)obj & 0xff)) };
+                } else {
+                    throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected String or Integer)",
+                        context.GetClassDisplayName(obj));
+                }
+            }
+            foreach (byte[] piece in pieces) {
+                self.Append(piece);
+            }
+            return self;
+        }
+
+        #endregion
+
         #region <<, concat
 
         // encoding aware

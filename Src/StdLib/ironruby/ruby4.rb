@@ -3747,35 +3747,6 @@ class String
   end
   private :__byte_range__
 
-  # Appends the bytes of each argument without any encoding negotiation: an
-  # Integer contributes one byte, a String contributes its bytes as they are.
-  # String#<< is called as String's own, not dispatched: a subclass may take it
-  # away (OpenSSL::Buffering::Buffer undefines #<< and appends only through
-  # here).  A binary receiver - that buffer is one, and it grows by a chunk per
-  # read - is appended to in place rather than copied.
-  __ir_string_append__ = ::String.instance_method(:<<)
-  define_method(:append_as_bytes) do |*objects|
-    objects.each do |o|
-      bytes =
-        case o
-        when ::Integer then [o & 0xff].pack("C")
-        when ::String then o
-        else ::Kernel.raise(::TypeError, "wrong argument type #{o.class} (expected String or Integer)")
-        end
-      piece = bytes.encoding == ::Encoding::BINARY ? bytes : bytes.b
-      if encoding == ::Encoding::BINARY
-        __ir_string_append__.bind_call(self, piece)
-      else
-        binary = ::String.new(self)
-        binary.force_encoding(::Encoding::BINARY)
-        __ir_string_append__.bind_call(binary, piece)
-        binary.force_encoding(encoding)
-        replace(binary)
-      end
-    end
-    self
-  end unless method_defined?(:append_as_bytes)
-
   # MRI takes a String or a Regexp here and nothing else - Kernel.String would happily
   # accept anything with a #to_s - and the empty pieces carry the receiver's encoding.
   def __ir_separator__(pattern)

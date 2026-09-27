@@ -7811,6 +7811,11 @@ namespace IronRuby.Builtins {
                 new Func<IronRuby.Runtime.CallSiteStorage<Func<System.Runtime.CompilerServices.CallSite, IronRuby.Runtime.RubyScope, System.Object, System.Object, System.Object>>, IronRuby.Runtime.RubyScope, IronRuby.Builtins.MutableString, System.Object, System.Object>(IronRuby.Builtins.MutableStringOps.Match)
             );
             
+            DefineLibraryMethod(module, "append_as_bytes", 0x51, 
+                0x80000004U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.MutableString, System.Object[], IronRuby.Builtins.MutableString>(IronRuby.Builtins.MutableStringOps.AppendAsBytes)
+            );
+            
             DefineLibraryMethod(module, "ascii_only?", 0x51, 
                 0x00000000U, 
                 new Func<IronRuby.Builtins.MutableString, System.Boolean>(IronRuby.Builtins.MutableStringOps.IsAscii)
