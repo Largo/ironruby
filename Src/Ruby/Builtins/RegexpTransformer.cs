@@ -254,7 +254,7 @@ namespace IronRuby.Builtins {
                 hasGAnchor = false;
                 return "^(?:[\t\n\r -\uD7FF\uE000-\uFFFD]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$";
             }
-
+            
             RegexpTransformer transformer = new RegexpTransformer(rubyPattern);
             transformer._clrOptions = RubyRegex.ToClrOptions(options);
             transformer._state.AstralSafe = astralSafe;
@@ -754,7 +754,7 @@ namespace IronRuby.Builtins {
                             throw MakeError("end pattern in group");
                         }
                         return;
-
+                    
                     case '\\':
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
@@ -1590,13 +1590,17 @@ namespace IronRuby.Builtins {
             var outer = _sb;
             _sb = new StringBuilder();
             _absentDepth++;
-            // the body ends up in a lookbehind
+            // The body ends up in a lookbehind, and has a fixed length only if a /i literal in
+            // it matches one character per character: so, as in a lookbehind, it does not match
+            // the folds to several characters ("\u00df" for "ss").
             _rightToLeftDepth++;
+            _lookbehindDepth++;
             bool savedIgnoreCase = _ignoreCase;
             bool savedExtended = _extended;
             Parse(true);
             _ignoreCase = savedIgnoreCase;
             _extended = savedExtended;
+            _lookbehindDepth--;
             _rightToLeftDepth--;
             _absentDepth--;
             string absent = _sb.ToString();
@@ -1618,13 +1622,32 @@ namespace IronRuby.Builtins {
 
         /// <summary>
         /// The number of characters a translated pattern matches when it is a plain literal
-        /// sequence, or -1 when it contains anything whose length is not fixed and obvious.
+        /// sequence - of characters and of BMP classes such as a /i literal's [kK\u212a] - or -1
+        /// when it contains anything whose length is not fixed and obvious.
         /// </summary>
         private static int GetLiteralLength(string/*!*/ pattern) {
             int length = 0;
             for (int i = 0; i < pattern.Length; i++) {
                 char c = pattern[i];
-                if (c == '\\') {
+                if (c == '[') {
+                    // one character (a translated class never matches a lone surrogate); may
+                    // nest for a subtraction: [\0-\uffff-[...]]
+                    int depth = 1;
+                    for (i++; i < pattern.Length && depth > 0; i++) {
+                        if (pattern[i] == '\\') {
+                            i++;
+                        } else if (pattern[i] == '[') {
+                            depth++;
+                        } else if (pattern[i] == ']') {
+                            depth--;
+                        }
+                    }
+                    if (depth != 0) {
+                        return -1;
+                    }
+                    // (a quantifier after it is a metacharacter, and ends the count below)
+                    i--;
+                } else if (c == '\\') {
                     if (i + 1 == pattern.Length || !IsMetaCharacter(pattern[i + 1])) {
                         return -1;
                     }
@@ -2963,10 +2986,10 @@ namespace IronRuby.Builtins {
             Read(']');
         }
 
-        //
+        // 
         // intersection ::= intersection '&' '&' union
         //                | union
-        //
+        // 
         private CharacterSet/*!*/ ParseCharacterGroupIntersections(out CharacterSet asc) {
             CharacterSet result = null;
             asc = null;
@@ -3285,10 +3308,10 @@ namespace IronRuby.Builtins {
         //
         // - A literal string (regcomp.c expand_case_fold_string) is compared with the subject
         //   folded a character at a time. Only where a character can take part in a fold to
-        //   several characters - "ss" and "ß", "ff" and "ﬀ" - is it expanded to
+        //   several characters - "ss" and "\u00df", "ff" and "\ufb00" - is it expanded to
         //   alternatives, and after too many of those (THRESHOLD_CASE_FOLD_ALT_FOR_EXPANSION) the
-        //   rest of the string is compared folded again. So /ß/i matches "ss" and /ss/i
-        //   matches "ß", but /s/i does not match "ß".
+        //   rest of the string is compared folded again. So /\u00df/i matches "ss" and /ss/i
+        //   matches "\u00df", but /s/i does not match "\u00df".
         // - A character class (regparse.c cclass_case_fold) gains, for each member, the characters
         //   it folds together with - the "asc" rule of ParseCharacterGroup aside - and, unless it
         //   is negated, the strings a member folds to as alternatives. A class of one character
@@ -3371,11 +3394,82 @@ namespace IronRuby.Builtins {
             if (quantified && text.Length > 1) {
                 EmitFoldedString(text, 0, text.Length - 1, false);
                 _literalRunLastNode = _sb.Length;
-                EmitFoldedString(text, text.Length - 1, text.Length, true);
+                if (!TryEmitRepeatedString(text[text.Length - 1])) {
+                    EmitFoldedString(text, text.Length - 1, text.Length, true);
+                }
             } else {
                 _literalRunLastNode = _sb.Length;
-                EmitFoldedString(text, 0, text.Length, quantified);
+                if (!quantified || text.Length != 1 || !TryEmitRepeatedString(text[0])) {
+                    EmitFoldedString(text, 0, text.Length, quantified);
+                }
             }
+        }
+
+        // EXPAND_STRING_MAX_LENGTH, in bytes of UTF-8
+        private const int MaxExpandedStringLength = 100;
+
+        /// <summary>
+        /// A character compared folded with a count {n,m} after it, n at least 2: Onigmo turns
+        /// the n it must match into one string of n copies (regcomp.c setup_tree, "expand
+        /// string"), compared folded as a whole - so s{2}/i matches "ß" - followed by the
+        /// character for the rest of the count. Consumes the count (and a lazy '?') when so.
+        /// </summary>
+        private bool TryEmitRepeatedString(int c) {
+            int i = SignificantOffset(_index);
+            int min, max, end;
+            if (i >= _rubyPattern.Length || _rubyPattern[i] != '{' || !TryReadIntervalAt(i + 1, out min, out max, out end) || min < 2) {
+                return false;
+            }
+            // {n,m}+ is a quantified quantifier, not a possessive one (see Parse)
+            bool lazy = max != min && end < _rubyPattern.Length && _rubyPattern[end] == '?';
+
+            if (!(ExpandCaseFoldString(new[] { c }, 0, 1) is FoldAmbiguous)) {
+                // it has alternatives: not a string any more
+                return false;
+            }
+
+            List<int> folded = FoldCodes(new List<int> { c });
+            int bytes = 0;
+            foreach (int f in folded) {
+                bytes += (f < 0x80) ? 1 : (f < 0x800) ? 2 : (f < 0x10000) ? 3 : 4;
+            }
+            int copies = 1;
+            while (copies < min && (copies + 1) * bytes <= MaxExpandedStringLength) {
+                copies++;
+            }
+
+            _index = lazy ? end + 1 : end;
+            var sb = new StringBuilder();
+            var repeated = new List<int>();
+            for (int k = 0; k < copies; k++) {
+                repeated.AddRange(folded);
+            }
+            bool atomic = AppendFoldedText(sb, repeated);
+            if (max < 0 || copies < max) {
+                // the rest of the count, on the character alone
+                var single = new StringBuilder();
+                if (AppendFoldedText(single, folded)) {
+                    sb.Append(single);
+                } else {
+                    sb.Append("(?:").Append(single).Append(')');
+                }
+                sb.Append('{').Append(min - copies).Append(',');
+                if (max >= 0) {
+                    sb.Append(max - copies);
+                }
+                sb.Append('}');
+                if (lazy) {
+                    sb.Append('?');
+                }
+                atomic = false;
+            }
+
+            if (!atomic && IsQuantifierAhead()) {
+                _sb.Append("(?:").Append(sb).Append(')');
+            } else {
+                _sb.Append(sb);
+            }
+            return true;
         }
 
         /// <summary>
@@ -3685,7 +3779,7 @@ namespace IronRuby.Builtins {
         /// <summary>
         /// regcomp.c expand_case_fold_string_alt: the character at <paramref name="p"/> or one of
         /// its alternatives. When an alternative stands for several characters of the string
-        /// ("ß" for "ss") the result is an alternation whose first branch,
+        /// ("\u00df" for "ss") the result is an alternation whose first branch,
         /// <paramref name="firstBranch"/>, the rest of the string is to be added to; the other
         /// branches carry the rest themselves, compared folded.
         /// </summary>
@@ -4003,7 +4097,7 @@ namespace IronRuby.Builtins {
 
         /// <summary>
         /// A top-level class under /i. One of a single character is a literal string to Onigmo,
-        /// going on with the literals after it ([s]s/i matches "ß"); any other is folded.
+        /// going on with the literals after it ([s]s/i matches "\u00df"); any other is folded.
         /// </summary>
         private void ParseFoldedCharacterClass() {
             bool negated;

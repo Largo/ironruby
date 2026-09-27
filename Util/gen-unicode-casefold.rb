@@ -9,13 +9,13 @@
 # that Unicode version). It holds four tables, all of which the translation needs as they are:
 #
 #   CaseFold_11    code point -> its full case folding, one to three code points
-#                  ("A" -> "a", "ß" -> "ss", "ΐ" -> "ΐ")
+#                  ("A" -> "a", "\u00df" -> "ss", "\u0390" -> "\u03b9\u0308\u0301")
 #   CaseUnfold_11  a folded code point -> the other code points that fold to it
 #                  ("k" -> "K", KELVIN SIGN)
-#   CaseUnfold_12  a folded pair -> the code points that fold to it ("ss" -> "ß", "ẞ")
-#   CaseUnfold_13  the same for a folded triple ("ffi" -> "ﬃ")
+#   CaseUnfold_12  a folded pair -> the code points that fold to it ("ss" -> "\u00df", "\u1e9e")
+#   CaseUnfold_13  the same for a folded triple ("ffi" -> "\ufb03")
 #
-# Each ends with its "_Locale" entries (I -> i, "İ" -> "i̇"), which Onigmo uses unless
+# Each ends with its "_Locale" entries (I -> i, "\u0130" -> "i\u0307"), which Onigmo uses unless
 # it is built for Turkish/Azeri folding - CRuby is not. Onigmo walks the three unfold tables in
 # this order to case-fold a character class (onigenc_unicode_apply_all_case_fold), and what it
 # adds can depend on that order, so the unfold tables keep it. Re-run when the oracle CRuby

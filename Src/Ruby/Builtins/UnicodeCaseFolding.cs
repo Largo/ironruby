@@ -23,7 +23,7 @@ namespace IronRuby.Builtins {
     /// (onigenc_unicode_get_case_fold_codes_by_str) and over the whole table for a character
     /// class (onigenc_unicode_apply_all_case_fold). .NET's RegexOptions.IgnoreCase folds per
     /// UTF-16 unit with an equivalence table of its own: it knows no case pair outside the BMP,
-    /// no folding to several characters ("ß" and "ss"), and differs on U+017F, the sigmas and
+    /// no folding to several characters ("\u00df" and "ss"), and differs on U+017F, the sigmas and
     /// others, so RegexpTransformer spells the folds out and leaves IgnoreCase off.
     /// </summary>
     internal static partial class UnicodeCaseFolding {
