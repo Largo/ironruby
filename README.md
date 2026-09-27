@@ -109,7 +109,7 @@ Measured with [ruby/spec](https://github.com/ruby/spec) at CRuby 4.0.6, `Util/pa
 | `spec/command_line` | 175 | **0** |
 | `spec/security` | 34 | **0** |
 | `spec/library` | 6398 | **0** |
-| `spec/core` | 23136 | **21** — 20 of them `ObjectSpace.each_object`, which needs `-X:ObjectSpace` |
+| `spec/core` | 23136 | **1** |
 | IronRuby's own C# test suite | ~1470 | 19 known |
 
 CRuby 4.0.6 is the oracle: where a spec and IronRuby disagree, the behaviour is checked
@@ -128,8 +128,10 @@ on prism, the way CRuby 4.0 implements it, and `io/console` over termios, so the
 **irb** and **reline** run unmodified.
 
 What is left is mostly what .NET cannot do: `fork`, a controlling TTY, `setproctitle`,
-C-extension APIs (`fiddle`, `mkmf` compiling), and heap walking (`ObjectSpace.each_object`
-is opt-in behind `-X:ObjectSpace`, as JRuby's is behind `-X+O`).
+C-extension APIs (`fiddle`, `mkmf` compiling), and heap walking: `ObjectSpace.each_object`
+finds the instances of Ruby classes created from the moment code calling it is loaded (a weak
+handle per object would cost every program several times the price of `Object.new`, so
+recording starts only then), and `-X:ObjectSpace` records them from startup.
 
 ### Default gems
 
@@ -444,8 +446,8 @@ Where the Windows errors are: `core/file` (113) and `core/filetest` (8) are syml
 `chmod`/`umask` and the other Unix file metadata; `core/process` (36 failures, 15 errors) is
 `fork`, process groups, uid/gid and signals; `library/win32ole` (114) and `library/readline`
 (25) are libraries IronRuby does not implement and whose specs only run on Windows;
-`library/zlib` (42) is the `LoadError` below. `core/objectspace` needs `-X:ObjectSpace`, as
-on Linux.
+`library/zlib` (42) is the `LoadError` below. The `ObjectSpace` errors were `each_object`
+needing `-X:ObjectSpace`, which it no longer does on Linux (not re-measured on Windows yet).
 
 What Windows does not have yet: **`zlib`** (`require "zlib"` is a clean `LoadError` — there
 is no libz to bind to, and the `z_stream` binding is laid out for an LP64 C compiler, so a
