@@ -249,7 +249,17 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("replace")]
         [RubyMethod("initialize_copy", RubyMethodAttributes.PrivateInstance)]
-        public static IList/*!*/ Replace(IList/*!*/ self, [NotNull, DefaultProtocol]IList/*!*/ other) {
+        public static IList/*!*/ Replace(ConversionStorage<IList>/*!*/ arrayCast, IList/*!*/ self, object source) {
+            // MRI refuses a frozen receiver first - before it converts the argument, and even
+            // when the argument is the receiver itself.
+            RequireNotFrozen(self);
+            if (source == null) {
+                throw RubyExceptions.CreateImplicitConversionError("nil", "Array");
+            }
+            return Replace(self, source as IList ?? Protocols.CastToArray(arrayCast, source));
+        }
+
+        private static IList/*!*/ Replace(IList/*!*/ self, IList/*!*/ other) {
             // ary.replace(ary) has to be a no-op, and clearing first would make it empty the
             // array instead.  Rails runs into exactly this: Rails::Command#with_argv does
             // ARGV.replace(argv) where argv *is* ARGV, so `rails db:migrate db:seed` lost
@@ -1526,14 +1536,16 @@ namespace IronRuby.Builtins {
             return Flatten(tryToAry, self, maxDepth, CreateResultArray(allocateStorage, self));
         }
 
+        // MRI refuses a frozen receiver before it converts the depth; nil is no limit.
         [RubyMethod("flatten!")]
-        public static IList FlattenInPlace(ConversionStorage<IList>/*!*/ tryToAry, RubyArray/*!*/ self, [DefaultProtocol, DefaultParameterValue(-1)] int maxDepth) {
-            self.RequireNotFrozen();
-            return FlattenInPlace(tryToAry, (IList)self, maxDepth);
+        public static IList FlattenInPlace(ConversionStorage<int>/*!*/ fixnumCast, ConversionStorage<IList>/*!*/ tryToAry,
+            IList/*!*/ self, [Optional]object maxDepth) {
+            RequireNotFrozen(self);
+            int depth = (maxDepth == Missing.Value || maxDepth == null) ? -1 : Protocols.CastToFixnum(fixnumCast, maxDepth);
+            return FlattenInPlace(tryToAry, self, depth);
         }
-        
-        [RubyMethod("flatten!")]
-        public static IList FlattenInPlace(ConversionStorage<IList>/*!*/ tryToAry, IList/*!*/ self, [DefaultProtocol, DefaultParameterValue(-1)] int maxDepth) {
+
+        private static IList FlattenInPlace(ConversionStorage<IList>/*!*/ tryToAry, IList/*!*/ self, int maxDepth) {
             if (maxDepth == 0) {
                 return null;
             }
@@ -1964,12 +1976,14 @@ namespace IronRuby.Builtins {
         #region insert, push, pop, shift, unshift, <<
 
         [RubyMethod("insert")]
-        public static IList/*!*/ Insert(IList/*!*/ self, [DefaultProtocol]int index, params object[]/*!*/ args) {
+        public static IList/*!*/ Insert(ConversionStorage<int>/*!*/ fixnumCast, IList/*!*/ self, object position, params object[]/*!*/ args) {
+            // MRI refuses a frozen receiver before it converts the index, and with nothing to insert.
+            RequireNotFrozen(self);
+            return Insert(self, Protocols.CastToFixnum(fixnumCast, position), args);
+        }
+
+        private static IList/*!*/ Insert(IList/*!*/ self, int index, params object[]/*!*/ args) {
             if (args.Length == 0) {
-                var array = self as RubyArray;
-                if (array != null) {
-                    array.RequireNotFrozen();
-                }
                 return self;
             }
 
@@ -2016,8 +2030,10 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("pop")]
-        public static object Pop(RubyContext/*!*/ context, IList/*!*/ self, [DefaultProtocol]int count) {
+        public static object Pop(ConversionStorage<int>/*!*/ fixnumCast, IList/*!*/ self, object countValue) {
+            // before the count is converted, as in MRI
             RequireNotFrozen(self);
+            int count = Protocols.CastToFixnum(fixnumCast, countValue);
 
             if (count < 0) {
                 throw RubyExceptions.CreateArgumentError("negative array size");
@@ -2070,7 +2086,7 @@ namespace IronRuby.Builtins {
         #region slice!
 
         [RubyMethod("slice!")]
-        public static object SliceInPlace(IList/*!*/ self, [DefaultProtocol]int index) {
+        public static object SliceInPlace(IList/*!*/ self, int index) {
             RequireNotFrozen(self);
             index = index < 0 ? index + self.Count : index;
             if (index >= 0 && index < self.Count) {
@@ -2098,10 +2114,26 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("slice!")]
         public static IList SliceInPlace(UnaryOpStorage/*!*/ allocateStorage,
-            IList/*!*/ self, [DefaultProtocol]int start, [DefaultProtocol]int length) {
+            IList/*!*/ self, int start, int length) {
 
             RequireNotFrozen(self);
             return CutOut(allocateStorage, self, start, length);
+        }
+
+        // Anything the overloads above do not take as it is: MRI refuses a frozen receiver
+        // before it converts the arguments.
+        [RubyMethod("slice!")]
+        public static object SliceInPlace(ConversionStorage<int>/*!*/ fixnumCast, IList/*!*/ self, object index) {
+            RequireNotFrozen(self);
+            return SliceInPlace(self, Protocols.CastToFixnum(fixnumCast, index));
+        }
+
+        [RubyMethod("slice!")]
+        public static IList SliceInPlace(ConversionStorage<int>/*!*/ fixnumCast, UnaryOpStorage/*!*/ allocateStorage,
+            IList/*!*/ self, object start, object length) {
+
+            RequireNotFrozen(self);
+            return CutOut(allocateStorage, self, Protocols.CastToFixnum(fixnumCast, start), Protocols.CastToFixnum(fixnumCast, length));
         }
 
         /// <summary>

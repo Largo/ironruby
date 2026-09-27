@@ -192,11 +192,31 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("initialize_copy", RubyMethodAttributes.PrivateInstance)]
-        public static Hash/*!*/ InitializeCopy(RubyContext/*!*/ context, Hash/*!*/ self, [NotNull]Hash/*!*/ source) {
-            self.DefaultProc = source.DefaultProc;
-            self.DefaultValue = source.DefaultValue;
-            IDictionaryOps.ReplaceData(self, source);
+        public static Hash/*!*/ InitializeCopy(ConversionStorage<IDictionary<object, object>>/*!*/ toHash, RubyContext/*!*/ context,
+            Hash/*!*/ self, object source) {
+            // MRI refuses a frozen receiver before it converts the argument.
+            self.RequireNotFrozen();
+            var other = ToHash(toHash, source);
+            var otherHash = other as Hash;
+            if (otherHash != null) {
+                self.DefaultProc = otherHash.DefaultProc;
+                self.DefaultValue = otherHash.DefaultValue;
+            }
+            IDictionaryOps.ReplaceData(self, other);
             return self;
+        }
+
+        /// <summary>The conversion a [DefaultProtocol] Hash parameter makes, for methods that check the receiver first.</summary>
+        private static IDictionary<object, object>/*!*/ ToHash(ConversionStorage<IDictionary<object, object>>/*!*/ toHash, object value) {
+            var result = value as IDictionary<object, object>;
+            if (result != null) {
+                return result;
+            }
+            if (value == null) {
+                throw RubyExceptions.CreateImplicitConversionError("nil", "Hash");
+            }
+            var site = toHash.GetSite(ConvertToHashAction.Make(toHash.Context));
+            return site.Target(site, value);
         }
 
         #endregion
@@ -279,9 +299,12 @@ namespace IronRuby.Builtins {
         }
         
         [RubyMethod("replace")]
-        public static Hash/*!*/ Replace(RubyContext/*!*/ context, Hash/*!*/ self, [DefaultProtocol, NotNull]IDictionary<object,object>/*!*/ other) {
+        public static Hash/*!*/ Replace(ConversionStorage<IDictionary<object, object>>/*!*/ toHash, RubyContext/*!*/ context,
+            Hash/*!*/ self, object source) {
+            // MRI refuses a frozen receiver before it converts the argument.
+            self.RequireNotFrozen();
+            IDictionary<object, object> other = ToHash(toHash, source);
             if (Object.ReferenceEquals(self, other)) {
-                self.RequireNotFrozen();
                 return self;
             }
 

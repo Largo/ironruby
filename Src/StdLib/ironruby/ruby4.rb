@@ -1079,6 +1079,8 @@ class Array
   end unless method_defined?(:rotate)
 
   def rotate!(count = 1)
+    # MRI converts the count before it looks at the frozen flag
+    count = __array_to_int__(count)
     __array_check_frozen__
     replace(rotate(count))
   end unless method_defined?(:rotate!)
@@ -2136,6 +2138,8 @@ class Array
         raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)"
       end
       return shift_without_count if args.empty?
+      # before the count is converted, as in MRI
+      __array_check_frozen__
 
       # nil is an argument here, not the absence of one, and an object that is
       # not an Integer is asked for one exactly once - #self[0, count] would ask
@@ -3814,6 +3818,8 @@ class String
   private :__ir_rpartition__
 
   def prepend(*others)
+    # MRI refuses a frozen receiver before it converts the arguments, and with none at all.
+    __ir_require_unfrozen__
     others = others.map do |o|
       # #to_str only: MRI will not call #to_s to find something to prepend.
       converted = o.is_a?(::String) ? o : ::String.try_convert(o)
@@ -3841,15 +3847,15 @@ class String
   # The frozen check happens before the affix is even looked at: MRI raises
   # FrozenError even when nothing would have been removed.
   def delete_prefix!(prefix)
-    prefix = __affix__(prefix)
     __ir_require_unfrozen__
+    prefix = __affix__(prefix)
     result = delete_prefix(prefix)
     result == self ? nil : replace(result)
   end unless method_defined?(:delete_prefix!)
 
   def delete_suffix!(suffix)
-    suffix = __affix__(suffix)
     __ir_require_unfrozen__
+    suffix = __affix__(suffix)
     result = delete_suffix(suffix)
     result == self ? nil : replace(result)
   end unless method_defined?(:delete_suffix!)

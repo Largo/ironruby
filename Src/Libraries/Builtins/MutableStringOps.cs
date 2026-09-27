@@ -526,10 +526,13 @@ namespace IronRuby.Builtins {
 
         // "initialize" not called when a factory/non-default ctor is called.
         // "initialize_copy" called from "dup" and "clone"
+        // MRI refuses a frozen receiver before it converts the argument, so the conversion
+        // is done here rather than by the binder.
         [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
         [RubyMethod("initialize_copy", RubyMethodAttributes.PrivateInstance)]
-        public static MutableString/*!*/ Reinitialize(MutableString/*!*/ self, [DefaultProtocol, NotNull]MutableString other) {
+        public static MutableString/*!*/ Reinitialize(ConversionStorage<MutableString>/*!*/ stringCast, MutableString/*!*/ self, object source) {
             self.RequireNotFrozen();
+            MutableString other = source as MutableString ?? Protocols.CastToString(stringCast, source);
             if (ReferenceEquals(self, other)) {
                 return self;
             }
@@ -621,13 +624,18 @@ namespace IronRuby.Builtins {
 
         // encoding aware
         [RubyMethod("<<")]
-        [RubyMethod("concat")]
         public static MutableString/*!*/ Append(MutableString/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ other) {
             return self.Append(other).TaintBy(other);
         }
 
-        [RubyMethod("<<")]
+        // #concat of a single String; anything else goes to the variadic overload below, which
+        // refuses a frozen receiver before it converts the arguments, as MRI does.
         [RubyMethod("concat")]
+        public static MutableString/*!*/ Concat(MutableString/*!*/ self, [NotNull]MutableString/*!*/ other) {
+            return self.Append(other).TaintBy(other);
+        }
+
+        [RubyMethod("<<")]
         public static MutableString/*!*/ Append(MutableString/*!*/ self, int c) {
             if (c < 0) {
                 throw RubyExceptions.CreateRangeError("{0} out of char range", c);
@@ -644,7 +652,6 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("<<")]
-        [RubyMethod("concat")]
         public static MutableString/*!*/ Append(MutableString/*!*/ self, [NotNull]BigInteger/*!*/ c) {
             throw RubyExceptions.CreateRangeError("bignum out of char range");
         }
@@ -654,7 +661,7 @@ namespace IronRuby.Builtins {
         // so "s.concat(s, s)" triples s rather than looping.
         [RubyMethod("concat")]
         public static MutableString/*!*/ Append(ConversionStorage<MutableString>/*!*/ stringCast, MutableString/*!*/ self,
-            [NotNull]params object/*!*/[]/*!*/ others) {
+            params object[]/*!*/ others) {
             self.RequireNotFrozen();
 
             var pieces = new object[others.Length];
@@ -892,6 +899,27 @@ namespace IronRuby.Builtins {
             return searchStr.CloneDerived();
         }
 
+        // An index the overloads above do not take as it is: MRI refuses a frozen receiver
+        // before it converts the index.
+        [RubyMethod("slice!")]
+        public static object RemoveCharInPlace(ConversionStorage<int>/*!*/ fixnumCast, RubyContext/*!*/ context,
+            MutableString/*!*/ self, object index) {
+            self.RequireNotFrozen();
+            return RemoveCharInPlace(context, self, Protocols.CastToFixnum(fixnumCast, index));
+        }
+
+        [RubyMethod("slice!")]
+        public static MutableString RemoveSubstringInPlace(ConversionStorage<int>/*!*/ fixnumCast, RubyScope/*!*/ scope,
+            MutableString/*!*/ self, object start, object length) {
+            self.RequireNotFrozen();
+            // a Regexp with a capture index that is not an Integer yet also lands here
+            var regex = start as RubyRegex;
+            if (regex != null) {
+                return RemoveSubstringInPlace(scope, self, regex, Protocols.CastToFixnum(fixnumCast, length));
+            }
+            return RemoveSubstringInPlace(self, Protocols.CastToFixnum(fixnumCast, start), Protocols.CastToFixnum(fixnumCast, length));
+        }
+
         #endregion
 
         #region [], slice, getbyte, setbyte, ord
@@ -1109,12 +1137,13 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("setbyte")]
         public static object SetByte(MutableString/*!*/ self, [DefaultProtocol]int index, [DefaultProtocol]int value) {
-            self.RequireNotFrozen();
+            // MRI checks the index before the frozen flag: "abc".freeze.setbyte(10, 1) is an IndexError.
             int count = self.GetByteCount();
             int at = index < 0 ? index + count : index;
             if (at < 0 || at >= count) {
                 throw RubyExceptions.CreateIndexError("index {0} out of string", index);
             }
+            self.RequireNotFrozen();
             self.SetByte(at, unchecked((byte)value));
             // MRI answers the value that was written, not the receiver.
             return ScriptingRuntimeHelpers.Int32ToObject(value);
@@ -1201,18 +1230,20 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("[]=")]
-        public static MutableString ReplaceSubstring(MutableString/*!*/ self,
-            [NotNull]MutableString/*!*/ substring, [DefaultProtocol, NotNull]MutableString/*!*/ value) {
+        public static MutableString ReplaceSubstring(ConversionStorage<MutableString>/*!*/ stringCast, MutableString/*!*/ self,
+            [NotNull]MutableString/*!*/ substring, object value) {
 
             // see RemoveSubstringInPlace(self, searchStr)
             self.PrepareForCharacterRead();
             substring.PrepareForCharacterRead();
             int index = self.IndexOf(substring);
             if (index == -1) {
+                // before the replacement is converted: MRI looks for the substring first
                 throw RubyExceptions.CreateIndexError("string not matched");
             }
 
-            return ReplaceClrRange(self, index, substring.Length, value);
+            var replacement = value as MutableString ?? Protocols.CastToString(stringCast, value);
+            return ReplaceClrRange(self, index, substring.Length, replacement);
         }
 
         [RubyMethod("[]=")]
@@ -1636,8 +1667,16 @@ namespace IronRuby.Builtins {
             return ChompInPlace(self, context.InputSeparator);
         }
 
+        // A separator that is not a String yet: MRI refuses a frozen receiver before it converts it.
+        [RubyMethod("chomp!")]
+        public static MutableString ChompInPlace(ConversionStorage<MutableString>/*!*/ stringCast, MutableString/*!*/ self, object separator) {
+            self.RequireNotFrozen();
+            return ChompInPlace(self, (separator == null) ? null : Protocols.CastToString(stringCast, separator));
+        }
+
         [RubyMethod("chomp!")]
         public static MutableString ChompInPlace(MutableString/*!*/ self, [DefaultProtocol]MutableString separator) {
+            self.RequireNotFrozen();
             MutableString result = InternalChomp(self, separator);
 
             if (result.Equals(self) || result == null) {
@@ -2093,9 +2132,14 @@ namespace IronRuby.Builtins {
         }
 
         // encoding aware
+        // A name, or something that converts to one. MRI refuses a frozen receiver before it
+        // converts or looks up the name.
         [RubyMethod("force_encoding")]
-        public static MutableString/*!*/ ForceEncoding(RubyContext/*!*/ context, MutableString/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ encodingName) {
-            return ForceEncoding(self, ResolveEncodingName(context, encodingName));
+        public static MutableString/*!*/ ForceEncoding(ConversionStorage<MutableString>/*!*/ stringCast, RubyContext/*!*/ context,
+            MutableString/*!*/ self, object encodingName) {
+            self.RequireNotFrozen();
+            MutableString name = encodingName as MutableString ?? Protocols.CastToString(stringCast, encodingName);
+            return ForceEncoding(self, ResolveEncodingName(context, name));
         }
 
         /// <summary>
@@ -2136,6 +2180,8 @@ namespace IronRuby.Builtins {
             [Optional]object fromEncoding,
             [DefaultParameterValue(null), DefaultProtocol]IDictionary<object, object> options) {
 
+            // MRI's str_encode_bang refuses a frozen receiver before it looks at the encodings.
+            self.RequireNotFrozen();
             Protocols.TryConvertToOptions(toHash, ref options, ref toEncoding, ref fromEncoding);
 
             // encodings:
@@ -4488,7 +4534,7 @@ namespace IronRuby.Builtins {
         #region replace, reverse, reverse!
 
         [RubyMethod("replace")]
-        public static MutableString/*!*/ Replace(MutableString/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ other) {
+        public static MutableString/*!*/ Replace(MutableString/*!*/ self, [NotNull]MutableString/*!*/ other) {
             // Handle case where objects are the same identity
             if (ReferenceEquals(self, other)) {
                 self.RequireNotFrozen();
@@ -4499,6 +4545,13 @@ namespace IronRuby.Builtins {
             self.Append(other);
             self.ForceEncoding(other.Encoding);
             return self.TaintBy(other);
+        }
+
+        // Anything but a String: MRI refuses a frozen receiver before it converts the argument.
+        [RubyMethod("replace")]
+        public static MutableString/*!*/ Replace(ConversionStorage<MutableString>/*!*/ stringCast, MutableString/*!*/ self, object other) {
+            self.RequireNotFrozen();
+            return Replace(self, Protocols.CastToString(stringCast, other));
         }
 
         [RubyMethod("reverse")]

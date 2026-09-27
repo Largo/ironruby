@@ -96,6 +96,8 @@ namespace IronRuby.Builtins {
         public static object Reinitialize(ConversionStorage<Union<IList, int>>/*!*/ toAryToInt,
             BlockParam block, RubyArray/*!*/ self, [NotNull]object/*!*/ arrayOrSize) {
 
+            // before the argument is converted, as MRI's rb_ary_initialize does
+            self.RequireNotFrozen();
             var context = toAryToInt.Context;
 
             if (arrayOrSize is BigInteger || arrayOrSize is long) {
@@ -286,7 +288,7 @@ namespace IronRuby.Builtins {
         public static object Sort(ComparisonStorage/*!*/ comparisonStorage, BlockParam block, RubyArray/*!*/ self) {
             // Since Ruby 3.0 #sort hands back a plain Array, not the receiver's subclass.
             RubyArray result = new RubyArray();
-            IListOps.Replace(result, self);
+            IListOps.AddRange(result, self);
             return SortInPlace(comparisonStorage, block, result);
         }
 
