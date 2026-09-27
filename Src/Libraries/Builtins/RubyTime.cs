@@ -607,8 +607,17 @@ namespace IronRuby.Builtins {
             }
         }
 
+        /// <summary>
+        /// "+hhmm", as Time#to_s prints it: an offset with seconds (a zone's LMT, say
+        /// +00:53:28) loses them there, and in #xmlschema; only #inspect shows them.
+        /// </summary>
         internal string/*!*/ FormatUtcOffset() {
             return FormatUtcOffset(false, false);
+        }
+
+        /// <summary>"+hhmm", or "+hhmmss" when the offset has seconds - Time#inspect's form.</summary>
+        internal string/*!*/ FormatUtcOffsetForInspect() {
+            return FormatUtcOffset(false, UtcOffsetSeconds % 60 != 0);
         }
 
         internal string/*!*/ FormatUtcOffset(bool colons, bool seconds) {
@@ -619,7 +628,7 @@ namespace IronRuby.Builtins {
             long m = (abs / 60) % 60;
             long s = abs % 60;
 
-            if (seconds || s != 0) {
+            if (seconds) {
                 return String.Format(CultureInfo.InvariantCulture, "{0}{1:D2}{4}{2:D2}{4}{3:D2}", sign, h, m, s, colons ? ":" : "");
             }
             return String.Format(CultureInfo.InvariantCulture, "{0}{1:D2}{3}{2:D2}", sign, h, m, colons ? ":" : "");

@@ -85,7 +85,11 @@ namespace IronRuby.StandardLibrary.Mysql2 {
             StmtFetch = 0x1C;
     }
 
-    /// <summary>libmysqlclient's CR_* client errors used here, with its messages.</summary>
+    /// <summary>
+    /// The CR_* client errors used here.  The messages are MariaDB Connector/C 3.4's - the
+    /// client library Debian and Ubuntu build mysql2 against - which drop libmysqlclient's
+    /// "MySQL" ("Lost connection to server during query").
+    /// </summary>
     internal static class ClientError {
         public const int UnknownError = 2000, ConnectionError = 2002, ConnHostError = 2003, UnknownHost = 2005,
             ServerGoneError = 2006, ServerLost = 2013, CommandsOutOfSync = 2014, MalformedPacket = 2027,
@@ -93,11 +97,11 @@ namespace IronRuby.StandardLibrary.Mysql2 {
 
         public static string/*!*/ Message(int code) {
             switch (code) {
-                case ServerGoneError: return "MySQL server has gone away";
-                case ServerLost: return "Lost connection to MySQL server during query";
+                case ServerGoneError: return "Server has gone away";
+                case ServerLost: return "Lost connection to server during query";
                 case CommandsOutOfSync: return "Commands out of sync; you can't run this command now";
                 case MalformedPacket: return "Malformed packet";
-                default: return "Unknown MySQL error";
+                default: return "Unknown error";
             }
         }
     }

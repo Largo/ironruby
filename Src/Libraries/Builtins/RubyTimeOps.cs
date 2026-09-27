@@ -1455,7 +1455,7 @@ namespace IronRuby.Builtins {
             return MutableString.CreateAscii(String.Format(CultureInfo.InvariantCulture,
                 "{0:D4}-{1:D2}-{2:D2} {3:D2}:{4:D2}:{5:D2}{6} {7}",
                 t.Year, t.Month, t.Day, t.Hour, t.Minute, t.Second, subsec,
-                self.IsUtc ? "UTC" : self.FormatUtcOffset()
+                self.IsUtc ? "UTC" : self.FormatUtcOffsetForInspect()
             ));
         }
 

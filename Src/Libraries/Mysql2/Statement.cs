@@ -248,10 +248,11 @@ namespace IronRuby.StandardLibrary.Mysql2 {
                     values.WriteLengthEncodedBytes(ExportTo(Context, text, connectionEncoding).ToByteArray());
                     return;
                 }
-                // Any other object: mysql2 leaves the MYSQL_BIND zeroed - a DECIMAL with no data.
-                types.Add(ColumnType.Decimal);
+                // Any other object: mysql2 leaves the MYSQL_BIND zeroed, a buffer of nothing, which
+                // the client library sends as NULL.
+                types.Add(ColumnType.Null);
                 types.Add(0);
-                values.WriteLengthEncodedInteger(0);
+                isNull = true;
             }
 
             private PacketWriter/*!*/ ExecutePayload(object[]/*!*/ args, int count, bool cursor) {
@@ -393,7 +394,7 @@ namespace IronRuby.StandardLibrary.Mysql2 {
                     var result = new Result(context, client, this, fields, null, options, true, true);
                     result.CursorDone = !cursorOpen;
                     _cursorResult = result;
-                    _affectedRows = 0;
+                    _affectedRows = ulong.MaxValue; // mysql_stmt_affected_rows knows nothing of a cursor's rows
                     client.SetServerFlags(context, result);
                     return result;
                 }
@@ -429,7 +430,6 @@ namespace IronRuby.StandardLibrary.Mysql2 {
                         break;
                     }
                     queue.Enqueue(row);
-                    _affectedRows = (_affectedRows == ulong.MaxValue ? 0 : _affectedRows) + 1;
                 }
                 return queue.Count > 0 ? queue.Dequeue() : null;
             }

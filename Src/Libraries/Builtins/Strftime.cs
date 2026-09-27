@@ -225,7 +225,9 @@ namespace IronRuby.Builtins {
 
             string separator = (modifiers.Colons > 0) ? ":" : "";
             string tail = separator + m.ToString("D2", CultureInfo.InvariantCulture);
-            if (modifiers.Colons >= 2 || (modifiers.Colons == 0 && sec != 0)) {
+            // Plain %z has no seconds field: an LMT offset of +00:53:28 prints as +0053 (MRI's
+            // Time#inspect is what shows +005328, and it does not come through here).
+            if (modifiers.Colons >= 2) {
                 tail += separator + sec.ToString("D2", CultureInfo.InvariantCulture);
             }
 

@@ -470,6 +470,7 @@ namespace IronRuby.StandardLibrary.Mysql2 {
             /// </summary>
             internal void ReadQueryResult() {
                 _fields = null;
+                _info = null;
                 while (true) {
                     byte[] payload = _wire.Receive();
                     if (payload.Length == 0) {
@@ -517,6 +518,8 @@ namespace IronRuby.StandardLibrary.Mysql2 {
                 if (!_localInfile) {
                     // libmysqlclient refuses with an empty packet; the server then reports ER_NOT_ALLOWED_COMMAND
                     error = null;
+                } else if (Directory.Exists(fileName)) {
+                    error = "Is a directory: " + fileName; // open() works on a directory, read() does not
                 } else {
                     try {
                         contents = File.ReadAllBytes(fileName);
@@ -548,7 +551,8 @@ namespace IronRuby.StandardLibrary.Mysql2 {
                     } catch (MysqlError) {
                     }
                     _status = Status.Ready;
-                    throw new MysqlError(2, "HY000", error, false);
+                    // mysql2_local_infile_error: the text is strerror(errno) and the file, the number CR_UNKNOWN_ERROR
+                    throw new MysqlError(ClientError.UnknownError, "HY000", error, false);
                 }
             }
 
