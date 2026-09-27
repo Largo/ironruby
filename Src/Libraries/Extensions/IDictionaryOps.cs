@@ -24,6 +24,7 @@ using Microsoft.Scripting.Generation;
 using Microsoft.Scripting.Utils;
 using System.Runtime.CompilerServices;
 using IronRuby.Runtime;
+using IronRuby.Runtime.Calls;
 using Microsoft.Scripting;
 
 namespace IronRuby.Builtins {
@@ -360,10 +361,29 @@ namespace IronRuby.Builtins {
             }
 
             if (defaultValue == Missing.Value) {
-                throw RubyExceptions.CreateIndexError("key not found");
+                throw CreateKeyNotFoundError(context, self, key);
             }
 
             return defaultValue;
+        }
+
+        /// <summary>
+        /// The KeyError Hash#fetch raises for a missing key. KeyError is defined in Ruby (ruby4.rb),
+        /// where #receiver and #key read @__receiver and @__key, so it is made through its #new.
+        /// </summary>
+        internal static Exception/*!*/ CreateKeyNotFoundError(RubyContext/*!*/ context, object receiver, object key) {
+            MutableString message = MutableString.CreateAscii("key not found: ").Append(context.Inspect(key));
+            object keyErrorClass;
+            if (context.ObjectClass.TryGetConstant(null, "KeyError", out keyErrorClass)) {
+                var site = context.GetOrCreateSendSite<Func<CallSite, object, object, object>>("new", RubyCallSignature.Simple(1));
+                Exception exception = site.Target(site, keyErrorClass, message) as Exception;
+                if (exception != null) {
+                    context.SetInstanceVariable(exception, "@__receiver", receiver);
+                    context.SetInstanceVariable(exception, "@__key", key);
+                    return exception;
+                }
+            }
+            return RubyExceptions.CreateIndexError(message.ToString());
         }
 
         [RubyMethod("has_key?")]

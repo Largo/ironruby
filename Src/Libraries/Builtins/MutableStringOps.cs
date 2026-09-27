@@ -2083,6 +2083,12 @@ namespace IronRuby.Builtins {
             return !self.ContainsInvalidCharacters();
         }
 
+        // A copy of the bytes as a plain String - never the receiver's subclass - tagged BINARY.
+        [RubyMethod("b")]
+        public static MutableString/*!*/ ToBinary(MutableString/*!*/ self) {
+            return MutableString.CreateBinary(self.ToByteArray());
+        }
+
         // encoding aware
         [RubyMethod("force_encoding")]
         public static MutableString/*!*/ ForceEncoding(MutableString/*!*/ self, [NotNull]RubyEncoding/*!*/ encoding) {

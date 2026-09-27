@@ -117,6 +117,14 @@ namespace IronRuby.Builtins {
         /// </summary>
         internal bool HasAdoptedInstances { get; set; }
 
+        /// <summary>
+        /// Set once any instance of this class's CLR type - a String, an Array, a Float - has been
+        /// given instance data: instance variables, a singleton class, an adopted Ruby class.  Until
+        /// then the class of such an object is this class, and RubyContext.GetImmediateClassOf answers
+        /// without looking the object up in the instance-data table.  Never reset.
+        /// </summary>
+        internal volatile bool ClrInstancesHaveData;
+
         // Increased each time an extension method is defined on interfaces or generic definitions included in this class.
         internal int _extensionVersion;
 

@@ -1434,22 +1434,30 @@ namespace IronRuby.Runtime {
             // block looks methods up through the dummy singleton standing in front of their
             // class instead. It sits directly below the class, so a private method of Integer
             // is still reached; a `def' landing in it raises, which is what MRI does too.
-            RubyModule lookupModule;
+            //
+            // The singleton class itself is made only if the block needs it - a `def', `alias',
+            // `private :m' - as in MRI: making one changes the object's class, so every call site
+            // that has seen the object would have to bind again. Rails instance_execs its callbacks
+            // on each request's controller.
             if (RubyUtils.HasSingletonClass(self)) {
-                lookupModule = block.RubyContext.GetOrCreateSingletonClass(self);
+                block.SetSingletonMethodLookup(self);
             } else {
-                lookupModule = block.RubyContext.GetImmediateClassOf(self).GetDummySingletonClass();
+                block.MethodLookupModule = block.RubyContext.GetImmediateClassOf(self).GetDummySingletonClass();
             }
 
             object result;
-            EvaluateBlock(block, lookupModule, self, args, out result);
+            EvaluateBlock(block, self, args, out result);
             return result;
         }
 
         private static bool EvaluateBlock(BlockParam/*!*/ block, RubyModule/*!*/ module, object self, object[] args, out object result) {
             Assert.NotNull(block, module);
             block.MethodLookupModule = module;
+            return EvaluateBlock(block, self, args, out result);
+        }
 
+        // The block's method lookup module is already set.
+        private static bool EvaluateBlock(BlockParam/*!*/ block, object self, object[] args, out object result) {
             if (args != null) {
                 result = RubyOps.Yield(args, null, self, block);
             } else {

@@ -122,7 +122,47 @@ namespace IronRuby.Runtime {
         internal ProcKind SourceProcKind { get { return _sourceProcKind; } }
         internal BlockReturnReason ReturnReason { get { return _returnReason; } set { _returnReason = value; } }
         internal RuntimeFlowControl TargetFrame { get { return _targetFrame; } }
-        internal RubyModule MethodLookupModule { get { return _methodLookupModule; } set { _methodLookupModule = value; } }
+
+        // instance_eval/instance_exec: the object whose singleton class the block's `def' defines into.
+        // The class is made only when something asks for it - MRI does not make one either, and
+        // making one changes the object's class, so every call site that has seen the object would
+        // bind again (Rails instance_execs callbacks on each request's controller).
+        private object _methodLookupSingletonTarget;
+        private bool _hasPendingMethodLookupSingleton;
+
+        internal RubyModule MethodLookupModule {
+            get {
+                if (_hasPendingMethodLookupSingleton) {
+                    _methodLookupModule = RubyContext.GetOrCreateSingletonClass(_methodLookupSingletonTarget);
+                    _methodLookupSingletonTarget = null;
+                    _hasPendingMethodLookupSingleton = false;
+                }
+                return _methodLookupModule;
+            }
+            set {
+                _methodLookupModule = value;
+                _methodLookupSingletonTarget = null;
+                _hasPendingMethodLookupSingleton = false;
+            }
+        }
+
+        /// <summary>
+        /// The block evaluates in a module - the scope kind that implies - without making the module
+        /// if it is a singleton class nobody has asked for yet.
+        /// </summary>
+        internal bool HasMethodLookupModule {
+            get { return _methodLookupModule != null || _hasPendingMethodLookupSingleton; }
+        }
+
+        /// <summary>
+        /// Makes the singleton class of <paramref name="target"/> the block's method lookup module,
+        /// once anything needs it.
+        /// </summary>
+        internal void SetSingletonMethodLookup(object target) {
+            _methodLookupModule = null;
+            _methodLookupSingletonTarget = target;
+            _hasPendingMethodLookupSingleton = true;
+        }
         internal bool IsLibProcConverter { get { return _isLibProcConverter; } }
 
         /// <summary>

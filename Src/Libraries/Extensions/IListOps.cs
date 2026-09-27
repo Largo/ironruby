@@ -535,8 +535,8 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("hash")]
-        public static int GetHashCode(UnaryOpStorage/*!*/ hashStorage, ConversionStorage<int>/*!*/ fixnumCast, IList/*!*/ self) {
-            return RubyArray.GetHashCode(hashStorage, fixnumCast, self);
+        public static int GetHashCode(UnaryOpStorage/*!*/ hashStorage, ConversionStorage<IntegerValue>/*!*/ toInt, IList/*!*/ self) {
+            return StructuralHash.GetArrayHash(hashStorage, toInt, self);
         }
 
         #endregion

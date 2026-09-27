@@ -325,6 +325,23 @@ namespace IronRuby.Builtins {
         [ThreadStatic]
         private static bool _inNumericStub;
 
+        // The runtimes that have already loaded complex18.rb / rational18.rb. Every Time#subsec,
+        // Time#to_r and Time#utc_offset made in C# comes through Kernel#Rational here, and asking
+        // the loader again each time costs a search of the load path - stat and readlink calls -
+        // which was a fifth of a Rails request.
+        private static readonly ConditionalWeakTable<RubyContext, object>/*!*/ _complexLoaded = new ConditionalWeakTable<RubyContext, object>();
+        private static readonly ConditionalWeakTable<RubyContext, object>/*!*/ _rationalLoaded = new ConditionalWeakTable<RubyContext, object>();
+
+        private static void RequireNumericLibrary(RubyScope/*!*/ scope, object self, ConditionalWeakTable<RubyContext, object>/*!*/ loaded, string/*!*/ file) {
+            var context = scope.RubyContext;
+            object ignored;
+            if (loaded.TryGetValue(context, out ignored)) {
+                return;
+            }
+            context.Loader.LoadFile(scope.GlobalScope.Scope, self, MutableString.CreateAscii(file), LoadFlags.Require);
+            loaded.AddOrUpdate(context, file);
+        }
+
         [RubyMethod("Complex", RubyMethodAttributes.PrivateInstance, Compatibility = RubyCompatibility.Ruby19)]
         [RubyMethod("Complex", RubyMethodAttributes.PublicSingleton, Compatibility = RubyCompatibility.Ruby19)]
         public static object ToComplex(CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ toComplex, 
@@ -334,7 +351,7 @@ namespace IronRuby.Builtins {
                 throw RubyExceptions.CreateNotImplementedError("Complex is not defined for this receiver");
             }
             // TODO: hack: redefines this method
-            scope.RubyContext.Loader.LoadFile(scope.GlobalScope.Scope, self, MutableString.CreateAscii("complex18.rb"), LoadFlags.Require);
+            RequireNumericLibrary(scope, self, _complexLoaded, "complex18.rb");
             var site = toComplex.GetCallSite("Complex", 2);
             _inNumericStub = true;
             try {
@@ -353,7 +370,7 @@ namespace IronRuby.Builtins {
                 throw RubyExceptions.CreateNotImplementedError("Rational is not defined for this receiver");
             }
             // TODO: hack: redefines this method
-            scope.RubyContext.Loader.LoadFile(scope.GlobalScope.Scope, self, MutableString.CreateAscii("rational18.rb"), LoadFlags.Require);
+            RequireNumericLibrary(scope, self, _rationalLoaded, "rational18.rb");
             var site = toRational.GetCallSite("Rational", 2);
             _inNumericStub = true;
             try {

@@ -107,7 +107,20 @@ namespace IronRuby.Runtime.Calls {
             }
         }
 
+        // The action of each conversion type made last, for whichever runtime. A library method that
+        // converts an argument - to_str, to_int, to_ary, to_sym... - asks for its action on every call
+        // (ConversionStorage.GetSite(XAction.Make(context))), and a process nearly always has a single
+        // runtime, so this answers without the lock the dictionary needs.
+        private static class LastConversion<TAction> where TAction : RubyConversionAction {
+            internal static TAction Value;
+        }
+
         public TAction/*!*/ Conversion<TAction>() where TAction : RubyConversionAction, new() {
+            TAction last = Volatile.Read(ref LastConversion<TAction>.Value);
+            if (last != null && ReferenceEquals(last.Context, _context)) {
+                return last;
+            }
+
             var key = typeof(TAction);
 
             lock (_conversionActions) {
@@ -115,6 +128,7 @@ namespace IronRuby.Runtime.Calls {
                 if (!_conversionActions.TryGetValue(key, out result)) {
                     _conversionActions.Add(key, result = new TAction() { Context = _context });
                 }
+                Volatile.Write(ref LastConversion<TAction>.Value, (TAction)result);
                 return (TAction)result;
             }
         }

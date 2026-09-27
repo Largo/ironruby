@@ -1272,7 +1272,8 @@ var closureScope = scope as RubyClosureScope;
                     return ScopeKind.BlockMethod;
                 }
 
-                if (_blockFlowControl.MethodLookupModule == null) {
+                // not MethodLookupModule itself: that would make a pending singleton class
+                if (!_blockFlowControl.HasMethodLookupModule) {
                     return ScopeKind.Block; 
                 }
 

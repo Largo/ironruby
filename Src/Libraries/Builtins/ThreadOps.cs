@@ -100,14 +100,26 @@ namespace IronRuby.Builtins {
                 ReportOnException = _globalReportOnException;
             }
 
+            // The calling thread's own info, once looked up: Thread.current - which Monitor#enter,
+            // Fiber.current and every thread-local lookup ask - would otherwise take the lock on each call.
+            // Entries are never removed from _mapping, so a cached one stays the one it answers.
+            [ThreadStatic]
+            private static RubyThreadInfo _currentThreadInfo;
+
             internal static RubyThreadInfo FromThread(Thread t) {
-                RubyThreadInfo result;
+                RubyThreadInfo result = _currentThreadInfo;
+                if (result != null && ReferenceEquals(result._thread, t)) {
+                    return result;
+                }
                 lock (_mapping) {
                     int key = t.ManagedThreadId;
                     if (!_mapping.TryGetValue(key, out result)) {
                         result = new RubyThreadInfo(t);
                         _mapping[key] = result;
                     }
+                }
+                if (ReferenceEquals(t, Thread.CurrentThread)) {
+                    _currentThreadInfo = result;
                 }
                 return result;
             }

@@ -38,6 +38,10 @@ namespace IronRuby.Runtime.Calls {
 
         // R(1, -)
         public override object InvokeNoAutoSplat(BlockParam/*!*/ param, object self, Proc procArg, object arg1) {
+            if (_parameterCount == 0) {
+                // |*args|: the value goes straight into the rest array (what InvokeInternal would build)
+                return _block(param, self, ArrayUtils.EmptyObjects, Rest(RubyOps.MakeArray1(arg1)));
+            }
             return InvokeInternal(param, self, procArg, new object[] { arg1 }); // TODO: optimize
         }
         
@@ -47,12 +51,17 @@ namespace IronRuby.Runtime.Calls {
                 IList list = arg1 as IList ?? Protocols.ImplicitTrySplat(param.RubyContext, arg1) ?? new object[] { arg1 }; // TODO: optimize
                 return InvokeSplatInternal(param, self, procArg, ArrayUtils.EmptyObjects, list); 
             } else {
-                return InvokeInternal(param, self, procArg, new object[] { arg1 }); // TODO: optimize
+                // |*args| - every C# Enumerable method iterates with such a block (Enumerable.PackingBlock):
+                // the value goes straight into the rest array, as InvokeInternal would put it there
+                return _block(param, self, ArrayUtils.EmptyObjects, Rest(RubyOps.MakeArray1(arg1)));
             }
         }
 
         // R(2, -)
         public override object Invoke(BlockParam/*!*/ param, object self, Proc procArg, object arg1, object arg2) {
+            if (_parameterCount == 0) {
+                return _block(param, self, ArrayUtils.EmptyObjects, Rest(RubyOps.MakeArray2(arg1, arg2)));
+            }
             return InvokeInternal(param, self, procArg, new object[] { arg1, arg2 });// TODO: optimize
         }
 

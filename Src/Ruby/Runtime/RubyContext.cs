@@ -237,6 +237,16 @@ namespace IronRuby.Runtime {
         private object ModuleCacheLock { get { return _moduleCache; } }
 
         /// <summary>
+        /// The classes of <see cref="_moduleCache"/>, readable without its lock. The class of every
+        /// CLR-backed object - String, Array, Hash, Integer, Symbol... - is looked up here whenever a
+        /// call needs it (respond_to?, is_a?, #class, binding a call site), which is far too often to
+        /// take a lock for.  Filled by <see cref="GetOrCreateClass"/>; an entry whose type is
+        /// re-registered in <see cref="_moduleCache"/> is dropped.
+        /// </summary>
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Type, RubyClass>/*!*/ _classOfTypeCache =
+            new System.Collections.Concurrent.ConcurrentDictionary<Type, RubyClass>();
+
+        /// <summary>
         /// Maps CLR namespace trackers to Ruby modules.
         /// </summary>
         private readonly Dictionary<NamespaceTracker, RubyModule>/*!*/ _namespaceCache;
@@ -1024,6 +1034,7 @@ namespace IronRuby.Runtime {
         internal void AddModuleToCacheNoLock(Type/*!*/ type, RubyModule/*!*/ module) {
             Assert.NotNull(type, module);
             _moduleCache.Add(type, module);
+            _classOfTypeCache.TryRemove(type, out _);
         }
 
         /// <summary>
@@ -1034,6 +1045,7 @@ namespace IronRuby.Runtime {
         internal void ReplaceModuleInCacheNoLock(Type/*!*/ type, RubyModule/*!*/ module) {
             Assert.NotNull(type, module);
             _moduleCache[type] = module;
+            _classOfTypeCache.TryRemove(type, out _);
         }
 
         internal void AddNamespaceToCacheNoLock(NamespaceTracker/*!*/ namespaceTracker, RubyModule/*!*/ module) {
@@ -1089,8 +1101,15 @@ namespace IronRuby.Runtime {
         }
 
         internal RubyClass/*!*/ GetOrCreateClass(Type/*!*/ type) {
+            RubyClass result;
+            if (_classOfTypeCache.TryGetValue(type, out result)) {
+                return result;
+            }
             lock (ModuleCacheLock) {
-                return GetOrCreateClassNoLock(type);
+                result = GetOrCreateClassNoLock(type);
+                // under the lock, so a concurrent ReplaceModuleInCacheNoLock cannot be overwritten:
+                _classOfTypeCache[type] = result;
+                return result;
             }
         }
 
@@ -1699,6 +1718,7 @@ namespace IronRuby.Runtime {
                     clrClass.MethodsUpdated("AdoptClrObject");
                 }
                 _hasAdoptedClrObjects = true;
+                clrClass.ClrInstancesHaveData = true;
                 GetInstanceData(obj).ImmediateClass = cls;
             }
         }
@@ -1727,6 +1747,21 @@ namespace IronRuby.Runtime {
         /// Might return a class object from a foreign runtime (if obj is a runtime bound object).
         /// </summary>
         public RubyClass/*!*/ GetImmediateClassOf(object obj) {
+            IRubyObject rubyObj = obj as IRubyObject;
+            if (rubyObj != null) {
+                return rubyObj.ImmediateClass;
+            }
+
+            // An object of a CLR type (a String, an Array, an Integer...) is an instance of its type's
+            // class unless it has instance data - a singleton class, an adopted Ruby class - and none of
+            // them can have any until one of its type has been given some (GetInstanceData).
+            if (obj != null && !(obj is bool)) {
+                RubyClass cls = GetOrCreateClass(obj.GetType());
+                if (!cls.ClrInstancesHaveData) {
+                    return cls;
+                }
+            }
+
             RubyInstanceData data = null;
             return GetImmediateClassOf(obj, ref data);
         }
@@ -1767,7 +1802,17 @@ namespace IronRuby.Runtime {
             IRubyObject rubyObj = obj as IRubyObject;
             if (rubyObj != null) {
                 rubyObj.ImmediateClass = singleton;
-            } else if (data != null) {
+                return;
+            }
+
+            // GetImmediateClassOf answers objects of this type without looking at their instance data
+            // until told otherwise; tell it before the singleton becomes visible. The object's class
+            // is the singleton's superclass, so it exists.
+            if (!(obj is bool)) {
+                GetOrCreateClass(obj.GetType()).ClrInstancesHaveData = true;
+            }
+
+            if (data != null) {
                 data.ImmediateClass = singleton;
             } else {
                 (data = GetInstanceData(obj)).ImmediateClass = singleton;
@@ -2109,6 +2154,10 @@ namespace IronRuby.Runtime {
 
             RubyInstanceData result;
             if (!RubyUtils.HasObjectState(obj) && !(obj is BigInteger)) {
+                // an Integer or a Symbol practically never has any, and this is asked on every is_a?
+                if (!_hasValueTypeInstanceData) {
+                    return null;
+                }
                 lock (ValueTypeInstanceDataLock) {
                     _valueTypeInstanceData.TryGetValue(obj, out result);
                 }
@@ -2118,6 +2167,9 @@ namespace IronRuby.Runtime {
             TryGetClrTypeInstanceData(obj, out result);
             return result;
         }
+
+        // Set (never reset) when the first value-type instance data is created.
+        private volatile bool _hasValueTypeInstanceData;
 
         internal bool TryGetClrTypeInstanceData(object/*!*/ obj, out RubyInstanceData result) {
             // lock-free: ConditionalWeakTable reads take no lock
@@ -2154,6 +2206,7 @@ namespace IronRuby.Runtime {
                     clrClass.MethodsUpdated("ReplaceClrObjectClass");
                 }
                 _hasAdoptedClrObjects = true;
+                clrClass.ClrInstancesHaveData = true;
                 GetInstanceData(obj).ImmediateClass = cls;
             }
         }
@@ -2174,6 +2227,7 @@ namespace IronRuby.Runtime {
             if (!RubyUtils.HasObjectState(obj) && !(obj is BigInteger)) {
                 lock (ValueTypeInstanceDataLock) {
                     if (!_valueTypeInstanceData.TryGetValue(obj, out result)) {
+                        _hasValueTypeInstanceData = true;
                         _valueTypeInstanceData.Add(obj, result = new RubyInstanceData());
                     }
                 }
