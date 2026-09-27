@@ -15,17 +15,23 @@
 # emitted [UnmanagedFunctionPointer] delegate.  Everything ffi needs from
 # libffi, Fiddle already has, so there is no second copy of that machinery.
 #
-# What does not work, and cannot without libffi or a Ruby object's address:
+# Structs by value (FFI::Struct.by_value) work: Fiddle builds a CLR value type
+# with the struct's members at their offsets and the JIT applies the platform
+# ABI to it (Src/Libraries/Fiddle/FiddleStruct.cs).  So do floating-point
+# variadic arguments, which on System V x86-64 go through a few bytes of
+# machine code that set AL (Src/Libraries/Fiddle/FiddleVariadic.cs).
 #
-#   * struct by value - a struct passed to or returned from a function by
-#     value (FFI::Struct.by_value, :struct arguments).  IL's calli takes a
-#     signature built from CLR types, and there is no run-time way to build a
-#     value type with a struct's layout that the platform ABI would then
-#     classify the way C does.  Using one raises NotImplementedError.
-#   * :long_double.  .NET has no 80-bit float.
-#   * floating-point variadic arguments - see Fiddle::Function's own note.
+# What does not work:
+#
+#   * :long_double.  .NET has no floating-point type wider than 64 bits, and
+#     x86-64 returns a long double in the x87 register st(0), which no CLR
+#     call reads.  Using one in a call raises NotImplementedError.
 #   * FFI::Pointer#read_pointer on an address a Ruby object lives at: there is
 #     no such address on .NET, so nothing hands one out in the first place.
+#   * the "FFI Callback Dispatcher" thread.  CRuby hands a callback C makes on
+#     a thread of its own to a Ruby thread, because only a Ruby thread may run
+#     Ruby there; IronRuby runs it on C's thread, as JRuby does, so there is
+#     no dispatcher.
 #
 # What does work but differs: FFI.errno is filled in only for functions
 # attached through this library (attach_function passes Fiddle's
@@ -56,6 +62,10 @@ module FFI
   def self._async_cb_dispatcher_atfork_child
   end
 end
+
+# What the ffi gem calls a thread that runs callbacks C makes on its own.
+Fiddle::Closure.__async_thread_name__ = 'FFI Callback Runner'
+
 
 require 'ffi/ironruby/last_error'
 require 'ffi/ironruby/type'

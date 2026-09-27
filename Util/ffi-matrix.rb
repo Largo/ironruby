@@ -122,6 +122,22 @@ show("snprintf with varargs")         {
   n = M.snprintf(buf, 32, "%d-%s", :int, 42, :string, "x")
   [n, buf.get_string(0)]
 }
+show("snprintf with a double vararg") {
+  buf = FFI::Buffer.new(32)
+  M.snprintf(buf, 32, "%.1f", :double, 1.5)
+  buf.get_string(0)
+}
+show("snprintf with mixed varargs")   {
+  buf = FFI::Buffer.new(64)
+  M.snprintf(buf, 64, "%.3f|%d|%s|%g|%.2f", :double, 3.14159, :int, -7, :string, "s",
+             :float, 0.25, :double, 1e10)
+  buf.get_string(0)
+}
+show("snprintf with nine doubles")    {
+  buf = FFI::Buffer.new(128)
+  M.snprintf(buf, 128, "%g %g %g %g %g %g %g %g %g", *(1..9).flat_map { |i| [:double, i / 4.0] })
+  buf.get_string(0)
+}
 
 puts "== struct and union"
 class TimeVal < FFI::Struct
@@ -247,25 +263,52 @@ show("AutoPointer from a proc")       {
 }
 show("AutoPointer of a MemoryPointer"){ FFI::AutoPointer.new(FFI::MemoryPointer.new(4), proc {}) && nil }
 
+puts "== structs by value"
+# libc's own: div/ldiv/lldiv return a struct in registers (8 and 16 bytes),
+# inet_ntoa takes one, and a callback can take and return one too.
+class DivT < FFI::Struct
+  layout :quot, :int, :rem, :int
+end
+class LDivT < FFI::Struct
+  layout :quot, :long, :rem, :long
+end
+class InAddr < FFI::Struct
+  layout :s_addr, :uint32
+end
+module SV
+  extend FFI::Library
+  ffi_lib FFI::Library::LIBC
+  attach_function :div, [:int, :int], DivT.by_value
+  attach_function :ldiv, [:long, :long], LDivT.by_value
+  attach_function :lldiv, [:long_long, :long_long], LDivT.by_value
+  attach_function :inet_ntoa, [InAddr.by_value], :string
+  attach_function :inet_addr, [:string], :uint32
+end
+show("div returns a struct")          { r = SV.div(47, 5); [r.class, r[:quot], r[:rem]] }
+show("div of negatives")              { r = SV.div(-47, 5); [r[:quot], r[:rem]] }
+show("ldiv (two longs)")              { r = SV.ldiv(2**40 + 3, 1000); [r[:quot], r[:rem]] }
+show("lldiv")                         { r = SV.lldiv(-(2**50), 7); [r[:quot], r[:rem]] }
+show("inet_ntoa takes a struct")      { a = InAddr.new; a[:s_addr] = SV.inet_addr("192.168.10.77"); SV.inet_ntoa(a) }
+show("struct by value from a String") { SV.inet_ntoa([127, 0, 0, 1].pack("C4")) }
+show("struct by value in a callback") {
+  fn = FFI::Function.new(DivT.by_value, [DivT.by_value]) { |d| r = DivT.new; r[:quot] = d[:rem]; r[:rem] = d[:quot]; r }
+  arg = DivT.new; arg[:quot] = 3; arg[:rem] = 9
+  r = fn.call(arg)
+  [r[:quot], r[:rem]]
+}
+class Pair < FFI::Struct
+  layout :x, :double, :y, :double
+end
+class Nested < FFI::Struct
+  layout :tag, :char, :p, Pair, :n, [:short, 3]
+end
+show("nested struct type sizes")      { [Pair.size, Nested.size, Nested.offset_of(:p), Nested.offset_of(:n)] }
+show("struct field of a struct")      { n = Nested.new; n[:p][:y] = 2.5; n[:p][:y] }
+
 puts "== what IronRuby cannot do"
 # Each of these is a documented limit - see the head of Src/StdLib/ironruby/ffi.rb.
 # CRuby answers them; IronRuby is expected to raise, and what matters is that it
 # raises with a message that says why rather than returning something wrong.
-class ByValue < FFI::Struct
-  layout :a, :int, :b, :int
-end
-show("struct by value as an argument") {
-  Module.new do
-    extend FFI::Library
-    ffi_lib FFI::Library::LIBC
-    attach_function :no_such_byvalue_fn, :abs, [ByValue.by_value], :int
-  end.no_such_byvalue_fn(ByValue.new)
-}
-show("float variadic argument")       {
-  buf = FFI::Buffer.new(32)
-  M.snprintf(buf, 32, "%.1f", :double, 1.5)
-  buf.get_string(0)
-}
 show(":long_double in a call")        {
   Module.new do
     extend FFI::Library

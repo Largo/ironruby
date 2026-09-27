@@ -82,6 +82,23 @@ snprintf = Function.new(LIBC['snprintf'],
 show("snprintf return")               { buf = "\0" * 32; snprintf.call(buf, 32, "n=%d", 42) }
 show("snprintf wrote the buffer")     { buf = "\0" * 32; snprintf.call(buf, 32, "n=%d", 42); buf[0, 4] }
 
+vsnprintf = Function.new(LIBC['snprintf'],
+                         [TYPE_VOIDP, TYPE_SIZE_T, TYPE_CONST_STRING, TYPE_VARIADIC], TYPE_INT)
+show("variadic ints and strings")     {
+  buf = "\0" * 32
+  [vsnprintf.call(buf, 32, "%d/%s", TYPE_INT, 7, TYPE_VOIDP, "ok"), buf.unpack1("Z*")]
+}
+show("variadic doubles")              {
+  buf = "\0" * 64
+  vsnprintf.call(buf, 64, "%.2f %d %.1f %g", TYPE_DOUBLE, 1.5, TYPE_INT, 7, TYPE_DOUBLE, -2.25, TYPE_DOUBLE, 1e-5)
+  buf.unpack1("Z*")
+}
+show("ten variadic doubles")          {
+  buf = "\0" * 128
+  vsnprintf.call(buf, 128, "%g" * 10, *(1..10).flat_map { |i| [TYPE_DOUBLE, i * 1.5] })
+  buf.unpack1("Z*")
+}
+
 # getrusage, the call ruby-bench's get_maxrss is built on
 show("getrusage returns 0") {
   getrusage = Function.new(LIBC['getrusage'], [TYPE_INT, TYPE_VOIDP], TYPE_INT)

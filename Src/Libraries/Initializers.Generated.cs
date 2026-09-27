@@ -15655,7 +15655,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
             
             
             IronRuby.Builtins.RubyModule def1 = DefineGlobalModule("Fiddle", typeof(IronRuby.StandardLibrary.Fiddle.FiddleOps), 0x00000008, LoadFiddle_Instance, LoadFiddle_Class, LoadFiddle_Constants, IronRuby.Builtins.RubyModule.EmptyArray);
-            IronRuby.Builtins.RubyClass def3 = DefineClass("Fiddle::Closure", typeof(IronRuby.StandardLibrary.Fiddle.FiddleOps.Closure), 0x00000008, classRef0, LoadFiddle__Closure_Instance, null, null, IronRuby.Builtins.RubyModule.EmptyArray, 
+            IronRuby.Builtins.RubyClass def3 = DefineClass("Fiddle::Closure", typeof(IronRuby.StandardLibrary.Fiddle.FiddleOps.Closure), 0x00000008, classRef0, LoadFiddle__Closure_Instance, LoadFiddle__Closure_Class, null, IronRuby.Builtins.RubyModule.EmptyArray, 
                 new Func<IronRuby.Runtime.BinaryOpStorage, IronRuby.Runtime.UnaryOpStorage, IronRuby.Runtime.ConversionStorage<System.Int32>, IronRuby.Builtins.RubyClass, System.Object, System.Object, System.Object, IronRuby.StandardLibrary.Fiddle.FiddleOps.Closure>(IronRuby.StandardLibrary.Fiddle.FiddleOps.Closure.Create)
             );
             IronRuby.Builtins.RubyClass def5 = DefineClass("Fiddle::Error", typeof(IronRuby.StandardLibrary.Fiddle.FiddleOps.FiddleError), 0x00000008, classRef1, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray, 
@@ -15876,6 +15876,19 @@ namespace IronRuby.StandardLibrary.Fiddle {
             DefineLibraryMethod(module, "to_int", 0x11, 
                 0x00000000U, 
                 new Func<IronRuby.StandardLibrary.Fiddle.FiddleOps.Closure, System.Object>(IronRuby.StandardLibrary.Fiddle.FiddleOps.Closure.ToInteger)
+            );
+            
+        }
+        
+        private static void LoadFiddle__Closure_Class(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "__async_thread_name__", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Builtins.RubyClass, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Fiddle.FiddleOps.Closure.GetAsyncThreadName)
+            );
+            
+            DefineLibraryMethod(module, "__async_thread_name__=", 0x21, 
+                0x00010000U, 
+                new Func<IronRuby.Builtins.RubyClass, IronRuby.Builtins.MutableString, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Fiddle.FiddleOps.Closure.SetAsyncThreadName)
             );
             
         }

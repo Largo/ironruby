@@ -128,8 +128,10 @@ module FFI
         end
       end
 
+      # Only a char array can be assigned, and only a String; ffi's C extension
+      # refuses everything else (element by element through #[] still works).
       def put(pointer, value)
-        if @type.char_array?
+        if @type.char_array? && value.instance_of?(::String)
           if value.bytesize < @type.length
             pointer.put_string(@offset, value)
           elsif value.bytesize == @type.length
@@ -138,10 +140,6 @@ module FFI
             raise IndexError,
               "String is longer (#{value.bytesize} bytes) than the char array (#{@type.length} bytes)"
           end
-        elsif value.is_a?(::Array)
-          array = get(pointer)
-          value.each_with_index { |v, i| array[i] = v }
-          value
         else
           raise NotImplementedError, 'cannot set array field'
         end

@@ -11,6 +11,13 @@
 #
 # Every attached function asks Fiddle for save_last_error: true, which is what
 # makes FFI.errno answer a real errno; see ffi/ironruby/last_error.rb.
+#
+# A struct by value crosses as the String of its bytes, in both directions.
+#
+# A callback C makes from a thread of its own runs on that thread - IronRuby
+# has no lock for it to wait for, so there is no dispatcher thread handing it
+# to a Ruby one, as there is on CRuby.  Such a thread is named "FFI Callback
+# Runner", which is what CRuby names the thread its callbacks run on.
 
 module FFI
   class Function < Pointer
@@ -204,6 +211,8 @@ module FFI
         return convert_to_native(type.native_type, type.to_native(value, nil), nil)
       end
 
+      return struct_bytes(type, value) if type.is_a?(StructByValue)
+
       if type.is_a?(FunctionType)
         return 0 if value.nil?
         return value.address if value.is_a?(FFI::Function)
@@ -252,6 +261,12 @@ module FFI
       if type.is_a?(Type::Mapped)
         return type.from_native(convert_from_native(type.native_type, value), nil)
       end
+      if type.is_a?(StructByValue)
+        # a new struct owning a copy of the bytes, as ffi's C extension makes one
+        memory = MemoryPointer.new(type.size, 1, false)
+        memory.put_bytes(0, value, 0, type.size)
+        return type.struct_class.new(memory)
+      end
       if type.is_a?(FunctionType)
         return Function.new(type, nil, Pointer.new(fiddle_address(value)))
       end
@@ -287,6 +302,48 @@ module FFI
         end
       end
       cache[type] ||= Function.make_closure(type, callable)
+    end
+
+    # A struct argument's bytes.  ffi's C extension takes a Struct, any
+    # AbstractMemory, a String or something with #to_ptr, and reads the struct
+    # from wherever that points.
+    def struct_bytes(type, value)
+      memory = case value
+        when ::String then return value
+        when FFI::Struct then value.pointer
+        when AbstractMemory then value
+        when nil then raise ArgumentError, "nil cannot be passed as a #{type.struct_class} by value"
+        else
+          ptr = value.respond_to?(:to_ptr) ? value.to_ptr : nil
+          raise ArgumentError, 'to_ptr returned an invalid pointer' unless ptr.is_a?(AbstractMemory)
+          ptr
+      end
+      raise ArgumentError, "a NULL #{type.struct_class} cannot be passed by value" if memory.null?
+      memory.get_bytes(0, type.size)
+    end
+
+    # The scalar members of a struct layout as [offset, Fiddle type] pairs -
+    # nested structs and inline arrays flattened - which is what
+    # Fiddle.__struct_type__ builds the CLR value type from.
+    def struct_members(type, base = 0, members = [])
+      case type
+      when StructLayout
+        type.fields.each { |field| struct_members(field.type, base + field.offset, members) }
+      when StructByValue
+        struct_members(type.layout, base, members)
+      when Type::ArrayType
+        type.length.times { |i| struct_members(type.elem_type, base + i * type.elem_type.size, members) }
+      when FunctionType
+        members << [base, Fiddle::TYPE_VOIDP]
+      when Type::Builtin
+        members << [base, type.fiddle_type]
+      else
+        unless type.respond_to?(:native_type)
+          raise TypeError, "#{type.inspect} cannot be a member of a struct passed by value"
+        end
+        struct_members(type.native_type, base, members)
+      end
+      members
     end
 
     # Fiddle takes every integer argument as a CLR Int64, so a value that only

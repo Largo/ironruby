@@ -165,6 +165,69 @@ namespace IronRuby.StandardLibrary.Fiddle {
             [ThreadStatic]
             private static Exception _pendingCallbackError;
 
+            /// <summary>
+            /// How many Fiddle::Function#calls this thread is inside.  A callback arriving
+            /// while it is zero was not made from inside a call Ruby made: C called it on a
+            /// thread of its own (or later, from an event loop of its own), and nothing
+            /// is waiting to receive an exception from it.
+            /// </summary>
+            [ThreadStatic]
+            internal static int NativeCallDepth;
+
+            /// <summary>
+            /// The Ruby name given to a thread the first time C calls a closure on it from
+            /// outside any Function#call; nil (the default) leaves such threads unnamed.
+            /// The ffi gem calls the thread that runs these "FFI Callback Runner", and
+            /// IronRuby's ffi sets that.  Only the Ruby Thread's name changes - the
+            /// operating system's thread belongs to C.
+            /// </summary>
+            private static MutableString _asyncThreadName;
+
+            [RubyMethod("__async_thread_name__", RubyMethodAttributes.PublicSingleton)]
+            public static MutableString GetAsyncThreadName(RubyClass/*!*/ self) {
+                return _asyncThreadName;
+            }
+
+            [RubyMethod("__async_thread_name__=", RubyMethodAttributes.PublicSingleton)]
+            public static MutableString SetAsyncThreadName(RubyClass/*!*/ self, [DefaultProtocol]MutableString name) {
+                _asyncThreadName = (name != null) ? name.Clone() : null;
+                return name;
+            }
+
+            /// <summary>
+            /// Names the current thread's Ruby Thread, unless it is one Ruby itself runs on -
+            /// the main thread, or a Thread.new - which a signal handler, say, can reach too.
+            /// </summary>
+            private static void NameAsyncThread(RubyContext/*!*/ context) {
+                MutableString name = _asyncThreadName;
+                Thread current = Thread.CurrentThread;
+                if (name != null && current != context.MainThread) {
+                    var info = ThreadOps.RubyThreadInfo.FromThread(current);
+                    if (info.Name == null && !info.CreatedFromRuby) {
+                        info.Name = name.Clone();
+                    }
+                }
+            }
+
+            /// <summary>
+            /// An exception out of a callback nothing Ruby is waiting on cannot be raised
+            /// anywhere.  It is dropped, as the ffi gem drops one - not parked on a thread
+            /// whose next Function#call would then raise it out of nowhere - and reported
+            /// only when $VERBOSE is true (ruby -w).
+            /// </summary>
+            private static void ReportAsyncCallbackError(RubyContext/*!*/ context, Exception/*!*/ e) {
+                if (!(context.Verbose is bool) || !(bool)context.Verbose) {
+                    return;
+                }
+                try {
+                    context.WriteWarningMessage(MutableString.CreateMutable(
+                        "warning: an exception raised in a callback called from outside Ruby was dropped:\n" +
+                        context.FormatException(e), RubyEncoding.UTF8));
+                } catch (Exception) {
+                    // reporting must never be what kills the process
+                }
+            }
+
             internal static void RethrowPendingCallbackError() {
                 Exception error = _pendingCallbackError;
                 if (error != null) {
@@ -180,6 +243,10 @@ namespace IronRuby.StandardLibrary.Fiddle {
             /// </summary>
             internal static object Dispatch(object closure, object[]/*!*/ args) {
                 var self = (Closure)closure;
+                bool async = NativeCallDepth == 0;
+                if (async) {
+                    NameAsyncThread(self._context);
+                }
                 try {
                     Proc callback = self._callback;
                     if (callback == null) {
@@ -206,7 +273,11 @@ namespace IronRuby.StandardLibrary.Fiddle {
                     }
                     return NativeCall.ToLong(result);
                 } catch (Exception e) {
-                    _pendingCallbackError = e;
+                    if (async) {
+                        ReportAsyncCallbackError(self._context, e);
+                    } else {
+                        _pendingCallbackError = e;
+                    }
                     return DefaultResult(self._returnType);
                 }
             }

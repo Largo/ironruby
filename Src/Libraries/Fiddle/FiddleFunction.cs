@@ -313,12 +313,8 @@ namespace IronRuby.StandardLibrary.Fiddle {
                     if (self._saveLastError && !self.PrepareBoundCall(types, target)) {
                         self._saveLastError = false;
                     }
-                    if (self._saveLastError) {
-                        result = self._errnoThunk.Thunk(self._bound, converted);
-                        // read it before anything else can disturb it
-                        _lastError = ScriptingRuntimeHelpers.Int32ToObject(Marshal.GetLastPInvokeError());
-                    } else {
-                        NativeThunk thunk;
+                    NativeThunk thunk = null;
+                    if (!self._saveLastError) {
                         if (self._variadic) {
                             thunk = NativeCall.GetThunk(types, self._returnType, self._callingConvention);
                         } else {
@@ -327,7 +323,20 @@ namespace IronRuby.StandardLibrary.Fiddle {
                                 thunk = self._thunk = NativeCall.GetThunk(types, self._returnType, self._callingConvention);
                             }
                         }
-                        result = thunk(target, converted);
+                    }
+
+                    // a callback made while this is non-zero is one this call is waiting on
+                    Closure.NativeCallDepth++;
+                    try {
+                        if (thunk == null) {
+                            result = self._errnoThunk.Thunk(self._bound, converted);
+                            // read it before anything else can disturb it
+                            _lastError = ScriptingRuntimeHelpers.Int32ToObject(Marshal.GetLastPInvokeError());
+                        } else {
+                            result = thunk(target, converted);
+                        }
+                    } finally {
+                        Closure.NativeCallDepth--;
                     }
 
                     // The result has to become a Ruby object here, inside the try: a

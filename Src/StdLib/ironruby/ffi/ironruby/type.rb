@@ -6,7 +6,8 @@
 # at an offset in memory, and which Fiddle TYPE_* code stands for it in a
 # call.  Everything else here is a type made out of those: Mapped (a
 # DataConverter in front of a native type), ArrayType (an inline array in a
-# struct), StructByValue, and FunctionType (a callback signature).
+# struct), StructByValue (whose Fiddle type code is one Fiddle builds for its
+# layout), and FunctionType (a callback signature).
 
 module FFI
   # ffi's C extension puts the builtin types in FFI::NativeType as well.
@@ -22,8 +23,8 @@ module FFI
       @fiddle_type = fiddle_type
     end
 
-    # The Fiddle TYPE_* code a call passes this as.  Types that cannot cross a
-    # calli - a struct by value, a long double - have none and say so.
+    # The Fiddle TYPE_* code a call passes this as.  A type that cannot cross a
+    # call - a long double - has none and says so.
     def fiddle_type
       @fiddle_type or raise NotImplementedError,
         "#{inspect} cannot be passed to or returned from a native function on IronRuby"
@@ -59,6 +60,17 @@ module FFI
 
       def unsigned?
         @unsigned
+      end
+
+      def fiddle_type
+        return @fiddle_type if @fiddle_type
+        if @name == :LONGDOUBLE
+          raise NotImplementedError,
+            ":long_double cannot be passed to or returned from a native function on IronRuby: " \
+            ".NET has no floating-point type wider than 64 bits, so no call it can make carries " \
+            "a C long double (the x87 80-bit format on x86-64, IEEE binary128 on arm64 Linux)"
+        end
+        super
       end
 
       def get_at(pointer, offset)
@@ -148,10 +160,15 @@ module FFI
     Array = ArrayType
   end
 
-  # A struct passed or returned by value.  It can sit inside another struct -
-  # that is only a layout - but it cannot cross a call: see ffi.rb.
+  # A struct passed or returned by value, or sitting inside another struct.
+  #
+  # Across a call it is a Fiddle struct type: Fiddle.__struct_type__ builds a
+  # CLR value type with the struct's scalar members at their offsets, and the
+  # JIT gives it the platform's ABI treatment (registers, stack or hidden
+  # pointer) as a C compiler would; see Src/Libraries/Fiddle/FiddleStruct.cs.
+  # The value itself crosses as a String of its bytes.
   class StructByValue < Type
-    attr_reader :struct_class
+    attr_reader :struct_class, :layout
 
     def initialize(struct_class)
       layout = struct_class.instance_variable_get(:@layout)
@@ -160,6 +177,7 @@ module FFI
       end
       super(layout.size, layout.alignment)
       @struct_class = struct_class
+      @layout = layout
     end
 
     def get_at(pointer, offset)
@@ -174,11 +192,7 @@ module FFI
     end
 
     def fiddle_type
-      raise NotImplementedError,
-        "#{@struct_class} cannot be passed or returned by value on IronRuby: " \
-        "a calli signature is built from CLR types, and there is no run-time way to " \
-        "give one a C struct's ABI classification.  Pass it by reference instead " \
-        "(#{@struct_class}.ptr / the struct's #pointer)."
+      @fiddle_type ||= Fiddle.__struct_type__(size, FFI.struct_members(@layout))
     end
 
     def inspect
