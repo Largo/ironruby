@@ -484,6 +484,7 @@ end
 # .NET certificate API is here, where the CLR types can be driven directly.
 module IronRubyOpenSSL__ # :nodoc: all
   Kernel.load_assembly 'System.Security.Cryptography'
+  Kernel.load_assembly 'System.Net.Primitives'
 
   X509 = ::System::Security::Cryptography::X509Certificates
   Crypto = ::System::Security::Cryptography
@@ -558,7 +559,34 @@ module OpenSSL
     # A certificate extension.  The value is kept as the OpenSSL configuration
     # string it was created from; the DER lives in the CLR extension object.
     class Extension
-      def initialize(clr, oid, value, critical) # :nodoc:
+      # MRI's forms: Extension.new(der), Extension.new(oid, value [, critical]) where value is the
+      # DER of extnValue's contents (a String, or an ASN1Data to encode).
+      def initialize(*args)
+        if args.size == 1
+          seq = OpenSSL::ASN1.decode(args[0].to_str)
+          items = seq.value
+          oid = items[0].oid
+          critical = items.size == 3 ? items[1].value : false
+          der = items.last.value
+        elsif args.size == 2 || args.size == 3
+          oid = OpenSSL::ASN1::ObjectId.new(args[0].to_s).oid
+          value = args[1]
+          der = value.respond_to?(:to_der) ? value.to_der : value.to_str
+          critical = args.size == 3 ? !!args[2] : false
+        else
+          raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..3)"
+        end
+        clr = IronRubyOpenSSL__::X509::X509Extension.new(oid.to_clr_string, IronRubyOpenSSL__.clr_bytes(der.b), critical)
+        __init_from_clr(clr)
+      end
+
+      def self.__wrap(clr, oid, value, critical) # :nodoc:
+        ext = allocate
+        ext.__init(clr, oid, value, critical)
+        ext
+      end
+
+      def __init(clr, oid, value, critical) # :nodoc:
         @clr = clr
         @oid = oid
         @value = value
@@ -576,7 +604,54 @@ module OpenSSL
       end
 
       def to_s
-        @value
+        "#{@oid} = #{@critical ? 'critical, ' : ''}#{@value}"
+      end
+
+      def to_h
+        { "oid" => @oid, "value" => @value, "critical" => @critical }
+      end
+
+      def to_a
+        [@oid, @value, @critical]
+      end
+
+      # Extension ::= SEQUENCE { extnID, critical BOOLEAN DEFAULT FALSE, extnValue OCTET STRING }
+      def to_der
+        dotted = @clr.Oid.Value.to_s
+        parts = [OpenSSL::ASN1::ObjectId.new(dotted)]
+        parts << OpenSSL::ASN1::Boolean.new(true) if @critical
+        parts << OpenSSL::ASN1::OctetString.new(IronRubyOpenSSL__.bytes(@clr.RawData))
+        OpenSSL::ASN1::Sequence.new(parts).to_der
+      end
+
+      def value_der
+        IronRubyOpenSSL__.bytes(@clr.RawData)
+      end
+
+      # An extension read out of a certificate: the value in OpenSSL's print form where that is
+      # simple to give (subjectAltName), the platform's otherwise.
+      def self.__from_clr(clr) # :nodoc:
+        ext = allocate
+        ext.__init_from_clr(clr)
+        ext
+      end
+
+      def __init_from_clr(clr) # :nodoc:
+        dotted = clr.Oid.Value.to_s
+        name = OpenSSL::ASN1::ObjectId::NAMES[dotted]&.first || dotted
+        value = begin
+          if dotted == "2.5.29.17"
+            san = IronRubyOpenSSL__::X509::X509SubjectAlternativeNameExtension.new(clr.RawData, clr.Critical)
+            entries = san.EnumerateDnsNames.map { |dns| "DNS:#{dns}" }
+            entries.concat(san.EnumerateIPAddresses.map { |ip| "IP Address:#{ip}" })
+            entries.join(", ")
+          else
+            clr.Format(false).to_s
+          end
+        rescue StandardError
+          clr.Format(false).to_s rescue ""
+        end
+        __init(clr, name, value, clr.Critical)
       end
 
       def inspect
@@ -616,7 +691,7 @@ module OpenSSL
           oid, value, critical = args
         end
         critical = !!critical
-        Extension.new(__clr_extension(oid.to_s, value.to_s, critical), oid.to_s, value.to_s, critical)
+        Extension.__wrap(__clr_extension(oid.to_s, value.to_s, critical), oid.to_s, value.to_s, critical)
       end
 
       def create_ext(*args)
@@ -649,8 +724,42 @@ module OpenSSL
           __public_key_of(certificate, what), critical)
       end
 
+      EXTENDED_KEY_USAGE = { # :nodoc:
+        "serverauth" => "1.3.6.1.5.5.7.3.1",
+        "clientauth" => "1.3.6.1.5.5.7.3.2",
+        "codesigning" => "1.3.6.1.5.5.7.3.3",
+        "emailprotection" => "1.3.6.1.5.5.7.3.4",
+        "timestamping" => "1.3.6.1.5.5.7.3.8",
+        "ocspsigning" => "1.3.6.1.5.5.7.3.9",
+      }.freeze
+
       def __clr_extension(oid, value, critical)
         case oid
+        when "subjectAltName"
+          builder = IronRubyOpenSSL__::X509::SubjectAlternativeNameBuilder.new
+          value.split(",").each do |entry|
+            kind, name = entry.strip.split(":", 2)
+            raise ExtensionError, "invalid subjectAltName entry: #{entry.strip}" if name.nil?
+            case kind.strip
+            when "DNS" then builder.AddDnsName(name.strip.to_clr_string)
+            when "IP"
+              builder.AddIpAddress(::System::Net::IPAddress.Parse(name.strip.to_clr_string))
+            when "email" then builder.AddEmailAddress(name.strip.to_clr_string)
+            when "URI" then builder.AddUri(::System::Uri.new(name.strip.to_clr_string))
+            else
+              raise ExtensionError, "unsupported subjectAltName entry: #{kind.strip}"
+            end
+          end
+          builder.Build(critical)
+        when "extendedKeyUsage"
+          oids = ::System::Security::Cryptography::OidCollection.new
+          value.split(",").each do |usage|
+            dotted = EXTENDED_KEY_USAGE[usage.strip.downcase] ||
+              (usage.strip.match?(/\A\d+(\.\d+)+\z/) ? usage.strip : nil) or
+              raise ExtensionError, "unknown extended key usage: #{usage.strip}"
+            oids.Add(::System::Security::Cryptography::Oid.new(dotted.to_clr_string))
+          end
+          IronRubyOpenSSL__::X509::X509EnhancedKeyUsageExtension.new(oids, critical)
         when "basicConstraints"
           ca = false
           path_length = 0
@@ -781,6 +890,11 @@ module OpenSSL
       end
       alias_method :to_s, :to_pem
 
+      # MRI compares certificates by their encoding (X509_cmp).
+      def ==(other)
+        other.is_a?(Certificate) && !@clr.nil? && !other.__clr.nil? && to_der == other.to_der
+      end
+
       def inspect
         "#<#{self.class} subject=#{@subject}, issuer=#{@issuer}, serial=#{@serial}, " \
           "not_before=#{@not_before.inspect}, not_after=#{@not_after.inspect}>"
@@ -802,6 +916,8 @@ module OpenSSL
         # UTC, as MRI answers.  This used Time.parse, which only exists once "time" is
         # required - and the `rescue nil` after it turned that NoMethodError into a
         # certificate with no validity period at all.
+        @extensions = @clr.Extensions.to_a.map { |clr| Extension.__from_clr(clr) }
+        @public_key = nil
         @not_before = ::Time.at(::System::DateTimeOffset.new(@clr.NotBefore.ToUniversalTime).ToUnixTimeSeconds).utc
         @not_after = ::Time.at(::System::DateTimeOffset.new(@clr.NotAfter.ToUniversalTime).ToUnixTimeSeconds).utc
         self

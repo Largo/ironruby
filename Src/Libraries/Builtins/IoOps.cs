@@ -2431,9 +2431,12 @@ namespace IronRuby.Builtins {
                 // Each side on its own: an IO (or what #to_io gives, as for a Tempfile) is read or
                 // written as that IO - a File is not reopened by its path, which used to truncate and
                 // overwrite a file opened only for reading - and anything else is a path or an object
-                // with #readpartial / #read / #write.
+                // with #readpartial / #read / #write.  As in MRI, #to_io is only asked of an object
+                // that also has #to_path: an OpenSSL::SSL::SSLSocket answers #to_io with its TCP
+                // socket, and copying from that would copy the ciphertext.
                 var toPathSite = toPath.GetSite(TryConvertToPathAction.Make(toPath.Context));
-                RubyIO srcIO = TryToIO(respondTo, toIoStorage, context, src, false);
+                RubyIO srcIO = (src is RubyIO || Protocols.RespondTo(respondTo, src, "to_path"))
+                    ? TryToIO(respondTo, toIoStorage, context, src, false) : null;
                 if (srcIO != null) {
                     srcStream = srcIO.GetReadableStream();
                 } else {
@@ -2450,7 +2453,8 @@ namespace IronRuby.Builtins {
                     }
                 }
 
-                RubyIO dstIO = TryToIO(respondTo, toIoStorage, context, dst, false);
+                RubyIO dstIO = (dst is RubyIO || Protocols.RespondTo(respondTo, dst, "to_path"))
+                    ? TryToIO(respondTo, toIoStorage, context, dst, false) : null;
                 if (dstIO != null) {
                     dstStream = dstIO.GetWritableStream();
                 } else {

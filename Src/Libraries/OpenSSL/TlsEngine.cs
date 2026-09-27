@@ -93,6 +93,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
         // Ciphertext written by SslStream and not yet sent / extracted.
         private byte[] _out = new byte[4096];
         private int _outStart, _outEnd;
+        private bool _sentAny;
 
         // Inbound bytes kept for parsing the ClientHello (server side only).
         private MemoryStream _capture;
@@ -107,8 +108,6 @@ namespace IronRuby.StandardLibrary.OpenSsl {
         }
 
         internal Socket Socket { get { return _socket; } }
-
-        internal static readonly bool Trace = Environment.GetEnvironmentVariable("IR_TLS_TRACE") == "1";
 
         /// <summary>True while SslStream is parked on a read.</summary>
         internal bool Waiting {
@@ -199,7 +198,6 @@ namespace IronRuby.StandardLibrary.OpenSsl {
             }
             Frame(destination.Slice(0, read));
             Capture(destination.Slice(0, read));
-            if (Trace) Console.Error.WriteLine("[tls {0}] recv {1}", _socket.LocalEndPoint, read);
             return read;
         }
 
@@ -380,6 +378,28 @@ namespace IronRuby.StandardLibrary.OpenSsl {
             get { lock (_outGate) { return _outEnd - _outStart; } }
         }
 
+        /// <summary>True once any ciphertext has gone to the peer.</summary>
+        internal bool SentAny {
+            get { lock (_outGate) { return _sentAny; } }
+        }
+
+        /// <summary>Drops whatever SslStream queued and has not gone out yet.</summary>
+        internal void DiscardOutput() {
+            lock (_outGate) {
+                _outStart = _outEnd = 0;
+            }
+        }
+
+        /// <summary>
+        /// Queues a fatal alert as a plaintext record.  SslStream sends none when it gives up on a
+        /// handshake (a rejected certificate, a failed server callback), and a peer that is never told
+        /// waits for the rest of the handshake forever.  Before the server's first flight a plaintext
+        /// alert is exactly what OpenSSL sends; after it, the peer takes it as the failure it is.
+        /// </summary>
+        internal void QueueAlert(byte description) {
+            Write(new byte[] { 21, 3, 3, 0, 2, 2, description });
+        }
+
         /// <summary>Memory mode: up to max bytes of queued ciphertext, or null if there is none.</summary>
         internal byte[] Extract(int max) {
             lock (_outGate) {
@@ -390,6 +410,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                 byte[] result = new byte[n];
                 Buffer.BlockCopy(_out, _outStart, result, 0, n);
                 _outStart += n;
+                _sentAny = true;
                 return result;
             }
         }
@@ -428,8 +449,8 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                     if (error != SocketError.Success) {
                         throw new SocketException((int)error);
                     }
-                    if (Trace) Console.Error.WriteLine("[tls {0}] sent {1}", _socket.LocalEndPoint, sent);
                     _outStart += sent;
+                    _sentAny = true;
                 }
                 _outStart = _outEnd = 0;
                 return true;
@@ -473,6 +494,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
         public X509Certificate2Collection Intermediates = new X509Certificate2Collection();
         public bool TrustSystem;
         public SslProtocols Protocols = SslProtocols.None;
+        public bool NoProtocols;                             // every version was ruled out
         public List<SslApplicationProtocol> Alpn;
         public string HostName;                              // client: SNI
         public bool CheckHostName;                           // client: verify_hostname
@@ -518,12 +540,15 @@ namespace IronRuby.StandardLibrary.OpenSsl {
         private int _unsent = -1;
         private bool _shutdown;
         private bool _closed;
+        private bool _abandoned;
 
         // What the handshake learned.
         private X509Certificate2 _peerCertificate;
         private List<X509Certificate2> _peerChain;
         private int _verifyResult;
         private bool _verifyFailed;
+        private bool _noPeerCertificate;
+        private X509Certificate2 _errorCertificate;
         private string _serverName;
         private Exception _callbackError;
         private string[] _acceptableIssuers;
@@ -542,6 +567,10 @@ namespace IronRuby.StandardLibrary.OpenSsl {
         public TlsPipe Pipe { get { return _pipe; } }
         public int VerifyResult { get { return _verifyResult; } }
         public bool VerifyFailed { get { return _verifyFailed; } }
+        /// <summary>The server insisted on a client certificate and got none.</summary>
+        public bool NoPeerCertificate { get { return _noPeerCertificate; } }
+        /// <summary>The certificate the chain check failed at (OpenSSL's current_cert then).</summary>
+        public X509Certificate2 ErrorCertificate { get { return _errorCertificate; } }
         public Exception CallbackError { get { return _callbackError; } }
         public string[] AcceptableIssuers { get { return _acceptableIssuers; } }
         public X509Certificate2 PeerCertificate { get { return _peerCertificate; } }
@@ -560,7 +589,9 @@ namespace IronRuby.StandardLibrary.OpenSsl {
             }
             _settings = settings ?? new TlsSettings();
             _callbacks = callbacks;
-            if (_server) {
+            if (_settings.NoProtocols) {
+                _handshake = Task.FromException(new AuthenticationException("no protocols available"));
+            } else if (_server) {
                 _handshake = _ssl.AuthenticateAsServerAsync(SelectServerOptions, null, CancellationToken.None);
             } else {
                 _handshake = _ssl.AuthenticateAsClientAsync(ClientOptions(_settings), CancellationToken.None);
@@ -581,9 +612,8 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                 return want;
             }
             if (_handshake.IsFaulted || _handshake.IsCanceled) {
-                Exception error = Unwrap(_handshake.Exception);
-                // What the peer should still hear about (an alert) goes out if it can.
-                try { _pipe.Send(); } catch (Exception) { }
+                Exception error = _handshake.Exception != null ? Unwrap(_handshake.Exception) : new AuthenticationException("handshake canceled");
+                Abandon();
                 ExceptionDispatchInfo.Capture(error).Throw();
             }
             _handshakeDone = true;
@@ -591,6 +621,48 @@ namespace IronRuby.StandardLibrary.OpenSsl {
             // a client that connects and then only waits for the server to speak would otherwise
             // wait forever for a server still waiting for its Finished.
             return want == TlsWant.Write ? TlsWant.Write : TlsWant.None;
+        }
+
+        /// <summary>
+        /// The handshake failed: tell the peer.  When the failure is our own verdict on its
+        /// certificate, what SslStream queued is our Finished (.NET checks the certificate only once
+        /// the handshake is otherwise complete), and sending it would complete the peer's handshake;
+        /// OpenSSL rejects before that, so the Finished is dropped and an alert goes out instead.
+        /// </summary>
+        private void Abandon() {
+            if (_abandoned) {
+                return;
+            }
+            _abandoned = true;
+            try {
+                if (_verifyFailed || _callbackError != null) {
+                    _pipe.DiscardOutput();
+                }
+                if (_pipe.OutputLength == 0) {
+                    _pipe.QueueAlert(AlertFor());
+                }
+                _pipe.Send();
+            } catch (Exception) {
+                // The peer may be gone already.
+            }
+        }
+
+        private byte AlertFor() {
+            if (_callbackError != null) {
+                return 112;                                   // unrecognized_name
+            }
+            if (_noPeerCertificate) {
+                return (byte)(_server ? 116 : 40);            // certificate_required
+            }
+            if (_verifyFailed) {
+                switch (_verifyResult) {
+                    case 9: case 10: return 45;               // certificate_expired
+                    case 18: case 19: case 20: return 48;     // unknown_ca
+                    case 23: return 44;                       // certificate_revoked
+                    default: return 42;                       // bad_certificate
+                }
+            }
+            return 40;                                        // handshake_failure
         }
 
         private SslClientAuthenticationOptions/*!*/ ClientOptions(TlsSettings/*!*/ settings) {
@@ -604,6 +676,11 @@ namespace IronRuby.StandardLibrary.OpenSsl {
             options.LocalCertificateSelectionCallback = SelectClientCertificate;
             if (settings.Certificate != null) {
                 options.ClientCertificates = new X509CertificateCollection { settings.Certificate };
+                if (settings.Chain != null && settings.Chain.Count > 0) {
+                    // What OpenSSL sends after the client certificate: extra_chain_cert, or the
+                    // issuers found in the context's store.
+                    options.ClientCertificateContext = SslStreamCertificateContext.Create(settings.Certificate, settings.Chain, true);
+                }
             }
             if (settings.Alpn != null && settings.Alpn.Count > 0) {
                 options.ApplicationProtocols = settings.Alpn;
@@ -728,13 +805,14 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                     _verifyResult = 0;
                     if (_settings.FailIfNoPeerCert) {
                         _verifyFailed = true;
+                        _noPeerCertificate = true;
                         return false;
                     }
                     return true;
                 }
                 error = 20; // X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY
             } else {
-                error = VerifyChain(leaf, _peerChain);
+                error = VerifyChain(leaf, _peerChain, out _errorCertificate);
                 if (error == 0 && !_server && _settings.CheckHostName && !String.IsNullOrEmpty(_settings.HostName)
                     && !HostNameMatches(leaf, _settings.HostName)) {
                     error = 62; // X509_V_ERR_HOSTNAME_MISMATCH
@@ -765,8 +843,10 @@ namespace IronRuby.StandardLibrary.OpenSsl {
         /// the path, as in OpenSSL), plus the platform's trust store when the context's store had
         /// set_default_paths.
         /// </summary>
-        private int VerifyChain(X509Certificate2/*!*/ leaf, List<X509Certificate2>/*!*/ presented) {
+        private int VerifyChain(X509Certificate2/*!*/ leaf, List<X509Certificate2>/*!*/ presented, out X509Certificate2 failedAt) {
             int systemError = -1;
+            X509Certificate2 systemFailedAt = null;
+            failedAt = null;
             if (_settings.TrustSystem) {
                 using (var chain = new X509Chain()) {
                     chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
@@ -777,7 +857,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                     if (chain.Build(leaf)) {
                         return 0;
                     }
-                    systemError = ChainError(chain, leaf);
+                    systemError = ChainError(chain, leaf, out systemFailedAt);
                 }
             }
 
@@ -792,15 +872,23 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                     if (chain.Build(leaf)) {
                         return 0;
                     }
-                    int customError = ChainError(chain, leaf);
+                    X509Certificate2 customFailedAt;
+                    int customError = ChainError(chain, leaf, out customFailedAt);
                     // The more specific answer wins over "no issuer".
-                    return (systemError == -1 || customError != 20) ? customError : systemError;
+                    if (systemError == -1 || customError != 20) {
+                        failedAt = customFailedAt;
+                        return customError;
+                    }
+                    failedAt = systemFailedAt;
+                    return systemError;
                 }
             }
 
             if (systemError != -1) {
+                failedAt = systemFailedAt;
                 return systemError;
             }
+            failedAt = leaf;
             return IsSelfSigned(leaf) ? 18 : 20;
         }
 
@@ -815,13 +903,14 @@ namespace IronRuby.StandardLibrary.OpenSsl {
         }
 
         /// <summary>X509Chain's status flags as the X509_V_ERR_* code OpenSSL would report first.</summary>
-        internal static int ChainError(X509Chain/*!*/ chain, X509Certificate2/*!*/ leaf) {
+        internal static int ChainError(X509Chain/*!*/ chain, X509Certificate2/*!*/ leaf, out X509Certificate2 failedAt) {
             X509ChainStatusFlags flags = X509ChainStatusFlags.NoError;
             foreach (X509ChainStatus status in chain.ChainStatus) {
                 flags |= status.Status;
             }
             int count = chain.ChainElements.Count;
             X509Certificate2 top = count > 0 ? chain.ChainElements[count - 1].Certificate : leaf;
+            failedAt = top;
 
             if ((flags & (X509ChainStatusFlags.PartialChain | X509ChainStatusFlags.UntrustedRoot)) != 0) {
                 if ((flags & X509ChainStatusFlags.PartialChain) != 0 || !IsSelfSigned(top)) {
@@ -836,6 +925,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                 foreach (X509ChainElement element in chain.ChainElements) {
                     foreach (X509ChainStatus status in element.ChainElementStatus) {
                         if ((status.Status & X509ChainStatusFlags.NotTimeValid) != 0) {
+                            failedAt = element.Certificate;
                             return element.Certificate.NotBefore.ToUniversalTime() > DateTime.UtcNow ? 9 : 10;
                         }
                     }
@@ -984,6 +1074,10 @@ namespace IronRuby.StandardLibrary.OpenSsl {
         private TlsWant Drive(Task/*!*/ operation) {
             while (true) {
                 Settle(operation);
+                if (operation.IsCompleted && !operation.IsCompletedSuccessfully) {
+                    // What a failed operation left queued is decided on by its caller (Handshake).
+                    return TlsWant.None;
+                }
                 bool sent = _pipe.Send();
                 if (operation.IsCompleted) {
                     return sent ? TlsWant.None : TlsWant.Write;

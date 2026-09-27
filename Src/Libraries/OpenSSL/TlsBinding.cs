@@ -65,10 +65,14 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                     self.Value.TrustSystem = system;
                 }
 
-                /// <summary>OpenSSL protocol version numbers (0x0301..0x0304); 0 leaves that end open.</summary>
+                /// <summary>
+                /// The protocol versions allowed, as OpenSSL numbers (0x0301..0x0304); an empty list
+                /// leaves the choice to the platform.
+                /// </summary>
                 [RubyMethod("protocols")]
-                public static void SetProtocols(Settings/*!*/ self, int min, int max) {
-                    self.Value.Protocols = ProtocolRange(min, max);
+                public static void SetProtocols(Settings/*!*/ self, [NotNull]IList<object>/*!*/ versions) {
+                    self.Value.Protocols = ProtocolSet(versions);
+                    self.Value.NoProtocols = versions.Count > 0 && self.Value.Protocols == SslProtocols.None;
                 }
 
                 [RubyMethod("alpn")]
@@ -143,23 +147,16 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                     return result;
                 }
 
-                internal static SslProtocols ProtocolRange(int min, int max) {
-                    if (min == 0 && max == 0) {
-                        return SslProtocols.None;
-                    }
-                    // The TLS 1.0 and 1.1 members are obsolete in .NET's enum; the values are not.
-                    int[] versions = { 0x0301, 0x0302, 0x0303, 0x0304 };
-                    int[] flags = { 0x00C0, 0x0300, 0x0C00, 0x3000 };
-                    int lo = min == 0 ? 0x0303 : min;   // an open bottom is the platform's floor, TLS 1.2
-                    int hi = max == 0 ? 0x0304 : max;
+                internal static SslProtocols ProtocolSet(IList<object>/*!*/ versions) {
                     int result = 0;
-                    for (int i = 0; i < versions.Length; i++) {
-                        if (versions[i] >= lo && versions[i] <= hi) {
-                            result |= flags[i];
+                    foreach (object version in versions) {
+                        // The TLS 1.0 and 1.1 members are obsolete in .NET's enum; the values are not.
+                        switch (version is int ? (int)version : 0) {
+                            case 0x0301: result |= 0x00C0; break;
+                            case 0x0302: result |= 0x0300; break;
+                            case 0x0303: result |= 0x0C00; break;
+                            case 0x0304: result |= 0x3000; break;
                         }
-                    }
-                    if (result == 0) {
-                        throw new SSLError("no protocols available");
                     }
                     return (SslProtocols)result;
                 }
@@ -215,7 +212,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                     return new TlsSettings {
                         Certificate = s.Certificate, Chain = s.Chain, VerifyPeer = s.VerifyPeer,
                         FailIfNoPeerCert = s.FailIfNoPeerCert, Anchors = s.Anchors, Intermediates = s.Intermediates,
-                        TrustSystem = s.TrustSystem, Protocols = s.Protocols, Alpn = s.Alpn, HostName = s.HostName,
+                        TrustSystem = s.TrustSystem, Protocols = s.Protocols, NoProtocols = s.NoProtocols, Alpn = s.Alpn, HostName = s.HostName,
                         CheckHostName = s.CheckHostName, CipherSuites = s.CipherSuites, ClientCas = s.ClientCas,
                     };
                 }
@@ -333,6 +330,12 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                     return result;
                 }
 
+                [RubyMethod("error_certificate")]
+                public static MutableString ErrorCertificate(Engine/*!*/ self) {
+                    X509Certificate2 certificate = self._connection.VerifyFailed ? self._connection.ErrorCertificate : null;
+                    return certificate == null ? null : MutableString.CreateBinary(certificate.RawData);
+                }
+
                 [RubyMethod("local_certificate")]
                 public static MutableString LocalCertificate(Engine/*!*/ self) {
                     X509Certificate2 certificate = self._connection.LocalCertificate;
@@ -398,6 +401,9 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                     }
                     if (error is SSLError || error is ObjectDisposedException && _connection.IsClosed) {
                         return error is SSLError ? error : RubyExceptions.CreateIOError("closed stream");
+                    }
+                    if (handshake && _connection.NoPeerCertificate) {
+                        return new SSLError("peer did not return a certificate");
                     }
                     if (handshake && _connection.VerifyFailed) {
                         int code = _connection.VerifyResult;

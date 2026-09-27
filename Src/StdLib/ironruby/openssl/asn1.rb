@@ -105,6 +105,8 @@ module OpenSSL
       klass.const_set(:TAG, tag)
       const_set(name, klass)
       UNIVERSAL_TAG_NAME[tag] = name
+      # OpenSSL::ASN1::IA5String("x") and friends: MRI's module functions for each type.
+      define_singleton_method(name) { |*args| klass.new(*args) }
       klass
     end
 

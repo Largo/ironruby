@@ -12121,6 +12121,11 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                 new Action<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.Close)
             );
             
+            DefineLibraryMethod(module, "error_certificate", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.ErrorCertificate)
+            );
+            
             DefineLibraryMethod(module, "established?", 0x11, 
                 0x00000000U, 
                 new Func<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine, System.Boolean>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Engine.Established)
@@ -12227,8 +12232,8 @@ namespace IronRuby.StandardLibrary.OpenSsl {
             );
             
             DefineLibraryMethod(module, "protocols", 0x11, 
-                0x00000000U, 
-                new Action<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings, System.Int32, System.Int32>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings.SetProtocols)
+                0x00000002U, 
+                new Action<IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings, System.Collections.Generic.IList<System.Object>>(IronRuby.StandardLibrary.OpenSsl.OpenSsl.SSL.Settings.SetProtocols)
             );
             
             DefineLibraryMethod(module, "trust", 0x11, 

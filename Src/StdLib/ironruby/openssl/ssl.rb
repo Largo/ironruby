@@ -175,7 +175,7 @@ module OpenSSL
                     :verify_depth, :renegotiation_cb, :verify_callback, :cert_store,
                     :extra_chain_cert, :client_cert_cb, :session_id_context, :tmp_dh_callback,
                     :session_get_cb, :session_new_cb, :session_remove_cb, :verify_hostname,
-                    :keylog_cb, :alpn_protocols, :alpn_select_cb, :npn_protocols, :npn_select_cb,
+                    :keylog_cb, :alpn_protocols, :alpn_select_cb,
                     :servername_cb, :security_level, :session_cache_mode, :session_cache_size
       alias ssl_timeout timeout
       alias ssl_timeout= timeout=
@@ -195,15 +195,8 @@ module OpenSSL
         self.verify_hostname = false
       end
 
-      # A context holds OpenSSL state that cannot be copied.
-      def initialize_copy(other)
-        raise NoMethodError, "undefined method 'dup' for an instance of OpenSSL::SSL::SSLContext"
-      end
-      private :initialize_copy
-
-      def dup
-        raise NoMethodError, "undefined method 'dup' for an instance of #{self.class}"
-      end
+      # A context holds state that cannot be copied; MRI undefines this too.
+      undef_method :initialize_copy
 
       def set_params(params = {})
         params = DEFAULT_PARAMS.merge(params)
@@ -464,8 +457,7 @@ module OpenSSL
         s.verify(mode & OpenSSL::SSL::VERIFY_PEER != 0, mode & OpenSSL::SSL::VERIFY_FAIL_IF_NO_PEER_CERT != 0)
         s.trust(anchors.map(&:__clr_certificate), intermediates.map(&:__clr_certificate), system)
 
-        min, max = __protocol_range
-        s.protocols(min, max)
+        s.protocols(__protocol_versions)
 
         s.alpn(__alpn_list(@alpn_protocols)) if @alpn_protocols
         if @ciphers || @ciphersuites
@@ -516,25 +508,26 @@ module OpenSSL
         chain
       end
 
-      def __protocol_range
-        min = @min_version || 0
-        max = @max_version || 0
-        versions = [OpenSSL::SSL::TLS1_VERSION, OpenSSL::SSL::TLS1_1_VERSION,
-                    OpenSSL::SSL::TLS1_2_VERSION, OpenSSL::SSL::TLS1_3_VERSION]
-        disabled = {
-          OpenSSL::SSL::TLS1_VERSION => OpenSSL::SSL::OP_NO_TLSv1,
-          OpenSSL::SSL::TLS1_1_VERSION => OpenSSL::SSL::OP_NO_TLSv1_1,
-          OpenSSL::SSL::TLS1_2_VERSION => OpenSSL::SSL::OP_NO_TLSv1_2,
-          OpenSSL::SSL::TLS1_3_VERSION => OpenSSL::SSL::OP_NO_TLSv1_3,
-        }
-        allowed = versions.select do |v|
-          (min == 0 || v >= min) && (max == 0 || v <= max) && (@options & disabled[v]) == 0
+      VERSION_OPTIONS__ = {
+        OpenSSL::SSL::TLS1_VERSION => OpenSSL::SSL::OP_NO_TLSv1,
+        OpenSSL::SSL::TLS1_1_VERSION => OpenSSL::SSL::OP_NO_TLSv1_1,
+        OpenSSL::SSL::TLS1_2_VERSION => OpenSSL::SSL::OP_NO_TLSv1_2,
+        OpenSSL::SSL::TLS1_3_VERSION => OpenSSL::SSL::OP_NO_TLSv1_3,
+      }.freeze
+
+      # The versions min_version, max_version and the OP_NO_* options leave, for SslStream; an
+      # empty list when none of them is set, which leaves the choice to the platform.  An open
+      # bottom is TLS 1.2, the platform's own floor.  SSL 3.0 and older do not exist here, so a
+      # context asking only for them gets no versions, and every handshake fails.
+      def __protocol_versions
+        disabled = VERSION_OPTIONS__.values.inject(:|)
+        return [] if @min_version.nil? && @max_version.nil? && (@options & disabled) == 0
+        lo = @min_version || OpenSSL::SSL::TLS1_2_VERSION
+        hi = @max_version || OpenSSL::SSL::TLS1_3_VERSION
+        allowed = VERSION_OPTIONS__.keys.select do |v|
+          v >= lo && v <= hi && (@options & VERSION_OPTIONS__[v]) == 0
         end
-        # SSL 3.0 and older are not available at all.
-        raise OpenSSL::SSL::SSLError, "no protocols available" if allowed.empty? && (min != 0 || max != 0 || (@options & disabled.values.inject(:|)) != 0)
-        return [0, 0] if min == 0 && max == 0 && allowed.size == versions.size
-        return [0, 0] if allowed.empty?
-        [allowed.min, allowed.max]
+        allowed.empty? ? [0] : allowed
       end
 
       def __alpn_list(protocols)
@@ -686,6 +679,8 @@ module OpenSSL
       attr_reader :io, :context
       alias to_io io
       attr_accessor :sync_close
+
+      undef_method :initialize_copy
 
       def initialize(io, context = nil, sync_close: false)
         if context.nil?
@@ -1049,10 +1044,8 @@ module OpenSSL
         selected = nil
         if (cb = @context.alpn_select_cb) && !offered.empty?
           selected = cb.call(offered)
-          if selected.nil?
-            raise OpenSSL::SSL::SSLError, "no application protocol negotiated"
-          end
-          selected = selected.to_str
+          selected = String.try_convert(selected) or
+            raise TypeError, "no implicit conversion of #{selected.nil? ? 'nil' : selected.class} into String"
           unless offered.include?(selected)
             raise OpenSSL::SSL::SSLError, "alpn_select_cb returned a protocol the client did not offer"
           end
