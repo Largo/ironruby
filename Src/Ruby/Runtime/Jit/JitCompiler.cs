@@ -164,7 +164,7 @@ namespace IronRuby.Runtime.Jit {
         private string _bailReason;
 
         private JitBailout/*!*/ Bail(string/*!*/ reason) {
-            if (JitRuntime.Verbose && _bailReason == null) { _bailReason = reason; }
+            if ((JitRuntime.Verbose || Osr.OsrLoopSite.Verbose) && _bailReason == null) { _bailReason = reason; }
             return JitBailout.Instance;
         }
 
@@ -177,7 +177,7 @@ namespace IronRuby.Runtime.Jit {
             _self = Ast.Parameter(typeof(object), "#self");
             _receiverClass = receiverClass;
             _sampleSelf = sampleSelf;
-            _hasSampleSelf = (receiverClass != null);
+            _hasSampleSelf = true;
             PushScope();
 
             var mandatory = ast.Parameters.Mandatory;
@@ -255,6 +255,9 @@ namespace IronRuby.Runtime.Jit {
             // observable comes before a deopt within one. The back-edge safe point hands the loop
             // back through the same catch, so the catch is always needed - but it fires at the
             // top of an iteration, before anything observable.
+            if (c._boxTemps.Count > 0) {
+                body = Ast.Block(body.Type, c._boxTemps, body);
+            }
             return new JitLoopCode {
                 Body = body,
                 Slots = c._slots,
@@ -299,7 +302,7 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         private MSA.Expression/*!*/ LoadLoopSlot(MSA.ParameterExpression/*!*/ p) {
             JitLoopSlot slot;
-            if (_loop != null && _slotByVariable.TryGetValue(p, out slot) && slot.Assigned != null) {
+            if (_loop != null && _slotByVariable.TryGetValue(p, out slot) && slot.Assigned != null && !_knownAssigned.Contains(p)) {
                 NoteDeopt();
                 return Ast.Block(p.Type,
                     Ast.IfThen(Ast.Not(slot.Assigned), Ast.Throw(Ast.Call(JitRuntime.M("OsrUnsetSlot")))),
@@ -317,6 +320,8 @@ namespace IronRuby.Runtime.Jit {
             JitLoopSlot slot;
             if (_slotByVariable.TryGetValue(p, out slot)) { slot.Written = true; }
             if (slot != null && slot.Assigned != null) {
+                // From here on, in this region, its flag is known to be up.
+                _knownAssigned.Add(p);
                 // The flag goes up after the right hand side has run, not before: `x += 1'
                 // reads x, and that read has to still see the slot as unwritten.
                 return Ast.Block(p.Type, Ast.Assign(p, rhs), Ast.Assign(slot.Assigned, Ast.Constant(true)), p);
@@ -324,13 +329,49 @@ namespace IronRuby.Runtime.Jit {
             return Ast.Assign(p, rhs);
         }
 
+        // ---- boxing a typed local once ----------------------------------------------------
+        // `@x = i' ten times over, or `a[j] = i', would box i on every store - an allocation the
+        // generic code, whose i is boxed already, never makes. So a typed local is boxed at its
+        // first store after it was assigned, into a temporary the following stores reuse. The
+        // cache only holds within straight-line code: it is emptied wherever control flow
+        // branches or joins (PushScope/PopScope, loop entry) and an entry goes when its local
+        // is assigned.
+        private readonly Dictionary<MSA.ParameterExpression, MSA.ParameterExpression> _boxCache =
+            new Dictionary<MSA.ParameterExpression, MSA.ParameterExpression>();
+        private readonly List<MSA.ParameterExpression> _boxTemps = new List<MSA.ParameterExpression>();
+
+        /// <summary><paramref name="value"/> of type <paramref name="t"/> as an object.</summary>
+        private MSA.Expression/*!*/ BoxValue(MSA.Expression/*!*/ value, JT t) {
+            var p = value as MSA.ParameterExpression;
+            if (p == null || t == JT.Obj || t == JT.Never || !(t == JT.Int || t == JT.Lng || t == JT.Dbl)) {
+                return Coerce(value, t, JT.Obj);
+            }
+            MSA.ParameterExpression boxed;
+            if (_boxCache.TryGetValue(p, out boxed)) { return boxed; }
+            boxed = Ast.Variable(typeof(object), "#boxed-" + p.Name);
+            _boxTemps.Add(boxed);
+            _boxCache[p] = boxed;
+            return Ast.Assign(boxed, Coerce(p, t, JT.Obj));
+        }
+
+        // Write-first slots whose flag is known to be up at the point being emitted: a store to
+        // them dominates it. A read of one of these needs no check - which matters, because the
+        // check is a deopt point, and so would make `@a = x; @b = x' unspecializable. Entries
+        // made inside a conditionally run region go when it ends; a flag never comes down.
+        private HashSet<MSA.ParameterExpression> _knownAssigned = new HashSet<MSA.ParameterExpression>();
+        private readonly Stack<HashSet<MSA.ParameterExpression>> _knownAssignedSaved = new Stack<HashSet<MSA.ParameterExpression>>();
+
         private void PushScope() {
+            _knownAssignedSaved.Push(new HashSet<MSA.ParameterExpression>(_knownAssigned));
+            _boxCache.Clear();
             _vars.Add(new Dictionary<string, MSA.ParameterExpression>());
             _types.Add(new Dictionary<string, JT>());
             _declared.Add(new List<MSA.ParameterExpression>());
         }
 
         private List<MSA.ParameterExpression>/*!*/ PopScope() {
+            _knownAssigned = _knownAssignedSaved.Pop();
+            _boxCache.Clear();
             int last = _vars.Count - 1;
             var declared = _declared[last];
             _vars.RemoveAt(last);
@@ -359,8 +400,12 @@ namespace IronRuby.Runtime.Jit {
 
         /// <summary>Emits a conditionally executed statement list in its own local scope.</summary>
         private MSA.Expression/*!*/ EmitRegion(Statements statements, out JT type) {
+            return EmitRegion(statements, false, out type);
+        }
+
+        private MSA.Expression/*!*/ EmitRegion(Statements statements, bool valueIgnored, out JT type) {
             PushScope();
-            var e = EmitStatements(statements, out type);
+            var e = EmitStatements(statements, valueIgnored, out type);
             var declared = PopScope();
             return declared.Count > 0 ? Ast.Block(ClrType(type), declared, e) : e;
         }
@@ -448,6 +493,7 @@ namespace IronRuby.Runtime.Jit {
                 var parameters = new List<MSA.ParameterExpression>(paramTypes.Length + 1);
                 parameters.Add(c._self);
                 var functionScope = new List<MSA.ParameterExpression>(c._declared[0]);
+                functionScope.AddRange(c._boxTemps);
                 for (int i = 0; i < c._paramNames.Length; i++) {
                     var p = c._vars[0][c._paramNames[i]];
                     parameters.Add(p);
@@ -495,19 +541,30 @@ namespace IronRuby.Runtime.Jit {
             return EmitStatements(body.Statements, out type);
         }
 
+        // Set for the one Emit that is about to compile a statement whose value nobody reads; Emit
+        // takes it and clears it, so it never reaches a subexpression.
+        private bool _valueIgnored;
+
         private MSA.Expression/*!*/ EmitStatements(Statements statements, out JT type) {
+            return EmitStatements(statements, false, out type);
+        }
+
+        private MSA.Expression/*!*/ EmitStatements(Statements statements, bool valueIgnored, out JT type) {
             if (statements == null || statements.Count == 0) {
                 type = JT.Obj;
                 return Ast.Constant(null, typeof(object));
             }
             if (statements.Count == 1) {
+                _valueIgnored = valueIgnored;
                 return Emit(statements.First, out type);
             }
             var parts = new List<MSA.Expression>();
             foreach (var s in statements.AllButLast) {
                 JT ignored;
+                _valueIgnored = true;
                 parts.Add(Emit(s, out ignored));
             }
+            _valueIgnored = valueIgnored;
             parts.Add(Emit(statements.Last, out type));
             return Ast.Block(ClrType(type), parts);
         }
@@ -521,6 +578,8 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         private MSA.Expression/*!*/ Emit(RExpr/*!*/ node, out JT type) {
             if (++_nodes > MaxNodes) { throw Bail("too many nodes"); }
+            bool valueIgnored = _valueIgnored;
+            _valueIgnored = false;
 
             var literal = node as Literal;
             if (literal != null) { return EmitLiteral(literal, out type); }
@@ -530,6 +589,9 @@ namespace IronRuby.Runtime.Jit {
 
             var assign = node as SimpleAssignmentExpression;
             if (assign != null) { return EmitAssignment(assign, out type); }
+
+            var parallel = node as ParallelAssignmentExpression;
+            if (parallel != null) { return EmitParallelAssignment(parallel, valueIgnored, out type); }
 
             var call = node as MethodCall;
             if (call != null) { return EmitCall(call, out type); }
@@ -682,6 +744,13 @@ namespace IronRuby.Runtime.Jit {
             _selfWrites = true;
             if (vt == JT.Obj) {
                 return Ast.Call(JitRuntime.M("SetIVar"), Ast.Constant(_context), _self, value, Ast.Constant(new InstanceVariableSite(name)));
+            }
+            if (value is MSA.ParameterExpression) {
+                // `@x = i': the value is the local, boxed once for however many stores follow.
+                return Ast.Block(value.Type,
+                    Ast.Call(JitRuntime.M("SetIVar"), Ast.Constant(_context), _self, BoxValue(value, vt), Ast.Constant(new InstanceVariableSite(name))),
+                    value
+                );
             }
             // The assignment's value is the value assigned, typed as it was.
             var t = Ast.Variable(ClrType(vt), "#assigned");
@@ -869,6 +938,15 @@ namespace IronRuby.Runtime.Jit {
                 }
             }
 
+            return EmitLocalStore(target, known, p, lt, rhs, rhsType, node.Right, out type);
+        }
+
+        /// <summary>
+        /// The store of a value into a local: <paramref name="known"/> says whether it already has a
+        /// variable (<paramref name="p"/>, of type <paramref name="lt"/>); if not, one is declared.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitLocalStore(LocalVariable/*!*/ target, bool known, MSA.ParameterExpression p, JT lt,
+            MSA.Expression/*!*/ rhs, JT rhsType, RExpr sampleSource, out JT type) {
             if (known) {
                 if (lt != rhsType) {
                     if (lt == JT.Obj) {
@@ -886,13 +964,54 @@ namespace IronRuby.Runtime.Jit {
                 }
             } else {
                 p = Declare(target.Name, rhsType);
-                if (rhsType == JT.Obj) {
+                if (rhsType == JT.Obj && sampleSource != null) {
                     object sample;
-                    if (TrySampleOf(node.Right, out sample)) { _localSamples[p] = sample; }
+                    if (TrySampleOf(sampleSource, out sample)) { _localSamples[p] = sample; }
                 }
             }
             type = rhsType;
+            _boxCache.Remove(p);
             return (_loop != null) ? StoreLoopSlot(p, rhs) : (MSA.Expression)Ast.Assign(p, rhs);
+        }
+
+        /// <summary>
+        /// `a, b = x, y' onto locals, as a statement: its value - an Array of the right side -
+        /// is only allowed to go unread. Every right-hand value is computed before any local is
+        /// assigned, so `a, b = b, a + b' reads the old a and b.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitParallelAssignment(ParallelAssignmentExpression/*!*/ node, bool valueIgnored, out JT type) {
+            if (!valueIgnored) { throw Bail("the value of a multiple assignment"); }
+            var lhs = node.Left;
+            var rhs = node.Right;
+            if (lhs.HasUnsplattedValue || lhs.LeftValues.Length != rhs.Length) { throw Bail("a multiple assignment that is not one-to-one"); }
+
+            var temps = new List<MSA.ParameterExpression>(rhs.Length);
+            var types = new JT[rhs.Length];
+            var parts = new List<MSA.Expression>();
+            for (int k = 0; k < rhs.Length; k++) {
+                if (rhs[k] is SplattedArgument) { throw Bail("a splat in a multiple assignment"); }
+                if (!(lhs.LeftValues[k] is LocalVariable)) { throw Bail("a multiple assignment to " + lhs.LeftValues[k].GetType().Name); }
+                var v = Emit(rhs[k], out types[k]);
+                if (types[k] == JT.Never) { throw Bail("a jump in a multiple assignment"); }
+                var temp = Ast.Variable(ClrType(types[k]), "#rhs" + k);
+                temps.Add(temp);
+                parts.Add(Ast.Assign(temp, v));
+            }
+            for (int k = 0; k < rhs.Length; k++) {
+                var target = (LocalVariable)lhs.LeftValues[k];
+                if (_loop == null && target.DefinitionLexicalDepth != _scopeDepth) { throw Bail("assignment to an outer local"); }
+                MSA.ParameterExpression p;
+                JT lt;
+                bool known = TryLookup(Key(target), out p, out lt);
+                if (!known && _loop != null) {
+                    known = BindLoopLocal(target, types[k], out p, out lt);
+                }
+                JT ignored;
+                parts.Add(EmitLocalStore(target, known, p, lt, temps[k], types[k], rhs[k], out ignored));
+            }
+            parts.Add(Ast.Constant(null, typeof(object)));
+            type = JT.Obj;
+            return Ast.Block(typeof(object), temps, parts);
         }
 
         /// <summary>
@@ -1002,6 +1121,8 @@ namespace IronRuby.Runtime.Jit {
             // after an effect anywhere in it - the loop may have one kind or the other, not both.
             bool outlined = (node == _loop);
             bool seenBefore = _effectSeen;
+            // The test and the body run again after the body's own assignments.
+            _boxCache.Clear();
             if (outlined) { _effectSeen = false; }
             int deopts0 = _deoptPoints, effects0 = _effectPoints;
 
@@ -1019,7 +1140,7 @@ namespace IronRuby.Runtime.Jit {
             var savedSafe = _safeIncrements;
             _safeIncrements = FindSafeIncrements(node);
             JT ignored;
-            var body = EmitRegion(node.Statements, out ignored);
+            var body = EmitRegion(node.Statements, true, out ignored);
             _safeIncrements = savedSafe;
             _breakLabel = savedBreak;
             _continueLabel = savedContinue;
@@ -1552,8 +1673,17 @@ namespace IronRuby.Runtime.Jit {
             // The store checks, then writes: a deopt point, then an effect.
             NoteDeopt();
             NoteEffect();
-            var tv = Ast.Variable(ClrType(vt), "#value");
             type = vt;
+            if (v is MSA.ParameterExpression) {
+                // `a[j] = i': the local, boxed once for however many stores follow.
+                return Ast.Block(v.Type, new[] { ta, ti },
+                    Ast.Assign(ta, a),
+                    Ast.Assign(ti, i),
+                    Ast.Call(JitRuntime.M("ArraySet"), ta, ti, BoxValue(v, vt)),
+                    v
+                );
+            }
+            var tv = Ast.Variable(ClrType(vt), "#value");
             return Ast.Block(tv.Type, new[] { ta, ti, tv },
                 Ast.Assign(ta, a),
                 Ast.Assign(ti, i),
@@ -2035,6 +2165,19 @@ namespace IronRuby.Runtime.Jit {
 
             var call = node as MethodCall;
             if (call != null) { return WalkCall(call); }
+
+            // `a, b = x, y' onto locals (and only as a statement, which is Emit's to see).
+            var parallel = node as ParallelAssignmentExpression;
+            if (parallel != null) {
+                var lhs = parallel.Left;
+                if (lhs.HasUnsplattedValue || lhs.LeftValues.Length != parallel.Right.Length) { return No(node); }
+                for (int k = 0; k < parallel.Right.Length; k++) {
+                    var t = lhs.LeftValues[k] as LocalVariable;
+                    if (t == null || t.DefinitionLexicalDepth != _scopeDepth || parallel.Right[k] is SplattedArgument) { return No(node); }
+                    if (!Walk(parallel.Right[k])) { return false; }
+                }
+                return true;
+            }
 
             var cond = node as ConditionalExpression;
             if (cond != null) {

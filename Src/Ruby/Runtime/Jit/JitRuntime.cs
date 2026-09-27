@@ -443,7 +443,22 @@ namespace IronRuby.Runtime.Jit {
 
         // Each `@x` in a compiled body has an inline cache of its own: the same shape-checked fast
         // path as the interpreter's and the DLR compiler's (see RubyInstanceData).
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static object GetIVar(RubyContext/*!*/ context, object self, InstanceVariableSite/*!*/ site) {
+            // RubyOps.ReadInstanceVariable's hit, small enough to inline into a typed loop: an
+            // object whose slot array has the shape the site last saw. Everything else - no
+            // ivars yet, another shape, a module, a CLR object - takes the full path.
+            var obj = self as RubyObject;
+            if (obj != null) {
+                var data = obj._instanceData;
+                if (data != null) {
+                    object[] slots = data._ivars;
+                    var entry = site.Cache;
+                    if (RubyInstanceData.ShapeOf(slots) == entry.Shape) {
+                        return RubyInstanceData.GetSlot(slots, entry.Index);
+                    }
+                }
+            }
             return RubyOps.ReadInstanceVariable(context, self, site);
         }
 

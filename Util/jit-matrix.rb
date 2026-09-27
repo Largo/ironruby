@@ -864,6 +864,40 @@ class << jl2
 end
 t('attr_reader loop on an object whose reader is overridden') { jl2.attr_loop(20_000) }
 
+# A typed local stored more than once is boxed once - and boxed again once it changes.
+class JitBox
+  attr_reader :a, :b, :c, :d, :e
+
+  def stores(n)
+    i = 0
+    while i < n
+      j = i * 2
+      @a = j
+      @b = j
+      j = i
+      @c = j
+      i += 1
+    end
+    [@a, @b, @c]
+  end
+
+  def stores_m(i)
+    j = i * 3
+    @a = j
+    @b = j
+    j = i
+    @c = j
+    k = i > 3 ? (@d = j) : 0
+    @e = j
+    k
+  end
+end
+jbx = JitBox.new
+t('a local stored twice, changed, stored again (loop)') { jbx.stores(20_000) }
+warm { |i| jbx.stores_m(i) }
+t('a local stored twice, changed, stored again (method)') { [jbx.stores_m(5), jbx.a, jbx.b, jbx.c, jbx.d, jbx.e] }
+t('... the other arm') { [jbx.stores_m(2), jbx.a, jbx.b, jbx.c, jbx.d, jbx.e] }
+
 # ---------------------------------------------------------------- 17. the new operators redefined
 
 def sp_shl_redef(a, b)
@@ -1021,6 +1055,49 @@ t('Array#[] restored') { [sp_arr_at(ints, 1), sp_arr_sum([1, 2, 3])] }
 sing = [5, 6, 7]
 def sing.[](i); -1; end
 t('a singleton Array#[]') { [sp_arr_at(sing, 0), sp_arr_sum(sing), sp_arr_at(ints, 0)] }
+
+# ---------------------------------------------------------------- 19. multiple assignment
+
+def sp_ifib(n)
+  a, b = 0, 1
+  i = 0
+  while i < n
+    a, b = b, a + b
+    i += 1
+  end
+  a
+end
+
+def sp_swap(x, y)
+  x, y = y, x
+  x - y
+end
+
+def sp_masgn_value(x)
+  r = (a, b = x, x + 1)
+  r
+end
+
+def sp_masgn_loop(n)
+  a = 0
+  b = 1.5
+  i = 0
+  while i < n
+    a, b = a + 1, b * 1.0001
+    i += 1
+  end
+  [a, b]
+end
+
+puts
+puts '--- 19. multiple assignment ---'
+warm { |i| sp_ifib(i % 40) }
+t('a, b = b, a + b') { [sp_ifib(10), sp_ifib(46), sp_ifib(90), sp_ifib(100)] }
+warm { |i| sp_swap(i, i * 3) }
+t('x, y = y, x') { [sp_swap(1, 10), sp_swap(2**40, 1), sp_swap(1.5, 2)] }
+warm { |i| sp_masgn_value(i) }
+t('the value of a multiple assignment') { sp_masgn_value(4) }
+t('a, b = in a loop') { sp_masgn_loop(20_000) }
 
 # ---------------------------------------------------------------- 8. Integer#+ redefined
 
