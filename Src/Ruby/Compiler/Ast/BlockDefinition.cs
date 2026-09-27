@@ -214,19 +214,22 @@ namespace IronRuby.Compiler.Ast {
                 enterNestedReturn = leaveNestedReturn = Ast.Empty();
             }
 
-            MSA.Expression body = AstUtils.Try(
+            // what the filter declines - everything - is rethrown outside the catch (see AstFactory.FilterRethrowingOutside):
+            var declined = Ast.Variable(typeof(Exception), "#declined");
+            MSA.Expression body = AstFactory.RethrowDeclined(declined, AstUtils.Try(
                 enterNestedReturn,
                 paramInit,
                 traceCall,
                 Ast.Label(redoLabel),
                 bodyTry
-            ).Filter(filterVariable = Ast.Parameter(typeof(Exception), "#e"),
-                Methods.FilterBlockException.OpCall(scopeVariable, filterVariable)
+            ).FilterRethrowingOutside(declined, filterVariable = Ast.Parameter(typeof(Exception), "#e"),
+                Methods.FilterBlockException.OpCall(scopeVariable, filterVariable),
+                AstUtils.Empty()
             ).Finally(
                 traceReturn,
                 leaveNestedReturn,
                 Ast.Empty()
-            );
+            ));
 
             body = scope.CreateScope(
                 scopeVariable,

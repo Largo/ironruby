@@ -153,22 +153,24 @@ namespace IronRuby.Compiler.Ast {
 
                 // TODO:
                 var exceptionVariable = Ast.Parameter(typeof(Exception), "#exception");
+                // what the filter declines is rethrown outside the catch (see AstFactory.FilterRethrowingOutside):
+                var declined = Ast.Variable(typeof(Exception), "#declined");
                 var kind = gen.CompilerOptions.FactoryKind;
                 if (kind == TopScopeFactoryKind.None || kind == TopScopeFactoryKind.ModuleEval) {
-                    body = AstUtils.Try(
+                    body = AstFactory.RethrowDeclined(declined, AstUtils.Try(
                         body
-                    ).Filter(exceptionVariable, Methods.TraceTopLevelCodeFrame.OpCall(runtimeScopeVariable, exceptionVariable),
+                    ).FilterRethrowingOutside(declined, exceptionVariable, Methods.TraceTopLevelCodeFrame.OpCall(runtimeScopeVariable, exceptionVariable),
                         Ast.Empty()
-                    );
+                    ));
                 } else {
                     // a file's top level: `return` from a block in it ends the file
-                    body = AstUtils.Try(
+                    body = AstFactory.RethrowDeclined(declined, AstUtils.Try(
                         body
-                    ).Filter(exceptionVariable, Methods.IsTopLevelReturn.OpCall(runtimeScopeVariable, exceptionVariable),
+                    ).FilterRethrowingOutside(declined, exceptionVariable, Methods.IsTopLevelReturn.OpCall(runtimeScopeVariable, exceptionVariable),
                         Ast.Empty()
                     ).Finally(
                         Methods.LeaveMethodFrame.OpCall(runtimeScopeVariable)
-                    );
+                    ));
                 }
             } else {
                 body = AstUtils.Constant(null);

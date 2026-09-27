@@ -358,6 +358,13 @@ namespace IronRuby.Runtime.Jit {
                     parameters.Add(p);
                     functionScope.Remove(p);
                 }
+                // A body that calls itself recurses past the generic method entry and its stack
+                // check (RubyOps.CreateMethodScope), so it checks here: a hot recursive method that
+                // recursed too deep would otherwise overflow the CLR stack - killing the process -
+                // instead of raising SystemStackError. A body without a self-call pays nothing.
+                if (c._selfCall) {
+                    body = Ast.Block(Ast.Call(StackGuard.CheckMethod), body);
+                }
                 if (functionScope.Count > 0) {
                     body = Ast.Block(functionScope, body);
                 }

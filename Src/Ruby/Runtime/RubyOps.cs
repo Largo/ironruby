@@ -176,6 +176,9 @@ namespace IronRuby.Runtime {
             // Method entry is a safe point, as in MRI: a thread that recurses or calls methods in a
             // loop is reachable by Thread#raise / Thread#kill even where no back edge is.
             RubyUtils.SafePoint();
+            // Method entry checks the stack: deep recursion raises SystemStackError rather than
+            // overflowing the CLR stack, which kills the process.
+            StackGuard.Check();
 
             var scope = new RubyMethodScope(
                 locals, variableNames ?? ArrayUtils.EmptyStrings, visibleParameterCount,
@@ -230,6 +233,8 @@ namespace IronRuby.Runtime {
 
             // Block entry too: `n.times { }` and `each { }` loop in C#, where no back edge is emitted.
             RubyUtils.SafePoint();
+            // Block entry too: recursion through a block, a lambda or define_method (see StackGuard).
+            StackGuard.Check();
 
             var scope = new RubyBlockScope(locals, variableNames ?? ArrayUtils.EmptyStrings, blockParam, selfObject, interpretedFrame);
             if ((TracePoint.ActiveEvents & (int)(TraceEvents.BCall | TraceEvents.Call)) != 0) {

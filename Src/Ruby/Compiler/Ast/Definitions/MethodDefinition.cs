@@ -245,14 +245,16 @@ namespace IronRuby.Compiler.Ast {
                 countCall = AstUtils.Empty();
             }
 
-            MSA.Expression body = AstUtils.Try(
+            // what the filter declines is rethrown outside the catch (see AstFactory.FilterRethrowingOutside):
+            var declined = Ast.Variable(typeof(Exception), "#declined");
+            MSA.Expression body = AstFactory.RethrowDeclined(declined, AstUtils.Try(
                 countCall,
                 recordRefinements,
                 profileStart,
                 _parameters.TransformOptionalsInitialization(gen),
                 traceCall,
                 Body.TransformResult(gen, ResultOperation.Return)
-            ).Filter(unwinder = Ast.Parameter(typeof(Exception), "#u"), Methods.IsMethodUnwinderTargetFrame.OpCall(scopeVariable, unwinder),
+            ).FilterRethrowingOutside(declined, unwinder = Ast.Parameter(typeof(Exception), "#u"), Methods.IsMethodUnwinderTargetFrame.OpCall(scopeVariable, unwinder),
                 Ast.Return(gen.ReturnLabel, Methods.GetMethodUnwinderReturnValue.OpCall(unwinder))
             ).Finally(  
                 // leave frame:
@@ -260,7 +262,7 @@ namespace IronRuby.Compiler.Ast {
                 Ast.Empty(),
                 profileEnd,
                 traceReturn
-            );
+            ));
 
             // TracePoint :return: falling off the end reports the line of `end'; an explicit
             // `return' reports its own line and jumps past this hook (see ReturnStatement).

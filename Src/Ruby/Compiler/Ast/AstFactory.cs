@@ -86,6 +86,45 @@ namespace IronRuby.Compiler.Ast {
             return ifdef ? builder.Filter(holder, condition, body) : builder;
         }
 
+        /// <summary>
+        /// The filter a Ruby frame - a method, a block, a file's top level - puts around its body:
+        /// it sees every exception passing through (to capture its backtrace, or to recognize the
+        /// unwinder of a `return' or `break' that targets the frame) and lets almost all of them go on.
+        /// Use it with <see cref="RethrowDeclined"/> around the whole try statement.
+        ///
+        /// The DLR emulates a filter as a catch that rethrows inside itself what it declines. A rethrow
+        /// inside a catch is a dispatch nested in the one being handled: the CLR keeps every frame of
+        /// the first dispatch, and the catch handler running on top of them, until the second is over.
+        /// When every frame of a deep stack does that, nothing is released until the exception reaches
+        /// its rescue: on .NET 8 an exception raised n frames down took O(n^2) to get there (minutes for
+        /// a SystemStackError), and on .NET 10 the nested dispatches overflowed the stack, killing the
+        /// process. So a declined exception is parked in <paramref name="declined"/>, the catch is left -
+        /// which releases the stack down to this frame - and it is thrown again from there, after the
+        /// finally clause. The exception's CLR stack trace restarts; its Ruby backtrace was captured by
+        /// the first frame it passed (RubyExceptionData.CaptureExceptionTrace).
+        /// </summary>
+        internal static TryStatementBuilder/*!*/ FilterRethrowingOutside(this TryStatementBuilder/*!*/ builder, MSA.ParameterExpression/*!*/ declined,
+            MSA.ParameterExpression/*!*/ holder, MSA.Expression/*!*/ condition, MSA.Expression/*!*/ body) {
+            return builder.Catch(holder,
+                Ast.Condition(condition, body, Ast.Block(Ast.Assign(declined, holder), Ast.Default(body.Type)), body.Type)
+            );
+        }
+
+        /// <summary>
+        /// Declares <paramref name="declined"/> for a try statement built with
+        /// <see cref="FilterRethrowingOutside"/> and throws the exception parked in it, once the
+        /// statement - its catch and its finally clause - is done.
+        /// </summary>
+        internal static MSA.Expression/*!*/ RethrowDeclined(MSA.ParameterExpression/*!*/ declined, MSA.Expression/*!*/ tryStatement) {
+            var clear = Ast.Assign(declined, Ast.Constant(null, typeof(Exception)));
+            var rethrow = Ast.IfThen(Ast.NotEqual(declined, Ast.Constant(null, typeof(Exception))), Ast.Throw(declined));
+            if (tryStatement.Type == typeof(void)) {
+                return Ast.Block(new[] { declined }, clear, tryStatement, rethrow);
+            }
+            var value = Ast.Variable(tryStatement.Type, "#value");
+            return Ast.Block(new[] { declined, value }, clear, Ast.Assign(value, tryStatement), rethrow, value);
+        }
+
         public static MSA.Expression/*!*/ Condition(MSA.Expression/*!*/ test, MSA.Expression/*!*/ ifTrue, MSA.Expression/*!*/ ifFalse) {
             Assert.NotNull(test, ifTrue, ifFalse);
             Debug.Assert(test.Type == typeof(bool));
