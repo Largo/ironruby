@@ -275,6 +275,10 @@ namespace IronRuby.Builtins {
                 result.Add(MutableString.CreateAscii("filesystem"));
             }
 
+            if (self == context.DefaultInternalEncoding) {
+                result.Add(MutableString.CreateAscii("internal"));
+            }
+
             return result;
         }
 
@@ -293,8 +297,34 @@ namespace IronRuby.Builtins {
             result.Add(MutableString.CreateAscii("locale").Freeze(), MutableString.Create(context.RubyOptions.LocaleEncoding.Name).Freeze());
             result.Add(MutableString.CreateAscii("external").Freeze(), MutableString.Create(context.DefaultExternalEncoding.Name).Freeze());
             result.Add(MutableString.CreateAscii("filesystem").Freeze(), MutableString.Create(context.GetPathEncoding().Name).Freeze());
+            // "internal" is an alias only while there is a default_internal to name
+            if (context.DefaultInternalEncoding != null) {
+                result.Add(MutableString.CreateAscii("internal").Freeze(), MutableString.Create(context.DefaultInternalEncoding.Name).Freeze());
+            }
             return result;
         }
+
+        /// <summary>
+        /// The encodings CRuby 4.0 has, by name. .NET's code pages include some fifty more - EBCDIC
+        /// ones (ibm500, ibm01140, ...), x-mac-arabic, johab, x-ia5 - which Ruby has never had; they
+        /// stay reachable through Encoding.find and String#encode for .NET interop, but Encoding.list
+        /// and Encoding.name_list (and so the Encoding constants) only report Ruby's own.
+        /// </summary>
+        private static readonly HashSet<string>/*!*/ _RubyEncodingNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "ASCII-8BIT", "UTF-8", "US-ASCII", "UTF-16BE", "UTF-16LE", "UTF-32BE", "UTF-32LE", "UTF-16",
+            "UTF-32", "UTF8-MAC", "EUC-JP", "Windows-31J", "Big5", "Big5-HKSCS", "Big5-UAO", "CESU-8",
+            "CP949", "Emacs-Mule", "EUC-KR", "EUC-TW", "GB18030", "GBK", "ISO-8859-1", "ISO-8859-2",
+            "ISO-8859-3", "ISO-8859-4", "ISO-8859-5", "ISO-8859-6", "ISO-8859-7", "ISO-8859-8", "ISO-8859-9", "ISO-8859-10",
+            "ISO-8859-11", "ISO-8859-13", "ISO-8859-14", "ISO-8859-15", "ISO-8859-16", "KOI8-R", "KOI8-U", "Shift_JIS",
+            "Windows-1250", "Windows-1251", "Windows-1252", "Windows-1253", "Windows-1254", "Windows-1257", "IBM437", "IBM720",
+            "IBM737", "IBM775", "CP850", "IBM852", "CP852", "IBM855", "CP855", "IBM857",
+            "IBM860", "IBM861", "IBM862", "IBM863", "IBM864", "IBM865", "IBM866", "IBM869",
+            "Windows-1258", "GB1988", "macCentEuro", "macCroatian", "macCyrillic", "macGreek", "macIceland", "macRoman",
+            "macRomania", "macThai", "macTurkish", "macUkraine", "CP950", "CP951", "IBM037", "stateless-ISO-2022-JP",
+            "eucJP-ms", "CP51932", "EUC-JIS-2004", "GB2312", "GB12345", "ISO-2022-JP", "ISO-2022-JP-2", "CP50220",
+            "CP50221", "Windows-1256", "Windows-1255", "TIS-620", "Windows-874", "MacJapanese", "UTF-7", "UTF8-DoCoMo",
+            "SJIS-DoCoMo", "UTF8-KDDI", "SJIS-KDDI", "ISO-2022-JP-KDDI", "stateless-ISO-2022-JP-KDDI", "UTF8-SoftBank", "SJIS-SoftBank",
+        };
 
         /// <summary>
         /// The encodings Encoding.list reports, each exactly once.
@@ -347,6 +377,10 @@ namespace IronRuby.Builtins {
                 }
             }
 
+            // Only what Ruby itself has - but whatever the defaults are is listed regardless.
+            result.RemoveAll(encoding => !_RubyEncodingNames.Contains(encoding.Name) &&
+                encoding != context.DefaultExternalEncoding && encoding != context.DefaultInternalEncoding &&
+                encoding != context.RubyOptions.LocaleEncoding);
             return result;
         }
 
@@ -373,6 +407,8 @@ namespace IronRuby.Builtins {
             result.Add(MutableString.CreateAscii("locale"));
             result.Add(MutableString.CreateAscii("external"));
             result.Add(MutableString.CreateAscii("filesystem"));
+            // listed whether or not a default_internal is set, as in MRI
+            result.Add(MutableString.CreateAscii("internal"));
 
             return result;
         }

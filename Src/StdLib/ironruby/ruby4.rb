@@ -2252,6 +2252,8 @@ class Encoding
 
   __add__ = lambda do |__name__|
     next if __name__ =~ /\A[0-9]/
+    # name_list has these four too, but they name defaults rather than encodings: no constants
+    next if %w[locale external filesystem internal].include?(__name__)
     __enc__ = begin
                 Encoding.find(__name__)
               rescue StandardError
@@ -2267,7 +2269,9 @@ class Encoding
     # Encoding::MacCyrillic as well as Encoding::MACCYRILLIC, and "eucJP" becomes EucJP.
     __custom__ = __custom__.sub(/\A[a-z]/) { |__ch__| __ch__.upcase }
     if __consts__.empty? || __custom__ =~ /[a-z]/
-      __consts__ << __custom__ if __custom__ =~ /[A-Z]/
+      # ... but only a name that had an upper case letter of its own keeps the mixed-case
+      # spelling: "ebcdic-cp-us" is EBCDIC_CP_US alone, never Ebcdic_cp_us.
+      __consts__ << __custom__ if __name__ =~ /[A-Z]/
       __consts__ << __custom__.upcase if __custom__ =~ /[a-z]/
     end
 
