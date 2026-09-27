@@ -74,7 +74,10 @@ namespace IronRuby.Runtime.Jit {
     }
 
     internal sealed class JitCompiler {
-        internal const int MaxNodes = 400;
+        // Bounds the compile time a hot method can cost. 400 turned away ruby-bench's
+        // 30k_variables - 300 methods of 100 locals, each ~500 nodes - whose typed bodies run
+        // ~50x faster than the generic ones once compiled (~23ms each).
+        internal const int MaxNodes = 1200;
 
         private readonly MethodDeclaration _ast;
         private readonly RubyContext/*!*/ _context;
