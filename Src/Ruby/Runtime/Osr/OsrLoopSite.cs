@@ -97,18 +97,37 @@ namespace IronRuby.Runtime.Osr {
         internal static readonly System.Reflection.MethodInfo/*!*/ RunMethod =
             typeof(OsrLoopSite).GetMethod("Run");
 
+        /// <summary>
+        /// A loop whose back edge passes this many values or fewer (its locals tuples and self)
+        /// passes them as arguments rather than in a new array: a loop entered often for a few
+        /// iterations each - an inner loop - would otherwise allocate that array on every entry.
+        /// </summary>
+        internal const int MaxDirectArity = 4;
+
+        /// <summary>Run1 .. Run4, by the number of values passed.</summary>
+        internal static readonly System.Reflection.MethodInfo/*!*/[]/*!*/ RunMethods = new[] {
+            null,
+            typeof(OsrLoopSite).GetMethod("Run1"),
+            typeof(OsrLoopSite).GetMethod("Run2"),
+            typeof(OsrLoopSite).GetMethod("Run3"),
+            typeof(OsrLoopSite).GetMethod("Run4"),
+        };
+
         // What the specializing compiler needs: the loop's Ruby AST, the scope it is written
         // in, and where in the argument array each lexical depth's locals tuple sits.
         internal WhileLoopExpression LoopAst;
         internal RubyContext Context;
         internal int ScopeDepth;
         internal Dictionary<int, int> TupleArgIndex;
+        /// <summary>How many values the back edge passes to Run1..Run4, or 0 when it passes an array to Run.</summary>
+        internal int DirectArity;
         /// <summary>Where in the argument array the loop's self is, or -1.</summary>
         internal int SelfArgIndex = -1;
 
         private readonly object/*!*/ _lock = new object();
         private readonly string/*!*/ _name;
-        private volatile Func<object[], object> _typed;
+        // Func<object[], object> for Run, Func<object, .., object> of DirectArity for Run1..Run4.
+        private volatile Delegate _typed;
         private bool _tried;
         private int _deopts;
         private int _retypes;
@@ -125,43 +144,83 @@ namespace IronRuby.Runtime.Osr {
         /// </summary>
         public object Run(object[]/*!*/ tuples) {
             Entered++;
-            var typed = _typed;
+            var typed = _typed as Func<object[], object>;
             if (typed == null && !_tried) {
-                typed = Compile(tuples);
+                typed = Compile(tuples) as Func<object[], object>;
             }
+            return (typed != null) ? Returned(typed(tuples)) : NoCopy();
+        }
 
-            if (typed != null) {
-                object result = typed(tuples);
-                if (ReferenceEquals(result, Retype)) {
-                    // A local is not the CLR type this copy was built for. The usual cause is an
-                    // Integer that outgrew an Int32 and is now an Int64: build another copy over
-                    // what the locals hold now, and the rest of the loop runs specialized on the
-                    // wider representation instead of falling back to the generic body for good.
-                    Deopts++;
-                    if (++_retypes > MaxRetypes) { Retire(); } else { Rebuild(); }
-                    return Retry;
-                }
-                if (!ReferenceEquals(result, Retry)) { return result; }
+        public object Run1(object a0) {
+            Entered++;
+            var typed = _typed as Func<object, object>;
+            if (typed == null && !_tried) {
+                typed = Compile(new[] { a0 }) as Func<object, object>;
+            }
+            return (typed != null) ? Returned(typed(a0)) : NoCopy();
+        }
 
-                if (RubyUtils.IsSafePointRequested) {
-                    // Not a failure: the copy stopped at an iteration boundary because a
-                    // Thread#raise, Thread#kill, signal or finalizer is waiting
-                    // (JitRuntime.OsrSafePoint). The generic loop delivers it at its next back
-                    // edge; if it was for another thread, the copy is asked again shortly.
-                    ReArmCountdown();
-                    return Retry;
-                }
+        public object Run2(object a0, object a1) {
+            Entered++;
+            var typed = _typed as Func<object, object, object>;
+            if (typed == null && !_tried) {
+                typed = Compile(new[] { a0, a1 }) as Func<object, object, object>;
+            }
+            return (typed != null) ? Returned(typed(a0, a1)) : NoCopy();
+        }
 
-                // The copy gave the loop back: an Integer overflowed out of Int64, a guard did
-                // not hold, or a division would have raised. A few of those and the loop is
-                // better off where it is; until then the generic body runs a short stretch and
-                // the back edge asks again, which is how an iteration that widened a local gets
-                // to be seen at all.
+        public object Run3(object a0, object a1, object a2) {
+            Entered++;
+            var typed = _typed as Func<object, object, object, object>;
+            if (typed == null && !_tried) {
+                typed = Compile(new[] { a0, a1, a2 }) as Func<object, object, object, object>;
+            }
+            return (typed != null) ? Returned(typed(a0, a1, a2)) : NoCopy();
+        }
+
+        public object Run4(object a0, object a1, object a2, object a3) {
+            Entered++;
+            var typed = _typed as Func<object, object, object, object, object>;
+            if (typed == null && !_tried) {
+                typed = Compile(new[] { a0, a1, a2, a3 }) as Func<object, object, object, object, object>;
+            }
+            return (typed != null) ? Returned(typed(a0, a1, a2, a3)) : NoCopy();
+        }
+
+        private object NoCopy() {
+            Retire();
+            return Retry;
+        }
+
+        /// <summary>What the back edge gets, given what the compiled copy returned.</summary>
+        private object Returned(object result) {
+            if (ReferenceEquals(result, Retype)) {
+                // A local is not the CLR type this copy was built for. The usual cause is an
+                // Integer that outgrew an Int32 and is now an Int64: build another copy over
+                // what the locals hold now, and the rest of the loop runs specialized on the
+                // wider representation instead of falling back to the generic body for good.
                 Deopts++;
-                if (++_deopts >= 8) { Retire(); } else { ReArmCountdown(); }
-            } else {
-                Retire();
+                if (++_retypes > MaxRetypes) { Retire(); } else { Rebuild(); }
+                return Retry;
             }
+            if (!ReferenceEquals(result, Retry)) { return result; }
+
+            if (RubyUtils.IsSafePointRequested) {
+                // Not a failure: the copy stopped at an iteration boundary because a
+                // Thread#raise, Thread#kill, signal or finalizer is waiting
+                // (JitRuntime.OsrSafePoint). The generic loop delivers it at its next back
+                // edge; if it was for another thread, the copy is asked again shortly.
+                ReArmCountdown();
+                return Retry;
+            }
+
+            // The copy gave the loop back: an Integer overflowed out of Int64, a guard did
+            // not hold, or a division would have raised. A few of those and the loop is
+            // better off where it is; until then the generic body runs a short stretch and
+            // the back edge asks again, which is how an iteration that widened a local gets
+            // to be seen at all.
+            Deopts++;
+            if (++_deopts >= 8) { Retire(); } else { ReArmCountdown(); }
             return Retry;
         }
 
@@ -188,7 +247,7 @@ namespace IronRuby.Runtime.Osr {
             Retired++;
         }
 
-        private Func<object[], object> Compile(object[]/*!*/ tuples) {
+        private Delegate Compile(object[]/*!*/ tuples) {
             lock (_lock) {
                 if (_tried) { return _typed; }
                 _tried = true;
@@ -196,7 +255,7 @@ namespace IronRuby.Runtime.Osr {
 
                 long start = Stopwatch.GetTimestamp();
                 try {
-                    _typed = JitLoopCompiler.TryCompile(LoopAst, Context, ScopeDepth, TupleArgIndex, SelfArgIndex, tuples);
+                    _typed = JitLoopCompiler.TryCompile(LoopAst, Context, ScopeDepth, TupleArgIndex, SelfArgIndex, DirectArity, tuples);
                 } catch (Exception e) {
                     if (Verbose) {
                         Console.Error.WriteLine("[osr] {0}: specialization failed: {1}", _name, e.Message);

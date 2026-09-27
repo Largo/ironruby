@@ -278,6 +278,10 @@ namespace IronRuby.Runtime.Jit {
         /// running needs.
         /// </summary>
         private bool BindLoopLocal(LocalVariable/*!*/ local, JT hint, out MSA.ParameterExpression p, out JT type) {
+            if (TryLookup(Key(local), out p, out type)) {
+                // already bound, by a read in an expression emitted since the caller looked
+                return true;
+            }
             var slot = _bindSlot(local, hint);
             if (slot == null) { p = null; type = JT.None; throw Bail("local " + local.Name + " holds nothing a typed slot can carry"); }
             _slots.Add(slot);
@@ -433,6 +437,8 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         internal static JitCode TryCompile(MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, JT[]/*!*/ paramTypes,
             RubyClass receiverClass, object sampleSelf, object[] sampleArgs) {
+            paramTypes = KeepUnusedParametersBoxed(ast, paramTypes);
+
             // The self-recursive call needs the method's return type before the body has been
             // typed. Guess, compile, and re-run once if the guess was wrong.
             // Rounds: each retry widens the guess (Int -> Lng -> Dbl/Obj), so the lattice bounds
@@ -514,6 +520,76 @@ namespace IronRuby.Runtime.Jit {
                 };
             }
             return null;
+        }
+
+        /// <summary>
+        /// A parameter the body never does arithmetic with - `def get(x) x end', `def set(v) @v =
+        /// v end' - is better left boxed whatever the profile saw: unboxing it at the entry only
+        /// to box it again on the way out allocates a new object per call where the generic body
+        /// hands the caller's own back. Syntactic, and conservative: any use as an operand, an
+        /// index, a self-call argument or the source of a local's value counts.
+        /// </summary>
+        private static JT[]/*!*/ KeepUnusedParametersBoxed(MethodDeclaration/*!*/ ast, JT[]/*!*/ paramTypes) {
+            var mandatory = ast.Parameters.Mandatory;
+            JT[] result = null;
+            var finder = new NumericUseFinder(ast.Name);
+            finder.Walk(ast.Body);
+            for (int i = 0; i < paramTypes.Length && i < mandatory.Length; i++) {
+                var lv = mandatory[i] as LocalVariable;
+                if (paramTypes[i] != JT.Obj && lv != null && !finder.Opaque && !finder.Used.Contains(lv.Name)) {
+                    if (result == null) { result = (JT[])paramTypes.Clone(); }
+                    result[i] = JT.Obj;
+                }
+            }
+            return result ?? paramTypes;
+        }
+
+        private sealed class NumericUseFinder : Walker {
+            private readonly string/*!*/ _methodName;
+            internal readonly HashSet<string>/*!*/ Used = new HashSet<string>();
+            internal bool Opaque;
+
+            internal NumericUseFinder(string/*!*/ methodName) {
+                _methodName = methodName;
+            }
+
+            private void Mark(RExpr node) {
+                var local = node as LocalVariable;
+                if (local != null) { Used.Add(local.Name); }
+            }
+
+            public override bool Enter(MethodCall/*!*/ node) {
+                var args = node.Arguments;
+                if (node.Target != null) {
+                    // an operator's operands, an index
+                    Mark(node.Target);
+                    if (args != null) { foreach (var a in args.Expressions) { Mark(a); } }
+                } else if (node.MethodName == _methodName && args != null) {
+                    // a self-call's arguments become typed parameters
+                    foreach (var a in args.Expressions) { Mark(a); }
+                }
+                return true;
+            }
+
+            public override bool Enter(SimpleAssignmentExpression/*!*/ node) {
+                // `x op= v' uses both; `y = x' gives y whatever x is, so x counts
+                if (node.Operation != null) { Mark(node.Left); }
+                if (!(node.Left is InstanceVariable)) { Mark(node.Right); }
+                return true;
+            }
+
+            public override bool Enter(ParallelAssignmentExpression/*!*/ node) {
+                foreach (var r in node.Right) { Mark(r); }
+                return true;
+            }
+
+            public override bool Enter(ArrayItemAccess/*!*/ node) {
+                foreach (var a in node.Arguments.Expressions) { Mark(a); }
+                return true;
+            }
+
+            // Forms the compiler rejects anyway, and blocks, which could see the parameter.
+            public override bool Enter(BlockDefinition/*!*/ node) { Opaque = true; return false; }
         }
 
         /// <summary>Func&lt;object self, T1..Tn, TRet&gt;.</summary>
@@ -930,6 +1006,8 @@ namespace IronRuby.Runtime.Jit {
                     type = JT.Never;
                     return rhs;
                 }
+                // The right side may have bound the local itself (`s = s + i' reads s first).
+                known = TryLookup(Key(target), out p, out lt);
                 if (!known && _loop != null) {
                     // The slot exists in the tuple whether or not the loop has read it yet, and
                     // it is written back on the way out, so it has to be bound rather than
@@ -1506,6 +1584,7 @@ namespace IronRuby.Runtime.Jit {
                     JT at;
                     var a = Emit(node.Target, out at);
                     if (at != JT.Obj) { throw Bail(node.MethodName + " on " + at); }
+                    RequireArraySample(node.Target);
                     RequireArrayBuiltin(node.MethodName);
                     NoteDeopt();
                     type = JT.Int;
@@ -1620,10 +1699,22 @@ namespace IronRuby.Runtime.Jit {
             return allInt ? JT.Int : allIntegral ? JT.Lng : allDouble ? JT.Dbl : JT.Obj;
         }
 
+        /// <summary>
+        /// When the receiver's sample says it is not a plain Array - a Hash, a String - the typed
+        /// read would only deopt, every time: better not to compile it. No sample, no opinion.
+        /// </summary>
+        private void RequireArraySample(RExpr/*!*/ receiver) {
+            object sample;
+            if (TrySampleOf(receiver, out sample) && (sample == null || sample.GetType() != typeof(RubyArray))) {
+                throw Bail("a[i] on " + (sample == null ? "nil" : sample.GetType().Name));
+            }
+        }
+
         private MSA.Expression/*!*/ EmitArrayRead(MethodCall/*!*/ node, out JT type) {
             JT at, it;
             var a = Emit(node.Target, out at);
             if (at != JT.Obj) { throw Bail("[] on " + at); }
+            RequireArraySample(node.Target);
             var i = Emit(node.Arguments.Expressions[0], out it);
             if (it == JT.Lng) { i = Coerce(i, JT.Lng, JT.Int); it = JT.Int; }    // `a[-i]': -i is a long
             if (it != JT.Int) { throw Bail("an index of type " + it); }
@@ -1647,6 +1738,7 @@ namespace IronRuby.Runtime.Jit {
             JT at, it;
             var a = Emit(node.Array, out at);
             if (at != JT.Obj) { throw Bail("[]= on " + at); }
+            RequireArraySample(node.Array);
             var i = Emit(node.Arguments.Expressions[0], out it);
             if (it == JT.Lng) { i = Coerce(i, JT.Lng, JT.Int); it = JT.Int; }
             if (it != JT.Int) { throw Bail("an index of type " + it); }

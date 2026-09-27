@@ -120,7 +120,7 @@ namespace IronRuby.Compiler.Ast {
             // own, and one per outer scope the body reached into. Read after the body has been
             // transformed, which is what creates the closure variables. Then self, which the
             // copy reads instance variables and attributes through.
-            MSA.Expression osrArguments = null;
+            MSA.Expression osrCall = null;
             if (osr) {
                 var tupleArgIndex = new Dictionary<int, int>();
                 var tupleArguments = new List<MSA.Expression>();
@@ -133,7 +133,15 @@ namespace IronRuby.Compiler.Ast {
                 osrSite.TupleArgIndex = tupleArgIndex;
                 osrSite.SelfArgIndex = tupleArguments.Count;
                 tupleArguments.Add(AstUtils.Box(gen.CurrentSelfVariable));
-                osrArguments = Ast.NewArrayInit(typeof(object), tupleArguments);
+                // A few values go as arguments, more in an array: an inner loop is entered often,
+                // and an array would be an allocation on every entry.
+                var siteConstant = Ast.Constant(osrSite, typeof(OsrLoopSite));
+                if (tupleArguments.Count <= OsrLoopSite.MaxDirectArity) {
+                    osrSite.DirectArity = tupleArguments.Count;
+                    osrCall = Ast.Call(siteConstant, OsrLoopSite.RunMethods[tupleArguments.Count], tupleArguments);
+                } else {
+                    osrCall = Ast.Call(siteConstant, OsrLoopSite.RunMethod, Ast.NewArrayInit(typeof(object), tupleArguments));
+                }
             }
 
             // The back-edge test, at the top of every iteration: two compares and a decrement of
@@ -151,7 +159,7 @@ namespace IronRuby.Compiler.Ast {
                     Ast.Equal(Ast.Assign(osrCountdown, Ast.Add(osrCountdown, AstUtils.Constant(-1L))), AstUtils.Constant(0L))
                 ),
                 Ast.Block(
-                    Ast.Assign(osrResult, Ast.Call(Ast.Constant(osrSite, typeof(OsrLoopSite)), OsrLoopSite.RunMethod, osrArguments)),
+                    Ast.Assign(osrResult, osrCall),
                     AstUtils.If(
                         Ast.Not(Ast.ReferenceEqual(osrResult, Ast.Constant(OsrLoopSite.Retry, typeof(object)))),
                         Ast.Assign(resultVariable, osrResult),

@@ -87,12 +87,27 @@ namespace IronRuby.Runtime.Jit {
         /// negative - the loop's self. They carry the live values the types are read from,
         /// which is a type profile a loop that is already running gets for free.
         /// </summary>
-        internal static Func<object[], object> TryCompile(WhileLoopExpression/*!*/ loop, RubyContext/*!*/ context,
-            int scopeDepth, Dictionary<int, int>/*!*/ tupleArgIndex, int selfArgIndex, object[]/*!*/ args) {
+        internal static Delegate TryCompile(WhileLoopExpression/*!*/ loop, RubyContext/*!*/ context,
+            int scopeDepth, Dictionary<int, int>/*!*/ tupleArgIndex, int selfArgIndex, int directArity, object[]/*!*/ args) {
 
             if (JitRuntime.Disabled || context.HasRefinements) { return null; }
 
-            var argsParameter = Ast.Parameter(typeof(object[]), "#args");
+            // The values come in as an array (OsrLoopSite.Run), or - when there are few enough of
+            // them - as that many parameters (Run1..Run4), which spares the back edge an allocation
+            // on every entry of the loop.
+            MSA.ParameterExpression[] parameters;
+            Func<int, MSA.Expression> arg;
+            if (directArity > 0) {
+                if (directArity != args.Length) { return null; }
+                var ps = new MSA.ParameterExpression[directArity];
+                for (int i = 0; i < ps.Length; i++) { ps[i] = Ast.Parameter(typeof(object), "#arg" + i); }
+                parameters = ps;
+                arg = i => ps[i];
+            } else {
+                var argsParameter = Ast.Parameter(typeof(object[]), "#args");
+                parameters = new[] { argsParameter };
+                arg = i => Ast.ArrayIndex(argsParameter, Ast.Constant(i));
+            }
             var exit = Ast.Label(typeof(object), "#osr-jit-exit");
             var tuples = new Dictionary<int, MSA.ParameterExpression>();
             var tupleInit = new List<MSA.Expression>();
@@ -113,9 +128,8 @@ namespace IronRuby.Runtime.Jit {
                     Type tupleType = tupleValue.GetType();
                     tuple = Ast.Parameter(tupleType, "#tuple" + depth);
                     tuples.Add(depth, tuple);
-                    tupleGuards.Add(Ast.Not(Ast.TypeIs(Ast.ArrayIndex(argsParameter, Ast.Constant(argIndex)), tupleType)));
-                    tupleInit.Add(Ast.Assign(tuple,
-                        Ast.Convert(Ast.ArrayIndex(argsParameter, Ast.Constant(argIndex)), tupleType)));
+                    tupleGuards.Add(Ast.Not(Ast.TypeIs(arg(argIndex), tupleType)));
+                    tupleInit.Add(Ast.Assign(tuple, Ast.Convert(arg(argIndex), tupleType)));
                 }
 
                 object current;
@@ -208,7 +222,7 @@ namespace IronRuby.Runtime.Jit {
             // general (a method entered for different receivers), so what the body relies on
             // about it is checked here rather than assumed.
             if (hasSelf) {
-                prologue.Add(Ast.Assign(code.Self, Ast.ArrayIndex(argsParameter, Ast.Constant(selfArgIndex))));
+                prologue.Add(Ast.Assign(code.Self, arg(selfArgIndex)));
                 if (code.ReceiverClass != null) {
                     // An inlined attribute accessor resolved against this class.
                     prologue.Add(Ast.IfThen(
@@ -300,10 +314,18 @@ namespace IronRuby.Runtime.Jit {
 
             prologue.Add(run);
 
-            var lambda = Ast.Lambda<Func<object[], object>>(
+            Type delegateType;
+            switch (parameters.Length) {
+                case 1: delegateType = (directArity > 0) ? typeof(Func<object, object>) : typeof(Func<object[], object>); break;
+                case 2: delegateType = typeof(Func<object, object, object>); break;
+                case 3: delegateType = typeof(Func<object, object, object, object>); break;
+                case 4: delegateType = typeof(Func<object, object, object, object, object>); break;
+                default: return null;
+            }
+            var lambda = Ast.Lambda(delegateType,
                 Ast.Label(exit, Ast.Block(typeof(object), locals, prologue)),
                 "osrjit$" + loop.Location.Start.Line,
-                new[] { argsParameter }
+                parameters
             );
 
             try {
