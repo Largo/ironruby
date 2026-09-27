@@ -102,10 +102,11 @@ namespace IronRuby.Builtins {
 
             if (_tzPattern == null) {
                 // std offset [dst [offset] [,start[/time],end[/time]]]; we require the offset
+                // a name is three or more letters, or anything in angle brackets: "<+0330>-3:30"
                 _tzPattern = new Regex(@"^\s*
-                    (?<std>[^-+:,0-9\0]{3,})
+                    (<(?<std>[^>]+)>|(?<std>[^-+:,0-9\0<]{3,}))
                     (?<sign>[+-]?)(?<sh>[0-9]{1,2})((:(?<sm>[0-9]{1,2}))?(:(?<ss>[0-9]{1,2}))?)?
-                    (?<dst>[A-Za-z]{3,})?
+                    (<(?<dst>[^>]+)>|(?<dst>[A-Za-z]{3,}))?
                     (?<doff>[+-]?[0-9]{1,2}(:[0-9]{1,2}){0,2})?
                     (,(?<start>[^,]+),(?<end>[^,]+))?
                     ",

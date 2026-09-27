@@ -192,10 +192,34 @@ namespace IronRuby.Builtins {
         private readonly string[]/*!*/ _abbreviations;
         private readonly int _defaultType;
 
+        // The POSIX rule that takes over after the last transition - the footer of a version 2+
+        // file, or a TZ string itself. Null when the zone has no daylight saving time from then on.
+        private readonly PosixRule _rule;
+        private readonly int _ruleStdType, _ruleDstType;
+
         private static readonly Dictionary<string, TzFile> _cache = new Dictionary<string, TzFile>();
         private static readonly object _cacheLock = new object();
 
-        private TzFile(long[]/*!*/ transitions, byte[]/*!*/ typeIndex, int[]/*!*/ offsets, bool[]/*!*/ isDst, string[]/*!*/ abbreviations) {
+        private TzFile(long[]/*!*/ transitions, byte[]/*!*/ typeIndex, int[]/*!*/ offsets, bool[]/*!*/ isDst, string[]/*!*/ abbreviations)
+            : this(transitions, typeIndex, offsets, isDst, abbreviations, null) {
+        }
+
+        private TzFile(long[]/*!*/ transitions, byte[]/*!*/ typeIndex, int[]/*!*/ offsets, bool[]/*!*/ isDst, string[]/*!*/ abbreviations,
+            PosixRule rule) {
+
+            if (rule != null) {
+                // the rule's two local time types go at the end of the table
+                int n = offsets.Length;
+                Array.Resize(ref offsets, n + 2);
+                Array.Resize(ref isDst, n + 2);
+                Array.Resize(ref abbreviations, n + 2);
+                offsets[n] = rule.StdOffset; isDst[n] = false; abbreviations[n] = rule.StdName;
+                offsets[n + 1] = rule.DstOffset; isDst[n + 1] = true; abbreviations[n + 1] = rule.DstName;
+                _rule = rule;
+                _ruleStdType = n;
+                _ruleDstType = n + 1;
+            }
+
             _transitions = transitions;
             _typeIndex = typeIndex;
             _offsets = offsets;
@@ -271,23 +295,150 @@ namespace IronRuby.Builtins {
                 endRule = "M11.1.0";
             }
 
-            var transitions = new List<long>();
-            var types = new List<byte>();
-            for (int year = 1900; year <= 2200; year++) {
-                // the start is given in standard time, the end in daylight saving time
-                long start = PosixRuleDay(startRule, year) - stdOffset;
-                long end = PosixRuleDay(endRule, year) - dstOffset;
-                if (start < end) {
-                    transitions.Add(start); types.Add(1);
-                    transitions.Add(end); types.Add(0);
-                } else {
-                    transitions.Add(end); types.Add(0);
-                    transitions.Add(start); types.Add(1);
-                }
+            // Evaluated for whatever year is asked about, rather than precomputed for a range of them;
+            // a malformed rule still fails here, where the caller expects it to.
+            PosixRuleDay(startRule, 2000);
+            PosixRuleDay(endRule, 2000);
+            var rule = new PosixRule(stdName, stdOffset, dstName, dstOffset, startRule, endRule);
+            return new TzFile(new long[0], new byte[0], new[] { stdOffset }, new[] { false }, new[] { stdName }, rule);
+        }
+
+        /// <summary>
+        /// A POSIX TZ rule with daylight saving time: "CET-1CEST,M3.5.0,M10.5.0/3". The start is
+        /// given in standard time, the end in daylight saving time. Offsets are seconds east of UTC.
+        /// </summary>
+        internal sealed class PosixRule {
+            internal readonly string/*!*/ StdName, DstName;
+            internal readonly int StdOffset, DstOffset;
+            private readonly string/*!*/ _start, _end;
+
+            internal PosixRule(string/*!*/ stdName, int stdOffset, string/*!*/ dstName, int dstOffset, string/*!*/ start, string/*!*/ end) {
+                StdName = stdName;
+                StdOffset = stdOffset;
+                DstName = dstName;
+                DstOffset = dstOffset;
+                _start = start;
+                _end = end;
             }
 
-            return new TzFile(transitions.ToArray(), types.ToArray(), new[] { stdOffset, dstOffset },
-                new[] { false, true }, new[] { stdName, dstName });
+            // The Gregorian calendar, weekdays included, repeats every 400 years (146097 days,
+            // exactly 20871 weeks), so any year's transitions are those of one in 2000..2399 moved
+            // by whole cycles - DateTime, which PosixRuleDay works with, stops at 9999.
+            private const long CycleSeconds = 146097L * 86400L;
+
+            private long Transition(string/*!*/ rule, long year, int offset) {
+                long cycles = RubyTime.FloorDiv(year - 2000, 400);
+                int reduced = (int)(year - cycles * 400);
+                return PosixRuleDay(rule, reduced) - offset + cycles * CycleSeconds;
+            }
+
+            /// <summary>Whether daylight saving time is in force at the instant.</summary>
+            internal bool IsDst(long unixSeconds) {
+                long days = RubyTime.FloorDiv(unixSeconds + StdOffset, 86400);
+                long year;
+                int month, day;
+                RubyTime.CivilFromDays(days, out year, out month, out day);
+
+                // MRI (guess_local_offset) takes no daylight saving time into account before
+                // 1916, the first year anywhere had it.
+                if (year < 1916) {
+                    return false;
+                }
+
+                // The last transition at or before the instant decides; one of the years either
+                // side of it has one.
+                long best = Int64.MinValue;
+                bool dst = false;
+                for (long y = year - 1; y <= year + 1; y++) {
+                    long start = Transition(_start, y, StdOffset);
+                    long end = Transition(_end, y, DstOffset);
+                    if (start <= unixSeconds && start > best) {
+                        best = start;
+                        dst = true;
+                    }
+                    if (end <= unixSeconds && end > best) {
+                        best = end;
+                        dst = false;
+                    }
+                }
+                return dst;
+            }
+        }
+
+        /// <summary>
+        /// Parses a TZ string such as a version 2+ zoneinfo file's footer: "CET-1CEST,M3.5.0,M10.5.0/3",
+        /// "<+1030>-10:30<+11>-11,M10.1.0,M4.1.0". Returns null for one without daylight saving time
+        /// (the last transition's type then holds for good) or one that cannot be read.
+        /// </summary>
+        internal static PosixRule TryParsePosixRule(string/*!*/ tz) {
+            try {
+                int i = 0;
+                string stdName = ReadPosixName(tz, ref i);
+                int? stdValue = ReadPosixOffset(tz, ref i);
+                if (stdName == null || stdValue == null || i >= tz.Length) {
+                    return null;
+                }
+
+                string dstName = ReadPosixName(tz, ref i);
+                if (dstName == null) {
+                    return null;
+                }
+                int stdOffset = -stdValue.Value;
+                int? dstValue = ReadPosixOffset(tz, ref i);
+                int dstOffset = (dstValue != null) ? -dstValue.Value : stdOffset + 3600;
+
+                string startRule = "M3.2.0", endRule = "M11.1.0";
+                if (i < tz.Length) {
+                    if (tz[i] != ',') {
+                        return null;
+                    }
+                    string[] rules = tz.Substring(i + 1).Split(',');
+                    if (rules.Length != 2) {
+                        return null;
+                    }
+                    startRule = rules[0];
+                    endRule = rules[1];
+                    PosixRuleDay(startRule, 2000);
+                    PosixRuleDay(endRule, 2000);
+                }
+                return new PosixRule(stdName, stdOffset, dstName, dstOffset, startRule, endRule);
+            } catch (FormatException) {
+            } catch (OverflowException) {
+            } catch (ArgumentException) {
+            } catch (IndexOutOfRangeException) {
+            }
+            return null;
+        }
+
+        private static string ReadPosixName(string/*!*/ tz, ref int i) {
+            int start = i;
+            if (i < tz.Length && tz[i] == '<') {
+                int close = tz.IndexOf('>', i);
+                if (close < 0) {
+                    return null;
+                }
+                i = close + 1;
+                return tz.Substring(start + 1, close - start - 1);
+            }
+            while (i < tz.Length && Char.IsLetter(tz[i])) {
+                i++;
+            }
+            return (i - start >= 3) ? tz.Substring(start, i - start) : null;
+        }
+
+        private static int? ReadPosixOffset(string/*!*/ tz, ref int i) {
+            int start = i;
+            if (i < tz.Length && (tz[i] == '+' || tz[i] == '-')) {
+                i++;
+            }
+            while (i < tz.Length && (Char.IsDigit(tz[i]) || tz[i] == ':')) {
+                i++;
+            }
+            if (i == start || !Char.IsDigit(tz[i - 1])) {
+                i = start;
+                return null;
+            }
+            return ParsePosixTime(tz.Substring(start, i - start));
         }
 
         /// <summary>
@@ -387,13 +538,25 @@ namespace IronRuby.Builtins {
                 typeCount = ReadInt32(data, pos); pos += 4;
                 charCount = ReadInt32(data, pos); pos += 4;
 
-                return ParseBlock(data, pos, timeCount, typeCount, charCount, true);
+                // The footer after the 64-bit block is the POSIX TZ string for every time after the
+                // last transition. The table stops in 2037 (and a "slim" file stops at the zone's
+                // last rule change), so without it daylight saving time ended there for good.
+                PosixRule rule = null;
+                long footer = (long)pos + (long)timeCount * 9 + (long)typeCount * 6 + charCount + (long)leapCount * 12 + isStdCount + isUtcCount;
+                if (footer < data.Length && data[footer] == '\n') {
+                    int end = Array.IndexOf(data, (byte)'\n', (int)footer + 1);
+                    if (end > footer + 1) {
+                        rule = TryParsePosixRule(System.Text.Encoding.ASCII.GetString(data, (int)footer + 1, end - (int)footer - 1));
+                    }
+                }
+
+                return ParseBlock(data, pos, timeCount, typeCount, charCount, true, rule);
             }
 
-            return ParseBlock(data, pos, timeCount, typeCount, charCount, false);
+            return ParseBlock(data, pos, timeCount, typeCount, charCount, false, null);
         }
 
-        private static TzFile ParseBlock(byte[]/*!*/ data, int pos, int timeCount, int typeCount, int charCount, bool wide) {
+        private static TzFile ParseBlock(byte[]/*!*/ data, int pos, int timeCount, int typeCount, int charCount, bool wide, PosixRule rule) {
             if (timeCount < 0 || typeCount <= 0 || charCount < 0) {
                 return null;
             }
@@ -436,10 +599,14 @@ namespace IronRuby.Builtins {
                 abbreviations[i] = (end < 0) ? chars.Substring(start) : chars.Substring(start, end - start);
             }
 
-            return new TzFile(transitions, typeIndex, offsets, isDst, abbreviations);
+            return new TzFile(transitions, typeIndex, offsets, isDst, abbreviations, rule);
         }
 
         private int FindType(long unixSeconds) {
+            if (_rule != null && (_transitions.Length == 0 || unixSeconds >= _transitions[_transitions.Length - 1])) {
+                return _rule.IsDst(unixSeconds) ? _ruleDstType : _ruleStdType;
+            }
+
             if (_transitions.Length == 0 || unixSeconds < _transitions[0]) {
                 return _defaultType;
             }
