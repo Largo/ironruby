@@ -221,7 +221,7 @@ namespace IronRuby.Runtime.Jit {
         }
 
         public static double DivDouble(double a, double b) {
-            return a / b;
+            return RubyUtils.DivideFloat(a, b);
         }
 
         /// <summary>Ruby Float#% takes the sign of the divisor (IEEE remainder does not).</summary>

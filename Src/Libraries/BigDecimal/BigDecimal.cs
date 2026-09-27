@@ -397,6 +397,9 @@ namespace IronRuby.StandardLibrary.BigDecimal {
                 if (BigDecimal.IsNegativeZero(x)) {
                     return -0.0;
                 }
+                if (BigDecimal.IsNaN(x)) {
+                    return IronRuby.Runtime.RubyUtils.NaN;
+                }
                 return Double.Parse(x.ToString(0, "", true), CultureInfo.InvariantCulture);
             } catch (OverflowException) {
                 return Double.PositiveInfinity;

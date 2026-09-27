@@ -233,7 +233,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("quo")]
         public static double Quotient(long self, long other) {
-            return (double)self / (double)other;
+            return RubyUtils.DivideFloat((double)self, (double)other);
         }
 
         #endregion

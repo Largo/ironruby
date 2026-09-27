@@ -204,7 +204,7 @@ namespace IronRuby.Builtins {
         /// <returns>Float</returns>
         [RubyMethod("/")]
         public static double Divide(double self, int other) {
-            return self / (double)other;
+            return RubyUtils.DivideFloat(self, (double)other);
         }
 
         /// <summary>
@@ -213,7 +213,7 @@ namespace IronRuby.Builtins {
         /// <returns>Float</returns>
         [RubyMethod("/")]
         public static double Divide(RubyContext/*!*/ context, double self, [NotNull]BigInteger/*!*/ other) {
-            return self / Protocols.ConvertToDouble(context, other);
+            return RubyUtils.DivideFloat(self, Protocols.ConvertToDouble(context, other));
         }
 
         /// <summary>
@@ -222,7 +222,7 @@ namespace IronRuby.Builtins {
         /// <returns>Float</returns>
         [RubyMethod("/")]
         public static double Divide(double self, double other) {
-            return self / other;
+            return RubyUtils.DivideFloat(self, other);
         }
 
         /// <summary>
@@ -405,6 +405,15 @@ namespace IronRuby.Builtins {
         [RubyMethod("magnitude")]
         public static double Abs(double self) {
             return Math.Abs(self);
+        }
+
+        /// <summary>
+        /// Flips the sign. Numeric#-@ computes 0 - self, which is +0.0 for 0.0 where Ruby gives
+        /// -0.0, and keeps the sign of a NaN (-Float::NAN has the sign bit set in MRI).
+        /// </summary>
+        [RubyMethod("-@")]
+        public static double Negate(double self) {
+            return -self;
         }
 
         #endregion

@@ -474,7 +474,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("fdiv", Compatibility = RubyCompatibility.Ruby19)]
         public static double FDiv([NotNull]BigInteger/*!*/ self, double other) {
-            return self.ToFloat64() / other;
+            return RubyUtils.DivideFloat(self.ToFloat64(), other);
         }
 
         /// <summary>
@@ -567,7 +567,7 @@ namespace IronRuby.Builtins {
         /// <returns>Float</returns>
         [RubyMethod("quo")]
         public static double Quotient(int self, int other) {
-            return (double)self / (double)other;
+            return RubyUtils.DivideFloat((double)self, (double)other);
         }
 
         /// <summary>

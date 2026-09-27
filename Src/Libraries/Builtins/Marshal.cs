@@ -1060,7 +1060,7 @@ namespace IronRuby.Builtins {
                     return Double.NegativeInfinity;
                 }
                 if (value.Equals(_nanString)) {
-                    return Double.NaN;
+                    return RubyUtils.NaN;
                 }
 
                 // MRI may append the binary mantissa after a NUL; the decimal prefix is authoritative.

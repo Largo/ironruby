@@ -42,6 +42,30 @@ namespace IronRuby.Runtime {
     using EvalEntryPointDelegate = Func<RubyScope, object, RubyModule, Proc, object>;
 
     public static class RubyUtils {
+        #region Floats
+
+        /// <summary>
+        /// The NaN Ruby makes, MRI's nan(""): the positive quiet NaN, 0x7ff8000000000000. .NET's
+        /// double.NaN is the one an x86 processor makes for 0.0 / 0.0, 0xfff8000000000000 - the
+        /// sign bit is set - and the difference shows in [Float::NAN].pack("G") and in anything
+        /// else that writes out the bits, such as msgpack.
+        /// </summary>
+        public static readonly double NaN = BitConverter.Int64BitsToDouble(0x7ff8000000000000L);
+
+        /// <summary>
+        /// Float division as MRI's double_div_double does it: 0.0 / 0.0 is nan(""), rather than the
+        /// processor's NaN. Everything else - an infinity, or a NaN operand passed through - is what
+        /// the division gives anyway.
+        /// </summary>
+        public static double DivideFloat(double x, double y) {
+            if (y == 0.0 && x == 0.0) {
+                return NaN;
+            }
+            return x / y;
+        }
+
+        #endregion
+
         #region Objects
 
         public static readonly int FalseObjectId = 0;

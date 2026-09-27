@@ -221,7 +221,7 @@ namespace IronRuby.Builtins {
         /// <returns>self / other as Float</returns>
         [RubyMethod("/")]
         public static object DivideOp(BigInteger/*!*/ self, double other) {
-            return self.ToFloat64() / other;
+            return RubyUtils.DivideFloat(self.ToFloat64(), other);
         }
 
         /// <summary>
@@ -264,7 +264,7 @@ namespace IronRuby.Builtins {
         public static double FDiv(BigInteger/*!*/ self, [NotNull]BigInteger/*!*/ other) {
             if (other.IsZero()) {
                 // Dividing by zero answers what a Float would: a signed infinity, or NaN for 0/0.
-                return self.Sign / 0.0;
+                return RubyUtils.DivideFloat(self.Sign, 0.0);
             }
             if (self.IsZero()) {
                 return (other.Sign > 0) ? 0.0 : -0.0;
