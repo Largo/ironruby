@@ -23,7 +23,7 @@ class Ripper
   # needs one token of lookahead is reduced.
   class Token # :nodoc:
     attr_accessor :event, :value, :start, :length, :state, :line, :column,
-                  :significant, :terminator, :position_after
+                  :significant, :terminator, :position_after, :raw_state, :newline_state
 
     def initialize(event, value, start, length, state, line, column, significant)
       @event = event
@@ -53,15 +53,33 @@ class Ripper
       offset = 0
       source.each_line { |line| offset += line.bytesize; @offsets << offset }
       @size = source.bytesize
+      @hint = 0
+      # The end of a source whose last line has no newline is still on it.
+      @open_end = @size > 0 && !source.end_with?("\n")
     end
 
+    # Mostly asked for offsets in order, so the line of the last answer is
+    # tried first.
     def position(offset)
+      if @open_end && offset >= @size
+        line = @offsets.size - 2
+        return [line + @start_line, offset - @offsets[line]]
+      end
+      low = @hint
+      if @offsets[low] <= offset && (low + 1 >= @offsets.size || @offsets[low + 1] > offset)
+        return [low + @start_line, offset - @offsets[low]]
+      end
+      if low + 2 < @offsets.size && @offsets[low + 1] <= offset && @offsets[low + 2] > offset
+        @hint = low + 1
+        return [low + 1 + @start_line, offset - @offsets[low + 1]]
+      end
       low = 0
       high = @offsets.size - 1
       while low < high
         mid = (low + high + 1) / 2
         if @offsets[mid] <= offset then low = mid else high = mid - 1 end
       end
+      @hint = low
       [low + @start_line, offset - @offsets[low]]
     end
 
@@ -268,8 +286,9 @@ class Ripper
 
     # Every token, in the order MRI's lexer reads them - which is the order
     # prism reports them in: a heredoc's body straight after the token that
-    # opens it, ahead of the rest of that line. The lexer states and the
-    # whitespace between tokens are worked out in source order.
+    # opens it, ahead of the rest of that line. The whitespace between tokens
+    # is found in source order; the lexer states are then worked out in the
+    # order the lexer reads the tokens.
     def scan
       raw = Ripper.__lex__(@src)
       eof_end = @src.bytesize
@@ -284,27 +303,29 @@ class Ripper
         newline_types[start] = type if NEWLINES[type]
         entries << [type, start, length, state, index]
       end
-      entries.sort_by! { |_type, start, _length, _state, index| [start, index] }
+      # (integer keys: comparing arrays makes a sort of a big file slow)
+      count = raw.size + 1
+      entries.sort_by! { |_type, start, _length, _state, index| start * count + index }
 
       # [token, key, sub] - key is the prism index of the token the entry
       # belongs to, which puts heredoc bodies where the lexer reads them.
       result = []
       pending = []
-      previous = EXPR_BEG
-      # MRI reports a comment with the lexer state the scanner had reached, which
-      # an ignored newline in between does not change.
-      significant_state = previous
       previous_end = 0
       skip_newline_at = nil
+      comment = nil
 
       entries.each do |type, start, length, state, key|
         event = RIPPER_EVENTS[type]
-        next if start < previous_end
         if skip_newline_at == start && (event == :on_nl || event == :on_ignored_nl)
+          # Part of the comment before it, but still the newline that resets
+          # the lexer state for whatever follows.
           skip_newline_at = nil
           previous_end = start + length
+          comment.newline_state = state
           next
         end
+        next if start < previous_end
 
         value = @src.byteslice(start, length)
         significant = !INSIGNIFICANT[event]
@@ -330,58 +351,80 @@ class Ripper
           value = value[0..line_end] if line_end
         end
 
-        add_spaces(pending, previous_end, start, previous) if start > previous_end
+        add_spaces(pending, previous_end, start) if start > previous_end
         pending.each { |token| result << [token, key, -1] }
         pending.clear
 
-        # MRI scans a regexp's closing delimiter before it moves to EXPR_END, so
-        # the state it reports there is still the one from the token before -
-        # and after an interpolation, the one the interpolation started in.
-        # A heredoc's terminator and a comment are reported with the state that
-        # was current when the scanner reached them.
-        reported =
-          case event
-          when :on_regexp_end then state_before_regexp_end(result, previous)
-          when :on_heredoc_end then previous
-          when :on_comment then significant_state
-          else state
-          end
         if event == :on_words_sep && value.include?("\n")
           # Ripper reports one separator per line of a %w/%i list; the parser
           # sees a single one.
           offset = start
           pieces = value.lines
           pieces.each_with_index do |line, index|
-            token = make_token(event, line, offset, reported, index == pieces.size - 1)
+            token = make_token(event, line, offset, state, index == pieces.size - 1)
             result << [token, key, 0]
             offset += line.bytesize
           end
         else
-          token = make_token(event, value, start, reported, significant)
+          token = make_token(event, value, start, state, significant)
           token.terminator = terminator
           result << [token, key, 0]
+          comment = token if event == :on_comment
         end
-        # A real newline puts MRI's lexer back in EXPR_BEG; an ignored one and a
-        # comment leave the state where the last real token left it.
-        case event
-        when :on_nl then significant_state = EXPR_BEG
-        when :on_ignored_nl, :on_comment then nil
-        else significant_state = state
-        end
-        previous = state
         previous_end = start + length
       end
 
       if previous_end < eof_end
-        add_spaces(pending, previous_end, eof_end, previous)
+        add_spaces(pending, previous_end, eof_end)
         pending.each { |token| result << [token, raw.size, -1] }
       end
 
       order = 0
+      size = result.size + 1
       result.each { |entry| entry << (order += 1) }
-      result.sort_by! { |_token, key, sub, seq| [key, sub, seq] }
+      result.sort_by! { |_token, key, sub, seq| (key * 2 + (sub < 0 ? 0 : 1)) * size + seq }
       result.map! { |token, _key, _sub, _seq| token }
+      report_states(result)
       comments_before_newlines(result)
+    end
+
+    # The lexer state each token is reported with, from prism's state after
+    # each token (raw_state), in the order the lexer reads them. Whitespace is
+    # reported with the state the token before it left. MRI scans a regexp's
+    # closing delimiter before it moves to EXPR_END, so the state it reports
+    # there is still the one from the token before - and after an
+    # interpolation, the one the interpolation started in. A heredoc's
+    # terminator and a comment are reported with the state that was current
+    # when the scanner reached them, which for a comment an ignored newline in
+    # between does not change.
+    def report_states(tokens)
+      previous = EXPR_BEG
+      significant_state = EXPR_BEG
+      tokens.each_with_index do |token, index|
+        raw = token.raw_state
+        token.state =
+          case token.event
+          when :on_sp then previous
+          when :on_regexp_end then state_before_regexp_end(tokens, index, previous)
+          when :on_heredoc_end then previous
+          when :on_comment then significant_state
+          else raw
+          end
+        next if token.event == :on_sp
+        # A real newline puts MRI's lexer back in EXPR_BEG; an ignored one and a
+        # comment leave the state where the last real token left it.
+        case token.event
+        when :on_nl then significant_state = EXPR_BEG
+        when :on_ignored_nl, :on_comment then nil
+        else significant_state = raw
+        end
+        previous = raw
+        if token.event == :on_comment && token.newline_state
+          # ... unless the comment took the newline with it.
+          previous = token.newline_state
+          significant_state = EXPR_BEG if token.significant
+        end
+      end
     end
 
     # MRI's lexer, at the newline that ends a statement, looks ahead for a line
@@ -410,6 +453,15 @@ class Ripper
           next
         end
         final = tokens[last]
+        # Scanned before the newline, they are reported with the lexer state
+        # the newline has not yet reset.
+        before = token.state
+        if token.event != :on_comment
+          previous = index - 1
+          previous -= 1 while previous > 0 && tokens[previous].event == :on_sp
+          before = tokens[previous].raw_state if previous >= 0
+        end
+        ((index + 1)..last).each { |run| tokens[run].state = before }
         if token.event == :on_comment
           token.significant = token.terminator = false
           final.significant = final.terminator = true
@@ -449,30 +501,32 @@ class Ripper
       !beginning && (state & (EXPR_ARG | EXPR_LABELED)) != (EXPR_ARG | EXPR_LABELED)
     end
 
-    def make_token(event, value, start, state, significant)
+    def make_token(event, value, start, raw_state, significant)
       line, column = @map.position(start)
-      Token.new(event, value, start, value.bytesize, state, line, column, significant)
+      token = Token.new(event, value, start, value.bytesize, raw_state, line, column, significant)
+      token.raw_state = raw_state
+      token
     end
 
-    def state_before_regexp_end(result, previous)
-      return previous if result.empty? || result[-1][0].event != :on_embexpr_end
+    def state_before_regexp_end(tokens, at, previous)
+      return previous if at == 0 || tokens[at - 1].event != :on_embexpr_end
       depth = 1
-      index = result.size - 1
+      index = at - 1
       while depth > 0 && index > 0
         index -= 1
-        case result[index][0].event
+        case tokens[index].event
         when :on_embexpr_end then depth += 1
         when :on_embexpr_beg then depth -= 1
         end
       end
-      result[index][0].state
+      tokens[index].state
     end
 
     # Whatever prism skipped between two tokens is whitespace, which Ripper
     # reports as :on_sp. A line continuation is split into up to three of them,
     # as MRI's lexer scans the backslash, the newline and the next line's indent
     # separately.
-    def add_spaces(pending, from, to, state)
+    def add_spaces(pending, from, to, state = EXPR_BEG)
       value = @src.byteslice(from, to - from)
       index = value.index('\\')
       if index

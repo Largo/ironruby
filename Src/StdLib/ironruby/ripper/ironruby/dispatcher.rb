@@ -224,6 +224,20 @@ class Ripper
       @start_idx[offset] or raise Unsupported, "no token at offset #{offset}"
     end
 
+    # A grammar action that sets the lexer state (MRI's SET_LEX_STATE in a
+    # rule): the whitespace, comments and ignored newlines the lexer reads
+    # before its next real token are reported with it.
+    def lex_state_after(offset, state)
+      index = last_index(offset) + 1
+      finish = next_significant(index - 1)
+      # a comment that ends the line is read before the newline it took along
+      finish += 1 if finish < @toks.size && @toks[finish].event == :on_comment
+      while index < finish && index < @toks.size
+        @toks[index].state = state if index >= @cursor
+        index += 1
+      end
+    end
+
     def ev(event, *args)
       @st.lineno, @st.column = @ppos
       @r.__send__(PARSER_METHODS[event], *args)
@@ -234,18 +248,49 @@ class Ripper
     # A source prism cannot parse: its tokens still go out, with a parse error
     # where each syntax error is, but no parser events - MRI's error recovery
     # does not match prism's closely enough for those to mean anything.
+    #
+    # Each error is reported where it is (MRI's parser_yyerror moves the lexer
+    # to the error's location), once the token it is in has been read.
+    #
+    # prism reports every problem it recovers from, often several for one
+    # mistake (a missing `)`, and the missing `end` after it), and puts an
+    # unclosed construct's error at its opening. MRI's parser reports the
+    # first point where the input cannot go on - for anything left open, the
+    # end of the input, which it reports as "unexpected end-of-input" (what irb
+    # looks for to tell unfinished code from wrong code) at the last token it
+    # read. That one error is what is reported here, once its token is read.
     def dispatch_with_errors(errors)
       @st.error = true
-      pending = errors.sort_by { |_message, start, _length| start }
-      @toks.each_index do |index|
+      message, start, length, at_end = first_error(errors)
+      if at_end
+        scan_to(@toks.size)
+        last = @toks.rindex(&:significant)
+        @ppos = last ? position_after(last) : [@map.start_line, 0]
+        @st.token = ''
+      else
+        index = last_index_before(start + [length, 1].max) || @toks.size
         scan_to(index)
-        finish = @toks[index].end_offset
-        while !pending.empty? && pending[0][1] < finish
-          ev(:parse_error, pending.shift[0])
-        end
+        @ppos = @map.position(start)
+        @st.token = @src.byteslice(start, length) || ''
       end
-      pending.each { |message, _start, _length| ev(:parse_error, message) }
+      ev(:parse_error, message)
+      scan_to(@toks.size)
       nil
+    end
+
+    UNCLOSED = /to close|a matching|to end with|meets end of file|end-of-input/
+
+    def first_error(errors)
+      size = @src.bytesize
+      ranked = errors.map do |message, start, length|
+        at_end = start >= size || UNCLOSED.match?(message)
+        [at_end ? size : start, message.include?('unexpected') ? 0 : 1, start, message, length, at_end]
+      end
+      _detected, _preference, start, message, length, at_end = ranked.min_by { |detected, preference, begins| [detected, preference, begins] }
+      if at_end && !message.include?('end-of-input') && !message.include?('end of file')
+        message = "unexpected end-of-input; #{message}"
+      end
+      [message, start, length, at_end]
     end
 
     # ---- magic comments ----------------------------------------------------
@@ -253,8 +298,9 @@ class Ripper
     # MRI's parser_magic_comment: a comment that is nothing but `name: value`
     # pairs (or an emacs -*- line) reports each pair before the comment itself.
     def magic_comments(token)
-      text = token.value.byteslice(1, token.value.bytesize - 1)
-      return if text.bytesize <= 7
+      text = token.value.b
+      return if text.bytesize <= 8 || !text.include?(':')
+      text = text.byteslice(1, text.bytesize - 1)
       indicator = false
       marker = text.index('-*-')
       if marker
@@ -265,7 +311,21 @@ class Ripper
         base = 1 + marker + 3
         text = rest.byteslice(0, closing)
       else
-        base = 1
+        # The common case, and the only one outside an emacs -*- line: the
+        # whole comment is one `name: value`.
+        match = MAGIC_COMMENT.match(text) or return
+        name = match[1].tr('-', '_')
+        value = match[2] || match[3]
+        column = token.column
+        # a known name moves the lexer to its value (the quote, if quoted)
+        if MAGIC_COMMENT_NAMES.include?(name.downcase)
+          column += 1 + (match[2] ? match.begin(2) - 1 : match.begin(3))
+        end
+        @st.lineno = token.line
+        @st.column = column
+        @r.__send__(:on_magic_comment, name.force_encoding(token.value.encoding),
+                    value.force_encoding(token.value.encoding))
+        return
       end
 
       value_column = token.column
@@ -322,6 +382,9 @@ class Ripper
     end
 
     MAGIC_COMMENT_NAMES = %w[coding encoding frozen_string_literal shareable_constant_value warn_indent].freeze
+
+    # name: value, or name: "value", and nothing else.
+    MAGIC_COMMENT = /\A[\s'":;]*([^\s'":;]+)\s*:\s*(?:"((?:\\.|[^"\\])*)"?|([^"\s;]+))\s*\z/n
 
     # ---- helpers -----------------------------------------------------------
 
@@ -810,9 +873,11 @@ class Ripper
         # dsym: tSYMBEG string_contents tSTRING_END { dyna_symbol($2) }
         return dyna_symbol(node, [node])
       end
-      # ssym: tSYMBEG sym { symbol_literal(symbol($2)) }
+      # ssym: tSYMBEG sym { SET_LEX_STATE(EXPR_END); symbol_literal(symbol($2)) }
       tok(opening[0])
-      ev(:symbol_literal, ev(:symbol, tok(node['value_loc'][0])))
+      name = tok(node['value_loc'][0])
+      lex_state_after(loc_end(node['value_loc']), EXPR_END)
+      ev(:symbol_literal, ev(:symbol, name))
     end
 
     def visit_InterpolatedSymbolNode(node)
@@ -829,6 +894,7 @@ class Ripper
       list = ev(:string_content)
       list = string_body(:string_add, list, parts, first, finish)
       scan_to(finish)
+      lex_state_after(@toks[finish].end_offset, EXPR_END)
       ev(:dyna_symbol, list)
     end
 
@@ -1090,6 +1156,8 @@ class Ripper
       forward = given.find { |a| a['type'] == 'ForwardingArgumentsNode' }
       list = leading.empty? ? nil : args(leading)
       tok(forward['start'])
+      # args_forward: tBDOT3 - reduced on the `)` in a call
+      la(node_end(forward))
       value = ev(:args_forward)
       list ? ev(:args_add, list, value) : value
     end
@@ -1949,8 +2017,11 @@ class Ripper
         else
           nil
         end
-      unless block && block['type'] == 'BlockParameterNode' && block['name_loc']
-        # opt_args_tail: none
+      named_block = block && block['type'] == 'BlockParameterNode' && block['name_loc']
+      forward = block.nil? && keyword_rest && keyword_rest['type'] == 'ForwardingParameterNode'
+      unless named_block || forward
+        # opt_args_tail: none - where the list does not end in an args_tail
+        # that completes it (`&blk`, `...`)
         la(node_end(node))
       end
       ev(:params,
@@ -2056,6 +2127,9 @@ class Ripper
     # The terminator in front of `then` is eaten by the rule; one after it
     # opens the body with a void statement.
     def clause_body(statements, keyword, header)
+      # prism gives an `elsif` without `then` the `then` of the `if` it
+      # continues; only one after the condition is its own.
+      keyword = nil if keyword && keyword[0] < node_end(header)
       if keyword
         statements(statements, last_index(loc_end(keyword)), 0)
       else
@@ -2226,6 +2300,8 @@ class Ripper
       end
       first = conditions[0]
       tok(first['in_keyword_loc'][0])
+      # p_in_kwarg: { SET_LEX_STATE(EXPR_BEG|EXPR_LABEL) }
+      lex_state_after(loc_end(first['in_keyword_loc']), EXPR_BEG | EXPR_LABEL)
       pattern = top_pattern(first['pattern'])
       body = clause_body(first['statements'], first['then_keyword_loc'], first['pattern'])
       following = in_clauses(conditions[1..-1], else_node, end_keyword)
@@ -2240,7 +2316,9 @@ class Ripper
 
     def match_expression(node)
       value = arg(node['value'])
-      tok((node['operator_loc'] || node['keyword_loc'])[0])
+      keyword = node['operator_loc'] || node['keyword_loc']
+      tok(keyword[0])
+      lex_state_after(loc_end(keyword), EXPR_BEG | EXPR_LABEL)
       pattern = top_pattern(node['pattern'])
       la(node_end(node['pattern']))
       ev(:case, value, ev(:in, pattern, nil, nil))
@@ -2463,6 +2541,8 @@ class Ripper
         operator = tok(node['operator_loc'][0])
       end
       name = tok(node['name_loc'][0])
+      # defs_head: ... def_name { SET_LEX_STATE(EXPR_ENDFN|EXPR_LABEL) }
+      lex_state_after(loc_end(node['name_loc']), EXPR_ENDFN | EXPR_LABEL) if node['receiver']
 
       params =
         if node['lparen_loc']
@@ -2470,6 +2550,9 @@ class Ripper
           tok(node['lparen_loc'][0])
           inner = parameters(node['parameters'], loc_end(node['lparen_loc']))
           thru(loc_end(node['rparen_loc']))
+          # ... and puts the lexer in EXPR_BEG, which is what the whitespace
+          # and comments after it are reported with.
+          lex_state_after(loc_end(node['rparen_loc']), EXPR_BEG)
           ev(:paren, inner)
         else
           # f_opt_paren_args: none - reduced on the `=`
@@ -2509,7 +2592,15 @@ class Ripper
         thru(loc_end(node['closing_loc']))
         return ev(:paren, value)
       end
-      visit(node)
+      case node['type']
+      when 'InstanceVariableReadNode', 'ClassVariableReadNode', 'GlobalVariableReadNode'
+        # `def @x.y`: nothing else can follow an instance variable there, so
+        # it is reduced without looking at the `.`; `self` could still be the
+        # method's own name (`def self`), and waits.
+        ev(:var_ref, tok(node['start']))
+      else
+        visit(node)
+      end
     end
 
     # primary: k_class cpath superclass bodystmt k_end { class($2, $3, $4) }
@@ -2579,6 +2670,8 @@ class Ripper
     def visit_AliasMethodNode(node)
       tok(node['keyword_loc'][0])
       new_name = fitem(node['new_name'])
+      # keyword_alias fitem { SET_LEX_STATE(EXPR_FNAME|EXPR_FITEM) } fitem
+      lex_state_after(node_end(node['new_name']), EXPR_FNAME | EXPR_FITEM)
       old_name = fitem(node['old_name'])
       ev(:alias, new_name, old_name)
     end
@@ -2593,7 +2686,10 @@ class Ripper
     # fitem: fname { symbol_literal($1) } | symbol
     def fitem(node)
       if node['type'] == 'SymbolNode' && node['opening_loc'].nil?
-        return ev(:symbol_literal, tok(node['value_loc'][0]))
+        name = tok(node['value_loc'][0])
+        # fname: op { SET_LEX_STATE(EXPR_ENDFN) }
+        lex_state_after(loc_end(node['value_loc']), EXPR_ENDFN) if @toks[@start_idx[node['value_loc'][0]]].event == :on_op
+        return ev(:symbol_literal, name)
       end
       visit(node)
     end
@@ -2601,7 +2697,15 @@ class Ripper
     # stmt: keyword_undef undef_list { undef($2) }
     def visit_UndefNode(node)
       tok(node['keyword_loc'][0])
-      names = node['names'].map { |name| fitem(name) }
+      names = node['names'].each_with_index.map do |name, index|
+        if index > 0
+          # undef_list ',' { SET_LEX_STATE(EXPR_FNAME|EXPR_FITEM) } fitem
+          comma = next_significant(last_index(node_end(node['names'][index - 1])))
+          scan_to(comma)
+          lex_state_after(@toks[comma].end_offset, EXPR_FNAME | EXPR_FITEM)
+        end
+        fitem(name)
+      end
       la(node_end(node))
       ev(:undef, names)
     end

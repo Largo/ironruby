@@ -466,14 +466,25 @@ module IronRuby
 
     # The Ruby is not compiled here, so nothing would otherwise notice a broken file
     # until the application ran. Ripper is prism, the same parser IronRuby uses, so a
-    # file that parses here parses there. Ripper cannot be subclassed in IronRuby
-    # (RipperOps is sealed), so this gets the fact of an error but not its line.
+    # file that parses here parses there; a Ripper subclass hears each syntax error
+    # with the line it is on.
     def check_syntax(options, files)
       require "ripper"
-      bad = files.reject { |f| Ripper.sexp(File.read(f), f) }
-      unless bad.empty?
-        raise CompileError, "syntax error in #{bad.join(", ")} " \
-                            "(run `ir #{bad.first}` for the location)"
+      checker = Class.new(Ripper) do
+        attr_reader :errors
+
+        def on_parse_error(message)
+          (@errors ||= []) << "#{filename}:#{lineno}: #{message}"
+        end
+        alias_method :compile_error, :on_parse_error
+      end
+      errors = files.flat_map do |file|
+        parser = checker.new(File.read(file), file)
+        parser.parse
+        parser.errors || []
+      end
+      unless errors.empty?
+        raise CompileError, "syntax error in #{errors.join("; ")}"
       end
       say options, "syntax:      #{files.size} file(s) parse"
     rescue LoadError
