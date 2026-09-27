@@ -18,9 +18,12 @@ class Monitor
     @mon_count = 0
   end
 
+  # The owner is compared by identity (#equal?), which is what the C Monitor
+  # does and is one call rather than #!= dispatching to #==.
+
   # Enters exclusive section, if it is available; answers whether it did.
   def try_enter
-    if @mon_owner != Thread.current
+    unless @mon_owner.equal?(Thread.current)
       return false unless @mon_mutex.try_lock
       @mon_owner = Thread.current
       @mon_count = 0
@@ -31,9 +34,10 @@ class Monitor
 
   # Enters exclusive section.
   def enter
-    if @mon_owner != Thread.current
+    current = Thread.current
+    unless @mon_owner.equal?(current)
       @mon_mutex.lock
-      @mon_owner = Thread.current
+      @mon_owner = current
       @mon_count = 0
     end
     @mon_count += 1
@@ -42,7 +46,9 @@ class Monitor
 
   # Leaves exclusive section.
   def exit
-    mon_check_owner
+    unless @mon_owner.equal?(Thread.current)
+      raise ThreadError, "current fiber not owner"
+    end
     if @mon_count <= 0
       raise ThreadError, "monitor_exit: count:#{@mon_count}"
     end
@@ -56,12 +62,33 @@ class Monitor
 
   # Enters exclusive section and executes the block. Leaves the exclusive
   # section automatically when the block exits.
+  #
+  # #enter and #exit written out rather than called, as the C Monitor calls its
+  # own functions rather than the methods: a subclass's #enter does not change
+  # what #synchronize does there either. Concurrent::Map takes this lock on every
+  # lookup, so it is worth the two calls.
   def synchronize
-    enter
+    current = Thread.current
+    unless @mon_owner.equal?(current)
+      @mon_mutex.lock
+      @mon_owner = current
+      @mon_count = 0
+    end
+    @mon_count += 1
     begin
       yield
     ensure
-      exit
+      unless @mon_owner.equal?(Thread.current)
+        raise ThreadError, "current fiber not owner"
+      end
+      if @mon_count <= 0
+        raise ThreadError, "monitor_exit: count:#{@mon_count}"
+      end
+      @mon_count -= 1
+      if @mon_count == 0
+        @mon_owner = nil
+        @mon_mutex.unlock
+      end
     end
   end
 
@@ -72,11 +99,11 @@ class Monitor
 
   # Returns true if this monitor is locked by current thread.
   def mon_owned?
-    @mon_mutex.locked? && @mon_owner == Thread.current
+    @mon_mutex.locked? && @mon_owner.equal?(Thread.current)
   end
 
   def mon_check_owner
-    unless @mon_owner == Thread.current
+    unless @mon_owner.equal?(Thread.current)
       raise ThreadError, "current fiber not owner"
     end
     nil

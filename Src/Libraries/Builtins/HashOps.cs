@@ -195,7 +195,10 @@ namespace IronRuby.Builtins {
         public static Hash/*!*/ InitializeCopy(RubyContext/*!*/ context, Hash/*!*/ self, [NotNull]Hash/*!*/ source) {
             self.DefaultProc = source.DefaultProc;
             self.DefaultValue = source.DefaultValue;
-            IDictionaryOps.ReplaceData(self, source);
+            // a straight copy of the entries when the two hash keys alike - nothing is rehashed:
+            if (!self.TryCopyEntriesFrom(source)) {
+                IDictionaryOps.ReplaceData(self, source);
+            }
             return self;
         }
 
@@ -237,6 +240,54 @@ namespace IronRuby.Builtins {
         [RubyMethod("hash")]
         public static int GetHashCode(UnaryOpStorage/*!*/ hashStorage, ConversionStorage<IntegerValue>/*!*/ toInt, Hash/*!*/ self) {
             return StructuralHash.GetHashHash(hashStorage, toInt, self);
+        }
+
+        // The pairs of hashes being compared by #eql? on this thread.
+        [ThreadStatic]
+        private static List<KeyValuePair<Hash, Hash>> _eqlPairs;
+
+        /// <summary>
+        /// Same size, and every key found in the other hash - by the other hash's own lookup - with
+        /// a value that is #eql? to this one's. A pair of hashes already being compared counts as
+        /// equal, so that mutually recursive hashes terminate. Two non-empty hashes that differ in
+        /// compare_by_identity are never equal (rb_hash_eql).
+        /// </summary>
+        [RubyMethod("eql?")]
+        public static bool Eql(BinaryOpStorage/*!*/ eqlStorage, Hash/*!*/ self, object other) {
+            if (ReferenceEquals(self, other)) {
+                return true;
+            }
+            Hash otherHash = other as Hash;
+            if (otherHash == null || self.Count != otherHash.Count) {
+                return false;
+            }
+            if (self.Count != 0 && self.ComparesByIdentity != otherHash.ComparesByIdentity) {
+                return false;
+            }
+
+            var pairs = _eqlPairs ?? (_eqlPairs = new List<KeyValuePair<Hash, Hash>>());
+            foreach (var pair in pairs) {
+                if (ReferenceEquals(pair.Key, self) && ReferenceEquals(pair.Value, otherHash)) {
+                    return true;
+                }
+            }
+
+            pairs.Add(new KeyValuePair<Hash, Hash>(self, otherHash));
+            try {
+                var site = eqlStorage.GetCallSite("eql?");
+                // a copy: #eql? on a value may change either hash
+                var entries = new KeyValuePair<object, object>[self.Count];
+                ((ICollection<KeyValuePair<object, object>>)self).CopyTo(entries, 0);
+                foreach (var entry in entries) {
+                    object value;
+                    if (!otherHash.TryGetValue(entry.Key, out value) || !RubyOps.IsTrue(site.Target(site, entry.Value, value))) {
+                        return false;
+                    }
+                }
+                return true;
+            } finally {
+                pairs.RemoveAt(pairs.Count - 1);
+            }
         }
 
         [RubyMethod("[]")]

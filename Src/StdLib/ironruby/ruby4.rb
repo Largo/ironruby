@@ -2107,40 +2107,6 @@ class File::Stat
   end unless method_defined?(:world_readable?)
 end
 
-class Array
-  # 1.9 added the count form of shift; the bundled core only has the no-arg one
-  unless (begin; [1].shift(1); true; rescue ArgumentError; false; end)
-    alias_method :shift_without_count, :shift
-
-    def shift(*args)
-      if args.size > 1
-        raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)"
-      end
-      return shift_without_count if args.empty?
-
-      # nil is an argument here, not the absence of one, and an object that is
-      # not an Integer is asked for one exactly once - #self[0, count] would ask
-      # again - before the count is checked for being negative.
-      count = args[0]
-      unless count.is_a?(Integer)
-        unless count.respond_to?(:to_int)
-          raise TypeError, "no implicit conversion of #{count.nil? ? 'nil' : count.class} into Integer"
-        end
-        count = count.to_int
-        unless count.is_a?(Integer)
-          raise TypeError, "can't convert #{args[0].class} into Integer (#{args[0].class}#to_int gives #{__ir_conversion_result_name__(count)})"
-        end
-      end
-      raise ArgumentError, "negative array size" if count < 0
-
-      __array_check_frozen__
-      taken = self[0, count] || []
-      self[0, count] = []
-      taken
-    end
-  end
-end
-
 # --------------------------------------------------------------------------
 # Module reflection: the `inherit` flag added in 1.9
 # --------------------------------------------------------------------------
@@ -10586,22 +10552,14 @@ end
 end
 
 class Random
-  # Real entropy from the OS. /dev/urandom is the same source MRI uses on Unix.
-  # Windows has no such file - and reading one that does not exist is how
-  # Tempfile, Dir.mktmpdir, SecureRandom and net/http all used to die there - so
-  # off Unix this goes to .NET's CSPRNG instead. System.Security.Cryptography is
-  # not one of the assemblies the host pre-references, hence the load_assembly.
+  # Real entropy from the OS: .NET's CSPRNG, which is getrandom(2) or /dev/urandom on
+  # Unix - the source MRI uses - and BCryptGenRandom on Windows, which has no such
+  # file (reading one that does not exist is how Tempfile, Dir.mktmpdir, SecureRandom
+  # and net/http all used to die there). Opening /dev/urandom for every call made a
+  # SecureRandom token cost a file open, a read and a close.
   unless respond_to?(:urandom)
-    if ::File.exist?("/dev/urandom")
-      def self.urandom(count)
-        File.open("/dev/urandom", "rb") { |f| f.read(count) }
-      end
-    else
-      load_assembly "System.Security.Cryptography"
-      def self.urandom(count)
-        count = ::Kernel.Integer(count)
-        ::System::Security::Cryptography::RandomNumberGenerator.get_bytes(count).to_a.pack("C*")
-      end
+    def self.urandom(count)
+      __ir_urandom__(count)
     end
   end
 end
@@ -12676,28 +12634,7 @@ class Hash
     result
   end
 
-  # Hash#eql? (and the value comparison Hash#== performs) - compares sizes,
-  # then looks each key up with eql?/hash semantics and compares values with
-  # #eql?. Pairs already on the comparison stack count as equal so that
-  # mutually recursive hashes terminate.
-  def eql?(other)
-    return true if equal?(other)
-    return false unless other.is_a?(Hash)
-    return false if size != other.size
-    pairs = (Thread.current[:__hash_eql_pairs__] ||= [])
-    entry = [object_id, other.object_id]
-    return true if pairs.include?(entry)
-    pairs.push(entry)
-    begin
-      each do |k, v|
-        return false unless other.key?(k)
-        return false unless v.eql?(other[k])
-      end
-      true
-    ensure
-      pairs.pop
-    end
-  end
+  # (Hash#eql? is the runtime's: HashOps.Eql.)
 end
 
 # Array#hash and Hash#hash are the runtime's (StructuralHash): an Array folds its

@@ -541,6 +541,30 @@ namespace IronRuby.Builtins {
             return false;
         }
 
+        /// <summary>
+        /// Makes this hash's entries a copy of <paramref name="source"/>'s, in the same order, reusing
+        /// the hash codes stored with them - no key is asked for #hash again, as MRI's st_copy does
+        /// for Hash#dup. Only when both hashes compare keys the same way; otherwise answers false and
+        /// changes nothing.
+        /// </summary>
+        public bool TryCopyEntriesFrom(Hash/*!*/ source) {
+            if (!ReferenceEquals(_comparer, source._comparer)) {
+                return false;
+            }
+            if (source._liveCount == 0 || source._entries == null) {
+                Clear();
+                return true;
+            }
+            _entries = (Entry[])source._entries.Clone();
+            _buckets = (int[])source._buckets.Clone();
+            _fastModMultiplier = source._fastModMultiplier;
+            _count = source._count;
+            _liveCount = source._liveCount;
+            _start = source._start;
+            _version++;
+            return true;
+        }
+
         public void Clear() {
             if (_count > 0) {
                 Array.Clear(_buckets, 0, _buckets.Length);

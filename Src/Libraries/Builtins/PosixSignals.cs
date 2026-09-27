@@ -372,6 +372,13 @@ namespace IronRuby.Builtins {
                 return;
             }
 
+            // Every Mutex#lock is a safe point, so this runs often and nearly always finds nothing:
+            // look without the lock first. A signal enqueued just after this read is not lost - the
+            // next safe point sees it (Enqueue also asks for one).
+            if (_pending.Count == 0) {
+                return;
+            }
+
             while (true) {
                 int signal;
                 lock (_handlers) {

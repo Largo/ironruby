@@ -157,6 +157,12 @@ namespace IronRuby.Builtins {
                 return;
             }
 
+            // A safe point runs this on every Mutex#lock: look without the lock first. A finalizer
+            // parked just after this read waits for the next safe point.
+            if (_pending.Count == 0) {
+                return;
+            }
+
             _draining = true;
             try {
                 while (true) {

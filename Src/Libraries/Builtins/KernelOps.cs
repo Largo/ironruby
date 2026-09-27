@@ -1003,6 +1003,22 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// Random.urandom (the prelude's): count bytes from the operating system's CSPRNG - getrandom
+        /// or /dev/urandom on Unix, BCryptGenRandom on Windows - as a binary String. SecureRandom
+        /// comes here for every token, and opening /dev/urandom afresh for each was a few percent
+        /// of a Rails request.
+        /// </summary>
+        [RubyMethod("__ir_urandom__", RubyMethodAttributes.PrivateInstance)]
+        public static MutableString/*!*/ GetRandomBytes(object self, [DefaultProtocol]int count) {
+            if (count < 0) {
+                throw RubyExceptions.CreateArgumentError("negative string size (or size too big)");
+            }
+            byte[] bytes = new byte[count];
+            System.Security.Cryptography.RandomNumberGenerator.Fill(bytes);
+            return MutableString.CreateBinary(bytes);
+        }
+
+        /// <summary>
         /// ARGF#gets and #readline (argf.rb) are aliases of these, so that the line read lands in
         /// the $_ of the code that called them, as MRI's C implementation does; the reading
         /// itself is the prelude's __ir_gets__ / __ir_readline__.

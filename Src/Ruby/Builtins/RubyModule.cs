@@ -2940,6 +2940,15 @@ namespace IronRuby.Builtins {
 
         // thread-safe:
         public bool HasAncestor(RubyModule/*!*/ module) {
+            // A class can be neither included nor prepended, so it is an ancestor only through the
+            // superclass chain, which never changes: no lock, no walk through the mixins. This is
+            // every is_a?/kind_of?/Class#=== against a class, and a Rails object has a hundred mixins.
+            RubyClass targetClass = module as RubyClass;
+            if (targetClass != null) {
+                RubyClass cls = this as RubyClass;
+                return cls != null && cls.IsSubclassOf(targetClass);
+            }
+
             using (Context.ClassHierarchyLocker()) {
                 return HasAncestorNoLock(module);
             }
@@ -2947,7 +2956,36 @@ namespace IronRuby.Builtins {
 
         public bool HasAncestorNoLock(RubyModule/*!*/ module) {
             Context.RequiresClassHierarchyLock();
-            return ForEachAncestor(true, (m) => m == module);
+
+            // ForEachAncestor(true, m => m == module), without a closure per call:
+            RubyClass cls = this as RubyClass;
+            if (cls == null) {
+                return DeclaresAncestorNoLock(module);
+            }
+            for (RubyClass c = cls; c != null; c = c.SuperClass) {
+                if (c.DeclaresAncestorNoLock(module)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // ForEachDeclaredAncestor(m => m == module)
+        private bool DeclaresAncestorNoLock(RubyModule/*!*/ module) {
+            if (ReferenceEquals(this, module)) {
+                return true;
+            }
+            foreach (RubyModule p in _prepends) {
+                if (ReferenceEquals(p, module)) {
+                    return true;
+                }
+            }
+            foreach (RubyModule m in _mixins) {
+                if (ReferenceEquals(m, module)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         // thread-safe:

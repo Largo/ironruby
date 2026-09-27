@@ -2047,6 +2047,21 @@ namespace IronRuby.Builtins {
             return result;
         }
 
+        // A plain Array of the first count elements, which leave the receiver.
+        [RubyMethod("shift")]
+        public static IList/*!*/ Shift(IList/*!*/ self, [DefaultProtocol]int count) {
+            if (count < 0) {
+                throw RubyExceptions.CreateArgumentError("negative array size");
+            }
+            RequireNotFrozen(self);
+            if (count > self.Count) {
+                count = self.Count;
+            }
+            RubyArray result = new RubyArray(self, 0, count);
+            RemoveRange(self, 0, count);
+            return result;
+        }
+
         [RubyMethod("unshift")]
         public static IList/*!*/ Unshift(IList/*!*/ self, object/*!*/ arg) {
             self.Insert(0, arg);

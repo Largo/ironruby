@@ -361,6 +361,27 @@ namespace IronRuby.Builtins {
         /// end
         /// </code>
         /// </summary>
+        /// <summary>
+        /// Symbol#to_proc. A block argument `&:sym' converts through a site that has no scope of its
+        /// own, so its Symbol#to_proc gets the runtime's empty scope - and then the proc depends on
+        /// nothing but the name. That one is made once per name, as MRI makes one per Symbol: a
+        /// `map(&:name)' in a loop neither builds a proc nor a new call site on every run, and the site
+        /// keeps the rules it has learnt. Anywhere a refinement could be in play gets a fresh one.
+        /// </summary>
+        public static Proc/*!*/ GetMethodInvoker(RubyScope/*!*/ scope, string/*!*/ methodName) {
+            ContractUtils.RequiresNotNull(scope, "scope");
+            var context = scope.RubyContext;
+            if (!ReferenceEquals(scope, context.EmptyScope) || context.HasRefinements) {
+                return CreateMethodInvoker(scope, methodName);
+            }
+
+            Proc result;
+            if (!context.SymbolProcs.TryGetValue(methodName, out result)) {
+                result = context.SymbolProcs.GetOrAdd(methodName, CreateMethodInvoker(scope, methodName));
+            }
+            return result;
+        }
+
         public static Proc/*!*/ CreateMethodInvoker(RubyScope/*!*/ scope, string/*!*/ methodName) {
             ContractUtils.RequiresNotNull(scope, "scope");
 

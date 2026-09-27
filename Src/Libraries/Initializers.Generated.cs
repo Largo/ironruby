@@ -2900,6 +2900,11 @@ namespace IronRuby.Builtins {
                 new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.Hash, System.Object, System.Object>(IronRuby.Builtins.HashOps.SetDefaultValue)
             );
             
+            DefineLibraryMethod(module, "eql?", 0x51, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.BinaryOpStorage, IronRuby.Builtins.Hash, System.Object, System.Boolean>(IronRuby.Builtins.HashOps.Eql)
+            );
+            
             DefineLibraryMethod(module, "hash", 0x51, 
                 0x00000000U, 
                 new Func<IronRuby.Runtime.UnaryOpStorage, IronRuby.Runtime.ConversionStorage<IronRuby.Runtime.IntegerValue>, IronRuby.Builtins.Hash, System.Int32>(IronRuby.Builtins.HashOps.GetHashCode)
@@ -4578,6 +4583,11 @@ namespace IronRuby.Builtins {
             DefineLibraryMethod(module, "__ir_set_hidden_ivar__", 0x52, 
                 0x00000004U, 
                 new Func<IronRuby.Runtime.RubyContext, System.Object, IronRuby.Builtins.RubySymbol, System.Object, System.Object>(IronRuby.Builtins.KernelOps.SetHiddenInstanceVariable)
+            );
+            
+            DefineLibraryMethod(module, "__ir_urandom__", 0x52, 
+                0x00010000U, 
+                new Func<System.Object, System.Int32, IronRuby.Builtins.MutableString>(IronRuby.Builtins.KernelOps.GetRandomBytes)
             );
             
             DefineLibraryMethod(module, "__method__", 0x52, 
@@ -9343,8 +9353,9 @@ namespace IronRuby.Builtins {
             );
             
             DefineLibraryMethod(module, "shift", 0x51, 
-                0x00000000U, 
-                new Func<System.Collections.IList, System.Object>(IronRuby.Builtins.IListOps.Shift)
+                0x00000000U, 0x00010000U, 
+                new Func<System.Collections.IList, System.Object>(IronRuby.Builtins.IListOps.Shift), 
+                new Func<System.Collections.IList, System.Int32, System.Collections.IList>(IronRuby.Builtins.IListOps.Shift)
             );
             
             DefineLibraryMethod(module, "shuffle", 0x51, 

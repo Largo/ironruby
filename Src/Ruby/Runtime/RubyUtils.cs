@@ -1707,6 +1707,11 @@ namespace IronRuby.Runtime {
 
         /// <summary>The exception parked for a thread, left in place. Null when there is none.</summary>
         public static Exception PeekPendingAsyncException(Thread/*!*/ thread) {
+            // Asked at every safe point - every Mutex#lock - and nearly always there is none: look
+            // without the lock first. One parked just after this read is seen at the next safe point.
+            if (_pendingAsyncExceptions.Count == 0) {
+                return null;
+            }
             lock (_pendingAsyncExceptions) {
                 Exception e;
                 return _pendingAsyncExceptions.TryGetValue(thread.ManagedThreadId, out e) ? e : null;

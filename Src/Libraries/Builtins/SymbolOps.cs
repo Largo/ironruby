@@ -173,7 +173,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("to_proc")]
         public static Proc/*!*/ ToProc(RubyScope/*!*/ scope, RubySymbol/*!*/ self) {
-            return Proc.CreateMethodInvoker(scope, self.ToString());
+            return Proc.GetMethodInvoker(scope, self.ToString());
         }
 
         #endregion

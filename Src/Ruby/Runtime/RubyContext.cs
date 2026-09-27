@@ -4462,25 +4462,26 @@ namespace IronRuby.Runtime {
             get { return RubyUtils.GetCallSite(ref _stringConversionSite, ConvertToSAction.Make(this)); }
         }
 
-        private readonly Dictionary<Key<string, RubyCallSignature>, CallSite>/*!*/ _sendSites =
-            new Dictionary<Key<string, RubyCallSignature>, CallSite>();
-
-        private object SendSitesLock { get { return _sendSites; } }
+        // Kernel#send, #public_send and #__send__ look their site up on every call: lock-free to read.
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<(string, RubyCallSignature), CallSite>/*!*/ _sendSites =
+            new System.Collections.Concurrent.ConcurrentDictionary<(string, RubyCallSignature), CallSite>();
 
         public CallSite<TSiteFunc>/*!*/ GetOrCreateSendSite<TSiteFunc>(string/*!*/ methodName, RubyCallSignature callSignature)
             where TSiteFunc : class {
 
-            lock (SendSitesLock) {
-                CallSite site;
-                if (_sendSites.TryGetValue(Key.Create(methodName, callSignature), out site)) {
-                    return (CallSite<TSiteFunc>)site;
-                }
-
-                var newSite = CallSite<TSiteFunc>.Create(RubyCallAction.Make(this, methodName, callSignature));
-                _sendSites.Add(Key.Create(methodName, callSignature), newSite);
-                return newSite;
+            var key = (methodName, callSignature);
+            CallSite site;
+            if (_sendSites.TryGetValue(key, out site)) {
+                return (CallSite<TSiteFunc>)site;
             }
+
+            // a racing thread may make one too; only one is ever handed out
+            return (CallSite<TSiteFunc>)_sendSites.GetOrAdd(key, CallSite<TSiteFunc>.Create(RubyCallAction.Make(this, methodName, callSignature)));
         }
+
+        // Symbol procs made for `&:sym' with no refinement in play, by method name (Proc.GetMethodInvoker).
+        internal readonly System.Collections.Concurrent.ConcurrentDictionary<string, Proc>/*!*/ SymbolProcs =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, Proc>();
 
         public DynamicDelegateCreator/*!*/ DelegateCreator {
             get {
