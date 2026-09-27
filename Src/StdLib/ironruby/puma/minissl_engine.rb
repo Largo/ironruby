@@ -65,7 +65,8 @@ module Puma
 
         unless chain.empty?
           ctx.cert = chain.first
-          ctx.extra_chain_cert = chain[1..]
+          # A lone certificate is completed from the CA file, as OpenSSL does.
+          ctx.extra_chain_cert = chain[1..] if chain.size > 1
         end
         ctx.key = key if key
 

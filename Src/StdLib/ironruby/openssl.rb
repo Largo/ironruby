@@ -563,7 +563,7 @@ module OpenSSL
       # DER of extnValue's contents (a String, or an ASN1Data to encode).
       def initialize(*args)
         if args.size == 1
-          seq = OpenSSL::ASN1.decode(args[0].to_str)
+          seq = OpenSSL::ASN1.decode(args[0].respond_to?(:to_der) ? args[0].to_der : args[0].to_str)
           items = seq.value
           oid = items[0].oid
           critical = items.size == 3 ? items[1].value : false
@@ -786,11 +786,25 @@ module OpenSSL
           end
           __subject_key_identifier(@subject_certificate, "subject", critical)
         when "authorityKeyIdentifier"
-          unless value.split(",").all? { |part| part.strip.start_with?("keyid") }
-            raise ExtensionError, "only authorityKeyIdentifier=keyid is supported"
+          parts = value.split(",").map(&:strip)
+          unless parts.all? { |part| part.start_with?("keyid") || part.start_with?("issuer") }
+            raise ExtensionError, "only authorityKeyIdentifier=keyid[,issuer] is supported"
           end
           ski = __subject_key_identifier(@issuer_certificate, "issuer", false)
-          IronRubyOpenSSL__::X509::X509AuthorityKeyIdentifierExtension.CreateFromSubjectKeyIdentifier(ski)
+          if parts.any? { |part| part.start_with?("issuer") }
+            # keyid plus the issuer's own issuer name and serial number, as OpenSSL writes
+            # "issuer:always".
+            IronRubyOpenSSL__::X509::X509AuthorityKeyIdentifierExtension.Create(
+              IronRubyOpenSSL__.clr_bytes([ski.SubjectKeyIdentifier.to_s].pack("H*")),
+              IronRubyOpenSSL__.dn(@issuer_certificate.issuer),
+              IronRubyOpenSSL__.clr_bytes(IronRubyOpenSSL__.serial_bytes(@issuer_certificate.serial)))
+          else
+            IronRubyOpenSSL__::X509::X509AuthorityKeyIdentifierExtension.CreateFromSubjectKeyIdentifier(ski)
+          end
+        when "nsComment"
+          IronRubyOpenSSL__::X509::X509Extension.new(
+            "2.16.840.1.113730.1.13".to_clr_string,
+            IronRubyOpenSSL__.clr_bytes(OpenSSL::ASN1::IA5String.new(value).to_der), critical)
         else
           raise ExtensionError, "unsupported certificate extension: #{oid}"
         end
@@ -850,27 +864,28 @@ module OpenSSL
       # the signing key into Create.
       def sign(key, digest)
         hash = IronRubyOpenSSL__.hash_algorithm(digest)
-        case key
-        when OpenSSL::PKey::RSA
-          request = IronRubyOpenSSL__::X509::CertificateRequest.new(
-            IronRubyOpenSSL__.dn(@subject),
-            (@public_key || key.public_key).__clr_key,
-            hash,
-            IronRubyOpenSSL__::Crypto::RSASignaturePadding.Pkcs1)
-          generator = IronRubyOpenSSL__::X509::X509SignatureGenerator.CreateForRSA(
-            key.__clr_key, IronRubyOpenSSL__::Crypto::RSASignaturePadding.Pkcs1)
-        when OpenSSL::PKey::EC
-          # The subject's public key is the ECDsa object itself: CertificateRequest
-          # takes a key, not a key pair, and only reads the public half of it.
-          request = IronRubyOpenSSL__::X509::CertificateRequest.new(
-            IronRubyOpenSSL__.dn(@subject),
-            (@public_key || key).__clr_key,
-            hash)
-          generator = IronRubyOpenSSL__::X509::X509SignatureGenerator.CreateForECDsa(key.__clr_key)
-        else
-          raise CertificateError,
-                "only OpenSSL::PKey::RSA and OpenSSL::PKey::EC keys can sign here"
+        # The generator is the issuer's key; the request carries the subject's public key as a
+        # PublicKey, which may be of another type -- an RSA CA signing an EC server
+        # certificate is the usual case.  (An EC key is its own public key: CertificateRequest
+        # reads only the public half.)
+        generator = case key
+          when OpenSSL::PKey::RSA
+            IronRubyOpenSSL__::X509::X509SignatureGenerator.CreateForRSA(
+              key.__clr_key, IronRubyOpenSSL__::Crypto::RSASignaturePadding.Pkcs1)
+          when OpenSSL::PKey::EC
+            IronRubyOpenSSL__::X509::X509SignatureGenerator.CreateForECDsa(key.__clr_key)
+          else
+            raise CertificateError,
+                  "only OpenSSL::PKey::RSA and OpenSSL::PKey::EC keys can sign here"
+          end
+        subject_key = @public_key || key
+        unless subject_key.respond_to?(:__clr_key)
+          raise CertificateError, "the certificate's public key is not a key: #{subject_key.class}"
         end
+        request = IronRubyOpenSSL__::X509::CertificateRequest.new(
+          IronRubyOpenSSL__.dn(@subject),
+          IronRubyOpenSSL__::X509::PublicKey.new(subject_key.__clr_key),
+          hash)
         @extensions.each { |extension| request.CertificateExtensions.Add(extension.__clr) }
         @clr = request.Create(IronRubyOpenSSL__.dn(@issuer), generator,
                               IronRubyOpenSSL__.time(@not_before, "not_before"),
@@ -889,6 +904,26 @@ module OpenSSL
         "-----BEGIN CERTIFICATE-----\n#{body}\n-----END CERTIFICATE-----\n"
       end
       alias_method :to_s, :to_pem
+
+      # OpenSSL's X509_print, in outline: the fields that identify the certificate.
+      def to_text
+        lines = ["Certificate:", "    Data:",
+                 "        Version: #{@version + 1} (0x#{@version.to_s(16)})",
+                 "        Serial Number: #{@serial}",
+                 "        Issuer: #{@issuer.to_s(Name::COMPAT)}",
+                 "        Validity",
+                 "            Not Before: #{@not_before&.utc&.strftime('%b %e %H:%M:%S %Y GMT')}",
+                 "            Not After : #{@not_after&.utc&.strftime('%b %e %H:%M:%S %Y GMT')}",
+                 "        Subject: #{@subject.to_s(Name::COMPAT)}"]
+        unless @extensions.empty?
+          lines << "        X509v3 extensions:"
+          @extensions.each do |ext|
+            lines << "            #{ext.oid}:#{ext.critical? ? ' critical' : ''}"
+            lines << "                #{ext.value}"
+          end
+        end
+        lines.join("\n") + "\n"
+      end
 
       # MRI compares certificates by their encoding (X509_cmp).
       def ==(other)

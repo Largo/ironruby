@@ -35,6 +35,9 @@ module OpenSSL
     []
   end
 
+  # The library in use; here that is the same thing OPENSSL_VERSION describes.
+  OPENSSL_LIBRARY_VERSION = OPENSSL_VERSION unless const_defined?(:OPENSSL_LIBRARY_VERSION, false)
+
   module SSL
     class SSLError < OpenSSLError; end unless const_defined?(:SSLError, false)
 
@@ -521,9 +524,12 @@ module OpenSSL
       # context asking only for them gets no versions, and every handshake fails.
       def __protocol_versions
         disabled = VERSION_OPTIONS__.values.inject(:|)
-        return [] if @min_version.nil? && @max_version.nil? && (@options & disabled) == 0
-        lo = @min_version || OpenSSL::SSL::TLS1_2_VERSION
-        hi = @max_version || OpenSSL::SSL::TLS1_3_VERSION
+        min = @min_version.to_i
+        max = @max_version.to_i
+        return [] if min == 0 && max == 0 && (@options & disabled) == 0
+        # 0, like nil, leaves that end to the library.
+        lo = min == 0 ? OpenSSL::SSL::TLS1_2_VERSION : min
+        hi = max == 0 ? OpenSSL::SSL::TLS1_3_VERSION : max
         allowed = VERSION_OPTIONS__.keys.select do |v|
           v >= lo && v <= hi && (@options & VERSION_OPTIONS__[v]) == 0
         end
@@ -920,6 +926,9 @@ module OpenSSL
         @server = server
         @engine = OpenSSL::SSL::Engine__.new(@io, server)
         ctx = @context
+        # MRI calls renegotiation_cb at the start of every server handshake, the first included;
+        # SslStream allows no renegotiation, so the first is the only one.
+        ctx.renegotiation_cb.call(self) if server && ctx.renegotiation_cb
         hello = if server && (ctx.servername_cb || ctx.alpn_select_cb)
           method(:__hello).to_proc
         end
