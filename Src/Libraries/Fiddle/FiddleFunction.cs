@@ -292,13 +292,25 @@ namespace IronRuby.StandardLibrary.Fiddle {
                         } else if (type == FiddleType.VoidP || type == FiddleType.ConstString) {
                             converted[i] = NativeCall.ToPointerArgument(respondTo, toPtr, toStr, values[i],
                                 type == FiddleType.ConstString, temporaries, pointers);
+                        } else if (NativeStructs.IsStruct(type)) {
+                            // a struct is its bytes: a String, or whatever has an address
+                            object value = values[i];
+                            if (value != null && !(value is MutableString)) {
+                                value = NativeCall.ToPointerArgument(respondTo, toPtr, toStr, value, true, temporaries, pointers);
+                            }
+                            converted[i] = NativeStructs.ToBytes(NativeStructs.Get(type), value);
                         } else {
                             converted[i] = NativeCall.ToLong(values[i]);
                         }
                     }
 
+                    IntPtr target = self._address;
+                    if (self._variadic) {
+                        target = PrepareVariadicDoubles(self, types, converted);
+                    }
+
                     object result;
-                    if (self._saveLastError && !self.PrepareBoundCall(types)) {
+                    if (self._saveLastError && !self.PrepareBoundCall(types, target)) {
                         self._saveLastError = false;
                     }
                     if (self._saveLastError) {
@@ -315,7 +327,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
                                 thunk = self._thunk = NativeCall.GetThunk(types, self._returnType, self._callingConvention);
                             }
                         }
-                        result = thunk(self._address, converted);
+                        result = thunk(target, converted);
                     }
 
                     // The result has to become a Ruby object here, inside the try: a
@@ -344,11 +356,11 @@ namespace IronRuby.StandardLibrary.Fiddle {
             /// callback has no errno to report anyway, so such a Function falls back to
             /// the calli thunk for good.
             /// </summary>
-            private bool PrepareBoundCall(int[]/*!*/ types) {
+            private bool PrepareBoundCall(int[]/*!*/ types, IntPtr target) {
                 // a variadic call's signature is per call, so nothing about it is cached
                 if (_variadic || _errnoThunk == null || _bound == null) {
                     ErrnoThunk thunk = NativeCall.GetErrnoThunk(types, _returnType, _callingConvention);
-                    Delegate bound = Marshal.GetDelegateForFunctionPointer(_address, thunk.DelegateType);
+                    Delegate bound = Marshal.GetDelegateForFunctionPointer(target, thunk.DelegateType);
                     if (!thunk.DelegateType.IsInstanceOfType(bound)) {
                         _errnoThunk = null;
                         _bound = null;
@@ -363,12 +375,8 @@ namespace IronRuby.StandardLibrary.Fiddle {
             /// <summary>
             /// A variadic Function's own type list ends with TYPE_VARIADIC; the arguments
             /// that stand in for the "..." arrive as type/value pairs, so the signature the
-            /// call is actually made with is built here, per call.
-            ///
-            /// A floating-point variadic argument is refused rather than passed.  The System
-            /// V x86-64 ABI has the caller put the number of vector registers used in AL,
-            /// and nothing in a calli emitted for a fixed signature promises to; an integer
-            /// or pointer vararg does not care, a double silently might.
+            /// call is actually made with is built here, per call.  A TYPE_FLOAT vararg is
+            /// promoted to double, as C's default argument promotions require.
             /// </summary>
             private static void SplitVariadic(ConversionStorage<int>/*!*/ fixnumCast, Function/*!*/ self,
                 object[]/*!*/ args, out int[] types, out object[] values) {
@@ -381,6 +389,11 @@ namespace IronRuby.StandardLibrary.Fiddle {
                 }
 
                 int variadicCount = (args.Length - fixedCount) / 2;
+                if (variadicCount > 0 && Variadics.Unavailable) {
+                    throw new NotImplementedError(
+                        "variadic arguments cannot be passed on Apple arm64 by IronRuby: that ABI puts every " +
+                        "one of them on the stack, where a call with a fixed signature puts them in registers");
+                }
                 types = new int[fixedCount + variadicCount];
                 values = new object[fixedCount + variadicCount];
                 for (int i = 0; i < fixedCount; i++) {
@@ -390,12 +403,40 @@ namespace IronRuby.StandardLibrary.Fiddle {
                 for (int i = 0; i < variadicCount; i++) {
                     int type = ToTypeCode(fixnumCast, args[fixedCount + i * 2]);
                     if (NativeCall.IsFloating(type)) {
-                        throw RubyExceptions.CreateArgumentError(
-                            "a floating-point variadic argument cannot be passed reliably on IronRuby");
+                        if (Variadics.Policy == Variadics.FloatPolicy.Unsupported) {
+                            throw new NotImplementedError(String.Format(
+                                "a floating-point variadic argument cannot be passed on {0} by IronRuby",
+                                RuntimeInformation.ProcessArchitecture));
+                        }
+                        type = FiddleType.Double;
                     }
                     types[fixedCount + i] = type;
                     values[fixedCount + i] = args[fixedCount + i * 2 + 1];
                 }
+            }
+
+            /// <summary>
+            /// What a variadic call with doubles among its variadic arguments needs beyond an
+            /// ordinary calli (see FiddleVariadic.cs), and the address to call: on System V
+            /// x86-64 a stub that sets AL first, on Win64 the doubles' bits in integer
+            /// registers.
+            /// </summary>
+            private static IntPtr PrepareVariadicDoubles(Function/*!*/ self, int[]/*!*/ types, object[]/*!*/ converted) {
+                int fixedCount = self._argTypes.Length - 1;
+                bool doubles = false;
+                for (int i = fixedCount; i < types.Length; i++) {
+                    if (NativeCall.IsFloating(types[i])) {
+                        doubles = true;
+                        if (Variadics.Policy == Variadics.FloatPolicy.GeneralRegisters) {
+                            types[i] = FiddleType.LongLong;
+                            converted[i] = BitConverter.DoubleToInt64Bits((double)converted[i]);
+                        }
+                    }
+                }
+                if (doubles && Variadics.Policy == Variadics.FloatPolicy.SetVectorCount) {
+                    return Variadics.SetVectorCountStub(self._address);
+                }
+                return self._address;
             }
 
             #endregion

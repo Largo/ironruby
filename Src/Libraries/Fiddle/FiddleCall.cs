@@ -81,6 +81,9 @@ namespace IronRuby.StandardLibrary.Fiddle {
             /// 4 bytes on Windows, 8 on LP64 Unix.
             /// </summary>
             internal static Type/*!*/ ClrType(int type) {
+                if (NativeStructs.IsStruct(type)) {
+                    return NativeStructs.Get(type).ClrType;
+                }
                 switch (type) {
                     case FiddleType.Void: return typeof(void);
                     case FiddleType.VoidP: return typeof(IntPtr);
@@ -171,7 +174,11 @@ namespace IronRuby.StandardLibrary.Fiddle {
                     il.Emit(OpCodes.Ldarg_1);
                     il.Emit(OpCodes.Ldc_I4, i);
                     il.Emit(OpCodes.Ldelem_Ref);
-                    if (IsFloating(argTypes[i])) {
+                    if (NativeStructs.IsStruct(argTypes[i])) {
+                        // a struct arrives as its bytes (NativeStructs.ToBytes)
+                        il.Emit(OpCodes.Castclass, typeof(byte[]));
+                        EmitLoadStruct(il, native[i]);
+                    } else if (IsFloating(argTypes[i])) {
                         // every floating argument arrives boxed as a Double
                         il.Emit(OpCodes.Unbox_Any, typeof(double));
                         if (native[i] == typeof(float)) {
@@ -239,6 +246,37 @@ namespace IronRuby.StandardLibrary.Fiddle {
                 };
             }
 
+            /// <summary>
+            /// Replaces the byte[] on the stack with the value of <paramref name="structType"/>
+            /// its first bytes hold.
+            /// </summary>
+            internal static void EmitLoadStruct(ILGenerator/*!*/ il, Type/*!*/ structType) {
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Ldelema, typeof(byte));
+                il.Emit(OpCodes.Unaligned, (byte)1);
+                il.Emit(OpCodes.Ldobj, structType);
+            }
+
+            /// <summary>
+            /// Replaces the value of <paramref name="structType"/> on the stack with a new byte[]
+            /// of <paramref name="length"/> bytes holding it.
+            /// </summary>
+            internal static void EmitStoreStruct(ILGenerator/*!*/ il, Type/*!*/ structType, int length) {
+                LocalBuilder value = il.DeclareLocal(structType);
+                LocalBuilder bytes = il.DeclareLocal(typeof(byte[]));
+                il.Emit(OpCodes.Stloc, value);
+                il.Emit(OpCodes.Ldc_I4, length);
+                il.Emit(OpCodes.Newarr, typeof(byte));
+                il.Emit(OpCodes.Stloc, bytes);
+                il.Emit(OpCodes.Ldloc, bytes);
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Ldelema, typeof(byte));
+                il.Emit(OpCodes.Ldloc, value);
+                il.Emit(OpCodes.Unaligned, (byte)1);
+                il.Emit(OpCodes.Stobj, structType);
+                il.Emit(OpCodes.Ldloc, bytes);
+            }
+
             /// <summary>Narrows the Int64 on the stack to the native parameter type.</summary>
             private static void EmitNarrow(ILGenerator/*!*/ il, Type/*!*/ target) {
                 if (target == typeof(IntPtr)) {
@@ -267,6 +305,11 @@ namespace IronRuby.StandardLibrary.Fiddle {
             private static void EmitBoxResult(ILGenerator/*!*/ il, int returnType, Type/*!*/ nativeReturn) {
                 if (nativeReturn == typeof(void)) {
                     il.Emit(OpCodes.Ldnull);
+                    return;
+                }
+                if (NativeStructs.IsStruct(returnType)) {
+                    // a struct comes back as its bytes, which ToRubyResult makes a String of
+                    EmitStoreStruct(il, nativeReturn, NativeStructs.Get(returnType).ClrSize);
                     return;
                 }
                 if (nativeReturn == typeof(float)) {
@@ -457,6 +500,9 @@ namespace IronRuby.StandardLibrary.Fiddle {
             /// TYPE_BOOL, nil for void, an Integer or Float for the rest.
             /// </summary>
             internal static object ToRubyResult(RubyContext/*!*/ context, int returnType, object raw) {
+                if (NativeStructs.IsStruct(returnType)) {
+                    return NativeStructs.ToRuby(NativeStructs.Get(returnType), (byte[])raw);
+                }
                 switch (returnType) {
                     case FiddleType.Void:
                         return null;

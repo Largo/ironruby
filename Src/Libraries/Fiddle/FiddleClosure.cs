@@ -175,15 +175,15 @@ namespace IronRuby.StandardLibrary.Fiddle {
 
             /// <summary>
             /// Called from the emitted trampoline.  Returns the native return value boxed
-            /// the way the trampoline expects it: a Double for the floating types, an Int64
-            /// for everything else, null for void.
+            /// the way the trampoline expects it: a Double for the floating types, a byte[]
+            /// for a struct, an Int64 for everything else (void included, which it drops).
             /// </summary>
             internal static object Dispatch(object closure, object[]/*!*/ args) {
                 var self = (Closure)closure;
                 try {
                     Proc callback = self._callback;
                     if (callback == null) {
-                        return NativeCall.IsFloating(self._returnType) ? (object)0.0 : (object)0L;
+                        return DefaultResult(self._returnType);
                     }
 
                     var rubyArgs = new object[args.Length];
@@ -201,11 +201,28 @@ namespace IronRuby.StandardLibrary.Fiddle {
                     if (self._returnType == FiddleType.VoidP || self._returnType == FiddleType.ConstString) {
                         return (long)ToAddress(result);
                     }
+                    if (NativeStructs.IsStruct(self._returnType)) {
+                        return NativeStructs.ToBytes(NativeStructs.Get(self._returnType), result);
+                    }
                     return NativeCall.ToLong(result);
                 } catch (Exception e) {
                     _pendingCallbackError = e;
-                    return NativeCall.IsFloating(self._returnType) ? (object)0.0 : (object)0L;
+                    return DefaultResult(self._returnType);
                 }
+            }
+
+            /// <summary>
+            /// What C gets back when there is no Ruby answer to give it: zero, in the shape
+            /// the trampoline unboxes for the return type.
+            /// </summary>
+            private static object DefaultResult(int returnType) {
+                if (NativeCall.IsFloating(returnType)) {
+                    return 0.0;
+                }
+                if (NativeStructs.IsStruct(returnType)) {
+                    return new byte[NativeStructs.Get(returnType).ClrSize];
+                }
+                return 0L;
             }
 
             #endregion
@@ -236,7 +253,17 @@ namespace IronRuby.StandardLibrary.Fiddle {
                 }
             }
 
-            private static ModuleBuilder/*!*/ Module {
+            /// <summary>
+            /// Guards <see cref="DynamicModule"/>: a ModuleBuilder is not thread-safe, and
+            /// delegate types and struct types are defined in it from different locks.
+            /// </summary>
+            internal static readonly object ModuleLock = new object();
+
+            /// <summary>
+            /// The collectible dynamic module holding every emitted delegate type and every
+            /// struct value type (FiddleStruct.cs).  Only use it under <see cref="ModuleLock"/>.
+            /// </summary>
+            internal static ModuleBuilder/*!*/ DynamicModule {
                 get {
                     if (_module == null) {
                         var assembly = AssemblyBuilder.DefineDynamicAssembly(
@@ -271,7 +298,10 @@ namespace IronRuby.StandardLibrary.Fiddle {
                     il.Emit(OpCodes.Dup);
                     il.Emit(OpCodes.Ldc_I4, i);
                     il.Emit(OpCodes.Ldarg, i + 1);
-                    if (NativeCall.IsFloating(argTypes[i])) {
+                    if (NativeStructs.IsStruct(argTypes[i])) {
+                        // a struct goes to Ruby as its bytes
+                        NativeCall.EmitStoreStruct(il, native[i], NativeStructs.Get(argTypes[i]).ClrSize);
+                    } else if (NativeCall.IsFloating(argTypes[i])) {
                         if (native[i] == typeof(float)) {
                             il.Emit(OpCodes.Conv_R8);
                         }
@@ -289,6 +319,9 @@ namespace IronRuby.StandardLibrary.Fiddle {
 
                 if (nativeReturn == typeof(void)) {
                     il.Emit(OpCodes.Pop);
+                } else if (NativeStructs.IsStruct(returnType)) {
+                    il.Emit(OpCodes.Castclass, typeof(byte[]));
+                    NativeCall.EmitLoadStruct(il, nativeReturn);
                 } else if (nativeReturn == typeof(double)) {
                     il.Emit(OpCodes.Unbox_Any, typeof(double));
                 } else if (nativeReturn == typeof(float)) {
@@ -338,7 +371,14 @@ namespace IronRuby.StandardLibrary.Fiddle {
             /// </summary>
             internal static Type/*!*/ MakeDelegateType(Type/*!*/ returnType, Type[]/*!*/ parameterTypes,
                 CallingConvention cc, bool setLastError) {
-                TypeBuilder type = Module.DefineType(
+                lock (ModuleLock) {
+                    return DefineDelegateType(returnType, parameterTypes, cc, setLastError);
+                }
+            }
+
+            private static Type/*!*/ DefineDelegateType(Type/*!*/ returnType, Type[]/*!*/ parameterTypes,
+                CallingConvention cc, bool setLastError) {
+                TypeBuilder type = DynamicModule.DefineType(
                     (setLastError ? "FiddleBound" : "FiddleClosure") + Interlocked.Increment(ref _counter).ToString(System.Globalization.CultureInfo.InvariantCulture),
                     TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.Class | TypeAttributes.AnsiClass | TypeAttributes.AutoClass,
                     typeof(MulticastDelegate));

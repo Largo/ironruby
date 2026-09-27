@@ -15795,6 +15795,11 @@ namespace IronRuby.StandardLibrary.Fiddle {
         }
         
         private static void LoadFiddle_Class(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "__struct_type__", 0x21, 
+                0x00020008U, 
+                new Func<IronRuby.Runtime.ConversionStorage<System.Int32>, System.Object, System.Int32, System.Collections.IList, System.Int32>(IronRuby.StandardLibrary.Fiddle.FiddleOps.DefineStructType)
+            );
+            
             DefineLibraryMethod(module, "dlopen", 0x21, 
                 0x00000000U, 
                 new Func<IronRuby.Runtime.RubyContext, System.Object, System.Object, IronRuby.StandardLibrary.Fiddle.FiddleOps.Handle>(IronRuby.StandardLibrary.Fiddle.FiddleOps.DlOpen)
