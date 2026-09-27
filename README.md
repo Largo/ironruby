@@ -209,6 +209,48 @@ Build with `-c Release` and run with `IR_CONFIG=Release ./ir.sh`: the optimized 
 ~1.8x faster than the default Debug build across the whole suite. See
 [`Util/bench/README.md`](Util/bench/README.md).
 
+## Embedding IronRuby in a .NET program
+
+Reference `IronRuby.dll`, `IronRuby.Libraries.dll`, `IronRuby.Prism.dll` (with its `libprism`)
+and the DLR's `Microsoft.Scripting.dll` and `Microsoft.Dynamic.dll`, and that is all:
+
+```csharp
+var engine = IronRuby.Ruby.CreateEngine();
+engine.Execute("puts [1, 2, 3].sum");
+```
+
+The engine parses with prism and has the **whole core library** — what CRuby has without a
+`require` (`ruby --disable-gems`). The part of it written in Ruby (`ruby4.rb`: `Array#sum`,
+`Data`, `Set`, `Integer#ceildiv`, pattern matching's `NoMatchingPatternError`, ...) is loaded
+before the engine's first code runs, and when no standard library is on disk it comes out of
+`IronRuby.Libraries.dll`, which carries a copy: a directory holding nothing but the assemblies
+is a complete deployment. [`Util/embed-test`](Util/embed-test/run.sh) checks that against
+CRuby 4.0.6, in CI.
+
+Where the line is:
+
+| | bare host | host that names a standard library |
+|---|---|---|
+| core classes and methods, `Set`, `Pathname`, `Data`, pattern matching | yes | yes |
+| what the core loads by itself: `Kernel#pp` (pp), `Set#divide` (tsort), `Pathname#mkpath` (fileutils), `Monitor`, `ErrorHighlight` | yes | yes |
+| the standard library proper: `require "json"`, `"yaml"`, `"socket"`, ... | `LoadError` | yes |
+| RubyGems | no | when asked for |
+
+- **A standard library**: `Ruby.CreateEngine(setup => setup.Options["StandardLibrary"] = dir)`,
+  with `dir` laid out like `Src/StdLib` (`ironruby/`, `ruby/4.0/`, ...); `"SearchPaths"` adds
+  other directories to `$LOAD_PATH`. When one of them holds `ruby4.rb` the core library is loaded
+  from there instead — the copy on disk always wins, so an edit to `Src/StdLib/ironruby/ruby4.rb`
+  takes effect — and the choice is made once, so the two copies never mix.
+- **RubyGems** stays off, as CRuby's embedders expect; `setup.Options["RequiredPaths"] =
+  new List<string> { "gem_prelude.rb" }` boots it (from a standard library).
+- **The builtins alone**: `setup.Options["NoPrelude"] = true` (the unit-test driver does this).
+- **Cost**: the core library is 14k lines of Ruby. Loading it takes about 1.9 s of CPU in a
+  Release build — what `ir --disable-gems -e 1` spends on it too — on the engine's first
+  `Execute`, and about 1.5 s for each further engine in the same process.
+
+The embedded files show up under the DLL's own path used as a directory
+(`.../IronRuby.Libraries.dll/ironruby/ruby4.rb`), a path no file on disk can have.
+
 ## Packaging an application (`irubyc`)
 
 `irubyc` is IronRuby's answer to JRuby's `jrubyc`: it turns a Ruby program into a .NET

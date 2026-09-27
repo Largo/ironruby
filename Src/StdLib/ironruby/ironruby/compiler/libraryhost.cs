@@ -76,9 +76,9 @@ namespace IronRuby.Compiled {
             }
             var engine = Ruby.GetEngine(runtime);
 
-            // The prelude is required by the top-level scope of the *main* program, which a
-            // hosted engine never runs: ScriptSource.Execute makes a plain one.  Running an
-            // empty main program boots it once, and everything run afterwards sees it.
+            // An empty main program: it boots the prelude RequiredPaths names now, rather than
+            // in the first Execute (which would load it too), and gives the engine what `ir`'s
+            // main program has - a main object, TOPLEVEL_BINDING.
             engine.CreateScriptSourceFromString("", "<irubyc>", SourceCodeKind.File).ExecuteProgram();
             return engine;
         }

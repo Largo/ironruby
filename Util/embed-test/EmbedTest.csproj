@@ -3,7 +3,7 @@
        calls Ruby.CreateEngine(), nothing else - no LanguageSetup options, no search paths, no
        parser choice, no runtimeconfig switches.  Util/embed-test/run.sh builds it, copies the
        output into an otherwise empty directory and checks that the core library is complete
-       there.  See Util/embed-test/README.txt. -->
+       there; see the comment at the top of run.sh. -->
   <PropertyGroup>
     <TargetFrameworks>$(IronRubyTargetFrameworks)</TargetFrameworks>
     <OutputType>Exe</OutputType>

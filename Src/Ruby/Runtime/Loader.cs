@@ -1312,6 +1312,7 @@ namespace IronRuby.Runtime {
         /// - The first of RequiredPaths, when it is gem_prelude.rb or ruby4.rb. ir's command line puts
         ///   gem_prelude.rb there (it loads ruby4.rb and then RubyGems; ruby4.rb alone under
         ///   --disable-gems), and so do irubyc's hosts. It is also how any host asks for RubyGems.
+        ///   A ruby4.rb named there that is not on disk is taken from IronRuby.Libraries.dll, as below.
         /// - Otherwise ruby4.rb, and never RubyGems: a host embedding IronRuby gets the core, what
         ///   `ruby --disable-gems` has. It comes from $LOAD_PATH when a standard library is there (a
         ///   host run from the source tree, or given "StandardLibrary" or "SearchPaths"), so the copy
@@ -1346,10 +1347,12 @@ namespace IronRuby.Runtime {
 
         private string ChooseCorePrelude() {
             var requirePaths = _context.RubyOptions.RequirePaths;
-            if (requirePaths != null && requirePaths.Count > 0 && IsCorePrelude(requirePaths[0])) {
-                return requirePaths[0];
+            string requested = (requirePaths != null && requirePaths.Count > 0 && IsCorePrelude(requirePaths[0])) ? requirePaths[0] : null;
+            if (requested == "gem_prelude.rb") {
+                // RubyGems lives in the standard library on disk, and so does this file
+                return requested;
             }
-            if (_context.RubyOptions.NoPrelude || RubyContext.UsesLegacyParser) {
+            if (requested == null && (_context.RubyOptions.NoPrelude || RubyContext.UsesLegacyParser)) {
                 return null;
             }
             if (FindFile("ruby4.rb", false, DomainManager.Configuration.GetFileExtensions(_context), false).Count > 0) {
@@ -1357,7 +1360,8 @@ namespace IronRuby.Runtime {
             }
             EmbeddedLibrary library = (_librariesAssembly != null) ? EmbeddedLibrary.Create(_librariesAssembly) : null;
             if (library == null) {
-                return null;
+                // a ruby4.rb the host asked for fails to load as it always has, with a LoadError
+                return requested;
             }
             _embeddedLibrary = library;
             return library.PreludePath;

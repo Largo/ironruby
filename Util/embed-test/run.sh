@@ -99,6 +99,9 @@ check "bare host" "$(printf '%s\n' \
 #    others wait for it.
 check "threads" "$(printf '9\n%.0s' 1 2 3 4 5 6 7 8)" "$(host --threads 8 -e '[1, 2, 3].sum + (1..).first(2).sum')"
 
+# 3b. The same through a ScriptScope the host filled, the other common way in.
+check "scope" "42" "$(host --scope -e 'x + [1].sum')"
+
 # 4. A host that names a standard library, asks for RubyGems, or wants the builtins alone.
 stdlib_probe='
 autoload = Object.autoload?(:Set)

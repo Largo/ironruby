@@ -9,6 +9,7 @@
 //                                 "StandardLibrary" option
 //   EmbedTest --rubygems ...      also boot RubyGems (needs --stdlib): RequiredPaths
 //   EmbedTest --no-prelude ...    ask for the builtins only ("NoPrelude")
+//   EmbedTest --scope ...         run the code in a ScriptScope holding x = 41, and print its value
 //   EmbedTest --threads N ...     run the code on N threads at once, as the engine's first code
 //   EmbedTest --engines N ...     create N engines one after another, each running the code
 //   EmbedTest --time ...          report how long creating each engine and running the code took
@@ -22,7 +23,7 @@ using IronRuby;
 using Microsoft.Scripting.Hosting;
 
 string stdlib = null, code = null;
-bool rubygems = false, noPrelude = false, time = false;
+bool rubygems = false, noPrelude = false, time = false, withScope = false;
 int threads = 0, engines = 1;
 
 for (int i = 0; i < args.Length; i++) {
@@ -30,6 +31,7 @@ for (int i = 0; i < args.Length; i++) {
         case "--stdlib": stdlib = args[++i]; break;
         case "--rubygems": rubygems = true; break;
         case "--no-prelude": noPrelude = true; break;
+        case "--scope": withScope = true; break;
         case "--threads": threads = int.Parse(args[++i]); break;
         case "--engines": engines = int.Parse(args[++i]); break;
         case "--time": time = true; break;
@@ -38,7 +40,7 @@ for (int i = 0; i < args.Length; i++) {
     }
 }
 if (code == null) {
-    Console.Error.WriteLine("usage: EmbedTest [--stdlib DIR] [--rubygems] [--no-prelude] [--threads N] [--engines N] [--time] (FILE | -e CODE)");
+    Console.Error.WriteLine("usage: EmbedTest [--stdlib DIR] [--rubygems] [--no-prelude] [--scope] [--threads N] [--engines N] [--time] (FILE | -e CODE)");
     return 2;
 }
 
@@ -80,6 +82,11 @@ for (int e = 0; e < engines; e++) {
         start.Set();
         foreach (var worker in workers) worker.Join();
         foreach (var result in results) Console.WriteLine(result);
+    } else if (withScope) {
+        // The other common way in: variables handed over in a scope, the result taken back.
+        ScriptScope scope = engine.CreateScope();
+        scope.SetVariable("x", 41);
+        Console.WriteLine(engine.Execute(code, scope));
     } else {
         engine.Execute(code);
     }
