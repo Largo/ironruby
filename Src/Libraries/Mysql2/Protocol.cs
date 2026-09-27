@@ -329,6 +329,9 @@ namespace IronRuby.StandardLibrary.Mysql2 {
         public int Flags;
         public int Decimals;
 
+        /// <summary>The Ruby encoding this column's strings get, once looked up (Result.FieldString).</summary>
+        public object StringEncoding;
+
         public static FieldDefinition/*!*/ Parse(byte[]/*!*/ payload) {
             var r = new PacketReader(payload);
             var f = new FieldDefinition();
@@ -746,13 +749,12 @@ namespace IronRuby.StandardLibrary.Mysql2 {
         }
 
         private MysqlError/*!*/ ServerError(MySqlException/*!*/ e) {
-            // A server that shuts a connection down tells it why first (ER_CONNECTION_KILLED,
-            // ER_CLIENT_INTERACTION_TIMEOUT, ER_SERVER_SHUTDOWN); nothing more can be read after.
-            bool fatal = e.Number == 1927 || e.Number == 4031 || e.Number == 1053;
-            if (fatal) {
-                Break();
-            }
-            return new MysqlError(e.Number, e.SqlState, e.Message, fatal);
+            // A server that shuts a connection down may say why first (ER_CONNECTION_KILLED,
+            // ER_CLIENT_INTERACTION_TIMEOUT, ER_SERVER_SHUTDOWN).  The client library does not
+            // treat that as the end of the connection: it is the next command that finds the
+            // socket gone ("Lost connection to server during query"), and reconnects then when
+            // reconnect is on.  So an error packet never ends the session here either.
+            return new MysqlError(e.Number, e.SqlState, e.Message, false);
         }
 
         /// <summary>libmysqlclient's end_server(): the socket is closed, the session is over.</summary>

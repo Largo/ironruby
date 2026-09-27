@@ -1865,11 +1865,26 @@ namespace IronRuby.Prism {
         }
 
         private Arguments ZSuperArguments(Pm.ParametersNode/*!*/ node, List<Expression> positional) {
-            if (positional == null || node.Keywords.Length == 0) {
+            // The **rest the keywords were bound with, named or not: a method keeps an
+            // anonymous `**` in a hidden local (see BindKeywordsFrom), and a zsuper passes it
+            // on - `def create_table(name, options: x, **) = super` must not lose `id: false`.
+            var keywordRestNode = node.KeywordRest as Pm.KeywordRestParameterNode;
+            string keywordRest = keywordRestNode == null ? null : (keywordRestNode.Name ?? AnonymousKeywordRestName);
+            if (positional == null || (node.Keywords.Length == 0 && keywordRest == null)) {
                 return null;
             }
 
             var span = Span(node);
+            Expression hash;
+            if (node.Keywords.Length == 0) {
+                // `def m(**opts)`: super passes opts as it is now, so a key the method
+                // deleted is not passed on (ActiveModel::Type::ImmutableString#initialize
+                // takes :true and :false out before its zsuper).
+                var result = new List<Expression>(positional);
+                result.Add(new KeywordArgumentSplat(CurrentScope.ResolveOrAddVariable(keywordRest, span)));
+                return new Arguments(result.ToArray());
+            }
+
             var maplets = new List<Maplet>();
             foreach (var keyword in node.Keywords) {
                 string name = keyword is Pm.RequiredKeywordParameterNode required
@@ -1879,11 +1894,11 @@ namespace IronRuby.Prism {
                     CurrentScope.ResolveOrAddVariable(name, span), span));
             }
 
-            Expression hash = new HashConstructor(maplets.ToArray(), span);
-            if (node.KeywordRest is Pm.KeywordRestParameterNode keywordRest && keywordRest.Name != null) {
+            hash = new HashConstructor(maplets.ToArray(), span);
+            if (keywordRest != null) {
                 // MRI orders the forwarded hash rest-first: `def m(b: 1, **rest)` called with
                 // z: 2 supers with {z: 2, b: 1}
-                hash = new MethodCall(CurrentScope.ResolveOrAddVariable(keywordRest.Name, span), "merge",
+                hash = new MethodCall(CurrentScope.ResolveOrAddVariable(keywordRest, span), "merge",
                     new Arguments(hash), span);
             }
 

@@ -284,14 +284,18 @@ namespace IronRuby.StandardLibrary.Mysql2 {
                 if (field.CharsetNr == 0) {
                     return MutableString.CreateBinary(bytes, RubyEncoding.Binary);
                 }
-                string encodingName = Charsets.RubyEncodingForCollation(field.CharsetNr);
-                RubyEncoding encoding = _encoding;
-                if (encodingName != null) {
-                    try {
-                        encoding = Context.GetRubyEncoding(encodingName);
-                    } catch (Exception) {
-                        encoding = _encoding;
+                var encoding = field.StringEncoding as RubyEncoding;
+                if (encoding == null) {
+                    string encodingName = Charsets.RubyEncodingForCollation(field.CharsetNr);
+                    encoding = _encoding;
+                    if (encodingName != null) {
+                        try {
+                            encoding = Context.GetRubyEncoding(encodingName);
+                        } catch (Exception) {
+                            encoding = _encoding;
+                        }
                     }
+                    field.StringEncoding = encoding;
                 }
                 var result = MutableString.CreateBinary(bytes, encoding);
                 RubyEncoding defaultInternal = Context.DefaultInternalEncoding;

@@ -117,6 +117,12 @@ GEMS = {
               ["prism", "prism/"], check: "Prism::VERSION", pinned: true],
   "sqlite3" => ["2.9.6", "SQLite3, on the native library Microsoft.Data.Sqlite carries",
                 ["sqlite3", "sqlite3/"], check: "SQLite3::VERSION", pinned: true],
+  # mysql2's C extension (Mysql2::Client, Result, Statement) is C#
+  # (Src/Libraries/Mysql2), speaking the MySQL protocol over MySqlConnector's
+  # connection; lib/mysql2 is vendored unchanged apart from not loading a
+  # libmysql.dll on Windows.  Mysql2::EM needs eventmachine, which is not here.
+  "mysql2" => ["0.5.7", "MySQL and MariaDB client; mysql2's C extension in C#, over MySqlConnector",
+               ["mysql2", "mysql2/"], check: "Mysql2::VERSION", pinned: true],
   # Not a default gem anywhere else: nokogiri is a C extension over libxml2 and
   # gumbo, and neither compiles here.  It is listed because it is a hard
   # dependency of rails-html-sanitizer -> loofah -> actionview and of

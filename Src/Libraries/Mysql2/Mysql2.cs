@@ -408,7 +408,7 @@ namespace IronRuby.StandardLibrary.Mysql2 {
                     throw MysqlError.Client(ClientError.CommandsOutOfSync, false);
                 }
                 if (!IsConnected) {
-                    if (!_reconnectEnabled || _wire == null && !_initialized) {
+                    if (!_reconnectEnabled || _connectAttributes == null) {
                         throw MysqlError.Client(ClientError.ServerGoneError, true);
                     }
                     Reconnect();
@@ -558,7 +558,17 @@ namespace IronRuby.StandardLibrary.Mysql2 {
 
             /// <summary>One row of the pending result set, or null at its end.</summary>
             internal byte[] ReadRow() {
-                byte[] payload = _wire.Receive();
+                byte[] payload;
+                try {
+                    payload = _wire.Receive();
+                } catch (MysqlError) {
+                    // An error packet in place of a row (an INSERT ... RETURNING whose row fails a
+                    // constraint, a query killed half way) ends the result set; the connection is
+                    // ready for the next command, as libmysqlclient leaves it.
+                    _status = Status.Ready;
+                    _useResult = null;
+                    throw;
+                }
                 if (IsEndOfRows(payload)) {
                     ApplyEndOfRows(payload);
                     _status = Status.Ready;
