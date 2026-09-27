@@ -313,8 +313,8 @@ namespace IronRuby.Builtins {
             if (normalized >= 0 && normalized < itemCount) {
                 return normalized;
             }
-            // MRI reports the normalized index, but we'll report the original one
-            throw RubyExceptions.CreateIndexError("offset {0} too small for struct (size:{1})", index, itemCount);
+            // MRI 4.0 reports the index as given: "offset -5 too small", "offset 5 too large"
+            throw RubyExceptions.CreateIndexError("offset {0} too {1} for struct(size:{2})", index, index < 0 ? "small" : "large", itemCount);
         }
     }
 }

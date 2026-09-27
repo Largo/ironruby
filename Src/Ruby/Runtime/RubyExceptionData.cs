@@ -78,6 +78,26 @@ namespace IronRuby.Runtime {
         // NoMethodError#args: the arguments of the call that found no method (nil if unknown).
         private object _arguments;
 
+#if FEATURE_STACK_TRACE
+        // Compiled frames of _backtrace still waiting for their line, filled in as the exception
+        // passes them on the way to its handler; null once there are none, or it has arrived.
+        [NonSerialized]
+        private CompiledFrameLines _compiledFrameLines;
+#endif
+
+        // The frame of a method the exception was raised on entry to, before the method had a frame
+        // of its own (an arity error): its label, and its file and line - no file for a builtin,
+        // which is reported at its caller's line. The backtrace starts with it.
+        internal string CalleeFrameLabel { get; private set; }
+        internal string CalleeFrameFile { get; private set; }
+        internal int CalleeFrameLine { get; private set; }
+
+        internal void SetCalleeFrame(string/*!*/ label, string file, int line) {
+            CalleeFrameLabel = label;
+            CalleeFrameFile = file;
+            CalleeFrameLine = line;
+        }
+
         [NonSerialized]
         private CallSite<Func<CallSite, RubyContext, Exception, RubyArray, object>> _setBacktraceCallSite;
 
@@ -140,24 +160,66 @@ namespace IronRuby.Runtime {
 #if FEATURE_STACK_TRACE
                 StackTrace catchSiteTrace = RubyStackTraceBuilder.GetClrStackTrace(null,
                     scope.RubyContext.DomainManager.Configuration.DebugMode);
-                _backtrace = new RubyStackTraceBuilder(scope.RubyContext, _exception, catchSiteTrace, scope.InterpretedFrame != null).RubyTrace;
+                var builder = new RubyStackTraceBuilder(scope.RubyContext, _exception, catchSiteTrace, scope.InterpretedFrame != null);
+                _backtrace = builder.RubyTrace;
+                _compiledFrameLines = builder.CompiledFrameLines;
+                if (_compiledFrameLines != null) {
+                    _compiledFrameLines.Complete(scope, _backtrace);
+                }
 #else
                 _backtrace = new RubyArray();
 #endif
                 DynamicSetBacktrace(scope.RubyContext, _backtrace);
             }
+#if FEATURE_STACK_TRACE
+            else if (_compiledFrameLines != null) {
+                // a frame further out, which the exception is passing on its way to a handler
+                _compiledFrameLines.Complete(scope, _backtrace);
+            }
+#endif
         }
 
         /// <summary>
-        /// This is called by the IronRuby runtime to set the backtrace for an exception that has being raised. 
+        /// The exception has reached a handler, or is being raised again: the frames it passes
+        /// from now on are not the ones its backtrace was taken in, so they must not fill in
+        /// the lines of those (see CompiledFrameLines).
+        /// </summary>
+        public void StopCompletingBacktrace() {
+#if FEATURE_STACK_TRACE
+            _compiledFrameLines = null;
+#endif
+        }
+
+        /// <summary>
+        /// This is called by the IronRuby runtime to set the backtrace for an exception that has being raised.
         /// Note that the backtrace may be set directly by user code as well. However, that uses a different code path.
         /// </summary>
         private void DynamicSetBacktrace(RubyContext/*!*/ context, RubyArray backtrace) {
+            // MRI calls #set_backtrace only when it has been redefined (setup_exception's
+            // rb_method_basic_definition_p). The core definition would only store what is stored
+            // already - IronRuby's, in the prelude, would also turn every frame into a
+            // Thread::Backtrace::Location at every raise, which #backtrace_locations does when asked.
+            if (IsCoreSetBacktrace(context)) {
+                return;
+            }
+
             if (_setBacktraceCallSite == null) {
                 Interlocked.CompareExchange(ref _setBacktraceCallSite, CallSite<Func<CallSite, RubyContext, Exception, RubyArray, object>>.
                     Create(RubyCallAction.MakeShared("set_backtrace", RubyCallSignature.WithImplicitSelf(1))), null);
             }
             _setBacktraceCallSite.Target(_setBacktraceCallSite, context, _exception, backtrace);
+        }
+
+        private bool IsCoreSetBacktrace(RubyContext/*!*/ context) {
+            var method = context.ResolveMethod(_visibleException, "set_backtrace", VisibilityContext.AllVisible).Info;
+            if (method == null || method.DeclaringModule != context.ExceptionClass) {
+                return false;
+            }
+            if (method is RubyLibraryMethodInfo) {
+                return true;
+            }
+            var rubyMethod = method as RubyMethodInfo;
+            return rubyMethod != null && rubyMethod.Document != null && RubyStackTraceBuilder.IsInternalFile(rubyMethod.Document.FileName);
         }
 
         /// <summary>
@@ -215,7 +277,7 @@ namespace IronRuby.Runtime {
                             return _message = GetDefaultMessage(immediateClass.NominalClass);
                         }
                     }
-                    _message = MutableString.Create(_visibleException.Message, RubyEncoding.UTF8);
+                    _message = MutableString.Create(GetRubyMessage(_visibleException), RubyEncoding.UTF8);
                 }
                 return _message;
             }
@@ -223,6 +285,24 @@ namespace IronRuby.Runtime {
                 ContractUtils.RequiresNotNull(value, "value"); 
                 _message = value; 
             }
+        }
+
+        private static string _clrDivideByZeroMessage;
+
+        /// <summary>
+        /// The message of an exception the CLR itself raised, in MRI's words where the CLR's
+        /// differ: an Integer division by zero is the CLR's own DivideByZeroException, whose
+        /// "Attempted to divide by zero." MRI spells "divided by 0".
+        /// </summary>
+        private static string/*!*/ GetRubyMessage(Exception/*!*/ exception) {
+            string message = exception.Message;
+            if (exception is DivideByZeroException) {
+                var clrDefault = _clrDivideByZeroMessage ?? (_clrDivideByZeroMessage = new DivideByZeroException().Message);
+                if (message == clrDefault) {
+                    return "divided by 0";
+                }
+            }
+            return message;
         }
 
         public RubyArray Backtrace {
@@ -372,6 +452,9 @@ namespace IronRuby.Runtime {
             
             newInstanceData.Handled = true;
             newInstanceData._backtrace = instanceData._backtrace;
+#if FEATURE_STACK_TRACE
+            newInstanceData._compiledFrameLines = instanceData._compiledFrameLines;
+#endif
             return newException;
         }
 
@@ -380,6 +463,7 @@ namespace IronRuby.Runtime {
             Debug.Assert(RubyUtils.GetVisibleException(visibleException) == visibleException);
 
             RubyExceptionData data = RubyExceptionData.GetInstance(visibleException);
+            data.StopCompletingBacktrace();
             if (data._exception != visibleException) {
                 // The exception was raised asynchronously with Thread.Abort. We can not just catch and ignore 
                 // the ThreadAbortException as the CLR keeps trying to re-raise it unless ResetAbort is called.
@@ -394,7 +478,11 @@ namespace IronRuby.Runtime {
             }
         }
 #else
-        public static void ActiveExceptionHandled(Exception visibleException) {}
+        public static void ActiveExceptionHandled(Exception visibleException) {
+            if (visibleException != null) {
+                TryGetInstance(visibleException)?.StopCompletingBacktrace();
+            }
+        }
 #endif
     }
 }

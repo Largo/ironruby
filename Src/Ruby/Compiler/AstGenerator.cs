@@ -270,6 +270,16 @@ namespace IronRuby.Compiler.Ast {
                 set { _parentVariableScope = value; }
             }
 
+            /// <summary>
+            /// The id of the lambda this scope's code is compiled into - the one its encoded name
+            /// carries (RubyStackTraceBuilder.EncodeMethodName) and its compiled sequence points
+            /// store (RubyScope.CompiledLocation). A scope that is no lambda of its own shares its
+            /// parent's.
+            /// </summary>
+            internal virtual int FrameId {
+                get { return (_parentVariableScope != null) ? _parentVariableScope.FrameId : 0; }
+            }
+
             public VariableScope(ScopeBuilder/*!*/ locals, MSA.Expression/*!*/ selfVariable, MSA.ParameterExpression/*!*/ runtimeScopeVariable) {
                 Assert.NotNull(locals, selfVariable, runtimeScopeVariable);
                 _builder = locals;
@@ -281,6 +291,13 @@ namespace IronRuby.Compiler.Ast {
         public abstract class FrameScope : VariableScope {
             // A unique id of the scope per app-domain. Used for caching calls in dynamic sites.
             private readonly int _uniqueId;
+
+            // a method, block or file body is a lambda of its own
+            private readonly int _frameId = RubyStackTraceBuilder.NewFrameId();
+
+            internal override int FrameId {
+                get { return _frameId; }
+            }
 
             private BlockScope _parentBlock;
             private RescueScope _parentRescue;
@@ -410,6 +427,13 @@ namespace IronRuby.Compiler.Ast {
         public sealed class ModuleScope : VariableScope {
             private readonly bool _isSingleton;
             private ModuleScope _parentModule;
+
+            // the body is a lambda of its own
+            private readonly int _frameId = RubyStackTraceBuilder.NewFrameId();
+
+            internal override int FrameId {
+                get { return _frameId; }
+            }
 
             // The label of the body's frame, and the block the definition is written in - blocks
             // inside the body count their nesting from the body, not from the enclosing method.
@@ -1107,6 +1131,12 @@ namespace IronRuby.Compiler.Ast {
                 // TODO: should we add clearance for non-goto expressions?
                 // return AstUtils.AddDebugInfo(expression, _document, location.Start, location.End);
                 var sequencePoint = Ast.DebugInfo(_document, location.Start.Line, location.Start.Column, location.End.Line, location.End.Column);
+
+                // compiled, the statement also tells its scope where it is (see SequencePointExpression)
+                var scope = _currentVariableScope;
+                if (scope != null && scope.FrameId != 0 && location.Start.Line > 0) {
+                    return Ast.Block(new SequencePointExpression(sequencePoint, scope.RuntimeScopeVariable, scope.FrameId), expression);
+                }
                 return Ast.Block(sequencePoint, expression);
             } else {
                 return expression;

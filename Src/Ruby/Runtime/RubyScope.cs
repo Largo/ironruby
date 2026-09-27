@@ -121,6 +121,19 @@ namespace IronRuby.Runtime {
         internal InterpretedFrame InterpretedFrame { get; set; }
 
         /// <summary>
+        /// Where compiled code running in this scope is: the id of the lambda the statement belongs
+        /// to (the one RubyStackTraceBuilder.EncodeMethodName put in the lambda's name) in the high
+        /// half, the statement's line in the low half. Every sequence point of the compiled form of
+        /// a Ruby method, block, class body or file stores it (RubySequencePointExpression), and so
+        /// does a hot loop the interpreter compiled on its own. Interpreted code leaves it alone -
+        /// there the interpreter's debug info says where the frame is - and so the compiled frames
+        /// of a backtrace are the only ones that read it. 0 until compiled code has run a statement.
+        /// </summary>
+        public long CompiledLocation;
+
+        internal static readonly System.Reflection.FieldInfo/*!*/ CompiledLocationField = typeof(RubyScope).GetField("CompiledLocation");
+
+        /// <summary>
         /// The backtrace label of the frame this scope belongs to, without its blocks - "Object#m",
         /// "<class:C>", "<main>" - and how many blocks deep the scope is in it.
         /// </summary>

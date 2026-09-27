@@ -167,8 +167,6 @@ namespace IronRuby.Compiler.Ast {
         /// </summary>
         internal MSA.LambdaExpression/*!*/ TransformBody(AstGenerator/*!*/ gen, MSA.Expression/*!*/ declaringScope, MSA.Expression/*!*/ declaringModule,
             string/*!*/ frameLabel, StrongBox<RefinementActivation> definitionRefinements) {
-            string encodedName = RubyStackTraceBuilder.EncodeMethodName(frameLabel, gen.SourcePath, Location, gen.DebugMode);
-
             AstParameters parameters;
             ScopeBuilder scope = DefineLocals(out parameters);
 
@@ -197,6 +195,9 @@ namespace IronRuby.Compiler.Ast {
             // Blocks written inside this method are labelled "block in <this frame's label>",
             // so they need the qualified form rather than the bare method name.
             gen.CurrentMethod.FrameLabel = frameLabel;
+
+            // the lambda's name carries the id its compiled statements record their lines under
+            string encodedName = RubyStackTraceBuilder.EncodeMethodName(frameLabel, gen.SourcePath, Location, gen.DebugMode, gen.CurrentMethod.FrameId);
 
             // profiling:
             MSA.Expression profileStart = AstUtils.Empty();

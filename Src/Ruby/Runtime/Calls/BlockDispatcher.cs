@@ -214,6 +214,13 @@ namespace IronRuby.Runtime.Calls {
         public string SourcePath { get { return _sourcePath; } }
         public int SourceLine { get { return _sourceLine; } }
 
+        /// <summary>
+        /// The block's backtrace label ("block in Foo#bar"), for an error that has to be reported
+        /// from the block's frame before there is one: a lambda called with the wrong number of
+        /// arguments. Null where the compiler did not say.
+        /// </summary>
+        public string FrameLabel { get; internal set; }
+
         public abstract object Invoke(BlockParam/*!*/ param, object self, Proc procArg);
         public abstract object InvokeNoAutoSplat(BlockParam/*!*/ param, object self, Proc procArg, object arg1);
         public abstract object Invoke(BlockParam/*!*/ param, object self, Proc procArg, object arg1);

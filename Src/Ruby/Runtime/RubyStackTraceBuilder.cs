@@ -45,6 +45,15 @@ namespace IronRuby.Runtime {
         // TracePoint's c_call location needs the frame that really made the call, which inside a
         // core method written in Ruby is that method's own, not its caller's.
         private bool _keepInternalFrames;
+        // The interpreted frames themselves, parallel to _interpretedFrames, when the trace is of
+        // the live stack: the scope of one that is running a compiled loop knows the loop's line.
+        private List<InterpretedFrame> _liveInterpretedFrames;
+        // Frames whose line is still the first line of their lambda (see CompiledFrameLines); null
+        // while there are none.
+        private CompiledFrameLines _compiledFrameLines;
+        // The lambda id of the Ruby frame added last, to tell a JIT entry stub from the Ruby
+        // frame it has already been reported as (see JitEntryPrefix).
+        private int _lastFrameId;
 
         private RubyStackTraceBuilder(RubyContext/*!*/ context) {
             _context = context;
@@ -61,14 +70,53 @@ namespace IronRuby.Runtime {
             StackTrace throwSiteTrace = GetClrStackTrace(exception, _needsClrFileInfo);
             _interpretedFrames = InterpretedFrame.GetExceptionStackTrace(exception);
 
-            AddBacktrace(throwSiteTrace.GetFrames(), 0, false);
+            AddCalleeFrame(RubyExceptionData.TryGetInstance(exception));
+
+            StackFrame[] throwSiteFrames = throwSiteTrace.GetFrames();
+            AddBacktrace(throwSiteFrames, 0, false);
 
             // Compiled trace: contains frames above and including the first Ruby filter/catch site that the exception was caught by:
             if (catchSiteTrace != null) {
-                // Interpreted: skip one interpreter Run method frame - is was already matched with the last processed interpreted frame:
+                // Interpreted: skip one interpreter Run method frame - it was already matched with the last processed
+                // interpreted frame. Unless the exception was raised by one of that frame's own handlers (a `raise' in
+                // a rescue clause): the interpreter runs a handler in a helper called from Run, and the helper is what
+                // caught the exception, so the throw-site trace stops short of the frame's Run method and the frame is
+                // still to come. Skipping it there cost the backtrace its outermost frame (a script's '<main>').
                 // Compiled: skip one frame - the catch-site frame is already included
-                AddBacktrace(catchSiteTrace.GetFrames(), isCatchSiteInterpreted ? 0 : 1, isCatchSiteInterpreted);
+                AddBacktrace(catchSiteTrace.GetFrames(), isCatchSiteInterpreted ? 0 : 1,
+                    isCatchSiteInterpreted && EndsInInterpretedFrame(throwSiteFrames));
             }
+        }
+
+        /// <summary>
+        /// The frame of the method an error was raised on entry to (RubyExceptionData.SetCalleeFrame):
+        /// a method written in Ruby at its own line, a builtin - or a core method written in Ruby -
+        /// at the line of the frame that called it, which is the first one to follow.
+        /// </summary>
+        private void AddCalleeFrame(RubyExceptionData data) {
+            if (data == null || data.CalleeFrameLabel == null) {
+                return;
+            }
+            if (data.CalleeFrameFile != null && !IsInternalFile(data.CalleeFrameFile)) {
+                _trace.Add(MutableString.Create(FormatFrame(data.CalleeFrameFile, data.CalleeFrameLine, data.CalleeFrameLabel), _encoding));
+            } else {
+                _deferredMethodNames.Add(data.CalleeFrameLabel);
+                // a builtin that made the call keeps its own frame ("Kernel#public_send")
+                _lastDeferredIsLibrary = false;
+            }
+        }
+
+        private static bool EndsInInterpretedFrame(StackFrame[] frames) {
+            if (frames == null) {
+                return false;
+            }
+            for (int i = frames.Length - 1; i >= 0; i--) {
+                MethodBase method = frames[i].GetMethod();
+                if (method != null) {
+                    return InterpretedFrame.IsInterpretedFrame(method);
+                }
+            }
+            return false;
         }
 
         internal RubyStackTraceBuilder(RubyContext/*!*/ context, int skipFrames)
@@ -80,9 +128,14 @@ namespace IronRuby.Runtime {
             _keepInternalFrames = keepInternalFrames;
             var trace = GetClrStackTrace(null, _needsClrFileInfo);
 
-            _interpretedFrames = InterpretedFrame.CurrentFrame.Value != null ?
-                new List<InterpretedFrameInfo>(InterpretedFrame.CurrentFrame.Value.GetStackTraceDebugInfo()) :
-                null;
+            var current = InterpretedFrame.CurrentFrame.Value;
+            if (current != null) {
+                _interpretedFrames = new List<InterpretedFrameInfo>(current.GetStackTraceDebugInfo());
+                _liveInterpretedFrames = new List<InterpretedFrame>(_interpretedFrames.Count);
+                for (var frame = current; frame != null; frame = frame.Parent) {
+                    _liveInterpretedFrames.Add(frame);
+                }
+            }
 
             AddBacktrace(trace.GetFrames(), skipFrames, false);
         }
@@ -111,9 +164,10 @@ namespace IronRuby.Runtime {
                 string file;
                 int line;
                 var debugInfo = frame.GetDebugInfo(frame.InstructionIndex);
+                bool cleared = debugInfo != null && debugInfo.IsClear;
                 if (debugInfo != null) {
                     file = debugInfo.FileName;
-                    line = debugInfo.StartLine;
+                    line = cleared ? 0 : debugInfo.StartLine;
                 } else {
                     file = null;
                     line = 0;
@@ -122,8 +176,14 @@ namespace IronRuby.Runtime {
                 // Frames the interpreter runs on behalf of the DLR rather than of Ruby have no encoded
                 // Ruby name; they are not part of a Ruby backtrace and MRI has nothing to put in their
                 // place, so leave them out.
-                if (!TryParseRubyMethodName(ref methodName, ref file, ref line)) {
+                int frameId;
+                if (!TryParseRubyMethodName(ref methodName, ref file, ref line, out frameId)) {
                     continue;
+                }
+
+                // spinning in a loop the interpreter compiled: the loop keeps its line in the scope
+                if (cleared) {
+                    TryGetScopeLine(frame, frameId, ref line);
                 }
 
                 if (IsInternalFile(file)) {
@@ -168,16 +228,21 @@ namespace IronRuby.Runtime {
                 string frameFile;
                 int frameLine;
                 var debugInfo = frame.GetDebugInfo(frame.InstructionIndex);
+                bool cleared = debugInfo != null && debugInfo.IsClear;
                 if (debugInfo != null) {
                     frameFile = debugInfo.FileName;
-                    frameLine = debugInfo.StartLine;
+                    frameLine = cleared ? 0 : debugInfo.StartLine;
                 } else {
                     frameFile = null;
                     frameLine = 0;
                 }
 
-                if (!TryParseRubyMethodName(ref methodName, ref frameFile, ref frameLine)) {
+                int frameId;
+                if (!TryParseRubyMethodName(ref methodName, ref frameFile, ref frameLine, out frameId)) {
                     continue;
+                }
+                if (cleared) {
+                    TryGetScopeLine(frame, frameId, ref frameLine);
                 }
 
                 // A frame of the Ruby half of the core library is reported at its caller's location,
@@ -241,6 +306,10 @@ namespace IronRuby.Runtime {
                 foreach (var frame in InterpretedFrame.GroupStackFrames(stackTrace)) {
                     string methodName, file;
                     int line;
+                    // The id of the Ruby lambda the frame runs (0 for any other frame), and whether
+                    // its line is the one it is at rather than the one its lambda starts on.
+                    int frameId;
+                    bool lineKnown;
 
                     if (_interpretedFrames != null && _interpretedFrameIndex < _interpretedFrames.Count
                         && InterpretedFrame.IsInterpretedFrame(frame.GetMethod())) {
@@ -250,11 +319,16 @@ namespace IronRuby.Runtime {
                             continue;
                         }
 
-                        InterpretedFrameInfo info = _interpretedFrames[_interpretedFrameIndex++];
+                        int index = _interpretedFrameIndex++;
+                        InterpretedFrameInfo info = _interpretedFrames[index];
 
+                        // A cleared sequence point (0xFEEFEE) is where a frame waits on a loop the
+                        // interpreter compiled: the line is in the frame's scope, where the loop's own
+                        // compiled sequence points keep it (see GetScopeLine).
+                        lineKnown = info.DebugInfo == null || !info.DebugInfo.IsClear;
                         if (info.DebugInfo != null) {
                             file = info.DebugInfo.FileName;
-                            line = info.DebugInfo.StartLine;
+                            line = lineKnown ? info.DebugInfo.StartLine : 0;
                         } else {
                             file = null;
                             line = 0;
@@ -262,13 +336,17 @@ namespace IronRuby.Runtime {
                         methodName = info.MethodName;
 
                         // TODO: We need some more general way to recognize and parse non-Ruby interpreted frames
-                        TryParseRubyMethodName(ref methodName, ref file, ref line);
+                        TryParseRubyMethodName(ref methodName, ref file, ref line, out frameId);
 
                         if (methodName == InterpretedCallSiteName) {
                             // ignore ruby interpreted call sites
                             continue;
                         }
-                    } else if (TryGetStackFrameInfo(frame, out methodName, out file, out line)) {
+
+                        if (!lineKnown && _liveInterpretedFrames != null && index < _liveInterpretedFrames.Count) {
+                            lineKnown = TryGetScopeLine(_liveInterpretedFrames[index], frameId, ref line);
+                        }
+                    } else if (TryGetStackFrameInfo(frame, out methodName, out file, out line, out frameId, out lineKnown)) {
                         // special case: the frame will be added with the next frame's source info:
                         if (line == NextFrameLine) {
                             // of library methods calling one another only the outermost is reported
@@ -286,15 +364,29 @@ namespace IronRuby.Runtime {
 
                     if (!_keepInternalFrames && IsInternalFile(file)) {
                         if (IsInternalMethodFrame(methodName)) {
-                            _deferredMethodNames.Add(methodName);
+                            int last = _deferredMethodNames.Count - 1;
+                            if (last >= 0 && (_deferredMethodNames[last] == methodName ||
+                                !_lastDeferredIsLibrary && HaveSameOwner(_deferredMethodNames[last], methodName))) {
+                                // A core method and the one it is written in terms of are one method
+                                // to MRI (Enumerator#next over #next_values, Kernel#Integer over the
+                                // builtin it wraps): only the outer one, the one that was called, is
+                                // reported.
+                                _deferredMethodNames[last] = methodName;
+                            } else {
+                                _deferredMethodNames.Add(methodName);
+                            }
                             _lastDeferredIsLibrary = false;
                         }
                         continue;
                     }
 
+                    // A compiled frame's line is filled in later, as the exception passes the frame
+                    // (CompiledFrameLines); so are the library frames reported at its line.
+                    CompiledFrameLines.Frame pending = (!lineKnown && frameId != 0) ? new CompiledFrameLines.Frame(frameId, file) : null;
+
                     foreach (var deferred in _deferredMethodNames) {
                         if (skipFrames == 0) {
-                            _trace.Add(MutableString.Create(FormatFrame(file, line, deferred), _encoding));
+                            AddFrame(file, line, deferred, pending);
                         } else {
                             skipFrames--;
                         }
@@ -303,16 +395,129 @@ namespace IronRuby.Runtime {
                     _lastDeferredIsLibrary = false;
 
                     if (skipFrames == 0) {
-                        _trace.Add(MutableString.Create(FormatFrame(file, line, methodName), _encoding));
+                        AddFrame(file, line, methodName, pending);
                     } else {
                         skipFrames--;
+                    }
+
+                    if (pending != null && pending.HasEntries) {
+                        if (_compiledFrameLines == null) {
+                            _compiledFrameLines = new CompiledFrameLines(_trace, _encoding);
+                        }
+                        _compiledFrameLines.Add(pending);
+                    }
+                    if (frameId != 0) {
+                        _lastFrameId = frameId;
                     }
                 }
             }
         }
 
+        private void AddFrame(string file, int line, string methodName, CompiledFrameLines.Frame pending) {
+            _trace.Add(MutableString.Create(FormatFrame(file, line, methodName), _encoding));
+            if (pending != null) {
+                pending.AddEntry(_trace.Count - 1, methodName);
+            }
+        }
+
+        /// <summary>
+        /// The frames of this trace whose line is where their lambda starts rather than where they
+        /// are - compiled frames - or null if there are none. See CompiledFrameLines.
+        /// </summary>
+        internal CompiledFrameLines CompiledFrameLines {
+            get { return _compiledFrameLines; }
+        }
+
+        // "Enumerator#next" and "Enumerator#next_values", "Integer.sqrt" and "Integer#to_s"
+        private static bool HaveSameOwner(string/*!*/ label1, string/*!*/ label2) {
+            int end1 = Math.Max(label1.LastIndexOf('#'), label1.LastIndexOf('.'));
+            int end2 = Math.Max(label2.LastIndexOf('#'), label2.LastIndexOf('.'));
+            return end1 > 0 && end1 == end2 && String.CompareOrdinal(label1, 0, label2, 0, end1) == 0;
+        }
+
         private static bool IsInternalMethodFrame(string methodName) {
-            return !String.IsNullOrEmpty(methodName) && !methodName.StartsWith("block ", StringComparison.Ordinal) && methodName[0] != '<';
+            return !String.IsNullOrEmpty(methodName) && !methodName.StartsWith("block ", StringComparison.Ordinal) && methodName[0] != '<'
+                && !IsInternalHelperLabel(methodName);
+        }
+
+        /// <summary>
+        /// A helper the Ruby half of the core library keeps for itself, named "__x__"
+        /// ("Kernel#__numeric_conversion__", "Enumerator#__iter_advance__"). MRI has no such
+        /// method, so there is no frame to report for it - not even at its caller's line, which is
+        /// where a core method written in Ruby is otherwise reported (IsInternalFile). The
+        /// underscored names MRI does have are exempt.
+        /// </summary>
+        private static bool IsInternalHelperLabel(string/*!*/ label) {
+            int start = Math.Max(label.LastIndexOf('#'), label.LastIndexOf('.')) + 1;
+            if (label.Length - start <= 4 || String.CompareOrdinal(label, start, "__", 0, 2) != 0 || !label.EndsWith("__", StringComparison.Ordinal)) {
+                return false;
+            }
+            switch (label.Substring(start)) {
+                case "__send__":
+                case "__id__":
+                case "__method__":
+                case "__callee__":
+                case "__dir__":
+                    return false;
+                default:
+                    return true;
+            }
+        }
+
+        /// <summary>
+        /// Builtins MRI runs without a frame of their own: Kernel#send and BasicObject#__send__ are
+        /// dispatched by the VM (vm_call_opt_send), and Module#const_missing removes its own frame
+        /// (rb_vm_pop_cfunc_frame) so that a NameError points at the constant reference.
+        /// </summary>
+        private static bool IsFramelessLibraryMethod(string/*!*/ label) {
+            switch (label) {
+                case "Kernel#send":
+                case "BasicObject#__send__":
+                case "Module#const_missing":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// The line a loop the interpreter compiled has reached, in the interpreted frame running it.
+        /// The loop's compiled sequence points keep it in the frame's RubyScope, which is one of the
+        /// frame's locals (for a file's top level it is the lambda's parameter); the scope whose
+        /// location carries this frame's lambda id is the one.
+        /// </summary>
+        private static bool TryGetScopeLine(InterpretedFrame/*!*/ frame, int frameId, ref int line) {
+            if (frameId == 0) {
+                return false;
+            }
+            foreach (var value in frame.Data) {
+                if (TryGetScopeLine(value as RubyScope, frameId, ref line)) {
+                    return true;
+                }
+            }
+            if (frame.Closure != null) {
+                foreach (var box in frame.Closure) {
+                    if (box != null && TryGetScopeLine(box.Value as RubyScope, frameId, ref line)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static bool TryGetScopeLine(RubyScope scope, int frameId, ref int line) {
+            if (scope != null) {
+                long location = scope.CompiledLocation;
+                if ((int)(location >> 32) == frameId && (int)location > 0) {
+                    line = (int)location;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        internal static string/*!*/ FormatFrameEntry(string file, int line, string methodName) {
+            return FormatFrame(file, line, methodName);
         }
 
         private static string/*!*/ FormatFrame(string file, int line, string methodName) {
@@ -327,15 +532,40 @@ namespace IronRuby.Runtime {
             }
         }
 
-        private bool TryGetStackFrameInfo(StackFrame/*!*/ frame, out string/*!*/ methodName, out string/*!*/ fileName, out int line) {
+        /// <summary>
+        /// The name prefix of the entry stub the method JIT puts in front of a specialized body
+        /// (JitStub). The rest of the name is the Ruby method's own encoded name: the stub stands for
+        /// the method's frame when the specialized body was inlined into it, and is left out when the
+        /// body it called - specialized or generic - has a frame of its own.
+        /// </summary>
+        internal const string JitEntryPrefix = "jitentry$";
+
+        private bool TryGetStackFrameInfo(StackFrame/*!*/ frame, out string/*!*/ methodName, out string/*!*/ fileName, out int line,
+            out int frameId, out bool lineKnown) {
+
             MethodBase method = frame.GetMethod();
             methodName = method.Name;
+            frameId = 0;
+            lineKnown = true;
+
+            bool jitEntry = methodName.StartsWith(JitEntryPrefix, StringComparison.Ordinal);
+            if (jitEntry) {
+                methodName = methodName.Substring(JitEntryPrefix.Length);
+            }
 
             fileName = (_hasFileAccessPermission) ? GetFileName(frame) : null;
             var sourceLine = line = PlatformAdaptationLayer.IsCompactFramework ? 0 : frame.GetFileLineNumber();
 
-            if (TryParseRubyMethodName(ref methodName, ref fileName, ref line)) {
+            if (TryParseRubyMethodName(ref methodName, ref fileName, ref line, out frameId)) {
+                if (jitEntry && frameId == _lastFrameId) {
+                    return false;
+                }
+
                 if (sourceLine == 0) {
+                    // Compiled code: the name only says where the lambda starts. The line it is at
+                    // comes from a PDB-less debug map in debug mode, or else later, from the frame's
+                    // scope (CompiledFrameLines).
+                    lineKnown = false;
                     RubyMethodDebugInfo debugInfo;
                     if (RubyMethodDebugInfo.TryGet(method, out debugInfo)) {
                         var ilOffset = frame.GetILOffset();
@@ -343,6 +573,7 @@ namespace IronRuby.Runtime {
                             var mappedLine = debugInfo.Map(ilOffset);
                             if (mappedLine != 0) {
                                 line = mappedLine;
+                                lineKnown = true;
                             }
                         }
                     }
@@ -358,6 +589,9 @@ namespace IronRuby.Runtime {
                     methodName = GetLibraryMethodLabel(method, attrs);
 
                     if (!_exceptionDetail) {
+                        if (IsFramelessLibraryMethod(methodName)) {
+                            return false;
+                        }
                         fileName = null;
                         line = NextFrameLine;
                     }
@@ -485,6 +719,15 @@ namespace IronRuby.Runtime {
             }
 
             Type type = method.DeclaringType;
+
+            // Code the runtime generated for itself and named for nothing Ruby knows: a loop the
+            // interpreter compiled once it turned hot ("lambda_method"), the type-specialized copy
+            // of a loop (OsrLoopSite, "osrjit$..."), a call site rule. The Ruby frame such code runs
+            // for is on the stack as well - this one would only add ":0:in 'lambda_method12'".
+            if (type == null && method is System.Reflection.Emit.DynamicMethod) {
+                return false;
+            }
+
             if (type != null) {
                 if (type.Assembly == typeof(RubyOps).Assembly || type.Namespace != null && 
                     (type.Namespace.StartsWith("IronRuby.StandardLibrary", StringComparison.Ordinal) ||
@@ -545,21 +788,41 @@ namespace IronRuby.Runtime {
         private static int _Id = 0;
         internal const int MaxDebugModePathSize = 256; // PDB limit
 
+        /// <summary>
+        /// A fresh id for a lambda compiled from Ruby code. It goes into the lambda's name (see
+        /// EncodeMethodName) and into every compiled sequence point of the lambda's body
+        /// (RubyScope.CompiledLocation), which is how a compiled frame's current line is matched
+        /// back to the frame.
+        /// </summary>
+        internal static int NewFrameId() {
+            return Interlocked.Increment(ref _Id);
+        }
+
         internal static string/*!*/ EncodeMethodName(string/*!*/ methodName, string sourcePath, SourceSpan location, bool debugMode) {
+            return EncodeMethodName(methodName, sourcePath, location, debugMode, NewFrameId());
+        }
+
+        internal static string/*!*/ EncodeMethodName(string/*!*/ methodName, string sourcePath, SourceSpan location, bool debugMode, int frameId) {
             return new StringBuilder().
                 Append(RubyMethodPrefix).
                 Append(methodName).
                 Append(NamePartsSeparator).
                 Append(location.IsValid ? location.Start.Line : 0).
                 Append(NamePartsSeparator).
-                Append(Interlocked.Increment(ref _Id)).
+                Append(frameId).
                 Append(NamePartsSeparator).
                 Append(debugMode && sourcePath != null && sourcePath.Length > MaxDebugModePathSize ? sourcePath.Substring(0, MaxDebugModePathSize) : sourcePath).
                 ToString();
         }
-        
+
         // \u2111\u211c:{method-name}:{line-number}:{unique-id}:{file-name}
         internal static bool TryParseRubyMethodName(ref string methodName, ref string fileName, ref int line) {
+            int frameId;
+            return TryParseRubyMethodName(ref methodName, ref fileName, ref line, out frameId);
+        }
+
+        internal static bool TryParseRubyMethodName(ref string methodName, ref string fileName, ref int line, out int frameId) {
+            frameId = 0;
             if (methodName != null && methodName.StartsWith(RubyMethodPrefix, StringComparison.Ordinal)) {
                 string encoded = methodName;
 
@@ -584,13 +847,15 @@ namespace IronRuby.Runtime {
                     return false;
                 }
 
-                // file name:
+                // unique id:
                 s = e + 1;
                 e = encoded.IndexOf(NamePartsSeparator, s);
                 if (e < 0) {
                     return false;
                 }
-                
+                Int32.TryParse(encoded.Substring(s, e - s), out frameId);
+
+                // file name:
                 if (fileName == null) {
                     fileName = encoded.Substring(e + 1);
                 }
@@ -609,4 +874,110 @@ namespace IronRuby.Runtime {
             return (name != TopLevelMethodName) ? name : null;
         }
     }
+
+#if FEATURE_STACK_TRACE
+    /// <summary>
+    /// The frames of an exception's backtrace that could only be given the line their lambda
+    /// starts on when the backtrace was taken, and the entries they account for.
+    ///
+    /// A frame of compiled code has no line of its own to report: .NET keeps no IL offsets for
+    /// dynamic methods, so a stack walk cannot tell where in one it is. What the compiled code
+    /// does keep is its RubyScope's CompiledLocation, written at each sequence point - but a stack
+    /// walk cannot reach a frame's scope either. The exception can: on its way out it passes the
+    /// exception filter every Ruby method, block and file body is wrapped in (RubyOps.
+    /// IsMethodUnwinderTargetFrame, FilterBlockException, IsTopLevelReturn, CanRescue), and each
+    /// hands its own scope to RubyExceptionData.CaptureExceptionTrace. So the backtrace is built at
+    /// the first of them, and each of them - the first included - then fills in the line of its
+    /// own frame, found by the lambda id the scope's location carries. Filters run in the first
+    /// pass of exception handling, before any handler, so no Ruby code sees the backtrace before
+    /// the frames between the raise and the rescue have their lines.
+    ///
+    /// The frames outside the one that rescues are not passed, and keep the line their lambda
+    /// starts on; so do the compiled frames of a Kernel#caller, which no exception passes at all.
+    /// Nothing is paid for any of this while no exception is raised but one store per statement
+    /// of compiled code.
+    /// </summary>
+    internal sealed class CompiledFrameLines {
+        internal sealed class Frame {
+            internal readonly int FrameId;
+            internal readonly string File;
+            private List<KeyValuePair<int, string>> _entries;
+            // the scope that filled the line in, once one has
+            internal RubyScope CompletedBy;
+
+            internal Frame(int frameId, string file) {
+                FrameId = frameId;
+                File = file;
+            }
+
+            internal bool HasEntries {
+                get { return _entries != null; }
+            }
+
+            internal List<KeyValuePair<int, string>> Entries {
+                get { return _entries; }
+            }
+
+            internal void AddEntry(int index, string label) {
+                if (_entries == null) {
+                    _entries = new List<KeyValuePair<int, string>>();
+                }
+                _entries.Add(new KeyValuePair<int, string>(index, label));
+            }
+        }
+
+        private readonly RubyArray/*!*/ _trace;
+        private readonly RubyEncoding/*!*/ _encoding;
+        private readonly List<Frame>/*!*/ _frames = new List<Frame>();
+
+        internal CompiledFrameLines(RubyArray/*!*/ trace, RubyEncoding/*!*/ encoding) {
+            _trace = trace;
+            _encoding = encoding;
+        }
+
+        internal void Add(Frame/*!*/ frame) {
+            _frames.Add(frame);
+        }
+
+        /// <summary>
+        /// Called with the scope of a frame the exception is passing. If the scope's compiled code
+        /// has recorded where it is, the innermost frame still waiting for a line from that lambda
+        /// gets it. A frame's filters can run more than once - a rescue clause that did not match
+        /// raises the exception again, and the frame's outer filter sees it a second time - so a
+        /// scope that has filled in a frame already fills in no other.
+        /// </summary>
+        internal void Complete(RubyScope/*!*/ scope, RubyArray backtrace) {
+            if (backtrace != _trace) {
+                // the backtrace was replaced (Exception#set_backtrace): nothing here to fill in
+                return;
+            }
+
+            long location = scope.CompiledLocation;
+            int frameId = (int)(location >> 32);
+            int line = (int)location;
+            if (frameId == 0 || line <= 0) {
+                return;
+            }
+
+            Frame match = null;
+            foreach (var frame in _frames) {
+                if (frame.CompletedBy == scope) {
+                    return;
+                }
+                if (match == null && frame.CompletedBy == null && frame.FrameId == frameId) {
+                    match = frame;
+                }
+            }
+
+            if (match != null) {
+                match.CompletedBy = scope;
+                foreach (var entry in match.Entries) {
+                    if (entry.Key < _trace.Count) {
+                        _trace[entry.Key] = MutableString.Create(RubyStackTraceBuilder.FormatFrameEntry(match.File, line, entry.Value), _encoding);
+                    }
+                }
+            }
+        }
+    }
+#endif
 }

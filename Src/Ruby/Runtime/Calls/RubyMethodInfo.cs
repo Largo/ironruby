@@ -222,6 +222,14 @@ namespace IronRuby.Runtime.Calls {
             );
         }
 
+        // an arity error is reported at the `def' line, labelled as the method's frame is
+        internal override bool TryGetCalleeFrame(string/*!*/ name, out string label, out string file, out int line) {
+            label = IronRuby.Compiler.Ast.MethodDefinition.QualifyFrameLabel(DefinitionName, DeclaringModule);
+            file = (Document != null) ? Document.FileName : null;
+            line = SourceSpan.IsValid ? SourceSpan.Start.Line : 0;
+            return file != null;
+        }
+
         internal override void BuildCallNoFlow(MetaObjectBuilder/*!*/ metaBuilder, CallArguments/*!*/ args, string/*!*/ name) {
             Assert.NotNull(metaBuilder, args, name);
 

@@ -415,6 +415,23 @@ namespace IronRuby.Builtins {
             get { return _prepends; }
         }
 
+        /// <summary>
+        /// Nothing has been put into this module: no method, constant or class variable of its own,
+        /// no mixin, and no table still waiting to be filled in by an initializer. A singleton class
+        /// that BasicObject#instance_eval made for its method lookup is one such - MRI 3.4+ makes
+        /// none until the block defines something, so error messages must not show it either.
+        /// A heuristic read without the hierarchy lock; only error messages ask.
+        /// </summary>
+        internal bool HasNoMembers {
+            get {
+                return _methodsInitializer == null && _constantsInitializer == null
+                    && (_methods == null || _methods.Count == 0)
+                    && (_constants == null || _constants.Count == 0)
+                    && (_classVariables == null || _classVariables.Count == 0)
+                    && _mixins.Length == 0 && _prepends.Length == 0;
+            }
+        }
+
         #region Refinements
 
         /// <summary>

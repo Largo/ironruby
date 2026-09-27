@@ -437,15 +437,19 @@ namespace IronRuby.Runtime.Calls {
             if (methodMissing == null ||
                 methodMissing.DeclaringModule == methodMissing.Context.BasicObjectClass && methodMissing is RubyLibraryMethodInfo) {
 
+                // The target is boxed: a call site can type it as the value type it is (an Int32 in
+                // compiled code), and the helpers take an object.
                 if (isSuperCall) {
-                    metaBuilder.SetError(Methods.MakeMissingSuperException.OpCall(AstUtils.Constant(methodName)));
+                    metaBuilder.SetError(WithCallArguments(Methods.MakeMissingSuperException.OpCall(
+                        AstUtils.Convert(args.MetaContext.Expression, typeof(RubyContext)), AstUtils.Box(args.TargetExpression), AstUtils.Constant(methodName)), args)
+                    );
                 } else if (incompatibleVisibility == RubyMethodVisibility.Private) {
                     metaBuilder.SetError(WithCallArguments(Methods.MakePrivateMethodCalledError.OpCall(
-                        AstUtils.Convert(args.MetaContext.Expression, typeof(RubyContext)), args.TargetExpression, AstUtils.Constant(methodName)), args)
+                        AstUtils.Convert(args.MetaContext.Expression, typeof(RubyContext)), AstUtils.Box(args.TargetExpression), AstUtils.Constant(methodName)), args)
                     );
                 } else if (incompatibleVisibility == RubyMethodVisibility.Protected) {
                     metaBuilder.SetError(WithCallArguments(Methods.MakeProtectedMethodCalledError.OpCall(
-                        AstUtils.Convert(args.MetaContext.Expression, typeof(RubyContext)), args.TargetExpression, AstUtils.Constant(methodName)), args)
+                        AstUtils.Convert(args.MetaContext.Expression, typeof(RubyContext)), AstUtils.Box(args.TargetExpression), AstUtils.Constant(methodName)), args)
                     );
                 } else {
                     return MethodMissingBinding.Fallback;

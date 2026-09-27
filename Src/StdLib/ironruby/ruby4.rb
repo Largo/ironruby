@@ -125,7 +125,7 @@ class Object
       (klass.ancestors - klass.superclass.ancestors).include?(
         (klass.instance_method(name).owner rescue nil))
     unless defined
-      ::Kernel.raise(::NameError, "undefined singleton method `#{name}\' for #{inspect}")
+      ::Kernel.raise(::NameError, "undefined singleton method '#{name}' for '#{inspect}'")
     end
     method(name)
   end unless method_defined?(:singleton_method)
@@ -145,7 +145,7 @@ class Module
       sym = name.to_sym
       # NameError, not NoMethodError, and it names the missing method.
       unless method_defined?(sym) || private_method_defined?(sym)
-        ::Kernel.raise(::NameError, "undefined method `#{sym}' for #{self.inspect}")
+        ::Kernel.raise(::NameError, "undefined method '#{sym}' for #{::Class === self ? 'class' : 'module'} '#{self.inspect}'")
       end
       # The flag only means anything for a method of the shape `def m(*args)`.
       # MRI warns and skips otherwise; the wording is rb_warn's, verbatim.
@@ -5883,7 +5883,7 @@ class Array
     value = rng.rand(limit)
     value = value.to_int if value.respond_to?(:to_int) && !value.is_a?(::Integer)
     unless value.is_a?(::Integer)
-      ::Kernel.raise(::NoMethodError, "undefined method `to_int' for #{value.inspect}")
+      ::Kernel.raise(::TypeError, "no implicit conversion of #{nil == value || true == value || false == value ? value.inspect : value.class} into Integer")
     end
     ::Kernel.raise(::RangeError, "random number too big #{value}") if value < 0 || value >= limit
     value
@@ -8326,7 +8326,7 @@ class Data
         return names if names
         klass = klass.superclass
       end
-      ::Kernel.raise(::NoMethodError, "undefined method `members' for #{self}")
+      ::Kernel.raise(::NoMethodError, "undefined method 'members' for class #{self}")
     end
   end
 

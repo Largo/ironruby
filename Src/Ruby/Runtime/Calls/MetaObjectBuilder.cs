@@ -170,6 +170,20 @@ namespace IronRuby.Runtime.Calls {
             _error = true;
         }
 
+        /// <summary>
+        /// The call to the helper that makes the exception the rule throws, if that is what the error
+        /// is: a MakeWrongNumberOfArgumentsError(N) call is an arity error.
+        /// </summary>
+        internal MethodCallExpression ErrorFactoryCall {
+            get { return _error ? _result as MethodCallExpression : null; }
+        }
+
+        internal void ReplaceError(Expression/*!*/ expression) {
+            Assert.NotNull(expression);
+            Debug.Assert(_error, "No error set");
+            _result = expression;
+        }
+
         public void SetWrongNumberOfArgumentsError(int actual, int expected) {
             SetError(Methods.MakeWrongNumberOfArgumentsError.OpCall(AstUtils.Constant(actual), AstUtils.Constant(expected)));
         }

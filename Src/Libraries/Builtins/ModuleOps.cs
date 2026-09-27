@@ -662,7 +662,7 @@ namespace IronRuby.Builtins {
             // MRI: ignores ModuleFunction scope flag (doesn't create singleton methods):
 
             if (!Tokenizer.IsVariableName(name)) {
-                throw RubyExceptions.CreateNameError("invalid attribute name `{0}'", name);
+                throw RubyExceptions.CreateNameError("invalid attribute name '{0}'", name);
             }
 
             var varName = "@" + name;
@@ -840,8 +840,8 @@ namespace IronRuby.Builtins {
 
                 if (!self.RemoveMethod(methodName)) {
                     // MRI's wording for remove_method differs from undef_method's:
-                    //   "method `x' not defined in C"
-                    throw RubyExceptions.CreateNameError("method `{0}' not defined in {1}",
+                    //   "method 'x' not defined in C"
+                    throw RubyExceptions.CreateNameError("method '{0}' not defined in {1}",
                         methodName, RubyExceptions.GetModuleErrorName(self));
                 }
             }
@@ -1319,8 +1319,10 @@ namespace IronRuby.Builtins {
 
             object value;
             if (!self.TryRemoveConstant(constantName, out value)) {
-                RubyUtils.CheckConstantName(constantName);
-                throw RubyExceptions.CreateNameError("constant {0}::{1} not defined", self.Name, constantName);
+                if (!Tokenizer.IsConstantName(constantName)) {
+                    throw RubyExceptions.CreateNameError(String.Format("'{0}' is not allowed as a constant variable name", constantName));
+                }
+                throw RubyExceptions.CreateNameError("constant {0}::{1} not defined", RubyExceptions.GetModuleErrorName(self), constantName);
             }
 
             if (deprecated) {

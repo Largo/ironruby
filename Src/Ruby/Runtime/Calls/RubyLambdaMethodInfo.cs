@@ -116,6 +116,15 @@ namespace IronRuby.Runtime.Calls {
                 && CollectionUtils.TrueForAll(parameterTypes, (type) => type == typeof(object)) ? this : null;
         }
 
+        // the block's own frame: "block in <class:Foo>" at the line define_method was given it on
+        internal override bool TryGetCalleeFrame(string/*!*/ name, out string label, out string file, out int line) {
+            var dispatcher = _lambda.Dispatcher;
+            label = dispatcher.FrameLabel;
+            file = dispatcher.SourcePath;
+            line = dispatcher.SourceLine;
+            return label != null && file != null;
+        }
+
         internal override void BuildCallNoFlow(MetaObjectBuilder/*!*/ metaBuilder, CallArguments/*!*/ args, string/*!*/ name) {
             // A block turned into a method by define_method takes its arguments the way a
             // method does, not the way a block does: too few or too many is an error rather

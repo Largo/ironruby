@@ -21,6 +21,7 @@ using Microsoft.Scripting.Runtime;
 using Microsoft.Scripting.Utils;
 using IronRuby.Builtins;
 using IronRuby.Compiler;
+using AstUtils = Microsoft.Scripting.Ast.Utils;
 
 namespace IronRuby.Runtime.Calls {
 
@@ -334,6 +335,7 @@ namespace IronRuby.Runtime.Calls {
 
         internal void BuildCall(MetaObjectBuilder/*!*/ metaBuilder, CallArguments/*!*/ args, string/*!*/ name) {
             BuildCallNoFlow(metaBuilder, args, name);
+            AddCalleeFrameToArityError(metaBuilder, name);
             metaBuilder.BuildControlFlow(args);
         }
 
@@ -348,7 +350,41 @@ namespace IronRuby.Runtime.Calls {
 
         internal void BuildSuperCall(MetaObjectBuilder/*!*/ metaBuilder, CallArguments/*!*/ args, string/*!*/ name, RubyModule/*!*/ declaringModule) {
             BuildSuperCallNoFlow(metaBuilder, args, name, declaringModule);
+            AddCalleeFrameToArityError(metaBuilder, name);
             metaBuilder.BuildControlFlow(args);
+        }
+
+        /// <summary>
+        /// MRI checks the arguments of a call in the method called, so a wrong number of them is
+        /// reported from that method's frame - "file:3:in 'Foo#bar'" at the `def' line of a method
+        /// written in Ruby, at the caller's line for a builtin - with the caller's frame below it.
+        /// The binder finds the mismatch before any frame of the method exists, so the rule's error
+        /// carries the frame for the backtrace to put on top (RubyExceptionData.SetCalleeFrame).
+        /// </summary>
+        private void AddCalleeFrameToArityError(MetaObjectBuilder/*!*/ metaBuilder, string/*!*/ name) {
+            var call = metaBuilder.ErrorFactoryCall;
+            if (call == null || (call.Method != Methods.MakeWrongNumberOfArgumentsError && call.Method != Methods.MakeWrongNumberOfArgumentsErrorN)) {
+                return;
+            }
+
+            string label, file;
+            int line;
+            if (TryGetCalleeFrame(name, out label, out file, out line)) {
+                metaBuilder.ReplaceError(Methods.SetCalleeFrame.OpCall(
+                    call, AstUtils.Constant(label), AstUtils.Constant(file, typeof(string)), AstUtils.Constant(line)
+                ));
+            }
+        }
+
+        /// <summary>
+        /// The frame an error raised on entry to this method is reported from: its backtrace label,
+        /// and its file and line - or a null file for a builtin, which MRI reports at its caller's
+        /// line. False when the method has no frame of its own to report.
+        /// </summary>
+        internal virtual bool TryGetCalleeFrame(string/*!*/ name, out string label, out string file, out int line) {
+            label = file = null;
+            line = 0;
+            return false;
         }
 
         #endregion

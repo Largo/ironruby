@@ -28,6 +28,49 @@ using AstUtils = Microsoft.Scripting.Ast.Utils;
 namespace IronRuby.Compiler.Ast {
     using Ast = MSA.Expression;
 
+    /// <summary>
+    /// A sequence point: where a statement starts. Interpreted, it is the debug info the interpreter
+    /// reports a frame's line from, and not an instruction at all. Compiled, the debug info is of no
+    /// use - .NET's expression compiler drops it, and keeps no IL offsets for a dynamic method a
+    /// stack walk could map back to a line - so the statement also stores its line, with the id of
+    /// the lambda it belongs to, in the frame's RubyScope (RubyScope.CompiledLocation). That is
+    /// what a backtrace reports a compiled frame at (CompiledFrameLines), and what an interpreted
+    /// frame is at while a loop the interpreter compiled runs in it: the loop is compiled from these
+    /// same nodes. One store per statement of compiled code, nothing at all interpreted.
+    /// </summary>
+    internal sealed class SequencePointExpression : ReducibleEmptyExpression, IInstructionProvider {
+        private readonly MSA.DebugInfoExpression/*!*/ _debugInfo;
+        private readonly MSA.Expression/*!*/ _scope;
+        private readonly long _location;
+
+        public SequencePointExpression(MSA.DebugInfoExpression/*!*/ debugInfo, MSA.Expression/*!*/ scope, int frameId)
+            : this(debugInfo, scope, ((long)frameId << 32) | (uint)debugInfo.StartLine) {
+        }
+
+        private SequencePointExpression(MSA.DebugInfoExpression/*!*/ debugInfo, MSA.Expression/*!*/ scope, long location) {
+            _debugInfo = debugInfo;
+            _scope = scope;
+            _location = location;
+        }
+
+        public void AddInstructions(LightCompiler/*!*/ compiler) {
+            compiler.Compile(_debugInfo);
+        }
+
+        public override MSA.Expression/*!*/ Reduce() {
+            return Ast.Block(
+                _debugInfo,
+                Ast.Assign(Ast.Field(AstUtils.Convert(_scope, typeof(RubyScope)), RubyScope.CompiledLocationField), Ast.Constant(_location, typeof(long))),
+                AstUtils.Empty()
+            );
+        }
+
+        protected override MSA.Expression/*!*/ VisitChildren(MSA.ExpressionVisitor/*!*/ visitor) {
+            var scope = visitor.Visit(_scope);
+            return scope == _scope ? this : new SequencePointExpression(_debugInfo, scope, _location);
+        }
+    }
+
     // TracePoint hooks in compiled code. When no TracePoint listens for the event they cost one
     // instruction in the interpreter (a guard that jumps over the hook) and a static field test
     // once compiled.

@@ -106,7 +106,11 @@ namespace IronRuby.Compiler.Ast {
                     AstUtils.LightDynamic(ConvertToSAction.Make(gen.Context), typeof(MutableString), value)
                 )
             );
-            return expression.Location.IsValid ? gen.AddDebugInfo(conversion, expression.Location) : conversion;
+            // Not for a local variable, though: every read of one is the same node, which carries the
+            // variable's first appearance - a parameter's is the `def' line - and the sequence point
+            // would move the rest of the statement there ("#{name}" in a `raise' reported the raise
+            // at the method's first line).
+            return (expression.Location.IsValid && !(expression is LocalVariable)) ? gen.AddDebugInfo(conversion, expression.Location) : conversion;
         }
 
         #region Factories

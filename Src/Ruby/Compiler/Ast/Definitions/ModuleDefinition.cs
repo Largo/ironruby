@@ -154,7 +154,7 @@ namespace IronRuby.Compiler.Ast {
                     ),
                     bodyResult
                 ),
-                RubyStackTraceBuilder.EncodeMethodName(frameLabel, gen.SourcePath, Location, gen.DebugMode),
+                RubyStackTraceBuilder.EncodeMethodName(frameLabel, gen.SourcePath, Location, gen.DebugMode, moduleFrame.FrameId),
                 new[] { parentParameter, selfParameter }
             );
             
@@ -168,7 +168,9 @@ namespace IronRuby.Compiler.Ast {
                 gen.DebugMarker(debugString),
                 Ast.Assign(selfVariable, definition),
                 moduleFrame.ResetEscapes(),
-                Ast.Assign(resultVariable, Ast.Invoke(bodyLambda, parentScope, selfVariable)),
+                // Invoked as a delegate rather than as the lambda node itself, which .NET's expression
+                // compiler would inline into the enclosing method - and the '<class:C>' frame with it.
+                Ast.Assign(resultVariable, Ast.Invoke(Ast.Convert(bodyLambda, bodyLambda.Type), parentScope, selfVariable)),
                 moduleFrame.MakeEscapedJumps(gen),
                 gen.DebugMarker("END OF " + debugString),
                 resultVariable

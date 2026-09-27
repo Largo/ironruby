@@ -172,6 +172,7 @@ namespace IronRuby.Compiler.Ast {
                 scopeVariable,
                 redoLabel
             );
+            int frameId = gen.CurrentBlock.FrameId;
 
             MSA.Expression paramInit = MakeParametersInitialization(gen, parameters);
             MSA.ParameterExpression blockUnwinder, filterVariable;
@@ -249,6 +250,8 @@ namespace IronRuby.Compiler.Ast {
 
             var blockDispatcher = BlockDispatcher.Create(parameterCount, PostParameterCount, attributes, gen.SourcePath, Location.Start.Line);
             blockDispatcher.ParameterSignature = _parameters.Signature;
+            string frameLabel = BlockFrameLabel(gen);
+            blockDispatcher.FrameLabel = frameLabel;
 
             var dispatcher = Ast.Constant(blockDispatcher, typeof(BlockDispatcher));
 
@@ -257,7 +260,7 @@ namespace IronRuby.Compiler.Ast {
                 (isLambda ? Methods.DefineLambda : Methods.DefineBlock).OpCall(gen.CurrentScopeVariable, gen.CurrentSelfVariable, dispatcher,
                     BlockDispatcher.CreateLambda(
                         body,
-                        RubyStackTraceBuilder.EncodeMethodName(BlockFrameLabel(gen), gen.SourcePath, Location, gen.DebugMode),
+                        RubyStackTraceBuilder.EncodeMethodName(frameLabel, gen.SourcePath, Location, gen.DebugMode, frameId),
                         parameters,
                         parameterCount,
                         PostParameterCount,

@@ -691,7 +691,7 @@ namespace IronRuby.Runtime {
 
         public static void CheckClassVariableName(string name) {
             if (!Tokenizer.IsClassVariableName(name)) {
-                throw RubyExceptions.CreateNameError(String.Format("`{0}' is not allowed as a class variable name", name));
+                throw RubyExceptions.CreateNameError(String.Format("'{0}' is not allowed as a class variable name", name));
             }
         }
 
@@ -729,7 +729,7 @@ namespace IronRuby.Runtime {
         public static void CheckClassVariableName(RubyContext/*!*/ context, object receiver, string/*!*/ name, object nameArg) {
             if (!Tokenizer.IsClassVariableName(name)) {
                 throw RubyExceptions.WithNameAndReceiver(
-                    RubyExceptions.CreateNameError(String.Format("`{0}' is not allowed as a class variable name", name)),
+                    RubyExceptions.CreateNameError(String.Format("'{0}' is not allowed as a class variable name", name)),
                     GetVariableNameForError(context, name, nameArg), receiver);
             }
         }

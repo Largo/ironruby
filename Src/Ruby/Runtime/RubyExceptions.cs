@@ -303,24 +303,39 @@ namespace IronRuby.Runtime {
             return WithNameAndReceiver(error, context.CreateSymbol(name, RubyEncoding.UTF8), receiver);
         }
 
+        /// <summary>
+        /// "undefined method 'x' for class 'Foo'" - what Module#instance_method, #undef_method,
+        /// #alias_method, #public and friends raise, and Kernel#method on the receiver's class.
+        /// MRI 3.4+ quotes both names with apostrophes, and names a singleton class by its own
+        /// inspect ("for class '#&lt;Class:String&gt;'").
+        /// </summary>
         public static Exception/*!*/ CreateUndefinedMethodError(RubyModule/*!*/ module, string/*!*/ methodName) {
             return WithNameAndReceiver(module.Context,
-                CreateNameError("undefined method `{0}' for {2} `{1}'",
+                CreateNameError("undefined method '{0}' for {2} '{1}'",
                     methodName, GetModuleErrorName(module), module.IsClass ? "class" : "module"),
                 methodName, module);
         }
 
         /// <summary>
-        /// How MRI names a module in an error message. A metaclass is reported as the class or
-        /// module it is attached to ("for class `String'" rather than "#&lt;Class:String&gt;"),
-        /// but the singleton class of an ordinary object keeps its own description. An anonymous
-        /// module has no Name at all, so it falls back to #to_s - which is what the specs
-        /// interpolate into their expected messages.
+        /// The class Kernel#method and friends name when the receiver has no such method: its
+        /// singleton class when it has one (a class's metaclass, or an object's that something was
+        /// defined in), its class otherwise.
+        /// </summary>
+        public static RubyModule/*!*/ GetMethodLookupClassForError(RubyContext/*!*/ context, object obj) {
+            RubyClass immediate = context.GetImmediateClassOf(obj);
+            if (immediate.IsSingletonClass && !immediate.IsDummySingletonClass &&
+                (obj is RubyModule || immediate.IsMainSingleton || !immediate.HasNoMembers)) {
+                return immediate;
+            }
+            return context.GetClassOf(obj);
+        }
+
+        /// <summary>
+        /// How MRI names a module in an error message: by its name, or - for a singleton class
+        /// or an anonymous module, which have none - by its #to_s ("#&lt;Class:String&gt;",
+        /// "#&lt;Module:0x...&gt;"), which is what the specs interpolate into their expected messages.
         /// </summary>
         public static string/*!*/ GetModuleErrorName(RubyModule/*!*/ module) {
-            if (module.IsSingletonClass && ((RubyClass)module).SingletonClassOf is RubyModule attached) {
-                module = attached;
-            }
             return module.Name ?? module.GetDisplayName(module.Context, false).ToString();
         }
 
@@ -528,23 +543,35 @@ namespace IronRuby.Runtime {
             return WithNameAndReceiver(context, CreateMethodMissing(FormatMethodMissingMessage(context, self, name)), name, self);
         }
 
+        // MRI 3.4+ quotes the method name with two apostrophes ("undefined method 'foo' for nil");
+        // it used to open the quote with a backtick.
+
         public static Exception/*!*/ CreateUndefinedLocalOrMethod(RubyContext/*!*/ context, object self, string/*!*/ name) {
             return WithNameAndReceiver(context,
-                CreateNameError(FormatMethodMissingMessage(context, self, name, "undefined local variable or method `{0}' for {1}")), name, self);
+                CreateNameError(FormatMethodMissingMessage(context, self, name, "undefined local variable or method '{0}' for {1}")), name, self);
         }
 
         public static Exception/*!*/ CreatePrivateMethodCalled(RubyContext/*!*/ context, object self, string/*!*/ name) {
             return WithNameAndReceiver(context,
-                CreateMethodMissing(FormatMethodMissingMessage(context, self, name, "private method `{0}' called for {1}")), name, self);
+                CreateMethodMissing(FormatMethodMissingMessage(context, self, name, "private method '{0}' called for {1}")), name, self);
         }
 
         public static Exception/*!*/ CreateProtectedMethodCalled(RubyContext/*!*/ context, object self, string/*!*/ name) {
             return WithNameAndReceiver(context,
-                CreateMethodMissing(FormatMethodMissingMessage(context, self, name, "protected method `{0}' called for {1}")), name, self);
+                CreateMethodMissing(FormatMethodMissingMessage(context, self, name, "protected method '{0}' called for {1}")), name, self);
+        }
+
+        /// <summary>
+        /// A `super' that finds no method above the current one: "super: no superclass method 'foo'
+        /// for an instance of Foo", the receiver described as for any other NoMethodError.
+        /// </summary>
+        public static Exception/*!*/ CreateMissingSuperMethod(RubyContext/*!*/ context, object self, string/*!*/ name) {
+            return WithNameAndReceiver(context,
+                CreateMethodMissing(FormatMethodMissingMessage(context, self, name, "super: no superclass method '{0}' for {1}")), name, self);
         }
 
         public static string/*!*/ FormatMethodMissingMessage(RubyContext/*!*/ context, object self, string/*!*/ name) {
-            return FormatMethodMissingMessage(context, self, name, "undefined method `{0}' for {1}");
+            return FormatMethodMissingMessage(context, self, name, "undefined method '{0}' for {1}");
         }
 
         [ThreadStatic]
@@ -565,10 +592,11 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
-        /// How MRI describes the receiver of a NameError/NoMethodError. Verified against CRuby 3.3.8:
+        /// How MRI describes the receiver of a NameError/NoMethodError. Verified against CRuby 4.0.6:
         ///   nil / true / false          => "nil" / "true" / "false"
         ///   a class / a module          => "class String" / "module Enumerable"
-        ///   an object with a singleton  => its #inspect  ("#&lt;Object:0x...&gt;", "main")
+        ///   the top-level object        => "main"
+        ///   an object with a singleton  => "#&lt;Foo:0x...&gt;" - Kernel#to_s's form, not #inspect
         ///   anything else               => "an instance of Object"
         /// (IronRuby used to print "#&lt;Object:0x...&gt;" and "nil:NilClass" for all of these.)
         /// </summary>
@@ -587,11 +615,18 @@ namespace IronRuby.Runtime {
                 return kind + (String.IsNullOrEmpty(moduleName) ? SafeInspect(context, obj) : moduleName);
             }
 
-            // An object that carries a singleton class is spelled by inspect (that is how MRI keeps
-            // "main" and "#<Object:0x...>" for objects with singleton methods).
+            // An object that carries a singleton class is spelled the way Kernel#to_s spells it, with
+            // no call to a user-defined #inspect (MRI's rb_any_to_s); the top-level object is "main".
+            // A singleton class nothing was put into does not count: instance_eval makes one here
+            // for its method lookup, where MRI 3.4+ makes none until the block defines something.
             RubyClass immediate = context.GetImmediateClassOf(obj);
             if (immediate != null && immediate.IsSingletonClass) {
-                return SafeInspect(context, obj);
+                if (immediate.IsMainSingleton) {
+                    return "main";
+                }
+                if (!immediate.HasNoMembers) {
+                    return RubyUtils.ObjectToMutableString(context, obj).ToString();
+                }
             }
 
             // GetClassDisplayName is empty for an anonymous class; MRI prints "#<Class:0x...>".

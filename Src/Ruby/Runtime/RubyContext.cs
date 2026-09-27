@@ -1393,7 +1393,9 @@ namespace IronRuby.Runtime {
         }
 
         internal RubyClass/*!*/ GetOrCreateMainSingleton(object obj, RubyModule/*!*/[] expandedMixins) {
-            return GetOrCreateInstanceSingleton(obj, _mainSingletonTrait, null, null, expandedMixins);
+            var singleton = GetOrCreateInstanceSingleton(obj, _mainSingletonTrait, null, null, expandedMixins);
+            singleton.IsMainSingleton = true;
+            return singleton;
         }
 
         internal RubyClass/*!*/ GetOrCreateInstanceSingleton(object obj, Action<RubyModule> instanceTrait, Action<RubyModule> classTrait, 

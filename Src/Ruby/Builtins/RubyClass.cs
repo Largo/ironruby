@@ -58,6 +58,9 @@ namespace IronRuby.Builtins {
         // is this class a singleton class?
         private readonly bool _isSingletonClass;
 
+        // The singleton class of a top-level object ("main"), which error messages name as such.
+        internal bool IsMainSingleton;
+
         // true for classes that are defined in Ruby
         private readonly bool _isRubyClass;
         

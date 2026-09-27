@@ -721,8 +721,13 @@ namespace IronRuby.Builtins {
             // An exception with no backtrace - new, or cleared by set_backtrace(nil) - gets one from
             // where it is raised now. The interpreter keeps the frames of the first throw on the
             // exception and would otherwise report those again.
-            if (RubyExceptionData.GetInstance(exception).Backtrace == null) {
+            var data = RubyExceptionData.GetInstance(exception);
+            if (data.Backtrace == null) {
                 exception.SetData(typeof(Microsoft.Scripting.Interpreter.InterpretedFrameInfo), null);
+            } else {
+                // raised again: it keeps the backtrace of its first raise, which the frames it is
+                // about to pass have nothing to do with
+                data.StopCompletingBacktrace();
             }
             return exception;
         }
@@ -1752,7 +1757,7 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            throw RubyExceptions.CreateUndefinedMethodError(context.GetClassOf(self), name);
+            throw RubyExceptions.CreateUndefinedMethodError(RubyExceptions.GetMethodLookupClassForError(context, self), name);
         }
 
         /// <summary>
@@ -1773,7 +1778,7 @@ namespace IronRuby.Builtins {
                 if (info.Visibility == RubyMethodVisibility.Public) {
                     return new RubyMethod(self, info, name);
                 }
-                throw RubyExceptions.CreateNameError("method `{0}' for class `{1}' is {2}",
+                throw RubyExceptions.CreateNameError("method '{0}' for class '{1}' is {2}",
                     name, context.GetClassDisplayName(self),
                     info.Visibility == RubyMethodVisibility.Private ? "private" : "protected");
             }
@@ -1790,7 +1795,7 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            throw RubyExceptions.CreateUndefinedMethodError(context.GetClassOf(self), name);
+            throw RubyExceptions.CreateUndefinedMethodError(RubyExceptions.GetMethodLookupClassForError(context, self), name);
         }
 
         /// <summary>

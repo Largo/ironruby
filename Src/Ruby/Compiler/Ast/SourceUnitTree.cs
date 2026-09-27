@@ -131,6 +131,7 @@ namespace IronRuby.Compiler.Ast {
                 gen.CompilerOptions.TopLevelMethodName, // method name for blocks
                 null                                    // parameters for super calls
             );
+            int frameId = gen.CurrentMethod.FrameId;
 
             MSA.Expression body;
 
@@ -231,11 +232,11 @@ namespace IronRuby.Compiler.Ast {
 
             gen.LeaveSourceUnit();
 
-            return Ast.Lambda<T>(body, GetEncodedName(gen), parameters);
+            return Ast.Lambda<T>(body, GetEncodedName(gen, frameId), parameters);
         }
 
-        private static string/*!*/ GetEncodedName(AstGenerator/*!*/ gen) {
-            return RubyStackTraceBuilder.EncodeMethodName(gen.TopLevelFrameLabel, gen.SourcePath, SourceSpan.None, gen.DebugMode);
+        private static string/*!*/ GetEncodedName(AstGenerator/*!*/ gen, int frameId) {
+            return RubyStackTraceBuilder.EncodeMethodName(gen.TopLevelFrameLabel, gen.SourcePath, SourceSpan.None, gen.DebugMode, frameId);
         }
     }
 }

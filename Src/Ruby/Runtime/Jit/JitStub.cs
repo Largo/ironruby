@@ -58,6 +58,12 @@ namespace IronRuby.Runtime.Jit {
         private bool _polymorphicReceiver;
         private volatile bool _givenUp;
 
+        // The generic body's lambda name, which a backtrace reads the method's frame label and file
+        // from (RubyStackTraceBuilder.EncodeMethodName). The specialized body is named the same, and
+        // the entry stub after it (RubyStackTraceBuilder.JitEntryPrefix); null names them for the
+        // method alone, which a backtrace then shows as a CLR frame.
+        internal string FrameName;
+
         protected JitStub(MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, RubyModule/*!*/ declaringModule, Delegate/*!*/ generic, int arity) {
             _ast = ast;
             _context = context;
@@ -160,7 +166,8 @@ namespace IronRuby.Runtime.Jit {
             // trampoline hop and the entry and nothing more.
             MSA.Expression callee;
             if (code.EmittedSelfCall) {
-                Delegate typed = code.Lambda.Compile();
+                var lambda = (FrameName != null) ? Ast.Lambda(code.Lambda.Type, code.Lambda.Body, FrameName, code.Lambda.Parameters) : code.Lambda;
+                Delegate typed = lambda.Compile();
                 code.SelfCell.Value = typed;
                 callee = Ast.Constant(typed, typed.GetType());
             } else {
@@ -247,7 +254,7 @@ namespace IronRuby.Runtime.Jit {
             all[0] = self;
             all[1] = blk;
             Array.Copy(args, 0, all, 2, _arity);
-            return Ast.Lambda(_generic.GetType(), body, "jitentry$" + _ast.Name, all);
+            return Ast.Lambda(_generic.GetType(), body, RubyStackTraceBuilder.JitEntryPrefix + (FrameName ?? _ast.Name), all);
         }
 
         private MSA.Expression/*!*/ GenericCall(MSA.ParameterExpression/*!*/ self, MSA.ParameterExpression/*!*/ blk, MSA.ParameterExpression[]/*!*/ args) {
@@ -265,7 +272,8 @@ namespace IronRuby.Runtime.Jit {
         /// returns the trampoline that replaces the generic delegate. Returns the generic
         /// delegate unchanged when it is not.
         /// </summary>
-        internal static Delegate/*!*/ Wrap(Delegate/*!*/ generic, MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, RubyModule/*!*/ declaringModule) {
+        internal static Delegate/*!*/ Wrap(Delegate/*!*/ generic, MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, RubyModule/*!*/ declaringModule,
+            string frameName = null) {
             if (JitRuntime.Disabled) { return generic; }
             JitRuntime.HookStats();
 
@@ -296,6 +304,7 @@ namespace IronRuby.Runtime.Jit {
                 case 2: stub = new JitStub2(ast, context, declaringModule, generic); break;
                 default: stub = new JitStub3(ast, context, declaringModule, generic); break;
             }
+            stub.FrameName = frameName;
             return stub.Trampoline;
         }
 

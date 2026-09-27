@@ -530,8 +530,8 @@ namespace IronRuby.Runtime {
                 int min = signature.MinPositionalCount, max = signature.MaxPositionalCount;
                 if (positional < min || (max >= 0 && positional > max)) {
                     var inv = System.Globalization.CultureInfo.InvariantCulture;
-                    throw (min == max) ? MakeWrongNumberOfArgumentsError(positional, min)
-                        : MakeWrongNumberOfArgumentsErrorN(positional, min.ToString(inv) + (max < 0 ? "+" : ".." + max.ToString(inv)));
+                    throw LambdaArityError(proc, (min == max) ? MakeWrongNumberOfArgumentsError(positional, min)
+                        : MakeWrongNumberOfArgumentsErrorN(positional, min.ToString(inv) + (max < 0 ? "+" : ".." + max.ToString(inv))));
                 }
                 return;
             }
@@ -546,13 +546,22 @@ namespace IronRuby.Runtime {
             }
 
             if (arity >= 0) {
-                throw MakeWrongNumberOfArgumentsError(argCount, arity);
+                throw LambdaArityError(proc, MakeWrongNumberOfArgumentsError(argCount, arity));
             }
             if (argCount < -arity - 1) {
                 // MRI spells an unbounded arity "expected 1+".
-                throw MakeWrongNumberOfArgumentsErrorN(argCount,
-                    (-arity - 1).ToString(System.Globalization.CultureInfo.InvariantCulture) + "+");
+                throw LambdaArityError(proc, MakeWrongNumberOfArgumentsErrorN(argCount,
+                    (-arity - 1).ToString(System.Globalization.CultureInfo.InvariantCulture) + "+"));
             }
+        }
+
+        // MRI reports it from the lambda's own frame, at the line the lambda is written on
+        private static Exception/*!*/ LambdaArityError(Proc/*!*/ proc, Exception/*!*/ error) {
+            var dispatcher = proc.Dispatcher;
+            if (dispatcher.FrameLabel != null && dispatcher.SourcePath != null) {
+                RubyExceptionData.GetInstance(error).SetCalleeFrame(dispatcher.FrameLabel, dispatcher.SourcePath, dispatcher.SourceLine);
+            }
+            return error;
         }
 
         [Emitted]
@@ -2720,6 +2729,16 @@ namespace IronRuby.Runtime {
             return (ArgumentException)RubyExceptions.CreateArgumentError(String.Format("wrong type argument {0} (should be callable)", className));
         }
 
+        /// <summary>
+        /// Gives an error raised on entry to a method, before the method has a frame, the frame MRI
+        /// reports it from (see RubyMemberInfo.TryGetCalleeFrame).
+        /// </summary>
+        [Emitted]
+        public static Exception/*!*/ SetCalleeFrame(Exception/*!*/ error, string/*!*/ label, string file, int line) {
+            RubyExceptionData.GetInstance(error).SetCalleeFrame(label, file, line);
+            return error;
+        }
+
         [Emitted]
         public static ArgumentException/*!*/ MakeWrongNumberOfArgumentsError(int actual, int expected) {
             // MRI wording since 1.9: "wrong number of arguments (given 1, expected 0)".
@@ -2741,8 +2760,8 @@ namespace IronRuby.Runtime {
         }
 
         [Emitted] //SuperCallAction
-        public static Exception/*!*/ MakeMissingSuperException(string/*!*/ name) {
-            return new MissingMethodException(String.Format("super: no superclass method `{0}'", name));
+        public static Exception/*!*/ MakeMissingSuperException(RubyContext/*!*/ context, object target, string/*!*/ name) {
+            return RubyExceptions.CreateMissingSuperMethod(context, target, name);
         }
 
         [Emitted]

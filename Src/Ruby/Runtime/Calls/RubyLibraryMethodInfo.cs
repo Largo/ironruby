@@ -145,6 +145,14 @@ namespace IronRuby.Runtime.Calls {
             return null;
         }
 
+        // a builtin's frame is reported at its caller's line: "String#center", "Math.sqrt"
+        internal override bool TryGetCalleeFrame(string/*!*/ name, out string label, out string file, out int line) {
+            label = IronRuby.Compiler.Ast.MethodDefinition.QualifyFrameLabel(name, DeclaringModule);
+            file = null;
+            line = 0;
+            return true;
+        }
+
         internal override void BuildCallNoFlow(MetaObjectBuilder/*!*/ metaBuilder, CallArguments/*!*/ args, string/*!*/ name) {
             BuildCallNoFlow(metaBuilder, args, name, MethodBases, CallConvention, ImplicitProtocolConversions);
 
