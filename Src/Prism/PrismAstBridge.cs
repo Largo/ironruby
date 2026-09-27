@@ -225,10 +225,13 @@ namespace IronRuby.Prism {
             return null;
         }
 
+        // Not RegexOptions.Compiled: it runs on at most two lines per file, and compiling it to IL
+        // cost every process tens of milliseconds of Reflection.Emit and JIT before the first file
+        // was parsed.
         private static readonly System.Text.RegularExpressions.Regex _magicComment =
             new System.Text.RegularExpressions.Regex(
                 @"coding\s*[:=]\s*([A-Za-z0-9_\-]+)",
-                System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase); // "# CoDiNg: bIg5" too
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase); // "# CoDiNg: bIg5" too
 
         private static RubyEncoding/*!*/ ResolveEncoding(string name, SourceUnit sourceUnit) {
             if (String.IsNullOrEmpty(name)) {

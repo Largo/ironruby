@@ -2127,8 +2127,10 @@ class File::Stat
 end
 
 class Array
-  # 1.9 added the count form of shift; the bundled core only has the no-arg one
-  unless (begin; [1].shift(1); true; rescue ArgumentError; false; end)
+  # 1.9 added the count form of shift; the bundled core only has the no-arg one.
+  # Asked through the arity rather than by calling shift(1): a probe that raises
+  # costs every process an exception, backtrace and all, before it has started.
+  if instance_method(:shift).arity == 0
     alias_method :shift_without_count, :shift
 
     def shift(*args)
@@ -2354,7 +2356,9 @@ $LOAD_PATH.delete('.') if defined?($LOAD_PATH) && $LOAD_PATH.is_a?(Array)
 # out of `Kernel.dup` - a copy that would otherwise carry only the runtime's
 # argument-less #clone and refuse clone(freeze: false).
 module Kernel
-  unless (begin; Object.new.clone(:freeze => nil); true; rescue ArgumentError; false; end)
+  # The runtime's #clone takes no arguments at all (asked through the arity - a
+  # probing call would raise, at every startup).
+  if instance_method(:clone).arity == 0
     alias_method :clone_without_options, :clone
 
     # `clone(freeze: nil)` is the default (copy the frozen state), `freeze: true`
@@ -2891,13 +2895,15 @@ module Kernel
   module_function :__opts_exception__
 
   # The built-in Complex/Rational are stubs that load complex18.rb and then
-  # redefine themselves, so they have to be run once before they can be wrapped
-  # - otherwise the first call through the wrapper replaces the wrapper.
+  # redefine themselves, so those files have to be loaded before the methods can
+  # be wrapped - otherwise the first call through the wrapper replaces the
+  # wrapper.  Requiring them is enough: the stub's own load is then a no-op.
+  # (Calling Complex(0, 0) here as well, as this used to, reached Kernel's
+  # singleton stub - self is Kernel - which raised NotImplementedError at every
+  # startup and skipped the Rational line.)
   begin
     require 'complex18'
     require 'rational18'
-    Complex(0, 0)
-    Rational(0, 1)
   rescue ::Exception
   end
 
@@ -5718,17 +5724,25 @@ module Errno
 
   ERRNO_CLASSES = {}
 
+  # A class made here gets its two constants by assignment, not by
+  # klass.const_set: a method call on a receiver that is a different class every
+  # time misses the call site's cache every time, and rebinding it for each of
+  # ~100 classes was a tenth of startup.  The assignment is not a call.
   ERRNO_TABLE.each do |errno, (name, message)|
     if const_defined?(name, false)
       klass = const_get(name)
+      # One the runtime defines (ENOENT, EACCES, ...) may already have them.
+      # const_defined? without the second argument would find the enclosing
+      # Errno module through the lexical scope, so restrict the lookup to the
+      # class.
+      klass.const_set(:Errno, errno) unless klass.const_defined?(:Errno, false)
+      klass.const_set(:Message, message) unless klass.const_defined?(:Message, false)
     else
       klass = Class.new(SystemCallError)
       const_set(name, klass)
+      klass::Errno = errno
+      klass::Message = message
     end
-    # const_defined? without the second argument would find the enclosing Errno
-    # module through the lexical scope, so restrict the lookup to the class.
-    klass.const_set(:Errno, errno) unless klass.const_defined?(:Errno, false)
-    klass.const_set(:Message, message) unless klass.const_defined?(:Message, false)
     ERRNO_CLASSES[errno] ||= klass
   end
 
@@ -7689,8 +7703,10 @@ class String
 end
 
 class Hash
-  # the core raises IndexError; Ruby 1.9 introduced KeyError for this
-  unless (begin; {}.fetch(:missing); rescue KeyError; true; rescue IndexError; false; end)
+  # The core raises IndexError (IDictionaryOps.Fetch); Ruby 1.9 introduced
+  # KeyError for this.  Not probed by calling it: the probe raised at every
+  # startup, and the definition below is right whichever the core raises.
+  unless method_defined?(:fetch_raising_index_error)
     alias_method :fetch_raising_index_error, :fetch
 
     def fetch(key, *default, &block)

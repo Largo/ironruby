@@ -3622,6 +3622,11 @@ namespace IronRuby.Runtime {
             }
             try {
                 string fullPath = Platform.GetFullPath(path);
+                // ResolveLinkTarget throws for a path that does not exist - `-e`, every time - and a
+                // CLR exception is not cheap when it is the first one of the process.
+                if (!File.Exists(fullPath)) {
+                    return;
+                }
                 FileSystemInfo target = File.ResolveLinkTarget(fullPath, true);
                 _sourceFileLocations[path] = (target != null) ? target.FullName : fullPath;
             } catch (Exception) {
