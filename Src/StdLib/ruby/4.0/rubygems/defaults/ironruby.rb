@@ -779,7 +779,7 @@ module Gem
   # add_spec or remove_spec): from then on the record is not a picture of the
   # directories any more.  IRONRUBY_NO_GEM_CACHE=1 turns the index off.
 
-  IRONRUBY_PATH_INDEX_VERSION = 1 # :nodoc:
+  IRONRUBY_PATH_INDEX_VERSION = 2 # :nodoc:
 
   # Keep answers for this many different sets of gem directories: a plain run,
   # `bundle exec` and a GEM_HOME or two.
@@ -790,6 +790,10 @@ module Gem
   end
 
   def self.ironruby_dir_stamp(dir, list) # :nodoc:
+    # Asked first: the user gem directory usually does not exist, and an
+    # exception for it would cost more than the rest of the stamp.
+    return [dir, nil] unless File.directory?(dir)
+
     mtime = File.stat(dir).mtime
     stamp = [dir, mtime.to_i, mtime.nsec]
     # One string rather than an array of them: Marshal is per object.
@@ -825,10 +829,12 @@ module Gem
     data = ironruby_read_cache(ironruby_path_index_file)
     if data && data[:version] == IRONRUBY_PATH_INDEX_VERSION && data[:lib] == ironruby_lib_dir &&
        data[:platform] == RUBY_PLATFORM && data[:rubygems] == Gem::VERSION && data[:keys].is_a?(Hash)
-      entry = data[:keys][dirs]
+      entry = data[:keys][dirs.join("\n")]
       map = entry[:map] if entry.is_a?(Hash) && entry[:stamp] == stamp && entry[:map].is_a?(Hash)
     end
-    { dirs: dirs.dup, stamp: stamp, map: map || {} }
+    # Keyed by one string rather than by the array: a Hash probe with an Array
+    # key hashes it in Ruby.
+    { dirs: dirs.join("\n"), stamp: stamp, map: map || {} }
   end
 
   def self.ironruby_save_path_index(index) # :nodoc:
@@ -869,6 +875,64 @@ module Gem
     nil
   end
 
+  ##
+  # A name reduced to what can be compared across "foo", "foo.rb" and
+  # "foo.bar": everything before the first dot.
+
+  def self.ironruby_name_key(name) # :nodoc:
+    dot = name.index(".")
+    dot ? name[0, dot] : name
+  end
+
+  ##
+  # The key of the first segment of a require path, or nil when the path is
+  # not one this shortcut understands (".", "..", empty).  A leading slash is
+  # dropped: contains_requirable_file? File.join's the path onto each require
+  # directory, which does the same.
+
+  def self.ironruby_path_head(path) # :nodoc:
+    path = path.to_s
+    slash = 0
+    slash += 1 while path[slash] == "/"
+    stop = path.index("/", slash) || path.length
+    head = path[slash, stop - slash]
+    return nil if head.nil? || head.empty? || head == "." || head == ".."
+
+    ironruby_name_key(head)
+  end
+
+  ##
+  # The keys of the entries directly inside +spec+'s require directories (and
+  # its extension directory), listed once per spec.  nil when they cannot be
+  # listed, which callers take as "might have anything".
+
+  def self.ironruby_top_level_names(spec) # :nodoc:
+    memo = (@ironruby_top_level_names ||= {}.compare_by_identity)
+    return memo[spec] if memo.key?(spec)
+
+    memo[spec] = begin
+      names = {}
+      spec.full_require_paths.each do |dir|
+        # A default gem's directories do not exist; asking first spares an
+        # exception, which is not cheap here.
+        next unless File.directory?(dir)
+
+        Dir.children(dir).each {|entry| names[ironruby_name_key(entry)] = true }
+      end
+      names
+    rescue StandardError
+      nil
+    end
+  end
+
+  ##
+  # Could +spec+ have a file whose path starts with the segment +head+?
+
+  def self.ironruby_may_contain?(spec, head) # :nodoc:
+    names = ironruby_top_level_names(spec)
+    names.nil? || names.include?(head)
+  end
+
   module IronRubyPathIndex # :nodoc:
     def find_by_path(path)
       index = ironruby_path_index
@@ -893,6 +957,46 @@ module Gem
       spec = super
       ironruby_path_index_record(index, key, memo[key]) unless index[:map].key?(key)
       spec
+    end
+
+    ##
+    # Which *activated* gem has this file?
+    #
+    # Once any dependency is ambiguous (two installed versions satisfy it - Rails
+    # has a few), RubyGems' #require asks this for every file it is given.
+    # Upstream answers from the full stub list: it builds it (the scan
+    # find_by_path above avoids), and then walks all of it for each new path
+    # asking every stub whether it is activated - ~300 stubs times every file
+    # Rails requires.  The activated ones are exactly Gem.loaded_specs, so walk
+    # those, in the order the stub list would have them (by name; two activated
+    # gems never share one).
+    #
+    # And each of them is asked only if it could have the file at all: a gem
+    # whose require directories have no entry named like the path's first
+    # segment cannot.  contains_requirable_file? is a handful of File.file?
+    # calls behind a few hundred microseconds of Ruby, and 50 activated gems
+    # times ~700 files was seconds of `require "rails"`.  The listing is taken
+    # once per activated gem, so a top-level file or directory created inside
+    # an activated gem afterwards is not seen here - which only means RubyGems
+    # also looks among the unresolved gems before requiring the file, as it
+    # does for any file no activated gem has.  The memo, and what it remembers,
+    # are upstream's.
+
+    def find_active_stub_by_path(path)
+      return super if ENV["IRONRUBY_NO_GEM_CACHE"]
+
+      memo = instance_variable_get(:@active_stub_with_requirable_file)
+      stub = memo[path]
+      unless stub
+        head = Gem.ironruby_path_head(path)
+        candidates = Gem.loaded_specs.values
+        candidates = candidates.select {|spec| Gem.ironruby_may_contain?(spec, head) } if head
+        candidates.sort_by!(&:name) if candidates.size > 1
+        stub = candidates.find {|spec| spec.contains_requirable_file?(path) } ||
+               self.class.const_get(:NOT_FOUND)
+        memo[path] = stub
+      end
+      stub.this
     end
 
     def all=(specs)

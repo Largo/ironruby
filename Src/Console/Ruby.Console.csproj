@@ -5,6 +5,20 @@
     <AssemblyName>ir</AssemblyName>
     <RootNamespace>IronRuby.Hosting</RootNamespace>
   </PropertyGroup>
+  <!-- A Release publish for a runtime (dotnet publish -c Release -r linux-x64, win-x64, ...)
+       is ReadyToRun unless told otherwise: crossgen2 precompiles IronRuby's own assemblies,
+       the DLR's and the libraries', so a process starts from native code instead of JIT-
+       compiling the interpreter, the binders and the parser from scratch every time. That is
+       about a third of `ir -e 1`. Steady state is unaffected - tiered compilation still
+       re-JITs whatever gets hot - and the IL is the same, so it passes the same specs.
+       Only for `dotnet publish` (which sets _IsPublishing): ReadyToRun only runs in the
+       publish pipeline anyway, it needs a runtime identifier, and asking for it in a
+       `dotnet build -r ...` would make that restore fetch the crossgen2 package for nothing.
+       -p:PublishReadyToRun=false turns it off; Util/publish-r2r.sh is this publish into
+       bin/R2R, where IR_CONFIG=R2R finds it. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' and '$(_IsPublishing)' == 'true' and '$(RuntimeIdentifier)' != '' and '$(PublishReadyToRun)' == ''">
+    <PublishReadyToRun>true</PublishReadyToRun>
+  </PropertyGroup>
   <ItemGroup>
     <!-- Ruby exposes UTF-7; must be set before any encoding is used (AppContext latches early in a console host) -->
     <RuntimeHostConfigurationOption Include="System.Text.Encoding.EnableUnsafeUTF7Encoding" Value="true" />
@@ -18,7 +32,11 @@
     <ProjectReference Include="..\Libraries\IronRuby.Libraries.csproj" />
     <!-- yaml.rb load_assembly's this at runtime, so it has to sit next to the host -->
     <ProjectReference Include="..\Libraries.Yaml\IronRuby.Libraries.Yaml.csproj" />
-    <ProjectReference Include="..\Prism\IronRuby.Prism.csproj" />
+    <!-- Built without a runtime identifier, the way IronRuby.Libraries (a RID-agnostic library)
+         builds it: IronRuby.Prism is an Exe, so a `publish -r <rid>` would otherwise build it
+         twice, with and without the RID, and fail on the two copies of its apphost, deps.json
+         and runtimeconfig.json (NETSDK1152). -->
+    <ProjectReference Include="..\Prism\IronRuby.Prism.csproj" GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained" />
     <ProjectReference Include="$(DlrSourceDir)\Microsoft.Scripting\Microsoft.Scripting.csproj" />
     <ProjectReference Include="$(DlrSourceDir)\Microsoft.Dynamic\Microsoft.Dynamic.csproj" />
   </ItemGroup>
