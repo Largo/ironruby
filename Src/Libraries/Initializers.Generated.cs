@@ -46,6 +46,7 @@
 [assembly: IronRuby.Runtime.RubyLibraryAttribute(typeof(IronRuby.StandardLibrary.BCrypt.BCryptLibraryInitializer))]
 [assembly: IronRuby.Runtime.RubyLibraryAttribute(typeof(IronRuby.StandardLibrary.Nio4r.Nio4rLibraryInitializer))]
 [assembly: IronRuby.Runtime.RubyLibraryAttribute(typeof(IronRuby.StandardLibrary.Puma.PumaLibraryInitializer))]
+[assembly: IronRuby.Runtime.RubyLibraryAttribute(typeof(IronRuby.StandardLibrary.Pg.PgLibraryInitializer))]
 
 namespace IronRuby.Builtins {
     using System;
@@ -3470,7 +3471,7 @@ namespace IronRuby.Builtins {
             );
             
             DefineLibraryMethod(module, "wait", 0x51, 
-                0x80000008U, 
+                0x80000000U, 
                 new Func<IronRuby.Runtime.ConversionStorage<System.Int32>, IronRuby.Runtime.RubyContext, IronRuby.Builtins.RubyIO, System.Object[], System.Object>(IronRuby.Builtins.RubyIOOps.Wait)
             );
             
@@ -17334,6 +17335,1561 @@ namespace IronRuby.StandardLibrary.Puma {
         
         public static System.Exception/*!*/ ExceptionFactory__Puma__HttpParserError(IronRuby.Builtins.RubyClass/*!*/ self, [DefaultParameterValueAttribute(null)]object message) {
             return IronRuby.Runtime.RubyExceptionData.InitializeException(new IronRuby.StandardLibrary.Puma.PumaModule.HttpParserError(IronRuby.Runtime.RubyExceptionData.GetClrMessage(self, message), (System.Exception)null), message);
+        }
+        
+    }
+}
+
+namespace IronRuby.StandardLibrary.Pg {
+    using System;
+    using Microsoft.Scripting.Utils;
+    using System.Runtime.InteropServices;
+    
+    public sealed class PgLibraryInitializer : IronRuby.Builtins.LibraryInitializer {
+        protected override void LoadModules() {
+            IronRuby.Builtins.RubyClass classRef0 = GetClass(typeof(IronRuby.Builtins.RubyObject));
+            
+            
+            IronRuby.Builtins.RubyModule def1 = DefineGlobalModule("PG", typeof(IronRuby.StandardLibrary.Pg.PgModule), 0x00000008, null, LoadPG_Class, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def2 = DefineClass("PG::CancelConnection", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection), 0x00000008, classRef0, LoadPG__CancelConnection_Instance, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def3 = DefineClass("PG::Coder", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgCoder), 0x00000008, classRef0, LoadPG__Coder_Instance, LoadPG__Coder_Class, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def7 = DefineClass("PG::Connection", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgConnection), 0x00000008, classRef0, LoadPG__Connection_Instance, LoadPG__Connection_Class, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def14 = DefineClass("PG::Result", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgResult), 0x00000008, classRef0, LoadPG__Result_Instance, LoadPG__Result_Class, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def18 = DefineClass("PG::Tuple", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgTuple), 0x00000008, classRef0, LoadPG__Tuple_Instance, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def19 = DefineClass("PG::TypeMap", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMap), 0x00000008, classRef0, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyModule def20 = DefineModule("PG::TypeMap::DefaultTypeMappable", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMap.DefaultTypeMappable), 0x00000008, LoadPG__TypeMap__DefaultTypeMappable_Instance, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def4 = DefineClass("PG::CompositeCoder", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgCompositeCoder), 0x00000008, def3, LoadPG__CompositeCoder_Instance, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def8 = DefineClass("PG::CopyCoder", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgCopyCoder), 0x00000008, def3, LoadPG__CopyCoder_Instance, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def11 = DefineClass("PG::RecordCoder", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgRecordCoder), 0x00000008, def3, LoadPG__RecordCoder_Instance, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def15 = DefineClass("PG::SimpleCoder", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgSimpleCoder), 0x00000008, def3, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def21 = DefineClass("PG::TypeMapAllStrings", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapAllStrings), 0x00000008, def19, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def22 = DefineClass("PG::TypeMapByClass", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByClass), 0x00000008, def19, LoadPG__TypeMapByClass_Instance, null, null, new IronRuby.Builtins.RubyModule[] {def20});
+            IronRuby.Builtins.RubyClass def23 = DefineClass("PG::TypeMapByColumn", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByColumn), 0x00000008, def19, LoadPG__TypeMapByColumn_Instance, null, null, new IronRuby.Builtins.RubyModule[] {def20});
+            IronRuby.Builtins.RubyClass def24 = DefineClass("PG::TypeMapByMriType", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByMriType), 0x00000008, def19, LoadPG__TypeMapByMriType_Instance, null, null, new IronRuby.Builtins.RubyModule[] {def20});
+            IronRuby.Builtins.RubyClass def25 = DefineClass("PG::TypeMapByOid", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByOid), 0x00000008, def19, LoadPG__TypeMapByOid_Instance, null, null, new IronRuby.Builtins.RubyModule[] {def20});
+            IronRuby.Builtins.RubyClass def26 = DefineClass("PG::TypeMapInRuby", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapInRuby), 0x00000008, def19, LoadPG__TypeMapInRuby_Instance, null, null, new IronRuby.Builtins.RubyModule[] {def20});
+            IronRuby.Builtins.RubyClass def5 = DefineClass("PG::CompositeDecoder", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgCompositeDecoder), 0x00000008, def4, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def6 = DefineClass("PG::CompositeEncoder", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgCompositeEncoder), 0x00000008, def4, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def9 = DefineClass("PG::CopyDecoder", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgCopyDecoder), 0x00000008, def8, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def10 = DefineClass("PG::CopyEncoder", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgCopyEncoder), 0x00000008, def8, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def12 = DefineClass("PG::RecordDecoder", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgRecordDecoder), 0x00000008, def11, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def13 = DefineClass("PG::RecordEncoder", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgRecordEncoder), 0x00000008, def11, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def16 = DefineClass("PG::SimpleDecoder", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgSimpleDecoder), 0x00000008, def15, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            IronRuby.Builtins.RubyClass def17 = DefineClass("PG::SimpleEncoder", typeof(IronRuby.StandardLibrary.Pg.PgModule.PgSimpleEncoder), 0x00000008, def15, null, null, null, IronRuby.Builtins.RubyModule.EmptyArray);
+            SetConstant(def1, "CancelConnection", def2);
+            SetConstant(def1, "Coder", def3);
+            SetConstant(def1, "Connection", def7);
+            SetConstant(def1, "Result", def14);
+            SetConstant(def1, "Tuple", def18);
+            SetConstant(def1, "TypeMap", def19);
+            SetConstant(def19, "DefaultTypeMappable", def20);
+            SetConstant(def1, "CompositeCoder", def4);
+            SetConstant(def1, "CopyCoder", def8);
+            SetConstant(def1, "RecordCoder", def11);
+            SetConstant(def1, "SimpleCoder", def15);
+            SetConstant(def1, "TypeMapAllStrings", def21);
+            SetConstant(def1, "TypeMapByClass", def22);
+            SetConstant(def1, "TypeMapByColumn", def23);
+            SetConstant(def1, "TypeMapByMriType", def24);
+            SetConstant(def1, "TypeMapByOid", def25);
+            SetConstant(def1, "TypeMapInRuby", def26);
+            SetConstant(def1, "CompositeDecoder", def5);
+            SetConstant(def1, "CompositeEncoder", def6);
+            SetConstant(def1, "CopyDecoder", def9);
+            SetConstant(def1, "CopyEncoder", def10);
+            SetConstant(def1, "RecordDecoder", def12);
+            SetConstant(def1, "RecordEncoder", def13);
+            SetConstant(def1, "SimpleDecoder", def16);
+            SetConstant(def1, "SimpleEncoder", def17);
+        }
+        
+        private static void LoadPG_Class(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "init_openssl", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.RubyModule, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.InitOpenSsl)
+            );
+            
+            DefineLibraryMethod(module, "init_ssl", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.RubyModule, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.InitSsl)
+            );
+            
+            DefineLibraryMethod(module, "is_threadsafe?", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Builtins.RubyModule, System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.IsThreadSafe)
+            );
+            
+            DefineLibraryMethod(module, "isthreadsafe", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Builtins.RubyModule, System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.IsThreadSafe)
+            );
+            
+            DefineLibraryMethod(module, "library_version", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Builtins.RubyModule, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.GetLibraryVersion)
+            );
+            
+            DefineLibraryMethod(module, "threadsafe?", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Builtins.RubyModule, System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.IsThreadSafe)
+            );
+            
+        }
+        
+        private static void LoadPG__CancelConnection_Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "error_message", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection.ErrorMessage)
+            );
+            
+            DefineLibraryMethod(module, "finish", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection.Finish)
+            );
+            
+            DefineLibraryMethod(module, "initialize", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection, System.Object, IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection>(IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection.Initialize)
+            );
+            
+            DefineLibraryMethod(module, "poll", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection.Poll)
+            );
+            
+            DefineLibraryMethod(module, "reset", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection.Reset)
+            );
+            
+            DefineLibraryMethod(module, "socket_io", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection.GetSocketIO)
+            );
+            
+            DefineLibraryMethod(module, "start", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection.Start)
+            );
+            
+            DefineLibraryMethod(module, "status", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection.Status)
+            );
+            
+            DefineLibraryMethod(module, "sync_cancel", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCancelConnection.SyncCancel)
+            );
+            
+        }
+        
+        private static void LoadPG__Coder_Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "__pg_decode", 0x12, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCoder, System.Object[], System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCoder.Decode)
+            );
+            
+            DefineLibraryMethod(module, "__pg_encode", 0x12, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCoder, System.Object[], System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCoder.Encode)
+            );
+            
+            DefineLibraryMethod(module, "flags", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgCoder, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgCoder.GetFlags)
+            );
+            
+            DefineLibraryMethod(module, "flags=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCoder, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCoder.SetFlags)
+            );
+            
+            DefineLibraryMethod(module, "format", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgCoder, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgCoder.GetFormat)
+            );
+            
+            DefineLibraryMethod(module, "format=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCoder, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCoder.SetFormat)
+            );
+            
+            DefineLibraryMethod(module, "oid", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgCoder, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCoder.GetOid)
+            );
+            
+            DefineLibraryMethod(module, "oid=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCoder, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCoder.SetOid)
+            );
+            
+        }
+        
+        private static void LoadPG__Coder_Class(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "__pg_cfunc", 0x21, 
+                0x00000002U, 
+                new Func<IronRuby.Builtins.RubyClass, IronRuby.Builtins.RubySymbol, IronRuby.StandardLibrary.Pg.PgCoderFunction>(IronRuby.StandardLibrary.Pg.PgModule.PgCoder.GetFunction)
+            );
+            
+        }
+        
+        private static void LoadPG__CompositeCoder_Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "delimiter", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgCompositeCoder, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgCompositeCoder.GetDelimiter)
+            );
+            
+            DefineLibraryMethod(module, "delimiter=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCompositeCoder, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCompositeCoder.SetDelimiter)
+            );
+            
+            DefineLibraryMethod(module, "dimensions", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgCompositeCoder, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCompositeCoder.GetDimensions)
+            );
+            
+            DefineLibraryMethod(module, "dimensions=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCompositeCoder, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCompositeCoder.SetDimensions)
+            );
+            
+            DefineLibraryMethod(module, "elements_type=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCompositeCoder, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCompositeCoder.SetElementsType)
+            );
+            
+            DefineLibraryMethod(module, "needs_quotation?", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgCompositeCoder, System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.PgCompositeCoder.GetNeedsQuotation)
+            );
+            
+            DefineLibraryMethod(module, "needs_quotation=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgCompositeCoder, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCompositeCoder.SetNeedsQuotation)
+            );
+            
+        }
+        
+        private static void LoadPG__Connection_Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "async_close_portal", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncClosePortal)
+            );
+            
+            DefineLibraryMethod(module, "async_close_prepared", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncClosePrepared)
+            );
+            
+            DefineLibraryMethod(module, "async_describe_portal", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncDescribePortal)
+            );
+            
+            DefineLibraryMethod(module, "async_describe_prepared", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncDescribePrepared)
+            );
+            
+            DefineLibraryMethod(module, "async_exec", 0x11, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object[], System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncExec)
+            );
+            
+            DefineLibraryMethod(module, "async_exec_params", 0x11, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object[], System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncExecParams)
+            );
+            
+            DefineLibraryMethod(module, "async_exec_prepared", 0x11, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object[], System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncExecPrepared)
+            );
+            
+            DefineLibraryMethod(module, "async_flush", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncFlush)
+            );
+            
+            DefineLibraryMethod(module, "async_get_last_result", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncGetLastResult)
+            );
+            
+            DefineLibraryMethod(module, "async_prepare", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncPrepare)
+            );
+            
+            DefineLibraryMethod(module, "async_query", 0x11, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object[], System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncExec)
+            );
+            
+            DefineLibraryMethod(module, "async_set_client_encoding", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncSetClientEncoding)
+            );
+            
+            DefineLibraryMethod(module, "backend_pid", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.BackendPid)
+            );
+            
+            DefineLibraryMethod(module, "block", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.Block)
+            );
+            
+            DefineLibraryMethod(module, "client_encoding=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncSetClientEncoding)
+            );
+            
+            DefineLibraryMethod(module, "close", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.Finish)
+            );
+            
+            DefineLibraryMethod(module, "close_portal", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncClosePortal)
+            );
+            
+            DefineLibraryMethod(module, "close_prepared", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncClosePrepared)
+            );
+            
+            DefineLibraryMethod(module, "connect_poll", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.ConnectPoll)
+            );
+            
+            DefineLibraryMethod(module, "connection_needs_password", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.ConnectionNeedsPassword)
+            );
+            
+            DefineLibraryMethod(module, "connection_used_password", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.ConnectionUsedPassword)
+            );
+            
+            DefineLibraryMethod(module, "conninfo", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.ConnInfo)
+            );
+            
+            DefineLibraryMethod(module, "consume_input", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.ConsumeInput)
+            );
+            
+            DefineLibraryMethod(module, "db", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.Db)
+            );
+            
+            DefineLibraryMethod(module, "decoder_for_get_copy_data", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.GetDecoderForGetCopyData)
+            );
+            
+            DefineLibraryMethod(module, "decoder_for_get_copy_data=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SetDecoderForGetCopyData)
+            );
+            
+            DefineLibraryMethod(module, "describe_portal", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncDescribePortal)
+            );
+            
+            DefineLibraryMethod(module, "describe_prepared", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncDescribePrepared)
+            );
+            
+            DefineLibraryMethod(module, "discard_results", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.DiscardResults)
+            );
+            
+            DefineLibraryMethod(module, "encoder_for_put_copy_data", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.GetEncoderForPutCopyData)
+            );
+            
+            DefineLibraryMethod(module, "encoder_for_put_copy_data=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SetEncoderForPutCopyData)
+            );
+            
+            DefineLibraryMethod(module, "enter_pipeline_mode", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.EnterPipelineMode)
+            );
+            
+            DefineLibraryMethod(module, "error_message", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.ErrorMessage)
+            );
+            
+            DefineLibraryMethod(module, "escape", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.EscapeString)
+            );
+            
+            DefineLibraryMethod(module, "escape_bytea", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.EscapeBytea)
+            );
+            
+            DefineLibraryMethod(module, "escape_identifier", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.EscapeIdentifier)
+            );
+            
+            DefineLibraryMethod(module, "escape_literal", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.EscapeLiteral)
+            );
+            
+            DefineLibraryMethod(module, "escape_string", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.EscapeString)
+            );
+            
+            DefineLibraryMethod(module, "exec", 0x11, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object[], System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncExec)
+            );
+            
+            DefineLibraryMethod(module, "exec_params", 0x11, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object[], System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncExecParams)
+            );
+            
+            DefineLibraryMethod(module, "exec_prepared", 0x11, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object[], System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncExecPrepared)
+            );
+            
+            DefineLibraryMethod(module, "exit_pipeline_mode", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.ExitPipelineMode)
+            );
+            
+            DefineLibraryMethod(module, "external_encoding", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.ExternalEncoding)
+            );
+            
+            DefineLibraryMethod(module, "field_name_type", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, IronRuby.Builtins.RubySymbol>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.GetFieldNameType)
+            );
+            
+            DefineLibraryMethod(module, "field_name_type=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SetFieldNameType)
+            );
+            
+            DefineLibraryMethod(module, "finish", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.Finish)
+            );
+            
+            DefineLibraryMethod(module, "finished?", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.IsFinished)
+            );
+            
+            DefineLibraryMethod(module, "flush", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncFlush)
+            );
+            
+            DefineLibraryMethod(module, "flush_data=", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SetFlushData)
+            );
+            
+            DefineLibraryMethod(module, "get_client_encoding", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.GetClientEncoding)
+            );
+            
+            DefineLibraryMethod(module, "get_last_result", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncGetLastResult)
+            );
+            
+            DefineLibraryMethod(module, "host", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.Host)
+            );
+            
+            DefineLibraryMethod(module, "hostaddr", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.HostAddr)
+            );
+            
+            DefineLibraryMethod(module, "internal_encoding", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.InternalEncoding)
+            );
+            
+            DefineLibraryMethod(module, "internal_encoding=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SetInternalEncoding)
+            );
+            
+            DefineLibraryMethod(module, "is_busy", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.IsBusy)
+            );
+            
+            DefineLibraryMethod(module, "lo_close", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoClose)
+            );
+            
+            DefineLibraryMethod(module, "lo_creat", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoCreat)
+            );
+            
+            DefineLibraryMethod(module, "lo_create", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoCreate)
+            );
+            
+            DefineLibraryMethod(module, "lo_export", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoExport)
+            );
+            
+            DefineLibraryMethod(module, "lo_import", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoImport)
+            );
+            
+            DefineLibraryMethod(module, "lo_lseek", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoLseek)
+            );
+            
+            DefineLibraryMethod(module, "lo_open", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoOpen)
+            );
+            
+            DefineLibraryMethod(module, "lo_read", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoRead)
+            );
+            
+            DefineLibraryMethod(module, "lo_seek", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoLseek)
+            );
+            
+            DefineLibraryMethod(module, "lo_tell", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoTell)
+            );
+            
+            DefineLibraryMethod(module, "lo_truncate", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoTruncate)
+            );
+            
+            DefineLibraryMethod(module, "lo_unlink", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoUnlink)
+            );
+            
+            DefineLibraryMethod(module, "lo_write", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoWrite)
+            );
+            
+            DefineLibraryMethod(module, "loclose", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoClose)
+            );
+            
+            DefineLibraryMethod(module, "locreat", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoCreat)
+            );
+            
+            DefineLibraryMethod(module, "locreate", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoCreate)
+            );
+            
+            DefineLibraryMethod(module, "loexport", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoExport)
+            );
+            
+            DefineLibraryMethod(module, "loimport", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoImport)
+            );
+            
+            DefineLibraryMethod(module, "lolseek", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoLseek)
+            );
+            
+            DefineLibraryMethod(module, "loopen", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoOpen)
+            );
+            
+            DefineLibraryMethod(module, "loread", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoRead)
+            );
+            
+            DefineLibraryMethod(module, "loseek", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoLseek)
+            );
+            
+            DefineLibraryMethod(module, "lotell", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoTell)
+            );
+            
+            DefineLibraryMethod(module, "lotruncate", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoTruncate)
+            );
+            
+            DefineLibraryMethod(module, "lounlink", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoUnlink)
+            );
+            
+            DefineLibraryMethod(module, "lowrite", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.LoWrite)
+            );
+            
+            DefineLibraryMethod(module, "make_empty_pgresult", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.MakeEmptyPgResult)
+            );
+            
+            DefineLibraryMethod(module, "notifies", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.Notifies)
+            );
+            
+            DefineLibraryMethod(module, "notifies_wait", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.WaitForNotify)
+            );
+            
+            DefineLibraryMethod(module, "options", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.Options)
+            );
+            
+            DefineLibraryMethod(module, "parameter_status", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.ParameterStatus)
+            );
+            
+            DefineLibraryMethod(module, "pass", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.Pass)
+            );
+            
+            DefineLibraryMethod(module, "pipeline_status", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.PipelineStatus)
+            );
+            
+            DefineLibraryMethod(module, "port", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.Port)
+            );
+            
+            DefineLibraryMethod(module, "prepare", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncPrepare)
+            );
+            
+            DefineLibraryMethod(module, "protocol_version", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.ProtocolVersion)
+            );
+            
+            DefineLibraryMethod(module, "quote_ident", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.QuoteIdent)
+            );
+            
+            DefineLibraryMethod(module, "reset_poll", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.ResetPoll)
+            );
+            
+            DefineLibraryMethod(module, "reset_start", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.ResetStart)
+            );
+            
+            DefineLibraryMethod(module, "reset_start2", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.ResetStart2)
+            );
+            
+            DefineLibraryMethod(module, "send_close_portal", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SendClosePortal)
+            );
+            
+            DefineLibraryMethod(module, "send_close_prepared", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SendClosePrepared)
+            );
+            
+            DefineLibraryMethod(module, "send_describe_portal", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SendDescribePortal)
+            );
+            
+            DefineLibraryMethod(module, "send_describe_prepared", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SendDescribePrepared)
+            );
+            
+            DefineLibraryMethod(module, "send_flush_request", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SendFlushRequest)
+            );
+            
+            DefineLibraryMethod(module, "send_pipeline_sync", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SendPipelineSync)
+            );
+            
+            DefineLibraryMethod(module, "send_prepare", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SendPrepare)
+            );
+            
+            DefineLibraryMethod(module, "send_query", 0x11, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object[], System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SendQuery)
+            );
+            
+            DefineLibraryMethod(module, "send_query_params", 0x11, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object[], System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SendQueryParams)
+            );
+            
+            DefineLibraryMethod(module, "send_query_prepared", 0x11, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object[], System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SendQueryPrepared)
+            );
+            
+            DefineLibraryMethod(module, "server_version", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.ServerVersion)
+            );
+            
+            DefineLibraryMethod(module, "set_chunked_rows_mode", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, IronRuby.StandardLibrary.Pg.PgModule.PgConnection>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SetChunkedRowsMode)
+            );
+            
+            DefineLibraryMethod(module, "set_client_encoding", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.AsyncSetClientEncoding)
+            );
+            
+            DefineLibraryMethod(module, "set_default_encoding", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SetDefaultEncoding)
+            );
+            
+            DefineLibraryMethod(module, "set_error_context_visibility", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SetErrorContextVisibility)
+            );
+            
+            DefineLibraryMethod(module, "set_error_verbosity", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SetErrorVerbosity)
+            );
+            
+            DefineLibraryMethod(module, "set_notice_processor", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SetNoticeProcessor)
+            );
+            
+            DefineLibraryMethod(module, "set_notice_receiver", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SetNoticeReceiver)
+            );
+            
+            DefineLibraryMethod(module, "set_single_row_mode", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, IronRuby.StandardLibrary.Pg.PgModule.PgConnection>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SetSingleRowMode)
+            );
+            
+            DefineLibraryMethod(module, "socket", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.Socket)
+            );
+            
+            DefineLibraryMethod(module, "socket_io", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.GetSocketIO)
+            );
+            
+            DefineLibraryMethod(module, "ssl_attribute", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SslAttribute)
+            );
+            
+            DefineLibraryMethod(module, "ssl_attribute_names", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SslAttributeNames)
+            );
+            
+            DefineLibraryMethod(module, "ssl_in_use?", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SslInUse)
+            );
+            
+            DefineLibraryMethod(module, "status", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.Status)
+            );
+            
+            DefineLibraryMethod(module, "sync_close_portal", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncClosePortal)
+            );
+            
+            DefineLibraryMethod(module, "sync_close_prepared", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncClosePrepared)
+            );
+            
+            DefineLibraryMethod(module, "sync_describe_portal", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncDescribePortal)
+            );
+            
+            DefineLibraryMethod(module, "sync_describe_prepared", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncDescribePrepared)
+            );
+            
+            DefineLibraryMethod(module, "sync_encrypt_password", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncEncryptPassword)
+            );
+            
+            DefineLibraryMethod(module, "sync_exec", 0x11, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object[], System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncExec)
+            );
+            
+            DefineLibraryMethod(module, "sync_exec_params", 0x11, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object[], System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncExecParams)
+            );
+            
+            DefineLibraryMethod(module, "sync_exec_prepared", 0x11, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object[], System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncExecPrepared)
+            );
+            
+            DefineLibraryMethod(module, "sync_flush", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncFlush)
+            );
+            
+            DefineLibraryMethod(module, "sync_get_copy_data", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncGetCopyData)
+            );
+            
+            DefineLibraryMethod(module, "sync_get_last_result", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncGetLastResult)
+            );
+            
+            DefineLibraryMethod(module, "sync_get_result", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncGetResult)
+            );
+            
+            DefineLibraryMethod(module, "sync_isnonblocking", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncIsNonBlocking)
+            );
+            
+            DefineLibraryMethod(module, "sync_pipeline_sync", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncPipelineSync)
+            );
+            
+            DefineLibraryMethod(module, "sync_prepare", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncPrepare)
+            );
+            
+            DefineLibraryMethod(module, "sync_put_copy_data", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object, System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncPutCopyData)
+            );
+            
+            DefineLibraryMethod(module, "sync_put_copy_end", 0x11, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object[], System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncPutCopyEnd)
+            );
+            
+            DefineLibraryMethod(module, "sync_reset", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, IronRuby.StandardLibrary.Pg.PgModule.PgConnection>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncReset)
+            );
+            
+            DefineLibraryMethod(module, "sync_set_client_encoding", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncSetClientEncoding)
+            );
+            
+            DefineLibraryMethod(module, "sync_setnonblocking", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncSetNonBlocking)
+            );
+            
+            DefineLibraryMethod(module, "trace", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.Trace)
+            );
+            
+            DefineLibraryMethod(module, "transaction_status", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.TransactionStatus)
+            );
+            
+            DefineLibraryMethod(module, "tty", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.Tty)
+            );
+            
+            DefineLibraryMethod(module, "type_map_for_queries", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.GetTypeMapForQueries)
+            );
+            
+            DefineLibraryMethod(module, "type_map_for_queries=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SetTypeMapForQueries)
+            );
+            
+            DefineLibraryMethod(module, "type_map_for_results", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.GetTypeMapForResults)
+            );
+            
+            DefineLibraryMethod(module, "type_map_for_results=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SetTypeMapForResults)
+            );
+            
+            DefineLibraryMethod(module, "unescape_bytea", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.UnescapeBytea)
+            );
+            
+            DefineLibraryMethod(module, "untrace", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.Untrace)
+            );
+            
+            DefineLibraryMethod(module, "user", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgConnection, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.User)
+            );
+            
+            DefineLibraryMethod(module, "wait_for_notify", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgConnection, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.WaitForNotify)
+            );
+            
+        }
+        
+        private static void LoadPG__Connection_Class(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "conndefaults", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.RubyClass, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.ConnDefaults)
+            );
+            
+            DefineLibraryMethod(module, "connect_start", 0x21, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.Builtins.RubyClass, System.Object[], System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.ConnectStart)
+            );
+            
+            DefineLibraryMethod(module, "conninfo_parse", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.RubyClass, System.Object, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.ConninfoParse)
+            );
+            
+            DefineLibraryMethod(module, "encrypt_password", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.RubyClass, System.Object, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.EncryptPasswordStatic)
+            );
+            
+            DefineLibraryMethod(module, "escape", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.RubyClass, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.EscapeStringStatic)
+            );
+            
+            DefineLibraryMethod(module, "escape_bytea", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.RubyClass, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.EscapeByteaStatic)
+            );
+            
+            DefineLibraryMethod(module, "escape_string", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.RubyClass, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.EscapeStringStatic)
+            );
+            
+            DefineLibraryMethod(module, "quote_ident", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.RubyClass, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.QuoteIdentStatic)
+            );
+            
+            DefineLibraryMethod(module, "sync_connect", 0x21, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.Builtins.RubyClass, System.Object[], System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncConnect)
+            );
+            
+            DefineLibraryMethod(module, "sync_ping", 0x21, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.RubyClass, System.Object[], System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.SyncPing)
+            );
+            
+            DefineLibraryMethod(module, "unescape_bytea", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.RubyClass, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgConnection.UnescapeByteaStatic)
+            );
+            
+        }
+        
+        private static void LoadPG__CopyCoder_Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "delimiter", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgCopyCoder, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgCopyCoder.GetDelimiter)
+            );
+            
+            DefineLibraryMethod(module, "delimiter=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCopyCoder, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCopyCoder.SetDelimiter)
+            );
+            
+            DefineLibraryMethod(module, "null_string", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgCopyCoder, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgCopyCoder.GetNullString)
+            );
+            
+            DefineLibraryMethod(module, "null_string=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCopyCoder, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCopyCoder.SetNullString)
+            );
+            
+            DefineLibraryMethod(module, "type_map", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgCopyCoder, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCopyCoder.GetTypeMap)
+            );
+            
+            DefineLibraryMethod(module, "type_map=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgCopyCoder, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgCopyCoder.SetTypeMap)
+            );
+            
+        }
+        
+        private static void LoadPG__RecordCoder_Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "type_map", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgRecordCoder, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgRecordCoder.GetTypeMap)
+            );
+            
+            DefineLibraryMethod(module, "type_map=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgRecordCoder, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgRecordCoder.SetTypeMap)
+            );
+            
+        }
+        
+        private static void LoadPG__Result_Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "[]", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, IronRuby.Builtins.Hash>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.GetTuple)
+            );
+            
+            DefineLibraryMethod(module, "autoclear?", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.IsAutoClear)
+            );
+            
+            DefineLibraryMethod(module, "binary_tuples", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.BinaryTuples)
+            );
+            
+            DefineLibraryMethod(module, "check", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, IronRuby.StandardLibrary.Pg.PgModule.PgResult>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.CheckResult)
+            );
+            
+            DefineLibraryMethod(module, "check_result", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, IronRuby.StandardLibrary.Pg.PgModule.PgResult>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.CheckResult)
+            );
+            
+            DefineLibraryMethod(module, "clear", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.Clear)
+            );
+            
+            DefineLibraryMethod(module, "cleared?", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.IsCleared)
+            );
+            
+            DefineLibraryMethod(module, "cmd_status", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.CmdStatus)
+            );
+            
+            DefineLibraryMethod(module, "cmd_tuples", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.CmdTuples)
+            );
+            
+            DefineLibraryMethod(module, "cmdtuples", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.CmdTuples)
+            );
+            
+            DefineLibraryMethod(module, "column_values", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.ColumnValues)
+            );
+            
+            DefineLibraryMethod(module, "each", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.Each)
+            );
+            
+            DefineLibraryMethod(module, "each_row", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.EachRow)
+            );
+            
+            DefineLibraryMethod(module, "error_field", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.ErrorField)
+            );
+            
+            DefineLibraryMethod(module, "error_message", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.ErrorMessage)
+            );
+            
+            DefineLibraryMethod(module, "fformat", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.FFormat)
+            );
+            
+            DefineLibraryMethod(module, "field_name_type", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, IronRuby.Builtins.RubySymbol>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.GetFieldNameType)
+            );
+            
+            DefineLibraryMethod(module, "field_name_type=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.SetFieldNameType)
+            );
+            
+            DefineLibraryMethod(module, "field_values", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.FieldValues)
+            );
+            
+            DefineLibraryMethod(module, "fields", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.Fields)
+            );
+            
+            DefineLibraryMethod(module, "fmod", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.FMod)
+            );
+            
+            DefineLibraryMethod(module, "fname", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.FName)
+            );
+            
+            DefineLibraryMethod(module, "fnumber", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.FNumberMethod)
+            );
+            
+            DefineLibraryMethod(module, "freeze", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, IronRuby.StandardLibrary.Pg.PgModule.PgResult>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.Freeze)
+            );
+            
+            DefineLibraryMethod(module, "fsize", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.FSize)
+            );
+            
+            DefineLibraryMethod(module, "ftable", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.FTable)
+            );
+            
+            DefineLibraryMethod(module, "ftablecol", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.FTableCol)
+            );
+            
+            DefineLibraryMethod(module, "ftype", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.FType)
+            );
+            
+            DefineLibraryMethod(module, "getisnull", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, System.Object, System.Boolean>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.GetIsNull)
+            );
+            
+            DefineLibraryMethod(module, "getlength", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, System.Object, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.GetLength)
+            );
+            
+            DefineLibraryMethod(module, "getvalue", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.GetValue)
+            );
+            
+            DefineLibraryMethod(module, "nfields", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.NFields)
+            );
+            
+            DefineLibraryMethod(module, "nparams", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.NParams)
+            );
+            
+            DefineLibraryMethod(module, "ntuples", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.NTuples)
+            );
+            
+            DefineLibraryMethod(module, "num_fields", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.NFields)
+            );
+            
+            DefineLibraryMethod(module, "num_tuples", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.NTuples)
+            );
+            
+            DefineLibraryMethod(module, "oid_value", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.OidValue)
+            );
+            
+            DefineLibraryMethod(module, "paramtype", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.ParamType)
+            );
+            
+            DefineLibraryMethod(module, "res_status", 0x11, 
+                0x80000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object[], IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.ResStatusInstance)
+            );
+            
+            DefineLibraryMethod(module, "result_error_field", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.ErrorField)
+            );
+            
+            DefineLibraryMethod(module, "result_error_message", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.ErrorMessage)
+            );
+            
+            DefineLibraryMethod(module, "result_status", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.ResultStatus)
+            );
+            
+            DefineLibraryMethod(module, "result_verbose_error_message", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.VerboseErrorMessage)
+            );
+            
+            DefineLibraryMethod(module, "stream_each", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.StreamEach)
+            );
+            
+            DefineLibraryMethod(module, "stream_each_row", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.StreamEachRow)
+            );
+            
+            DefineLibraryMethod(module, "stream_each_tuple", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.StreamEachTuple)
+            );
+            
+            DefineLibraryMethod(module, "tuple", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, IronRuby.StandardLibrary.Pg.PgModule.PgTuple>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.Tuple)
+            );
+            
+            DefineLibraryMethod(module, "tuple_values", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.TupleValues)
+            );
+            
+            DefineLibraryMethod(module, "type_map", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.GetTypeMap)
+            );
+            
+            DefineLibraryMethod(module, "type_map=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.SetTypeMap)
+            );
+            
+            DefineLibraryMethod(module, "values", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgResult, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.Values)
+            );
+            
+            DefineLibraryMethod(module, "verbose_error_message", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgResult, System.Object, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.VerboseErrorMessage)
+            );
+            
+        }
+        
+        private static void LoadPG__Result_Class(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "res_status", 0x21, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.RubyClass, System.Object, IronRuby.Builtins.MutableString>(IronRuby.StandardLibrary.Pg.PgModule.PgResult.ResStatusSingleton)
+            );
+            
+        }
+        
+        private static void LoadPG__Tuple_Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "[]", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgTuple, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgTuple.GetItem)
+            );
+            
+            DefineLibraryMethod(module, "each", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgTuple, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgTuple.Each)
+            );
+            
+            DefineLibraryMethod(module, "each_value", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgTuple, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgTuple.EachValue)
+            );
+            
+            DefineLibraryMethod(module, "fetch", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Runtime.BlockParam, IronRuby.StandardLibrary.Pg.PgModule.PgTuple, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgTuple.Fetch)
+            );
+            
+            DefineLibraryMethod(module, "field_map", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgTuple, IronRuby.Builtins.Hash>(IronRuby.StandardLibrary.Pg.PgModule.PgTuple.GetFieldMap)
+            );
+            
+            DefineLibraryMethod(module, "field_names", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgTuple, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgTuple.GetFieldNames)
+            );
+            
+            DefineLibraryMethod(module, "index", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgTuple, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgTuple.Index)
+            );
+            
+            DefineLibraryMethod(module, "length", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgTuple, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgTuple.Length)
+            );
+            
+            DefineLibraryMethod(module, "marshal_dump", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgTuple, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.Pg.PgModule.PgTuple.MarshalDump)
+            );
+            
+            DefineLibraryMethod(module, "marshal_load", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgTuple, System.Object, IronRuby.StandardLibrary.Pg.PgModule.PgTuple>(IronRuby.StandardLibrary.Pg.PgModule.PgTuple.MarshalLoad)
+            );
+            
+            DefineLibraryMethod(module, "size", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgTuple, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgTuple.Length)
+            );
+            
+            DefineLibraryMethod(module, "values", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgTuple, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.Pg.PgModule.PgTuple.GetValues)
+            );
+            
+        }
+        
+        private static void LoadPG__TypeMap__DefaultTypeMappable_Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "default_type_map", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgTypeMap, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMap.DefaultTypeMappable.GetDefaultTypeMap)
+            );
+            
+            DefineLibraryMethod(module, "default_type_map=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMap, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMap.DefaultTypeMappable.SetDefaultTypeMap)
+            );
+            
+            DefineLibraryMethod(module, "with_default_type_map", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMap, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMap.DefaultTypeMappable.WithDefaultTypeMap)
+            );
+            
+        }
+        
+        private static void LoadPG__TypeMapByClass_Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "[]", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByClass, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByClass.GetCoder)
+            );
+            
+            DefineLibraryMethod(module, "[]=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByClass, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByClass.SetCoder)
+            );
+            
+            DefineLibraryMethod(module, "coders", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByClass, IronRuby.Builtins.Hash>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByClass.GetCoders)
+            );
+            
+        }
+        
+        private static void LoadPG__TypeMapByColumn_Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "coders", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByColumn, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByColumn.GetCoders)
+            );
+            
+            DefineLibraryMethod(module, "initialize", 0x12, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByColumn, System.Object, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByColumn>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByColumn.Initialize)
+            );
+            
+        }
+        
+        private static void LoadPG__TypeMapByMriType_Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "[]", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByMriType, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByMriType.GetCoder)
+            );
+            
+            DefineLibraryMethod(module, "[]=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByMriType, System.Object, System.Object, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByMriType>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByMriType.SetCoder)
+            );
+            
+            DefineLibraryMethod(module, "coders", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByMriType, IronRuby.Builtins.Hash>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByMriType.GetCoders)
+            );
+            
+        }
+        
+        private static void LoadPG__TypeMapByOid_Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "add_coder", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByOid, System.Object, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByOid>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByOid.AddCoder)
+            );
+            
+            DefineLibraryMethod(module, "build_column_map", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByOid, System.Object, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByColumn>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByOid.BuildColumnMap)
+            );
+            
+            DefineLibraryMethod(module, "coders", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByOid, IronRuby.Builtins.RubyArray>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByOid.GetCoders)
+            );
+            
+            DefineLibraryMethod(module, "max_rows_for_online_lookup", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByOid, System.Int32>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByOid.GetMaxRows)
+            );
+            
+            DefineLibraryMethod(module, "max_rows_for_online_lookup=", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByOid, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByOid.SetMaxRows)
+            );
+            
+            DefineLibraryMethod(module, "rm_coder", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByOid, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapByOid.RemoveCoder)
+            );
+            
+        }
+        
+        private static void LoadPG__TypeMapInRuby_Instance(IronRuby.Builtins.RubyModule/*!*/ module) {
+            DefineLibraryMethod(module, "typecast_copy_get", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapInRuby, System.Object, System.Object, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapInRuby.TypecastCopyGetDefault)
+            );
+            
+            DefineLibraryMethod(module, "typecast_query_param", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapInRuby, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapInRuby.TypecastQueryParamDefault)
+            );
+            
+            DefineLibraryMethod(module, "typecast_result_value", 0x11, 
+                0x00000000U, 
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapInRuby, System.Object, System.Object, System.Object, System.Object>(IronRuby.StandardLibrary.Pg.PgModule.PgTypeMapInRuby.TypecastResultValueDefault)
+            );
+            
         }
         
     }

@@ -152,6 +152,11 @@ GEMS = {
   # unchanged.  Devise and has_secure_password depend on it.
   "bcrypt" => ["3.1.22", "OpenBSD bcrypt password hashing; bcrypt_ext in C#",
                ["bcrypt", "bcrypt/", "bcrypt_ext"], pinned: true],
+  # pg: the C extension over libpq is C# over Npgsql (Src/Libraries/Pg), with a small
+  # libpq look-alike in between; lib/pg is vendored unchanged and requires "pg_ext",
+  # which is IronRuby's loader.  ActiveRecord's and Sequel's postgres adapters use it.
+  "pg" => ["1.6.3", "PostgreSQL client (the pg gem's API) over Npgsql",
+           ["pg", "pg/", "pg_ext"], check: "PG::VERSION", pinned: true],
   # nio4r and puma: both C extensions (over libev, and a Ragel HTTP parser plus OpenSSL
   # glue), so neither installs here.  nio4r's Ruby half is vendored with its native half
   # in Src/Libraries/Nio4r; puma's Ruby half is vendored unchanged and its HTTP parser is

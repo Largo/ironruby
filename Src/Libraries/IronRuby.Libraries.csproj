@@ -23,6 +23,12 @@
          what nokogiri's gumbo does; nothing in the .NET base class library parses tag soup. -->
     <PackageReference Include="AngleSharp" Version="1.5.0" />
     <PackageReference Include="AngleSharp.Xml" Version="1.2.0" />
+    <!-- The PostgreSQL wire protocol behind the pg gem (Src/Libraries/Pg): connecting
+         (SCRAM/MD5/GSS authentication, TLS, multiple hosts, .pgpass), the extended
+         protocol, COPY and notifications.  pg's C extension sits on libpq, which is a
+         native library; Npgsql is the maintained pure-.NET implementation of the same
+         protocol, and its only dependency is Microsoft.Extensions.Logging.Abstractions. -->
+    <PackageReference Include="Npgsql" Version="9.0.5" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Ruby\Ruby.csproj" />

@@ -991,7 +991,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("wait")]
         public static object Wait(ConversionStorage<int>/*!*/ fixnumCast, RubyContext/*!*/ context, RubyIO/*!*/ self,
-            [NotNull]params object[]/*!*/ args) {
+            params object[]/*!*/ args) {
 
             int events;
             object timeout;
