@@ -697,6 +697,51 @@ namespace IronRuby.Builtins {
             }
         }
 
+        /// <summary>
+        /// Array#[] with an Integer index: counted from the end when negative, nil when out of
+        /// range either way. What IListOps.GetElement answers, without going through IList.
+        /// </summary>
+        internal object GetElementOrNil(int index) {
+            if (index < 0) {
+                index += _count;
+                if (index < 0) {
+                    return null;
+                }
+            } else if (index >= _count) {
+                return null;
+            }
+            return _content[_start + index];
+        }
+
+        /// <summary>
+        /// Array#[]= with an Integer index that lands inside an array that is not frozen: stores
+        /// the value and hands back the element it replaced and its position. False, with nothing
+        /// changed, in every other case - those are the ones Array#[]= grows the array or raises in.
+        /// </summary>
+        internal bool TryReplaceElement(int index, object value, out int position, out object old) {
+            if ((_flags & IsFrozenFlag) == 0) {
+                if (index < 0) {
+                    index += _count;
+                }
+                if ((uint)index < (uint)_count) {
+                    position = index;
+                    old = _content[_start + index];
+                    _content[_start + index] = value;
+                    return true;
+                }
+            }
+            position = 0;
+            old = null;
+            return false;
+        }
+
+        /// <summary>Puts back an element TryReplaceElement replaced (the JIT's undo log).</summary>
+        internal void RestoreElement(int position, object value) {
+            if ((uint)position < (uint)_count) {
+                _content[_start + position] = value;
+            }
+        }
+
         public void Reverse() {
             Mutate();
             Array.Reverse(_content, _start, _count);

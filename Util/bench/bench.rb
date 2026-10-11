@@ -391,6 +391,64 @@ bench("string_build") do
   end
 end
 
+# ---------------- arrays / hashes ----------------
+
+bench("array_aset") do
+  a = Array.new(100, 0); i = 0; m = n(2_000_000)
+  while i < m; a[i % 100] = i; i += 1; end
+end
+
+bench("array_op_aset") do
+  a = Array.new(100, 0); i = 0; m = n(2_000_000)
+  while i < m; a[i % 100] += 1; i += 1; end
+end
+
+bench("array_push_pop") do
+  a = []; i = 0; m = n(2_000_000)
+  while i < m; a.push(i); a.pop; i += 1; end
+end
+
+bench("array_append") do
+  a = []; i = 0; m = n(2_000_000)
+  while i < m; a << i; i += 1; end
+end
+
+bench("array_dup_plus") do
+  a = (0...16).to_a; i = 0; m = n(500_000)
+  while i < m; a.dup; a + a; i += 1; end
+end
+
+bench("array_include") do
+  a = (0...32).to_a; i = 0; m = n(1_000_000)
+  while i < m; a.include?(i % 64); i += 1; end
+end
+
+bench("hash_aset_int") do
+  h = {}; i = 0; m = n(2_000_000)
+  while i < m; h[i % 1000] = i; i += 1; end
+end
+
+bench("hash_aset_str") do
+  keys = Array.new(1000) { |k| "key#{k}" }; h = {}; i = 0; m = n(2_000_000)
+  while i < m; h[keys[i % 1000]] = i; i += 1; end
+end
+
+bench("hash_aset_sym") do
+  keys = Array.new(1000) { |k| :"key#{k}" }; h = {}; i = 0; m = n(2_000_000)
+  while i < m; h[keys[i % 1000]] = i; i += 1; end
+end
+
+bench("hash_lookup_str") do
+  keys = Array.new(100) { |k| "key#{k}" }; h = {}; keys.each { |k| h[k] = k }
+  probes = keys.map(&:dup); i = 0; m = n(2_000_000); s = nil
+  while i < m; s = h[probes[i % 100]]; i += 1; end
+end
+
+bench("hash_key_fetch") do
+  h = {}; 100.times { |k| h[k] = k }; i = 0; m = n(1_000_000)
+  while i < m; h.key?(i % 200); h.fetch(i % 100); i += 1; end
+end
+
 name = ARGV[0]
 unless BENCH.key?(name)
   if name == "--list"

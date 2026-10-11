@@ -356,6 +356,114 @@ namespace IronRuby.Builtins {
             return false;
         }
 
+        /// <summary>
+        /// Lookups that never call into Ruby, for the JIT's element reads and writes. They answer
+        /// for a probe key whose #hash and #eql? the comparer works out by itself - an Integer
+        /// (<paramref name="isFixnum"/>, the value in <paramref name="fixnum"/>), a Symbol or a
+        /// plain String (<paramref name="key"/>) - and report "undecided" instead wherever an
+        /// answer would mean asking Ruby: a comparer other than the two Ruby ones, or a stored key
+        /// of another kind whose hash code collides with the probe's. Symbols compare by identity
+        /// and plain Strings by content without dispatching #eql?, which is what MRI's
+        /// rb_any_cmp does.
+        /// </summary>
+        /// <returns>The index of the entry, -1 if the key is not there, -2 if undecided.</returns>
+        private int FindEntryNoDispatch(object key, int fixnum, bool isFixnum) {
+            bool byIdentity;
+            int hashCode;
+            if (_comparer is IronRuby.Runtime.EqualityComparer) {
+                byIdentity = false;
+                hashCode = isFixnum ? IronRuby.Runtime.RubyUtils.GetFixnumHashCode(fixnum) : _comparer.GetHashCode(key);
+            } else if (_comparer == IdentityComparer.Instance) {
+                byIdentity = true;
+                hashCode = isFixnum ? fixnum : _comparer.GetHashCode(key);
+            } else {
+                return -2;
+            }
+            Entry[] entries = _entries;
+            if (entries == null) {
+                return -1;
+            }
+            Debug.Assert(isFixnum || key is RubySymbol || key.GetType() == typeof(MutableString));
+            bool isString = !isFixnum && key.GetType() == typeof(MutableString);
+            int i = _buckets[BucketIndex(hashCode)] - 1;
+            int collisions = 0;
+            while ((uint)i < (uint)entries.Length) {
+                ref Entry e = ref entries[i];
+                if (e.HashCode == hashCode) {
+                    object stored = e.Key;
+                    if (isFixnum) {
+                        if (stored is int) {
+                            if ((int)stored == fixnum) {
+                                return i;
+                            }
+                        } else if (stored is long) {
+                            if (!byIdentity && (long)stored == fixnum) {
+                                return i;
+                            }
+                        } else if (!byIdentity) {
+                            // the comparer would ask fixnum.eql?(stored)
+                            return -2;
+                        }
+                    } else if (ReferenceEquals(stored, key)) {
+                        return i;
+                    } else if (!byIdentity && !(stored is int || stored is long)) {
+                        if (isString && stored.GetType() == typeof(MutableString)) {
+                            if (((MutableString)key).Equals((MutableString)stored)) {
+                                return i;
+                            }
+                        } else if (isString || !(stored is RubySymbol)) {
+                            return -2;
+                        }
+                    }
+                }
+                i = e.Next;
+                if (++collisions > entries.Length) {
+                    break;
+                }
+            }
+            return -1;
+        }
+
+        internal bool TryGetValueNoDispatch(object key, int fixnum, bool isFixnum, out object value, out bool decided) {
+            int i = FindEntryNoDispatch(key, fixnum, isFixnum);
+            if (i >= 0) {
+                value = _entries[i].Value;
+                decided = true;
+                return true;
+            }
+            value = null;
+            decided = (i == -1);
+            return false;
+        }
+
+        /// <summary>
+        /// Hash#[]= for a key that is already there, on a hash that is not frozen: replaces the
+        /// value in place - the entry keeps its position and its key object, as Ruby requires -
+        /// and hands back the old value and the entry's index. False, with nothing changed, in
+        /// every other case, including the ones FindEntryNoDispatch cannot decide.
+        /// </summary>
+        internal bool TryReplaceValueNoDispatch(object key, int fixnum, bool isFixnum, object value, out int position, out object old) {
+            if (!IsFrozen) {
+                int i = FindEntryNoDispatch(key, fixnum, isFixnum);
+                if (i >= 0) {
+                    position = i;
+                    old = _entries[i].Value;
+                    _entries[i].Value = value;
+                    return true;
+                }
+            }
+            position = 0;
+            old = null;
+            return false;
+        }
+
+        /// <summary>Puts back a value TryReplaceValueNoDispatch replaced (the JIT's undo log).</summary>
+        internal void RestoreValue(int position, object value) {
+            if ((uint)position < (uint)_count && _entries[position].Next != TombstoneNext) {
+                _entries[position].Value = value;
+            }
+        }
+
         public bool ContainsValue(object value) {
             Entry[] entries = _entries;
             int count = _count;

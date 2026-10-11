@@ -159,22 +159,26 @@ namespace IronRuby.Runtime.Jit {
         /// <paramref name="slots"/>; the caller loads and stores them.
         /// </summary>
         internal static MSA.Expression TryCompileLoop(WhileLoopExpression/*!*/ loop, RubyContext/*!*/ context,
-            int scopeDepth, Func<LocalVariable, JT, JitLoopSlot>/*!*/ bindSlot, out List<JitLoopSlot> slots, out bool canDeopt) {
+            int scopeDepth, Func<LocalVariable, JT, JitLoopSlot>/*!*/ bindSlot, out List<JitLoopSlot> slots, out bool canDeopt,
+            out MSA.ParameterExpression undoLog) {
 
             slots = null;
             canDeopt = false;
+            undoLog = null;
             var c = new JitCompiler(loop, context, scopeDepth, bindSlot);
             MSA.Expression body;
             try {
                 JT type;
                 body = c.EmitWhile(loop, out type);
             } catch (JitBailout) {
+                if (Osr.OsrLoopSite.Verbose && c._bailReason != null) { Console.Error.WriteLine("[osr]   bailed: {0}", c._bailReason); }
                 return null;
             }
             // A deopt restores the locals to what they were at the top of the iteration and
             // hands the loop back, so the iteration is re-run: it must not have been observable.
             if (c._canDeopt && !c._pure) { return null; }
             slots = c._slots;
+            undoLog = c._undoLog;
             // the back-edge safe point hands the loop back through the deopt
             // catch, so the catch is always needed - but it fires at the top of an iteration,
             // before anything observable, so it does not make an impure body unspecializable.
@@ -428,6 +432,14 @@ namespace IronRuby.Runtime.Jit {
             var literal = node as Literal;
             if (literal != null) { return EmitLiteral(literal, out type); }
 
+            // A Symbol is an immutable constant: an untyped value an outlined loop can carry
+            // (a Hash key, mostly).
+            var symbol = node as SymbolLiteral;
+            if (symbol != null && _loop != null && symbol.Value is string) {
+                type = JT.Obj;
+                return Ast.Constant(_context.CreateSymbol((string)symbol.Value, symbol.Encoding), typeof(object));
+            }
+
             var local = node as LocalVariable;
             if (local != null) { return EmitLocalRead(local, out type); }
 
@@ -451,6 +463,7 @@ namespace IronRuby.Runtime.Jit {
                 // `!x' is a call of x's #! - which the program may have redefined.
                 JT operandType;
                 var operand = EmitCondition(not.Expression, out operandType);
+                if (operandType == JT.Obj) { throw Bail("! on an untyped value"); }
                 RequireBuiltin(operandType, "!");
                 type = JT.Bool;
                 return Ast.Not(operand);
@@ -517,6 +530,10 @@ namespace IronRuby.Runtime.Jit {
                 return EmitStatements(body.Statements, out type);
             }
 
+            // `(a; b)', and what `a[i] op= v' is lowered to when i is not a literal.
+            var sequence = node as BlockExpression;
+            if (sequence != null && _loop != null) { return EmitStatements(sequence.Statements, out type); }
+
             throw Bail("node: " + node.GetType().Name);
         }
 
@@ -548,6 +565,9 @@ namespace IronRuby.Runtime.Jit {
             string op = node.Operation;
             if (op == "&&" || op == "||") { throw JitBailout.Instance; }
 
+            var element = node.Left as ArrayItemAccess;
+            if (element != null && _loop != null) { return EmitIndexWrite(element, op, node.Right, out type); }
+
             var ivarTarget = node.Left as InstanceVariable;
             if (ivarTarget != null) {
                 if (op != null) { throw JitBailout.Instance; }
@@ -570,17 +590,27 @@ namespace IronRuby.Runtime.Jit {
             if (!known && _loop != null) {
                 // The slot exists in the tuple whether or not the loop has read it yet, and it
                 // is written back on the way out, so it has to be bound rather than declared.
-                known = BindLoopLocal(target, rhsType, out p, out lt);
+                // `x op= v' reads x first, so an untyped v says nothing about x's type.
+                known = BindLoopLocal(target, (op != null && rhsType == JT.Obj) ? JT.None : rhsType, out p, out lt);
             }
 
             if (op != null) {
                 // `x op= v'  ->  `x = x op v'
                 if (!known) { throw JitBailout.Instance; }
-                if (!IsNumeric(lt) || !IsNumeric(rhsType)) { throw JitBailout.Instance; }
-                rhs = EmitBinary(op, (_loop != null) ? LoadLoopSlot(p) : p, lt, rhs, rhsType, out rhsType);
+                if (_loop != null) {
+                    rhs = EmitOperator(op, LoadLoopSlot(p), lt, rhs, rhsType, out rhsType);
+                } else {
+                    if (!IsNumeric(lt) || !IsNumeric(rhsType)) { throw JitBailout.Instance; }
+                    rhs = EmitBinary(op, p, lt, rhs, rhsType, out rhsType);
+                }
             }
 
             if (known) {
+                if (lt != rhsType && lt == JT.Obj && _loop != null) {
+                    // An object slot holds any value, boxed.
+                    rhs = Coerce(rhs, rhsType, JT.Obj);
+                    rhsType = JT.Obj;
+                }
                 if (lt != rhsType) {
                     // Int and Lng are two representations of one Ruby class, so a store across
                     // them is a widening or a narrowing, not a type change. Anything else would
@@ -676,8 +706,12 @@ namespace IronRuby.Runtime.Jit {
         /// the body is what binds them; the DLR block it produces runs before the test.
         /// </summary>
         private MSA.Expression/*!*/ EmitSnapshot() {
-            if (_slots.Count == 0) { return AstUtils.Empty(); }
-            var copies = new List<MSA.Expression>(_slots.Count);
+            if (_slots.Count == 0 && _undoLog == null) { return AstUtils.Empty(); }
+            var copies = new List<MSA.Expression>(_slots.Count + 1);
+            if (_undoLog != null) {
+                // the writes of the iteration before this one are for good
+                copies.Add(Ast.Call(_undoLog, typeof(JitUndoLog).GetMethod("Reset")));
+            }
             foreach (var slot in _slots) {
                 copies.Add(Ast.Assign(slot.Snapshot, slot.Variable));
                 if (slot.Assigned != null) {
@@ -818,6 +852,10 @@ namespace IronRuby.Runtime.Jit {
                 case JT.Int:
                 case JT.Lng:
                 case JT.Dbl: return Ast.Block(e, Ast.Constant(true));
+                case JT.Obj:
+                    // Truthiness is not a method call: anything but nil and false is true.
+                    if (_loop != null) { return Ast.Call(typeof(RubyOps).GetMethod("IsTrue", new[] { typeof(object) }), e); }
+                    goto default;
                 default: throw Bail("condition of type " + t);
             }
         }
@@ -855,9 +893,167 @@ namespace IronRuby.Runtime.Jit {
                 if (IsNumeric(lt) && IsNumeric(rt)) {
                     return EmitBinary(node.MethodName, l, lt, r, rt, out type);
                 }
+                if (_loop != null) {
+                    if (node.MethodName == "[]") {
+                        return EmitIndexRead(l, lt, r, rt, out type);
+                    }
+                    return EmitOperator(node.MethodName, l, lt, r, rt, out type);
+                }
             }
 
             throw Bail("call: " + node.MethodName + "/" + argc);
+        }
+
+        // ---- untyped values in an outlined loop --------------------------------------------
+        // An element read produces an object (JT.Obj) the emitter knows nothing about. It can be
+        // moved around and tested for truth, and where it meets a numeric operator the operator
+        // says what it has to be: JitRuntime.ObjToLong / ObjToDouble check that and deopt if it
+        // is not. Only loop mode does this; a method body never sees an untyped value.
+
+        /// <summary>A binary operator whose operands may include one untyped value.</summary>
+        private MSA.Expression/*!*/ EmitOperator(string/*!*/ op, MSA.Expression/*!*/ l, JT lt, MSA.Expression/*!*/ r, JT rt, out JT type) {
+            if (IsNumeric(lt) && IsNumeric(rt)) {
+                return EmitBinary(op, l, lt, r, rt, out type);
+            }
+            bool untypedLeft = (lt == JT.Obj && IsNumeric(rt));
+            if (!untypedLeft && !(IsNumeric(lt) && rt == JT.Obj) || !JitScreen.IsBinaryOperator(op)) {
+                throw Bail("operator " + op + " on " + lt + ", " + rt);
+            }
+            // Next to a Float the other operand may be any Integer or Float (Ruby converts the
+            // Integer); next to an Integer it has to be an Integer.
+            bool dbl = (lt == JT.Dbl || rt == JT.Dbl);
+            var convert = JitRuntime.M(dbl ? "ObjToDouble" : "ObjToLong");
+            _canDeopt = true;
+            if (untypedLeft) {
+                // The untyped side is the receiver, so it is its class that answers: next to a
+                // Float that may be Integer as well as Float, and both must be the built-in one.
+                if (dbl) { RequireBuiltin(JT.Int, op); }
+                return EmitBinary(op, Ast.Call(convert, l), dbl ? JT.Dbl : JT.Lng, r, rt, out type);
+            }
+            return EmitBinary(op, l, lt, Ast.Call(convert, r), dbl ? JT.Dbl : JT.Lng, out type);
+        }
+
+        /// <summary>`recv[index]' - Array#[] or Hash#[], checked by the helper at run time.</summary>
+        private MSA.Expression/*!*/ EmitIndexRead(MSA.Expression/*!*/ recv, JT recvType, MSA.Expression/*!*/ index, JT indexType, out JT type) {
+            if (recvType != JT.Obj) { throw Bail("[] on " + recvType); }
+            string helper;
+            switch (indexType) {
+                case JT.Int: helper = "IndexInt"; break;
+                case JT.Lng: helper = "IndexLong"; break;
+                case JT.Obj: helper = "IndexObj"; break;
+                default: throw Bail("[] with a " + indexType + " index");
+            }
+            RequireBuiltinIndex();
+            _canDeopt = true;
+            type = JT.Obj;
+            return Ast.Call(JitRuntime.M(helper), recv, index);
+        }
+
+        /// <summary>
+        /// `recv[index] = v' and `recv[index] op= v': Array#[]= / Hash#[]= on an element that is
+        /// already there, checked by the helper at run time, with the replaced value going into
+        /// the iteration's undo log so that the write does not make a deopt later in the iteration
+        /// unsafe. Ruby's order: the receiver, the index, (the element,) the value, the store; the
+        /// expression's value is the value stored.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitIndexWrite(ArrayItemAccess/*!*/ element, string op, RExpr/*!*/ right, out JT type) {
+            var args = element.Arguments.Expressions;
+            if (element.Block != null || args.Length != 1) { throw Bail("[]= with " + args.Length + " arguments"); }
+            JT recvType, indexType;
+            var recv = Emit(element.Array, out recvType);
+            if (recvType != JT.Obj) { throw Bail("[]= on " + recvType); }
+            var index = Emit(args[0], out indexType);
+            string suffix;
+            switch (indexType) {
+                case JT.Int: suffix = "Int"; break;
+                case JT.Lng: suffix = "Long"; break;
+                case JT.Obj: suffix = "Obj"; break;
+                default: throw Bail("[]= with a " + indexType + " index");
+            }
+            RequireBuiltinIndexWrite();
+
+            var recvTemp = Ast.Variable(typeof(object), "#recv");
+            var indexTemp = Ast.Variable(ClrType(indexType), "#index");
+            JT valueType;
+            MSA.Expression value;
+            if (op == null) {
+                value = Emit(right, out valueType);
+            } else {
+                RequireBuiltinIndex();
+                var current = Ast.Call(JitRuntime.M("Index" + suffix), recvTemp, indexTemp);
+                JT rhsType;
+                var rhs = Emit(right, out rhsType);
+                value = EmitOperator(op, current, JT.Obj, rhs, rhsType, out valueType);
+            }
+            if (valueType == JT.Never) { throw Bail("[]= of a value that jumps away"); }
+            var valueTemp = Ast.Variable(ClrType(valueType), "#value");
+            _canDeopt = true;
+            type = valueType;
+            return Ast.Block(ClrType(valueType), new[] { recvTemp, indexTemp, valueTemp },
+                Ast.Assign(recvTemp, recv),
+                Ast.Assign(indexTemp, index),
+                Ast.Assign(valueTemp, value),
+                Ast.Call(JitRuntime.M("IndexSet" + suffix), recvTemp, indexTemp, Coerce(valueTemp, valueType, JT.Obj), UndoLog),
+                valueTemp
+            );
+        }
+
+        private MSA.ParameterExpression _undoLog;
+
+        /// <summary>The iteration's undo log, which JitLoopCompiler creates on entry once a write asks for it.</summary>
+        private MSA.ParameterExpression/*!*/ UndoLog {
+            get { return _undoLog ?? (_undoLog = Ast.Variable(typeof(JitUndoLog), "#undo")); }
+        }
+
+        private bool _indexWriteIsBuiltin;
+
+        /// <summary>The write helpers stand in for Array#[]= and Hash#[]=; see RequireBuiltinIndex.</summary>
+        private void RequireBuiltinIndexWrite() {
+            if (_indexWriteIsBuiltin) { return; }
+            RubyClass array = _context.GetClass(typeof(RubyArray));
+            RubyClass hash = _context.GetClass(typeof(Hash));
+            if (!IsPublicBuiltin(array, "[]=") || !IsPublicBuiltin(hash, "[]=")
+                || HasSingletonMethod(array, "[]=") || HasSingletonMethod(hash, "[]=")) {
+                throw Bail("[]= is not the built-in one");
+            }
+            _indexWriteIsBuiltin = true;
+        }
+
+        private bool _indexIsBuiltin;
+
+        /// <summary>
+        /// The element read helpers stand in for Array#[] and Hash#[], so both must be the public
+        /// library methods, Hash#default (what a miss answers) the library one, and no Array or
+        /// Hash may have a singleton method of either name. The entry's global method version
+        /// guard keeps all of it so for as long as the copy runs.
+        /// </summary>
+        private void RequireBuiltinIndex() {
+            if (_indexIsBuiltin) { return; }
+            RubyClass array = _context.GetClass(typeof(RubyArray));
+            RubyClass hash = _context.GetClass(typeof(Hash));
+            if (!IsPublicBuiltin(array, "[]") || !IsPublicBuiltin(hash, "[]") || !IsBuiltinMethod(hash, "default")
+                || HasSingletonMethod(array, "[]") || HasSingletonMethod(hash, "[]") || HasSingletonMethod(hash, "default")) {
+                throw Bail("[] is not the built-in one");
+            }
+            _indexIsBuiltin = true;
+        }
+
+        private static bool IsPublicBuiltin(RubyClass/*!*/ cls, string/*!*/ name) {
+            if (!IsBuiltinMethod(cls, name)) { return false; }
+            var resolved = cls.ResolveMethod(name, VisibilityContext.AllVisible);
+            return resolved.Found && resolved.Info.Visibility == RubyMethodVisibility.Public;
+        }
+
+        /// <summary>
+        /// Whether some instance of this CLR-backed class has (or has had) a singleton method of
+        /// this name, or has been adopted by a Ruby subclass: the class's own method would not be
+        /// what such an instance answers.
+        /// </summary>
+        private bool HasSingletonMethod(RubyClass/*!*/ cls, string/*!*/ name) {
+            using (_context.ClassHierarchyLocker()) {
+                var methods = cls.ClrSingletonMethods;
+                return cls.HasAdoptedInstances || (methods != null && methods.ContainsKey(name));
+            }
         }
 
         private static bool IsNumeric(JT t) {
@@ -1269,7 +1465,7 @@ namespace IronRuby.Runtime.Jit {
         }
 
         /// <summary>The operators JitCompiler.EmitBinary and EmitCompare between them handle.</summary>
-        private static bool IsBinaryOperator(string/*!*/ op) {
+        internal static bool IsBinaryOperator(string/*!*/ op) {
             switch (op) {
                 case "+": case "-": case "*": case "/": case "%":
                 case "<": case ">": case "<=": case ">=": case "==": case "!=":

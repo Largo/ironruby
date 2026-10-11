@@ -30,6 +30,64 @@ namespace IronRuby.Runtime.Jit {
     }
 
     /// <summary>
+    /// The element writes the current iteration of an outlined loop has made (JitRuntime.IndexSet*),
+    /// newest last. A deopt hands the loop back at the top of the iteration and the generic loop
+    /// re-runs it, so before that the writes are taken back, newest first, and every array and
+    /// hash the iteration touched is exactly as it was when the iteration began. Nothing else can
+    /// have seen the values in between: the specialized code calls no Ruby code. A loop that
+    /// writes gets one log per entry, reset at the top of every iteration.
+    /// </summary>
+    public sealed class JitUndoLog {
+        private struct Entry {
+            internal object Target;     // RubyArray or Hash
+            internal object Old;
+            internal int Position;
+        }
+
+        /// <summary>
+        /// An iteration writing more elements than this deopts (taking back what it wrote) rather
+        /// than keep growing the log, so the log stays bounded whatever the loop nest looks like.
+        /// </summary>
+        private const int MaxEntries = 1 << 16;
+
+        private Entry[] _entries;
+        private int _count;
+
+        public bool IsFull {
+            get { return _count >= MaxEntries; }
+        }
+
+        public void Reset() {
+            _count = 0;
+        }
+
+        internal void Record(object/*!*/ target, int position, object old) {
+            if (_entries == null) {
+                _entries = new Entry[8];
+            } else if (_count == _entries.Length) {
+                Array.Resize(ref _entries, _entries.Length * 2);
+            }
+            ref Entry e = ref _entries[_count++];
+            e.Target = target;
+            e.Old = old;
+            e.Position = position;
+        }
+
+        public void Rollback() {
+            for (int i = _count - 1; i >= 0; i--) {
+                ref Entry e = ref _entries[i];
+                var array = e.Target as RubyArray;
+                if (array != null) {
+                    array.RestoreElement(e.Position, e.Old);
+                } else {
+                    ((Hash)e.Target).RestoreValue(e.Position, e.Old);
+                }
+            }
+            _count = 0;
+        }
+    }
+
+    /// <summary>
     /// Runtime helpers called from JIT-compiled code, plus the global kill switch.
     /// </summary>
     public static class JitRuntime {
@@ -303,6 +361,163 @@ namespace IronRuby.Runtime.Jit {
         public static RubyClass/*!*/ ClassOf(RubyContext/*!*/ context, object self) {
             IRubyObject obj = self as IRubyObject;
             return obj != null ? obj.ImmediateClass : context.GetImmediateClassOf(self);
+        }
+
+        // ---- element reads in an outlined loop -------------------------------------------
+        // `a[i]' and `h[k]' on a receiver the specialization does not type: the helper checks
+        // the receiver's class itself. Whatever it cannot answer exactly the way Array#[] or
+        // Hash#[] would - a receiver of any other class (subclasses included: they may override
+        // #[]), an index that is not an Integer, a miss on a Hash with a default proc, a key whose
+        // #eql? would have to be asked - deopts, and the generic loop re-runs the iteration. The
+        // compiler only emits these once JitCompiler.RequireBuiltinIndex has passed, and the
+        // entry's global method version guard keeps that true while the copy runs.
+
+        public static object IndexInt(object recv, int index) {
+            if (recv != null) {
+                Type type = recv.GetType();
+                if (type == typeof(RubyArray)) {
+                    return ((RubyArray)recv).GetElementOrNil(index);
+                }
+                if (type == typeof(Hash)) {
+                    var hash = (Hash)recv;
+                    object value;
+                    bool decided;
+                    if (hash.TryGetValueNoDispatch(null, index, true, out value, out decided)) {
+                        return value;
+                    }
+                    if (decided) {
+                        return HashMiss(hash);
+                    }
+                }
+            }
+            throw Deopt();
+        }
+
+        public static object IndexLong(object recv, long index) {
+            if (index >= Int32.MinValue && index <= Int32.MaxValue) {
+                return IndexInt(recv, (int)index);
+            }
+            // An Array index that needs a long is past either end of any array.
+            if (recv != null && recv.GetType() == typeof(RubyArray)) {
+                return null;
+            }
+            throw Deopt();
+        }
+
+        public static object IndexObj(object recv, object key) {
+            if (key is int) {
+                return IndexInt(recv, (int)key);
+            }
+            if (recv != null && key != null && recv.GetType() == typeof(Hash) &&
+                (key is RubySymbol || key.GetType() == typeof(MutableString))) {
+                var hash = (Hash)recv;
+                object value;
+                bool decided;
+                if (hash.TryGetValueNoDispatch(key, 0, false, out value, out decided)) {
+                    return value;
+                }
+                if (decided) {
+                    return HashMiss(hash);
+                }
+            }
+            throw Deopt();
+        }
+
+        /// <summary>
+        /// Hash#[] answers #default(key) on a miss: the default value, or what the default proc
+        /// returns - Ruby code, which the generic loop runs.
+        /// </summary>
+        private static object HashMiss(Hash/*!*/ hash) {
+            if (hash.DefaultProc != null) {
+                throw Deopt();
+            }
+            return hash.DefaultValue;
+        }
+
+        // ---- element writes in an outlined loop ------------------------------------------
+        // `a[i] = v' and `h[k] = v' where the element is already there: an Array index inside the
+        // array, a Hash key already present (found without asking Ruby), neither frozen. The old
+        // value goes into the iteration's undo log first, so that a deopt later in the same
+        // iteration can put it back before the generic loop re-runs the iteration. Every other
+        // case - growing the array, adding a key, a frozen receiver, a subclass - deopts before
+        // anything has changed, and Array#[]= / Hash#[]= do it for real.
+
+        public static object IndexSetInt(object recv, int index, object value, JitUndoLog/*!*/ log) {
+            if (recv != null && !log.IsFull) {
+                Type type = recv.GetType();
+                int position;
+                object old;
+                if (type == typeof(RubyArray)) {
+                    var array = (RubyArray)recv;
+                    if (array.TryReplaceElement(index, value, out position, out old)) {
+                        log.Record(array, position, old);
+                        return value;
+                    }
+                } else if (type == typeof(Hash)) {
+                    var hash = (Hash)recv;
+                    if (hash.TryReplaceValueNoDispatch(null, index, true, value, out position, out old)) {
+                        log.Record(hash, position, old);
+                        return value;
+                    }
+                }
+            }
+            throw Deopt();
+        }
+
+        public static object IndexSetLong(object recv, long index, object value, JitUndoLog/*!*/ log) {
+            if (index >= Int32.MinValue && index <= Int32.MaxValue) {
+                return IndexSetInt(recv, (int)index, value, log);
+            }
+            throw Deopt();
+        }
+
+        public static object IndexSetObj(object recv, object key, object value, JitUndoLog/*!*/ log) {
+            if (key is int) {
+                return IndexSetInt(recv, (int)key, value, log);
+            }
+            if (recv != null && key != null && !log.IsFull && recv.GetType() == typeof(Hash) &&
+                (key is RubySymbol || key.GetType() == typeof(MutableString))) {
+                var hash = (Hash)recv;
+                int position;
+                object old;
+                if (hash.TryReplaceValueNoDispatch(key, 0, false, value, out position, out old)) {
+                    log.Record(hash, position, old);
+                    return value;
+                }
+            }
+            throw Deopt();
+        }
+
+        // ---- untyped operands of numeric operators ---------------------------------------
+        // An element read is untyped, but the operator it meets says what it has to be: an
+        // Integer next to an Integer, any Integer or Float next to a Float (where Ruby converts
+        // the Integer). Anything else deopts. A long beyond 2**53 has no exact double, and
+        // Integer/Float comparisons are exact in Ruby, so it deopts too.
+
+        public static long ObjToLong(object value) {
+            if (value is int) {
+                return (int)value;
+            }
+            if (value is long) {
+                return (long)value;
+            }
+            throw Deopt();
+        }
+
+        public static double ObjToDouble(object value) {
+            if (value is double) {
+                return (double)value;
+            }
+            if (value is int) {
+                return (int)value;
+            }
+            if (value is long) {
+                long l = (long)value;
+                if (l >= -(1L << 53) && l <= (1L << 53)) {
+                    return l;
+                }
+            }
+            throw Deopt();
         }
 
         // ---- instance variables without a scope ------------------------------------------
