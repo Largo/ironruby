@@ -126,6 +126,11 @@ namespace IronRuby.Compiler {
             }
         }
 
+        private static MethodInfo _ConcatStrings2, _ConcatStrings3, _ConcatStringsN;
+        public static MethodInfo/*!*/ ConcatStrings2 { get { return _ConcatStrings2 ?? (_ConcatStrings2 = CallInstruction.CacheFunc<MutableString, MutableString, MutableString>(RubyOps.ConcatStrings2)); } }
+        public static MethodInfo/*!*/ ConcatStrings3 { get { return _ConcatStrings3 ?? (_ConcatStrings3 = CallInstruction.CacheFunc<MutableString, MutableString, MutableString, MutableString>(RubyOps.ConcatStrings3)); } }
+        public static MethodInfo/*!*/ ConcatStringsN { get { return _ConcatStringsN ?? (_ConcatStringsN = CallInstruction.CacheFunc<MutableString[], MutableString>(RubyOps.ConcatStringsN)); } }
+
         private static MethodInfo _Stopwatch_GetTimestamp;
         public static MethodInfo Stopwatch_GetTimestamp { get { return _Stopwatch_GetTimestamp ?? (_Stopwatch_GetTimestamp = GetMethod(typeof(Stopwatch), "GetTimestamp")); } }
         public static MethodInfo IList_get_Item { get { return _IList_get_Item ?? (_IList_get_Item = GetMethod(typeof(IList), "get_Item")); } }

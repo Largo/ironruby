@@ -132,10 +132,17 @@ namespace IronRuby.Compiler.Ast {
             }
 
             public MSA.Expression/*!*/ CreateExpressionN(AstGenerator/*!*/ gen, IEnumerable<MSA.Expression>/*!*/ args) {
-                return Methods.CreateMutableString("N").OpCall(Ast.NewArrayInit(typeof(MutableString), args));
+                var list = new List<MSA.Expression>(args);
+                if (list.Count == 3) {
+                    return Methods.ConcatStrings3.OpCall(list[0], list[1], list[2]);
+                }
+                return Methods.ConcatStringsN.OpCall(Ast.NewArrayInit(typeof(MutableString), list));
             }
 
             public MSA.Expression/*!*/ CreateExpressionM(AstGenerator/*!*/ gen, MSAst.ExpressionCollectionBuilder/*!*/ args) {
+                if (args.Count == 2) {
+                    return Methods.ConcatStrings2.OpCall(args);
+                }
                 string suffix = new String('M', args.Count);
                 args.Add(gen.Encoding.Expression);
                 return Methods.CreateMutableString(suffix).OpCall(args);
@@ -292,7 +299,7 @@ namespace IronRuby.Compiler.Ast {
 
             // finish trailing literals:
             if (concat.Count > 0) {
-                merged.Add(StringLiteral.Transform(concat.GetValue(), concat.Encoding));
+                merged.Add(StringLiteral.TransformSharedPart(gen, concat.GetValue(), concat.Encoding));
             }
 
             if (merged.Count <= RubyOps.MakeStringParamCount) {
@@ -336,7 +343,7 @@ namespace IronRuby.Compiler.Ast {
                     }
                 } else {
                     if (concat.Count > 0) {
-                        result.Add(StringLiteral.Transform(concat.GetValue(), concat.Encoding));
+                        result.Add(StringLiteral.TransformSharedPart(gen, concat.GetValue(), concat.Encoding));
                         concat.Clear();
                     }
 

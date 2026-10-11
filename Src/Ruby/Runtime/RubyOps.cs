@@ -2421,6 +2421,23 @@ namespace IronRuby.Runtime {
             return MutableString.CreateInternal(str1, encoding).Append(str2);
         }
 
+        // "a#{x}b": the String an interpolation builds - see MutableString.ConcatLiterals. The literal
+        // pieces are shared frozen strings (StringLiteral.TransformSharedPart).
+        [Emitted]
+        public static MutableString/*!*/ ConcatStrings2(MutableString str1, MutableString str2) {
+            return MutableString.ConcatLiterals(str1, str2);
+        }
+
+        [Emitted]
+        public static MutableString/*!*/ ConcatStrings3(MutableString str1, MutableString str2, MutableString str3) {
+            return MutableString.ConcatLiterals(str1, str2, str3);
+        }
+
+        [Emitted]
+        public static MutableString/*!*/ ConcatStringsN(MutableString/*!*/[]/*!*/ parts) {
+            return MutableString.ConcatLiterals(parts);
+        }
+
         // TODO: we should emit Append calls directly, and not create an array first
         [Emitted]
         public static MutableString/*!*/ CreateMutableStringN(MutableString/*!*/[]/*!*/ parts) {

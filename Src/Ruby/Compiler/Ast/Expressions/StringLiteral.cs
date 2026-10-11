@@ -146,6 +146,20 @@ namespace IronRuby.Compiler.Ast {
                 : Methods.CreateChilledMutableStringBDebug.OpCall(AstUtils.Constant(value), encoding.Expression, AstUtils.Constant(site));
         }
 
+        /// <summary>
+        /// A literal piece of an interpolation - "a" in "a#{x}". It is only ever read, to build the
+        /// String the interpolation makes, so every evaluation can share one frozen instance rather
+        /// than allocate a String of its own for it.
+        /// </summary>
+        internal static MSA.Expression/*!*/ TransformSharedPart(AstGenerator/*!*/ gen, object/*!*/ value, RubyEncoding/*!*/ encoding) {
+            if (gen.SavingToDisk) {
+                return Transform(value, encoding);
+            }
+
+            var str = (value is string) ? MutableString.Create((string)value, encoding) : MutableString.CreateBinary((byte[])value, encoding);
+            return AstUtils.Constant(MutableString.CreateSharedLiteralPart(str), typeof(MutableString));
+        }
+
         internal static MSA.Expression/*!*/ Transform(object/*!*/ value, RubyEncoding/*!*/ encoding) {
             if (value is string) {
                 return Methods.CreateMutableStringL.OpCall(AstUtils.Constant(value), encoding.Expression);
