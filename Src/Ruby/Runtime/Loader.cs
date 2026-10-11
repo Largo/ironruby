@@ -480,7 +480,9 @@ namespace IronRuby.Runtime {
         );
 
         internal static bool TryParseAssemblyName(string/*!*/ path, out string typeName, out string assemblyName) {
-            Match match = _AssemblyNameRegex.Match(path);
+            // Every name the pattern accepts has a ", Property=Value" part: without a comma it cannot
+            // match, and an ordinary feature name is not worth running the regex over on each #require.
+            Match match = path.IndexOf(',') >= 0 ? _AssemblyNameRegex.Match(path) : Match.Empty;
             if (match.Success) {
                 Group typeGroup = match.Groups["type"];
                 Group assemblyGroup = match.Groups["assembly"];
@@ -624,12 +626,24 @@ namespace IronRuby.Runtime {
             if ((flags & LoadFlags.AnyLanguage) != 0) {
                 sourceFileExtensions = DomainManager.Configuration.GetFileExtensions();
             } else {
-                sourceFileExtensions = DomainManager.Configuration.GetFileExtensions(_context);
+                sourceFileExtensions = GetRubyFileExtensions();
+            }
+
+            // A #require of a feature $" already lists answers false before the file system is
+            // touched, as CRuby's rb_feature_p does from its loaded_features_index.
+            FeatureCandidates candidates = null;
+            if ((flags & (LoadFlags.Require | LoadFlags.ResolveLoaded | LoadFlags.AnyLanguage)) == LoadFlags.Require) {
+                candidates = GetFeatureCandidates(path, sourceFileExtensions);
+                if (candidates != null && AnyFeatureLoaded(candidates)) {
+                    loaded = null;
+                    return false;
+                }
             }
 
             // #require never looks in the current directory; #load does.
+            // Only the first file found is loaded; the others only ever served the $" check of a #require.
             IList<ResolvedFile> files = FindFile(path, (flags & LoadFlags.AppendExtensions) != 0, sourceFileExtensions,
-                (flags & LoadFlags.LoadOnce) == 0);
+                (flags & LoadFlags.LoadOnce) == 0, (flags & LoadFlags.LoadOnce) == 0 || candidates != null && candidates.CoverLoadPath);
 
             if (files.Count == 0) {
                 // MRI: doesn't throw an exception if the path is in $" (performs resolution first though):
@@ -677,7 +691,7 @@ namespace IronRuby.Runtime {
                     }
 
                     bool circular = _unfinishedFiles.ContainsKey(file.Path);
-                    claimed = !circular && !AlreadyLoaded(path, files, flags);
+                    claimed = !circular && !AlreadyLoaded(path, files, flags, candidates);
                     if (claimed) {
                         // save path as is, no canonicalization nor combination with an extension or directory:
                         _unfinishedFiles.Add(file.Path, Thread.CurrentThread);
@@ -818,10 +832,20 @@ namespace IronRuby.Runtime {
             }
         }
 
+        private IList<ResolvedFile> FindFile(string/*!*/ path, bool appendExtensions, string[] sourceFileExtensions, bool searchCurrentDirectory) {
+            return FindFile(path, appendExtensions, sourceFileExtensions, searchCurrentDirectory, false);
+        }
+
         /// <summary>
         /// Searches file in load directories and then appends extensions.
         /// </summary>
-        private IList<ResolvedFile> FindFile(string/*!*/ path, bool appendExtensions, string[] sourceFileExtensions, bool searchCurrentDirectory) {
+        /// <param name="firstOnly">
+        /// Only the file that would be loaded is wanted: the search can end with it rather than go on to
+        /// list the same name in every later directory. For a #require that is right when the caller
+        /// checks $" against every directory itself (<see cref="FeatureCandidates.CoverLoadPath"/>).
+        /// </param>
+        private IList<ResolvedFile> FindFile(string/*!*/ path, bool appendExtensions, string[] sourceFileExtensions, bool searchCurrentDirectory,
+            bool firstOnly) {
             Assert.NotNull(path);
             bool isAbsolutePath;
 
@@ -844,7 +868,7 @@ namespace IronRuby.Runtime {
                 return file != null ? new[] { file } : new ResolvedFile[0];
             }
 
-            string[] loadPaths = GetLoadPathStrings();
+            string[] loadPaths = GetExpandedLoadPath().Directories;
 
             if (loadPaths.Length == 0) {
                 return CurrentDirectoryFallback(path, extension, appendExtensions, sourceFileExtensions, searchCurrentDirectory);
@@ -861,25 +885,16 @@ namespace IronRuby.Runtime {
             }
 
             var result = new List<ResolvedFile>();
-            foreach (var loadPath in loadPaths) {
-                // MRI expands a relative $LOAD_PATH entry (such as ".") against the current
-                // directory, so the feature - and __FILE__ in it - gets an absolute path
-                string dir = loadPath;
-                try {
-                    if (dir.Length > 0 && !Platform.IsAbsolutePath(dir)) {
-                        dir = Platform.GetFullPath(dir);
-                    }
-                } catch (Exception) {
-                    dir = loadPath;
-                }
-                dir = ResolveDirectoryLinks(dir);
-                // GetFullPath hands back a path in the platform's own spelling, which on
-                // Windows is backslashed; Ruby paths - and so __FILE__ and $LOADED_FEATURES
-                // - use forward slashes everywhere.
-                dir = RubyUtils.CanonicalizePath(dir);
+            foreach (var dir in loadPaths) {
+                // the directories come expanded (GetExpandedLoadPath)
                 ResolvedFile file = ResolveFile(RubyUtils.CombinePaths(dir, path), extension, appendExtensions, sourceFileExtensions);
                 if (file != null) {
                     result.Add(file);
+                    // A source file is what gets loaded even if libraries were found before it (below),
+                    // and a name with an extension has no such preference: the first file found it is.
+                    if (firstOnly && (file.SourceUnit != null || extension.Length > 0)) {
+                        break;
+                    }
                 }
             }
 
@@ -970,12 +985,12 @@ namespace IronRuby.Runtime {
         private ResolvedFile ResolveFile(string/*!*/ path, string/*!*/ extension, bool appendExtensions, string[]/*!*/ knownExtensions) {
             Debug.Assert(RubyUtils.GetExtension(path) == extension);
 
-            string expandedPath = RubyUtils.ExpandPath(_context.Platform, path);
+            string expandedPath = ExpandFilePath(path);
 
             // MRI doesn't load file w/o .rb extension:
             if (IsKnownExtension(extension, knownExtensions)) {
                 return GetSourceUnit(path, expandedPath, extension, false);
-            } 
+            }
             
             if (_LibraryExtensions.IndexOf(extension, DlrConfiguration.FileExtensionComparer) != -1) {
                 if (Platform.FileExists(expandedPath)) {
@@ -989,7 +1004,7 @@ namespace IronRuby.Runtime {
                 List<string> matchingExtensions = GetExtensionsOfExistingFiles(expandedPath, knownExtensions);
 
                 if (matchingExtensions.Count == 1) {
-                    return GetSourceUnit(path + matchingExtensions[0], expandedPath + matchingExtensions[0], matchingExtensions[0], true);
+                    return GetSourceUnit(path + matchingExtensions[0], expandedPath + matchingExtensions[0], matchingExtensions[0], true, true);
                 } else if (matchingExtensions.Count > 1) {
                     Exception e = new AmbiguousFileNameException(expandedPath + matchingExtensions[0], expandedPath + matchingExtensions[1]);
                     throw RubyExceptions.CreateLoadError(e);
@@ -1012,6 +1027,10 @@ namespace IronRuby.Runtime {
         }
 
         private ResolvedFile GetSourceUnit(string/*!*/ path, string/*!*/ fullPath, string/*!*/ extension, bool extensionAppended) {
+            return GetSourceUnit(path, fullPath, extension, extensionAppended, false);
+        }
+
+        private ResolvedFile GetSourceUnit(string/*!*/ path, string/*!*/ fullPath, string/*!*/ extension, bool extensionAppended, bool exists) {
             Assert.NotNull(path, fullPath, extension);
 
             LanguageContext language;
@@ -1020,7 +1039,8 @@ namespace IronRuby.Runtime {
                 language = _context;
             }
 
-            if (!DomainManager.Platform.FileExists(fullPath)) {
+            // (the caller may just have seen the file, in which case asking again is a wasted stat)
+            if (!exists && !DomainManager.Platform.FileExists(fullPath)) {
                 return null;
             }
 
@@ -1040,6 +1060,477 @@ namespace IronRuby.Runtime {
             }
             return result;
         }
+
+        #region Expanded load path, loaded features index
+
+        private string[] _rubyFileExtensions;
+        private string[] _appendedExtensions;
+        private static readonly string[]/*!*/ _NoSuffix = new[] { "" };
+
+        // The DLR configuration is frozen once the runtime exists, so this never changes.
+        private string[]/*!*/ GetRubyFileExtensions() {
+            return _rubyFileExtensions ?? (_rubyFileExtensions = DomainManager.Configuration.GetFileExtensions(_context));
+        }
+
+        /// <summary>
+        /// RubyUtils.ExpandPath(Platform, path) - without asking for the current directory when the path
+        /// is absolute and has no use for it.
+        /// </summary>
+        private string/*!*/ ExpandFilePath(string/*!*/ path) {
+            return RubyUtils.IsAbsolutePath(path) ?
+                RubyUtils.ExpandPath(_context.Platform, path, path, true) :
+                RubyUtils.ExpandPath(_context.Platform, path);
+        }
+
+        private static string/*!*/ JoinExpandedPath(string/*!*/ expandedDirectory, string/*!*/ path) {
+            return expandedDirectory.EndsWith("/", StringComparison.Ordinal) ? expandedDirectory + path : expandedDirectory + "/" + path;
+        }
+
+        /// <summary>
+        /// What CRuby keeps as the VM's expanded_load_path: each $LOAD_PATH entry the way a search uses it -
+        /// absolute (MRI expands a relative entry such as "." against the current directory, so a feature
+        /// found there - and __FILE__ in it - gets an absolute path), with its directory links resolved and
+        /// its separators canonical. Working that out took a stat and a readlink per component of every
+        /// entry, and it was done for every entry on every #require. A String entry is frozen once it has
+        /// been expanded, as in CRuby, so the result stays good for as long as $LOAD_PATH holds the same
+        /// objects - and, if an entry is relative, the current directory stays the same. An entry that is
+        /// not a String is converted again each time, as it always was.
+        /// </summary>
+        private sealed class ExpandedLoadPath {
+            public readonly object[]/*!*/ Entries;
+            // Each distinct directory once, in $LOAD_PATH order: as FindFile searches it, and as
+            // RubyUtils.ExpandPath spells it - which is how the full path of a file found in it, and so
+            // its $" entry, starts.
+            public readonly string[]/*!*/ Directories;
+            public readonly string[]/*!*/ ExpandedDirectories;
+            // the current directory relative entries were expanded against; null if there are none
+            public readonly string CurrentDirectory;
+            // some entry is not a String
+            public readonly bool IsVolatile;
+
+            public ExpandedLoadPath(object[]/*!*/ entries, string[]/*!*/ directories, string[]/*!*/ expandedDirectories,
+                string currentDirectory, bool isVolatile) {
+                Entries = entries;
+                Directories = directories;
+                ExpandedDirectories = expandedDirectories;
+                CurrentDirectory = currentDirectory;
+                IsVolatile = isVolatile;
+            }
+        }
+
+        private volatile ExpandedLoadPath _expandedLoadPath;
+
+        private ExpandedLoadPath/*!*/ GetExpandedLoadPath() {
+            ExpandedLoadPath cached = _expandedLoadPath;
+            if (cached != null && !cached.IsVolatile && IsCurrentLoadPath(cached.Entries) &&
+                (cached.CurrentDirectory == null || cached.CurrentDirectory == GetCurrentDirectory())) {
+                return cached;
+            }
+
+            object[] entries = GetLoadPaths();
+            CallSite<Func<CallSite, object, MutableString>> toPath = null;
+            var loadPaths = new string[entries.Length];
+            bool isVolatile = false, hasRelative = false;
+            for (int i = 0; i < entries.Length; i++) {
+                object entry = entries[i];
+                MutableString str = entry as MutableString;
+                if (str != null) {
+                    // what the to_path/to_str conversion would do with a String
+                    Protocols.CheckPath(str);
+                    str.Freeze();
+                } else {
+                    if (entry == null) {
+                        throw RubyExceptions.CreateImplicitConversionError("nil", "String");
+                    }
+                    if (toPath == null) {
+                        toPath = _toStrStorage.GetSite(CompositeConversionAction.Make(_context, CompositeConversion.ToPathToStr));
+                    }
+                    str = Protocols.CastToPath(toPath, entry);
+                    isVolatile = true;
+                }
+                loadPaths[i] = str.ConvertToString();
+            }
+
+            var directories = new List<string>(loadPaths.Length);
+            var expandedDirectories = new List<string>(loadPaths.Length);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            string currentDirectory = null;
+            foreach (string loadPath in loadPaths) {
+                string dir = loadPath;
+                bool relative;
+                try {
+                    relative = dir.Length == 0 || !Platform.IsAbsolutePath(dir);
+                    if (relative && dir.Length > 0) {
+                        dir = Platform.GetFullPath(dir);
+                    }
+                } catch (Exception) {
+                    // searched as it is - which may well be relative to the current directory
+                    relative = true;
+                    dir = loadPath;
+                }
+                if (relative && !hasRelative) {
+                    hasRelative = true;
+                    currentDirectory = GetCurrentDirectory();
+                }
+                dir = ResolveDirectoryLinks(dir);
+                // GetFullPath hands back a path in the platform's own spelling, which on
+                // Windows is backslashed; Ruby paths - and so __FILE__ and $LOADED_FEATURES
+                // - use forward slashes everywhere.
+                dir = RubyUtils.CanonicalizePath(dir);
+                if (seen.Add(dir)) {
+                    string expanded;
+                    try {
+                        expanded = ExpandFilePath(dir);
+                    } catch (Exception) {
+                        // ResolveFile reports it
+                        expanded = null;
+                    }
+                    directories.Add(dir);
+                    expandedDirectories.Add(expanded);
+                }
+            }
+
+            var result = new ExpandedLoadPath(entries, directories.ToArray(), expandedDirectories.ToArray(),
+                hasRelative ? (currentDirectory ?? "") : null, isVolatile);
+            _expandedLoadPath = result;
+            return result;
+        }
+
+        private string GetCurrentDirectory() {
+            try {
+                return Platform.CurrentDirectory;
+            } catch (Exception) {
+                return null;
+            }
+        }
+
+        private bool IsCurrentLoadPath(object[]/*!*/ entries) {
+            lock (_loadedFiles) {
+                if (_loadPaths.Count != entries.Length) {
+                    return false;
+                }
+                for (int i = 0; i < entries.Length; i++) {
+                    if (!ReferenceEquals(_loadPaths[i], entries[i])) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// A relative feature name nothing in a search rewrites: RubyUtils.ExpandPath of "dir/name" is the
+        /// expanded dir followed by "/name" when the name has no "." or ".." component, no empty one and no
+        /// backslash, and FindFile looks it up in every $LOAD_PATH directory.
+        /// </summary>
+        private static bool IsSimpleFeatureName(string/*!*/ path) {
+            int length = path.Length;
+            if (length == 0 || path[0] == '/' || path[0] == '~' || path[0] == '.' || path[length - 1] == '/' || path[length - 1] == '.') {
+                return false;
+            }
+            for (int i = 0; i < length; i++) {
+                char c = path[i];
+                if (c == '\\' || c == ':' || c == '\0' || c == '/' && (path[i + 1] == '/' || path[i + 1] == '.')) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// What $" lists if a #require of a name has already loaded it: the name itself, the way
+        /// AlreadyLoaded counts it, and the full path of every source file it can resolve to - in each
+        /// $LOAD_PATH directory, with each extension FindFile may append.
+        /// </summary>
+        private sealed class FeatureCandidates {
+            public readonly List<string>/*!*/ Paths = new List<string>();
+
+            // Searched in each of the directories, the name with each suffix is a candidate. Then the
+            // candidates name the file in every directory of the load path, and FindFile can stop at the first.
+            public string[] ExpandedDirectories;
+            public string Name;
+            public string[] Suffixes;
+            public string[] FileNames;
+
+            public bool CoverLoadPath {
+                get { return ExpandedDirectories != null; }
+            }
+
+            public void AddAllTo(List<string>/*!*/ paths) {
+                paths.AddRange(Paths);
+                if (ExpandedDirectories != null) {
+                    foreach (string suffix in Suffixes) {
+                        foreach (string dir in ExpandedDirectories) {
+                            paths.Add(JoinExpandedPath(dir, Name + suffix));
+                        }
+                    }
+                }
+            }
+        }
+
+        private FeatureCandidates GetFeatureCandidates(string/*!*/ path, string[]/*!*/ sourceFileExtensions) {
+            string extension = RubyUtils.GetExtension(path);
+            bool isAbsolutePath;
+            try {
+                isAbsolutePath = Platform.IsAbsolutePath(path);
+            } catch (ArgumentException) {
+                // FindFile reports it
+                return null;
+            }
+
+            var result = new FeatureCandidates();
+            if (extension.Length != 0) {
+                result.Paths.Add(path);
+            } else if (!isAbsolutePath && !path.StartsWith(".", StringComparison.Ordinal)) {
+                result.Paths.Add(path + ".rb");
+                result.Paths.Add(path + ".so");
+            }
+
+            // What ResolveFile appends: nothing to a source file name, which has to exist as it is; a
+            // library name is used as it is if it exists; anything else gets a source extension (and
+            // failing that a library one). A library whose source file is not loaded never counts here:
+            // a .rb file of the same name is still loaded when there is one, as in MRI - only FindFile
+            // can tell, and a library it finds is checked with what it found.
+            string[] suffixes;
+            if (extension.Length != 0 && IsKnownExtension(extension, sourceFileExtensions)) {
+                suffixes = _NoSuffix;
+            } else if (extension.Length != 0 && _LibraryExtensions.IndexOf(extension, DlrConfiguration.FileExtensionComparer) != -1) {
+                string[] appended = _appendedExtensions;
+                if (appended == null || appended.Length != sourceFileExtensions.Length + 1 ||
+                    !sourceFileExtensions.SequenceEqual(appended.Skip(1))) {
+                    _appendedExtensions = appended = _NoSuffix.Concat(sourceFileExtensions).ToArray();
+                }
+                suffixes = appended;
+            } else {
+                suffixes = sourceFileExtensions;
+            }
+
+            if (isAbsolutePath) {
+                string expandedPath;
+                try {
+                    expandedPath = ExpandFilePath(path);
+                } catch (Exception) {
+                    return result;
+                }
+                foreach (string suffix in suffixes) {
+                    result.Paths.Add(expandedPath + suffix);
+                }
+                return result;
+            }
+
+            // "~/" is FindFile's to expand
+            if (path.StartsWith("~", StringComparison.Ordinal)) {
+                return result;
+            }
+
+            // Without a load path a #require finds nothing, and only the name counts.
+            ExpandedLoadPath loadPath = GetExpandedLoadPath();
+            if (loadPath.Directories.Length == 0) {
+                return result;
+            }
+
+            if (path.StartsWith("./", StringComparison.Ordinal) ||
+                path.StartsWith("../", StringComparison.Ordinal) ||
+                path.StartsWith(".\\", StringComparison.Ordinal) ||
+                path.StartsWith("..\\", StringComparison.Ordinal)) {
+
+                string expandedPath;
+                try {
+                    expandedPath = ExpandFilePath(path);
+                } catch (Exception) {
+                    return result;
+                }
+                foreach (string suffix in suffixes) {
+                    result.Paths.Add(expandedPath + suffix);
+                }
+                return result;
+            }
+
+            if (!IsSimpleFeatureName(path) || Array.IndexOf(loadPath.ExpandedDirectories, null) >= 0) {
+                return result;
+            }
+
+            string fileName = path.Substring(path.LastIndexOf('/') + 1);
+            result.FileNames = new string[suffixes.Length];
+            for (int i = 0; i < suffixes.Length; i++) {
+                result.FileNames[i] = fileName + suffixes[i];
+            }
+            result.Name = path;
+            result.Suffixes = suffixes;
+            result.ExpandedDirectories = loadPath.ExpandedDirectories;
+            return result;
+        }
+
+        // CRuby's loaded_features_index: the entries of $" by their exact path and by their file name, so
+        // that a #require of a loaded feature is answered without converting and comparing every entry of
+        // $" with every candidate, as the loader used to. The loader's own additions keep it current, and
+        // Ruby code is free to change the array any way it likes: the index remembers the entries it was
+        // built from and is built again if $" holds anything else. The entries the loader adds are frozen,
+        // as CRuby's are; an entry that somebody else added could change in place, so its content is
+        // remembered too.
+        private readonly List<object>/*!*/ _indexedFeatures = new List<object>();
+        private readonly List<string>/*!*/ _indexedFeatureContents = new List<string>();
+        private readonly List<RubyEncoding>/*!*/ _indexedFeatureEncodings = new List<RubyEncoding>();
+        private readonly HashSet<string>/*!*/ _featurePaths = new HashSet<string>(StringComparer.Ordinal);
+        private readonly Dictionary<string, int>/*!*/ _featureFileNames = new Dictionary<string, int>(StringComparer.Ordinal);
+        private readonly HashSet<string>/*!*/ _hiddenFeatureFileNames = new HashSet<string>(StringComparer.Ordinal);
+        private RubyEncoding _featureIndexEncoding;
+        private bool _featureIndexBuilt;
+
+        private static string/*!*/ GetFileName(string/*!*/ path) {
+            return path.Substring(path.LastIndexOfAny(new[] { '/', '\\' }) + 1);
+        }
+
+        /// <summary>
+        /// The string that stands for a $" entry in the index, or null if comparing it with candidate paths
+        /// could say something else than MutableString#== comparing the entry with them.
+        /// </summary>
+        private static string TryGetFeatureKey(MutableString/*!*/ feature, RubyEncoding/*!*/ pathEncoding) {
+            try {
+                if (feature.IsAscii() || feature.Encoding == pathEncoding && !feature.ContainsInvalidCharacters()) {
+                    return feature.ToString();
+                }
+            } catch (Exception) {
+                // falls back to comparing
+            }
+            return null;
+        }
+
+        private void AddFeatureKey(string/*!*/ key) {
+            if (_featurePaths.Add(key)) {
+                string fileName = GetFileName(key);
+                int count;
+                _featureFileNames.TryGetValue(fileName, out count);
+                _featureFileNames[fileName] = count + 1;
+            }
+        }
+
+        /// <summary>
+        /// Brings the index up to date with $". False if $" holds an entry the index cannot stand for -
+        /// one that is not a String (which converts through #to_path, maybe differently each time) or one
+        /// <see cref="TryGetFeatureKey"/> refuses: the entries are then compared one by one, as before.
+        /// Called under the lock of $".
+        /// </summary>
+        private bool EnsureFeatureIndex() {
+            RubyEncoding pathEncoding = _context.GetPathEncoding();
+            if (_featureIndexBuilt && _featureIndexEncoding == pathEncoding && IndexedFeaturesAreCurrent()) {
+                return true;
+            }
+
+            _featureIndexBuilt = false;
+            _indexedFeatures.Clear();
+            _indexedFeatureContents.Clear();
+            _indexedFeatureEncodings.Clear();
+            _featurePaths.Clear();
+            _featureFileNames.Clear();
+            _hiddenFeatureFileNames.Clear();
+
+            int count = _loadedFiles.Count;
+            for (int i = 0; i < count; i++) {
+                object entry = _loadedFiles[i];
+                MutableString feature = entry as MutableString;
+                string key = (feature != null) ? TryGetFeatureKey(feature, pathEncoding) : null;
+                if (key == null) {
+                    return false;
+                }
+                _indexedFeatures.Add(entry);
+                if (feature.IsFrozen) {
+                    _indexedFeatureContents.Add(null);
+                    _indexedFeatureEncodings.Add(null);
+                } else {
+                    _indexedFeatureContents.Add(key);
+                    _indexedFeatureEncodings.Add(feature.Encoding);
+                }
+                AddFeatureKey(key);
+            }
+
+            foreach (string hidden in _hiddenLoadedFiles) {
+                _hiddenFeatureFileNames.Add(GetFileName(hidden));
+            }
+
+            _featureIndexEncoding = pathEncoding;
+            _featureIndexBuilt = true;
+            return true;
+        }
+
+        private bool IndexedFeaturesAreCurrent() {
+            int count = _loadedFiles.Count;
+            if (count != _indexedFeatures.Count) {
+                return false;
+            }
+            for (int i = 0; i < count; i++) {
+                object entry = _loadedFiles[i];
+                if (!ReferenceEquals(entry, _indexedFeatures[i])) {
+                    return false;
+                }
+                string content = _indexedFeatureContents[i];
+                if (content != null) {
+                    var feature = (MutableString)entry;
+                    if (feature.Encoding != _indexedFeatureEncodings[i] || !feature.Equals(content)) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        // Under the lock of $", with the index current.
+        private bool IsIndexedFeature(string/*!*/ path) {
+            return _featurePaths.Contains(path) || _hiddenLoadedFiles.Contains(path);
+        }
+
+        // Under the lock of $", with the index current.
+        private bool AnyIndexedFeature(FeatureCandidates/*!*/ candidates) {
+            foreach (string path in candidates.Paths) {
+                if (IsIndexedFeature(path)) {
+                    return true;
+                }
+            }
+            if (candidates.ExpandedDirectories != null) {
+                for (int i = 0; i < candidates.Suffixes.Length; i++) {
+                    string fileName = candidates.FileNames[i];
+                    if (!_featureFileNames.ContainsKey(fileName) && !_hiddenFeatureFileNames.Contains(fileName)) {
+                        continue;
+                    }
+                    string name = candidates.Name + candidates.Suffixes[i];
+                    foreach (string dir in candidates.ExpandedDirectories) {
+                        if (IsIndexedFeature(JoinExpandedPath(dir, name))) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// True if $" - or the features the prelude loaded - lists any of the paths or the candidates.
+        /// </summary>
+        private bool AnyFeatureLoaded(IList<string>/*!*/ paths, FeatureCandidates candidates) {
+            lock (_loadedFiles) {
+                if (EnsureFeatureIndex()) {
+                    foreach (string path in paths) {
+                        if (IsIndexedFeature(path)) {
+                            return true;
+                        }
+                    }
+                    return candidates != null && AnyIndexedFeature(candidates);
+                }
+            }
+
+            if (candidates == null) {
+                return AnyFileLoaded(paths);
+            }
+            var all = new List<string>(paths);
+            candidates.AddAllTo(all);
+            return AnyFileLoaded(all);
+        }
+
+        private bool AnyFeatureLoaded(FeatureCandidates/*!*/ candidates) {
+            return AnyFeatureLoaded(ArrayUtils.EmptyStrings, candidates);
+        }
+
+        #endregion
 
         #region Global Variables
 
@@ -1108,7 +1599,7 @@ namespace IronRuby.Runtime {
         // The full path #require would load for the given feature, or null.
         private string ResolveFeature(string/*!*/ path) {
             try {
-                var files = FindFile(path, true, DomainManager.Configuration.GetFileExtensions(_context), false);
+                var files = FindFile(path, true, GetRubyFileExtensions(), false, true);
                 return files.Count > 0 ? files[0].Path : null;
             } catch (Exception) {
                 return null;
@@ -1132,13 +1623,7 @@ namespace IronRuby.Runtime {
                 }
             }
             if (!candidate) {
-                foreach (object file in GetLoadedFiles()) {
-                    var loadedPath = file as MutableString;
-                    if (loadedPath != null && GetFeatureName(loadedPath.ToString()) == name) {
-                        candidate = true;
-                        break;
-                    }
-                }
+                candidate = IsFeatureNameLoaded(name);
             }
             if (!candidate) {
                 return null;
@@ -1148,6 +1633,24 @@ namespace IronRuby.Runtime {
             return fullPath != null && IsFeatureRequiredOrRequiring(fullPath) ? fullPath : null;
         }
 
+        // Is there a $" entry whose GetFeatureName is the given one?
+        private bool IsFeatureNameLoaded(string/*!*/ name) {
+            lock (_loadedFiles) {
+                if (EnsureFeatureIndex()) {
+                    return _featureFileNames.ContainsKey(name + ".rb") ||
+                        !name.EndsWith(".rb", StringComparison.Ordinal) && _featureFileNames.ContainsKey(name);
+                }
+            }
+
+            foreach (object file in GetLoadedFiles()) {
+                var loadedPath = file as MutableString;
+                if (loadedPath != null && GetFeatureName(loadedPath.ToString()) == name) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         internal bool IsFeatureRequiredOrRequiring(string/*!*/ fullPath) {
             lock (_unfinishedFiles) {
                 Thread owner;
@@ -1155,7 +1658,7 @@ namespace IronRuby.Runtime {
                     return true;
                 }
             }
-            return AnyFileLoaded(new[] { _context.EncodePath(fullPath) });
+            return AnyFeatureLoaded(new[] { fullPath }, null);
         }
 
         // Takes over, for the current thread, every pending autoload that names the file being required.
@@ -1237,14 +1740,31 @@ namespace IronRuby.Runtime {
                     }
                 }
                 for (int i = 0; i < _ProvidedFeatures.Length; i++) {
-                    _loadedFiles.Insert(i, MutableString.CreateAscii(_ProvidedFeatures[i]));
+                    _loadedFiles.Insert(i, MutableString.CreateAscii(_ProvidedFeatures[i]).Freeze());
                 }
+                _featureIndexBuilt = false;
             }
         }
 
         private void AddLoadedFile(MutableString/*!*/ path) {
+            // frozen, as CRuby's entries are, so the index needs to remember only the object
+            path.Freeze();
             lock (_loadedFiles) {
                 _loadedFiles.Add(path);
+
+                // If $" was changed behind the index's back, the entries it remembers do not match and
+                // it is built again; otherwise it just takes this one in.
+                if (_featureIndexBuilt) {
+                    string key = TryGetFeatureKey(path, _featureIndexEncoding);
+                    if (key != null) {
+                        _indexedFeatures.Add(path);
+                        _indexedFeatureContents.Add(null);
+                        _indexedFeatureEncodings.Add(null);
+                        AddFeatureKey(key);
+                    } else {
+                        _featureIndexBuilt = false;
+                    }
+                }
             }
         }
 
@@ -1306,23 +1826,23 @@ namespace IronRuby.Runtime {
         
         private bool AlreadyLoaded(string/*!*/ path, string fullPath, LoadFlags flags, string[]/*!*/ sourceFileExtensions) {
             Debug.Assert(fullPath == null || RubyUtils.GetExtension(path) == RubyUtils.GetExtension(fullPath));
-            return (flags & LoadFlags.LoadOnce) != 0 && AnyFileLoaded(GetPathsToTestLoaded(path, fullPath, flags, sourceFileExtensions));
+            return (flags & LoadFlags.LoadOnce) != 0 && AnyFeatureLoaded(GetPathsToTestLoaded(path, fullPath, flags, sourceFileExtensions), null);
         }
 
-        private IEnumerable<MutableString>/*!*/ GetPathsToTestLoaded(string/*!*/ path, string fullPath, LoadFlags flags, string[]/*!*/ sourceFileExtensions) {
-            List<MutableString> paths = new List<MutableString>();
-            paths.Add(_context.EncodePath(path));
+        private List<string>/*!*/ GetPathsToTestLoaded(string/*!*/ path, string fullPath, LoadFlags flags, string[]/*!*/ sourceFileExtensions) {
+            List<string> paths = new List<string>();
+            paths.Add(path);
 
             if (fullPath != null) {
-                paths.Add(_context.EncodePath(path));
+                paths.Add(path);
             }
 
             if ((flags & LoadFlags.AppendExtensions) != 0 && RubyUtils.GetExtension(path).Length == 0) {
                 foreach (var extension in sourceFileExtensions) {
-                    paths.Add(_context.EncodePath(path + extension));
+                    paths.Add(path + extension);
                 }
                 foreach (var extension in _LibraryExtensions) {
-                    paths.Add(_context.EncodePath(path + extension));
+                    paths.Add(path + extension);
                 }
             }
 
@@ -1332,26 +1852,36 @@ namespace IronRuby.Runtime {
         /// <summary>
         /// Return true if any of the files has alraedy been loaded.
         /// </summary>
-        private bool AlreadyLoaded(string/*!*/ path, IEnumerable<ResolvedFile>/*!*/ files, LoadFlags flags) {
+        private bool AlreadyLoaded(string/*!*/ path, IEnumerable<ResolvedFile>/*!*/ files, LoadFlags flags, FeatureCandidates candidates) {
             // An extensionless entry in $" says nothing about a file that was found: MRI only
             // counts "foo" as loaded when no foo.rb (or library) could be found at all.
             // A feature listed by name ("set.rb", "complex.so" - what MRI provides) is loaded for
             // a require of that name, with or without the extension.
-            IEnumerable<MutableString> requested;
+            var paths = new List<string>();
             if (RubyUtils.GetExtension(path).Length != 0) {
-                requested = new[] { _context.EncodePath(path) };
+                paths.Add(path);
             } else if (!Platform.IsAbsolutePath(path) && !path.StartsWith(".", StringComparison.Ordinal)) {
-                requested = new[] { _context.EncodePath(path + ".rb"), _context.EncodePath(path + ".so") };
-            } else {
-                requested = Enumerable.Empty<MutableString>();
+                paths.Add(path + ".rb");
+                paths.Add(path + ".so");
             }
-            return (flags & LoadFlags.LoadOnce) != 0 && AnyFileLoaded(
-                requested.Concat(files.Select((file) => _context.EncodePath(file.Path)))
-            );
+            foreach (var file in files) {
+                paths.Add(file.Path);
+            }
+            // FindFile may have stopped at the first file (the one to load) when the candidates name the
+            // file in every other directory as well
+            return (flags & LoadFlags.LoadOnce) != 0 && AnyFeatureLoaded(paths, candidates);
         }
 
-        private bool AnyFileLoaded(IEnumerable<MutableString>/*!*/ paths) {
+        /// <summary>
+        /// Compares every entry of $" with the paths - what <see cref="AnyFeatureLoaded"/> does when $"
+        /// holds something its index cannot stand for.
+        /// </summary>
+        private bool AnyFileLoaded(IList<string>/*!*/ paths) {
             var toPath = _toStrStorage.GetSite(CompositeConversionAction.Make(_context, CompositeConversion.ToPathToStr));
+            var encodedPaths = new MutableString[paths.Count];
+            for (int i = 0; i < encodedPaths.Length; i++) {
+                encodedPaths[i] = _context.EncodePath(paths[i]);
+            }
 
             foreach (object file in GetLoadedFiles()) {
                 if (file == null) {
@@ -1360,13 +1890,13 @@ namespace IronRuby.Runtime {
 
                 // use case sensitive comparison
                 MutableString loadedPath = Protocols.CastToPath(toPath, file);
-                if (paths.Any((path) => loadedPath.Equals(path))) {
+                if (encodedPaths.Any((path) => loadedPath.Equals(path))) {
                     return true;
                 }
             }
 
             lock (_loadedFiles) {
-                if (_hiddenLoadedFiles.Count > 0 && paths.Any((path) => _hiddenLoadedFiles.Contains(path.ToString()))) {
+                if (_hiddenLoadedFiles.Count > 0 && paths.Any((path) => _hiddenLoadedFiles.Contains(path))) {
                     return true;
                 }
             }
