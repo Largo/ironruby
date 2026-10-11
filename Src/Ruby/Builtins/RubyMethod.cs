@@ -167,11 +167,23 @@ namespace IronRuby.Builtins {
             Assert.NotNull(metaBuilder, args);
             Debug.Assert(args.Target == this);
 
-            // first argument must be this method:
-            metaBuilder.AddRestriction(Ast.Equal(args.TargetExpression, AstUtils.Constant(this)));
+            // The first argument must be a method with this body and name, of the same kind, bound to an
+            // object of the same class - not necessarily this very Method object. `um.bind(obj).call(...)`
+            // and `obj.method(:m).call(...)` make a new one every time, and a rule that fitted only the
+            // object it was built for sent each such call back to the binder.
+            Expression method = AstUtils.Convert(args.TargetExpression, typeof(RubyMethod));
+            metaBuilder.AddTypeRestriction(GetType(), args.TargetExpression);
+            metaBuilder.AddRestriction(Ast.AndAlso(
+                Ast.AndAlso(
+                    Ast.Equal(Ast.Property(method, "Info"), AstUtils.Constant(_info, typeof(RubyMemberInfo))),
+                    Ast.Equal(Ast.Property(method, "IsMethodMissing"), AstUtils.Constant(IsMethodMissing))
+                ),
+                Ast.Call(typeof(String).GetMethod("Equals", new[] { typeof(string), typeof(string) }),
+                    Ast.Property(method, "Name"), AstUtils.Constant(_name))
+            ));
 
             // set the target (becomes self in the called method):
-            args.SetTarget(AstUtils.Constant(_target, CompilerHelpers.GetVisibleType(_target)), _target);
+            args.SetTarget(Ast.Property(method, "Target"), _target);
 
             if (_methodMissingName != null) {
                 // MRI looks method_missing up on the receiver when the Method is called, not when
@@ -188,6 +200,11 @@ namespace IronRuby.Builtins {
                 args.InsertMethodName(_methodMissingName);
                 methodMissing.BuildCall(metaBuilder, args, Symbols.MethodMissing);
             } else {
+                // the receiver is of the class it was when the rule was made
+                var targetClass = args.TargetClass;
+                using (targetClass.Context.ClassHierarchyLocker()) {
+                    metaBuilder.AddTargetTypeTest(args.Target, targetClass, args.TargetExpression, args.MetaContext, new[] { _name });
+                }
                 _info.BuildCall(metaBuilder, args, _name);
             }
         }
