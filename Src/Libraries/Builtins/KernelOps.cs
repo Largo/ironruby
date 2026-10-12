@@ -2256,12 +2256,73 @@ namespace IronRuby.Builtins {
         [RubyMethod("require", RubyMethodAttributes.PrivateInstance)]
         [RubyMethod("require", RubyMethodAttributes.PublicSingleton)]
         public static bool Require(ConversionStorage<MutableString>/*!*/ toPath, RubyScope/*!*/ scope, object self, object libraryName) {
+            // a String converts to itself: no need to look the conversion site up on every #require
+            var path = libraryName as MutableString;
             return scope.RubyContext.Loader.LoadFile(
-                scope.GlobalScope.Scope, 
-                self, 
-                Protocols.CastToPath(toPath, libraryName), 
+                scope.GlobalScope.Scope,
+                self,
+                (path != null) ? Protocols.CheckPath(path) : Protocols.CastToPath(toPath, libraryName),
                 LoadFlags.Require | LoadFlags.WarnCircular
             );
+        }
+
+        /// <summary>
+        /// Relative to the file of the calling code - where that file really was when it was loaded - and
+        /// through Kernel#require as it stands now, which RubyGems replaces (so gem activation still happens),
+        /// not through the caller's own #require: Bundler.require(*groups) is not what a require_relative
+        /// inside Bundler means. Native, so that the caller's file comes from its frame rather than from a
+        /// backtrace of the whole stack (Src/StdLib/ironruby/ruby4.rb has the Ruby version this replaces).
+        /// </summary>
+        [RubyMethod("require_relative", RubyMethodAttributes.PrivateInstance)]
+        [RubyMethod("require_relative", RubyMethodAttributes.PublicSingleton)]
+        public static object RequireRelative(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ callStorage,
+            ConversionStorage<MutableString>/*!*/ toPath, RubyScope/*!*/ scope, object self, object libraryName) {
+
+            RubyContext context = scope.RubyContext;
+            string callerFile = context.Loader.GetSourceFile(scope);
+            if (callerFile == null) {
+                throw RubyExceptions.CreateLoadError("cannot infer basepath");
+            }
+
+            RubyClass fileClass = context.GetClass(typeof(RubyFile));
+            string location = context.TryGetSourceFileLocation(callerFile) ?? callerFile;
+            MutableString baseDir = RubyFileOps.DirName(toPath, fileClass, context.EncodePath(location));
+            MutableString fullPath = RubyFileOps.ExpandPath(toPath, fileClass, libraryName, baseDir);
+
+            // ::Kernel.instance_method(:require).bind(self).call(fullPath)
+            RubyMemberInfo require;
+            using (context.ClassHierarchyLocker()) {
+                require = context.KernelModule.ResolveMethodNoLock("require", VisibilityContext.AllVisible).Info;
+            }
+            if (require == null) {
+                throw RubyExceptions.CreateUndefinedMethodError(context.KernelModule, "require");
+            }
+            var site = callStorage.GetCallSite("call", 1);
+            return site.Target(site, new RubyMethod(self, require, "require"), fullPath);
+        }
+
+        /// <summary>
+        /// The directory of the calling code's file, or nil for code that came from a string (an eval, the
+        /// console), which names itself "(eval)" or the like. A file run by a relative path is still where
+        /// it was after a chdir. Native for the same reason as require_relative.
+        /// </summary>
+        [RubyMethod("__dir__", RubyMethodAttributes.PrivateInstance)]
+        [RubyMethod("__dir__", RubyMethodAttributes.PublicSingleton)]
+        public static MutableString GetCurrentDirectory(ConversionStorage<MutableString>/*!*/ toPath, RubyScope/*!*/ scope, object self) {
+            RubyContext context = scope.RubyContext;
+            string file = context.Loader.GetSourceFile(scope);
+            if (String.IsNullOrEmpty(file) || file[0] == '(') {
+                return null;
+            }
+
+            RubyClass fileClass = context.GetClass(typeof(RubyFile));
+            bool exists = context.Platform.FileExists(file);
+            if (!exists) {
+                string location = context.TryGetSourceFileLocation(file);
+                // An eval told a file name that is not a real file answers that name's directory as given.
+                return RubyFileOps.DirName(toPath, fileClass, context.EncodePath(location ?? file));
+            }
+            return RubyFileOps.DirName(toPath, fileClass, RubyFileOps.ExpandPath(toPath, fileClass, context.EncodePath(file), null));
         }
 
         [RubyMethod("load_assembly", RubyMethodAttributes.PrivateInstance)]

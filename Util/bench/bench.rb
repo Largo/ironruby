@@ -391,6 +391,24 @@ bench("string_build") do
   end
 end
 
+# ---------------- require ----------------
+
+# Features that are loaded by the time the program runs (in both interpreters), so each
+# #require has nothing to do but find out; RubyGems' Kernel#require is in the way, as usual.
+bench("require_loaded") do
+  i = 0; m = n(500)
+  while i < m
+    require "rubygems"; require "rbconfig"; require "monitor"; require "set"
+    i += 1
+  end
+end
+
+# A new Method object for every call, as `instance_method(...).bind(obj).call` makes.
+bench("method_bind_call") do
+  o = CallTarget.new; um = CallTarget.instance_method(:a1); i = 0; m = n(20_000)
+  while i < m; um.bind(o).call(i); i += 1; end
+end
+
 name = ARGV[0]
 unless BENCH.key?(name)
   if name == "--list"
