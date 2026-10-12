@@ -29,7 +29,19 @@ namespace IronRuby.Builtins {
 
         private int _flags;
         private Match/*!*/ _match;
-        private MutableString/*!*/ _originalString;
+
+        // The subject. When the match ran on the subject's own characters (no k-coding) this is
+        // only made when something asks for the subject as a String (see _text); until then it
+        // is null.
+        private MutableString _originalString;
+
+        // The characters the CLR regex ran on when it ran on the subject's own character
+        // representation, which is every match without a k-coding: an immutable snapshot of the
+        // subject, indexed by the CLR offsets of _match. Group values are cut from it, so a match
+        // need not copy the subject to protect itself from later changes to it - nor can those
+        // changes, or a switch of the subject to a byte representation, reach the values.
+        private string _text;
+        private RubyEncoding _textEncoding;
 
         // Set only when the regex ran against a k-coded (/u /e /s /n) decoding of the input.
         // In that case _originalString is still in byte representation, while the CLR Match
@@ -55,19 +67,30 @@ namespace IronRuby.Builtins {
         // #string answers the same frozen String every time it is called, so it is made once.
         private MutableString _frozenInput;
 
-        public MutableString/*!*/ OriginalString { get { return _originalString; } }
+        public MutableString/*!*/ OriginalString { get { return _originalString ?? MakeOriginalString(); } }
+
+        /// <summary>
+        /// A private frozen copy of the subject made from the snapshot. Nothing outside this class
+        /// sees it except through OriginalString, and FrozenOriginalString hands out a copy of it.
+        /// </summary>
+        private MutableString/*!*/ MakeOriginalString() {
+            var result = MutableString.Create(_text, _textEncoding);
+            result.IsTainted = IsTainted;
+            result.IsUntrusted = IsUntrusted;
+            return _originalString = result.Freeze();
+        }
 
         public RubyRegex Regexp { get { return _regexp; } }
 
         public MutableString/*!*/ FrozenOriginalString {
-            get { return _frozenInput ?? (_frozenInput = MutableString.Create(_originalString).Freeze()); }
+            get { return _frozenInput ?? (_frozenInput = MutableString.Create(OriginalString).Freeze()); }
         }
 
         /// <summary>
         /// The encoding of the match data is always the same as encoding of the input string 
         /// (even if the regex has a different compatible encoding).
         /// </summary>
-        public RubyEncoding/*!*/ Encoding { get { return _originalString.Encoding; } }
+        public RubyEncoding/*!*/ Encoding { get { return _text != null ? _textEncoding : _originalString.Encoding; } }
 
         /// <summary>
         /// The number of Ruby groups, group 0 included. The transformed pattern may also have
@@ -77,14 +100,22 @@ namespace IronRuby.Builtins {
         /// </summary>
         public int GroupCount { 
             get {
-                var groups = _match.Groups;
-                int count = groups.Count;
-                while (count > 1 && IsHiddenGroup(groups[count - 1])) {
-                    count--;
+                int count = _groupCount;
+                if (count == 0) {
+                    var groups = _match.Groups;
+                    count = groups.Count;
+                    while (count > 1 && IsHiddenGroup(groups[count - 1])) {
+                        count--;
+                    }
+                    _groupCount = count;
                 }
                 return count;
             } 
         }
+
+        // GroupCount, worked out the first time it is asked for (0 until then): it looks at
+        // group names, and #scan, #captures and $+ ask for it once per group.
+        private int _groupCount;
 
         private static bool IsHiddenGroup(Group/*!*/ group) {
             int number;
@@ -127,6 +158,22 @@ namespace IronRuby.Builtins {
             IsUntrusted = originalString.IsUntrusted;
         }
 
+        /// <summary>
+        /// A match on the subject's own characters, <paramref name="text"/>. The subject itself is
+        /// kept only when <paramref name="subject"/> is given (see Create).
+        /// </summary>
+        private MatchData(Match/*!*/ match, MutableString/*!*/ input, string/*!*/ text, MutableString subject) {
+            Debug.Assert(match.Success);
+
+            _match = match;
+            _text = text;
+            _textEncoding = input.Encoding;
+            _originalString = subject;
+
+            IsTainted = input.IsTainted;
+            IsUntrusted = input.IsUntrusted;
+        }
+
         private MatchData(Match/*!*/ match, MutableString/*!*/ originalString, string encodedInput, Encoding encoding, int startByteOffset)
             : this(match, originalString) {
             _encodedInput = encodedInput;
@@ -151,7 +198,9 @@ namespace IronRuby.Builtins {
         }
 
         protected MatchData(MatchData/*!*/ data)
-            : this(data._match, data._originalString) {
+            : this(data._match, data.OriginalString) {
+            _text = data._text;
+            _textEncoding = data._textEncoding;
         }
 
         object IDuplicable.Duplicate(RubyContext/*!*/ context, bool copySingletonMembers) {
@@ -166,7 +215,10 @@ namespace IronRuby.Builtins {
         
         public void InitializeFrom(MatchData/*!*/ other) {
             _match = other._match;
+            _groupCount = other._groupCount;
             _originalString = other._originalString;
+            _text = other._text;
+            _textEncoding = other._textEncoding;
             _encodedInput = other._encodedInput;
             _encoding = other._encoding;
             _startByteOffset = other._startByteOffset;
@@ -189,13 +241,26 @@ namespace IronRuby.Builtins {
                 return null;
             }
 
-            if (freezeInput) {
-                input = input.Clone().Freeze();
-            }
+            MatchData result;
+            if (kcode == null && encodedInput != null) {
+                // The regex ran on the subject's own characters, so encodedInput is a snapshot of
+                // them and nothing has to be copied: the subject is made from it if it is ever
+                // needed. A caller that does not ask for a frozen subject - StringScanner, which
+                // owns its string - keeps the subject itself, for the byte offsets it reads.
+                result = new MatchData(match, input, encodedInput, freezeInput ? null : input);
+                if (input.IsFrozen) {
+                    // MRI's rb_str_new_frozen: a frozen subject is its own frozen copy
+                    result._frozenInput = input;
+                }
+            } else {
+                if (freezeInput) {
+                    input = input.Clone().Freeze();
+                }
 
-            MatchData result = (kcode == null || encodedInput == null)
-                ? new MatchData(match, input)
-                : new MatchData(match, input, encodedInput, kcode.Encoding, startByteOffset);
+                result = (kcode == null || encodedInput == null)
+                    ? new MatchData(match, input)
+                    : new MatchData(match, input, encodedInput, kcode.Encoding, startByteOffset);
+            }
             result._regexp = regexp;
             if (hasPairs) {
                 result._pairedText = encodedInput;
@@ -265,13 +330,29 @@ namespace IronRuby.Builtins {
             if (clrIndex <= 0) {
                 return 0;
             }
-            if (_originalString.DetectSingleByteCharacters()) {
+            MutableString subject = OriginalString;
+            if (subject.DetectSingleByteCharacters()) {
                 // One byte per character, so the CLR offset already is the byte offset. Worth the
                 // check: the general path below copies the whole prefix out to count its bytes,
                 // which turns every match on a long subject into a pass over it.
-                return Math.Min(clrIndex, _originalString.GetByteCount());
+                return Math.Min(clrIndex, subject.GetByteCount());
             }
-            return _originalString.GetSlice(0, Math.Min(clrIndex, _originalString.GetCharCount())).GetByteCount();
+            if (_text != null) {
+                // the snapshot's characters, whatever representation the subject has switched to
+                return MutableString.Create(_text.Substring(0, Math.Min(clrIndex, _text.Length)), _textEncoding).GetByteCount();
+            }
+            return subject.GetSlice(0, Math.Min(clrIndex, subject.GetCharCount())).GetByteCount();
+        }
+
+        /// <summary>
+        /// The part of the subject from CLR offset <paramref name="start"/> (in the index space
+        /// _originalString is addressed by when there is no snapshot).
+        /// </summary>
+        private MutableString/*!*/ Slice(int start, int count) {
+            if (_text != null) {
+                return MutableString.Create(_text.Substring(start, count), _textEncoding);
+            }
+            return _originalString.GetSlice(start, count);
         }
 
         /// <summary>
@@ -346,7 +427,7 @@ namespace IronRuby.Builtins {
         }
 
         public MutableString GetValue() {
-            return _match.Success ? _originalString.GetSlice(Index, Length).TaintBy(this) : null;
+            return _match.Success ? Slice(Index, Length).TaintBy(this) : null;
         }
 
         /// <summary>
@@ -366,12 +447,12 @@ namespace IronRuby.Builtins {
 
         public MutableString GetGroupValue(int index) {
             // we don't need to check index range, Groups indexer returns an unsuccessful group if out of range:
-            return GroupSuccess(index) ? _originalString.GetSlice(GetGroupStart(index), GetGroupLength(index)).TaintBy(this) : null;
+            return GroupSuccess(index) ? Slice(GetGroupStart(index), GetGroupLength(index)).TaintBy(this) : null;
         }
 
         public MutableString AppendGroupValue(int index, MutableString/*!*/ result) {
             // we don't need to check index range, Groups indexer returns an unsuccessful group if out of range:
-            return GroupSuccess(index) ? result.Append(_originalString, GetGroupStart(index), GetGroupLength(index)).TaintBy(this) : null;
+            return GroupSuccess(index) ? result.Append(OriginalString, GetGroupStart(index), GetGroupLength(index)).TaintBy(this) : null;
         }
 
         /// <summary>
@@ -425,8 +506,12 @@ namespace IronRuby.Builtins {
         }
 
         public MutableString GetNamedGroupValue(string/*!*/ name) {
-            return NamedGroupSuccess(name)
-                ? _originalString.GetSlice(GetNamedGroupStart(name), GetNamedGroupLength(name)).TaintBy(this)
+            if (!HasNamedGroup(name)) {
+                return null;
+            }
+            var group = GetNamedGroup(name);
+            return group.Success
+                ? Slice(ToOriginalIndex(group.Index), ToOriginalLength(group.Index, group.Length)).TaintBy(this)
                 : null;
         }
 
@@ -453,11 +538,12 @@ namespace IronRuby.Builtins {
         }
 
         public MutableString/*!*/ GetPreMatch() {
-            return _originalString.GetSlice(0, GetGroupStart(0)).TaintBy(this);
+            return Slice(0, GetGroupStart(0)).TaintBy(this);
         }
         
         public MutableString/*!*/ GetPostMatch() {
-            return _originalString.GetSlice(GetGroupEnd(0)).TaintBy(this);
+            int start = GetGroupEnd(0);
+            return (_text != null ? Slice(start, _text.Length - start) : _originalString.GetSlice(start)).TaintBy(this);
         }
     }
 }

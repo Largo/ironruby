@@ -2912,11 +2912,31 @@ namespace IronRuby.Builtins {
 
             MutableString result = input.CreateDerived().TaintBy(input);
 
+            // A replacement string without a backslash has nothing to substitute: it goes in as it
+            // is, character for character, which is what the general path appends one by one.
+            string plain = null;
+            if (replacement.Second != null) {
+                plain = replacement.Second.ConvertToString();
+                if (plain.IndexOf('\\') >= 0) {
+                    plain = null;
+                }
+            }
+
             int offset = 0;
             foreach (MatchData match in matches) {
                 AppendInputPiece(result, input, offset, match.Index - offset);
-                AppendReplacementExpression(toS, hashDefault, input, match, result, replacement);
+                if (plain != null) {
+                    if (plain.Length != 0) {
+                        result.Append(plain);
+                    }
+                } else {
+                    AppendReplacementExpression(toS, hashDefault, input, match, result, replacement);
+                }
                 offset = match.Index + match.Length;
+            }
+
+            if (plain != null) {
+                result.TaintBy(replacement.Second);
             }
 
             AppendInputPiece(result, input, offset, input.Length - offset);
@@ -3595,7 +3615,30 @@ namespace IronRuby.Builtins {
             block.Yield(match, out blockResult);
             return blockResult;
         }
-       
+
+        // MRI's rb_str_match_m_p: no MatchData, no $~, and no dynamic call either - a Regexp
+        // subclass's own #match? is not consulted. A String (or anything with #to_str, but not a
+        // Symbol) is a regexp source; \A and ^ still mean the start of the string.
+        [RubyMethod("match?")]
+        public static bool IsMatch(MutableString/*!*/ self, [NotNull]RubyRegex/*!*/ regex, [DefaultProtocol, DefaultParameterValue(0)]int start) {
+            return RegexpOps.IsMatch(regex, self, start);
+        }
+
+        [RubyMethod("match?")]
+        public static bool IsMatch(MutableString/*!*/ self, [NotNull]MutableString/*!*/ pattern, [DefaultProtocol, DefaultParameterValue(0)]int start) {
+            return RegexpOps.IsMatch(new RubyRegex(pattern, RubyRegexOptions.NONE), self, start);
+        }
+
+        [RubyMethod("match?")]
+        public static bool IsMatch(ConversionStorage<MutableString>/*!*/ stringTryCast, RubyContext/*!*/ context, MutableString/*!*/ self,
+            object pattern, [DefaultProtocol, DefaultParameterValue(0)]int start) {
+            MutableString converted = (pattern is RubySymbol) ? null : Protocols.TryCastToString(stringTryCast, pattern);
+            if (converted == null) {
+                throw RubyExceptions.CreateUnexpectedTypeError(context, pattern, "Regexp");
+            }
+            return IsMatch(self, converted, start);
+        }
+
         #endregion
 
 

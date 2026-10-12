@@ -329,6 +329,112 @@ bench("proc_new_call") do
   while i < m; (proc { |x| x }).call(i); i += 1; end
 end
 
+# ---------------- regexp ----------------
+
+bench("re_match_op") do
+  s = "the quick brown fox 12345 jumps"; i = 0; m = n(1_000_000); c = 0
+  while i < m; c += 1 if s =~ /fox (\d+)/; i += 1; end
+end
+
+bench("re_match_p") do
+  s = "the quick brown fox 12345 jumps"; i = 0; m = n(1_000_000); c = 0
+  while i < m; c += 1 if s.match?(/fox \d+/); i += 1; end
+end
+
+bench("re_match_utf8") do
+  s = "Grüße aus Zürich: 12345 Einträge über Straße"; i = 0; m = n(500_000); c = 0
+  while i < m; c += $~.begin(1) if s =~ /(\d+) Einträge/; i += 1; end
+end
+
+bench("re_str_match") do
+  s = "key=value; other=thing"; i = 0; m = n(500_000); c = 0
+  while i < m; md = s.match(/(\w+)=(\w+)/); c += md[2].size; i += 1; end
+end
+
+bench("re_last_match") do
+  s = "2026-10-11T20:42:46"; i = 0; m = n(500_000); c = 0
+  while i < m
+    c += $1.to_i + $2.to_i + $3.to_i if s =~ /(\d+)-(\d+)-(\d+)T/
+    i += 1
+  end
+end
+
+bench("re_scan") do
+  s = "a1 b22 c333 d4444 e55555 " * 20; i = 0; m = n(20_000)
+  while i < m; s.scan(/[a-z](\d+)/); i += 1; end
+end
+
+bench("re_gsub_str") do
+  s = "hello world, hello ruby, hello regexp " * 4; i = 0; m = n(100_000)
+  while i < m; s.gsub(/hello/, "bye"); i += 1; end
+end
+
+bench("re_gsub_block") do
+  s = "a1 b22 c333 d4444 e55555 " * 4; i = 0; m = n(50_000)
+  while i < m; s.gsub(/\d+/) { |d| d.size.to_s }; i += 1; end
+end
+
+bench("re_sub") do
+  s = "path/to/some/file.rb"; i = 0; m = n(500_000)
+  while i < m; s.sub(/\.rb\z/, ".py"); i += 1; end
+end
+
+bench("re_split") do
+  s = "alpha, beta,gamma ,  delta,epsilon, zeta,eta, theta"; i = 0; m = n(200_000)
+  while i < m; s.split(/\s*,\s*/); i += 1; end
+end
+
+bench("re_str_index") do
+  s = "order #12345 shipped to 221B Baker Street"; i = 0; m = n(1_000_000)
+  while i < m; s[/\d+/]; i += 1; end
+end
+
+bench("re_case_when") do
+  words = %w[apple 123 foo_bar Hello 3.14 xyz! 0x1F]; i = 0; m = n(300_000); c = 0
+  while i < m
+    case words[i % 7]
+    when /\A\d+\z/ then c += 1
+    when /\A\d+\.\d+\z/ then c += 2
+    when /\A0x\h+\z/ then c += 3
+    when /\A[A-Z]/ then c += 4
+    when /\A\w+\z/ then c += 5
+    else c += 6
+    end
+    i += 1
+  end
+end
+
+bench("re_dynamic") do
+  pats = %w[foo\d+ bar[a-z]* baz(qux)?]; s = "xx foo123 barabc baz"; i = 0; m = n(200_000); c = 0
+  while i < m; c += 1 if Regexp.new(pats[i % 3]) =~ s; i += 1; end
+end
+
+bench("re_interp") do
+  keys = %w[alpha beta gamma]; s = "key beta = 42"; i = 0; m = n(200_000); c = 0
+  while i < m; c += 1 if s =~ /key #{keys[i % 3]} = (\d+)/; i += 1; end
+end
+
+bench("re_log_parse") do
+  lines = Array.new(1000) do |k|
+    "2026-10-11 12:%02d:%02d host%d GET /api/v1/items/%d %d %dms user=u%d" %
+      [k % 60, (k * 7) % 60, k % 13, k * 31, k % 9 == 0 ? 404 : 200, (k * 97) % 5000, k % 101]
+  end
+  m = n(40); j = 0; total = 0; hosts = Hash.new(0); slow = []
+  while j < m
+    lines.each do |l|
+      next unless l =~ /\A(\S+) (\S+) (\S+) (GET|POST) (\S+) (\d{3}) (\d+)ms/
+      next unless $6 == "200"
+      ms = $7.to_i
+      total += ms
+      hosts[$3] += 1
+      slow << $5.sub(%r{/\d+\z}, "/:id") if ms > 4900
+      user = l[/user=(\w+)/, 1]
+      total += 1 if user.match?(/\Au\d\z/)
+    end
+    j += 1
+  end
+end
+
 # ---------------- medium ----------------
 
 bench("fib") do

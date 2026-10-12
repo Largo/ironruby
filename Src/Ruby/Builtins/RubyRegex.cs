@@ -53,6 +53,15 @@ namespace IronRuby.Builtins {
         // Ruby 1.8: match operations use KCODE encoding so we need to remember the one for which we have cached CLR Regex.
         private RubyRegexOptions _cachedKCode;
 
+        // The shared translation _cachedRegex came from (see ClrRegexCache): it counts the
+        // matches made with it and swaps in a compiled CLR regex once the pattern turns out hot.
+        private ClrRegexCache.Entry _cachedEntry;
+
+        // What Encoding and IsFixedEncoding answer, worked out once per pattern: both scan the
+        // pattern's source, and every match asks.
+        private RubyEncoding _cachedEncoding;
+        private int _cachedFixedEncoding; // 0 unknown, 1 no, 2 yes
+
         /// <summary>
         /// How long a match with this pattern may run before it is abandoned, as
         /// `Regexp.new(src, timeout: seconds)' asked for. Null means the global setting applies.
@@ -159,7 +168,10 @@ namespace IronRuby.Builtins {
             // It is not a property of the final object. /foo/ should compare equal with /foo/o.
             _options = options & ~RubyRegexOptions.Once;
             _cachedRegex = null;
+            _cachedEntry = null;
             _cachedAstralRegex = null;
+            _cachedEncoding = null;
+            _cachedFixedEncoding = 0;
 
             RubyEncoding encoding = RubyEncoding.GetRegexEncoding(options);
             if (encoding != null) {
@@ -285,7 +297,7 @@ namespace IronRuby.Builtins {
                 astral = input.HasSurrogatePairs();
             }
 
-            return astral ? TransformAstralPattern(encoding, kc) : TransformPattern(encoding, kc);
+            return astral ? TransformAstralPattern(encoding, kc) : UsePattern(encoding, kc, (strInput != null) ? strInput.Length : 0);
         }
 
         private Regex/*!*/ TransformAstralPattern(RubyEncoding encoding, RubyRegexOptions kc) {
@@ -299,7 +311,8 @@ namespace IronRuby.Builtins {
             Regex result;
             try {
                 bool hasGAnchor;
-                result = new Regex(RegexpTransformer.Transform(GetClrPatternSource(encoding, kc), _options, out hasGAnchor, true), plain.Options, timeout);
+                // interpreted: this one belongs to a single Regexp, not to the shared translation
+                result = new Regex(RegexpTransformer.Transform(GetClrPatternSource(encoding, kc), _options, out hasGAnchor, true), plain.Options & ~RegexOptions.Compiled, timeout);
             } catch (Exception) {
                 result = plain;
             }
@@ -324,17 +337,40 @@ namespace IronRuby.Builtins {
 
             string pattern = GetClrPatternSource(encoding, kc);
 
-            Regex result;
+            // The translation depends on nothing but the source, the options and the timeout, so
+            // a pattern built again and again - Regexp.new in a loop, an interpolated literal -
+            // shares the one made the first time instead of translating and parsing it anew.
+            ClrRegexCache.Entry entry;
             try {
-                result = new Regex(RegexpTransformer.Transform(pattern, _options, out _hasGAnchor), ToClrOptions(_options), timeout);
+                entry = ClrRegexCache.GetOrCreate(pattern, _options, timeout);
             } catch (Exception e) {
                 throw new RegexpError(e.Message);
             }
 
+            _hasGAnchor = entry.HasGAnchor;
             _cachedTimeout = timeout;
             _cachedKCode = kc;
-            _cachedRegex = result;
-            return result;
+            _cachedEntry = entry;
+            _cachedRegex = entry.Regex;
+            return _cachedRegex;
+        }
+
+        /// <summary>
+        /// The CLR regex for a match operation on a subject of <paramref name="length"/> chars:
+        /// the cached one, which becomes a compiled regex once the pattern has done enough work
+        /// for compiling it to pay off (see ClrRegexCache.Entry).
+        /// </summary>
+        private Regex/*!*/ UsePattern(RubyEncoding encoding, RubyRegexOptions kc, int length) {
+            Regex regex = TransformPattern(encoding, kc);
+            var entry = _cachedEntry;
+            if (entry != null) {
+                entry.Use(length);
+                Regex current = entry.Regex;
+                if (current != regex) {
+                    _cachedRegex = regex = current;
+                }
+            }
+            return regex;
         }
 
         /// <summary>
@@ -409,6 +445,10 @@ namespace IronRuby.Builtins {
         }
 
         public RubyEncoding/*!*/ Encoding {
+            get { return _cachedEncoding ?? (_cachedEncoding = UncachedEncoding); }
+        }
+
+        private RubyEncoding/*!*/ UncachedEncoding {
             get {
                 // MRI's rb_reg_encoding. A regexp with no encoding flag whose source happens to be
                 // ASCII only is US-ASCII, whatever the encoding of the file it was written in, so
@@ -652,6 +692,16 @@ namespace IronRuby.Builtins {
         /// </summary>
         public bool IsFixedEncoding {
             get {
+                int cached = _cachedFixedEncoding;
+                if (cached == 0) {
+                    _cachedFixedEncoding = cached = UncachedIsFixedEncoding ? 2 : 1;
+                }
+                return cached == 2;
+            }
+        }
+
+        private bool UncachedIsFixedEncoding {
+            get {
                 if ((_options & RubyRegexOptions.FIXED) != 0) {
                     // /n on its own says nothing - /abc/n matches any ASCII compatible string. It
                     // pins the encoding only once the pattern really compiles to non-ASCII bytes,
@@ -800,6 +850,37 @@ namespace IronRuby.Builtins {
             return LastMatch(input, start);
         }
 
+        /// <summary>
+        /// Whether the pattern matches from Ruby character index <paramref name="start"/> on, as
+        /// MatchFromCharacter would find it, without building a MatchData: Regexp#match? and
+        /// String#match? leave $~ alone and only want the answer.
+        /// </summary>
+        public bool IsMatchFromCharacter(MutableString/*!*/ input, int start) {
+            if (!ToSearchStart(input, ref start, false)) {
+                return false;
+            }
+
+            string str;
+            RubyEncoding kcode = null;
+            bool astral;
+            Regex regex = Transform(ref kcode, input, start, out str, out astral);
+
+            if (kcode != null) {
+                if (str == null) {
+                    return false;
+                }
+                return astral ? MatchOutsidePairs(regex, str, 0).Success : regex.IsMatch(str, 0);
+            }
+
+            if (start < 0) {
+                start += str.Length;
+            }
+            if (start < 0 || start > str.Length) {
+                return false;
+            }
+            return astral ? MatchOutsidePairs(regex, str, start).Success : regex.IsMatch(str, start);
+        }
+
 
         public MatchData Match(MutableString/*!*/ input) {
             string str;
@@ -942,20 +1023,26 @@ namespace IronRuby.Builtins {
                 return _cachedAnchoredRegex;
             }
 
-            Regex result;
+            // The shared translation keeps an anchored variant of its own, so it is made (and
+            // compiled, once the pattern is hot) once per pattern rather than once per Regexp.
+            var entry = _cachedEntry;
+            Regex result = (entry != null && entry.Regex == regex) ? entry.GetAnchored() : BuildAnchored(regex, false);
+
+            _cachedAnchoredSource = regex;
+            _cachedAnchoredRegex = result;
+            return result;
+        }
+
+        private static Regex/*!*/ BuildAnchored(Regex/*!*/ regex, bool keepCompiled) {
             try {
                 string body = regex.ToString();
                 string pattern = ((regex.Options & RegexOptions.IgnorePatternWhitespace) != 0)
                     ? "\\G(?:" + body + "\n)"
                     : "\\G(?:" + body + ")";
-                result = new Regex(pattern, regex.Options, regex.MatchTimeout);
+                return new Regex(pattern, keepCompiled ? regex.Options : regex.Options & ~RegexOptions.Compiled, regex.MatchTimeout);
             } catch (Exception) {
-                result = regex;
+                return regex;
             }
-
-            _cachedAnchoredSource = regex;
-            _cachedAnchoredRegex = result;
-            return result;
         }
 
         public MatchData LastMatch(MutableString/*!*/ input) {
@@ -1037,7 +1124,7 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            var rewritten = new Regex(sb.ToString(), regex.Options, regex.MatchTimeout);
+            var rewritten = new Regex(sb.ToString(), regex.Options & ~RegexOptions.Compiled, regex.MatchTimeout);
             for (int p = start; p >= 0; p--) {
                 if (astral && IsInsidePair(input, p)) {
                     continue;
@@ -1083,13 +1170,17 @@ namespace IronRuby.Builtins {
             IList<Match> matches = astral ? MatchesOverPairs(regex, str) : (IList<Match>)regex.Matches(str);
 
             var result = new MatchData[matches.Count];
-            if (result.Length > 0 && inputMayMutate) {
+
+            // Without a k-coding every MatchData keeps the snapshot "str" the regex ran on, which
+            // already protects them from changes to the input; nothing has to be copied.
+            bool snapshot = kcode == null;
+            if (result.Length > 0 && inputMayMutate && !snapshot) {
                 // clone and freeze the string once so that it can be shared by all the MatchData objects
                 input = input.Clone().Freeze();
             }
 
             for (int i = 0; i < result.Length; i++) {
-                result[i] = MatchData.Create(matches[i], input, false, str, kcode, 0, this, astral);
+                result[i] = MatchData.Create(matches[i], input, snapshot, str, kcode, 0, this, astral);
             }
 
             return result;
@@ -1448,6 +1539,171 @@ namespace IronRuby.Builtins {
 
             result.Append(pattern, first, pattern.Length - first);
             return result;
+        }
+
+        #endregion
+
+        #region Shared CLR regexes
+
+        /// <summary>
+        /// The CLR regexes translated from Ruby patterns, shared by every Regexp with the same
+        /// source, options and timeout. Translating and parsing a pattern costs far more than a
+        /// match with it, and a program that builds the same pattern over and over - Regexp.new
+        /// in a loop, an interpolated literal whose pieces repeat - would otherwise pay for both
+        /// every time. A CLR Regex is immutable and may be used by any number of threads at once,
+        /// so sharing one is invisible.
+        /// </summary>
+        internal static class ClrRegexCache {
+            // Plenty for the patterns a program builds again and again. A program that makes more
+            // distinct ones starts the table over; the entries in use stay with their Regexps.
+            private const int MaxEntries = 1024;
+
+            /// <summary>
+            /// How much matching a pattern has to do before it is compiled to IL: an operation
+            /// counts one, plus one for every 256 chars of its subject. Compiling a regex takes a
+            /// few milliseconds and makes matching several times faster, so it pays off for the
+            /// literal in a hot loop - which gets here within a fraction of a second - and not for
+            /// the many patterns a program only uses a handful of times.
+            ///
+            /// IRONRUBY_REGEXP_COMPILE_THRESHOLD overrides it: 1 compiles every pattern at its
+            /// first match (which puts the compiled engine under the specs), a huge number never
+            /// compiles one.
+            /// </summary>
+            internal static readonly int CompileThreshold = GetCompileThreshold();
+
+            private static int GetCompileThreshold() {
+                int value;
+                string setting = Environment.GetEnvironmentVariable("IRONRUBY_REGEXP_COMPILE_THRESHOLD");
+                return (setting != null && Int32.TryParse(setting, out value) && value > 0) ? value : 2000;
+            }
+
+            private struct Key : IEquatable<Key> {
+                private readonly string _pattern;
+                private readonly RubyRegexOptions _options;
+                private readonly TimeSpan _timeout;
+
+                public Key(string/*!*/ pattern, RubyRegexOptions options, TimeSpan timeout) {
+                    _pattern = pattern;
+                    _options = options;
+                    _timeout = timeout;
+                }
+
+                public bool Equals(Key other) {
+                    return _options == other._options && _timeout == other._timeout && String.Equals(_pattern, other._pattern);
+                }
+
+                public override bool Equals(object obj) {
+                    return obj is Key && Equals((Key)obj);
+                }
+
+                public override int GetHashCode() {
+                    return _pattern.GetHashCode() ^ (int)_options ^ _timeout.GetHashCode();
+                }
+            }
+
+            internal sealed class Entry {
+                private readonly bool _hasGAnchor;
+                private Regex _regex;
+                private int _work;
+
+                // The regex anchored at the search start (see AnchorAtSearchStart), with the
+                // regex it was made from.
+                private sealed class Anchored {
+                    public readonly Regex Source;
+                    public readonly Regex Regex;
+
+                    public Anchored(Regex/*!*/ source, Regex/*!*/ regex) {
+                        Source = source;
+                        Regex = regex;
+                    }
+                }
+
+                private Anchored _anchored;
+
+                internal Entry(Regex/*!*/ regex, bool hasGAnchor) {
+                    _regex = regex;
+                    _hasGAnchor = hasGAnchor;
+                }
+
+                internal bool HasGAnchor {
+                    get { return _hasGAnchor; }
+                }
+
+                /// <summary>The regex to match with: interpreted at first, compiled once hot.</summary>
+                internal Regex/*!*/ Regex {
+                    get { return _regex; }
+                }
+
+                /// <summary>
+                /// Counts an operation on a subject of <paramref name="length"/> chars. Racing
+                /// threads may lose a count or compile twice; neither changes what matches.
+                /// </summary>
+                internal void Use(int length) {
+                    int work = _work;
+                    if (work < CompileThreshold) {
+                        work += 1 + (length >> 8);
+                        _work = work;
+                        if (work >= CompileThreshold) {
+                            Compile();
+                        }
+                    }
+                }
+
+                private void Compile() {
+                    Regex regex = _regex;
+                    if ((regex.Options & RegexOptions.Compiled) != 0) {
+                        return;
+                    }
+                    try {
+                        // the same pattern and options: the two engines match exactly the same
+                        _regex = new Regex(regex.ToString(), regex.Options | RegexOptions.Compiled, regex.MatchTimeout);
+                    } catch (Exception) {
+                        // keep matching with the interpreter
+                    }
+                }
+
+                internal Regex/*!*/ GetAnchored() {
+                    Regex source = _regex;
+                    var anchored = _anchored;
+                    if (anchored == null || anchored.Source != source) {
+                        _anchored = anchored = new Anchored(source, BuildAnchored(source, true));
+                    }
+                    return anchored.Regex;
+                }
+            }
+
+            private static readonly Dictionary<Key, Entry> _entries = new Dictionary<Key, Entry>();
+
+            /// <summary>
+            /// The translation of <paramref name="pattern"/> (the Ruby source as the CLR string the
+            /// transformer reads). Throws whatever the transformer or the CLR parser throws for a
+            /// pattern that does not compile; such a pattern is not remembered.
+            /// </summary>
+            internal static Entry/*!*/ GetOrCreate(string/*!*/ pattern, RubyRegexOptions options, TimeSpan timeout) {
+                var key = new Key(pattern, options, timeout);
+                Entry entry;
+                lock (_entries) {
+                    if (_entries.TryGetValue(key, out entry)) {
+                        return entry;
+                    }
+                }
+
+                bool hasGAnchor;
+                var regex = new Regex(RegexpTransformer.Transform(pattern, options, out hasGAnchor), ToClrOptions(options), timeout);
+                entry = new Entry(regex, hasGAnchor);
+
+                lock (_entries) {
+                    Entry existing;
+                    if (_entries.TryGetValue(key, out existing)) {
+                        return existing;
+                    }
+                    if (_entries.Count >= MaxEntries) {
+                        _entries.Clear();
+                    }
+                    _entries.Add(key, entry);
+                }
+                return entry;
+            }
         }
 
         #endregion

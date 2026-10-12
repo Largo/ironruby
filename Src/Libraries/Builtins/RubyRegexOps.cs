@@ -483,7 +483,9 @@ namespace IronRuby.Builtins {
                 match = null;
             } else {
                 self.WarnHistoricalBinaryMatch(scope.RubyContext, str);
-                match = self.MatchFromCharacter(str, start, false, true);
+                // a frozen subject, as MRI's rb_reg_search keeps: the MatchData must not see
+                // what is done to the string after the match (free without a k-coding)
+                match = self.MatchFromCharacter(str, start, true, true);
             }
 
             scope.GetInnerMostClosureScope().CurrentMatch = match;
@@ -513,7 +515,7 @@ namespace IronRuby.Builtins {
             if (!self.IsInitialized) {
                 throw RubyExceptions.CreateTypeError("uninitialized Regexp");
             }
-            return str != null && self.MatchFromCharacter(str, start, false) != null;
+            return str != null && self.IsMatchFromCharacter(str, start);
         }
 
         [RubyMethod("match?")]

@@ -7756,33 +7756,12 @@ class Regexp
   end unless method_defined?(:match?)
 end
 
-# MatchData knew nothing about named groups - m[:name] was a TypeError about
-# converting a Symbol into an Integer - and had none of the byte-offset or
+# MatchData knew nothing about named groups and had none of the byte-offset or
 # pattern-matching methods. The group names come from the CLR Match through the
 # three plain CLR methods added to MatchData.cs; everything else is built on
 # top of them and of #string, which is the subject the offsets refer to.
+# (MatchData#[] with a name or a Range is C#, MatchDataOps.)
 class MatchData
-  alias_method :__ir_index__, :[]
-
-  def [](*args)
-    if args.size == 1
-      key = args[0]
-      if key.is_a?(::Symbol) || key.is_a?(::String)
-        name = key.to_s
-        unless HasNamedGroup(name)
-          ::Kernel.raise(::IndexError, "undefined group name reference: #{name}")
-        end
-        return nil unless NamedGroupSuccess(name)
-        # sliced by the CLR offsets it has, not through String#[], which counts characters
-        return GetNamedGroupValue(name)
-      end
-      # The groups are a plain Array as far as a Range is concerned, down to
-      # md[3..1] being [] while md[-30..2] is nil.
-      return to_a[key] if key.is_a?(::Range)
-    end
-    __ir_index__(*args)
-  end
-
   # The pattern's own Regexp#names - except that MRI matched a pattern of no fixed
   # encoding against a non-ASCII subject with a copy compiled for the subject's
   # encoding, and the names come out in that one.
