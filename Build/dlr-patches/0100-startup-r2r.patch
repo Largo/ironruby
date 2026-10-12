@@ -1,0 +1,15 @@
+diff --git a/src/core/Microsoft.Dynamic/Actions/TopNamespaceTracker.cs b/src/core/Microsoft.Dynamic/Actions/TopNamespaceTracker.cs
+index e3f1d76..fe52eef 100644
+--- a/src/core/Microsoft.Dynamic/Actions/TopNamespaceTracker.cs
++++ b/src/core/Microsoft.Dynamic/Actions/TopNamespaceTracker.cs
+@@ -79,7 +79,9 @@ namespace Microsoft.Scripting.Actions {
+ 
+                 _packageAssemblies.Add(assem);
+                 UpdateSubtreeIds();
+-                PublishComTypes(assem);
++                // No PublishComTypes(assem) here: nothing reads the COM type cache it fills, and
++                // the scan loads every exported type of the assembly (all of CoreLib's when the
++                // runtime starts), which made it a measurable part of process start-up.
+             }
+ 
+             return true;

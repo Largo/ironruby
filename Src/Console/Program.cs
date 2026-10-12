@@ -79,9 +79,28 @@ internal sealed class Host : RubyConsoleHost {
         Console.Error.WriteLine(e.Message);
     }
 
+    // Start-up - the runtime, the prelude and RubyGems - allocates about 130 MB, a third of which stays
+    // alive, and the workstation GC's gen0 budget of a few MB turned that into ~36 collections (4 of
+    // them gen2): ~280 ms of GC pauses in `ir -e 1`. So the process starts in a no-GC region covering
+    // the first 192 MB it allocates. A short script never collects at all; a longer one runs into the
+    // end of the region, gets one collection there, and from then on the GC runs with its defaults.
+    // GC.start ends the region early, as it should. The price is peak memory: nothing allocated in
+    // the first 192 MB is freed before that first collection.
+    private const long StartupNoGCRegionBytes = 192L << 20;
+
+    private static void BeginStartupNoGCRegion() {
+        try {
+            GC.TryStartNoGCRegion(StartupNoGCRegionBytes);
+        } catch (ArgumentOutOfRangeException) {
+            // more than a GC heap hard limit (a small container) allows: start up as usual
+        } catch (InvalidOperationException) {
+        }
+    }
+
     [STAThread]
     [RubyStackTraceHidden]
     static int Main(string[] args) {
+        BeginStartupNoGCRegion();
         if (Array.IndexOf(args, "-X:UsePrism") >= 0) {
             args = Array.FindAll(args, a => a != "-X:UsePrism");
             RubyContext.AlternativeParser = IronRuby.Prism.PrismAstBridge.Parse;

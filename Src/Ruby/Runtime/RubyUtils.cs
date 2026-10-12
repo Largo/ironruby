@@ -50,8 +50,10 @@ namespace IronRuby.Runtime {
 
         // MRI seeds the hash of immediate values with a random per-process key (CVE-2011-4815), so
         // an attacker cannot precompute colliding keys. Integer and Float hashes are mixed with it;
-        // String and Symbol hashes already come from .NET's randomized string hashing.
-        private static readonly uint _hashSeed = (uint)System.Security.Cryptography.RandomNumberGenerator.GetInt32(Int32.MinValue, Int32.MaxValue);
+        // String and Symbol hashes already come from .NET's randomized string hashing. The key is the
+        // random part of a v4 Guid: the same OS CSPRNG as RandomNumberGenerator, without loading
+        // System.Security.Cryptography into every process just for these four bytes.
+        private static readonly uint _hashSeed = BitConverter.ToUInt32(Guid.NewGuid().ToByteArray(), 0);
 
         private static int MixHash(uint h) {
             unchecked {

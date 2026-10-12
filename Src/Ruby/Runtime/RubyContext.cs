@@ -758,8 +758,9 @@ namespace IronRuby.Runtime {
 
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Security", "CA2122:DoNotIndirectlyExposeMethodsWithLinkDemands")]
         private void TrySetCurrentProcessVariables() {
-            Process process = Process.GetCurrentProcess();
-            DefineGlobalVariableNoLock(Symbols.CurrentProcessId, new ReadOnlyGlobalVariableInfo(process.Id));
+            // Environment.ProcessId rather than Process.GetCurrentProcess().Id, which loads
+            // System.Diagnostics.Process and System.ComponentModel.Primitives on every start.
+            DefineGlobalVariableNoLock(Symbols.CurrentProcessId, new ReadOnlyGlobalVariableInfo(Environment.ProcessId));
         }
 
         private void InitializeGlobalConstants() {
