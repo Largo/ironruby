@@ -151,7 +151,8 @@ namespace IronRuby.Runtime.Jit {
 
             List<JitLoopSlot> slots;
             bool canDeopt;
-            MSA.Expression body = JitCompiler.TryCompileLoop(loop, context, scopeDepth, bind, out slots, out canDeopt);
+            JitDependencies dependencies;
+            MSA.Expression body = JitCompiler.TryCompileLoop(loop, context, scopeDepth, bind, out slots, out canDeopt, out dependencies);
             if (body == null || slots.Count == 0) {
                 if (OsrLoopSite.Verbose) { Console.Error.WriteLine("[osr]   emitter gave up (body={0} slots={1})", body != null, slots == null ? -1 : slots.Count); }
                 return null;
@@ -170,11 +171,14 @@ namespace IronRuby.Runtime.Jit {
             }
             prologue.AddRange(tupleInit);
 
-            // Nothing may have redefined Integer#+ (or anything else) since the types were
-            // read: one global version covers every def, undef, alias and include.
+            // Nothing may have redefined Integer#+ (or any other operator the copy inlined) since
+            // it was built: the method version of each class it resolved one on (JitDependencies).
+            // A change there asks the site for a copy built against the method tables as they are
+            // now - which is no copy at all if the operator really was redefined, and the same
+            // copy again if the class only gained an unrelated method.
             prologue.Add(Ast.IfThen(
-                Ast.Not(Ast.Call(JitRuntime.M("VersionOk"), Ast.Constant(RubyModule.GlobalMethodVersion))),
-                Ast.Return(exit, Ast.Call(JitRuntime.M("OsrGuardFailed"), Ast.Constant("method version")))
+                Ast.Not(dependencies.MakeTest()),
+                Ast.Return(exit, Ast.Call(JitRuntime.M("OsrTypeGuardFailed"), Ast.Constant("method version")))
             ));
 
             var storeCurrent = new List<MSA.Expression>();

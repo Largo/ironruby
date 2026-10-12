@@ -391,6 +391,25 @@ bench("string_build") do
   end
 end
 
+# ---------------- method JIT feedback ----------------
+
+# A method that turned hot before an unrelated change - a class created, a library module set
+# up on its first use - keeps its specialization: the change cannot affect what it inlined.
+bench("jit_after_change") do
+  def jac_fib(k) = k < 2 ? k : jac_fib(k - 1) + jac_fib(k - 2)
+  jac_fib(15)
+  Struct.new(:jac)
+  jac_fib(27 + (SCALE > 1 ? 2 : 0))
+end
+
+# A specialized method whose calls keep leaving its typed range (Integer into Bignum) deopts
+# on each of them; it must stop paying an exception per call.
+bench("jit_deopt_loop") do
+  def jdl_fact(k) = k < 2 ? 1 : k * jdl_fact(k - 1)
+  i = 0; m = n(20_000)
+  while i < m; jdl_fact(25); i += 1; end
+end
+
 name = ARGV[0]
 unless BENCH.key?(name)
   if name == "--list"

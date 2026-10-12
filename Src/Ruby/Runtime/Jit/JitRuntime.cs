@@ -45,7 +45,7 @@ namespace IronRuby.Runtime.Jit {
         /// <summary>
         /// Statistics, printed by -X:JITStats.
         /// </summary>
-        internal static int Specialized, Rejected, Deopts, Invalidations, ScreenRejected;
+        internal static int Specialized, Rejected, Deopts, Invalidations, ScreenRejected, Retired, Respecialized;
         internal static long CompileTicks;
 
         /// <summary>
@@ -77,8 +77,8 @@ namespace IronRuby.Runtime.Jit {
         internal static void HookStats() {
             if (!Verbose || System.Threading.Interlocked.Exchange(ref _statsHooked, 1) != 0) { return; }
             AppDomain.CurrentDomain.ProcessExit += (s, e) => {
-                Console.Error.WriteLine("[jit] specialized={0} rejected={1} screen-rejected={2} deopts={3} invalidations={4} compile={5:F1}ms",
-                    Specialized, Rejected, ScreenRejected, Deopts, Invalidations,
+                Console.Error.WriteLine("[jit] specialized={0} rejected={1} screen-rejected={2} deopts={3} invalidations={4} re-profiled={5} retired={6} compile={7:F1}ms",
+                    Specialized, Rejected, ScreenRejected, Deopts, Invalidations, Respecialized, Retired,
                     CompileTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
                 PrintScreenReasons();
             };
@@ -269,13 +269,22 @@ namespace IronRuby.Runtime.Jit {
         // ---- guards ----------------------------------------------------------------------
 
         /// <summary>
-        /// The entry guard: the global method version has not moved since specialization and
-        /// nothing has globally disabled the JIT. Any def/undef/alias/include/singleton-method
-        /// anywhere bumps RubyModule's global method version, so this one check covers method
-        /// redefinition, overriding in a subclass, and singleton methods.
+        /// The first term of every entry guard: nothing has globally disabled the JIT. The rest of
+        /// the guard is the method version of each class the body depends on (JitDependencies).
         /// </summary>
-        public static bool VersionOk(int snapshot) {
-            return !Disabled && RubyModule.GlobalMethodVersion == snapshot;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool Active() {
+            return !Disabled;
+        }
+
+        /// <summary>A specialized method body deopted; its stub keeps count (slow path).</summary>
+        public static void NoteDeopt(object/*!*/ stub) {
+            ((JitStub)stub).OnDeopt();
+        }
+
+        /// <summary>A specialized method's entry guard failed; its stub keeps count (slow path).</summary>
+        public static void NoteMiss(object/*!*/ stub, object self, object a0, object a1, object a2) {
+            ((JitStub)stub).OnMiss(self, a0, a1, a2);
         }
 
         /// <summary>An entry guard of an outlined loop did not hold; hand the loop back.</summary>

@@ -13,9 +13,12 @@
  * through to the generic one.
  *
  * Guards, and why they are sound:
- *   - RubyModule.GlobalMethodVersion is bumped by every method table change anywhere
- *     (def, undef, alias, include/extend, singleton method, attr_*), so one snapshot
- *     comparison covers method redefinition and overriding in a subclass.
+ *   - The method version of every class the body resolved a method on - the receivers of
+ *     the inlined operators, and the pinned receiver class of a direct self-call - must be
+ *     the version it was resolved at (JitDependencies). That version moves on any change
+ *     that could make one of those names resolve differently: redefinition, undef, removal,
+ *     include, prepend, in the class or any of its ancestors. Unrelated changes elsewhere -
+ *     a new class, a lazily initialized library module, a singleton class - leave it alone.
  *   - JitRuntime.Disabled is set when refinements appear.
  *   - The receiver's immediate class is pinned whenever the specialized body contains a
  *     direct self-call, so that call cannot be a call to an override.
@@ -24,6 +27,16 @@
  *     division by zero raise JitDeoptException, caught at the entry,
  *     which re-runs the generic body from the top. JitCompiler only produces code that
  *     can deopt for a body with no observable effect, so the restart is invisible.
+ *
+ * Feedback after specialization. A guard that keeps failing, or a body that keeps deopting,
+ * is reported back to the stub (OnMiss, OnDeopt) - both on the slow paths only:
+ *   - repeated deopts: a CLR exception and a second, generic run each time. The stub tries
+ *     once more with integers carried as Int64 (an Int32 local or parameter outgrowing its
+ *     slot is the usual cause) and otherwise puts the generic body back for good.
+ *   - repeated misses because the dependencies moved (a core class really was changed) or an
+ *     Int32 parameter started arriving as an Int64: profile again and re-specialize, a
+ *     bounded number of times. A miss that is just polymorphism - another receiver class, a
+ *     Float where an Integer was profiled - leaves the specialization alone.
  *
  * ***************************************************************************/
 
@@ -57,6 +70,15 @@ namespace IronRuby.Runtime.Jit {
         private RubyClass _receiverClass;
         private bool _polymorphicReceiver;
         private volatile bool _givenUp;
+
+        // feedback from the installed specialization (slow paths only)
+        internal const int MaxDeopts = 8;
+        internal const int MissLimit = 64;
+        internal const int MaxRespecializations = 3;
+        private int _deopts, _misses, _respecializations;
+        private bool _widenIntegers, _ignoreMisses;
+        private JT[] _specializedTypes;
+        private JitDependencies _installedDependencies;
 
         protected JitStub(MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, RubyModule/*!*/ declaringModule, Delegate/*!*/ generic, int arity) {
             _ast = ast;
@@ -129,13 +151,84 @@ namespace IronRuby.Runtime.Jit {
             _calls = 0;
         }
 
+        /// <summary>Put the generic body back for good: the specialization costs more than it saves.</summary>
+        private void Retire(string/*!*/ why) {
+            _givenUp = true;
+            JitRuntime.Retired++;
+            if (JitRuntime.Verbose) {
+                Console.Error.WriteLine("[jit] retired {0}/{1}: {2}", _declaringModule.Name ?? "main", _ast.Name, why);
+            }
+            Install(_generic);
+        }
+
+        /// <summary>Drop the specialization and profile again; the next one is built over what is seen now.</summary>
+        private void Respecialize(string/*!*/ why) {
+            _respecializations++;
+            JitRuntime.Respecialized++;
+            if (JitRuntime.Verbose) {
+                Console.Error.WriteLine("[jit] re-profiling {0}/{1}: {2}", _declaringModule.Name ?? "main", _ast.Name, why);
+            }
+            _calls = 0;
+            Install(null);
+        }
+
+        /// <summary>
+        /// The installed body raised JitDeoptException and the call was re-run generically. One
+        /// now and then is what deopts are for; a body that keeps doing it is paying an exception
+        /// and a second run on each of those calls.
+        /// </summary>
+        internal void OnDeopt() {
+            if (_givenUp || ++_deopts < MaxDeopts) { return; }
+            if (!_widenIntegers && _respecializations < MaxRespecializations) {
+                // Usually an Int32 local or parameter outgrowing its slot - `s += i' summing past
+                // 2**31 deopts on every call - which a copy with Int64 slots does not do at all.
+                _widenIntegers = true;
+                Respecialize("kept deopting, retrying with Int64 integers");
+            } else {
+                Retire("kept deopting");
+            }
+        }
+
+        /// <summary>
+        /// The entry guard failed and the call went to the generic body. Polymorphism - another
+        /// receiver class, a Float where an Integer was profiled - is left alone: the
+        /// specialization still serves the calls it was built for. What is worth a new one is a
+        /// guard that cannot pass any more for the calls it was built for: a class it depends on
+        /// changed, or an Integer parameter profiled as Int32 now arriving as an Int64.
+        /// </summary>
+        internal void OnMiss(object self, object a0, object a1, object a2) {
+            if (_givenUp || _ignoreMisses) { return; }
+            var types = _specializedTypes;
+            var deps = _installedDependencies;
+            if (types == null || deps == null) { return; }
+
+            bool widened = false;
+            for (int i = 0; i < _arity; i++) {
+                object a = (i == 0) ? a0 : (i == 1) ? a1 : a2;
+                if (types[i] == JT.Int && a is long) {
+                    _argKind[i] = 4;
+                    widened = true;
+                }
+            }
+            bool moved = !deps.StillHold();
+            if (!widened && !moved) { return; }
+
+            if (++_misses < MissLimit) { return; }
+            _misses = 0;
+            if (_respecializations >= MaxRespecializations) {
+                _ignoreMisses = true;
+                return;
+            }
+            Respecialize(moved ? "a class it depends on changed" : "an Int32 parameter now arrives as an Int64");
+        }
+
         private bool TrySpecialize() {
             if (JitRuntime.Disabled || _context.HasRefinements) { return false; }
 
             var types = new JT[_arity];
             for (int i = 0; i < _arity; i++) {
                 switch (_argKind[i]) {
-                    case 1: types[i] = JT.Int; break;
+                    case 1: types[i] = _widenIntegers ? JT.Lng : JT.Int; break;
                     case 2: types[i] = JT.Dbl; break;
                     case 4: types[i] = JT.Lng; break;
                     default: types[i] = JT.Obj; break;
@@ -143,16 +236,15 @@ namespace IronRuby.Runtime.Jit {
             }
 
             long start = Stopwatch.GetTimestamp();
-            var code = JitCompiler.TryCompile(_ast, _context, types);
+            var code = JitCompiler.TryCompile(_ast, _context, types, _widenIntegers);
             if (code == null) { return false; }
 
+            var deps = code.Dependencies;
             bool needsClassGuard = code.EmittedSelfCall;
             if (needsClassGuard) {
                 if (_receiverClass == null || _polymorphicReceiver) { return false; }
-                if (!SelfCallResolvesHere(_receiverClass)) { return false; }
+                if (!SelfCallResolvesHere(_receiverClass, deps)) { return false; }
             }
-
-            int version = RubyModule.GlobalMethodVersion;
 
             // The typed body only has to exist as a delegate of its own when it calls itself: the
             // direct self-call goes through SelfCell. Otherwise the entry invokes the lambda
@@ -167,8 +259,13 @@ namespace IronRuby.Runtime.Jit {
                 callee = code.Lambda;
             }
 
-            var entry = BuildEntry(code, callee, version, needsClassGuard ? _receiverClass : null);
-            Install(entry.Compile());
+            var entry = BuildEntry(code, callee, deps, needsClassGuard ? _receiverClass : null);
+            var compiled = entry.Compile();
+            _specializedTypes = code.ParameterTypes;
+            _installedDependencies = deps;
+            _deopts = 0;
+            _misses = 0;
+            Install(compiled);
 
             JitRuntime.CompileTicks += Stopwatch.GetTimestamp() - start;
             JitRuntime.Specialized++;
@@ -183,16 +280,22 @@ namespace IronRuby.Runtime.Jit {
         /// The direct self-call is only correct if the name still resolves, from the profiled
         /// receiver class, to this very body.
         /// </summary>
-        private bool SelfCallResolvesHere(RubyClass/*!*/ cls) {
-            var resolved = cls.ResolveMethod(_ast.Name, VisibilityContext.AllVisible);
+        private bool SelfCallResolvesHere(RubyClass/*!*/ cls, JitDependencies/*!*/ deps) {
+            MethodResolutionResult resolved;
+            int version;
+            using (_context.ClassHierarchyLocker()) {
+                // As a call site resolves it, so that a later override bumps the class's version.
+                resolved = cls.ResolveMethodForSiteNoLock(_ast.Name, VisibilityContext.AllVisible);
+                version = cls.Version.Method;
+            }
             if (!resolved.Found) { return false; }
             var info = resolved.Info as RubyMethodInfo;
-            return info != null && ReferenceEquals(info.GetSyntaxTree(), _ast);
+            return info != null && ReferenceEquals(info.GetSyntaxTree(), _ast) && deps.Add(cls, version);
         }
 
         // ---- entry lambda ------------------------------------------------------------------
 
-        private MSA.LambdaExpression/*!*/ BuildEntry(JitCode/*!*/ code, MSA.Expression/*!*/ callee, int version, RubyClass pinnedClass) {
+        private MSA.LambdaExpression/*!*/ BuildEntry(JitCode/*!*/ code, MSA.Expression/*!*/ callee, JitDependencies/*!*/ deps, RubyClass pinnedClass) {
             var self = Ast.Parameter(typeof(object), "self");
             var blk = Ast.Parameter(typeof(Proc), "block");
             var args = new MSA.ParameterExpression[_arity];
@@ -200,7 +303,7 @@ namespace IronRuby.Runtime.Jit {
                 args[i] = Ast.Parameter(typeof(object), "a" + i);
             }
 
-            MSA.Expression test = Ast.Call(JitRuntime.M("VersionOk"), Ast.Constant(version));
+            MSA.Expression test = deps.MakeTest();
             if (pinnedClass != null) {
                 test = Ast.AndAlso(test, Ast.ReferenceEqual(
                     Ast.Call(JitRuntime.M("ClassOf"), Ast.Constant(_context), self),
@@ -236,12 +339,26 @@ namespace IronRuby.Runtime.Jit {
                 fast = Ast.Convert(fast, typeof(object));
             }
 
+            var stub = Ast.Constant(this, typeof(object));
             if (code.CanDeopt) {
                 fast = Ast.TryCatch(fast,
-                    Ast.Catch(typeof(JitDeoptException), GenericCall(self, blk, args)));
+                    Ast.Catch(typeof(JitDeoptException), Ast.Block(
+                        Ast.Call(JitRuntime.M("NoteDeopt"), stub),
+                        GenericCall(self, blk, args)
+                    )));
             }
 
-            var body = Ast.Condition(test, fast, GenericCall(self, blk, args), typeof(object));
+            // The guard failed: tell the stub why (it may re-specialize), then run the generic body.
+            MSA.Expression nil = Ast.Constant(null, typeof(object));
+            var slow = Ast.Block(
+                Ast.Call(JitRuntime.M("NoteMiss"), stub, self,
+                    (_arity > 0) ? (MSA.Expression)args[0] : nil,
+                    (_arity > 1) ? (MSA.Expression)args[1] : nil,
+                    (_arity > 2) ? (MSA.Expression)args[2] : nil),
+                GenericCall(self, blk, args)
+            );
+
+            var body = Ast.Condition(test, fast, slow, typeof(object));
 
             var all = new MSA.ParameterExpression[_arity + 2];
             all[0] = self;

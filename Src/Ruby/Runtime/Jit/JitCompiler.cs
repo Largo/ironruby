@@ -55,6 +55,78 @@ namespace IronRuby.Runtime.Jit {
         internal JT[]/*!*/ ParameterTypes;
         internal bool CanDeopt;
         internal bool EmittedSelfCall;
+        /// <summary>
+        /// The classes whose method tables the body was compiled against - the receivers of the
+        /// operators it inlined - each with the method version it was resolved at. The entry
+        /// guards on exactly these (see JitDependencies), not on the global method version.
+        /// </summary>
+        internal JitDependencies/*!*/ Dependencies;
+    }
+
+    /// <summary>
+    /// What a specialized body assumes about method tables: for each class listed, that its
+    /// VersionHandle.Method is still the value it had when the body resolved a method on it.
+    ///
+    /// Why per class and not RubyModule.GlobalMethodVersion: the global version moves on every
+    /// method table change anywhere *and on every module created* - the lazy set-up of a library
+    /// class on first use (`Process.clock_gettime' bumps it three times), a singleton class, a
+    /// Struct.new, a `def' of an unrelated method. A guard on it switched a specialization off for
+    /// good the first time any of that happened after the method turned hot, which in a real
+    /// program is almost at once. A class's own version is the one the call site rules check: it
+    /// moves when a method that a site (or this JIT - both resolve through
+    /// ResolveMethodForSiteNoLock, which marks the method InvalidateSitesOnOverride) bound to is
+    /// overridden, undefined, removed or hidden in the class or any ancestor, and on include,
+    /// prepend and extension methods - which is precisely the set of changes that could alter what
+    /// the inlined operators or the direct self-call resolve to.
+    /// </summary>
+    internal sealed class JitDependencies {
+        private static readonly System.Reflection.FieldInfo/*!*/ MethodVersionField = typeof(VersionHandle).GetField("Method");
+
+        private readonly List<RubyClass>/*!*/ _classes = new List<RubyClass>();
+        private readonly List<int>/*!*/ _versions = new List<int>();
+
+        /// <summary>
+        /// Records that <paramref name="cls"/> was resolved against at <paramref name="version"/>.
+        /// False when the same class was already resolved at a different version - its method
+        /// table changed while the body was being compiled, so the body may be inconsistent.
+        /// </summary>
+        internal bool Add(RubyClass/*!*/ cls, int version) {
+            int i = _classes.IndexOf(cls);
+            if (i >= 0) { return _versions[i] == version; }
+            _classes.Add(cls);
+            _versions.Add(version);
+            return true;
+        }
+
+        internal bool AddAll(JitDependencies/*!*/ other) {
+            for (int i = 0; i < other._classes.Count; i++) {
+                if (!Add(other._classes[i], other._versions[i])) { return false; }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// `!Disabled && C1.Version.Method == v1 && ...': one load and compare per class, against
+        /// constants. JitRuntime.Disabled is checked too - it is what refinements switch on.
+        /// </summary>
+        internal MSA.Expression/*!*/ MakeTest() {
+            MSA.Expression test = Ast.Call(JitRuntime.M("Active"));
+            for (int i = 0; i < _classes.Count; i++) {
+                test = Ast.AndAlso(test, Ast.Equal(
+                    Ast.Field(Ast.Constant(_classes[i].Version, typeof(VersionHandle)), MethodVersionField),
+                    Ast.Constant(_versions[i])));
+            }
+            return test;
+        }
+
+        /// <summary>Do all the recorded versions still hold? (Not on a fast path.)</summary>
+        internal bool StillHold() {
+            if (JitRuntime.Disabled) { return false; }
+            for (int i = 0; i < _classes.Count; i++) {
+                if (_classes[i].Version.Method != _versions[i]) { return false; }
+            }
+            return true;
+        }
     }
 
     internal sealed class JitCompiler {
@@ -89,6 +161,15 @@ namespace IronRuby.Runtime.Jit {
         private bool _canDeopt;
         private bool _selfCall;
         private int _nodes;
+
+        // The method tables the body was compiled against (see JitDependencies).
+        private readonly JitDependencies/*!*/ _deps = new JitDependencies();
+
+        // Integers widened: an integer local is declared Int64 even when the value first stored in
+        // it is an Int32. Asked for by a stub whose Int32 specialization kept deopting, which is
+        // what a local that outgrows Int32 does on every call (`s += i' summing past 2**31) - with
+        // the slot a long it does not deopt at all until it leaves Int64.
+        private bool _widenIntegers;
 
         // Explicit `return'. The label is created on the first one met, typed by the return type
         // the round is compiling under (_selfReturn); _returnUnion is what the values actually
@@ -159,10 +240,12 @@ namespace IronRuby.Runtime.Jit {
         /// <paramref name="slots"/>; the caller loads and stores them.
         /// </summary>
         internal static MSA.Expression TryCompileLoop(WhileLoopExpression/*!*/ loop, RubyContext/*!*/ context,
-            int scopeDepth, Func<LocalVariable, JT, JitLoopSlot>/*!*/ bindSlot, out List<JitLoopSlot> slots, out bool canDeopt) {
+            int scopeDepth, Func<LocalVariable, JT, JitLoopSlot>/*!*/ bindSlot, out List<JitLoopSlot> slots, out bool canDeopt,
+            out JitDependencies dependencies) {
 
             slots = null;
             canDeopt = false;
+            dependencies = null;
             var c = new JitCompiler(loop, context, scopeDepth, bindSlot);
             MSA.Expression body;
             try {
@@ -175,6 +258,7 @@ namespace IronRuby.Runtime.Jit {
             // hands the loop back, so the iteration is re-run: it must not have been observable.
             if (c._canDeopt && !c._pure) { return null; }
             slots = c._slots;
+            dependencies = c._deps;
             // the back-edge safe point hands the loop back through the deopt
             // catch, so the catch is always needed - but it fires at the top of an iteration,
             // before anything observable, so it does not make an impure body unspecializable.
@@ -300,7 +384,7 @@ namespace IronRuby.Runtime.Jit {
         /// Compiles a typed body for the given parameter types. Returns null when the method
         /// cannot be specialized.
         /// </summary>
-        internal static JitCode TryCompile(MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, JT[]/*!*/ paramTypes) {
+        internal static JitCode TryCompile(MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, JT[]/*!*/ paramTypes, bool widenIntegers) {
             // The self-recursive call needs the method's return type before the body has been
             // typed. Guess, compile, and re-run once if the guess was wrong.
             // Rounds: each retry widens the guess (Int -> Lng -> Dbl/Obj), so the lattice bounds
@@ -308,6 +392,7 @@ namespace IronRuby.Runtime.Jit {
             JT guess = JT.None;
             for (int round = 0; round < 5; round++) {
                 var c = new JitCompiler(ast, context, paramTypes);
+                c._widenIntegers = widenIntegers;
                 c._firstRound = (guess == JT.None);
                 c._selfReturn = c._firstRound ? JT.Int : guess;
                 c._selfDelegateType = DelegateType(paramTypes, c._selfReturn);
@@ -368,6 +453,7 @@ namespace IronRuby.Runtime.Jit {
                     ParameterTypes = paramTypes,
                     CanDeopt = c._canDeopt,
                     EmittedSelfCall = c._selfCall,
+                    Dependencies = c._deps,
                 };
             }
             return null;
@@ -590,6 +676,10 @@ namespace IronRuby.Runtime.Jit {
                     rhsType = lt;
                 }
             } else {
+                if (_widenIntegers && rhsType == JT.Int && _loop == null) {
+                    rhs = Coerce(rhs, JT.Int, JT.Lng);
+                    rhsType = JT.Lng;
+                }
                 p = Declare(target.Name, rhsType);
             }
             type = rhsType;
@@ -919,8 +1009,9 @@ namespace IronRuby.Runtime.Jit {
 
         // ---- the operators the body inlines must be the built-in ones ----------------------
         // Inlining `a + b' as a CLR add is only right while Integer#+ is the library method.
-        // GlobalMethodVersion covers a redefinition AFTER specialization - the entry guard then
-        // fails - but not one that happened before: a method that first turns hot after
+        // The receiver class's method version (JitDependencies) covers a redefinition AFTER
+        // specialization - the entry guard then fails - but not one that happened before: a
+        // method that first turns hot after
         // `class Integer; def +(o) ... end; end' would otherwise inline the operator the program
         // replaced. So every operator is resolved, at compile time, on the class of its receiver,
         // and must be a library method registered under that very name (which also rejects
@@ -931,8 +1022,16 @@ namespace IronRuby.Runtime.Jit {
             return JitRuntime.ClassOf(_context, sample);
         }
 
-        private static bool IsBuiltinMethod(RubyClass/*!*/ cls, string/*!*/ name) {
-            var resolved = cls.ResolveMethod(name, VisibilityContext.AllVisible);
+        private bool IsBuiltinMethod(RubyClass/*!*/ cls, string/*!*/ name) {
+            MethodResolutionResult resolved;
+            int version;
+            using (_context.ClassHierarchyLocker()) {
+                // Resolved the way a call site resolves - which marks the method so that overriding
+                // it bumps the class's version - and the version read under the same lock hold, so
+                // it is the version this resolution was made at.
+                resolved = cls.ResolveMethodForSiteNoLock(name, VisibilityContext.AllVisible);
+                version = cls.Version.Method;
+            }
             var info = resolved.Found ? resolved.Info as RubyLibraryMethodInfo : null;
             if (info == null) { return false; }
             foreach (var member in info.GetMembers()) {
@@ -942,6 +1041,7 @@ namespace IronRuby.Runtime.Jit {
                 }
                 if (!named) { return false; }
             }
+            if (!_deps.Add(cls, version)) { throw Bail("method table changed during compilation"); }
             return true;
         }
 
