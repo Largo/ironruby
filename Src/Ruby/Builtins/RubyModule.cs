@@ -2947,7 +2947,29 @@ namespace IronRuby.Builtins {
 
         public bool HasAncestorNoLock(RubyModule/*!*/ module) {
             Context.RequiresClassHierarchyLock();
-            return ForEachAncestor(true, (m) => m == module);
+
+            // ForEachAncestor(true, m => m == module), without allocating the closure: is_a?, kind_of?
+            // and Module#=== (so every `when SomeClass') come through here on each call.
+            RubyClass cls = this as RubyClass;
+            if (cls == null) {
+                return HasDeclaredAncestorNoLock(module);
+            }
+            for (RubyClass c = cls; c != null; c = c.SuperClass) {
+                if (c.HasDeclaredAncestorNoLock(module)) return true;
+            }
+            return false;
+        }
+
+        // ForEachDeclaredAncestor's order: prepended modules, this module, mixins.
+        private bool HasDeclaredAncestorNoLock(RubyModule/*!*/ module) {
+            foreach (RubyModule p in _prepends) {
+                if (p == module) return true;
+            }
+            if (this == module) return true;
+            foreach (RubyModule m in _mixins) {
+                if (m == module) return true;
+            }
+            return false;
         }
 
         // thread-safe:

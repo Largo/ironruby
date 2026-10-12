@@ -13027,17 +13027,16 @@ class << Struct
 end
 
 class Struct
-  alias_method :__struct_initialize__, :initialize
-
-  def initialize(*args)
+  # Struct#initialize itself (StructOps.cs) does the overwhelmingly common call - no more
+  # values than members, the last one not a Hash that could be keywords, keyword_init not
+  # true - and hands every other form to this method. __struct_initialize__ is the raw
+  # setter underneath both.
+  def __struct_initialize_slow__(*args)
     # self.class.members, not members: a struct may have a member called "members"
     klass = self.class
     names = klass.members
     keyword_init = klass.respond_to?(:keyword_init?) ? klass.keyword_init? : nil
 
-    # The overwhelmingly common call: one positional value per member, none of them a
-    # Hash that could be keywords. Everything below is about the forms that are not
-    # that, and doing none of it is what makes Struct.new(1, 2) cheap.
     if keyword_init.nil? && args.size == names.size && !args.last.is_a?(Hash)
       return __struct_initialize__(*args)
     end
@@ -13070,7 +13069,7 @@ class Struct
       __struct_initialize__(*values)
     end
   end
-  private :initialize
+  private :__struct_initialize_slow__
 end
 
 # --------------------------------------------------------------------------

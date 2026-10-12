@@ -45,26 +45,37 @@ namespace IronRuby.Runtime {
             get { return Monitor.IsEntered(this); }
         }
 
+        // One locker per monitor, handed out by every CreateLocker: `using (ClassHierarchyLocker())'
+        // runs on method resolution, is_a?, respond_to? and more, and a fresh boxed locker struct per
+        // acquisition was 32 bytes of garbage each time. The locker keeps no per-use state - on .NET
+        // Core Monitor.Enter either takes the lock or throws (there is no thread abort to interrupt it),
+        // so a locker that exists has always taken it, and MonitorUtils.Exit releases unconditionally.
+        private readonly CheckedMonitorLocker/*!*/ _locker;
+
+        internal CheckedMonitor() {
+            _locker = new CheckedMonitorLocker(this);
+        }
+
         public IDisposable/*!*/ CreateLocker() {
-            return new CheckedMonitorLocker(this);
+            bool lockTaken = false;
+            Enter(ref lockTaken);
+            return _locker;
         }
 
         public IDisposable/*!*/ CreateUnlocker() {
             return new CheckedMonitorUnlocker(this);
         }
 
-        private struct CheckedMonitorLocker : IDisposable {
+        private sealed class CheckedMonitorLocker : IDisposable {
             private readonly CheckedMonitor/*!*/ _monitor;
-            private bool _lockTaken;
 
             public CheckedMonitorLocker(CheckedMonitor/*!*/ monitor) {
                 _monitor = monitor;
-                _lockTaken = false;
-                monitor.Enter(ref _lockTaken);
             }
 
             public void Dispose() {
-                _monitor.Exit(ref _lockTaken);
+                bool lockTaken = true;
+                _monitor.Exit(ref lockTaken);
             }
         }
 

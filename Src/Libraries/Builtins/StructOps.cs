@@ -26,6 +26,7 @@ using Microsoft.Scripting;
 using Microsoft.Scripting.Runtime;
 using Microsoft.Scripting.Utils;
 using IronRuby.Runtime;
+using IronRuby.Runtime.Calls;
 using System.Runtime.CompilerServices;
 
 namespace IronRuby.Builtins {
@@ -93,8 +94,40 @@ namespace IronRuby.Builtins {
             return result;
         }
 
-        // Reinitialization. Called only from derived struct's initializer.
+        // Struct#initialize. The overwhelmingly common call - no more values than members, the last
+        // one not a Hash that could be keywords, on a class that was not built with keyword_init: true -
+        // is done right here: values in order, the members not given cleared, as the prelude's slow
+        // path would. Every other form goes to that Ruby code (__struct_initialize_slow__), which all of
+        // them used to pay for: a Ruby method call with its scope, two splats, a fresh members array and
+        // respond_to? + keyword_init? calls per instance.
         [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
+        public static void Initialize(CallSiteStorage<Func<CallSite, object, RubyArray, object>>/*!*/ slowPath,
+            RubyStruct/*!*/ self, params object[]/*!*/ args) {
+
+            object[] data = self.Values;
+            if (args.Length <= data.Length && (args.Length == 0 || !(args[args.Length - 1] is Hash)) && !IsKeywordInit(self)) {
+                Array.Copy(args, data, args.Length);
+                if (args.Length < data.Length) {
+                    Array.Clear(data, args.Length, data.Length - args.Length);
+                }
+                return;
+            }
+
+            var site = slowPath.GetCallSite("__struct_initialize_slow__",
+                new RubyCallSignature(0, RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasSplattedArgument));
+            site.Target(site, self, RubyOps.MakeArrayN(args));
+        }
+
+        // keyword_init as the prelude's Struct.new records it and StructClass#keyword_init? answers it:
+        // an instance variable of the struct's own class (a subclass that was given none says nil).
+        private static bool IsKeywordInit(RubyStruct/*!*/ self) {
+            RubyClass cls = self.ImmediateClass.GetNonSingletonClass();
+            object value;
+            return cls.Context.TryGetInstanceVariable(cls, "@__keyword_init__", out value) && RubyOps.IsTrue(value);
+        }
+
+        // Sets the values as given, the rest left alone: what the prelude's slow path ends in.
+        [RubyMethod("__struct_initialize__", RubyMethodAttributes.PrivateInstance)]
         public static void Reinitialize(RubyStruct/*!*/ self, params object[]/*!*/ items) {
             self.SetValues(items);
         }
