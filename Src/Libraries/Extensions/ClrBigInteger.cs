@@ -352,11 +352,59 @@ namespace IronRuby.Builtins {
 
         #region **
 
+        // ** in front of power! - see ClrInteger.Power(BinaryOpStorage, int, int).
+
+        [RubyMethod("**")]
+        public static object Power(BinaryOpStorage/*!*/ rpowerStorage, RubyContext/*!*/ context, BigInteger/*!*/ self, [NotNull]BigInteger/*!*/ exponent) {
+            object result;
+            if (exponent.Sign < 0 && TryRationalPower(rpowerStorage, self, exponent, out result)) {
+                return result;
+            }
+            return Power(context, self, exponent);
+        }
+
+        [RubyMethod("**")]
+        public static object Power(BinaryOpStorage/*!*/ rpowerStorage, long self, int exponent) {
+            object result;
+            if (exponent >= 0) {
+                return PowerNonNegative(self, exponent);
+            }
+            return TryRationalPower(rpowerStorage, self, exponent, out result) ? result : Power((BigInteger)self, exponent);
+        }
+
+        [RubyMethod("**")]
+        public static object Power(BinaryOpStorage/*!*/ rpowerStorage, BigInteger/*!*/ self, int exponent) {
+            object result;
+            if (exponent < 0 && TryRationalPower(rpowerStorage, self, exponent, out result)) {
+                return result;
+            }
+            return Power(self, exponent);
+        }
+
+        [RubyMethod("**")]
+        public static object Power(BinaryOpStorage/*!*/ rpowerStorage, BigInteger/*!*/ self, double exponent) {
+            object result;
+            if (self.Sign < 0 && IsFractionalPower(exponent) && TryRationalPower(rpowerStorage, self, exponent, out result)) {
+                return result;
+            }
+            return Power(self, exponent);
+        }
+
+        [RubyMethod("**")]
+        public static object Power(BinaryOpStorage/*!*/ rpowerStorage, BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite,
+            object/*!*/ self, object exponent) {
+            object result;
+            if (TryRationalPower(rpowerStorage, self, exponent, out result)) {
+                return result;
+            }
+            return Power(coercionStorage, binaryOpSite, self, exponent);
+        }
+
         /// <summary>
         /// Raises self to the exponent power, where exponent is Bignum.
         /// </summary>
         /// <returns>self ** exponent as Bignum/Fixnum if exponent &gt;= 0, Float otherwise</returns>
-        [RubyMethod("**")]
+        [RubyMethod("power!")]
         public static object Power(RubyContext/*!*/ context, BigInteger/*!*/ self, [NotNull]BigInteger/*!*/ exponent) {
             if (exponent.Sign < 0) {
                 return Math.Pow(self.ToFloat64(), exponent.ToFloat64());
@@ -372,7 +420,7 @@ namespace IronRuby.Builtins {
         /// Returns Bignum or Fixnum if exponent &gt;= 0.
         /// Returns Float if exponent &lt; 0
         /// </remarks>
-        [RubyMethod("**")]
+        [RubyMethod("power!")]
         public static object Power(BigInteger/*!*/ self, int exponent) {
             // BigInteger doesn't handle negative exponents.
             if (exponent < 0) {
@@ -437,7 +485,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         /// <returns>self ** exponent as Float</returns>
         /// <remarks>Converts self to Float (directly) then calls System.Math.Pow</remarks>
-        [RubyMethod("**")]
+        [RubyMethod("power!")]
         public static object Power(BigInteger/*!*/ self, double exponent) {
             return Math.Pow(self.ToFloat64(), exponent);
         }
@@ -447,7 +495,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         /// <returns>self ** exponent</returns>
         /// <remarks>Coerces self and other using other.coerce(self) then dynamically invokes **</remarks>
-        [RubyMethod("**")]
+        [RubyMethod("power!")]
         public static object Power(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite, object/*!*/ self, object exponent) {
             return Protocols.CoerceAndApply(coercionStorage, binaryOpSite, "**", self, exponent);
         }

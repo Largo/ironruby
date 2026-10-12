@@ -381,6 +381,10 @@ namespace IronRuby.Runtime {
         private RubyClass _standardErrorClass;
         private RubyClass _comObjectClass;
         private RubyClass _integerClass;
+        private RubyClass _floatClass;
+
+        // Set once #instance_eval has hung a (methodless) singleton class on a number - see TryGetClassOfNumber.
+        private volatile bool _hasNumericSingletons;
 
         private Action<RubyModule>/*!*/ _mainSingletonTrait;
 
@@ -654,6 +658,11 @@ namespace IronRuby.Runtime {
                         // instances.
                         ReplaceModuleInCacheNoLock(typeof(long), integerClass);
                         _integerClass = integerClass;
+                    }
+
+                    RubyClass floatClass;
+                    if (TryGetClassNoLock(typeof(double), out floatClass)) {
+                        _floatClass = floatClass;
                     }
                 }
             }
@@ -1660,8 +1669,29 @@ namespace IronRuby.Runtime {
         /// </summary>
         public RubyClass/*!*/ GetClassOf(object obj) {
             ContractUtils.Ensures(!ContractUtils.Result<RubyClass>().IsSingletonClass);
-            return TryGetClassOfRubyObject(obj) ?? (_hasAdoptedClrObjects ? TryGetClassOfAdoptedClrObject(obj) : null)
+            return TryGetClassOfNumber(obj) ?? TryGetClassOfRubyObject(obj) ?? (_hasAdoptedClrObjects ? TryGetClassOfAdoptedClrObject(obj) : null)
                 ?? GetOrCreateClass(obj.GetType());
+        }
+
+        /// <summary>
+        /// Integer for an Int32, Int64 or BigInteger and Float for a Double, or null for anything else.
+        /// The general path asks a CLR value for its instance data first - a lock and a hashtable probe
+        /// keyed by the boxed value - and then looks its type up in the module cache under another
+        /// lock, which made every #is_a?, #class and case/when on a number cost more than the
+        /// arithmetic around it. A number has no instance data that could change its class: it can
+        /// take no singleton method and is never adopted by a Ruby subclass (an Int32, Int64 or
+        /// BigInteger has no object state at all). The one wrinkle is the methodless singleton class
+        /// #instance_eval hangs on a Float or a Bignum, which only matters to the immediate class -
+        /// once one exists that question takes the general path again (see GetImmediateClassOf).
+        /// </summary>
+        private RubyClass TryGetClassOfNumber(object obj) {
+            if (obj is int || obj is long || obj is BigInteger) {
+                return _integerClass;
+            }
+            if (obj is double && !_hasAdoptedClrObjects) {
+                return _floatClass;
+            }
+            return null;
         }
 
         private volatile bool _hasAdoptedClrObjects;
@@ -1728,6 +1758,11 @@ namespace IronRuby.Runtime {
         /// Might return a class object from a foreign runtime (if obj is a runtime bound object).
         /// </summary>
         public RubyClass/*!*/ GetImmediateClassOf(object obj) {
+            RubyClass result;
+            if (!_hasNumericSingletons && (result = TryGetClassOfNumber(obj)) != null) {
+                return result;
+            }
+
             RubyInstanceData data = null;
             return GetImmediateClassOf(obj, ref data);
         }
@@ -1768,10 +1803,16 @@ namespace IronRuby.Runtime {
             IRubyObject rubyObj = obj as IRubyObject;
             if (rubyObj != null) {
                 rubyObj.ImmediateClass = singleton;
-            } else if (data != null) {
-                data.ImmediateClass = singleton;
             } else {
-                (data = GetInstanceData(obj)).ImmediateClass = singleton;
+                if (obj is int || obj is long || obj is BigInteger || obj is double) {
+                    // GetImmediateClassOf no longer takes the shortcut for numbers:
+                    _hasNumericSingletons = true;
+                }
+                if (data != null) {
+                    data.ImmediateClass = singleton;
+                } else {
+                    (data = GetInstanceData(obj)).ImmediateClass = singleton;
+                }
             }
         }
 
@@ -1781,7 +1822,11 @@ namespace IronRuby.Runtime {
         }
 
         public bool IsKindOf(object obj, RubyModule/*!*/ m) {
-            return GetImmediateClassOf(obj).HasAncestor(m);
+            // Only modules are ever mixed in or prepended, so a class is an ancestor exactly when it
+            // is on the superclass chain - a walk that needs neither the class hierarchy lock nor a
+            // closure. #is_a?, Module#=== and therefore every case/when on a class come through here.
+            RubyClass cls = m as RubyClass;
+            return cls != null ? GetImmediateClassOf(obj).IsSubclassOf(cls) : GetImmediateClassOf(obj).HasAncestor(m);
         }
 
         public bool IsInstanceOf(object value, object classObject) {

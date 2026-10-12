@@ -354,7 +354,86 @@ namespace IronRuby.Builtins {
 
         #endregion
 
-        #region **
+        #region **, power!
+
+        // Integer#** answers a Rational for a negative exponent and a Complex for a negative number
+        // raised to a fraction, and what knows how to build those is rational18.rb's Integer#rpower.
+        // That used to be Integer#** itself, which put a Ruby method and three #is_a? checks in front
+        // of every `x ** 2`. Now ** is answered here and only the cases that need a Rational or a
+        // Complex are handed to rpower. power! is the builtin that knows about neither: what rpower
+        // falls back on, and all ** was before rational18.rb wrapped it (rational18.rb no longer
+        // aliases anything once power! exists).
+
+        [RubyMethod("**")]
+        public static object/*!*/ Power(BinaryOpStorage/*!*/ rpowerStorage, int self, int other) {
+            object result;
+            if (other >= 0) {
+                return PowerNonNegative((long)self, other);
+            }
+            return TryRationalPower(rpowerStorage, self, other, out result) ? result : Power(self, other);
+        }
+
+        [RubyMethod("**")]
+        public static object/*!*/ Power(BinaryOpStorage/*!*/ rpowerStorage, int self, double other) {
+            object result;
+            if (self < 0 && IsFractionalPower(other) && TryRationalPower(rpowerStorage, self, other, out result)) {
+                return result;
+            }
+            return Math.Pow(self, other);
+        }
+
+        /// <summary>
+        /// self ** exponent for exponent &gt;= 0 by repeated squaring in 64 bits, going to BigInteger
+        /// only once a step overflows. A squaring that overflows while bits of the exponent remain
+        /// means the result cannot fit either, so the BigInteger path is only ever taken when needed
+        /// or one step early - never wrongly.
+        /// </summary>
+        internal static object/*!*/ PowerNonNegative(long self, int exponent) {
+            long result = 1;
+            long square = self;
+            int e = exponent;
+            while (true) {
+                if ((e & 1) != 0 && !TryMultiply(result, square, out result)) {
+                    break;
+                }
+                e >>= 1;
+                if (e == 0) {
+                    return Narrow(result);
+                }
+                if (!TryMultiply(square, square, out square)) {
+                    break;
+                }
+            }
+            return PowerNonNegative((BigInteger)self, (BigInteger)exponent);
+        }
+
+        private static bool TryMultiply(long x, long y, out long product) {
+            long high = Math.BigMul(x, y, out product);
+            return high == (product >> 63);
+        }
+
+        /// <summary>
+        /// rational18.rb's Rational.__complex_power? for a Float exponent: a negative number raised to
+        /// it leaves the real line unless it is whole or infinite (a NaN does leave it).
+        /// </summary>
+        internal static bool IsFractionalPower(double exponent) {
+            return Double.IsNaN(exponent) || (!Double.IsInfinity(exponent) && exponent != Math.Floor(exponent));
+        }
+
+        /// <summary>
+        /// Hands self ** exponent to Integer#rpower - unless rational18.rb has not defined it yet, or
+        /// rational.rb's `alias rpower **' has made it this very method.
+        /// </summary>
+        internal static bool TryRationalPower(BinaryOpStorage/*!*/ rpowerStorage, object/*!*/ self, object exponent, out object result) {
+            var resolved = rpowerStorage.Context.IntegerClass.ResolveMethod("rpower", IronRuby.Runtime.Calls.VisibilityContext.AllVisible);
+            if (!resolved.Found || resolved.Info is IronRuby.Runtime.Calls.RubyLibraryMethodInfo) {
+                result = null;
+                return false;
+            }
+            var site = rpowerStorage.GetCallSite("rpower");
+            result = site.Target(site, self, exponent);
+            return true;
+        }
 
         /// <summary>
         /// Raises self to the other power, which may be negative.
@@ -363,7 +442,7 @@ namespace IronRuby.Builtins {
         /// Integer (Bignum or Fixnum) if other is positive
         /// Float otherwise.
         /// </returns>
-        [RubyMethod("**")]
+        [RubyMethod("power!")]
         public static object/*!*/ Power(int self, int other) {
             if (other >= 0) {
                 return ClrInteger.PowerNonNegative(self, other);
@@ -378,7 +457,7 @@ namespace IronRuby.Builtins {
         /// Raises self to the other power, which may be negative or fractional.
         /// </summary>
         /// <returns>Float</returns>
-        [RubyMethod("**")]
+        [RubyMethod("power!")]
         public static double Power(int self, double other) {
             return Math.Pow(self, other);
         }
