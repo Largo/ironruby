@@ -1275,6 +1275,12 @@ namespace IronRuby.Builtins {
         public bool Equals(MutableString other) {
             if (ReferenceEquals(other, null)) return false;
 
+            // the usual case: the same encoding and both held as characters
+            ReadOnlySpan<char> x, y;
+            if (_encoding == other._encoding && TryGetCharacters(out x) && other.TryGetCharacters(out y)) {
+                return x.SequenceEqual(y);
+            }
+
             // MRI's rb_str_comparable: a zero-length string is comparable with any string,
             // whatever the two encodings are. "".b == "" is true.
             if (!IsEmpty && !other.IsEmpty &&
@@ -1323,7 +1329,7 @@ namespace IronRuby.Builtins {
                 }
                 return _encoding.CompareTo(other._encoding);
             } else {
-                return _content.OrdinalCompareTo(other._content);
+                return CompareContent(other);
             }
         }
 

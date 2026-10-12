@@ -316,7 +316,11 @@ namespace IronRuby.Builtins {
             var context = comparisonStorage.Context;
 
             if (block == null) {
-                MergeSort(self, (x, y) => Protocols.Compare(comparisonStorage, x, y));
+                if (self.Count > 3 && MutableString.HasBuiltinComparison(context, self)) {
+                    MergeSort(self, MutableString.BuiltinComparison);
+                } else {
+                    MergeSort(self, (x, y) => Protocols.Compare(comparisonStorage, x, y));
+                }
             } else {
                 object nonRefBreakResult = null;
                 try {

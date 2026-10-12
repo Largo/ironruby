@@ -101,7 +101,8 @@ namespace IronRuby.Builtins {
             }
 
             public override int CalculateHashCode() {
-                return ConvertToString().GetHashCode();
+                // the hash of the equal string, without making one:
+                return String.GetHashCode(GetDataSpan());
             }
 
             public int DataLength {
