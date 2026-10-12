@@ -1866,6 +1866,12 @@ namespace IronRuby.Runtime {
         }
 
         // CaseExpression
+        /// <summary>`when CONSTANT' of a case with a subject: see CaseModuleSite.</summary>
+        [Emitted]
+        public static bool CaseEqualsModulePattern(CaseModuleSite/*!*/ site, RubyScope/*!*/ scope, object pattern, object value) {
+            return site.Test(scope, pattern, value);
+        }
+
         [Emitted]
         public static bool ExistsUnsplatCompare(CallSite<Func<CallSite, object, object, object>>/*!*/ comparisonSite, object splattee, object value) {
             var list = splattee as IList;

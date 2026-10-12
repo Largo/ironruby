@@ -1222,6 +1222,28 @@ namespace IronRuby.Builtins {
             return ForEachDeclaredAncestor(action);
         }
 
+        /// <summary>
+        /// HasAncestor without the class hierarchy lock, for the type tests that run all the time
+        /// (Module#===, kind_of?, is_a?, a class in a `when'). Sound because neither array is ever
+        /// changed in place - include and prepend publish new ones - and a class never changes its
+        /// superclass: a test racing an include sees each module from before it or after it.
+        /// </summary>
+        internal virtual bool HasAncestorUnlocked(RubyModule/*!*/ module) {
+            return HasDeclaredAncestorUnlocked(module);
+        }
+
+        internal bool HasDeclaredAncestorUnlocked(RubyModule/*!*/ module) {
+            // the same order as ForEachDeclaredAncestor:
+            foreach (RubyModule p in _prepends) {
+                if (p == module) return true;
+            }
+            if (this == module) return true;
+            foreach (RubyModule m in _mixins) {
+                if (m == module) return true;
+            }
+            return false;
+        }
+
         internal bool ForEachDeclaredAncestor(Func<RubyModule/*!*/, bool>/*!*/ action) {
             Context.RequiresClassHierarchyLock();
 

@@ -744,6 +744,13 @@ namespace IronRuby.Builtins {
             return false;
         }
 
+        internal override bool HasAncestorUnlocked(RubyModule/*!*/ module) {
+            for (RubyClass c = this; c != null; c = c._superClass) {
+                if (c.HasDeclaredAncestorUnlocked(module)) return true;
+            }
+            return false;
+        }
+
         /// <summary>
         /// Returns true if this class is equal to super or it is its descendant.
         /// </summary>

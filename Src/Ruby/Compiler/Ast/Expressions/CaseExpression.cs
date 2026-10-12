@@ -102,7 +102,15 @@ namespace IronRuby.Compiler.Ast {
                     );
                 }
             } else {
-                if (value != null) {
+                if (value != null && expr is ConstantVariable && !gen.SavingToDisk) {
+                    // `when SomeClass': a class-hierarchy test while === is Module#===
+                    return Methods.CaseEqualsModulePattern.OpCall(
+                        AstUtils.Constant(new IronRuby.Runtime.CaseModuleSite(gen.Context)),
+                        gen.CurrentScopeVariable,
+                        AstUtils.Box(transformedExpr),
+                        value
+                    );
+                } else if (value != null) {
                     return AstFactory.IsTrue(
                         CallSiteBuilder.InvokeMethod(gen.Context, "===", new RubyCallSignature(1, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf),
                             gen.CurrentScopeVariable,

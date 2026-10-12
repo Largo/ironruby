@@ -269,6 +269,8 @@ namespace IronRuby.Runtime {
         // All objects that has the same value (value-equality) map to the same InstanceData.
         // Entries cannot be ever freed since anytime in future one may create a new object whose value has already been mapped to InstanceData.
         private readonly Dictionary<object, RubyInstanceData>/*!*/ _valueTypeInstanceData;
+        // set (under the lock) once _valueTypeInstanceData has an entry; entries are never removed
+        private volatile bool _anyValueTypeInstanceData;
         private object/*!*/ ValueTypeInstanceDataLock { get { return _valueTypeInstanceData; } }
 
         // not thread-safe: 
@@ -1049,6 +1051,7 @@ namespace IronRuby.Runtime {
         internal void ReplaceModuleInCacheNoLock(Type/*!*/ type, RubyModule/*!*/ module) {
             Assert.NotNull(type, module);
             _moduleCache[type] = module;
+            Array.Clear(_classOfTypeCache, 0, _classOfTypeCache.Length);
         }
 
         internal void AddNamespaceToCacheNoLock(NamespaceTracker/*!*/ namespaceTracker, RubyModule/*!*/ module) {
@@ -1104,10 +1107,34 @@ namespace IronRuby.Runtime {
         }
 
         internal RubyClass/*!*/ GetOrCreateClass(Type/*!*/ type) {
+            // Lock-free for a type seen before: the class of a CLR type never changes once it is
+            // created (ReplaceModuleInCacheNoLock, the one exception, runs at start-up and clears
+            // this cache), and GetClassOf asks this for every Integer, Float, String, Array...
+            int index = RuntimeHelpers.GetHashCode(type) & (ClassOfTypeCacheSize - 1);
+            ClassOfTypeEntry entry = Volatile.Read(ref _classOfTypeCache[index]);
+            if (entry != null && ReferenceEquals(entry.Type, type)) {
+                return entry.Class;
+            }
+
             lock (ModuleCacheLock) {
-                return GetOrCreateClassNoLock(type);
+                RubyClass result = GetOrCreateClassNoLock(type);
+                Volatile.Write(ref _classOfTypeCache[index], new ClassOfTypeEntry(type, result));
+                return result;
             }
         }
+
+        private sealed class ClassOfTypeEntry {
+            internal readonly Type/*!*/ Type;
+            internal readonly RubyClass/*!*/ Class;
+
+            internal ClassOfTypeEntry(Type/*!*/ type, RubyClass/*!*/ cls) {
+                Type = type;
+                Class = cls;
+            }
+        }
+
+        private const int ClassOfTypeCacheSize = 64;
+        private readonly ClassOfTypeEntry[]/*!*/ _classOfTypeCache = new ClassOfTypeEntry[ClassOfTypeCacheSize];
 
         private RubyModule/*!*/ GetOrCreateModuleNoLock(NamespaceTracker/*!*/ tracker) {
             Assert.NotNull(tracker);
@@ -1795,7 +1822,7 @@ namespace IronRuby.Runtime {
         }
 
         public bool IsKindOf(object obj, RubyModule/*!*/ m) {
-            return GetImmediateClassOf(obj).HasAncestor(m);
+            return GetImmediateClassOf(obj).HasAncestorUnlocked(m);
         }
 
         public bool IsInstanceOf(object value, object classObject) {
@@ -2124,6 +2151,11 @@ namespace IronRuby.Runtime {
 
             RubyInstanceData result;
             if (!RubyUtils.HasObjectState(obj) && !(obj is BigInteger)) {
+                // Normally no value has any (an Integer or a Symbol cannot take a singleton or
+                // an instance variable), so the class of every immediate need not take the lock.
+                if (!_anyValueTypeInstanceData) {
+                    return null;
+                }
                 lock (ValueTypeInstanceDataLock) {
                     _valueTypeInstanceData.TryGetValue(obj, out result);
                 }
@@ -2190,6 +2222,7 @@ namespace IronRuby.Runtime {
                 lock (ValueTypeInstanceDataLock) {
                     if (!_valueTypeInstanceData.TryGetValue(obj, out result)) {
                         _valueTypeInstanceData.Add(obj, result = new RubyInstanceData());
+                        _anyValueTypeInstanceData = true;
                     }
                 }
                 return result;
