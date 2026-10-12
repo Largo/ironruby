@@ -317,6 +317,18 @@ namespace IronRuby.Runtime.Jit {
             return RubyOps.WriteInstanceVariable(context, self, value, site);
         }
 
+        /// <summary>
+        /// The entry guard of an outlined loop that writes instance variables: self is a Ruby
+        /// object or module that is not frozen, so none of the writes can raise - an exception
+        /// from inside the specialized copy would carry the loop's line, not the write's.
+        /// </summary>
+        public static bool CanWriteIVars(object self) {
+            var obj = self as RubyObject;
+            if (obj != null) { return !obj.IsFrozen; }
+            var module = self as RubyModule;
+            return module != null && !module.IsFrozen;
+        }
+
         // An instance variable used as a numeric operand of an outlined loop (JitCompiler.NumericIVar):
         // unboxed while it holds the type it held when the loop was compiled, a deopt once it does not.
 

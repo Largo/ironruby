@@ -144,6 +144,16 @@ namespace IronRuby.Runtime.Jit {
         // unbound and the loop may not touch self or an instance variable.
         private readonly Func<string, JT> _ivarProfile;
 
+        // Loop mode: the body writes an instance variable of self (see TryCompileLoop).
+        private bool _writesIVars;
+
+        // The increments of counted loops, which cannot overflow (see MarkCountedIncrement).
+        private HashSet<SimpleAssignmentExpression> _uncheckedIncrements;
+
+        // Loop mode: per int/double slot, its boxed value and whether that is still current
+        // (see BoxedSlot).
+        private Dictionary<MSA.ParameterExpression, MSA.ParameterExpression[]> _boxes;
+
         private JitCompiler(WhileLoopExpression/*!*/ loop, RubyContext/*!*/ context, int scopeDepth,
             Func<LocalVariable, JT, JitLoopSlot>/*!*/ bindSlot, MSA.ParameterExpression self, Func<string, JT> ivarProfile) {
             _ast = null;
@@ -168,15 +178,22 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         internal static MSA.Expression TryCompileLoop(WhileLoopExpression/*!*/ loop, RubyContext/*!*/ context,
             int scopeDepth, Func<LocalVariable, JT, JitLoopSlot>/*!*/ bindSlot, out List<JitLoopSlot> slots, out bool canDeopt) {
-            return TryCompileLoop(loop, context, scopeDepth, bindSlot, null, null, out slots, out canDeopt);
+            bool writesIVars;
+            return TryCompileLoop(loop, context, scopeDepth, bindSlot, null, null, out slots, out canDeopt, out writesIVars);
         }
 
+        /// <summary>
+        /// <paramref name="writesIVars"/>: the body writes instance variables of self. Such a
+        /// body is impure, so it is only accepted when nothing in it can deopt, and the caller
+        /// must only enter it on a self the writes cannot fail on (JitRuntime.CanWriteIVars).
+        /// </summary>
         internal static MSA.Expression TryCompileLoop(WhileLoopExpression/*!*/ loop, RubyContext/*!*/ context,
             int scopeDepth, Func<LocalVariable, JT, JitLoopSlot>/*!*/ bindSlot, MSA.ParameterExpression self,
-            Func<string, JT> ivarProfile, out List<JitLoopSlot> slots, out bool canDeopt) {
+            Func<string, JT> ivarProfile, out List<JitLoopSlot> slots, out bool canDeopt, out bool writesIVars) {
 
             slots = null;
             canDeopt = false;
+            writesIVars = false;
             var c = new JitCompiler(loop, context, scopeDepth, bindSlot, self, ivarProfile);
             MSA.Expression body;
             try {
@@ -185,10 +202,22 @@ namespace IronRuby.Runtime.Jit {
             } catch (JitBailout) {
                 return null;
             }
+            if (c._boxes != null) {
+                var boxVariables = new List<MSA.ParameterExpression>();
+                var withBoxes = new List<MSA.Expression>();
+                foreach (var box in c._boxes.Values) {
+                    boxVariables.Add(box[0]);
+                    boxVariables.Add(box[1]);
+                    withBoxes.Add(Ast.Assign(box[1], Ast.Constant(false)));
+                }
+                withBoxes.Add(body);
+                body = Ast.Block(body.Type, boxVariables, withBoxes);
+            }
             // A deopt restores the locals to what they were at the top of the iteration and
             // hands the loop back, so the iteration is re-run: it must not have been observable.
             if (c._canDeopt && !c._pure) { return null; }
             slots = c._slots;
+            writesIVars = c._writesIVars;
             // the back-edge safe point hands the loop back through the deopt
             // catch, so the catch is always needed - but it fires at the top of an iteration,
             // before anything observable, so it does not make an impure body unspecializable.
@@ -249,7 +278,39 @@ namespace IronRuby.Runtime.Jit {
                 // reads x, and that read has to still see the slot as unwritten.
                 return Ast.Block(p.Type, Ast.Assign(p, rhs), Ast.Assign(slot.Assigned, Ast.Constant(true)), p);
             }
+            if (slot != null && (slot.Type == JT.Int || slot.Type == JT.Dbl)) {
+                // a new value: the box of the old one is stale
+                return Ast.Block(p.Type, Ast.Assign(p, rhs), Ast.Assign(GetBox(p)[1], Ast.Constant(false)), p);
+            }
             return Ast.Assign(p, rhs);
+        }
+
+        /// <summary>
+        /// An int or double slot that has to become an object - the value of an instance
+        /// variable write, mostly. The box is kept until the slot is next assigned, so the ten
+        /// `@x = i' of one iteration allocate one Integer between them, not ten. (Boxed values
+        /// are immutable and Ruby compares Integers and Floats by value, so sharing one box is
+        /// not observable.)
+        /// </summary>
+        private MSA.Expression/*!*/ BoxedSlot(MSA.ParameterExpression/*!*/ p) {
+            var box = GetBox(p);
+            return Ast.Condition(box[1], box[0], Ast.Block(
+                Ast.Assign(box[0], Ast.Convert(p, typeof(object))),
+                Ast.Assign(box[1], Ast.Constant(true)),
+                box[0]
+            ));
+        }
+
+        private MSA.ParameterExpression/*!*/[]/*!*/ GetBox(MSA.ParameterExpression/*!*/ p) {
+            if (_boxes == null) {
+                _boxes = new Dictionary<MSA.ParameterExpression, MSA.ParameterExpression[]>();
+            }
+            MSA.ParameterExpression[] box;
+            if (!_boxes.TryGetValue(p, out box)) {
+                box = new[] { Ast.Parameter(typeof(object), p.Name + "#box"), Ast.Parameter(typeof(bool), p.Name + "#boxed") };
+                _boxes.Add(p, box);
+            }
+            return box;
         }
 
         private void PushScope() {
@@ -567,9 +628,10 @@ namespace IronRuby.Runtime.Jit {
             var ivarTarget = node.Left as InstanceVariable;
             if (ivarTarget != null) {
                 if (op != null) { throw JitBailout.Instance; }
-                // A write can raise (FrozenError), and an exception leaving an outlined loop
-                // part way through would leave the scope's locals as they were on entry.
-                if (_loop != null) { throw Bail("instance variable write in an outlined loop"); }
+                if (_loop != null) {
+                    if (_ivarProfile == null) { throw Bail("instance variable in a loop entered without self"); }
+                    _writesIVars = true;
+                }
                 JT vt;
                 var v = Emit(node.Right, out vt);
                 _pure = false;      // an ivar write is observable, so the body may not deopt
@@ -597,7 +659,14 @@ namespace IronRuby.Runtime.Jit {
                 if (!known) { throw JitBailout.Instance; }
                 rhs = NumericIVar(node.Right, rhs, ref rhsType);
                 if (!IsNumeric(lt) || !IsNumeric(rhsType)) { throw JitBailout.Instance; }
-                rhs = EmitBinary(op, (_loop != null) ? LoadLoopSlot(p) : p, lt, rhs, rhsType, out rhsType);
+                if (_uncheckedIncrements != null && _uncheckedIncrements.Contains(node) && IsInteger(lt) && rhsType == JT.Int) {
+                    // the counter of a counted loop: it cannot overflow, so no check, no deopt
+                    RequireBuiltin(lt, op);
+                    rhs = Ast.Add((_loop != null) ? LoadLoopSlot(p) : p, Coerce(rhs, rhsType, lt));
+                    rhsType = lt;
+                } else {
+                    rhs = EmitBinary(op, (_loop != null) ? LoadLoopSlot(p) : p, lt, rhs, rhsType, out rhsType);
+                }
             }
 
             if (known) {
@@ -654,6 +723,7 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         private MSA.Expression/*!*/ EmitWhile(WhileLoopExpression/*!*/ node, out JT type) {
             if (node.IsPostTest) { throw JitBailout.Instance; }
+            MarkCountedIncrement(node);
             var exit = Ast.Label("#while-exit");
             var cont = Ast.Label("#while-continue");
             var savedBreak = _breakLabel;
@@ -689,6 +759,75 @@ namespace IronRuby.Runtime.Jit {
                 Ast.Loop(iteration, exit, cont),
                 Ast.Constant(null, typeof(object))
             );
+        }
+
+        /// <summary>
+        /// `while i < N ... i += c ... end', N and c integer literals and c positive, where that
+        /// increment is a statement of the body itself - not of a branch in it - and the only
+        /// assignment to i anywhere in the body: at the increment the test i < N (i <= N) still
+        /// holds, since it just ran and nothing else writes i, so i + c is at most N - 1 + c
+        /// (N + c) and cannot overflow when that fits in an Int32. The increment then needs no
+        /// check and cannot deopt, which is what lets a loop that writes instance variables -
+        /// impure, so never restartable - be specialized at all.
+        /// </summary>
+        private void MarkCountedIncrement(WhileLoopExpression/*!*/ loop) {
+            // only the outlined loop itself: an inner loop deopts to the outer iteration anyway,
+            // and a method body keeps its rules as they were
+            if (loop != _loop || !loop.IsWhileLoop || loop.Statements == null) { return; }
+            var test = loop.Condition as MethodCall;
+            if (test == null || test.Block != null || test.Arguments == null || test.Arguments.Expressions.Length != 1) { return; }
+            var counter = test.Target as LocalVariable;
+            var limit = test.Arguments.Expressions[0] as Literal;
+            if (counter == null || limit == null || !(limit.Value is int)) { return; }
+            long bound;
+            if (test.MethodName == "<") {
+                bound = (long)(int)limit.Value - 1;
+            } else if (test.MethodName == "<=") {
+                bound = (int)limit.Value;
+            } else {
+                return;
+            }
+
+            SimpleAssignmentExpression increment = null;
+            foreach (var statement in loop.Statements) {
+                var assign = statement as SimpleAssignmentExpression;
+                if (assign == null || !IsSameLocal(assign.Left as LocalVariable, counter)) { continue; }
+                var step = assign.Right as Literal;
+                if (increment != null || assign.Operation != "+" || step == null || !(step.Value is int) ||
+                    (int)step.Value <= 0 || bound + (int)step.Value > Int32.MaxValue) {
+                    return;
+                }
+                increment = assign;
+            }
+            if (increment == null) { return; }
+
+            var writes = new LocalWriteCounter(counter);
+            foreach (var statement in loop.Statements) {
+                writes.Walk(statement);
+            }
+            if (writes.Count != 1) { return; }
+
+            if (_uncheckedIncrements == null) { _uncheckedIncrements = new HashSet<SimpleAssignmentExpression>(); }
+            _uncheckedIncrements.Add(increment);
+        }
+
+        private static bool IsSameLocal(LocalVariable a, LocalVariable/*!*/ b) {
+            return a != null && a.Name == b.Name && a.DefinitionLexicalDepth == b.DefinitionLexicalDepth;
+        }
+
+        /// <summary>Counts the assignments to one local in a subtree, nested regions included.</summary>
+        private sealed class LocalWriteCounter : Walker {
+            private readonly LocalVariable/*!*/ _local;
+            internal int Count;
+
+            internal LocalWriteCounter(LocalVariable/*!*/ local) {
+                _local = local;
+            }
+
+            public override bool Enter(SimpleAssignmentExpression/*!*/ node) {
+                if (IsSameLocal(node.Left as LocalVariable, _local)) { Count++; }
+                return true;
+            }
         }
 
         /// <summary>
@@ -816,6 +955,12 @@ namespace IronRuby.Runtime.Jit {
                 // A long leaves through the representation funnel: a value that fits in an Int32
                 // IS an Int32, which is what #hash, #eql? and Hash keys are defined on.
                 if (from == JT.Lng) { return Ast.Call(JitRuntime.M("NarrowLong"), e); }
+                var slotRead = e as MSA.ParameterExpression;
+                JitLoopSlot slot;
+                if (slotRead != null && _loop != null && (from == JT.Int || from == JT.Dbl) &&
+                    _slotByVariable.TryGetValue(slotRead, out slot) && slot.Assigned == null) {
+                    return BoxedSlot(slotRead);
+                }
                 // Fixnum is a boxed int, Float a boxed double, true/false boxed bools.
                 return Ast.Convert(e, typeof(object));
             }

@@ -135,11 +135,13 @@ namespace IronRuby.Runtime.Jit {
                 } else if (current is double) {
                     type = JT.Dbl;
                 } else {
-                    if (OsrLoopSite.Verbose) { Console.Error.WriteLine("[osr]   {0} holds {1}", local.Name, current == null ? "nil" : current.GetType().Name); }
-                    return null;
+                    // Anything else - nil, a String, a Ruby object - is carried as an object,
+                    // which the body can only move about: into another local, into an
+                    // instance variable. Whatever it does beyond that makes the emitter give up.
+                    type = JT.Obj;
                 }
 
-                Type clr = (type == JT.Int) ? typeof(int) : (type == JT.Lng) ? typeof(long) : typeof(double);
+                Type clr = (type == JT.Int) ? typeof(int) : (type == JT.Lng) ? typeof(long) : (type == JT.Dbl) ? typeof(double) : typeof(object);
                 return new JitLoopSlot {
                     Type = type,
                     Variable = Ast.Parameter(clr, local.Name),
@@ -166,8 +168,9 @@ namespace IronRuby.Runtime.Jit {
             }
 
             List<JitLoopSlot> slots;
-            bool canDeopt;
-            MSA.Expression body = JitCompiler.TryCompileLoop(loop, context, scopeDepth, bind, self, ivarProfile, out slots, out canDeopt);
+            bool canDeopt, writesIVars;
+            MSA.Expression body = JitCompiler.TryCompileLoop(loop, context, scopeDepth, bind, self, ivarProfile,
+                out slots, out canDeopt, out writesIVars);
             if (body == null || slots.Count == 0) {
                 if (OsrLoopSite.Verbose) { Console.Error.WriteLine("[osr]   emitter gave up (body={0} slots={1})", body != null, slots == null ? -1 : slots.Count); }
                 return null;
@@ -199,6 +202,14 @@ namespace IronRuby.Runtime.Jit {
                 Ast.Return(exit, Ast.Call(JitRuntime.M("OsrGuardFailed"), Ast.Constant("method version")))
             ));
 
+            // A body that writes instance variables runs only on a self the writes cannot fail on.
+            if (writesIVars) {
+                prologue.Add(Ast.IfThen(
+                    Ast.Not(Ast.Call(JitRuntime.M("CanWriteIVars"), self)),
+                    Ast.Return(exit, Ast.Call(JitRuntime.M("OsrGuardFailed"), Ast.Constant("self takes no instance variable writes")))
+                ));
+            }
+
             var storeCurrent = new List<MSA.Expression>();
             var storeSnapshot = new List<MSA.Expression>();
             foreach (var slot in slots) {
@@ -211,12 +222,13 @@ namespace IronRuby.Runtime.Jit {
                 // or an Int64, since both are the same Ruby Integer and only the magnitude says
                 // which one a given value is.
                 bool isLong = (slot.Type == JT.Lng);
+                bool isObject = (slot.Type == JT.Obj);
                 MSA.Expression holds = isLong
                     ? Ast.Call(JitRuntime.M("IsIntegral"), probe)
-                    : (MSA.Expression)Ast.TypeIs(probe, clr);
+                    : isObject ? Ast.Constant(true) : (MSA.Expression)Ast.TypeIs(probe, clr);
                 MSA.Expression read = isLong
                     ? Ast.Call(JitRuntime.M("ToLong"), probe)
-                    : (MSA.Expression)Ast.Unbox(probe, clr);
+                    : isObject ? probe : (MSA.Expression)Ast.Unbox(probe, clr);
 
                 MSA.Expression store = Ast.Assign(slot.Accessor, Box(slot.Variable, isLong));
                 MSA.Expression storeSnap = Ast.Assign(slot.Accessor, Box(slot.Snapshot, isLong));
@@ -254,8 +266,17 @@ namespace IronRuby.Runtime.Jit {
 
             if (canDeopt) {
                 storeSnapshot.Add(Ast.Constant(OsrLoopSite.Retry, typeof(object)));
-                run = Ast.TryCatch(run,
-                    Ast.Catch(typeof(JitDeoptException), Ast.Block(typeof(object), storeSnapshot.ToArray())));
+                var handlers = new List<MSA.CatchBlock>();
+                handlers.Add(Ast.Catch(typeof(JitDeoptException), Ast.Block(typeof(object), storeSnapshot.ToArray())));
+                if (writesIVars) {
+                    // An instance variable write raising after all (another thread froze self):
+                    // the locals go home as they are, exactly what the generic loop would have
+                    // left in the tuples at that point, and the exception goes on.
+                    var storeAndRethrow = new List<MSA.Expression>(storeCurrent);
+                    storeAndRethrow.Add(Ast.Rethrow(typeof(object)));
+                    handlers.Add(Ast.Catch(typeof(Exception), Ast.Block(typeof(object), storeAndRethrow)));
+                }
+                run = Ast.TryCatch(run, handlers.ToArray());
             }
 
             prologue.Add(run);

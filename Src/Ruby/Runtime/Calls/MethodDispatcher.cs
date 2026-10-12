@@ -145,12 +145,28 @@ namespace IronRuby.Runtime.Calls {
         }
         
         public object Invoke<TScope>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self) {
-            IRubyObject obj = self as IRubyObject;
-            if (obj != null && obj.ImmediateClass.Version.Method == Version) {
-                return RubyOps.ReadInstanceVariable(obj.ImmediateClass.Context, obj, Site);
+            // A Ruby object: its class and its variables without an interface call.
+            var robj = self as RubyObject;
+            if (robj != null) {
+                if (robj.ImmediateClass.Version.Method == Version) {
+                    var data = robj._instanceData;
+                    if (data == null) {
+                        return null;
+                    }
+                    object[] slots = data._ivars;
+                    var entry = Site.Cache;
+                    if (RubyInstanceData.ShapeOf(slots) == entry.Shape) {
+                        return RubyInstanceData.GetSlot(slots, entry.Index);
+                    }
+                    return data.GetInstanceVariable(Site);
+                }
             } else {
-                return ((CallSite<Func<CallSite, TScope, object, object>>)callSite).Update(callSite, scope, self);
+                IRubyObject obj = self as IRubyObject;
+                if (obj != null && obj.ImmediateClass.Version.Method == Version) {
+                    return RubyOps.ReadInstanceVariable(obj.ImmediateClass.Context, obj, Site);
+                }
             }
+            return ((CallSite<Func<CallSite, TScope, object, object>>)callSite).Update(callSite, scope, self);
         }
     }
 
@@ -168,12 +184,25 @@ namespace IronRuby.Runtime.Calls {
         }
 
         public object Invoke<TScope>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self, T0 arg0) {
-            IRubyObject obj = self as IRubyObject;
-            if (obj != null && obj.ImmediateClass.Version.Method == Version) {
-                return RubyOps.WriteInstanceVariable(obj.ImmediateClass.Context, obj, (object)arg0, Site);
+            // A Ruby object: its class without an interface call, and the cached store inline.
+            var robj = self as RubyObject;
+            if (robj != null) {
+                RubyClass cls = robj.ImmediateClass;
+                if (cls.Version.Method == Version) {
+                    object value = arg0;
+                    var data = robj._instanceData;
+                    if (data != null && !data._frozen && data.TrySetCached(Site.Cache, value, robj)) {
+                        return value;
+                    }
+                    return RubyOps.WriteInstanceVariable(cls.Context, robj, value, Site);
+                }
             } else {
-                return ((CallSite<Func<CallSite, TScope, object, T0, object>>)callSite).Update(callSite, scope, self, arg0);
+                IRubyObject obj = self as IRubyObject;
+                if (obj != null && obj.ImmediateClass.Version.Method == Version) {
+                    return RubyOps.WriteInstanceVariable(obj.ImmediateClass.Context, obj, (object)arg0, Site);
+                }
             }
+            return ((CallSite<Func<CallSite, TScope, object, T0, object>>)callSite).Update(callSite, scope, self, arg0);
         }
     }
 }
