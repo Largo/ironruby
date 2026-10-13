@@ -258,7 +258,13 @@ namespace IronRuby.Compiler.Ast {
                 : gen.AddReturnTarget(body);
 
             if (reuseScope) {
-                body = Methods.LeaveReusableBlockScope.OpCall(AstUtils.Convert(body, typeof(object)), scopeVariable);
+                // the body stays in statement position: as a call argument it would have to be spilled
+                var result = scope.DefineHiddenVariable("#result", typeof(object));
+                body = Ast.Block(
+                    Ast.Assign(result, AstUtils.Convert(body, typeof(object))),
+                    Methods.LeaveReusableBlockScope.OpCall(scopeVariable),
+                    result
+                );
             }
 
             body = scope.CreateScope(

@@ -299,11 +299,10 @@ namespace IronRuby.Runtime {
         /// An exception leaving the body skips this, and the scope is simply not reused.
         /// </summary>
         [Emitted]
-        public static object LeaveReusableBlockScope(object result, RubyBlockScope/*!*/ scope) {
+        public static void LeaveReusableBlockScope(RubyBlockScope/*!*/ scope) {
             if (!scope.IsCaptured) {
                 scope.BlockFlowControl.ReusableScope = scope;
             }
-            return result;
         }
 
         [Emitted]
