@@ -271,7 +271,7 @@ namespace IronRuby.Runtime {
 
             RubyUtils.SafePoint();
 
-            // (nor is one that something captured after its call had returned)
+            // (a scope that something captured after its call had returned is not reused either)
             var scope = blockParam.ReusableScope;
             if (scope != null && !scope.IsCaptured) {
                 blockParam.ReusableScope = null;
@@ -315,7 +315,7 @@ namespace IronRuby.Runtime {
             return (scope != null && IsReusableBlockScope(scope)) ? scope.Locals : null;
         }
 
-        // Out of line: the thread-static read is slow once inlined into a dynamic method.
+        // Out of line: the path of a scope kept on the proc, not the BlockParam's own.
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool IsReusableBlockScope(RubyBlockScope/*!*/ scope) {
             return scope.OwnerThreadId == Environment.CurrentManagedThreadId && !scope.IsCaptured;
