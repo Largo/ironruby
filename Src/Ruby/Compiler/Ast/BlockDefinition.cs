@@ -249,18 +249,28 @@ namespace IronRuby.Compiler.Ast {
                 Ast.Empty()
             );
 
+            // A body that needs its scope but defines no closure over it can reuse the scope of the
+            // previous call of the block, unless something captured that (see RubyScope.IsCaptured).
+            bool reuseScope = lazyScope == null && !hasNestedReturn && !gen.TraceEnabled && !gen.CompilerOptions.IsEval;
+
+            body = gen.Traceable
+                ? new TraceReturnExpression(lazyScope ?? scopeVariable, gen.AddReturnTarget(body), TraceEvents.BReturn | TraceEvents.Return, gen.SourcePath, Location.End.Line)
+                : gen.AddReturnTarget(body);
+
+            if (reuseScope) {
+                body = Methods.LeaveReusableBlockScope.OpCall(AstUtils.Convert(body, typeof(object)), scopeVariable);
+            }
+
             body = scope.CreateScope(
                 scopeVariable,
-                (lazyScope != null ? Methods.CreateBlockScopeIfTraced : Methods.CreateBlockScope).OpCall(new AstExpressions {
+                (lazyScope != null ? Methods.CreateBlockScopeIfTraced : reuseScope ? Methods.CreateReusableBlockScope : Methods.CreateBlockScope).OpCall(new AstExpressions {
                     scope.MakeLocalsStorage(),
                     scope.GetVariableNamesExpression(),
                     blockParameter, 
                     selfParameter,
                     EnterInterpretedFrameExpression.Instance
                 }),
-                gen.Traceable
-                    ? new TraceReturnExpression(lazyScope ?? scopeVariable, gen.AddReturnTarget(body), TraceEvents.BReturn | TraceEvents.Return, gen.SourcePath, Location.End.Line)
-                    : gen.AddReturnTarget(body)
+                body
             );
 
             gen.LeaveBlockDefinition();

@@ -115,6 +115,9 @@ namespace IronRuby.Runtime {
         private RuntimeFlowControl _targetFrame;
         private ProcKind _sourceProcKind;
 
+        // The scope of the last call of the block that nothing captured, for the next call to reuse.
+        internal RubyBlockScope ReusableScope;
+
         internal BlockCallerKind CallerKind { get { return _callerKind; } }
 
         // True while a lambda called through Proc#call (or as a define_method body) is running, so

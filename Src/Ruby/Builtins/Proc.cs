@@ -120,6 +120,7 @@ namespace IronRuby.Builtins {
             _self = self;
             _scope = scope;
             _dispatcher = dispatcher;
+            scope.MarkCaptured();
         }
 
         protected Proc(Proc/*!*/ proc)

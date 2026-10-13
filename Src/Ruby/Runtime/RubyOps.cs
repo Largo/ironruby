@@ -256,6 +256,45 @@ namespace IronRuby.Runtime {
             return null;
         }
 
+        /// <summary>
+        /// The entry of a block whose body needs its scope but does not define a closure over it: the
+        /// scope of the previous call through the same BlockParam is reused, unless something captured
+        /// it (see RubyScope.IsCaptured). <see cref="LeaveReusableBlockScope"/> hands it back.
+        /// </summary>
+        [Emitted]
+        public static RubyBlockScope/*!*/ CreateReusableBlockScope(MutableTuple locals, string[] variableNames,
+            BlockParam/*!*/ blockParam, object selfObject, InterpretedFrame interpretedFrame) {
+
+            RubyUtils.SafePoint();
+
+            var scope = blockParam.ReusableScope;
+            if (scope != null) {
+                // taken while the body runs: a nested call through the same BlockParam makes its own
+                blockParam.ReusableScope = null;
+                scope.Reinitialize(locals, selfObject, interpretedFrame);
+            } else {
+                scope = new RubyBlockScope(locals, variableNames ?? ArrayUtils.EmptyStrings, blockParam, selfObject, interpretedFrame);
+            }
+
+            if ((TracePoint.ActiveEvents & (int)(TraceEvents.BCall | TraceEvents.Call)) != 0) {
+                scope.MarkCaptured();
+                TracePoint.OnBlockCall(scope);
+            }
+            return scope;
+        }
+
+        /// <summary>
+        /// The normal exit of a block that made its scope by <see cref="CreateReusableBlockScope"/>.
+        /// An exception leaving the body skips this, and the scope is simply not reused.
+        /// </summary>
+        [Emitted]
+        public static object LeaveReusableBlockScope(object result, RubyBlockScope/*!*/ scope) {
+            if (!scope.IsCaptured) {
+                scope.BlockFlowControl.ReusableScope = scope;
+            }
+            return result;
+        }
+
         [Emitted]
         public static RubyBlockScope/*!*/ CreateBlockScopeLazy(MutableTuple locals, string[] variableNames,
             BlockParam/*!*/ blockParam, object selfObject, InterpretedFrame interpretedFrame) {
