@@ -267,8 +267,9 @@ namespace IronRuby.Runtime {
 
             RubyUtils.SafePoint();
 
+            // (nor is one that something captured after its call had returned)
             var scope = blockParam.ReusableScope;
-            if (scope != null) {
+            if (scope != null && !scope.IsCaptured) {
                 // taken while the body runs: a nested call through the same BlockParam makes its own
                 blockParam.ReusableScope = null;
                 scope.Reinitialize(locals, selfObject, interpretedFrame);

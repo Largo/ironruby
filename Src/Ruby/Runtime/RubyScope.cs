@@ -240,7 +240,6 @@ namespace IronRuby.Runtime {
 
         // The per-call state of a scope reused for another call of its block, as a new scope has it.
         internal void ResetForReuse(MutableTuple locals, object selfObject, InterpretedFrame interpretedFrame) {
-            Debug.Assert(!IsCaptured);
             _activeFlowControlScope = _parent.FlowControlScope;
             InLoop = false;
             InRescue = false;
