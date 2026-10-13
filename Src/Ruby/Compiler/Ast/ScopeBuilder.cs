@@ -219,6 +219,28 @@ namespace IronRuby.Compiler.Ast {
             return result;
         }
 
+        /// <summary>
+        /// The locals of a block that reuses its scope (see RubyOps.CreateReusableBlockScope): the tuple
+        /// of the scope to be reused, cleared, rather than a new one.
+        /// </summary>
+        public MSA.Expression/*!*/ MakeReusableLocalsStorage(MSA.Expression/*!*/ blockParameter) {
+            int count = LiftedVisibleVariableCount;
+            if (count == 0 || count > 8 || _parameters != null) {
+                return MakeLocalsStorage();
+            }
+
+            var result = new AstExpressions(count + 2);
+            result.Add(Ast.Assign(_localsTuple, Ast.Coalesce(
+                Ast.TypeAs(Methods.TakeReusableLocals.OpCall(blockParameter), _localsTuple.Type),
+                Ast.New(_localsTuple.Type)
+            )));
+            for (int i = 0; i < count; i++) {
+                result.Add(Ast.Assign(GetVariableAccessor(_localsTuple, i), AstUtils.Constant(null)));
+            }
+            result.Add(_localsTuple);
+            return Ast.Block(result);
+        }
+
         public MSA.Expression/*!*/ GetVariableNamesExpression() {
             if (LiftedVisibleVariableCount == 0) {
                 return Ast.Constant(null, typeof(string[]));

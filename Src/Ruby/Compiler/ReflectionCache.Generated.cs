@@ -426,6 +426,8 @@ namespace IronRuby.Compiler {
         private static MethodInfo _LeaveLoop;
         public static MethodInfo/*!*/ LeaveReusableBlockScope { get { return _LeaveReusableBlockScope ?? (_LeaveReusableBlockScope = CallInstruction.CacheFunc<System.Object, IronRuby.Runtime.RubyBlockScope, System.Object>(RubyOps.LeaveReusableBlockScope)); } }
         private static MethodInfo _LeaveReusableBlockScope;
+        public static MethodInfo/*!*/ TakeReusableLocals { get { return _TakeReusableLocals ?? (_TakeReusableLocals = CallInstruction.CacheFunc<IronRuby.Runtime.BlockParam, Microsoft.Scripting.MutableTuple>(RubyOps.TakeReusableLocals)); } }
+        private static MethodInfo _TakeReusableLocals;
         public static MethodInfo/*!*/ LeaveMethodFrame { get { return _LeaveMethodFrame ?? (_LeaveMethodFrame = CallInstruction.CacheAction<IronRuby.Runtime.RuntimeFlowControl>(RubyOps.LeaveMethodFrame)); } }
         private static MethodInfo _LeaveMethodFrame;
         public static MethodInfo/*!*/ LeaveProcCall { get { return _LeaveProcCall ?? (_LeaveProcCall = CallInstruction.CacheAction<IronRuby.Runtime.BlockParam>(RubyOps.LeaveProcCall)); } }

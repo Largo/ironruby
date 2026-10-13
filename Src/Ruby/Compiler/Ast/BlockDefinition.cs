@@ -264,7 +264,7 @@ namespace IronRuby.Compiler.Ast {
             body = scope.CreateScope(
                 scopeVariable,
                 (lazyScope != null ? Methods.CreateBlockScopeIfTraced : reuseScope ? Methods.CreateReusableBlockScope : Methods.CreateBlockScope).OpCall(new AstExpressions {
-                    scope.MakeLocalsStorage(),
+                    reuseScope ? scope.MakeReusableLocalsStorage(blockParameter) : scope.MakeLocalsStorage(),
                     scope.GetVariableNamesExpression(),
                     blockParameter, 
                     selfParameter,

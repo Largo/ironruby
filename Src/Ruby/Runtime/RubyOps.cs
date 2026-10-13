@@ -285,6 +285,16 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
+        /// The locals tuple of the scope <see cref="CreateReusableBlockScope"/> is about to reuse, for the
+        /// block to clear and keep instead of allocating another; null if there is no such scope.
+        /// </summary>
+        [Emitted]
+        public static MutableTuple TakeReusableLocals(BlockParam/*!*/ blockParam) {
+            var scope = blockParam.ReusableScope;
+            return (scope != null && !scope.IsCaptured) ? scope.Locals : null;
+        }
+
+        /// <summary>
         /// The normal exit of a block that made its scope by <see cref="CreateReusableBlockScope"/>.
         /// An exception leaving the body skips this, and the scope is simply not reused.
         /// </summary>

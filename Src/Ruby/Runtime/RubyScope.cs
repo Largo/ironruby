@@ -96,7 +96,8 @@ namespace IronRuby.Runtime {
         // not captured is reused for the next call of its block (see RubyOps.CreateReusableBlockScope).
         internal bool IsCaptured;
 
-        internal void MarkCaptured() {
+        // Libraries call this for a scope they keep after returning.
+        public void MarkCaptured() {
             if (!IsCaptured) {
                 IsCaptured = true;
             }
