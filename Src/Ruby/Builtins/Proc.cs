@@ -123,6 +123,10 @@ namespace IronRuby.Builtins {
             scope.MarkCaptured();
         }
 
+        // The scope of a finished call of this proc that nothing captured, for the next call on the
+        // same thread to reuse (see RubyOps.CreateReusableBlockScope).
+        internal RubyBlockScope ReusableScope;
+
         protected Proc(Proc/*!*/ proc)
             : this(proc.Kind, proc.Self, proc.LocalScope, proc.Dispatcher) {
             Converter = proc.Converter;

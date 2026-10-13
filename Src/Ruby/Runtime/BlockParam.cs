@@ -115,8 +115,10 @@ namespace IronRuby.Runtime {
         private RuntimeFlowControl _targetFrame;
         private ProcKind _sourceProcKind;
 
-        // The scope of the last call of the block that nothing captured, for the next call to reuse.
+        // The scope of the last call of the block that nothing captured, for the next call through
+        // this BlockParam to reuse; one made for a single call leaves it on the proc instead.
         internal RubyBlockScope ReusableScope;
+        internal bool IsSingleCall;
 
         internal BlockCallerKind CallerKind { get { return _callerKind; } }
 
@@ -323,7 +325,7 @@ namespace IronRuby.Runtime {
         [Emitted]
         public static BlockParam/*!*/ CreateBfcForYield(Proc proc) {
             if (proc != null) {
-                return new BlockParam(proc, BlockCallerKind.Yield);
+                return new BlockParam(proc, BlockCallerKind.Yield) { IsSingleCall = true };
             } else {
                 throw RubyExceptions.NoBlockGiven();
             }
@@ -339,6 +341,7 @@ namespace IronRuby.Runtime {
         public static BlockParam/*!*/ ReuseBfcForYield(BlockParam previous, Proc proc) {
             if (previous != null && previous.Proc == proc) {
                 previous.SetFlowControl(BlockReturnReason.Undefined, null, ProcKind.Block);
+                previous.IsSingleCall = false;
                 return previous;
             }
             return CreateBfcForYield(proc);
@@ -347,7 +350,7 @@ namespace IronRuby.Runtime {
         [Emitted]
         public static BlockParam/*!*/ CreateBfcForProcCall(Proc/*!*/ proc) {
             Assert.NotNull(proc);
-            return new BlockParam(proc, BlockCallerKind.Call) { IsActiveLambdaCall = proc.Kind == ProcKind.Lambda };
+            return new BlockParam(proc, BlockCallerKind.Call) { IsActiveLambdaCall = proc.Kind == ProcKind.Lambda, IsSingleCall = true };
         }
         
         [Emitted]

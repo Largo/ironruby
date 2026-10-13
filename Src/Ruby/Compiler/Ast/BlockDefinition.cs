@@ -260,9 +260,14 @@ namespace IronRuby.Compiler.Ast {
             if (reuseScope) {
                 // the body stays in statement position: as a call argument it would have to be spilled
                 var result = scope.DefineHiddenVariable("#result", typeof(object));
+                bool keepLocals = scope.HasReusableLocals;
+                MSA.Expression leave = Methods.LeaveReusableBlockScope.OpCall(scopeVariable, AstUtils.Constant(keepLocals));
+                if (keepLocals) {
+                    leave = Ast.IfThen(leave, scope.MakeClearLocals());
+                }
                 body = Ast.Block(
                     Ast.Assign(result, AstUtils.Convert(body, typeof(object))),
-                    Methods.LeaveReusableBlockScope.OpCall(scopeVariable),
+                    leave,
                     result
                 );
             }

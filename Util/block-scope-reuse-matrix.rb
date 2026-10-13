@@ -278,3 +278,74 @@ def locals_part
   p r
 end
 locals_part
+
+# one proc called through many BlockParams: the scope is kept on the proc, for its thread
+class ReuseD
+  define_method(:dbl) { |x| y = x * 2; y + (z ||= 0) }
+  define_method(:bnd) { |x| y = x * 3; binding }
+end
+class ReuseE
+  include Enumerable
+  def initialize(a); @a = a; end
+  def each; @a.each { |x| yield x }; self; end
+end
+
+def proc_part
+  # one proc, called through many BlockParams
+  pr = proc { |x| y = x * 2; Thread.pass if x % 97 == 0; y + 1 }
+  p 4.times.map { |t| Thread.new { s = 0; 20000.times { |i| s += pr.call(i + t) }; s } }.map(&:value)
+
+  fact = proc { |n| n <= 1 ? 1 : n * fact.call(n - 1) }
+  p fact.call(25)
+
+  d = ReuseD.new
+  p (1..5).map { |i| d.dbl(i) }
+  bs = (1..3).map { |i| d.bnd(i) }
+  p bs.map { |b| b.local_variable_get(:y) }
+
+  l = ->(x) { t = x.to_s; t * 2 }
+  p (1..3).map { |i| l.(i) }, (1..3).map(&l)
+
+  pr = proc { |k| to_s + k.to_s }
+  p [1, 2, 3].map { |i| i.instance_exec(i * 10, &pr) }
+
+  $bs = []
+  pr2 = proc { |n| v = n * 7; $bs << binding if n.odd?; pr2.call(n - 1) if n > 0; v }
+  p pr2.call(4), $bs.map { |b| b.local_variable_get(:v) }
+
+  pr3 = proc { |x| a = x; Fiber.yield a if x == 1; a * 10 }
+  f = Fiber.new { pr3.call(1) }
+  p f.resume
+  p pr3.call(2), pr3.call(3)
+  p f.resume
+
+  e = ReuseE.new([3, 1, 2])
+  p e.map { |x| x * 2 }, e.select { |x| x.odd? }, e.sort_by { |x| -x }, e.inject { |s, x| s + x }
+  r = []
+  e.each { |x| w = (w || 0) + x; r << w }
+  p r
+  p e.each_slice(2).map { |a| a.sum }
+
+  # a proc whose call raises: its scope is not kept, the next call works
+  pr4 = proc { |x| q = x.to_s; raise "boom" if x == 2; q * 2 }
+  p [1, 2, 3].map { |i| begin; pr4.call(i); rescue => ex; ex.message; end }
+
+  # break / next out of a proc-called block
+  p [1, 2, 3, 4].each { |x| y = x * 2; break y if x == 3 }
+  pr5 = proc { |x| next x * 100 if x.even?; x.to_s }
+  p (1..4).map { |i| pr5.call(i) }
+
+  # same proc used as block of different methods
+  blk = proc { |x| x.to_s * 2 }
+  p [1, 2].map(&blk), { a: 1 }.map(&blk), (1..2).each_with_object([]) { |x, acc| acc << blk.call(x) }
+
+  # lambda with nested return
+  lr = ->(x) { [1, 2].each { |y| return y * x if y == 2 }; :none }
+  p lr.(5), lr.(6)
+
+  # a proc that captures its scope only on some calls
+  $keep = []
+  pk = proc { |x| zz = x * 9; $keep << binding if x == 2; zz }
+  p (1..4).map { |i| pk.call(i) }, $keep.map { |b| b.local_variable_get(:zz) }
+end
+proc_part

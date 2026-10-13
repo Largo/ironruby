@@ -220,24 +220,34 @@ namespace IronRuby.Compiler.Ast {
         }
 
         /// <summary>
-        /// The locals of a block that reuses its scope (see RubyOps.CreateReusableBlockScope): the tuple
-        /// of the scope to be reused, cleared, rather than a new one.
+        /// Whether a block that reuses its scope (see RubyOps.CreateReusableBlockScope) reuses the
+        /// scope's locals tuple too: one of up to 8 locals, cleared when the call finishes.
         /// </summary>
+        internal bool HasReusableLocals {
+            get {
+                int count = LiftedVisibleVariableCount;
+                return count > 0 && count <= 8 && _parameters == null;
+            }
+        }
+
         public MSA.Expression/*!*/ MakeReusableLocalsStorage(MSA.Expression/*!*/ blockParameter) {
-            int count = LiftedVisibleVariableCount;
-            if (count == 0 || count > 8 || _parameters != null) {
+            if (!HasReusableLocals) {
                 return MakeLocalsStorage();
             }
-
-            var result = new AstExpressions(count + 2);
-            result.Add(Ast.Assign(_localsTuple, Ast.Coalesce(
+            return Ast.Assign(_localsTuple, Ast.Coalesce(
                 Ast.TypeAs(Methods.TakeReusableLocals.OpCall(blockParameter), _localsTuple.Type),
                 Ast.New(_localsTuple.Type)
-            )));
+            ));
+        }
+
+        public MSA.Expression/*!*/ MakeClearLocals() {
+            Debug.Assert(HasReusableLocals);
+            int count = LiftedVisibleVariableCount;
+            var result = new AstExpressions(count + 1);
             for (int i = 0; i < count; i++) {
                 result.Add(Ast.Assign(GetVariableAccessor(_localsTuple, i), AstUtils.Constant(null)));
             }
-            result.Add(_localsTuple);
+            result.Add(AstUtils.Empty());
             return Ast.Block(result);
         }
 

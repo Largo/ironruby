@@ -258,8 +258,12 @@ namespace IronRuby.Runtime {
 
         /// <summary>
         /// The entry of a block whose body needs its scope but does not define a closure over it: the
-        /// scope of the previous call through the same BlockParam is reused, unless something captured
-        /// it (see RubyScope.IsCaptured). <see cref="LeaveReusableBlockScope"/> hands it back.
+        /// scope a finished call left on the BlockParam (each, map, times, a yield in a loop) or, for
+        /// a BlockParam of a single call (Proc#call, a plain yield), on the proc is reused, unless
+        /// something captured it (see RubyScope.IsCaptured). <see cref="LeaveReusableBlockScope"/>
+        /// hands it back. Only the thread that made a scope takes it off a proc, so a proc called on
+        /// several threads needs no lock; a scope is taken while its call runs, and a nested call
+        /// of the same block makes its own.
         /// </summary>
         [Emitted]
         public static RubyBlockScope/*!*/ CreateReusableBlockScope(MutableTuple locals, string[] variableNames,
@@ -270,11 +274,24 @@ namespace IronRuby.Runtime {
             // (nor is one that something captured after its call had returned)
             var scope = blockParam.ReusableScope;
             if (scope != null && !scope.IsCaptured) {
-                // taken while the body runs: a nested call through the same BlockParam makes its own
                 blockParam.ReusableScope = null;
-                scope.Reinitialize(locals, selfObject, interpretedFrame);
+            } else {
+                // The block passes the locals TakeReusableLocals found on the proc's scope - which it
+                // checked just now - or a tuple of its own; one without a reusable tuple, null or a new one.
+                var proc = blockParam.Proc;
+                scope = proc.ReusableScope;
+                if (scope != null && (locals != null && scope.Locals == locals || IsReusableBlockScope(scope))) {
+                    proc.ReusableScope = null;
+                } else {
+                    scope = null;
+                }
+            }
+
+            if (scope != null) {
+                scope.Reinitialize(locals, blockParam, selfObject, interpretedFrame);
             } else {
                 scope = new RubyBlockScope(locals, variableNames ?? ArrayUtils.EmptyStrings, blockParam, selfObject, interpretedFrame);
+                scope.OwnerThreadId = Environment.CurrentManagedThreadId;
             }
 
             if ((TracePoint.ActiveEvents & (int)(TraceEvents.BCall | TraceEvents.Call)) != 0) {
@@ -291,18 +308,37 @@ namespace IronRuby.Runtime {
         [Emitted]
         public static MutableTuple TakeReusableLocals(BlockParam/*!*/ blockParam) {
             var scope = blockParam.ReusableScope;
-            return (scope != null && !scope.IsCaptured) ? scope.Locals : null;
+            if (scope != null && !scope.IsCaptured) {
+                return scope.Locals;
+            }
+            scope = blockParam.Proc.ReusableScope;
+            return (scope != null && IsReusableBlockScope(scope)) ? scope.Locals : null;
+        }
+
+        // Out of line: the thread-static read is slow once inlined into a dynamic method.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsReusableBlockScope(RubyBlockScope/*!*/ scope) {
+            return scope.OwnerThreadId == Environment.CurrentManagedThreadId && !scope.IsCaptured;
         }
 
         /// <summary>
         /// The normal exit of a block that made its scope by <see cref="CreateReusableBlockScope"/>.
-        /// An exception leaving the body skips this, and the scope is simply not reused.
+        /// An exception leaving the body skips this, and the scope is simply not reused. True if the
+        /// scope was kept, with its locals tuple when <paramref name="keepLocals"/>: the block then
+        /// clears the tuple, so that the next call finds its locals nil.
         /// </summary>
         [Emitted]
-        public static void LeaveReusableBlockScope(RubyBlockScope/*!*/ scope) {
-            if (!scope.IsCaptured) {
-                scope.BlockFlowControl.ReusableScope = scope;
+        public static bool LeaveReusableBlockScope(RubyBlockScope/*!*/ scope, bool keepLocals) {
+            if (scope.IsCaptured) {
+                return false;
             }
+            var blockParam = scope.BlockFlowControl;
+            if (blockParam.IsSingleCall) {
+                scope.Release(keepLocals);
+            } else {
+                blockParam.ReusableScope = scope;
+            }
+            return true;
         }
 
         [Emitted]
