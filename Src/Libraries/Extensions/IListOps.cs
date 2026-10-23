@@ -1201,7 +1201,7 @@ namespace IronRuby.Builtins {
             return new Enumerator(self, "each_index");
         }
         
-        [RubyMethod("each_index")]
+        [RubyMethod("each_index"), YieldsOnly]
         public static object EachIndex([NotNull]BlockParam/*!*/ block, IList/*!*/ self) {
             int i = 0;
             while (i < self.Count) {
@@ -1996,7 +1996,7 @@ namespace IronRuby.Builtins {
             return result;
         }
 
-        [RubyMethod("count")]
+        [RubyMethod("count"), YieldsOnly]
         public static object Count([NotNull]BlockParam/*!*/ block, IList/*!*/ self) {
             int result = 0;
             // The size is re-read every step, so a block that appends keeps being called.

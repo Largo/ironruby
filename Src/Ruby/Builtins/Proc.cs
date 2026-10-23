@@ -174,11 +174,11 @@ namespace IronRuby.Builtins {
         /// <summary>
         /// Takes this proc, the recycled literal block of its dispatcher, as the value of another evaluation of the
         /// literal, if the current thread is the one that recycled it; false otherwise. A thread only ever takes
-        /// a proc it gave back itself, and does so once (clearing the slot), so no two evaluations share one;
-        /// another thread's racing write to the slot can at worst be lost.
+        /// a proc it gave back itself, and does so once (clearing the slot and the owner), so no two evaluations
+        /// share one; another thread's racing write to the slot can at worst be lost.
         /// </summary>
         internal bool TryReuseRecycled(object self, RubyScope/*!*/ scope) {
-            if (_recycledOn != Environment.CurrentManagedThreadId || _dispatcher._spareLiteral != this) {
+            if (_recycledOn != Environment.CurrentManagedThreadId) {
                 return false;
             }
             _dispatcher._spareLiteral = null;

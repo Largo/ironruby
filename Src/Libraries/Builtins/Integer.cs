@@ -592,7 +592,7 @@ namespace IronRuby.Builtins {
         /// <remarks>
         /// Since both self and other are Fixnum then this algorithm doesn't need to worry about overflowing into Bignum.
         /// </remarks>
-        [RubyMethod("upto")]
+        [RubyMethod("upto"), YieldsOnly]
         public static object UpTo(BlockParam block, int self, int other) {
             return (block != null) ? UpToImpl(block, self, other) : new Enumerator(self, "upto", other);
         }
@@ -671,7 +671,7 @@ namespace IronRuby.Builtins {
         /// <remarks>
         /// Since both self and other are Fixnum then this algorithm doesn't need to worry about overflowing into Bignum.
         /// </remarks>
-        [RubyMethod("downto")]
+        [RubyMethod("downto"), YieldsOnly]
         public static object DownTo(BlockParam block, int self, int other) {
             return (block != null) ? DownToImpl(block, self, other) : new Enumerator(self, "downto", other);
         }
