@@ -45,6 +45,10 @@ namespace IronRuby.Compiler.Ast {
             get { return _isKeywordArguments; }
         }
 
+        // The default of a hidden keyword parameter - "no keywords passed" - which no Ruby code can
+        // see: it evaluates to one shared frozen empty keyword Hash (RubyContext.EmptyKeywordArguments).
+        public bool IsNoKeywordsDefault { get; set; }
+
         public HashConstructor(Maplet/*!*/[]/*!*/ maplets, SourceSpan location)
             : this(maplets, false, location) {
         }
@@ -57,6 +61,9 @@ namespace IronRuby.Compiler.Ast {
         }
 
         internal override MSA.Expression/*!*/ TransformRead(AstGenerator/*!*/ gen) {
+            if (IsNoKeywordsDefault && _isKeywordArguments && _maplets.Length == 0) {
+                return Methods.GetEmptyKeywordArguments.OpCall(gen.CurrentScopeVariable);
+            }
             if (_isKeywordArguments && _maplets.Length <= 3 && HasSymbolLiteralKeys()) {
                 return TransformKeywordArguments(gen);
             }

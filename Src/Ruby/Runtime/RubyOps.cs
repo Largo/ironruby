@@ -1808,6 +1808,12 @@ namespace IronRuby.Runtime {
             return result;
         }
 
+        /// <summary>The default of the hidden keyword parameter (see RubyContext.EmptyKeywordArguments).</summary>
+        [Emitted]
+        public static Hash/*!*/ GetEmptyKeywordArguments(RubyScope/*!*/ scope) {
+            return scope.RubyContext.EmptyKeywordArguments;
+        }
+
         [Emitted]
         public static Hash/*!*/ MakeKeywordArgumentsHash0(RubyScope/*!*/ scope) {
             var result = MakeHash0(scope);

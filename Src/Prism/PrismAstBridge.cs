@@ -2413,7 +2413,7 @@ namespace IronRuby.Prism {
             var kwVar = CurrentScope.AddVariable("?kw?", span);
             // The default stands for "the caller passed no keywords", so it is marked as keyword
             // arguments itself - that is what tells it apart from a Hash passed positionally.
-            optional.Add(new SimpleAssignmentExpression(kwVar, new HashConstructor(new Maplet[0], true, span), null, span));
+            optional.Add(new SimpleAssignmentExpression(kwVar, NoKeywordsDefault(span), null, span));
 
             var prologue = new Statements();
             // blocks and lambdas pass nil for parameters the caller omitted, so the
@@ -2422,7 +2422,7 @@ namespace IronRuby.Prism {
             // positionally - `m(nil)' - which the separation check below has to refuse.
             if (!isMethod) {
                 prologue.Add(new SimpleAssignmentExpression(kwVar,
-                    new HashConstructor(new Maplet[0], true, span), "||", span));
+                    NoKeywordsDefault(span), "||", span));
             }
 
             if (strict) {
@@ -2435,6 +2435,14 @@ namespace IronRuby.Prism {
                 prologue.Add(statement);
             }
             return prologue;
+        }
+
+        /// <summary>
+        /// The value of the hidden keyword parameter `?kw?' when the call passed no keywords. Only the
+        /// prologue reads that parameter, so every such call can share one frozen empty keyword Hash.
+        /// </summary>
+        private static HashConstructor/*!*/ NoKeywordsDefault(SourceSpan span) {
+            return new HashConstructor(new Maplet[0], true, span) { IsNoKeywordsDefault = true };
         }
 
         /// <summary>
@@ -2482,7 +2490,7 @@ namespace IronRuby.Prism {
         /// </summary>
         private Statements/*!*/ RefuseKeywords(List<SimpleAssignmentExpression>/*!*/ optional, List<LeftValue>/*!*/ mandatory, SourceSpan span) {
             var kwVar = CurrentScope.AddVariable("?kw?", span);
-            optional.Add(new SimpleAssignmentExpression(kwVar, new HashConstructor(new Maplet[0], true, span), null, span));
+            optional.Add(new SimpleAssignmentExpression(kwVar, NoKeywordsDefault(span), null, span));
 
             var prologue = new Statements();
             foreach (var check in KeywordSeparationChecks(kwVar, mandatory, false, span)) {

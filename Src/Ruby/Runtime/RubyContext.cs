@@ -540,6 +540,26 @@ namespace IronRuby.Runtime {
         }
         private EqualityComparer _equalityComparer;
 
+        /// <summary>
+        /// What the hidden keyword parameter of a method (or block) holds when the call passed no
+        /// keywords - one frozen empty keyword Hash rather than a new one on every such call. The
+        /// parameter is never visible to Ruby code and its prologue only reads it (a **rest copies
+        /// it), so sharing it is not observable; frozen, any write would raise rather than leak.
+        /// </summary>
+        internal Hash/*!*/ EmptyKeywordArguments {
+            get {
+                var result = _emptyKeywordArguments;
+                if (result == null) {
+                    result = new Hash(EqualityComparer, 0);
+                    result.IsKeywordArguments = true;
+                    result.Freeze();
+                    _emptyKeywordArguments = result;
+                }
+                return result;
+            }
+        }
+        private Hash _emptyKeywordArguments;
+
         public override Version LanguageVersion {
             get { return new Version(IronRuby.CurrentVersion.Major, IronRuby.CurrentVersion.Minor, IronRuby.CurrentVersion.Micro); }
         }
