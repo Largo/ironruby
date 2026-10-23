@@ -1154,13 +1154,23 @@ namespace IronRuby.Runtime.Jit {
             return true;
         }
 
+        // RequireBuiltin's answers so far in this compile. IsBuiltinMethod resolves the method and
+        // reads custom attributes, and a long arithmetic body asks the same few questions hundreds
+        // of times (ruby-bench's 30k_variables: most of the time it took to specialize).
+        private Dictionary<(JT, string), bool> _builtinAnswers;
+
         /// <summary>`op' called on a receiver of type t is the built-in method; bail out if not.</summary>
         private void RequireBuiltin(JT t, string/*!*/ op) {
-            bool ok = (t == JT.Bool)
-                ? IsBuiltinMethod(ClassOfType(t, true), op) && IsBuiltinMethod(ClassOfType(t, false), op)
-                : IsBuiltinMethod(ClassOfType(t, false), op);
-            // BasicObject#!= answers by calling ==.
-            if (ok && op == "!=") { RequireBuiltin(t, "=="); }
+            if (_builtinAnswers == null) { _builtinAnswers = new Dictionary<(JT, string), bool>(); }
+            bool ok;
+            if (!_builtinAnswers.TryGetValue((t, op), out ok)) {
+                ok = (t == JT.Bool)
+                    ? IsBuiltinMethod(ClassOfType(t, true), op) && IsBuiltinMethod(ClassOfType(t, false), op)
+                    : IsBuiltinMethod(ClassOfType(t, false), op);
+                // BasicObject#!= answers by calling ==.
+                if (ok && op == "!=") { RequireBuiltin(t, "=="); }
+                _builtinAnswers[(t, op)] = ok;
+            }
             if (!ok) { throw Bail("operator " + op + " on " + t + " is not the built-in one"); }
         }
 
