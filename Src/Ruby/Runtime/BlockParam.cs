@@ -401,8 +401,9 @@ namespace IronRuby.Runtime {
 
     /// <summary>
     /// The library method uses its block only to yield to it while it runs: it does not keep the
-    /// BlockParam or read its Proc, and does not hand either to other code. A literal block passed to
-    /// such a method can be reused by the next evaluation of the literal (see RubyOps.RecycleLiteralBlock).
+    /// BlockParam or its Proc (looking at the Proc's signature is fine), and does not hand either to
+    /// other code. A literal block passed to such a method can be reused by the next evaluation of the
+    /// literal (see RubyOps.RecycleLiteralBlock).
     /// </summary>
     [AttributeUsage(AttributeTargets.Method, AllowMultiple = false, Inherited = false)]
     public sealed class YieldsOnlyAttribute : Attribute {

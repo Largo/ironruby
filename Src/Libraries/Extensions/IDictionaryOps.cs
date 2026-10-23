@@ -248,7 +248,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("each")]
-        [RubyMethod("each_pair")]
+        [RubyMethod("each_pair"), YieldsOnly]
         public static object Each(RubyContext/*!*/ context, [NotNull]BlockParam/*!*/ block, IDictionary<object, object>/*!*/ self) {
             if (self.Count > 0) {
                 bool yieldPair = IsPairYieldOptimizable(block);
