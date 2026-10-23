@@ -232,7 +232,7 @@ namespace IronRuby.Runtime {
             RubyUtils.SafePoint();
 
             // the body may define closures over this scope, which nothing tracks (see RecycleLiteralBlock)
-            blockParam.MarkExposed();
+            blockParam.Proc.MarkExposed();
             var scope = new RubyBlockScope(locals, variableNames ?? ArrayUtils.EmptyStrings, blockParam, selfObject, interpretedFrame);
             if ((TracePoint.ActiveEvents & (int)(TraceEvents.BCall | TraceEvents.Call)) != 0) {
                 TracePoint.OnBlockCall(scope);
@@ -251,7 +251,7 @@ namespace IronRuby.Runtime {
 
             RubyUtils.SafePoint();
             if ((TracePoint.ActiveEvents & (int)(TraceEvents.BCall | TraceEvents.Call)) != 0) {
-                blockParam.MarkExposed();
+                blockParam.Proc.MarkExposed();
                 var scope = new RubyBlockScope(locals, variableNames ?? ArrayUtils.EmptyStrings, blockParam, selfObject, interpretedFrame);
                 TracePoint.OnBlockCall(scope);
                 return scope;
@@ -331,7 +331,7 @@ namespace IronRuby.Runtime {
         [Emitted]
         public static RubyBlockScope/*!*/ CreateBlockScopeLazy(MutableTuple locals, string[] variableNames,
             BlockParam/*!*/ blockParam, object selfObject, InterpretedFrame interpretedFrame) {
-            blockParam.MarkExposed();
+            blockParam.Proc.MarkExposed();
             return new RubyBlockScope(locals, variableNames ?? ArrayUtils.EmptyStrings, blockParam, selfObject, interpretedFrame);
         }
 
@@ -538,6 +538,11 @@ namespace IronRuby.Runtime {
 
         [Emitted]
         public static Proc InstantiateBlock(RubyScope/*!*/ scope, object self, BlockDispatcher/*!*/ dispatcher) {
+            // the proc keeps the scope it is made in: a method's scope, and so its block, may live on in it
+            // (see Proc.RecycleFromMethod)
+            if (!scope.IsCaptured) {
+                scope.MarkCaptured();
+            }
             var recycled = dispatcher._spareLiteral;
             if (recycled != null && recycled.TryReuseRecycled(self, scope)) {
                 return recycled;
@@ -552,11 +557,15 @@ namespace IronRuby.Runtime {
 
         [Emitted]
         public static Proc InstantiateLambda(RubyScope/*!*/ scope, object self, BlockDispatcher/*!*/ dispatcher) {
+            if (!scope.IsCaptured) {
+                scope.MarkCaptured();
+            }
             return dispatcher.HasMethod ? new Proc(ProcKind.Lambda, self, scope, dispatcher) : null;
         }
 
         [Emitted]
         public static Proc/*!*/ DefineBlock(RubyScope/*!*/ scope, object self, BlockDispatcher/*!*/ dispatcher, object/*!*/ clrMethod) {
+            scope.MarkCaptured();
 #if NETFRAMEWORK
             // DLR closures should not be used:
             Debug.Assert(!(((Delegate)clrMethod).Target is Closure) || ((Closure)((Delegate)clrMethod).Target).Locals == null);
@@ -566,6 +575,7 @@ namespace IronRuby.Runtime {
 
         [Emitted]
         public static Proc/*!*/ DefineLambda(RubyScope/*!*/ scope, object self, BlockDispatcher/*!*/ dispatcher, object/*!*/ clrMethod) {
+            scope.MarkCaptured();
 #if NETFRAMEWORK
             // DLR closures should not be used:
             Debug.Assert(!(((Delegate)clrMethod).Target is Closure) || ((Closure)((Delegate)clrMethod).Target).Locals == null);

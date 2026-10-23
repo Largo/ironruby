@@ -302,6 +302,18 @@ namespace IronRuby.Compiler.Ast {
                 body = gen.AddReturnTarget(body);
             }
 
+            // A body that only yields to its block, or ignores it, hands a literal block it was given back for the
+            // next evaluation of the literal when it returns normally, after the :return event (see RecycleMethodBlock).
+            if (YieldsOnly(gen)) {
+                var result = scope.DefineHiddenVariable("#method-result", typeof(object));
+                body = Ast.Block(
+                    Ast.Assign(result, AstUtils.Convert(body, typeof(object))),
+                    Methods.RecycleMethodBlock.OpCall(scopeVariable, result,
+                        gen.CurrentMethod.OwnYieldBfcVariable ?? AstUtils.Constant(null, typeof(BlockParam))),
+                    result
+                );
+            }
+
             body = scope.CreateScope(
                 scopeVariable,
                 Methods.CreateMethodScope.OpCall(new AstExpressions {
@@ -320,6 +332,18 @@ namespace IronRuby.Compiler.Ast {
             gen.LeaveMethodDefinition();
 
             return CreateLambda(encodedName, parameters, body);
+        }
+
+        /// <summary>
+        /// Nothing but this frame can get hold of the block the method is called with, except through a capture of
+        /// its scope, which RubyScope.MarkCaptured reports - a block literal evaluated in the body is one (see
+        /// RubyOps.InstantiateBlock): no &amp;block parameter, no super call to pass it on. Yield and block_given?
+        /// only use it.
+        /// </summary>
+        private bool YieldsOnly(AstGenerator/*!*/ gen) {
+            var method = gen.CurrentMethod;
+            return _parameters.Block == null && !method.HasSuperCall &&
+                !gen.TraceEnabled && !gen.CompilerOptions.IsEval && gen.Profiler == null;
         }
 
         private static MSA.LambdaExpression/*!*/ CreateLambda(string/*!*/ name, AstParameters/*!*/ parameters, MSA.Expression/*!*/ body) {

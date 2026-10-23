@@ -62,6 +62,10 @@ namespace IronRuby.Compiler.Ast {
         }
 
         internal override MSA.Expression/*!*/ TransformRead(AstGenerator/*!*/ gen) {
+            if (gen.CurrentMethod != null) {
+                gen.CurrentMethod.HasSuperCall = true;
+            }
+
             // variable assigned to the transformed block in MakeCallWithBlockRetryable:
             MSA.Expression blockArgVariable = gen.CurrentScope.DefineHiddenVariable("#super-call-block", typeof(Proc));
 

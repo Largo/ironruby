@@ -368,6 +368,12 @@ namespace IronRuby.Compiler.Ast {
                 get { return _blockVariable; }
             }
 
+            // A super call in the body, which passes the method's block on (see MethodDefinition.YieldsOnly).
+            public bool HasSuperCall;
+
+            // The BlockParam of the yields in the body itself, shared by all of them (see YieldCall), or null.
+            public MSA.Expression OwnYieldBfcVariable;
+
             public MethodScope ParentMethod {
                 get { return _parentMethod; }
                 set { _parentMethod = value; }

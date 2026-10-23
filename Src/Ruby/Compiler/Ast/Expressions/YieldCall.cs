@@ -40,7 +40,11 @@ namespace IronRuby.Compiler.Ast {
 
         // see Ruby Language.doc/Runtime/Control Flow Implementation/Yield
         internal override MSA.Expression/*!*/ TransformRead(AstGenerator/*!*/ gen) {
-            MSA.Expression bfcVariable = gen.CurrentScope.DefineHiddenVariable("#yielded-bfc", typeof(BlockParam));
+            // the yields in a method body itself share one BlockParam (see RubyOps.ReuseBfcForOwnYield)
+            bool ownYield = gen.CurrentBlock == null && !gen.CompilerOptions.IsEval;
+            MSA.Expression bfcVariable = ownYield
+                ? (gen.CurrentMethod.OwnYieldBfcVariable ?? (gen.CurrentMethod.OwnYieldBfcVariable = gen.CurrentScope.DefineHiddenVariable("#own-yield-bfc", typeof(BlockParam))))
+                : gen.CurrentScope.DefineHiddenVariable("#yielded-bfc", typeof(BlockParam));
             MSA.Expression resultVariable = gen.CurrentScope.DefineHiddenVariable("#result", typeof(object));
             
             MSA.Expression postYield;
@@ -59,7 +63,11 @@ namespace IronRuby.Compiler.Ast {
             return new AstBlock {
                 gen.DebugMarker("#RB: yield begin"),
 
-                Ast.Assign(bfcVariable, Methods.ReuseBfcForYield.OpCall(bfcVariable, gen.MakeMethodBlockParameterRead())),
+                Ast.Assign(bfcVariable, ownYield
+                    // a yield in the method body itself: the method may have converted the block (see ReuseBfcForOwnYield)
+                    ? Methods.ReuseBfcForOwnYield.OpCall(bfcVariable, gen.MakeMethodBlockParameterRead(), gen.CurrentScopeVariable)
+                    : Methods.ReuseBfcForYield.OpCall(bfcVariable, gen.MakeMethodBlockParameterRead())
+                ),
 
                 Ast.Assign(
                     resultVariable, 

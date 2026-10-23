@@ -82,6 +82,10 @@ namespace IronRuby.Builtins {
         // The proc is the value of a block literal (RubyOps.InstantiateBlock), which may be recycled (see Recycle).
         private const int LiteralFlag = 8;
 
+        // Something may hold on to the proc after the call it was passed to has returned: a scope of its block, or of
+        // the method it was passed to, was captured (see RubyScope.MarkCaptured). An exposed proc is not recycled.
+        private const int ExposedFlag = 16;
+
         /// <summary>
         /// The state few procs have, out of line: a Proc is allocated for every call with a literal block.
         /// </summary>
@@ -154,7 +158,7 @@ namespace IronRuby.Builtins {
         /// are dropped meanwhile, so that a kept proc does not keep a finished frame alive.
         /// </summary>
         internal void Recycle(BlockParam/*!*/ bfc) {
-            if ((_kind & LiteralFlag) == 0 || _activeFlowControlScope != null) {
+            if ((_kind & (LiteralFlag | ExposedFlag)) != LiteralFlag || _activeFlowControlScope != null) {
                 return;
             }
             var rare = _rare;
@@ -163,6 +167,7 @@ namespace IronRuby.Builtins {
             } else if (rare.Method != null || rare.RefinementOverride != null || rare.SymbolName != null) {
                 return;
             }
+            bfc.DropParkedScope();
             rare.LibraryBfc = bfc;
             _self = null;
             _scope = null;
@@ -191,6 +196,61 @@ namespace IronRuby.Builtins {
 
         internal void MarkLiteral() {
             _kind |= LiteralFlag;
+        }
+
+        internal void MarkExposed() {
+            _kind |= ExposedFlag;
+        }
+
+        // The value of a block literal that the frame of <paramref name="scope"/> converted: the literal was passed
+        // to that method call (see RuntimeFlowControl.InitializeRfc).
+        internal bool IsLiteralConvertedBy(RubyScope/*!*/ scope) {
+            return (_kind & LiteralFlag) != 0 && _activeFlowControlScope == scope;
+        }
+
+        /// <summary>
+        /// Recycle for a literal block passed to a Ruby method whose body only yields to its block (see
+        /// MethodDefinition.YieldsOnly), at the normal end of the call that converted it, which
+        /// <paramref name="scope"/> is: nothing else had the proc - unless a capture of the method's scope or of a
+        /// scope of the block exposed it. It brings along <paramref name="bfc"/>, the BlockParam the method's yields
+        /// used (see RubyOps.ReuseBfcForOwnYield), if any.
+        /// </summary>
+        internal void RecycleFromMethod(RubyMethodScope/*!*/ scope, BlockParam bfc) {
+            if ((_kind & (LiteralFlag | ExposedFlag)) != LiteralFlag || _activeFlowControlScope != scope || scope.IsCaptured) {
+                return;
+            }
+            var rare = _rare;
+            if (rare != null && (rare.Method != null || rare.RefinementOverride != null || rare.SymbolName != null)) {
+                return;
+            }
+            if (bfc != null && bfc.Proc == this && bfc.ReturnReason == BlockReturnReason.Undefined) {
+                bfc.DetachParkedScope();
+                if (rare == null) {
+                    _rare = rare = new RareState();
+                }
+                rare.LibraryBfc = bfc;
+            }
+            _activeFlowControlScope = null;
+            _self = null;
+            _scope = null;
+            _recycledOn = Environment.CurrentManagedThreadId;
+            System.Threading.Volatile.Write(ref _dispatcher._spareLiteral, this);
+        }
+
+        /// <summary>
+        /// The BlockParam for the yields of the method that converted this proc that the proc brought along when it
+        /// was recycled (see RecycleFromMethod), or null; taken off the proc.
+        /// </summary>
+        internal BlockParam TakeSpareYieldBfc() {
+            var rare = _rare;
+            if (rare != null) {
+                var bfc = rare.LibraryBfc;
+                if (bfc != null && !bfc.IsLibProcConverter) {
+                    rare.LibraryBfc = null;
+                    return bfc;
+                }
+            }
+            return null;
         }
 
         public ProcKind Kind {

@@ -87,8 +87,10 @@ class FrozenError < RuntimeError; end unless defined?(FrozenError)
 module Kernel
   # 3.4 made #then an alias of #yield_self rather than a method of its own, so
   # the two are one entry and Kernel.instance_method finds the same one twice.
-  def yield_self(&block)
-    return to_enum(:yield_self) { 1 } unless block
+  # No &block parameter, as in MRI (Kernel.instance_method(:then).parameters is []): the body
+  # only yields to its block, so a literal block passed to it is recycled (Proc.RecycleFromMethod).
+  def yield_self
+    return to_enum(:yield_self) { 1 } unless block_given?
     yield self
   end unless method_defined?(:yield_self)
   alias :then :yield_self unless method_defined?(:then)

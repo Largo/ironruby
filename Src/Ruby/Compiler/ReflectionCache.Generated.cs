@@ -562,10 +562,14 @@ namespace IronRuby.Compiler {
         private static MethodInfo _ReadGlobalVariable;
         public static MethodInfo/*!*/ RecycleLiteralBlock { get { return _RecycleLiteralBlock ?? (_RecycleLiteralBlock = CallInstruction.CacheAction<IronRuby.Runtime.BlockParam>(RubyOps.RecycleLiteralBlock)); } }
         private static MethodInfo _RecycleLiteralBlock;
+        public static MethodInfo/*!*/ RecycleMethodBlock { get { return _RecycleMethodBlock ?? (_RecycleMethodBlock = CallInstruction.CacheAction<IronRuby.Runtime.RubyMethodScope, System.Object, IronRuby.Runtime.BlockParam>(RubyOps.RecycleMethodBlock)); } }
+        private static MethodInfo _RecycleMethodBlock;
         public static MethodInfo/*!*/ RegisterShutdownHandler { get { return _RegisterShutdownHandler ?? (_RegisterShutdownHandler = CallInstruction.CacheAction<IronRuby.Builtins.Proc>(RubyOps.RegisterShutdownHandler)); } }
         private static MethodInfo _RegisterShutdownHandler;
         public static MethodInfo/*!*/ ReuseBfcForYield { get { return _ReuseBfcForYield ?? (_ReuseBfcForYield = CallInstruction.CacheFunc<IronRuby.Runtime.BlockParam, IronRuby.Builtins.Proc, IronRuby.Runtime.BlockParam>(RubyOps.ReuseBfcForYield)); } }
         private static MethodInfo _ReuseBfcForYield;
+        public static MethodInfo/*!*/ ReuseBfcForOwnYield { get { return _ReuseBfcForOwnYield ?? (_ReuseBfcForOwnYield = CallInstruction.CacheFunc<IronRuby.Runtime.BlockParam, IronRuby.Builtins.Proc, IronRuby.Runtime.RubyScope, IronRuby.Runtime.BlockParam>(RubyOps.ReuseBfcForOwnYield)); } }
+        private static MethodInfo _ReuseBfcForOwnYield;
         public static MethodInfo/*!*/ RubyStruct_GetValue { get { return _RubyStruct_GetValue ?? (_RubyStruct_GetValue = CallInstruction.CacheFunc<IronRuby.Builtins.RubyStruct, System.Int32, System.Object>(RubyStruct.GetValue)); } }
         private static MethodInfo _RubyStruct_GetValue;
         public static MethodInfo/*!*/ RubyStruct_SetValue { get { return _RubyStruct_SetValue ?? (_RubyStruct_SetValue = CallInstruction.CacheFunc<IronRuby.Builtins.RubyStruct, System.Int32, System.Object, System.Object>(RubyStruct.SetValue)); } }

@@ -100,10 +100,16 @@ namespace IronRuby.Runtime {
         public void MarkCaptured() {
             if (!IsCaptured) {
                 IsCaptured = true;
-                // whatever keeps a block's scope keeps its BlockParam and Proc too (see RubyOps.RecycleLiteralBlock)
+                // whatever keeps a block's scope keeps its BlockParam and Proc too, and a method's scope its block
+                // (see RubyOps.RecycleLiteralBlock)
                 var blockScope = this as RubyBlockScope;
                 if (blockScope != null) {
-                    blockScope.BlockFlowControl.MarkExposed();
+                    blockScope.BlockFlowControl.Proc.MarkExposed();
+                } else {
+                    var methodScope = this as RubyMethodScope;
+                    if (methodScope != null && methodScope.BlockParameter != null) {
+                        methodScope.BlockParameter.MarkExposed();
+                    }
                 }
             }
         }
@@ -1406,6 +1412,24 @@ var closureScope = scope as RubyClosureScope;
             CurrentMatch = null;
             LastInputLine = null;
             LambdaReturnState = 0;
+        }
+
+        // The recycled literal block is the value of another evaluation of the literal now: the scope it kept for
+        // reuse gets the parent a new scope of the block would (see DetachForRecycle; Reinitialize does the rest).
+        internal void ReattachForRecycle(RubyScope/*!*/ parent) {
+            _parent = parent;
+            _top = parent.Top;
+        }
+
+        // A scope kept for reuse by a literal block that is being recycled (see Proc.Recycle) holds on to nothing
+        // of the finished call meanwhile; ReattachForRecycle and Reinitialize set it up again.
+        internal void DetachForRecycle() {
+            _parent = null;
+            _top = null;
+            _activeFlowControlScope = null;
+            _selfObject = null;
+            CurrentMatch = null;
+            LastInputLine = null;
         }
     }
 
