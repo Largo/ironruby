@@ -231,6 +231,8 @@ namespace IronRuby.Runtime {
             // Block entry too: `n.times { }` and `each { }` loop in C#, where no back edge is emitted.
             RubyUtils.SafePoint();
 
+            // the body may define closures over this scope, which nothing tracks (see RecycleLiteralBlock)
+            blockParam.MarkExposed();
             var scope = new RubyBlockScope(locals, variableNames ?? ArrayUtils.EmptyStrings, blockParam, selfObject, interpretedFrame);
             if ((TracePoint.ActiveEvents & (int)(TraceEvents.BCall | TraceEvents.Call)) != 0) {
                 TracePoint.OnBlockCall(scope);
@@ -249,6 +251,7 @@ namespace IronRuby.Runtime {
 
             RubyUtils.SafePoint();
             if ((TracePoint.ActiveEvents & (int)(TraceEvents.BCall | TraceEvents.Call)) != 0) {
+                blockParam.MarkExposed();
                 var scope = new RubyBlockScope(locals, variableNames ?? ArrayUtils.EmptyStrings, blockParam, selfObject, interpretedFrame);
                 TracePoint.OnBlockCall(scope);
                 return scope;
@@ -328,6 +331,7 @@ namespace IronRuby.Runtime {
         [Emitted]
         public static RubyBlockScope/*!*/ CreateBlockScopeLazy(MutableTuple locals, string[] variableNames,
             BlockParam/*!*/ blockParam, object selfObject, InterpretedFrame interpretedFrame) {
+            blockParam.MarkExposed();
             return new RubyBlockScope(locals, variableNames ?? ArrayUtils.EmptyStrings, blockParam, selfObject, interpretedFrame);
         }
 
@@ -534,8 +538,18 @@ namespace IronRuby.Runtime {
 
         [Emitted]
         public static Proc InstantiateBlock(RubyScope/*!*/ scope, object self, BlockDispatcher/*!*/ dispatcher) {
-            return dispatcher.HasMethod ? new Proc(ProcKind.Block, self, scope, dispatcher) : null;
+            var recycled = dispatcher._spareLiteral;
+            if (recycled != null && recycled.TryReuseRecycled(self, scope)) {
+                return recycled;
+            }
+            if (dispatcher.HasMethod) {
+                var proc = new Proc(ProcKind.Block, self, scope, dispatcher);
+                proc.MarkLiteral();
+                return proc;
+            }
+            return null;
         }
+
         [Emitted]
         public static Proc InstantiateLambda(RubyScope/*!*/ scope, object self, BlockDispatcher/*!*/ dispatcher) {
             return dispatcher.HasMethod ? new Proc(ProcKind.Lambda, self, scope, dispatcher) : null;

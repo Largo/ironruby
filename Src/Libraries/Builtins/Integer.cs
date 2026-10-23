@@ -529,7 +529,7 @@ namespace IronRuby.Builtins {
         /// Iterates block self times, passing in values from zero to self - 1, where self is Fixnum.
         /// </summary>
         /// <returns>self</returns>
-        [RubyMethodAttribute("times")]
+        [RubyMethodAttribute("times"), YieldsOnly]
         public static object Times(BlockParam/*!*/ block, int self) {
             return (block != null) ? TimesImpl(block, self) : new Enumerator(self, "times");
         }

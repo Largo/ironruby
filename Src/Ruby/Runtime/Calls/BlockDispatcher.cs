@@ -243,6 +243,10 @@ namespace IronRuby.Runtime.Calls {
         // Method != null, without the virtual call: InstantiateBlock asks on every call with a literal block
         private protected bool _hasMethod;
 
+        // A Proc of this block literal that a library method call gave back, with its BlockParam, for the next
+        // evaluation of the literal to reuse (see Proc.Recycle, RubyOps.InstantiateBlock).
+        internal Proc _spareLiteral;
+
         internal bool HasMethod {
             get { return Volatile.Read(ref _hasMethod); }
         }

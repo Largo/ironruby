@@ -105,10 +105,31 @@ namespace IronRuby.Runtime {
         
         // the thread the call taking the block runs on; a break cannot reach that call from another.
         // 0 for a yield or a Proc#call, which run the block on the thread that made the BlockParam.
+        // (A recycled literal block, with its BlockParam, is only reused on the thread that recycled it.)
         private readonly int _threadId;
 
+        // bit 0: IsThreadRoot; bit 1: IsActiveLambdaCall; bit 2: Exposed (one byte keeps a BlockParam at 48 bytes)
+        private byte _bits;
+        private const int ThreadRootBit = 1;
+        private const int ActiveLambdaCallBit = 2;
+        private const int ExposedBit = 4;
+
         // the block is the body of a Thread (see RubyBlockScope.IsClosureScope)
-        public bool IsThreadRoot { get; set; }
+        public bool IsThreadRoot {
+            get { return (_bits & ThreadRootBit) != 0; }
+            set { _bits = (byte)(value ? _bits | ThreadRootBit : _bits & ~ThreadRootBit); }
+        }
+
+        /// <summary>
+        /// Something may hold on to this BlockParam (and so to its Proc) after the call it belongs to has
+        /// returned: a scope of its block was captured (see RubyScope.MarkCaptured), or made where nothing
+        /// tracks captures. A literal block whose BlockParam is exposed is not recycled.
+        /// </summary>
+        internal bool IsExposed { get { return (_bits & ExposedBit) != 0; } }
+
+        internal void MarkExposed() {
+            _bits |= ExposedBit;
+        }
         
         // -- out --
         // bits 0-1: BlockReturnReason; bits 2-3: the ProcKind of the block that set it;
@@ -163,7 +184,10 @@ namespace IronRuby.Runtime {
 
         // True while a lambda called through Proc#call (or as a define_method body) is running, so
         // a return in a block nested in it can unwind to that call.
-        internal bool IsActiveLambdaCall;
+        internal bool IsActiveLambdaCall {
+            get { return (_bits & ActiveLambdaCallBit) != 0; }
+            set { _bits = (byte)(value ? _bits | ActiveLambdaCallBit : _bits & ~ActiveLambdaCallBit); }
+        }
         internal ProcKind SourceProcKind { get { return (ProcKind)((_flow >> 2) & 3); } }
         internal BlockReturnReason ReturnReason { get { return (BlockReturnReason)(_flow & 3); } set { _flow = (byte)((_flow & ~3) | (int)value); } }
         internal RuntimeFlowControl TargetFrame { get { return _targetFrame; } }
@@ -171,6 +195,7 @@ namespace IronRuby.Runtime {
         // Is the library method call taking this BlockParam a proc converter?
         // Used only for BlockParams that are passed to library method calls.
         internal bool IsLibProcConverter { get { return (_callerFlags & LibProcConverterFlag) != 0; } }
+        internal int ThreadId { get { return _threadId; } }
 
         /// <summary>
         /// True if the library method got a literal block rather than a Proc object passed with &amp;:
@@ -219,7 +244,18 @@ namespace IronRuby.Runtime {
             _proc = proc;
         }
 
+        // A recycled literal block's BlockParam, made the BlockParam of another library method call (see
+        // RubyOps.CreateBfcForRecyclingLibraryMethod): as new, but for the proc, the caller flags and the thread,
+        // which are the same for every call of a literal block on the thread that recycled it.
+        internal void ResetForLibraryCall() {
+            _methodLookupModule = null;
+            _bits = 0;
+            _flow = 0;
+            _targetFrame = null;
+        }
+
         // ReuseBfcForYield: the flow-control state is cleared, but the scope the last call kept (see ParkScope) stays.
+
         internal void ResetForNextYield() {
             if ((_flow & ~CalledFlag) != 0) {
                 _targetFrame = null;
@@ -360,6 +396,15 @@ namespace IronRuby.Runtime {
 
     }
 
+    /// <summary>
+    /// The library method uses its block only to yield to it while it runs: it does not keep the
+    /// BlockParam or read its Proc, and does not hand either to other code. A literal block passed to
+    /// such a method can be reused by the next evaluation of the literal (see RubyOps.RecycleLiteralBlock).
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = false, Inherited = false)]
+    public sealed class YieldsOnlyAttribute : Attribute {
+    }
+
     #region RubyOps
 
     public static partial class RubyOps {
@@ -414,6 +459,42 @@ namespace IronRuby.Runtime {
             }
 
             return new BlockParam(proc, BlockCallerKind.Yield, isProcConverter);
+        }
+
+        /// <summary>
+        /// CreateBfcForLibraryMethod for a library method marked <see cref="YieldsOnlyAttribute"/>: a literal
+        /// block that an earlier call of such a method gave back (see <see cref="RecycleLiteralBlock"/>) comes
+        /// with its BlockParam, which this call takes over instead of allocating one.
+        /// </summary>
+        [Emitted]
+        public static BlockParam/*!*/ CreateBfcForRecyclingLibraryMethod(Proc/*!*/ proc) {
+            Assert.NotNull(proc);
+            if (proc.IsFreshLiteral) {
+                var bfc = proc.TakeSpareLibraryBfc();
+                proc.ConvertAsFrame();
+                if (bfc != null) {
+                    bfc.ResetForLibraryCall();
+                    return bfc;
+                }
+                return new BlockParam(proc, BlockCallerKind.Yield, true);
+            }
+            return CreateBfcForLibraryMethod(proc);
+        }
+
+        /// <summary>
+        /// The normal end of a call of a library method marked <see cref="YieldsOnlyAttribute"/> (after
+        /// LeaveProcConverter). Nothing but the caller's frame, which does not look at it again, can still
+        /// reach a literal block whose call finished without a break, return or retry and whose block
+        /// scopes nothing captured: the method kept neither the BlockParam nor its Proc, the Proc was never
+        /// a Ruby object anyone else saw. Its block definition keeps the Proc, with this BlockParam, for the
+        /// next evaluation of the literal (see RubyOps.InstantiateBlock) - the next iteration of a loop
+        /// around `ary.each { ... }` allocates neither.
+        /// </summary>
+        [Emitted]
+        public static void RecycleLiteralBlock(BlockParam/*!*/ bfc) {
+            if (bfc.IsLibProcConverter && !bfc.IsExposed && bfc.ReturnReason == BlockReturnReason.Undefined) {
+                bfc.Proc.Recycle(bfc);
+            }
         }
 
         [Emitted] 

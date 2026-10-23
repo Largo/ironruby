@@ -96,6 +96,8 @@ namespace IronRuby.Compiler {
         private static MethodInfo _CreateArgumentsErrorForProc;
         public static MethodInfo/*!*/ CreateBfcForLibraryMethod { get { return _CreateBfcForLibraryMethod ?? (_CreateBfcForLibraryMethod = CallInstruction.CacheFunc<IronRuby.Builtins.Proc, IronRuby.Runtime.BlockParam>(RubyOps.CreateBfcForLibraryMethod)); } }
         private static MethodInfo _CreateBfcForLibraryMethod;
+        public static MethodInfo/*!*/ CreateBfcForRecyclingLibraryMethod { get { return _CreateBfcForRecyclingLibraryMethod ?? (_CreateBfcForRecyclingLibraryMethod = CallInstruction.CacheFunc<IronRuby.Builtins.Proc, IronRuby.Runtime.BlockParam>(RubyOps.CreateBfcForRecyclingLibraryMethod)); } }
+        private static MethodInfo _CreateBfcForRecyclingLibraryMethod;
         public static MethodInfo/*!*/ CreateBfcForProcCall { get { return _CreateBfcForProcCall ?? (_CreateBfcForProcCall = CallInstruction.CacheFunc<IronRuby.Builtins.Proc, IronRuby.Runtime.BlockParam>(RubyOps.CreateBfcForProcCall)); } }
         private static MethodInfo _CreateBfcForProcCall;
         public static MethodInfo/*!*/ CreateBfcForYield { get { return _CreateBfcForYield ?? (_CreateBfcForYield = CallInstruction.CacheFunc<IronRuby.Builtins.Proc, IronRuby.Runtime.BlockParam>(RubyOps.CreateBfcForYield)); } }
@@ -558,6 +560,8 @@ namespace IronRuby.Compiler {
         private static MethodInfo _ReadCachedGlobalVariable;
         public static MethodInfo/*!*/ ReadGlobalVariable { get { return _ReadGlobalVariable ?? (_ReadGlobalVariable = CallInstruction.CacheFunc<IronRuby.Runtime.RubyScope, System.String, System.Object>(RubyOps.ReadGlobalVariable)); } }
         private static MethodInfo _ReadGlobalVariable;
+        public static MethodInfo/*!*/ RecycleLiteralBlock { get { return _RecycleLiteralBlock ?? (_RecycleLiteralBlock = CallInstruction.CacheAction<IronRuby.Runtime.BlockParam>(RubyOps.RecycleLiteralBlock)); } }
+        private static MethodInfo _RecycleLiteralBlock;
         public static MethodInfo/*!*/ RegisterShutdownHandler { get { return _RegisterShutdownHandler ?? (_RegisterShutdownHandler = CallInstruction.CacheAction<IronRuby.Builtins.Proc>(RubyOps.RegisterShutdownHandler)); } }
         private static MethodInfo _RegisterShutdownHandler;
         public static MethodInfo/*!*/ ReuseBfcForYield { get { return _ReuseBfcForYield ?? (_ReuseBfcForYield = CallInstruction.CacheFunc<IronRuby.Runtime.BlockParam, IronRuby.Builtins.Proc, IronRuby.Runtime.BlockParam>(RubyOps.ReuseBfcForYield)); } }

@@ -314,7 +314,7 @@ namespace IronRuby.Runtime.Calls {
             // At runtime the BlockParam is created with a new RFC instance that identifies the library method frame as 
             // a proc-converter target of a method unwinder triggered by break from a block.
             if (args.Signature.HasBlock && calleeHasBlockParam) {
-                metaBuilder.ControlFlowBuilder = RuleControlFlowBuilder;
+                metaBuilder.ControlFlowBuilder = YieldsOnly(bindingTarget.Overload) ? RecyclingRuleControlFlowBuilder : RuleControlFlowBuilder;
             }
 
             // add restrictions used for overload resolution:
@@ -367,6 +367,23 @@ namespace IronRuby.Runtime.Calls {
         /// library method calls with block given in bfcVariable (BlockParam).
         /// </summary>
         public static void RuleControlFlowBuilder(MetaObjectBuilder/*!*/ metaBuilder, CallArguments/*!*/ args) {
+            BuildRuleControlFlow(metaBuilder, args, false);
+        }
+
+        /// <summary>
+        /// RuleControlFlowBuilder for a method marked <see cref="YieldsOnlyAttribute"/>: a literal block that the
+        /// call took over from an earlier call is recycled again when the call finishes (see RubyOps.RecycleLiteralBlock).
+        /// </summary>
+        private static void RecyclingRuleControlFlowBuilder(MetaObjectBuilder/*!*/ metaBuilder, CallArguments/*!*/ args) {
+            BuildRuleControlFlow(metaBuilder, args, true);
+        }
+
+        private static bool YieldsOnly(OverloadInfo/*!*/ overload) {
+            var method = overload.ReflectionInfo;
+            return method != null && method.IsDefined(typeof(YieldsOnlyAttribute), false);
+        }
+
+        private static void BuildRuleControlFlow(MetaObjectBuilder/*!*/ metaBuilder, CallArguments/*!*/ args, bool recycle) {
             if (metaBuilder.Error) {
                 return;
             }
@@ -391,7 +408,9 @@ namespace IronRuby.Runtime.Calls {
             ParameterExpression unwinder;
 
             metaBuilder.Result = Ast.Block(
-                Ast.Assign(bfcVariable, Methods.CreateBfcForLibraryMethod.OpCall(AstUtils.Convert(args.GetBlockExpression(), typeof(Proc)))),
+                Ast.Assign(bfcVariable, (recycle ? Methods.CreateBfcForRecyclingLibraryMethod : Methods.CreateBfcForLibraryMethod).OpCall(
+                    AstUtils.Convert(args.GetBlockExpression(), typeof(Proc))
+                )),
                 AstUtils.Try(
                     Ast.Assign(resultVariable, AstUtils.Convert(metaBuilder.Result, typeof(object)))
                 ).Filter(unwinder = Ast.Parameter(typeof(MethodUnwinder), "#unwinder"),
@@ -402,8 +421,10 @@ namespace IronRuby.Runtime.Calls {
                 ).Finally(
                     Methods.LeaveProcConverter.OpCall(bfcVariable)
                 ),
+                recycle ? Methods.RecycleLiteralBlock.OpCall(bfcVariable) : (Expression)AstUtils.Empty(),
                 resultVariable
             );
+
         }
 
         private static bool HasBlockParameter(OverloadInfo/*!*/ method) {

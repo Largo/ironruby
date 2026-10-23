@@ -1119,7 +1119,7 @@ namespace IronRuby.Builtins {
             return new Enumerator(self, "each");
         }
 
-        [RubyMethod("each")]
+        [RubyMethod("each"), YieldsOnly]
         public static object Each([NotNull]BlockParam/*!*/ block, IList/*!*/ self) {
             var array = self as RubyArray;
             if (array != null) {
@@ -1156,7 +1156,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("collect")]
-        [RubyMethod("map")]
+        [RubyMethod("map"), YieldsOnly]
         public static object Map([NotNull]BlockParam/*!*/ collector, IList/*!*/ self) {
             var result = new RubyArray(self.Count);
             var array = self as RubyArray;
@@ -1177,7 +1177,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("filter")]
-        [RubyMethod("select")]
+        [RubyMethod("select"), YieldsOnly]
         public static object Select([NotNull]BlockParam/*!*/ predicate, IList/*!*/ self) {
             var result = new RubyArray();
             var array = self as RubyArray;
@@ -1220,7 +1220,7 @@ namespace IronRuby.Builtins {
             return new Enumerator(self, "reverse_each");
         }
 
-        [RubyMethod("reverse_each")]
+        [RubyMethod("reverse_each"), YieldsOnly]
         public static object ReverseEach([NotNull]BlockParam/*!*/ block, RubyArray/*!*/ self) {
             for (int i = self.Count; i-- > 0; ) {
                 object result;
@@ -1667,7 +1667,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("find_index")]
-        [RubyMethod("index")]
+        [RubyMethod("index"), YieldsOnly]
         public static object FindIndex([NotNull]BlockParam/*!*/ predicate, IList/*!*/ self) {
             for (int i = 0; i < self.Count; i++) {
                 object blockResult;
@@ -1698,7 +1698,7 @@ namespace IronRuby.Builtins {
             return null;
         }
 
-        [RubyMethod("rindex")]
+        [RubyMethod("rindex"), YieldsOnly]
         public static object ReverseIndex([NotNull]BlockParam/*!*/ predicate, IList/*!*/ self) {
             for (int i = self.Count; i-- > 0; ) {
                 object blockResult;

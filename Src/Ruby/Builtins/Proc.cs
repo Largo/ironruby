@@ -59,10 +59,11 @@ namespace IronRuby.Builtins {
     public partial class Proc : RuntimeFlowControl, IDuplicable {
         // Self object captured by the block definition, if any.
         // Although we could load self from scope in Ruby defined blocks, we cannot do so when we don't have a scope.
-        private readonly object _self;
+        // (not readonly: a recycled literal block is bound to the scope and self of its next evaluation, see Recycle)
+        private object _self;
 
         // The scope that defines this block.
-        private readonly RubyScope/*!*/ _scope;
+        private RubyScope/*!*/ _scope;
 
         private readonly BlockDispatcher/*!*/ _dispatcher;
 
@@ -71,8 +72,15 @@ namespace IronRuby.Builtins {
         private int _kind;
         private const int KindMask = 3;
 
+        // The managed thread that recycled this literal block (see Recycle); only that thread takes it back,
+        // so taking it needs no interlocked operation. (Fits in the padding after _kind: a Proc stays 64 bytes.)
+        private int _recycledOn;
+
         // The proc is its own converter: a call it was the literal block of converted it (see Converter).
         private const int SelfConverterFlag = 4;
+
+        // The proc is the value of a block literal (RubyOps.InstantiateBlock), which may be recycled (see Recycle).
+        private const int LiteralFlag = 8;
 
         /// <summary>
         /// The state few procs have, out of line: a Proc is allocated for every call with a literal block.
@@ -81,6 +89,8 @@ namespace IronRuby.Builtins {
             public RubyLambdaMethodInfo Method;
             public RefinementActivation RefinementOverride;
             public string SymbolName;
+            // A recycled literal block's BlockParam (see Recycle); the other fields are null then.
+            public BlockParam LibraryBfc;
         }
 
         private RareState _rare;
@@ -113,8 +123,74 @@ namespace IronRuby.Builtins {
         /// The call this literal block is passed to converts it: the proc becomes that call's active frame.
         /// </summary>
         internal void ConvertAsFrame() {
-            _kind = (int)ProcKind.Proc | SelfConverterFlag;
+            _kind = (int)ProcKind.Proc | SelfConverterFlag | (_kind & LiteralFlag);
             _activeFlowControlScope = this;
+        }
+
+        /// <summary>
+        /// A block literal's value that no call has converted yet.
+        /// </summary>
+        internal bool IsFreshLiteral {
+            get { return (_kind & (KindMask | LiteralFlag)) == ((int)ProcKind.Block | LiteralFlag); }
+        }
+
+        /// <summary>
+        /// The BlockParam a recycled literal block brought along (see Recycle), or null; taken off the proc.
+        /// </summary>
+        internal BlockParam TakeSpareLibraryBfc() {
+            var rare = _rare;
+            if (rare != null) {
+                var bfc = rare.LibraryBfc;
+                rare.LibraryBfc = null;
+                return bfc;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Gives a literal block back to its block definition once the library method call it was passed to
+        /// has finished and nothing can reach it any more (see RubyOps.RecycleLiteralBlock): the next evaluation
+        /// of the literal takes it (see Reuse) instead of allocating a Proc and a BlockParam. The scope and self
+        /// are dropped meanwhile, so that a kept proc does not keep a finished frame alive.
+        /// </summary>
+        internal void Recycle(BlockParam/*!*/ bfc) {
+            if ((_kind & LiteralFlag) == 0 || _activeFlowControlScope != null) {
+                return;
+            }
+            var rare = _rare;
+            if (rare == null) {
+                _rare = rare = new RareState();
+            } else if (rare.Method != null || rare.RefinementOverride != null || rare.SymbolName != null) {
+                return;
+            }
+            rare.LibraryBfc = bfc;
+            _self = null;
+            _scope = null;
+            // the thread this call ran on, which made the BlockParam (or recycled it before)
+            _recycledOn = bfc.ThreadId;
+            System.Threading.Volatile.Write(ref _dispatcher._spareLiteral, this);
+        }
+
+        /// <summary>
+        /// Takes this proc, the recycled literal block of its dispatcher, as the value of another evaluation of the
+        /// literal, if the current thread is the one that recycled it; false otherwise. A thread only ever takes
+        /// a proc it gave back itself, and does so once (clearing the slot), so no two evaluations share one;
+        /// another thread's racing write to the slot can at worst be lost.
+        /// </summary>
+        internal bool TryReuseRecycled(object self, RubyScope/*!*/ scope) {
+            if (_recycledOn != Environment.CurrentManagedThreadId || _dispatcher._spareLiteral != this) {
+                return false;
+            }
+            _dispatcher._spareLiteral = null;
+            _recycledOn = 0;
+            _self = self;
+            _scope = scope;
+            _kind = (int)ProcKind.Block | LiteralFlag;
+            return true;
+        }
+
+        internal void MarkLiteral() {
+            _kind |= LiteralFlag;
         }
 
         public ProcKind Kind {

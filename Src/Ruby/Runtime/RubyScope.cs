@@ -100,6 +100,11 @@ namespace IronRuby.Runtime {
         public void MarkCaptured() {
             if (!IsCaptured) {
                 IsCaptured = true;
+                // whatever keeps a block's scope keeps its BlockParam and Proc too (see RubyOps.RecycleLiteralBlock)
+                var blockScope = this as RubyBlockScope;
+                if (blockScope != null) {
+                    blockScope.BlockFlowControl.MarkExposed();
+                }
             }
         }
 
