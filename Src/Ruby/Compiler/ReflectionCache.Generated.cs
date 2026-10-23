@@ -484,6 +484,12 @@ namespace IronRuby.Compiler {
         private static MethodInfo _MakeKeywordArgumentsHash2;
         public static MethodInfo/*!*/ MakeKeywordArgumentsHash3 { get { return _MakeKeywordArgumentsHash3 ?? (_MakeKeywordArgumentsHash3 = CallInstruction.CacheFunc<IronRuby.Runtime.RubyScope, System.Object, System.Object, System.Object, System.Object, System.Object, System.Object, IronRuby.Builtins.Hash>(RubyOps.MakeKeywordArgumentsHash3)); } }
         private static MethodInfo _MakeKeywordArgumentsHash3;
+        public static MethodInfo/*!*/ MakeSymbolHash1 { get { return _MakeSymbolHash1 ?? (_MakeSymbolHash1 = CallInstruction.CacheFunc<IronRuby.Runtime.RubyScope, System.Object, System.Object, IronRuby.Builtins.Hash>(RubyOps.MakeSymbolHash1)); } }
+        private static MethodInfo _MakeSymbolHash1;
+        public static MethodInfo/*!*/ MakeSymbolHash2 { get { return _MakeSymbolHash2 ?? (_MakeSymbolHash2 = CallInstruction.CacheFunc<IronRuby.Runtime.RubyScope, System.Object, System.Object, System.Object, System.Object, IronRuby.Builtins.Hash>(RubyOps.MakeSymbolHash2)); } }
+        private static MethodInfo _MakeSymbolHash2;
+        public static MethodInfo/*!*/ MakeSymbolHash3 { get { return _MakeSymbolHash3 ?? (_MakeSymbolHash3 = CallInstruction.CacheFunc<IronRuby.Runtime.RubyScope, System.Object, System.Object, System.Object, System.Object, System.Object, System.Object, IronRuby.Builtins.Hash>(RubyOps.MakeSymbolHash3)); } }
+        private static MethodInfo _MakeSymbolHash3;
         public static MethodInfo/*!*/ MakeKeywordRest { get { return _MakeKeywordRest ?? (_MakeKeywordRest = CallInstruction.CacheFunc<System.Object, IronRuby.Builtins.RubySymbol[], IronRuby.Builtins.Hash>(RubyOps.MakeKeywordRest)); } }
         private static MethodInfo _MakeKeywordRest;
         public static MethodInfo/*!*/ MakeMissingDefaultConstructorError { get { return _MakeMissingDefaultConstructorError ?? (_MakeMissingDefaultConstructorError = CallInstruction.CacheFunc<IronRuby.Builtins.RubyClass, System.String, System.Exception>(RubyOps.MakeMissingDefaultConstructorError)); } }
