@@ -547,12 +547,7 @@ namespace IronRuby.Runtime {
             if (recycled != null && recycled.TryReuseRecycled(self, scope)) {
                 return recycled;
             }
-            if (dispatcher.HasMethod) {
-                var proc = new Proc(ProcKind.Block, self, scope, dispatcher);
-                proc.MarkLiteral();
-                return proc;
-            }
-            return null;
+            return dispatcher.HasMethod ? Proc.CreateLiteral(self, scope, dispatcher) : null;
         }
 
         [Emitted]

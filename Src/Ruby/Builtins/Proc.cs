@@ -194,8 +194,9 @@ namespace IronRuby.Builtins {
             return true;
         }
 
-        internal void MarkLiteral() {
-            _kind |= LiteralFlag;
+        // The value of a block literal (RubyOps.InstantiateBlock).
+        internal static Proc/*!*/ CreateLiteral(object self, RubyScope/*!*/ scope, BlockDispatcher/*!*/ dispatcher) {
+            return new Proc((ProcKind)((int)ProcKind.Block | LiteralFlag), self, scope, dispatcher);
         }
 
         internal void MarkExposed() {
@@ -213,9 +214,9 @@ namespace IronRuby.Builtins {
         /// MethodDefinition.YieldsOnly), at the normal end of the call that converted it, which
         /// <paramref name="scope"/> is: nothing else had the proc - unless a capture of the method's scope or of a
         /// scope of the block exposed it. It brings along <paramref name="bfc"/>, the BlockParam the method's yields
-        /// used (see RubyOps.ReuseBfcForOwnYield), if any.
+        /// used (see RubyOps.ReuseBfcForOwnYield).
         /// </summary>
-        internal void RecycleFromMethod(RubyMethodScope/*!*/ scope, BlockParam bfc) {
+        internal void RecycleFromMethod(RubyMethodScope/*!*/ scope, BlockParam/*!*/ bfc) {
             if ((_kind & (LiteralFlag | ExposedFlag)) != LiteralFlag || _activeFlowControlScope != scope || scope.IsCaptured) {
                 return;
             }

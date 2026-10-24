@@ -474,9 +474,12 @@ namespace IronRuby.Runtime {
         /// </summary>
         [Emitted]
         public static void RecycleMethodBlock(RubyMethodScope/*!*/ scope, object result, BlockParam ownYieldBfc) {
-            var proc = scope.BlockParameter;
-            if (proc != null && !(result is BlockReturnResult)) {
-                proc.RecycleFromMethod(scope, ownYieldBfc);
+            // no yield ran: the proc alone is cheaper to allocate again than to recycle
+            if (ownYieldBfc != null && !(result is BlockReturnResult)) {
+                var proc = scope.BlockParameter;
+                if (proc != null) {
+                    proc.RecycleFromMethod(scope, ownYieldBfc);
+                }
             }
         }
 

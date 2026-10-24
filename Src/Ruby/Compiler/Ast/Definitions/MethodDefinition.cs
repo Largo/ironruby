@@ -302,14 +302,18 @@ namespace IronRuby.Compiler.Ast {
                 body = gen.AddReturnTarget(body);
             }
 
-            // A body that only yields to its block, or ignores it, hands a literal block it was given back for the
-            // next evaluation of the literal when it returns normally, after the :return event (see RecycleMethodBlock).
-            if (YieldsOnly(gen)) {
+            // A body that only yields to its block hands a literal block it was given back for the next evaluation of
+            // the literal when it returns normally, after the :return event (see RecycleMethodBlock). A body without a
+            // yield does not: a Proc alone is cheaper to allocate than to recycle.
+            if (gen.CurrentMethod.OwnYieldBfcVariable != null && YieldsOnly(gen)) {
                 var result = scope.DefineHiddenVariable("#method-result", typeof(object));
+                var ownYieldBfc = gen.CurrentMethod.OwnYieldBfcVariable;
                 body = Ast.Block(
                     Ast.Assign(result, AstUtils.Convert(body, typeof(object))),
-                    Methods.RecycleMethodBlock.OpCall(scopeVariable, result,
-                        gen.CurrentMethod.OwnYieldBfcVariable ?? AstUtils.Constant(null, typeof(BlockParam))),
+                    // no call at all for a call in which no yield ran
+                    Ast.IfThen(Ast.NotEqual(ownYieldBfc, AstUtils.Constant(null, typeof(BlockParam))),
+                        Methods.RecycleMethodBlock.OpCall(scopeVariable, result, ownYieldBfc)
+                    ),
                     result
                 );
             }
