@@ -351,8 +351,8 @@ namespace IronRuby.Runtime.Jit {
         }
 
         /// <summary>
-        /// `x' or `self.x' in an outlined loop where x was, on the loop's self, an attr_reader when
-        /// the loop was compiled (JitCompiler.EmitCall): one `x' each.
+        /// `x', `self.x' or `o.x' in an outlined loop where x was, on the receiver, an attr_reader when
+        /// the loop was compiled (JitCompiler.EmitCall): one per such call.
         /// </summary>
         public sealed class SelfAttrSite {
             internal readonly string/*!*/ Name;
@@ -402,9 +402,21 @@ namespace IronRuby.Runtime.Jit {
         /// which then makes the call. A read is not observable, so the deopt is invisible.
         /// </summary>
         public static object ReadSelfAttr(RubyContext/*!*/ context, object self, SelfAttrSite/*!*/ site) {
-            RubyClass cls = ClassOf(context, self);
+            var obj = self as RubyObject;
+            RubyClass cls = (obj != null) ? obj.ImmediateClass : ClassOf(context, self);
             if (!site.IsBoundTo(cls) && !site.Bind(cls)) {
                 throw Deopt();
+            }
+            if (obj != null) {
+                // RubyOps.ReadInstanceVariable's fast path, the RubyObject test already made
+                var data = obj._instanceData;
+                if (data == null) { return null; }
+                object[] slots = data._ivars;
+                var entry = site.Variable.Cache;
+                if (RubyInstanceData.ShapeOf(slots) == entry.Shape) {
+                    return RubyInstanceData.GetSlot(slots, entry.Index);
+                }
+                return data.GetInstanceVariable(site.Variable);
             }
             return RubyOps.ReadInstanceVariable(context, self, site.Variable);
         }
