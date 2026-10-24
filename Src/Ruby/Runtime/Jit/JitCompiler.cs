@@ -1069,7 +1069,7 @@ namespace IronRuby.Runtime.Jit {
                     _attrReads[node] = variableName;
                     type = JT.Obj;
                     return Ast.Call(JitRuntime.M("ReadSelfAttr"), Ast.Constant(_context), _self,
-                        Ast.Constant(new JitRuntime.SelfAttrSite(node.MethodName, variableName)));
+                        Ast.Constant(new JitRuntime.SelfAttrSite(node.MethodName, variableName, false)));
                 }
             }
 
@@ -1084,13 +1084,13 @@ namespace IronRuby.Runtime.Jit {
                     var peek = _peekLocal(receiverLocal);
                     object live = peek.HasValue ? peek.Value.Value : null;
                     string variableName = (live != null)
-                        ? JitRuntime.SelfAttrSite.ReaderVariable(JitRuntime.ClassOf(_context, live), node.MethodName) : null;
+                        ? JitRuntime.SelfAttrSite.ReaderVariable(JitRuntime.ClassOf(_context, live), node.MethodName, true) : null;
                     if (variableName != null) {
                         _canDeopt = true;
                         if (_peeked == null) { _peeked = new List<LocalVariable>(); }
                         _peeked.Add(receiverLocal);
                         MSA.Expression read = Ast.Call(JitRuntime.M("ReadSelfAttr"), Ast.Constant(_context), peek.Value.Key,
-                            Ast.Constant(new JitRuntime.SelfAttrSite(node.MethodName, variableName)));
+                            Ast.Constant(new JitRuntime.SelfAttrSite(node.MethodName, variableName, true)));
                         object value;
                         _context.TryGetInstanceVariable(live, variableName, out value);
                         string guard = (value is int) ? "GuardInt" : (value is long) ? "GuardLong" : (value is double) ? "GuardDouble" : null;

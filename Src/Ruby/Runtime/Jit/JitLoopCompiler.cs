@@ -174,7 +174,7 @@ namespace IronRuby.Runtime.Jit {
                 };
                 // and which of self's methods are attr_readers, and of what (JitCompiler.EmitCall)
                 RubyClass selfClass = JitRuntime.ClassOf(context, liveSelf);
-                attrProfile = name => JitRuntime.SelfAttrSite.ReaderVariable(selfClass, name);
+                attrProfile = name => JitRuntime.SelfAttrSite.ReaderVariable(selfClass, name, false);
             }
 
             List<JitLoopSlot> slots;

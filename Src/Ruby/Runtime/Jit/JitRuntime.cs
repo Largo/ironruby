@@ -358,6 +358,8 @@ namespace IronRuby.Runtime.Jit {
             internal readonly string/*!*/ Name;
             internal readonly string/*!*/ VariableName;
             internal readonly InstanceVariableSite/*!*/ Variable;
+            // `o.x' with an explicit receiver other than self can only call a public x.
+            internal readonly bool PublicOnly;
 
             // The class the reader was last found on, under which global method version. Replaced
             // as a whole, so a racing reader sees one consistent pair.
@@ -368,8 +370,9 @@ namespace IronRuby.Runtime.Jit {
             }
             private volatile Binding _bound;
 
-            internal SelfAttrSite(string/*!*/ name, string/*!*/ variableName) {
+            internal SelfAttrSite(string/*!*/ name, string/*!*/ variableName, bool publicOnly) {
                 Name = name;
+                PublicOnly = publicOnly;
                 VariableName = variableName;
                 Variable = new InstanceVariableSite(variableName);
             }
@@ -382,16 +385,19 @@ namespace IronRuby.Runtime.Jit {
             /// <summary>Whether Name is, on cls, the attr_reader of VariableName.</summary>
             internal bool Bind(RubyClass/*!*/ cls) {
                 int version = RubyModule.GlobalMethodVersion;
-                if (ReaderVariable(cls, Name) != VariableName) { return false; }
+                if (ReaderVariable(cls, Name, PublicOnly) != VariableName) { return false; }
                 _bound = new Binding(cls, version);
                 return true;
             }
 
-            /// <summary>The instance variable `name' reads on cls, if it is an attr_reader there.</summary>
-            internal static string ReaderVariable(RubyClass/*!*/ cls, string/*!*/ name) {
+            /// <summary>
+            /// The instance variable `name' reads on cls, if it is an attr_reader there (a public one,
+            /// if <paramref name="publicOnly"/>).
+            /// </summary>
+            internal static string ReaderVariable(RubyClass/*!*/ cls, string/*!*/ name, bool publicOnly) {
                 var resolved = cls.ResolveMethod(name, IronRuby.Runtime.Calls.VisibilityContext.AllVisible);
                 var reader = resolved.Found ? resolved.Info as IronRuby.Runtime.Calls.RubyAttributeReaderInfo : null;
-                return (reader != null) ? reader.InstanceVariableName : null;
+                return (reader != null && (!publicOnly || reader.IsPublic)) ? reader.InstanceVariableName : null;
             }
         }
 
