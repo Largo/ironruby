@@ -373,6 +373,13 @@ This branch's own R2R host starts like the baseline's (0.874 / 0.927 s against 0
 N=11): the generated subclasses and the aot DLR patch cost a JIT process nothing.
 `DOTNET_GCgen0size=0x4000000` does not change the NativeAOT start (0.504 / 0.598 s).
 
+With the sp/w3-hooks commits (d96bab0e..d720cbf1: default no-op hooks left out, 1933 -> about 1130
+binds) cherry-picked on top, in a scratch worktree, the NativeAOT `ir` starts 7-10% faster - more
+than the 0-5% they give the R2R host, since every bind is interpreted here. N=15, best / median:
+`-e 1` 0.535 / 0.582 -> 0.500 / 0.525 s (R2R baseline in the same run: 0.855 / 0.899 s),
+require set/json 0.640 / 0.693 -> 0.588 / 0.617 s, `bench.rb --list` 0.582 / 0.609 -> 0.518 /
+0.547 s. That build passes spec/language too (80 files, 2934 examples, 5563 expectations, 0F/0E).
+
 Correctness: spec/language passes on the NativeAOT binary (80 files, 2934 examples, 5563
 expectations, 0 failures, 0 errors; 74 s against 107 s on the R2R host), and so do the C# suite
 and spec/language on the JIT build of the same tree.
