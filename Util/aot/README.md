@@ -358,6 +358,21 @@ to 0.07 s - but running the prelude and rubygems in the interpreter costs about 
 on the R2R host (0.5 s). `ir -e 1` does not get under 0.3 s this way; NativeAOT keeps whatever a
 cheaper prelude saves.
 
+Confirmation run on the same binaries (2026-11-01 17:38-17:47, N=11-15 interleaved under bench-lock,
+load 1.5 rising to 7-8 while another workflow built; best / median):
+
+| | R2R host (d96bab0e) | NativeAOT net8.0 | NativeAOT net10.0 | CRuby 4.0.6 |
+|---|---|---|---|---|
+| `-e 1` | 0.816 / 0.926 s | 0.525 / 0.600 s | 0.480 / 0.565 s | 0.053 / 0.088 s |
+| `-e 'require "set"; require "json"'` | 1.013 / 1.166 s | 0.647 / 0.744 s | 0.597 / 0.676 s | 0.064 / 0.072 s |
+| `Util/bench/bench.rb --list` | 0.999 / 1.044 s | 0.617 / 0.666 s | 0.584 / 0.602 s | 0.058 / 0.065 s |
+| `--disable-gems -e 1` | 0.532 / 0.606 s | 0.294 / 0.344 s | | |
+| peak RSS, `-e 1` | 116 MB | 114 MB | 105 MB | 19 MB |
+
+This branch's own R2R host starts like the baseline's (0.874 / 0.927 s against 0.873 / 0.937 s,
+N=11): the generated subclasses and the aot DLR patch cost a JIT process nothing.
+`DOTNET_GCgen0size=0x4000000` does not change the NativeAOT start (0.504 / 0.598 s).
+
 Correctness: spec/language passes on the NativeAOT binary (80 files, 2934 examples, 5563
 expectations, 0 failures, 0 errors; 74 s against 107 s on the R2R host), and so do the C# suite
 and spec/language on the JIT build of the same tree.
