@@ -1,0 +1,35 @@
+diff --git a/src/core/Microsoft.Dynamic/Hosting/Shell/ConsoleHostOptionsParser.cs b/src/core/Microsoft.Dynamic/Hosting/Shell/ConsoleHostOptionsParser.cs
+index d6f82e2..5d60c1e 100644
+--- a/src/core/Microsoft.Dynamic/Hosting/Shell/ConsoleHostOptionsParser.cs
++++ b/src/core/Microsoft.Dynamic/Hosting/Shell/ConsoleHostOptionsParser.cs
+@@ -117,7 +117,16 @@ namespace Microsoft.Scripting.Hosting.Shell {
+                 name = null;
+             }
+ 
+-            name = name?.ToLower(CultureInfo.InvariantCulture);
++            // Char by char: string.ToLower(CultureInfo) has the culture's TextInfo find out, on first
++            // use, whether its ASCII casing is the invariant one, and on ICU that opens a collator.
++            // Option names are ASCII.
++            if (name is not null) {
++                char[] chars = name.ToCharArray();
++                for (int i = 0; i < chars.Length; i++) {
++                    chars[i] = char.ToLowerInvariant(chars[i]);
++                }
++                name = new string(chars);
++            }
+         }
+ 
+         protected void OptionValueRequired(string optionName, string value) {
+diff --git a/src/core/Microsoft.Scripting/PlatformAdaptationLayer.cs b/src/core/Microsoft.Scripting/PlatformAdaptationLayer.cs
+index 91c46fa..c72e8b9 100644
+--- a/src/core/Microsoft.Scripting/PlatformAdaptationLayer.cs
++++ b/src/core/Microsoft.Scripting/PlatformAdaptationLayer.cs
+@@ -112,7 +112,7 @@ namespace Microsoft.Scripting {
+         // TODO: better APIs
+         public virtual Stream OpenFileStream(string path, FileMode mode = FileMode.OpenOrCreate, FileAccess access = FileAccess.ReadWrite, FileShare share = FileShare.Read, int bufferSize = 8192) {
+ #if FEATURE_FILESYSTEM
+-            if (string.Equals("nul", path, StringComparison.InvariantCultureIgnoreCase)) {
++            if (string.Equals("nul", path, StringComparison.OrdinalIgnoreCase)) {
+                 return Stream.Null;
+             }
+             return new FileStream(path, mode, access, share, bufferSize);
