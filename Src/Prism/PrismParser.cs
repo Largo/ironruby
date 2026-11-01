@@ -72,8 +72,9 @@ namespace IronRuby.Prism {
             bool timed = IronRuby.Runtime.PhaseTimer.Enter(IronRuby.Runtime.PhaseTimer.PrismNative);
             byte[] serialized;
             try {
-                serialized = ParseSerializedBytes(sourceBytes, BuildOptionsData(path, startLine, outerLocals, frozenStringLiteral, encodingName,
-                    commandLine, mainScript, encodingLocked));
+                byte[] options = BuildOptionsData(path, startLine, outerLocals, frozenStringLiteral, encodingName,
+                    commandLine, mainScript, encodingLocked);
+                serialized = _CacheDir != null ? ParseCached(sourceBytes, options) : ParseSerializedBytes(sourceBytes, options);
             } finally {
                 IronRuby.Runtime.PhaseTimer.Exit(timed);
             }
@@ -86,6 +87,47 @@ namespace IronRuby.Prism {
             }
             result.DataOffset = ComputeDataOffset(result.DataLocation, sourceBytes);
             return result;
+        }
+
+        // IR_PRISM_CACHE=dir (prototype): prism's serialized output kept on disk, keyed by a hash of the
+        // source and the parse options, so a file parsed before skips the native parse.
+        private static readonly string _CacheDir = InitCacheDir();
+
+        private static string InitCacheDir() {
+            string dir = System.Environment.GetEnvironmentVariable("IR_PRISM_CACHE");
+            if (string.IsNullOrEmpty(dir)) {
+                return null;
+            }
+            try {
+                System.IO.Directory.CreateDirectory(dir);
+                return dir;
+            } catch (System.Exception) {
+                return null;
+            }
+        }
+
+        private static byte[]/*!*/ ParseCached(byte[]/*!*/ sourceBytes, byte[]/*!*/ options) {
+            string file;
+            using (var sha = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256)) {
+                sha.AppendData(options);
+                sha.AppendData(new byte[] { 0 });
+                sha.AppendData(sourceBytes);
+                file = System.IO.Path.Combine(_CacheDir, System.Convert.ToHexString(sha.GetHashAndReset()) + ".prism");
+            }
+            try {
+                return System.IO.File.ReadAllBytes(file);
+            } catch (System.IO.IOException) {
+            } catch (System.UnauthorizedAccessException) {
+            }
+            byte[] serialized = ParseSerializedBytes(sourceBytes, options);
+            try {
+                string tmp = file + "." + System.Environment.ProcessId;
+                System.IO.File.WriteAllBytes(tmp, serialized);
+                System.IO.File.Move(tmp, file, true);
+            } catch (System.Exception) {
+                // only a missed speedup
+            }
+            return serialized;
         }
 
         /// <summary>
