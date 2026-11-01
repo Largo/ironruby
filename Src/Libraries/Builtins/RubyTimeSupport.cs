@@ -484,7 +484,7 @@ namespace IronRuby.Builtins {
         private readonly TzFile _file;          // null unless backed by zoneinfo or a POSIX rule
         private readonly TimeZoneInfo _clrZone; // null unless backed by a .NET zone
         private readonly long _fixedOffset;     // seconds east of UTC
-        private readonly string/*!*/ _name;
+        private string _name;                   // null for the machine's zone until asked for: see Machine()
 
         public static readonly RubyTimeZone/*!*/ Utc = new RubyTimeZone(null, null, 0, "UTC");
 
@@ -537,7 +537,10 @@ namespace IronRuby.Builtins {
         internal static RubyTimeZone/*!*/ Machine() {
             TzFile file = TzFile.TryLoadFile("/etc/localtime");
             if (file != null) {
-                return new RubyTimeZone(file, null, 0, System.TimeZoneInfo.Local.Id);
+                // Named when the name is first wanted, which is seldom: the file has the abbreviations.
+                // TimeZoneInfo.Local is dear on Unix (.NET 8 looks its display names up in ICU, ~80M
+                // instructions), and RubyGems' Time.now.utc at load time would pay it on every start.
+                return new RubyTimeZone(file, null, 0, null);
             }
             return FromTimeZoneInfo(System.TimeZoneInfo.Local);
         }
@@ -601,7 +604,7 @@ namespace IronRuby.Builtins {
                 // .NET has no abbreviations, only names such as "W. Europe Daylight Time"
                 return _clrZone.DaylightName;
             }
-            return _name;
+            return Name;
         }
 
         internal bool IsDaylightSavingTime(long unixSeconds) {
@@ -612,7 +615,7 @@ namespace IronRuby.Builtins {
         }
 
         internal string/*!*/ Name {
-            get { return _name; }
+            get { return _name ??= System.TimeZoneInfo.Local.Id; }
         }
     }
 }
