@@ -1245,8 +1245,24 @@ namespace IronRuby.Runtime {
                     _corePreludeThread = null;
                 }
                 holdCompilation.Dispose();
+                EndStartupNoGCRegion();
             }
             ProvideCoreFeatures();
+        }
+
+        /// <summary>
+        /// The console host runs the startup without garbage collection (ir's Program.StartupNoGCRegion): what the
+        /// prelude builds is nearly all long-lived. The program itself runs with collection as usual - a region left
+        /// to end by itself would leave it allocating through tens of megabytes of memory no cache holds.
+        /// </summary>
+        private static void EndStartupNoGCRegion() {
+            if (System.Runtime.GCSettings.LatencyMode == System.Runtime.GCLatencyMode.NoGCRegion) {
+                try {
+                    GC.EndNoGCRegion();
+                } catch (InvalidOperationException) {
+                    // the region has already ended: the startup allocated more than it allowed, or induced a collection
+                }
+            }
         }
 
         // Features the core prelude loaded: kept out of $" (MRI's own Ruby-defined core is not in

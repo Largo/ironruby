@@ -31,6 +31,9 @@
          the emulation collides with a real File#flock: a second process cannot even open a
          file this process has LOCK_EX'd. Turn the emulation off. -->
     <RuntimeHostConfigurationOption Include="System.IO.DisableFileLocking" Value="true" />
+    <!-- Program.StartupNoGCRegion: no garbage collection until the process has allocated this many MB
+         (`ir -e 1` allocates ~53 MB, nearly all of it long-lived); 0 turns it off -->
+    <RuntimeHostConfigurationOption Include="IronRuby.StartupNoGCRegionMB" Value="64" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Ruby\Ruby.csproj" />
