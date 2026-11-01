@@ -219,6 +219,7 @@ that JIT specializes from the `def`'s AST body, which the saved assembly does no
 
 ## B. The interpreter under NativeAOT
 
+B2 below supersedes this host with the real `ir`; this section is the first prototype's record.
 To build and run it (the DLR patch is applied to a private copy; the shared checkout is not
 touched):
 
@@ -289,6 +290,122 @@ warnings.
 - **The native `ir`'s startup time was not measured.**
 - The JIT build without dynamic code ran `hello.rb` with `--disable-gems` in 3.25 s wall /
   2.77 s CPU. That was measured before the `CallInstruction` fix.
+
+## B2. The real `ir` as a NativeAOT executable (supersedes `NativeAot/`)
+
+`Src/Console/Ruby.Console.csproj` publishes the console host itself with NativeAOT, and
+`IR_CONFIG=NativeAOT ./ir.sh` runs it the way it runs the R2R host. The DLR it is built against
+must have `Build/dlr-patches/*.patch` and then `Build/dlr-patches/aot/*.patch` applied.
+
+```sh
+D="-p:DlrSourceDir=$DLR -p:IronRubyTargetFrameworks=net8.0"           # or net10.0, then IR_TFM=net10.0
+dotnet publish Src/Console/Ruby.Console.csproj -c Release -r linux-x64 -f net8.0 \
+  -p:IronRubyNativeAot=true $D -o Src/Console/bin/NativeAOT/net8.0 > pub.log   # about 3 min
+IR_CONFIG=NativeAOT ./ir.sh -e 'puts 1'
+python3 Util/aot/warn-census.py pub.log        # publish with -p:TrimmerSingleWarn=false first
+```
+
+Not `-p:PublishAot=true`: as a global property it reaches the DLR projects too, and their net462
+and netstandard2.0 targets fail restore (NETSDK1207). `IronRubyNativeAot` turns it on for the
+console project only. None of the changes below does anything in a process with dynamic code.
+
+### The dynamic-code dependencies, and what the NativeAOT build does about each
+
+| Dependency | Where | Under NativeAOT |
+|---|---|---|
+| call-site rules compiled after N hits (`Expression<T>.Compile()`) | DLR `DynamicUtils` `CachedBindingInfo` | rules stay in the DLR interpreter, no hit countdown (aot patch) |
+| interpreted lambdas and loops compiled after N calls / iterations | DLR `LightLambda`, `EnterLoopInstruction` | thresholds infinite (aot patch) |
+| typed interpreter thunks `LightLambda.MakeRunN<...>` (`MakeGenericMethod`) | DLR `LightLambda.MakeDelegate` | reference-type delegates work (canonical code); value-type ones fall back to an `object[]` thunk that System.Linq.Expressions interprets: 3 delegate types in `ir -e 1` |
+| typed call instructions `FuncCallInstruction<...>` (`MakeGenericType` + `Activator`) | DLR `CallInstruction.Create` | tried first: every {object, primitive} signature up to 3 arguments is instantiated statically by `FastCreate`, the type loader builds others from canonical templates; a failure falls back to reflection invoke (0 in `ir -e 1`) |
+| IronRuby's method JIT and OSR (`Lambda.Compile()`, `MakeGenericType(Func<...>)`) | `Runtime/Jit` | off by default (`RubyOptions`) |
+| Ruby subclass of a CLR class (`TypeBuilder` in a dynamic assembly) | `RubyTypeDispenser`, `ClsTypeEmitter` | 159 subclasses generated ahead of time for the CLR bases of library classes (`gen-subclasses.rb`); any other base type, or a Ruby class that includes a CLR interface, raises PlatformNotSupportedException |
+| precompiled rule dispatchers `RubyObjectMethodDispatcher<T...>` (`MakeGenericType` + `Activator`) | `MethodDispatcher` | none over value types (commit 469a95a4): those calls get an ordinary interpreted rule |
+| `CallSite<T>.Create` / update delegates | System.Linq.Expressions | works (61 IL3050 warnings) |
+| library initializers, `TryGetClrMember`, binders looking members up by name | `Loader`, `RubyClass`, DLR binders | IronRuby, its libraries, prism and the DLR are rooted whole (`TrimmerRootAssembly`) |
+| CLR interop on BCL types (reflection over trimmed types) | `RubyClass.TryGetClrMember` | `NativeAot.roots.xml` keeps the ~95 types the prelude and the stdlib use; any other type has lost members (`ArrayList.new`: "allocator undefined", `Dictionary[String, Object]#add` undefined) |
+| `MakeGenericType` / `MakeGenericMethod` over value types from Ruby (`List[T]`, generic methods, `StrongBox<struct>` for by-ref struct parameters, `System::Array[T]`) | `ModuleOps.Of`, `RubyMethodGroupBase`, overload resolution | works only for instantiations already in the image (`List[System::Int32]` does; `StringBuilder#append` fails over `StrongBox<AppendInterpolatedStringHandler>`) |
+| `DynamicMethod` calli stubs, delegate types in a dynamic assembly | `Fiddle`, `Win32API` | PlatformNotSupportedException |
+| delegate types with more than 17 parameters (`MakeNewCustomDelegate`) | DLR `DelegateHelpers` | would throw; not hit by the specs |
+| `ScriptRuntimeSetup.ReadConfiguration` (System.Configuration) | host | the host builds the setup directly |
+| UTF-7 feature switch baked in at compile time | SDK | `EnableUnsafeUTF7Encoding` |
+| S.L.E interpreter, reflection and `ExceptionDispatchInfo` frames in backtraces | `RubyStackTraceBuilder` | hidden (they broke `require_relative`) |
+
+`LambdaExpression.Compile()` never produces a warning: without dynamic code it quietly returns an
+interpreted delegate, so the warnings undercount it. The ILCompiler's warnings
+(`warn-census.py`, net8.0, `TrimmerSingleWarn=false`): 636 distinct, 148 in IronRuby, 343 in the
+DLR, 129 in the BCL, 16 elsewhere (AngleSharp). By code: IL3050 (RequiresDynamicCode) 342,
+IL2026 75, IL2070 54, IL2075 52, IL2060 26, IL2111 18, IL2072 13, IL2067 12, IL2057 11, IL2055 8,
+IL2046 7, 8 rarer codes 18. By API: `MakeGenericType` 168, `CallSite<T>.Create` 62,
+`MakeGenericMethod` 59, `Type.GetMethod` 48, `Array.CreateInstance` 30, `GetConstructor` 24,
+`Expression.NewArrayInit` 20, `Activator.CreateInstance` 19, `Delegate.CreateDelegate` 18,
+Reflection.Emit 16. net10.0 reports 547 (its BCL is annotated).
+
+### Results (2026-11-01, best of 11 interleaved runs under bench-lock, load 7-8)
+
+| | R2R host (d96bab0e) | NativeAOT net8.0 | NativeAOT net10.0 | CRuby 4.0.6 |
+|---|---|---|---|---|
+| `-e 1` | 0.986 s | 0.637 s | 0.590 s | 0.090 s |
+| `-e 'require "set"; require "json"'` | 1.097 s | 0.733 s | 0.661 s | |
+| `Util/bench/bench.rb --list` | 1.028 s | 0.657 s | 0.590 s | |
+| `--disable-gems -e 1` | 0.613 s | 0.355 s | 0.326 s | 0.011 s |
+| empty `ruby4.rb`, `--disable-gems -e 1` (the floor) | 0.263 s | 0.076 s | 0.083 s | |
+| peak RSS, `-e 1` | 116 MB | 113 MB | 104 MB | 15 MB |
+| size | 25 MB + the shared runtime (69 MB) | 49.4 MB + libprism.so 3.2 MB | 42.6 MB + 3.2 MB | |
+
+On a quiet box (load 1-2) the R2R host runs `-e 1` in 0.82 s and the NativeAOT one in 0.53-0.58 s.
+NativeAOT removes the fixed cost - runtime start, JIT, R2R fix-ups: the floor drops from 0.19-0.26 s
+to 0.07 s - but running the prelude and rubygems in the interpreter costs about as much as it does
+on the R2R host (0.5 s). `ir -e 1` does not get under 0.3 s this way; NativeAOT keeps whatever a
+cheaper prelude saves.
+
+Correctness: spec/language passes on the NativeAOT binary (80 files, 2934 examples, 5563
+expectations, 0 failures, 0 errors; 74 s against 107 s on the R2R host), and so do the C# suite
+and spec/language on the JIT build of the same tree.
+
+Steady state (`Util/bench/bench.rb`, best of 3, seconds; the R2R host with and without
+IronRuby's method JIT and OSR):
+
+| | R2R | R2R `-X:NoJIT -X:NoOSR` | NativeAOT | CRuby |
+|---|---|---|---|---|
+| call_empty | 0.140 | 0.255 | 3.504 | 0.066 |
+| call_kwargs | 0.250 | 0.340 | 2.700 | 0.056 |
+| yield_0 | 0.355 | 0.351 | 4.801 | 0.116 |
+| ivar_set | 0.188 | 0.344 | 4.347 | 0.098 |
+| int_arith | 0.043 | 0.431 | 10.554 | 0.114 |
+| float_arith | 0.038 | 0.287 | 8.619 | 0.179 |
+| while_loop | 0.014 | 0.161 | 4.037 | 0.047 |
+| each_loop | 0.218 | 0.201 | 3.982 | 0.164 |
+| str_concat | 0.378 | 0.412 | 2.357 | 0.366 |
+| hash_lookup | 0.235 | 0.271 | 4.156 | 0.128 |
+| raise_rescue | 2.727 | 2.565 | 11.413 | 0.132 |
+| method_missing | 0.151 | 0.152 | 1.863 | 0.106 |
+| fib | 0.015 | 0.256 | 3.063 | 0.052 |
+| mandelbrot | 0.078 | 0.246 | 6.991 | 0.166 |
+| nbody | 0.246 | 0.250 | 6.105 | 0.161 |
+| sort_strings | 0.994 | 0.923 | 0.776 | 0.226 |
+| string_build | 0.430 | 0.366 | 1.162 | 0.147 |
+
+Interpreter-only is 23x slower than the R2R host (geometric mean; 0.8x to 290x), 11x slower than
+the R2R host without its method JIT, and 32x slower than CRuby. Code that spends its time in the
+C# library (sort_strings, string_build) is not slower. The aot patch's three changes - rules stay
+in the DLR interpreter, typed call instructions over value types, a cached `ProducedStack` - took
+the benches 10-35% and `-e 1` 16% below the first version of this build.
+
+### Blockers, and what each would take
+
+- **Steady state** (inherent): no rule, block or method is ever compiled. Prebuilding rule
+  shapes or typed dispatchers over value types might win 2x in 1-2 weeks; it cannot close a 10-300x gap.
+- **CLR interop on arbitrary BCL types**: trimmed members. Rooting more assemblies whole, or a
+  scan of `System::` constants in the program, 2-3 days; generic instantiations over value types
+  stay partial.
+- **Ruby subclasses of CLR types, CLR interfaces in Ruby classes**: impossible without
+  Reflection.Emit beyond a pregenerated list. A clear error and documentation, 1 day.
+- **Fiddle and Win32API**: `DynamicMethod` calli stubs. Precompiled function-pointer thunks for
+  the common signatures, 3-5 days.
+- **Shipping the DLR patch**: everything in it is guarded by `IsDynamicCodeSupported` (the
+  `ProducedStack` cache is safe everywhere), so it can move up to `Build/dlr-patches/` after
+  the 0100 patches (it is generated against them). Under 1 day plus review.
+- **CI**: a NativeAOT publish (3-5 min) and a spec/language run on it, 1 day.
 
 ## C. Ruby -> IL -> one native executable
 
@@ -367,7 +484,9 @@ glob does not apply it to normal builds.
 | Path | Contents |
 |---|---|
 | `IronRuby.Aot/` | the compiler, the census, `Runtime/AotRuntime.cs` (load-time support) and `ExpressionCompiler/` (the ported CompileToMethod) |
-| `NativeAot/` | the native `ir` host: csproj, `roots.xml`, `make-dlr-copy.sh`, `ir-native.sh` |
+| `NativeAot/` | part B's native `ir` host (superseded by `Src/Console` with `-p:IronRubyNativeAot=true`, part B2) |
+| `gen-subclasses.rb` | generates the prebuilt CLR subclasses NativeAOT uses for Ruby subclasses of library classes |
+| `warn-census.py` | counts a NativeAOT publish's trim and AOT warnings by code, origin and API |
 | `NativeProgram/` | the part C build |
 | `samples/` | the Ruby samples |
 | `build-samples.sh`, `measure.py` | reproduction and measurement scripts |
