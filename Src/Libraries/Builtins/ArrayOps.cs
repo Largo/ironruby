@@ -17,6 +17,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using IronRuby.Runtime;
@@ -691,93 +692,123 @@ namespace IronRuby.Builtins {
         #region sum
 
         /// <summary>
-        /// Array#sum (no block) of an Array of Integers and Floats, starting from an Integer or Float,
-        /// as MRI's rb_ary_sum computes it, in one pass over the storage instead of a block call per
-        /// element. From an Integer: the plain fold until the first Float, then Kahan-Babuska
-        /// compensated summation. From a Float (MRI 4.0's init_is_float): the Integers before the
-        /// first Float are summed exactly from 0, and the initial value is only added then - to that
-        /// sum if no Float follows, otherwise as the first addend of the compensated sum, which starts
-        /// from the exact sum - so that [10**16, 1, -10**16].sum(0.0) is 1.0, not 0.0.
-        /// Answers nil, having changed nothing, when an element or the initial value is anything else
-        /// (the prelude then does the whole sum), or when, from an Integer, Integer#+ or Float#+ is
-        /// not the built-in one: the prelude's Enumerable#sum calls a redefined one. From a Float,
-        /// MRI calls no #+ on a number at all, and neither does this.
+        /// Array#sum, with or without a block: MRI's rb_ary_sum, step for step. Integers and Rationals are
+        /// summed exactly with the built-in arithmetic (MRI's rb_big_plus and rb_rational_plus, whatever
+        /// Integer#+ and Rational#+ are now). At the first Float the sum goes on with Kahan-Babuska
+        /// compensated summation from the exact sum so far, and at the first value that is no number,
+        /// with #+ from the sum so far (the compensation dropped, as MRI's DBL2NUM(f)) to the end:
+        /// unlike Enumerable#sum, MRI does not go back to compensating after that. An initial value that
+        /// is none of Integer, Rational or Float is added to with #+ from the first element.
+        /// A Float initial value is MRI 4.0's init_is_float: it counts as an exact 0 to begin with, so that
+        /// [10**16, 1, -10**16].sum(0.0) is 1.0, not 0.0. If every value is exact, the sum is the initial
+        /// value plus the exact sum; otherwise the compensated sum takes the initial value as its first
+        /// addend and starts again at the value that ended the exact part - which MRI fetches, and
+        /// passes to the block, a second time ("--i" before its goto), and so does this.
         /// </summary>
-        [RubyMethod("__numeric_sum__", RubyMethodAttributes.PrivateInstance)]
-        public static object NumericSum(RubyContext/*!*/ context, IList/*!*/ self, object init) {
-            if (!IsNumericSummand(init)) {
-                return null;
-            }
-            bool floatInit = init is double;
-            if (!floatInit && (!IListOps.IsBuiltinMethod(context.IntegerClass, "+") || !IListOps.IsBuiltinMethod(context.GetClass(typeof(double)), "+"))) {
-                return null;
+        [RubyMethod("sum")]
+        public static object Sum(BinaryOpStorage/*!*/ addStorage, BlockParam block, IList/*!*/ self, [Optional]object init) {
+            object v = (init == Missing.Value) ? ScriptingRuntimeHelpers.Int32ToObject(0) : init;
+            if (self.Count == 0) {
+                return v;
             }
 
-            int count = self.Count;
-            if (count == 0) {
-                // the initial value itself: [].sum(-0.0) is -0.0
-                return init;
-            }
-
-            // The Integer fold, in a long for as long as it fits: boxing every partial sum was
-            // most of the cost. From a Float it starts at 0.
-            long total = (init is int) ? (int)init : (init is long) ? (long)init : 0;
-            BigInteger bigTotal = (init is BigInteger) ? (BigInteger)init : BigInteger.Zero;
-            bool big = init is BigInteger;
+            object e;
             int i = 0;
-            for (; i < count; i++) {
-                object x = self[i];
-                if (x is int || x is long) {
-                    long value = (x is int) ? (int)x : (long)x;
-                    if (big) {
-                        bigTotal += value;
-                    } else {
-                        long r = unchecked(total + value);
-                        if (((total ^ r) & (value ^ r)) < 0) {
-                            bigTotal = (BigInteger)total + value;
-                            big = true;
-                        } else {
-                            total = r;
-                        }
-                    }
-                } else if (x is BigInteger) {
-                    if (!big) {
-                        bigTotal = total;
-                        big = true;
-                    }
-                    bigTotal += (BigInteger)x;
-                } else if (x is double) {
-                    break;
-                } else {
-                    return null;
+            bool initIsFloat = v is double;
+            if (initIsFloat) {
+                v = ScriptingRuntimeHelpers.Int32ToObject(0);
+            } else if (!IsExactSummand(v)) {
+                e = self[0];
+                if (block != null && block.Yield(e, out e)) {
+                    return e;
                 }
-            }
-            object acc = big ? Protocols.Normalize(bigTotal) : Protocols.Normalize(total);
-            if (i == count) {
-                return floatInit ? (object)((double)init + SummandToDouble(acc)) : acc;
+                return PlainSum(addStorage, block, self, v, e, 0);
             }
 
-            // a Float: compensated summation from here on, from the sum so far
-            double sum = SummandToDouble(acc);
-            double compensation = 0.0;
-            if (floatInit) {
-                KahanBabuskaAdd(ref sum, ref compensation, (double)init);
-            }
-            for (; i < count; i++) {
-                object x = self[i];
-                if (!IsNumericSummand(x)) {
-                    return null;
+            // The exact part: Integers that fit in a long apart (MRI's n), Rationals apart (r), the rest in v.
+            long n = 0;
+            object r = null;
+            for (; i < self.Count; i++) {
+                e = self[i];
+                if (block != null && block.Yield(e, out e)) {
+                    return e;
                 }
-                KahanBabuskaAdd(ref sum, ref compensation, SummandToDouble(x));
+                if (e is int || e is long) {
+                    long value = (e is int) ? (int)e : (long)e;
+                    long s = unchecked(n + value);
+                    if (((n ^ s) & (value ^ s)) < 0) {
+                        v = ExactAdd(Protocols.Normalize(n), v);
+                        n = value;
+                    } else {
+                        n = s;
+                    }
+                } else if (e is BigInteger) {
+                    v = ExactAdd(e, v);
+                } else if (e is RubyRational) {
+                    r = (r == null) ? e : ExactAdd(r, e);
+                } else {
+                    goto NotExact;
+                }
             }
-            return sum + compensation;
+            v = FinishExactSum(n, r, v);
+            return initIsFloat ? (object)((double)init + SummandToDouble(v)) : v;
+
+          NotExact:
+            v = FinishExactSum(n, r, v);
+            if (initIsFloat) {
+                i--;
+                e = init;
+            } else if (!(e is double)) {
+                return PlainSum(addStorage, block, self, v, e, i);
+            }
+
+            double sum = SummandToDouble(v);
+            double compensation = 0.0;
+            while (true) {
+                if (!IsNumericSummand(e)) {
+                    return PlainSum(addStorage, block, self, sum, e, i);
+                }
+                KahanBabuskaAdd(ref sum, ref compensation, SummandToDouble(e));
+                if (++i >= self.Count) {
+                    return sum + compensation;
+                }
+                e = self[i];
+                if (block != null && block.Yield(e, out e)) {
+                    return e;
+                }
+            }
+        }
+
+        // rb_ary_sum's has_some_value: v + e with #+, then each element left (through the block) the same way.
+        private static object PlainSum(BinaryOpStorage/*!*/ addStorage, BlockParam block, IList/*!*/ self, object v, object e, int i) {
+            var add = addStorage.GetCallSite("+");
+            while (true) {
+                v = add.Target(add, v, e);
+                if (++i >= self.Count) {
+                    return v;
+                }
+                e = self[i];
+                if (block != null && block.Yield(e, out e)) {
+                    return e;
+                }
+            }
+        }
+
+        // MRI's finish_exact_sum: n + v, then r + v.
+        private static object FinishExactSum(long n, object r, object v) {
+            if (n != 0) {
+                v = ExactAdd(Protocols.Normalize(n), v);
+            }
+            if (r != null) {
+                v = ExactAdd(r, v);
+            }
+            return v;
         }
 
         /// <summary>
         /// One step of the Kahan-Babuska compensated summation (MRI's rb_ary_sum). Nothing infinite
-        /// can be compensated (see Enumerable#sum in the prelude): a NaN stays, an infinity swallows
-        /// the sum unless the sum is the other infinity, and a finite number adds nothing to an
-        /// infinite sum.
+        /// can be compensated: a NaN stays, an infinity swallows the sum unless the sum is the other
+        /// infinity, and a finite number adds nothing to an infinite sum.
         /// </summary>
         private static void KahanBabuskaAdd(ref double sum, ref double compensation, double value) {
             if (Double.IsNaN(sum)) {
@@ -800,12 +831,10 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
-        /// a + b for Integers and Rationals, with the built-in arithmetic whatever Integer#+ and
-        /// Rational#+ are now: the exact part of Array#sum from a Float initial value (the prelude's
-        /// __float_init_sum__), which MRI's rb_ary_sum adds with rb_big_plus and rb_rational_plus.
+        /// a + b for Integers (int, long or BigInteger) and Rationals, with the built-in arithmetic whatever
+        /// Integer#+ and Rational#+ are now, as MRI's rb_big_plus and rb_rational_plus.
         /// </summary>
-        [RubyMethod("__exact_add__", RubyMethodAttributes.PrivateInstance)]
-        public static object ExactAdd(IList/*!*/ self, object a, object b) {
+        internal static object ExactAdd(object a, object b) {
             RubyRational ra = a as RubyRational, rb = b as RubyRational;
             if (ra != null) {
                 return rb != null ? RubyRational.Add(ra, rb) : ra.AddInteger(b);
@@ -828,17 +857,24 @@ namespace IronRuby.Builtins {
             }
         }
 
-        private static bool IsNumericSummand(object x) {
-            return x is int || x is double || x is BigInteger || x is long;
+        private static bool IsExactSummand(object x) {
+            return x is int || x is BigInteger || x is long || x is RubyRational;
         }
 
-        private static double SummandToDouble(object x) {
+        private static bool IsNumericSummand(object x) {
+            return x is double || IsExactSummand(x);
+        }
+
+        // NUM2DBL of an Integer, a Float or a Rational
+        internal static double SummandToDouble(object x) {
             if (x is int) {
                 return (int)x;
             } else if (x is double) {
                 return (double)x;
             } else if (x is long) {
                 return Protocols.ToDouble(new BigInteger((long)x));
+            } else if (x is RubyRational) {
+                return RubyRational.ToFloat((RubyRational)x);
             } else {
                 return Protocols.ToDouble((BigInteger)x);
             }

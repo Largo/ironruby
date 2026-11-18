@@ -17,6 +17,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -628,6 +629,84 @@ namespace IronRuby.Builtins {
             }));
 
             return result;
+        }
+
+        #endregion
+
+        #region sum helpers
+
+        // Enumerable#sum (in the prelude) adds numbers with the built-in arithmetic, as MRI's sum_iter does with
+        // rb_fix_plus, rb_big_plus and rb_rational_plus, whatever Integer#+, Rational#+ and Float#+ are now.
+
+        // a + b for Integers, Rationals and Floats: a Float if either is one, exact otherwise.
+        [RubyMethod("__sum_add__", RubyMethodAttributes.PrivateInstance)]
+        public static object SumAdd(object self, object a, object b) {
+            if (a is double || b is double) {
+                return ArrayOps.SummandToDouble(a) + ArrayOps.SummandToDouble(b);
+            }
+            return ArrayOps.ExactAdd(a, b);
+        }
+
+        // Whether Integer#+ is the built-in one: then Enumerable#sum adds two Integers with it, which the call site
+        // inlines, rather than with __sum_add__ (a tenth of Hash#sum's time).
+        [RubyMethod("__sum_plus_builtin__", RubyMethodAttributes.PrivateInstance)]
+        public static bool SumPlusBuiltin(RubyContext/*!*/ context, object self) {
+            return IListOps.IsBuiltinMethod(context.IntegerClass, "+");
+        }
+
+        // NUM2DBL of an Integer or a Rational
+        [RubyMethod("__sum_to_f__", RubyMethodAttributes.PrivateInstance)]
+        public static double SumToFloat(object self, object x) {
+            return ArrayOps.SummandToDouble(x);
+        }
+
+        // Whether an Integer is a Fixnum in MRI (FIXABLE on a 64-bit build): sum_iter adds those up apart.
+        private static bool IsMriFixnum(object x) {
+            if (x is int) {
+                return true;
+            }
+            if (x is long) {
+                long l = (long)x;
+                return l >= -(1L << 62) && l < (1L << 62);
+            }
+            if (x is BigInteger) {
+                var b = (BigInteger)x;
+                return b >= -(BigInteger.One << 62) && b < (BigInteger.One << 62);
+            }
+            return false;
+        }
+
+        // sum_iter_fixnum, sum_iter_bignum and sum_iter_rational while the sum v is a Float outside the compensated
+        // summation: parts is [n, r], MRI's memo->n and memo->r (r nil for Qundef), x an Integer or a Rational.
+        // Answers the new v.
+        [RubyMethod("__sum_part__", RubyMethodAttributes.PrivateInstance)]
+        public static object SumPart(object self, [NotNull]RubyArray/*!*/ parts, object x, object v) {
+            if (x is RubyRational) {
+                parts[1] = (parts[1] == null) ? x : SumAdd(self, parts[1], x);
+            } else if (IsMriFixnum(x)) {
+                object n = SumAdd(self, parts[0], x);
+                if (!IsMriFixnum(n)) {
+                    v = SumAdd(self, n, v);
+                    n = ScriptingRuntimeHelpers.Int32ToObject(0);
+                }
+                parts[0] = n;
+            } else {
+                v = SumAdd(self, x, v);
+            }
+            return v;
+        }
+
+        // sum_iter_normalize_memo: n + v (if n is not 0), then r + v (if there is an r).
+        [RubyMethod("__sum_normalize__", RubyMethodAttributes.PrivateInstance)]
+        public static object SumNormalize(object self, [NotNull]RubyArray/*!*/ parts, object v) {
+            object n = parts[0], r = parts[1];
+            if (!(n is int && (int)n == 0)) {
+                v = SumAdd(self, n, v);
+            }
+            if (r != null) {
+                v = SumAdd(self, r, v);
+            }
+            return v;
         }
 
         #endregion

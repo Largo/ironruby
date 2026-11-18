@@ -14,6 +14,7 @@
  * ***************************************************************************/
 
 using System;
+using System.Collections;
 using System.Numerics;
 using Microsoft.Scripting;
 using System.Runtime.InteropServices;
@@ -191,13 +192,17 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
-        /// Range#sum without a block of an Integer range from an Integer, MRI's int_range_sum: the closed form, so that
-        /// (1..2**70).sum does not walk 2**70 elements, with the built-in arithmetic whatever Integer#+ is, as MRI's.
-        /// Answers nil for anything else - another initial value (a Float one MRI sums element by element), another
-        /// range - which the prelude's Range#sum then does. Testing that in Ruby cost (1..4).sum a tenth of its time.
+        /// Range#sum without a block of an Integer range from anything but a Float, MRI's int_range_sum: the closed form,
+        /// so that (1..2**70).sum does not walk 2**70 elements, with the built-in arithmetic whatever Integer#+ is, as
+        /// MRI's. An empty range is the initial value itself. A non-Integer initial value is added as MRI's rb_int_plus
+        /// adds it: rb_num_coerce_bin, the sum's #coerce and then #+ on the pair, so (1..4).sum(1r/2) is 10.5 (Integer#coerce
+        /// makes two Floats). Answers nil for anything else - a Float initial value (which MRI sums element by element),
+        /// another range - which the prelude's Range#sum then does through Enumerable#sum. Testing that in Ruby cost
+        /// (1..4).sum a tenth of its time.
         /// </summary>
         [RubyMethod("__int_range_sum__", RubyMethodAttributes.PrivateInstance)]
-        public static object IntRangeSum([NotNull]Range/*!*/ self, object init) {
+        public static object IntRangeSum(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ coerceStorage,
+            BinaryOpStorage/*!*/ addStorage, [NotNull]Range/*!*/ self, object init) {
             object begin = self.Begin, end = self.End;
             if (begin is int first && end is int last && init is int start) {
                 long top = self.ExcludeEnd ? (long)last - 1 : last;
@@ -212,14 +217,26 @@ namespace IronRuby.Builtins {
                     return Protocols.Normalize(a * b + start);
                 }
             }
-            if (!IsInteger(begin) || !IsInteger(end) || !IsInteger(init)) {
+            if (!IsInteger(begin) || !IsInteger(end) || init is double) {
                 return null;
             }
             BigInteger from = ToBigInteger(begin), to = ToBigInteger(end) - (self.ExcludeEnd ? 1 : 0);
             if (to < from) {
                 return init;
             }
-            return Protocols.Normalize(ToBigInteger(init) + (from + to) * (to - from + 1) / 2);
+            BigInteger sum = (from + to) * (to - from + 1) / 2;
+            if (IsInteger(init)) {
+                return Protocols.Normalize(ToBigInteger(init) + sum);
+            }
+
+            // rb_num_coerce_bin(init, sum, '+'): sum.coerce(init), then x + y
+            var coerce = coerceStorage.GetCallSite("coerce", 1);
+            var pair = coerce.Target(coerce, Protocols.Normalize(sum), init) as IList;
+            if (pair == null || pair.Count != 2) {
+                throw RubyExceptions.CreateTypeError("coerce must return [x, y]");
+            }
+            var add = addStorage.GetCallSite("+");
+            return add.Target(add, pair[0], pair[1]);
         }
 
         private static bool IsInteger(object value) {

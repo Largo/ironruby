@@ -272,60 +272,102 @@ module Enumerable
     hash
   end unless method_defined?(:tally)
 
-  # MRI does not simply fold with +: once a Float turns up it switches to
-  # Kahan-Babuska compensated summation, which is why ([0.1] * 10).sum is
-  # exactly 1.0 there and 0.9999999999999999 under a naive inject. Non-numeric
-  # elements (String, Array) keep the plain fold. From a Float initial value the
-  # compensated summation starts at once, as in MRI's enum_sum, so that Integers are
-  # added as Floats too: [10**16, 1, -10**16].each.sum(0.0) is 1.0, not 0.0.
+  # MRI's enum_sum and sum_iter, step for step. Integers and Rationals are added with the
+  # built-in arithmetic (__sum_add__, MRI's rb_fix_plus, rb_big_plus and rb_rational_plus),
+  # whatever Integer#+ is now. At a Float the sum switches to Kahan-Babuska compensated
+  # summation, which is why ([0.1] * 10).each.sum is exactly 1.0 and not the
+  # 0.9999999999999999 of a naive inject; from a Float initial value it starts compensated,
+  # so that [10**16, 1, -10**16].each.sum(0.0) is 1.0, not 0.0. A value that is no number is
+  # added with #+, from the Float sum without its compensation (MRI's DBL2NUM(memo->f)); a
+  # later Float starts the compensated summation again from whatever that gave.
+  # While the sum is exact, MRI's separate Integer (memo->n) and Rational (memo->r) parts
+  # would change nothing, and values go straight into v; once v is a Float outside the
+  # compensated summation (after a value that is no number), they are kept apart as MRI
+  # keeps them, in `parts` (__sum_part__), and added to v at the next Float, the next other
+  # value, or the end. While compensating, v is MRI's memo->f, the Float sum. (Every local
+  # the block shares costs Hash#sum { } of four pairs a few percent: hence one `parts`, nil
+  # until it is needed, and no Float sum of its own.)
   def sum(init = 0)
-    acc = init
-    compensation = 0.0
+    v = init
     compensating = ::Float === init
+    c = 0.0
+    parts = nil
+    # While v is an Integer and Integer#+ the built-in one (plain), an Integer is added with
+    # Integer#+ itself, which keeps v an Integer: one type test per element, as before this
+    # followed MRI so closely. A call to __sum_add__, or a second type test, made Hash#sum { }
+    # of four pairs a tenth slower. Anything else ends it for the rest of the sum. (Should
+    # the block redefine Integer#+, the rest of this sum calls it; MRI's would not.)
+    plain = ::Integer === init && __sum_plus_builtin__
     each do |*values|
       x = __enum_item__(values)
       x = yield(x) if block_given?
+      if plain && ::Integer === x
+        v = v + x
+        next
+      end
+      plain = false
       unless compensating
-        unless x.is_a?(Float) && (acc.is_a?(Integer) || acc.is_a?(Float) || acc.is_a?(Rational))
-          acc = acc + x
+        if ::Integer === v || ::Rational === v
+          if ::Integer === x || ::Rational === x
+            v = __sum_add__(v, x)
+            next
+          end
+          unless ::Float === x
+            v = v + x
+            next
+          end
+          v = __sum_to_f__(v)
+        elsif ::Float === v
+          if ::Integer === x || ::Rational === x
+            parts ||= [0, nil]
+            v = __sum_part__(parts, x, v)
+            next
+          end
+          if parts
+            v = __sum_normalize__(parts, v)
+            parts = nil
+          end
+          unless ::Float === x
+            v = v + x
+            next
+          end
+        else
+          v = v + x
           next
         end
+        c = 0.0
         compensating = true
-        acc = acc.to_f
       end
-      unless x.is_a?(Integer) || x.is_a?(Float) || x.is_a?(Rational)
-        # back out of float mode. The compensation is dropped, not added in: MRI's
-        # sum_iter_Kahan_Babuska goes on from the Float sum alone (memo->f), and so does rb_ary_sum.
-        compensation = 0.0
+
+      if ::Float === x
+      elsif ::Integer === x || ::Rational === x
+        x = __sum_to_f__(x)
+      else
         compensating = false
-        acc = acc + x
+        v = v + x
         next
       end
-      x = x.to_f
-
-      # Nothing infinite can be compensated: (1.0 - Infinity) + Infinity is NaN, which is
-      # how a single Infinity in the list used to take the whole sum with it. A NaN stays,
-      # an infinity swallows the sum unless the sum is the other infinity, and a finite
-      # number adds nothing to an infinite sum.
-      if acc.nan?
+      # Nothing infinite can be compensated: (1.0 - Infinity) + Infinity is NaN. A NaN
+      # stays, an infinity swallows the sum unless the sum is the other infinity, and a
+      # finite number adds nothing to an infinite sum.
+      if v.nan?
         next
       elsif x.nan?
-        acc = x
-        compensation = 0.0
+        v = x
         next
       elsif x.infinite?
-        acc = (acc.infinite? == -x.infinite?) ? (0.0 / 0.0) : x
-        compensation = 0.0
+        v = (v.infinite? == -x.infinite?) ? (0.0 / 0.0) : x
         next
-      elsif acc.infinite?
+      elsif v.infinite?
         next
       end
 
-      t = acc + x
-      compensation += acc.abs >= x.abs ? (acc - t) + x : (x - t) + acc
-      acc = t
+      t = v + x
+      c += v.abs >= x.abs ? (v - t) + x : (x - t) + v
+      v = t
     end
-    compensating ? acc + compensation : acc
+    return v + c if compensating
+    parts ? __sum_normalize__(parts, v) : v
   end unless method_defined?(:sum)
 
   alias :filter :select unless method_defined?(:filter)
@@ -1053,21 +1095,13 @@ module Enumerable
 end
 
 class Range
-  # An Integer range is summed in closed form (MRI's range_sum): (1..2**70).sum does not
-  # walk 2**70 elements. From an Integer that is RangeOps.IntRangeSum; from another
-  # initial value but a Float (which MRI sums element by element, compensated) it is here.
-  # Anything else, and the block form, goes through Enumerable#sum.
+  # An Integer range is summed in closed form (MRI's int_range_sum, RangeOps.IntRangeSum):
+  # (1..2**70).sum does not walk 2**70 elements. From a Float initial value MRI sums element
+  # by element, and so does the block form and any other range: Enumerable#sum.
   def sum(init = 0, &block)
     unless block
       result = __int_range_sum__(init)
       return result unless result.nil?
-    end
-    from = self.begin
-    to = self.end
-    if !block && from.is_a?(::Integer) && to.is_a?(::Integer) && !(::Float === init)
-      to -= 1 if exclude_end?
-      return init if to < from
-      return init + (from + to) * (to - from + 1) / 2
     end
     super
   end
@@ -1399,168 +1433,6 @@ class Array
     end
     result
   end
-
-  # Array has its own #sum in MRI rather than inheriting Enumerable's, and code in the
-  # wild checks which one it gets. The body is Enumerable's. (#max and #min are Array's
-  # own in C#, see IListOps: Enumerable's go through #each and a Proc per element.)
-  # An Array of Integers and Floats is summed in C# (ArrayOps.NumericSum), the same way.
-  # The initial value is a parameter with MRI's default, not one of a rest Array: the method
-  # takes at most one argument, as MRI's does, and a call makes no Array to count them in.
-  #
-  # With a block, the values are added here, element by element, as MRI's ary_sum does:
-  # going to Enumerable#sum cost a Proc, a splat and five type tests per element, 1.4 us for
-  # four. Integers first; at the first Float (with Integers, Floats or Rationals so far) the
-  # Float loop, with the compensated summation Enumerable#sum does - its rules, copied
-  # branch for branch. At the first value that is none of those, the elements left go to
-  # Enumerable#sum's fold itself, starting from the sum so far (__sum_rest__), so that each
-  # block call is still followed by its addition before the next one, as in MRI. Like MRI's,
-  # this does not go through #each. The index moves with #succ, not with +, as MRI's own Ruby
-  # builtins count (numeric.rb): a redefined Integer#+ is for the sum, not for which elements
-  # it visits.
-  #
-  # A Float initial value is MRI 4.0's init_is_float: see __float_init_sum__. Without a block
-  # NumericSum does that too, for Integers and Floats.
-  def sum(init = 0, &block)
-    return __array_sum__(init, &block) if block
-    result = __numeric_sum__(init)
-    return result unless result.nil?
-    return __float_init_sum__(init, __ary_at__(0), 1) if ::Float === init
-    super
-  end
-
-  # Array#sum with a block (see there). A method of its own so that #sum without one stays
-  # the small method it was: with this body in it, that call was 5% slower.
-  def __array_sum__(init, &block)
-    acc = init
-    i = 0
-    while i < __ary_size__
-      x = yield(__ary_at__(i))
-      i = i.succ
-      if ::Integer === x && ::Integer === acc
-        acc = acc + x
-        next
-      end
-      unless ::Float === x && (::Integer === acc || ::Rational === acc)
-        # (a Float initial value ends up here at the first value: see __sum_rest__)
-        return __sum_rest__(acc, x, i, &block)
-      end
-      acc = acc.to_f
-      compensation = 0.0
-      while true
-        # x is an Integer, a Float or a Rational
-        x = x.to_f
-        if acc.nan?
-          # a NaN stays
-        elsif x.nan?
-          acc = x
-          compensation = 0.0
-        elsif x.infinite?
-          acc = (acc.infinite? == -x.infinite?) ? (0.0 / 0.0) : x
-          compensation = 0.0
-        elsif !acc.infinite?
-          t = acc + x
-          compensation += acc.abs >= x.abs ? (acc - t) + x : (x - t) + acc
-          acc = t
-        end
-        return acc + compensation unless i < __ary_size__
-        x = yield(__ary_at__(i))
-        i = i.succ
-        unless ::Integer === x || ::Float === x || ::Rational === x
-          return __sum_rest__(acc, x, i, &block)
-        end
-      end
-    end
-    acc
-  end
-  private :__array_sum__
-
-  # Array#sum from a Float initial value, with or without a block: MRI 4.0's init_is_float in
-  # rb_ary_sum. The initial value counts as an exact 0 to begin with. Integers and Rationals
-  # are summed exactly (__exact_add__: with the built-in arithmetic, as MRI's rb_big_plus and
-  # rb_rational_plus, whatever Integer#+ is now); if every value is one, the sum is the initial
-  # value plus that exact sum. At the first other value the compensated summation starts from
-  # the exact sum so far, with the initial value as its first addend and that value as its
-  # second, and goes on as #sum's Float loop does. So [10**16, 1, -10**16].sum(0.0) is 1.0
-  # and [1r/3, 2].sum(1.0) is 1.0 + (7/3).to_f, where adding each value to the Float lost
-  # the 1 and rounded twice. (MRI also calls the block a second time for that first other
-  # value, which looks like a slip in its goto: this calls it once.) x is the first value
-  # (through the block, if any) and i the index after it: the caller has already taken it.
-  def __float_init_sum__(init, x, i, &block)
-    exact = 0
-    while true
-      if ::Integer === x || ::Rational === x
-        exact = __exact_add__(exact, x)
-        return init + exact.to_f unless i < __ary_size__
-        x = __ary_at__(i)
-        x = yield(x) if block
-        i = i.succ
-        next
-      end
-      acc = exact.to_f
-      compensation = 0.0
-      y = init
-      pending = true
-      while true
-        # y is an Integer, a Float or a Rational
-        y = y.to_f
-        if acc.nan?
-          # a NaN stays
-        elsif y.nan?
-          acc = y
-          compensation = 0.0
-        elsif y.infinite?
-          acc = (acc.infinite? == -y.infinite?) ? (0.0 / 0.0) : y
-          compensation = 0.0
-        elsif !acc.infinite?
-          t = acc + y
-          compensation += acc.abs >= y.abs ? (acc - t) + y : (y - t) + acc
-          acc = t
-        end
-        if pending
-          # the value that ended the exact part
-          y = x
-          pending = false
-        else
-          return acc + compensation unless i < __ary_size__
-          y = __ary_at__(i)
-          y = yield(y) if block
-          i = i.succ
-        end
-        unless ::Integer === y || ::Float === y || ::Rational === y
-          # without the compensation, as in MRI (see Enumerable#sum)
-          return __sum_tail__(acc, y, i, &block) if block
-          return __sum_tail__(acc, y, i) { |e| e }
-        end
-      end
-    end
-  end
-  private :__float_init_sum__
-
-  # (The block is named and passed on, not wrapped in `{ |e| yield e }`: a block literal
-  # made the call without a block 6% slower.)
-  # Enumerable#sum's fold over the value x and the elements from index i on, through the
-  # block, from acc: what Array#sum hands on at a value it does not add itself.
-  # A Float initial value comes here with the first value, and goes to __float_init_sum__:
-  # testing for it on the way into __array_sum__, or anywhere in it, made #sum with a block
-  # 1-3% slower.
-  def __sum_rest__(acc, x, i, &block)
-    return __float_init_sum__(acc, x, i, &block) if i == 1 && ::Float === acc
-    __sum_tail__(acc, x, i, &block)
-  end
-  private :__sum_rest__
-
-  # __sum_rest__'s fold itself, which __float_init_sum__ calls too.
-  def __sum_tail__(acc, x, i)
-    rest = ::Enumerator.new do |y|
-      y.yield(x)
-      while i < __ary_size__
-        y.yield(yield(__ary_at__(i)))
-        i = i.succ
-      end
-    end
-    rest.sum(acc)
-  end
-  private :__sum_tail__
 
   def intersect?(other)
     !(self & other).empty?

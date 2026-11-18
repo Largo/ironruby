@@ -266,7 +266,7 @@ p o.to_a, o.each_slice(2).to_a
         }
 
         /// <summary>
-        /// Array#sum of Integers and Floats (ArrayOps.NumericSum), Array#min/max of Fixnums while
+        /// Array#sum of Integers and Floats (ArrayOps.Sum), Array#min/max of Fixnums while
         /// Integer#&lt;=&gt; is the built-in one, Array#shift(n) and Range#count of an Integer range: the
         /// same answers as the general paths, a redefined Integer#&lt;=&gt; is still called, and a frozen
         /// array raises FrozenError before the count is converted.
@@ -316,13 +316,14 @@ TypeError
         }
 
         /// <summary>
-        /// Array#sum (NumericSum, __array_sum__, __float_init_sum__) and Enumerable#sum from a Float
-        /// initial value, as MRI 4.0 sums them: Array#sum adds Integers and Rationals exactly and the
-        /// initial value then (init_is_float), with the built-in Integer#+ even when it is redefined;
-        /// Enumerable#sum, and so Range#sum, starts the compensated summation at once. Leaving the
-        /// compensated sum at a non-number drops the compensation. Range#sum's closed form (RangeOps.IntRangeSum)
-        /// is for an Integer initial value only, and ignores a redefined Integer#+ as MRI's int_range_sum does. The block is called once per
-        /// element (MRI 4.0 calls it twice for the first one that is not an Integer or Rational).
+        /// Array#sum (ArrayOps.Sum, MRI's rb_ary_sum), Enumerable#sum (MRI's enum_sum) and Range#sum
+        /// (RangeOps.IntRangeSum, MRI's int_range_sum) as MRI 4.0 computes them. From a Float initial
+        /// value Array#sum adds Integers and Rationals exactly and the initial value then (init_is_float),
+        /// and calls the block a second time for the first value that is neither, as MRI does;
+        /// Enumerable#sum, and so Range#sum from a Float, starts the compensated summation at once.
+        /// Leaving the compensated sum at a non-number drops the compensation. All of them add Integers
+        /// and Rationals with the built-in arithmetic even when Integer#+ is redefined, and Range#sum's
+        /// closed form adds a non-Integer initial value through #coerce, so (1..4).sum(1r/2) is 10.5.
         /// </summary>
         public void Array_SumFloatInit1() {
             TestOutput(@"
@@ -339,12 +340,14 @@ def c.coerce(o) = [o, 0]
 p [([0.1] * 10 + [c]).sum, ([0.1] * 10 + [c]).sum(0.0) { |x| x }, ([0.1] * 10 + [c]).each.sum, [10**16, 1, c].each.sum(0.001)]
 n = 0
 p [1, 2, 2.5, 3].sum(0.0) { |x| n += 1; x }, n
+p [(1..4).sum(1r/2), (1...1).sum(1r/2), ((1..4).sum(nil) rescue $!.class)]
 p(([1, ""a""].sum(0.0) rescue $!.class))
 class Integer
   alias __test_plus +
   def +(o) = __test_plus(o).__test_plus(100)
 end
 p [[1, 2].sum(0.0), [1, 2].sum(0.0) { |x| x }, [1, 2r].sum(0.0), [1, 2].each.sum(0.0), (1..4).sum, (1..4).sum(0.0)]
+p [[1, 2].sum, [1, 2].sum { |x| x }, [1, 2].each.sum, [1, 2].each.sum { |x| x }, [1, 2r].sum, (1..4).sum(5), {1 => 2}.sum(0) { |k, v| v }]
 ", @"
 [1.0, 1.0, 1.0, 1.0]
 [1.5, 1.5, 1.5, 1.5]
@@ -353,9 +356,11 @@ p [[1, 2].sum(0.0), [1, 2].sum(0.0) { |x| x }, [1, 2r].sum(0.0), [1, 2].each.sum
 [Infinity, -Infinity, true, true]
 [0.9999999999999999, 0.9999999999999999, 0.9999999999999999, 1.0e+16]
 8.5
-4
+5
+[10.5, (1/2), TypeError]
 TypeError
 [3.0, 3.0, 3.0, 3.0, 10, 10.0]
+[3, 3, 3, 3, (3/1), 15, 2]
 ");
         }
 
