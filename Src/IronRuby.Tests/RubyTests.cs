@@ -385,6 +385,7 @@ namespace IronRuby.Tests {
                 WhileModifier2,
                 UntilModifier2,
                 JitGlobals1,
+                JitRaise1,
                 JitCalls1,
                 JitMethods1,
                 JitCensus1,

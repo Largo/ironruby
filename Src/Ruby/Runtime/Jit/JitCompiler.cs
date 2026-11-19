@@ -1472,6 +1472,30 @@ namespace IronRuby.Runtime.Jit {
             return Ast.Return(_returnLabel, Coerce(value, vt, _selfReturn), typeof(object));
         }
 
+        /// <summary>`raise ...', `fail ...', `Kernel.raise ...', `::Kernel.raise ...', no block: the shape EmitRaise takes.</summary>
+        internal static bool IsRaise(MethodCall/*!*/ node) {
+            if (node.Block != null || node.MethodName != "raise" && node.MethodName != "fail") { return false; }
+            var constant = node.Target as ConstantVariable;
+            return node.Target == null || constant != null && constant.Name == "Kernel" && constant.Qualifier == null;
+        }
+
+        /// <summary>
+        /// `raise ...'. The typed body raises nothing: it deopts, and the generic body, run again from the
+        /// start, evaluates the arguments, calls whatever `raise' is where it is written and so raises from
+        /// its own frame, with the backtrace, the `$!' and the :raise event of a method that was never
+        /// compiled. Nothing is resolved or evaluated here, so nothing has to be guarded: a `raise' of the
+        /// class's own, a redefined Kernel#raise and a Kernel constant that is something else are all the
+        /// generic body's to find. It is a deopt like any other - after an effect the body is declined
+        /// (_deoptAfterEffect), and a method that gets here often is retired (JitStub.OnDeopt).
+        ///
+        /// The value is JT.Never, as a `return' is: where the raise is, control does not continue.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitRaise(out JT type) {
+            _canDeopt = true;
+            type = JT.Never;
+            return Ast.Throw(Ast.Call(JitRuntime.M("RaiseDeopt")), typeof(object));
+        }
+
         private MSA.Expression/*!*/ EmitIfLike(RExpr/*!*/ c, RExpr/*!*/ t, RExpr/*!*/ f, out JT type) {
             var test = EmitCondition(c);
             bool pureAfterTest = _pure;
@@ -1647,6 +1671,11 @@ namespace IronRuby.Runtime.Jit {
             if (node.Block != null) { throw Bail("call with a block: " + node.MethodName); }
             var args = node.Arguments;
             int argc = (args == null) ? 0 : args.Expressions.Length;
+
+            // `raise ...' in a method (an outlined loop has no generic body of its own to raise from)
+            if (_loop == null && IsRaise(node)) {
+                return EmitRaise(out type);
+            }
 
             // `!x' written as a call (prism's form of `!@x')
             if (node.Target != null && argc == 0 && node.MethodName == "!") {
@@ -2526,10 +2555,60 @@ namespace IronRuby.Runtime.Jit {
             // a method with keywords is never called directly from its typed body (EmitCall)
             _arity = (keywords != null) ? -1 : ast.Parameters.Mandatory.Length + ast.Parameters.Optional.Length;
             _tailConstruction = (keywords != null) ? null : JitCompiler.TailConstruction(ast);
+            _bodyStatements = (ast.Body != null) ? ast.Body.Statements : null;
         }
 
         // the `C.new(a, b)' the method ends with, if it does (JitCompiler.TailConstruction)
         private readonly MethodCall _tailConstruction;
+
+        // the statements of the method's body (WalkCall asks whether a `raise' is one of them)
+        private readonly Statements _bodyStatements;
+
+        // A `raise' is the one thing the screen takes less readily than Emit does. Until Emit had a case for it, the
+        // call kept every method that raises from being wrapped, and most of them have something else the typed
+        // body cannot do, which the screen takes on trust because only the profile can tell: `closed?' is no
+        // attribute reader, `read_char' no leaf that can be inlined, NO_TASK a constant holding nil. Taking the
+        // raise whatever else is there wrapped seven methods of Json, Richards and Towers that were then declined,
+        // and specialized none. So a body with a raise is taken only if the screen is sure of the rest of it:
+        //   _raise    the first `raise' the walk took;
+        //   _trusted  something was taken on trust of the profile: a call that may be an attribute read or an
+        //             inlined leaf, a constant, a `!!x' (EmitNot takes it of a boolean and of nothing else);
+        //   _effects  the assignments of an instance variable, an attribute, an element or a global, _effect the
+        //             last one walked. Nothing that can deopt may follow an effect (JitCompiler._deoptAfterEffect),
+        //             and whether what follows can is a matter of types: the one effect that nothing follows is
+        //             the body's last statement (`raise ... if v < 0; @v = v'), where no loop or self-call
+        //             (_repeats) runs the body's deopts again after it.
+        private MethodCall _raise;
+        private bool _trusted, _repeats;
+        private int _effects;
+        private RExpr _effect;
+
+        private void Effect(RExpr/*!*/ node) {
+            _effects++;
+            _effect = node;
+        }
+
+        /// <summary>`!x', `not x'.</summary>
+        private static bool IsNot(RExpr/*!*/ node) {
+            var call = node as MethodCall;
+            return node is NotExpression || call != null && call.Target != null && call.MethodName == "!" &&
+                (call.Arguments == null || call.Arguments.Expressions.Length == 0);
+        }
+
+        private bool RaiseIsSafe() {
+            if (_raise == null) { return true; }
+            bool effectIsLast = _effects == 1 && !_repeats && _bodyStatements != null && _bodyStatements.Count > 0 && _bodyStatements.Last == _effect;
+            return !_trusted && (_effects == 0 || effectIsLast) || No(_raise);
+        }
+
+        private bool IsBodyStatement(RExpr/*!*/ node) {
+            if (_bodyStatements != null) {
+                foreach (var s in _bodyStatements) {
+                    if (s == node) { return true; }
+                }
+            }
+            return false;
+        }
 
         // Whether a call on self of a name is of a method the typed body may inline (JitStub.IsLeafMethod); null
         // when screening a callee, which may call nothing itself.
@@ -2569,6 +2648,7 @@ namespace IronRuby.Runtime.Jit {
                     }
                     s._inKeywordDefault = false;
                 }
+                ok = ok && s.RaiseIsSafe();
             } catch (Exception) {
                 // A screen that throws must not take the process down with it; it just means the
                 // method is not wrapped.
@@ -2692,6 +2772,7 @@ namespace IronRuby.Runtime.Jit {
                 if (element != null) {
                     var indexArgs = element.Arguments.Expressions;
                     if (element.Block != null || indexArgs.Length != 1 || indexArgs[0] is SplattedArgument) { return No(node); }
+                    Effect(node);
                     if (!Walk(element.Array) || !Walk(indexArgs[0])) { return false; }
                     if (op != null) { return WalkOperand(assign.Right); }
                     // a local stored as the element is only stored, as it is into an instance variable
@@ -2702,6 +2783,7 @@ namespace IronRuby.Runtime.Jit {
 
                 var ivarTarget = assign.Left as InstanceVariable;
                 if (ivarTarget != null) {
+                    Effect(node);
                     if (op != null) { return WalkOperand(assign.Right); }
                     var stored = assign.Right as LocalVariable;
                     if (stored != null && stored.DefinitionLexicalDepth == _scopeDepth) { ++_nodes; return true; }
@@ -2711,6 +2793,7 @@ namespace IronRuby.Runtime.Jit {
                 var attribute = assign.Left as AttributeAccess;
                 if (attribute != null) {
                     if (op != null || attribute.IsSafeNavigation || _inKeywordDefault) { return No(node); }
+                    Effect(node);
                     var q = attribute.Qualifier;
                     if (!(q is SelfReference || q is InstanceVariable || q is LocalVariable) || !Walk(q)) { return No(node); }
                     return Walk(assign.Right);
@@ -2718,6 +2801,7 @@ namespace IronRuby.Runtime.Jit {
                 // `$x = v' (JitCompiler.EmitGlobalWrite)
                 if (assign.Left is AstGlobalVariable) {
                     if (op != null || _inKeywordDefault) { return No(node); }
+                    Effect(node);
                     return Walk(assign.Right);
                 }
                 var target = assign.Left as LocalVariable;
@@ -2763,7 +2847,10 @@ namespace IronRuby.Runtime.Jit {
             }
 
             var not = node as NotExpression;
-            if (not != null) { return WalkCondition(not.Expression); }
+            if (not != null) {
+                if (IsNot(not.Expression)) { _trusted = true; }
+                return WalkCondition(not.Expression);
+            }
 
             var and = node as AndExpression;
             if (and != null) { return WalkCondition(and.Left) && WalkCondition(and.Right); }
@@ -2776,6 +2863,7 @@ namespace IronRuby.Runtime.Jit {
             var loop = node as WhileLoopExpression;
             if (loop != null) {
                 if (loop.IsPostTest) { return No(node); }
+                _repeats = true;
                 return WalkCondition(loop.Condition) && WalkStatements(loop.Statements);
             }
 
@@ -2808,7 +2896,7 @@ namespace IronRuby.Runtime.Jit {
             if (body != null) { return WalkBody(body); }
 
             var constant = node as ConstantVariable;
-            if (constant != null) { return WalkConstant(constant) || No(node); }
+            if (constant != null) { _trusted = true; return WalkConstant(constant) || No(node); }
 
             var caseExpr = node as CaseExpression;
             if (caseExpr != null) { return WalkCase(caseExpr); }
@@ -2836,6 +2924,8 @@ namespace IronRuby.Runtime.Jit {
                 foreach (var comparison in when.Comparisons) {
                     if (++_nodes > 2 * JitCompiler.MaxNodes) { return No(node); }
                     if (hasSubject ? !IsWhenTest(comparison) : !WalkCondition(comparison)) { return No(comparison); }
+                    // a constant, or a Range with one for a bound
+                    if (hasSubject && (comparison is ConstantVariable || comparison is RangeExpression)) { _trusted = true; }
                 }
                 if (!WalkStatements(when.Statements)) { return false; }
             }
@@ -2867,6 +2957,16 @@ namespace IronRuby.Runtime.Jit {
             var args = node.Arguments;
             int argc = (args == null) ? 0 : args.Expressions.Length;
 
+            // `raise ...' (JitCompiler.EmitRaise): a deopt, whatever its arguments are, which the typed body does
+            // not evaluate. Not as a statement of the method body itself: such a method raises on every call
+            // that gets that far (`raise NotImplementedError'), and its typed body would deopt on every one.
+            // CanEverCompile has the last word, on the whole body (RaiseIsSafe).
+            if (JitCompiler.IsRaise(node)) {
+                if (_inKeywordDefault || IsBodyStatement(node)) { return No(node); }
+                if (_raise == null) { _raise = node; }
+                return true;
+            }
+
             if (node.Target != null && ((node.MethodName == "[]" && argc == 1) || JitCompiler.IsHashQuery(node.MethodName, argc))) {
                 if (!Walk(node.Target)) { return false; }
                 if (args != null) {
@@ -2879,6 +2979,7 @@ namespace IronRuby.Runtime.Jit {
 
             if (node == _tailConstruction) {
                 // `C.new(a, b)' ending the method (JitCompiler.EmitConstruction)
+                _trusted = true;
                 if (args != null) {
                     foreach (var arg in args.Expressions) {
                         if (!Walk(arg)) { return false; }
@@ -2889,6 +2990,7 @@ namespace IronRuby.Runtime.Jit {
 
             if (node.Target != null && argc == 0 && node.MethodName == "!") {
                 // `!x' (JitCompiler.EmitNot)
+                if (IsNot(node.Target)) { _trusted = true; }
                 return WalkCondition(node.Target);
             }
 
@@ -2904,11 +3006,13 @@ namespace IronRuby.Runtime.Jit {
             if (argc == 0 && (node.Target == null || node.Target is SelfReference || node.Target is InstanceVariable ||
                 node.Target is LocalVariable) && !(node.Target == null && node.MethodName == _methodName && _arity == 0)) {
                 // `x', `self.x', `@o.x', `o.x': an attr_reader read if the profile finds one (JitCompiler.EmitMethodAttrRead)
+                _trusted = true;
                 return node.Target == null || Walk(node.Target) || No(node);
             }
 
             if (argc == 1 && JitCompiler.IsMathSqrt(node)) {
                 // `Math.sqrt(x)' (JitCompiler.EmitMathSqrt): x is a number, or an object speculated to be one
+                _trusted = true;
                 return WalkOperand(args.Expressions[0]);
             }
 
@@ -2928,6 +3032,7 @@ namespace IronRuby.Runtime.Jit {
                 for (int i = 0; i < argc; i++) {
                     if (args.Expressions[i] is SplattedArgument || !Walk(args.Expressions[i])) { return No(node); }
                 }
+                _trusted = true;
                 return true;
             }
 
@@ -2948,6 +3053,7 @@ namespace IronRuby.Runtime.Jit {
 
             // The self-call: each argument is coerced to its parameter's profiled type, which is
             // a question about types, so any argument Emit can emit at all will do.
+            _repeats = true;
             for (int i = 0; i < argc; i++) {
                 if (args.Expressions[i] is SplattedArgument) { return No(node); }
                 if (!Walk(args.Expressions[i])) { return false; }

@@ -88,6 +88,7 @@ and what "same" means; most compare JIT/OSR on against off, or IronRuby against 
 | Touched | Run |
 |---|---|
 | `Runtime/Jit/`, call sites | `Util/jit-matrix.rb` |
+| a `raise` in a typed body | `Util/jit-raise-matrix.rb` |
 | calls inlined by the method JIT | `Util/perf/inline-matrix.rb` (one case per process, see its header) |
 | `Runtime/Osr/`, iterators | `Util/block-loop-matrix.rb`, `Util/osr-array-matrix.rb` |
 | block and scope reuse | `Util/block-scope-reuse-matrix.rb`, `Util/block-scope-reuse-blockpass.rb`, `Util/block-scope-reuse-race.rb` |
