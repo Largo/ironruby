@@ -509,8 +509,77 @@ Profile (`Util/perf/profile.sh`, self time):
     'Object#given' ... may be ignored" under `ir -w` on master too; CRuby 4.0 `-w` printed it
     for a three-line file but not inside a longer one. Found while writing
     `Method_LightFrameBlockPass1`, not a speed gap; not looked into.
+21. **The screen takes on trust what the profile then refuses, and a method wrapped for it is
+    declined** (found by perf/raise, 2026-11-19; the top line of the census's `JIT maybe`
+    table: 1,701 methods stop at "call", `value/0` 58, `copy/0` 43, `to_s/0` 42, `hash/0` 35,
+    `dup/0` 30, `class/0` 24). A call without arguments on self, an instance variable or a
+    local passes as a possible attribute read, and `to_s`, `dup`, `class`, `frozen?`,
+    `closed?` never are one. Untried: the screen resolves such a call on self on the
+    declaring module, as `JitStub.IsLeafMethod` does for a call with arguments, and refuses
+    one that resolves to anything but an attribute reader or a leaf (a method not found
+    there is still taken on trust: a module's method, one defined further down). Its
+    measure is not the census, where those methods would move from `maybe` to `never`, but
+    the traces: `declined ... (passed the pre-screen)` is 22 over the thirteen benchmarks.
+    Two smaller drifts of the same kind, both on master with no `raise` involved: `!!x` of
+    an object passes the screen and EmitNot always declines it ("! of && or || over values
+    that are not booleans": `def f(h) = !!h[:k]`), and a keyword parameter that sees nil
+    and then true declines its method (`def f(freeze: nil) = freeze == false ? 2 : 1`
+    called both ways). And master does not say why a method that passed the screen was
+    declined: `perf/resume1` has that (dc0c8da5), and it is worth taking by itself.
+22. **The benchmarks' methods that raise wait on something else** (perf/raise). With a
+    `raise` taken whatever else the body holds, eight of AWFY's fifteen moved to `maybe`
+    and a run declined every one: Json's `parse`, `read_value` and `read_name` at a call on
+    self that is no attribute (`read`, `read_null`, `read_string_internal`),
+    `read_required_char` at `read_char`, which is no leaf (it calls `read`),
+    `JsonNumber#initialize` at a raise after its instance variable is written; Richards'
+    `find_task` at `NO_TASK`, a constant holding nil (gap 11, whose fix was built twice and
+    not kept for want of a method it would compile: this is one, called from
+    `queue_packet` and `release`); Towers' `pop_disk_from` and `push_disk` at an element
+    store followed by an attribute write on another object (gap 1). The other seven
+    stayed `never`: `JsonValue#as_object` and `#as_array` and the harness's `benchmark` and
+    `verify_result` do nothing but raise, and `JsonArray#add`, `JsonObject#add` and `#get`
+    call a method with arguments that is no leaf (`append`, `add`, `index_of`). So `raise`
+    is out of the way of gaps 1 and 11, and neither has moved.
 
 ## Landed
+
+- **perf/raise (/perf-step, 2026-11-19) - the method JIT takes a `raise` in a branch, as a
+  deopt.** The typed body raises nothing: `EmitRaise` throws the deopt, and the generic
+  body, run again from the start, evaluates the arguments, calls whatever `raise` is where
+  it is written (`raise`, `fail`, `Kernel.raise`, `::Kernel.raise`; nothing is resolved, so
+  nothing is guarded) and raises from its own frame. The screen takes it only in a body it
+  is otherwise sure of: no call or constant taken on trust of the profile (gap 21), no
+  `!!x`, at most one assignment of an instance variable, attribute, element or global, as
+  the body's last statement and with no loop or self-call (`raise ... if v < 0; @v = v`),
+  and the raise not a statement of the method body itself (`raise NotImplementedError`
+  would deopt on every call).
+  JIT compiles 10.3% -> 10.3% (2,909 -> 2,932), maybe 2,362 -> 2,360, never 81.4% -> 81.3%
+  (23,064 -> 23,043); light frames unchanged
+  (Src/StdLib + AWFY, 28,335 methods; 26 methods moved up, 4 down) - census only, not gated.
+  Up: 22 from `never` and one from `maybe` to `compiles` - argument and state checks
+  (`Enumerable#__slice_args__` and `IO::Buffer#__value_size__` in the prelude,
+  `FFI::AbstractMemory#check_bounds` and `#check_null`, `NIO::ByteBuffer#position=`,
+  `Zlib::GzipFile#check_closed`, `OptionParser#notwice`, Racc's and Prism's) - and three to
+  `maybe`, `Numeric#clone`, `Symbol#clone` and `Exception.__check_highlight__`, each of
+  which a traced run specializes. Down, and the reason: four methods of the bundled rbs
+  gem hold a bare `raise`, which the screen took for a possible attribute read, so they
+  were `maybe`, were wrapped and could never be compiled; they are `never` now. None of
+  the benchmarks' fifteen moved (gap 22).
+  Checked: `Util/jit-raise-matrix.rb` (new, 79 probes: the exception, its message and
+  three frames; state after a raise that follows an effect; a `raise` of the class's own,
+  defined before and after the method is hot; 5,000 raises through one typed body; four
+  threads) prints the same on CRuby 4.0.9, the build before, this build and this build
+  with `-X:NoJIT -X:NoOSR`, with 31 of its methods specialized (2 before) and none
+  declined; `jit-matrix.rb` (878 lines) and `jit-calls-matrix.rb` the same four ways; the
+  thirteen benchmarks traced on both builds specialize the same methods and decline the
+  same 22; `census.rb -c` on each trace, 0 differ; the new `JitRaise1` passes. Not run:
+  IronRuby.Tests as a whole, ruby/spec, AWFY's verification beyond three iterations, any
+  timing, net11.0, Windows.
+  Learned: the census's first refusal is not the only one - of 650 methods refused at
+  `raise`, 180 moved when it was taken unconditionally and 150 of those only as far as
+  `maybe`, most to be declined; a traced run of the methods the hypothesis names is what
+  told. And a raise refused at the screen had been hiding three drifts between the screen
+  and the emitter (gap 21).
 
 - **perf/splat (/perf-frame, 2026-11-19) - a method that passes a splat on runs without a
   scope** (`inner(*args)`, `inner(*args, &block)`, `[*a]`, `yield(*a)`; `IR_LIGHT_SPLAT=0`
@@ -1024,6 +1093,14 @@ matrix's `each_index` blocks specialized.
 
 ## Rejected
 
+- **A `raise` taken by the screen whatever else the body holds** (perf/raise, first version,
+  2026-11-19): the census had 180 methods moved up and none down (30 to `compiles`, 149 from
+  `never` to `maybe`), and the traces of Json, Richards and Towers had no method more
+  specialized and seven more declined (9 -> 13, 4 -> 5, 0 -> 2; gap 22 names them). A second
+  version, which refused a raise only next to something taken on trust, still wrapped
+  `Towers#push_disk` (two effects after its raise) and `IO#__take_chomp__` (`!!opts[:chomp]`).
+  The version that landed is the third.
+
 - **`Enumerable#sum` asking `block_given?` once instead of per element** (/perf-core,
   2026-11-18, for `Hash#sum { }` at 3.5x CRuby): 1532 -> 1524 ns, overlapping. The block
   writes the method's locals (`acc`, `compensation`), so it makes its scope whatever it asks.
@@ -1382,7 +1459,13 @@ does in CRuby (gap 13). From round ten: `42.compare_to(1)` is 1 and
 NoMethodError; `%w[apple banana].any?(/(an)+/)` leaves `$~` nil where CRuby sets it in
 the caller; `[].method(:any?).owner` is Enumerable (CRuby: Array), and
 `Enumerable.instance_method(:any?).bind(arr).call(pattern)` walks an Array subclass
-without calling its `each`, which CRuby's Enumerable#any? does call.
+without calling its `each`, which CRuby's Enumerable#any? does call. From perf/raise: an exception
+raised with an interpolated String for its message has the line of the statement before
+it in its backtrace, or the `def` line when it is the first (`raise RangeError, "big: #{n}"
+if n > 10`: line 9 on CRuby, 8 here; with a plain String both say 9), with the JIT and
+the light frames off too; `raise 42` has no `Kernel#raise` frame above the TypeError,
+which CRuby's has; and `:a.clone(freeze: false)` raises from `Symbol#clone` where CRuby
+names `Kernel#clone`.
 
 How far one benchmark moves by itself, measured in round eight: Bounce's iteration time
 wanders between 63 and 88 ms inside one process, in stretches of 25 to 50 iterations,
