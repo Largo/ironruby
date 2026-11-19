@@ -354,6 +354,73 @@ TypeError
         }
 
         /// <summary>
+        /// -X:JIT: a `raise' in a typed method body is a deopt, and the generic body, run again from the start, is
+        /// what raises (JitCompiler.EmitRaise): the exception, its message and its frame are those of a method that
+        /// was never compiled, an instance variable assigned before the raise is assigned once (such a body is not
+        /// compiled at all), a `raise' of the class's own is called, and a method raising on every other call goes
+        /// on giving the right answers when its typed body is retired. The output is CRuby 4.0's.
+        /// </summary>
+        public void JitRaise1() {
+            TestOutput(@"
+require 'ruby4'
+def g(n)
+  raise ArgumentError, 'negative' if n < 0
+  n + 1
+end
+def u(x) = x || raise('none')
+class B
+  attr_reader :v, :n
+  def initialize; @v = 0; @n = 0; end
+  def set(v)
+    raise RangeError, 'big' if v > 100
+    @v = v
+  end
+  def count(v)
+    @n += 1
+    raise 'after' if v < 0
+    v
+  end
+  def check(v)
+    raise 'own' if v < 0
+    v
+  end
+end
+b = B.new
+100.times { |i| g(i); u(i); b.set(i); b.count(i); b.check(i) }
+def show
+  p yield
+rescue => e
+  puts ""#{e.class}: #{e.message} in #{e.backtrace_locations[0].label}""
+end
+show { g(-1) }
+show { g(-(2**70)) }
+show { g(2**70) == 2**70 + 1 }
+show { u(nil) }
+show { b.set(101) }
+show { [b.set(7), b.v] }
+n = b.n
+show { b.count(-1) }
+p b.n - n
+class B; private def raise(*) = :mine; end
+show { b.check(-1) }
+s = 0
+1000.times { |i| begin; s += g(i.odd? ? -1 : i); rescue ArgumentError; s -= 1; end }
+p s
+", @"
+ArgumentError: negative in Object#g
+ArgumentError: negative in Object#g
+true
+RuntimeError: none in Object#u
+RangeError: big in B#set
+[7, 7]
+RuntimeError: after in B#count
+1
+-1
+249500
+");
+        }
+
+        /// <summary>
         /// A global variable read or assigned in a specialized method or an outlined loop (JitCompiler.EmitGlobalRead,
         /// EmitGlobalWrite): the value it holds now, whatever it is, through an alias too; what an assignment stores
         /// is what a read sees, and trace_var still sees every assignment. A special variable, an undefined one, or

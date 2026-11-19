@@ -291,6 +291,11 @@ namespace IronRuby.Runtime.Jit {
             return JitDeoptException.Instance;
         }
 
+        /// <summary>What a `raise' in a typed body throws in its place (JitCompiler.EmitRaise).</summary>
+        public static Exception/*!*/ RaiseDeopt() {
+            return Deopt();
+        }
+
         // When this thread last threw a deopt, for the method entry that catches it to know what
         // the exception cost (EntryDeopted). Zero once taken.
         [ThreadStatic]

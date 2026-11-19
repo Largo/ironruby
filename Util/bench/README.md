@@ -20,6 +20,14 @@ under the refinements active where it was defined, so a refinement elsewhere cos
 nothing; overflow out of Int64 and division by zero deopt to the generic body, so a body
 that can deopt and has a side effect is never specialized.
 
+A `raise` in a branch is such a deopt too: the typed body raises nothing, and the generic
+body, run again from the start, evaluates the arguments and raises from its own frame. It is
+taken only in a body the static screen is otherwise sure of - no call that may be an
+attribute read or an inlined method, no constant, at most one assignment of an instance
+variable, attribute or element, as the last statement - because most methods that raise have
+something else the typed body cannot do, and would be wrapped only to be declined.
+`Util/jit-raise-matrix.rb` is its differential matrix.
+
 An Integer is carried as a CLR `int` or `long` following the runtime's own rule - Int32 if
 the value fits in one, otherwise Int64 - and every value that leaves the specialized region
 goes back through that funnel, so a value the JIT produced is `eql?`, hashes and Marshals
