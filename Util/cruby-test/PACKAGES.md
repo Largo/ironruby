@@ -34,6 +34,17 @@ test files one person (or agent) takes, in a build tree of their own.
 7. **Report** per file: failures+errors before and after, what was fixed, what was excluded
    and why, and what remains with its cause in a line each, so the next round can be cut.
 
+## RSS-ratio tests are not regressions
+
+The `assert_no_memory_leak(..., rss: true)` tests (test_hash's `*_memory_leak`, test_string's
+`test_encode_fallback_*_memory_leak` and `test_initialize_nofree_memory_leak`, test_regexp's
+`test_regsub_no_memory_leak`, test_settracefunc's `test_tracepoint_memory_leak` and others) pass
+while the RSS at the end of the child is under twice the RSS at its start. On IronRuby the ratio
+is about 2.0, and the starting RSS depends on where a startup GC falls, which moves with the size
+of the prelude: 500 lines of unused methods added to `ruby4.rb` tip about fourteen of them over.
+A sweep in which these flip, and nothing else, has not regressed; do not chase them, and do not
+trim the prelude to make them pass.
+
 ## Packages
 
 | # | Area | Files (baseline: tests / failures+errors) |
