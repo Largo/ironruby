@@ -505,6 +505,16 @@ namespace IronRuby.Runtime {
             if (label != null && !label.IsAscii() && (file == null || file.IsAscii())) {
                 return MutableString.Create(frame, RubyEncoding.UTF8);
             }
+            // a frame of an eval is in the encoding of its file name (RubyContext.GetSourcePathEncoding): BINARY for
+            // "(eval at file:line)", the given string's for a name eval was told
+            if (file != null) {
+                string path = file;
+                RubyUtils.DecodeEvalLineOffset(ref path);
+                RubyEncoding encoding = _context.GetSourcePathEncoding(path);
+                if (encoding != _encoding && (frame.IsAscii() || encoding == RubyEncoding.UTF8)) {
+                    return MutableString.Create(frame, encoding);
+                }
+            }
             return CreateFrame(frame);
         }
 

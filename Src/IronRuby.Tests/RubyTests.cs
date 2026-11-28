@@ -1074,6 +1074,7 @@ namespace IronRuby.Tests {
                 Backtrace_CompiledModuleBody1,
                 Backtrace_LocationEncoding1,
                 Backtrace_NonAsciiLabelFrame1,
+                Eval_FileNameEncoding1,
                 Backtrace_RaiseInEnsure1,
                 Backtrace_CompiledLoopLine1,
                 Backtrace_CompiledLoopLineFrameReleased1,
