@@ -39,6 +39,12 @@ namespace IronRuby.StandardLibrary.Threading {
             SetLimitChecked(limit);
         }
 
+        // What a Ruby subclass is allocated with (the class it is compiled to mirrors it), #initialize then setting the
+        // limit: without it `class Q < Thread::SizedQueue; end; Q.new(2)' could not allocate a Q. Not public, so that
+        // Thread::SizedQueue.new still wants its argument.
+        protected SizedQueue() {
+        }
+
         private void SetLimitChecked(int limit) {
             if (limit <= 0) {
                 throw RubyExceptions.CreateArgumentError("queue size must be positive");

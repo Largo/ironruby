@@ -200,6 +200,31 @@ nil
         }
 
         /// <summary>
+        /// A Ruby subclass of Thread::SizedQueue can be made: it is allocated with a constructor that takes no limit,
+        /// which #initialize then sets; Thread::SizedQueue.new still wants its argument.
+        /// </summary>
+        public void SizedQueue_Subclass1() {
+            TestOutput(@"
+require 'ruby4'
+a = (Thread::SizedQueue.new rescue $!.message)
+class Q < Thread::SizedQueue; def pop(*a, **k) = [:mine, super]; end
+b = (Q.new rescue $!.message)
+q = Q.new(2)
+q << 1
+p a, b, q.max, q.pop
+class Q3 < Thread::SizedQueue; def initialize; super(4); end; end
+p Q3.new.max, Q3.new.push(1).size
+", @"
+""wrong number of arguments (given 0, expected 1)""
+""wrong number of arguments (given 0, expected 1)""
+2
+[:mine, 1]
+4
+1
+");
+        }
+
+        /// <summary>
         /// Thread#backtrace of a thread blocked in a core method shows that method on top, as MRI's does:
         /// Mutex#lock, Queue#pop, SizedQueue#push, Thread#join and #value, ConditionVariable#wait,
         /// Thread.stop.

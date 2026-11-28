@@ -1270,6 +1270,7 @@ namespace IronRuby.Tests {
                 Thread_HandleInterruptOtherRuntime1,
                 Thread_BlockedMethodFrame1,
                 SizedQueue_OwnMethods1,
+                SizedQueue_Subclass1,
                 Thread_HandleInterruptInherited1,
                 Thread_HandleInterruptIoWrite1,
                 Thread_RaiseBetweenBlockCallsMeetsRescue1,
