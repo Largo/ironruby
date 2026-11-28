@@ -1483,6 +1483,7 @@ namespace IronRuby.Tests {
                 Range_Recursive1,
                 Array_JoinRecursive1,
                 Array_JoinNested1,
+                Pack_FormatModifiedTrailing1,
                 Array_RangeLongEnd1,
                 Array_DuckRangeIndex1,
                 Array_HashRecursiveElement1,
