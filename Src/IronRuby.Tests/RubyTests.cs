@@ -1296,6 +1296,7 @@ namespace IronRuby.Tests {
                 MethodArity_PreludeMethods1,
                 MethodDef_SymbolInBody1,
                 KeywordsOmitted1,
+                DefineMethodCallee1,
                 CurrentMethod_ClassBody1,
                 ToIntegerConversion1,
                 Kernel_IntegerFloat1,
