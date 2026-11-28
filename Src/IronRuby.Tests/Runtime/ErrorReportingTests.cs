@@ -581,6 +581,32 @@ end
         }
 
         /// <summary>
+        /// Thread::Backtrace::Location's strings are in MRI's encodings: #label BINARY when it is made of parts
+        /// ("Object#m", "block in &lt;main&gt;") and US-ASCII when it is a name ("&lt;main&gt;"), #base_label US-ASCII, #to_s in the
+        /// path's encoding.
+        /// </summary>
+        public void Backtrace_LocationEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+def m = caller_locations(0)
+class K; def self.c = caller_locations(0)[0]; end
+l = m
+b = [1].map { caller_locations(0)[0] }.first
+p l[0].label.encoding, l[1].label.encoding, l[0].base_label.encoding, K.c.label.encoding, b.label.encoding, b.base_label.encoding
+p l[0].to_s.encoding == l[0].path.encoding, l[1].to_s.encoding == l[1].path.encoding
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+true
+true
+");
+        }
+
+        /// <summary>
         /// The conversion of an interpolated local variable on a later line of a string (a heredoc's) reports that line, as
         /// MRI's does: the variable's node carries its declaration's span, so the part's line comes from StringConstructor.PartLines.
         /// </summary>

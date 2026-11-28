@@ -12112,7 +12112,20 @@ class Thread
     end unless respond_to?(:limit)
 
     class Location
-      attr_reader :path, :lineno, :label
+      attr_reader :path, :lineno
+
+      # MRI's label is BINARY when it is made of parts - "Object#m", "block in <main>",
+      # "<class:C>" (rb_sprintf) - and US-ASCII when it is a name as it stands: "<main>",
+      # "<top (required)>", a singleton method's "s". One that is not ASCII is UTF-8.
+      def label
+        l = @label
+        return l if l.nil? || !l.ascii_only?
+        if l.start_with?("block ", "<class:", "<module:") || l.include?("#") || l.include?(".")
+          __ir_binary_if_ascii__(l)
+        else
+          __ir_us_ascii_if_ascii__(l)
+        end
+      end
 
       def initialize(path, lineno, label)
         @path = path
@@ -12138,7 +12151,9 @@ class Thread
       def base_label
         return nil if @label.nil?
         base = @label.sub(/\Ablock (\(\d+ levels\) )?in /, "")
-        base.start_with?("<") ? base : base.sub(/\A[^ ]*[#.]/, "")
+        base = base.start_with?("<") ? base : base.sub(/\A[^ ]*[#.]/, "")
+        # US-ASCII, as the method's name is, but for a class or module body's (rb_sprintf)
+        base.start_with?("<class:", "<module:") ? __ir_binary_if_ascii__(base) : __ir_us_ascii_if_ascii__(base)
       end
 
       # "path:lineno:in 'label'" -> a Location.  Both Kernel#caller_locations and
@@ -12151,8 +12166,10 @@ class Thread
         end
       end
 
+      # in the path's encoding, as MRI's location_to_str makes it, unless the label is not ASCII
       def to_s
-        @label ? "#{@path}:#{@lineno}:in '#{@label}'" : "#{@path}:#{@lineno}"
+        s = @label ? "#{@path}:#{@lineno}:in '#{@label}'" : "#{@path}:#{@lineno}"
+        s.ascii_only? && @path.is_a?(::String) ? s.force_encoding(@path.encoding) : s
       end
 
       def inspect; to_s.inspect; end
