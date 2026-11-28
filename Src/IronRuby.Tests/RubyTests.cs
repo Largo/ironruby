@@ -218,6 +218,7 @@ namespace IronRuby.Tests {
                 Regex_LiteralEncodings1,
                 Regex_PropertyEncoding1,
                 Regex_BinaryCtype1,
+                Regex_CaseFoldGroups1,
                 Regex_Latin1Ctype1,
                 StringScanner_InsideCharacter1,
                 StringScanner_ShorterSubject1,
