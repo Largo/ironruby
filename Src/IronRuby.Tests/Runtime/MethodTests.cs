@@ -1719,6 +1719,33 @@ p 1.method(:+).inspect.encoding, [].method(:each).unbind.inspect.encoding
         }
 
         /// <summary>
+        /// Method#inspect writes the module it was looked up on with #inspect and the one that defines the
+        /// method, in parentheses, with #to_s (MRI's method_inspect: rb_inspect and PRIsVALUE); both come out
+        /// escaped where the default external encoding cannot take a name that is not ASCII.
+        /// </summary>
+        public void MethodInspect_Modules1() {
+            TestOutput(@"
+class Café; def b; end; end
+class Sub < Café; end
+class Loud; def self.inspect = ""LOUD!""; def x; end; end
+class LoudSub < Loud; end
+class T1; def self.to_s = ""TOS""; def x; end; end
+class T1s < T1; end
+def s(m) = m.inspect.sub(/ \S+:\d+>\z/, "">"")
+puts s(LoudSub.new.method(:x)), s(T1s.new.method(:x)), s(Sub.new.method(:b))
+Encoding.default_external = Encoding::US_ASCII
+puts s(Sub.new.method(:b)), s(Café.new.method(:b))
+Encoding.default_external = Encoding::UTF_8
+", @"
+#<Method: LOUD!(Loud)#x()>
+#<Method: T1s(TOS)#x()>
+#<Method: Sub(Café)#b()>
+#<Method: Sub(Caf\u00E9)#b()>
+#<Method: Caf\u00E9#b()>
+");
+        }
+
+        /// <summary>
         /// Method#inspect shows the parameter list for library methods and attribute accessors
         /// too, as MRI does ("_" for a required parameter with no name); a rule-generator method
         /// such as Class#new takes any arguments and says so in its arity.

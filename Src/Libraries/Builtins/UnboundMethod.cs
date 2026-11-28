@@ -234,7 +234,8 @@ namespace IronRuby.Builtins {
                 if (attachedModule != null && targetAttached != null && !ReferenceEquals(targetAttached, attachedModule)) {
                     result.Append(InspectModule(context, targetAttached));
                     result.Append('(');
-                    result.Append(InspectModule(context, attachedModule));
+                    // the module in parentheses is written by its #to_s (PRIsVALUE), the one before them by #inspect
+                    result.Append(context.ToSForDescription(attachedModule));
                     result.Append(')');
                 } else {
                     result.Append(attachedModule != null
@@ -252,7 +253,7 @@ namespace IronRuby.Builtins {
                 result.Append(InspectModule(context, origin));
                 if (!ReferenceEquals(origin, declaringModule)) {
                     result.Append('(');
-                    result.Append(InspectModule(context, declaringModule));
+                    result.Append(context.ToSForDescription(declaringModule));
                     result.Append(')');
                 }
                 result.Append('#');
@@ -292,13 +293,11 @@ namespace IronRuby.Builtins {
         }
 
         // method_inspect writes each module with rb_inspect, so an anonymous one that says what it is
-        // (EnvUtil.labeled_class) is shown by what it says rather than as #<Class:0x...>.
+        // (EnvUtil.labeled_class) is shown by what it says rather than as #<Class:0x...>, and a name that
+        // is not ASCII comes out escaped where the default external encoding cannot take it (LANG=C).
         private static MutableString/*!*/ InspectModule(RubyContext/*!*/ context, RubyModule/*!*/ module) {
             // and what its #inspect raises goes to the caller, as from rb_inspect
-            if (module.Name == null && !module.IsSingletonClass) {
-                return context.Inspect(module);
-            }
-            return module.GetDisplayName(context, false);
+            return context.Inspect(module);
         }
 
         [RubyMethod("of")]

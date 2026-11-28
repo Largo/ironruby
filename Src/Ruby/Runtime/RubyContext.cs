@@ -3334,6 +3334,15 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
+        /// A value a description shows by its #to_s, as rb_sprintf's PRIsVALUE does (rb_obj_as_string): escaped as
+        /// rb_inspect's result is when the output's encoding cannot take it - "Sub(Caf\u00E9)" in Method#inspect under LANG=C.
+        /// </summary>
+        public MutableString/*!*/ ToSForDescription(object obj) {
+            var toS = GetClassOf(obj).InspectResultConversionSite;
+            return EscapeInspectResult(toS.Target(toS, obj));
+        }
+
+        /// <summary>
         /// MRI's rb_inspect: a result with non-ASCII content in an encoding other than the one
         /// output is read in (default internal, else default external) comes back escaped by
         /// rb_str_escape, as US-ASCII, so that Array#inspect or p never mix incompatible encodings.
