@@ -12160,7 +12160,10 @@ class Thread
       # Thread#backtrace_locations have only the string form to work from.
       def self.__parse__(entry)
         if (m = /\A(.*):(\d+)(?::in [`'](.*)')?\z/.match(entry))
-          new(m[1], m[2].to_i, m[3])
+          path = m[1]
+          # a frame whose label is not ASCII is UTF-8; its path, ASCII, is in the path encoding, as MRI keeps it
+          path = path.force_encoding(::Encoding.find("filesystem")) if path.ascii_only? && !entry.ascii_only?
+          new(path, m[2].to_i, m[3])
         else
           new(entry, 0, nil)
         end

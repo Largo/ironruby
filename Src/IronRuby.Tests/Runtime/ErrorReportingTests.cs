@@ -607,6 +607,24 @@ true
         }
 
         /// <summary>
+        /// A frame of a method named in UTF-8 is a UTF-8 string under a US-ASCII path encoding (LANG=C), as MRI
+        /// joins its path and label: not the bytes of the whole frame in a BINARY string.
+        /// </summary>
+        public void Backtrace_NonAsciiLabelFrame1() {
+            TestOutput(@"
+def é = caller(0)[0]
+Encoding.default_external = Encoding::US_ASCII
+f = é
+Encoding.default_external = Encoding::UTF_8
+p f.encoding, f.valid_encoding?, f.end_with?(""'Object#é'"")
+", @"
+#<Encoding:UTF-8>
+true
+true
+");
+        }
+
+        /// <summary>
         /// The conversion of an interpolated local variable on a later line of a string (a heredoc's) reports that line, as
         /// MRI's does: the variable's node carries its declaration's span, so the part's line comes from StringConstructor.PartLines.
         /// </summary>
