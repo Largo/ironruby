@@ -3334,6 +3334,15 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
+        /// A value a description shows by its #to_s, as rb_sprintf's PRIsVALUE does (rb_obj_as_string): escaped as
+        /// rb_inspect's result is when the output's encoding cannot take it - "Sub(Caf\u00E9)" in Method#inspect under LANG=C.
+        /// </summary>
+        public MutableString/*!*/ ToSForDescription(object obj) {
+            var toS = GetClassOf(obj).InspectResultConversionSite;
+            return EscapeInspectResult(toS.Target(toS, obj));
+        }
+
+        /// <summary>
         /// MRI's rb_inspect: a result with non-ASCII content in an encoding other than the one
         /// output is read in (default internal, else default external) comes back escaped by
         /// rb_str_escape, as US-ASCII, so that Array#inspect or p never mix incompatible encodings.
@@ -4112,6 +4121,35 @@ namespace IronRuby.Runtime {
             if (Verbose is bool) {
                 DispatchWarning(MutableString.Create(FormatWarning(message, path, line), RubyEncoding.UTF8), null);
             }
+        }
+
+        /// <summary>
+        /// MRI's rb_method_entry_make under $VERBOSE: "method redefined; discarding old foo" at
+        /// <paramref name="path"/>:<paramref name="line"/> (the running line when that is not known)
+        /// and, when the old definition was written in Ruby, "previous definition of foo was here" at
+        /// <paramref name="previousPath"/>. MRI's Warning.warn gets the two lines as one message, so a
+        /// hook that takes one line per warning sees them together.
+        /// </summary>
+        public void ReportMethodRedefinitionWarning(string/*!*/ message, string path, int line,
+            string/*!*/ previousMessage, string previousPath, int previousLine) {
+
+            if (!(Verbose is bool verbose && verbose)) {
+                return;
+            }
+            if (path == null || line <= 0) {
+                // the runtime warning count a host reads (ErrorCounter.WarningCount) has always counted this one,
+                // which went through the sink, and not one written at a known definition
+                _runtimeErrorSink.CountWarning();
+                if (!TryGetCurrentSourceLocation(out path, out line)) {
+                    path = null;
+                    line = 0;
+                }
+            }
+            string text = FormatWarning(message, path, line);
+            if (previousPath != null) {
+                text += FormatWarning(previousMessage, previousPath, previousLine);
+            }
+            DispatchWarning(MutableString.Create(text, RubyEncoding.UTF8), null);
         }
 
         #region Warning categories, chilled string literals

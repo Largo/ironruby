@@ -1977,19 +1977,23 @@ namespace IronRuby.Builtins {
         }
 
         private static MutableString/*!*/ Inspect(RubyFile/*!*/ self) {
-            var result = MutableString.CreateMutable(self.Context.GetPathEncoding()).
+            string className = self.Context.GetClassOf(self).GetName(self.Context);
+            var result = RubyUtils.CreateObjectDescription(self.Context, className).
                 Append("#<").
-                Append(self.Context.GetClassOf(self).GetName(self.Context)).
+                Append(className).
                 Append(':');
             if (self.Path != null) {
-                result.Append(self.Path).Append(self.Closed ? " (closed)" : "");
+                // the path as File#path gives it, in the encoding of the string the file was opened with (MRI's
+                // fptr->pathv): under LANG=C a UTF-8 path is not made an invalid US-ASCII string
+                RubyUtils.AppendToObjectDescription(result, GetPath(self));
+                result.Append(self.Closed ? " (closed)" : "");
             } else if (self.Closed) {
                 // a File made from a descriptor has no path to show, only the descriptor
                 result.Append("(closed)");
             } else {
                 result.Append("fd ").Append(self.GetFileDescriptor().ToString(CultureInfo.InvariantCulture));
             }
-            return result.Append('>');
+            return RubyUtils.BinaryIfAscii(result.Append('>'));
         }
 
         [RubyMethod("path")]
@@ -2026,12 +2030,16 @@ namespace IronRuby.Builtins {
             if (self.Path == null) {
                 return null;
             }
-            // File#path hands back the path in the encoding it was opened with.
-            MutableString result = self.Context.EncodePath(self.Path);
-            if (self.PathEncoding != null) {
-                result = MutableString.CreateMutable(result.ConvertToString(), self.PathEncoding);
+            // File#path hands back the path in the encoding it was opened with, made from its characters: not from
+            // EncodePath's text, which under LANG=C is the name's UTF-8 bytes in a BINARY string, and read back as
+            // characters gave one for each byte ("d3\u00C3\u00A9" for "d3\u00E9").
+            if (self.PathEncoding == RubyEncoding.Binary) {
+                return MutableString.CreateBinary(Encoding.UTF8.GetBytes(self.Path), RubyEncoding.Binary);
             }
-            return result;
+            if (self.PathEncoding != null) {
+                return MutableString.CreateMutable(self.Path, self.PathEncoding);
+            }
+            return self.Context.EncodePath(self.Path);
         }
 
         #endregion
@@ -2741,9 +2749,10 @@ namespace IronRuby.Builtins {
             public static MutableString/*!*/ Inspect(RubyContext/*!*/ context, FileSystemInfo/*!*/ self) {
                var si = self as StatInfo;
                if (si != null && !si.IsInitialized) {
-                   return MutableString.CreateAscii("#<" + context.GetClassName(self) + ": uninitialized>");
+                   return MutableString.Create("#<" + context.GetClassName(self) + ": uninitialized>", RubyEncoding.Binary);
                }
-               return MutableString.CreateAscii(String.Format(CultureInfo.InvariantCulture,
+               // BINARY, as rb_str_buf_new makes it in MRI's rb_stat_inspect
+               return MutableString.Create(String.Format(CultureInfo.InvariantCulture,
                     "#<File::Stat dev={0}, ino={1}, mode={2}, nlink={3}, uid={4}, gid={5}, rdev={6}, size={7}, blksize={8}, blocks={9}, atime={10}, mtime={11}, ctime={12}>",
                     FormatDev(DeviceId(self)),
                     context.Inspect(Inode(self)),
@@ -2758,7 +2767,7 @@ namespace IronRuby.Builtins {
                     context.Inspect(AccessTime(self)),
                     context.Inspect(ModifiedTime(self)),
                     context.Inspect(CreateTime(self))
-                ));
+                ), RubyEncoding.Binary);
             }
 
             private static string FormatDev(object dev) {

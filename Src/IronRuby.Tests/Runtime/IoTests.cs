@@ -128,6 +128,32 @@ false
             return BinaryEncoding.Instance.GetBytes(str);
         }
 
+        /// <summary>
+        /// Under a US-ASCII path encoding (LANG=C) File#path and File#inspect give a path that is not ASCII in
+        /// the encoding of the string the file was opened with, as MRI does: File#path came back with each of its
+        /// UTF-8 bytes made a character of its own, and File#inspect was an invalid US-ASCII string.
+        /// </summary>
+        public void File_PathUnderAsciiLocale1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |dir|
+  path = File.join(dir, ""é.txt"")
+  File.write(path, """")
+  Encoding.default_external = Encoding::US_ASCII
+  File.open(path) do |f|
+    s = f.inspect
+    p s.encoding, s.valid_encoding?, s.end_with?(""é.txt>"")
+  end
+  Encoding.default_external = Encoding::UTF_8
+end
+", @"
+#<Encoding:UTF-8>
+true
+true
+");
+        }
+
         [Options(NoRuntime = true)]
         public void File_AppendBytes1() {
             string s;

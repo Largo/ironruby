@@ -93,6 +93,50 @@ p proc {}.inspect.encoding, Thread::Mutex.new.inspect.encoding, binding.inspect.
         }
 
         /// <summary>
+        /// Dir, File, File::Stat, MatchData and Exception#inspect are BINARY in MRI while they are ASCII; an
+        /// exception with a message that is not gives UTF-8, and one with an empty message gives its class's
+        /// name, US-ASCII.
+        /// </summary>
+        public void Scenario_DescriptionEncoding2() {
+            TestOutput(@"
+p Dir.new(""."").inspect.encoding, File.open(IO::NULL).inspect.encoding, File::Stat.new(""."").inspect.encoding
+p(/(.)/.match(""a"").inspect.encoding)
+p RuntimeError.new(""x"").inspect.encoding, RuntimeError.new(""é"").inspect.encoding, RuntimeError.new("""").inspect.encoding
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+");
+        }
+
+        /// <summary>
+        /// The descriptions the prelude builds - Enumerator and its kinds, Data, Set, Fiber - are BINARY while
+        /// they are ASCII, as MRI's; a refinement's is US-ASCII, as a module name is.
+        /// </summary>
+        public void Scenario_DescriptionEncoding3() {
+            TestOutput(@"
+require 'ruby4'
+p [1].each.inspect.encoding, [1].lazy.map { }.inspect.encoding, ([1].each + [2]).inspect.encoding, 1.step(10, 2).inspect.encoding
+p Data.define(:a).new(a: 1).inspect.encoding, Set[1].inspect.encoding, Fiber.new { }.inspect.encoding
+p Module.new { refine(String) { } }.refinements.first.inspect.encoding, TracePoint.new(:line) { }.inspect.encoding
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+");
+        }
+
+        /// <summary>
         /// Kernel#inspect of an object met again inside its own inspect: MRI's "#&lt;Foo:0x... ...&gt;".
         /// </summary>
         public void Scenario_InspectRecursive1() {
@@ -6209,6 +6253,25 @@ Integer nil base: [TypeError, ""no implicit conversion from nil to integer""]
 range arity: [""wrong number of arguments (given 2, expected 1)"", ""wrong number of arguments (given 2, expected 1)""]
 float first 0: [TypeError, ""can't iterate from Float""]
 step kw: [[1, 3, 5], [1, 3, 5]]
+");
+        }
+
+        /// <summary>
+        /// Rational#to_s/inspect and Complex#to_s/inspect are US-ASCII, as MRI makes them (rb_usascii_str_new):
+        /// rational.rb and complex.rb are US-ASCII sources.
+        /// </summary>
+        public void Rational_StringEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+p Rational(1, 2).to_s.encoding, Rational(-1, 2).inspect.encoding, Complex(1, 2).to_s.encoding, Complex(1.5, -2r).inspect.encoding
+p Rational(1, 3), Complex(1.5, -2r)
+", @"
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+(1/3)
+(1.5-(2/1)*i)
 ");
         }
 
