@@ -1403,6 +1403,17 @@ namespace IronRuby.Builtins {
             return value;
         }
 
+        // A name in an encoding that is not ASCII-compatible (UTF-16, UTF-32) is no constant name in MRI
+        // (rb_is_const_name finds no ID for it), though its characters, decoded, would make one.
+        // thread-safe:
+        [RubyMethod("const_set")]
+        public static object SetConstantValue(RubyScope/*!*/ scope, RubyModule/*!*/ self, [NotNull]MutableString/*!*/ constantName, object value) {
+            if (!constantName.Encoding.IsAsciiIdentity) {
+                throw RubyExceptions.CreateNameError(String.Format("wrong constant name {0}", constantName.ToString()));
+            }
+            return SetConstantValue(scope, self, constantName.ConvertToString(), value);
+        }
+
         // thread-safe:
         [RubyMethod("const_set")]
         public static object SetConstantValue(RubyScope/*!*/ scope, RubyModule/*!*/ self, [DefaultProtocol, NotNull]string/*!*/ constantName, object value) {
