@@ -1160,6 +1160,7 @@ namespace IronRuby.Tests {
                 DidYouMean_LazyThreads1,
                 DidYouMean_LazyRequire1,
                 NameError_LocalVariables1,
+                NameError_MessageEncoding1,
                 ErrorHighlight_Spots1,
                 ErrorHighlight_Report1,
                 ErrorHighlight_Threads1,

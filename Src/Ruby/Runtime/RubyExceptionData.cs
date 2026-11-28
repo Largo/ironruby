@@ -783,6 +783,10 @@ namespace IronRuby.Runtime {
                         // MRI builds the transcoders' messages with rb_sprintf into binary strings
                         // ("\"\xFF\" on UTF-8", "code converter not found (x to y)").
                         _message = MutableString.CreateBinary(System.Text.Encoding.UTF8.GetBytes(clrMessage));
+                    } else if (_exception is MemberAccessException && clrMessage.IsAscii()) {
+                        // NameError and NoMethodError: MRI's name_err_mesg_to_str builds "undefined method 'foo' for
+                        // nil", "uninitialized constant X"... in US-ASCII, and in UTF-8 only for a name that is not ASCII
+                        _message = MutableString.Create(clrMessage, RubyEncoding.Ascii);
                     } else {
                         _message = MutableString.Create(clrMessage, RubyEncoding.UTF8);
                     }

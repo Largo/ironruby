@@ -203,6 +203,29 @@ p bad.size
         }
 
         /// <summary>
+        /// NameError and NoMethodError messages the runtime makes are US-ASCII while they are ASCII, as MRI's
+        /// name_err_mesg_to_str makes them; one naming something that is not ASCII is UTF-8, and one given to
+        /// raise keeps its own encoding.
+        /// </summary>
+        public void NameError_MessageEncoding1() {
+            TestOutput(@"
+def m = yield rescue $!.message.encoding
+p m { nil.foo }, m { Object.new.foo }, m { undefined_local }, m { Undefined_Const }, m { Object.new.method(:nope) }
+p m { raise NameError, ""x"" }, m { Object.new.é }, NameError.new.message.encoding, NoMethodError.new.message.encoding
+", @"
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+");
+        }
+
+        /// <summary>
         /// NameError#local_variables: those of the scope an undefined local variable or method was named
         /// in, or NameError.new was called in, which did_you_mean suggests. A struct's missing member
         /// carries its name and the struct, for did_you_mean to suggest the members.
