@@ -1472,6 +1472,9 @@ namespace IronRuby.Prism {
             while (true) {
                 Pm.PmNode body;
                 if (node is Pm.ParenthesesNode parens) {
+                    // Parentheses that held more than one statement stay, even when all but one of
+                    // them were empty, as in (;x): see Defined.
+                    if ((parens.Flags & Pm.ParenthesesNodeFlags.MultipleStatements) != 0) return node;
                     body = parens.Body;
                 } else if (node is Pm.StatementsNode) {
                     body = node;
@@ -1565,6 +1568,15 @@ namespace IronRuby.Prism {
             var node = Unparen(value);
 
             switch (node) {
+                // Parentheses that held more than one statement are an "expression" without a look
+                // inside, even when all but one were empty: defined?((;x)) (prism_compile's
+                // defined_expr0 tests PM_PARENTHESES_NODE_FLAGS_MULTIPLE_STATEMENTS before it
+                // unwraps a lone statement; empty ones, (;), are "nil" before that). The body is not run, but
+                // its locals are still mapped.
+                case Pm.ParenthesesNode parens when parens.Body != null && (parens.Flags & Pm.ParenthesesNodeFlags.MultipleStatements) != 0:
+                    Expr(parens);
+                    return FrozenString("expression", span);
+
                 // Since 3.4 every op-assignment answers "assignment" no matter what the target is.
                 // `x ||= v` lowers to a SimpleAssignmentExpression whose "||" operation makes the
                 // 1.9 AST report "expression" instead.
