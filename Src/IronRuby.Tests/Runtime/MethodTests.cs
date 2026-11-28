@@ -1989,5 +1989,32 @@ r = nil; 3000.times { r = [c.am, c.am3] }; p r
 [:am, [:dm2, :am3]]
 ");
         }
+
+        /// <summary>
+        /// __method__ in a class body is nil, even in a class opened by an eval in a method or a class << self in a method
+        /// body; a block keeps its method (CRuby's TestMethod#test_callee).
+        /// </summary>
+        public void CurrentMethod_ClassBody1() {
+            TestOutput(@"
+def m1
+  eval(""class TestCallee; __method__; end"")
+end
+def m2
+  class << self; __method__; end
+end
+def m3
+  eval(""class TestCallee; [1].map { __method__ }; end"")
+end
+def m4
+  String.class_eval { __method__ }
+end
+p m1, m2, m3, m4
+", @"
+nil
+nil
+[nil]
+:m4
+");
+        }
     }
 }
