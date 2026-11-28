@@ -1634,6 +1634,10 @@ namespace IronRuby.Runtime {
             // MRI's parser_prepare does (eval "\xEF\xBB\xBF..." from a binary or US-ASCII file).
             options.EvalSourceEncoding = StartsWithUtf8Bom(code) ? RubyEncoding.UTF8 : code.Encoding;
             string path = file != null ? file.ConvertToString() : DefaultEvalFileName(context);
+            if (file != null) {
+                // __FILE__ and the frames of the code are in the encoding the name was given in, as MRI keeps the string
+                context.SetSourcePathEncoding(path, file.Encoding);
+            }
             string sourcePath = (line <= 0) ? EncodeEvalLineOffset(path, line - 1) : path;
             byte[] bytes = code.ToByteArray();
 

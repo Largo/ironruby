@@ -78,6 +78,19 @@ namespace IronRuby.Builtins {
             return MutableString.CreateBinary(value);
         }
 
+        // MRI defines #freeze and #hash on String itself (#owner, instance_methods(false), super), with Kernel's behaviour; a C#
+        // method rather than a copy of Kernel's, which a call cannot bind as quickly.
+        [RubyMethod("freeze")]
+        public static MutableString/*!*/ Freeze(RubyContext/*!*/ context, MutableString/*!*/ self) {
+            KernelOps.Freeze(context, self);
+            return self;
+        }
+
+        [RubyMethod("hash")]
+        public static int GetHashCode(MutableString/*!*/ self) {
+            return self.GetHashCode();
+        }
+
         #region Helpers
 
         // Ruby indexes a String by character, the CLR by UTF-16 code unit, and the two differ for

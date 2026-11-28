@@ -35,6 +35,14 @@ namespace IronRuby.Builtins {
     [RubyClass("Hash", Extends = typeof(Hash), Inherits = typeof(object)), Includes(typeof(IDictionary<object, object>), Copy = true)]
     public static class HashOps {
 
+        // MRI defines #freeze on Hash itself (#owner, instance_methods(false), super), with Kernel's behaviour; a C#
+        // method rather than a copy of Kernel's, which a call cannot bind as quickly.
+        [RubyMethod("freeze")]
+        public static Hash/*!*/ Freeze(RubyContext/*!*/ context, Hash/*!*/ self) {
+            KernelOps.Freeze(context, self);
+            return self;
+        }
+
         #region Construction
 
         [RubyConstructor]
