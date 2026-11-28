@@ -359,7 +359,7 @@ module Enumerable
   # Extra arguments are passed straight through to #each, which is how a
   # receiver whose #each takes parameters gets to see them.
   def each_entry(*args, &block)
-    return to_enum(:each_entry, *args) unless block
+    return __ir_enum__(:each_entry, *args) unless block
     each(*args) do |*values|
       values.size == 1 ? block.call(values[0]) : __enum_yield__(values, &block)
     end
@@ -473,7 +473,7 @@ module Enumerable
   end
 
   def group_by(&block)
-    return to_enum(:group_by) unless block
+    return __ir_enum__(:group_by) unless block
     # an Array is grouped in C#, see Enumerable.ListGroupBy
     return __list_group_by__(&block) if __plain_list__?
     result = {}
@@ -492,7 +492,7 @@ module Enumerable
   end unless method_defined?(:group_by)
 
   def each_with_object(memo)
-    return to_enum(:each_with_object, memo) unless block_given?
+    return __ir_enum__(:each_with_object, memo) unless block_given?
     # see group_by: a Hash's built-in #each yields one value per entry (an Array has its own, in C#)
     if __plain_each__?
       each { |item| yield(item, memo) }
@@ -1707,7 +1707,7 @@ class Array
   # Two modes, as in MRI: find-minimum when the block answers true/false/nil,
   # find-any when it answers a number (negative = look left, 0 = found).
   def bsearch_index(&block)
-    return to_enum(:bsearch_index) unless block
+    return __ir_enum__(:bsearch_index) unless block
     low = 0
     high = size
     satisfied = nil
@@ -1735,7 +1735,7 @@ class Array
   end unless method_defined?(:bsearch_index)
 
   def bsearch(&block)
-    return to_enum(:bsearch) unless block
+    return __ir_enum__(:bsearch) unless block
     index = bsearch_index(&block)
     index && self[index]
   end unless method_defined?(:bsearch)
@@ -1747,7 +1747,7 @@ class Array
     if args.size > 1
       ::Kernel.raise(::ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)")
     end
-    return to_enum(:rfind, *args) unless block
+    return __ir_enum__(:rfind, *args) unless block
     ifnone = args[0]
     index = size - 1
     while index >= 0
@@ -5554,7 +5554,7 @@ class Enumerator
         if target
           receiver, method, initial = target
           arguments = initial + args
-          return receiver.to_enum(method, *arguments) unless block
+          return receiver.__send__(:__ir_enum__, method, *arguments) unless block
           return receiver.__send__(method, *arguments, &block)
         end
       end
@@ -5653,7 +5653,6 @@ class Enumerator
     @__size__ = value
     self
   end
-
   def size
     n = @__size__
     return n.call if !n.is_a?(::Numeric) && n.respond_to?(:call)
@@ -6932,7 +6931,28 @@ module Kernel
   # enumerator's #size.
   # The arguments are kept and handed to the method when the enumerator runs, keywords
   # included - `enum_for(:find, *paths, ignore_error: true)' has to reach #find as keywords.
+  #
+  # Without a block the enumerator has no size function, so its #size is nil whatever the
+  # method (`[1, 2].to_enum(:map).size` is nil in MRI): only the core methods' own enumerators
+  # know their size, and the prelude makes those with __ir_enum__ below.
+  # The size function of an enumerator that has none.
+  NO_ENUM_SIZE__ = proc { nil }
+  __hide_constant__ :NO_ENUM_SIZE__
+
   ruby2_keywords def to_enum(method = :each, *args, &size_block)
+    enum = __ir_enum__(method, *args, &size_block)
+    enum.__set_size__(NO_ENUM_SIZE__) unless size_block
+    enum
+  end
+  alias :enum_for :to_enum
+
+  # rb_enumeratorize for a core method written in Ruby: an enumerator whose #size, when no
+  # block gives it, is worked out from the receiver and the method, as the size functions of
+  # MRI's RETURN_SIZED_ENUMERATOR would (Enumerator#__size_from_target__). MRI's core methods
+  # do not dispatch to #to_enum, and neither does this.
+  ruby2_keywords def __ir_enum__(method = :each, *args, &size_block)
+    # rb_enumeratorize_with_size hands a Lazy receiver to lazy_to_enum_i: what it answers stays lazy.
+    return to_enum(method, *args, &size_block) if ::Enumerator::Lazy === self
     # Not Enumerator.new: Ruby 3.0 removed its (obj, meth, *args) form, and the
     # class-level initializer is what to_enum used to reach through.
     enum = ::Enumerator.allocate
@@ -6941,7 +6961,7 @@ module Kernel
     enum.__set_size__(args.empty? ? size_block : lambda { size_block.call(*args) }) if size_block
     enum
   end
-  alias :enum_for :to_enum
+  private :__ir_enum__
 
   # The C# Kernel#loop does not know about StopIteration, which is what makes
   # `loop { e.next }` terminate instead of blowing up.
@@ -6970,7 +6990,7 @@ class String
 
   def each_line(*args, chomp: (no_chomp = true; false), &block)
     # the enumerator shows the chomp: given, false and nil too, as MRI's does
-    return to_enum(:each_line, *args, **(no_chomp ? {} : { chomp: chomp })) unless block
+    return __ir_enum__(:each_line, *args, **(no_chomp ? {} : { chomp: chomp })) unless block
     # The common case - one String separator, no chomp:, an ASCII-compatible receiver - is
     # where __ir_split_lines__ ends up after its checks; going there directly is a good part
     # of the cost of a short string's each_line (URI.decode_www_form splits on "&").
@@ -7417,7 +7437,7 @@ class String
     end
 
     # the Enumerator names the arguments as given, as MRI's RETURN_ENUMERATOR does
-    return (no_exclusive ? to_enum(:upto, given) : to_enum(:upto, given, exclusive)) unless block
+    return (no_exclusive ? __ir_enum__(:upto, given) : __ir_enum__(:upto, given, exclusive)) unless block
 
     # A pair of decimal strings counts like Integer#upto, with the receiver's
     # width kept: "08".upto("11") answers "08", "09", "10", "11".
@@ -8301,13 +8321,13 @@ class << ENV
   end
 
   def keep_if
-    return to_enum(:keep_if) unless block_given?
+    return __ir_enum__(:keep_if) unless block_given?
     to_hash.each { |k, v| self[k] = nil unless yield(k, v) }
     self
   end unless respond_to?(:keep_if)
 
   def select!
-    return to_enum(__callee__) unless block_given?
+    return __ir_enum__(__callee__) unless block_given?
     changed = false
     to_hash.each do |k, v|
       unless yield(k, v)
@@ -11812,7 +11832,7 @@ class IO
   alias :__ir_each_line__ :each_line
 
   def __io_each_line__(name, args, opts, block)
-    return to_enum(name, *args, **opts) unless block
+    return __ir_enum__(name, *args, **opts) unless block
     args, chomp = __take_chomp__(args, opts)
     chomp ? __each_line_chomp__(*args, &block) : __ir_each_line__(*args, &block)
   end
@@ -12783,7 +12803,7 @@ class Struct
   # #each / #each_pair / #select return an Enumerator when no block is given.
   alias :__struct_each__ :each
   def each(&block)
-    return to_enum(:each) unless block
+    return __ir_enum__(:each) unless block
     __struct_each__(&block)
   end
   # Enumerator#next walks a struct with a cursor while this is the method.
@@ -12792,7 +12812,7 @@ class Struct
   # each_pair yields one [name, value] array, so that a single-parameter block
   # receives the pair rather than just the name
   def each_pair(&block)
-    return to_enum(:each_pair) unless block
+    return __ir_enum__(:each_pair) unless block
     names = self.class.members
     names.each_with_index { |name, i| block.call([name, self[i]]) }
     self
@@ -13226,7 +13246,7 @@ class Range
       # can be searched (a Rational one cannot).
       ::Kernel.raise(::TypeError, "can't do binary search for #{(b || e).class}")
     end
-    return to_enum(:bsearch) unless block
+    return __ir_enum__(:bsearch) unless block
     if integral
       # the built-in searches between two Fixnums only
       if respond_to?(:__ir_bsearch__, true) && __int32__(b) && __int32__(e)
