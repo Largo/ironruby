@@ -6976,11 +6976,24 @@ class String
     # of the cost of a short string's each_line (URI.decode_www_form splits on "&").
     if no_chomp && args.size == 1 && (sep = args[0]).is_a?(::String) && !sep.empty? &&
         encoding.ascii_compatible? && (empty? || ::Encoding.compatible?(self, sep))
-      __ir_lines__(sep).each(&block)
-      return self
+      lines = __ir_lines__(sep)
+    else
+      lines = __ir_split_lines__(args, chomp)
+      sep = args.size == 1 && args[0].is_a?(::String) && !args[0].empty? ? args[0] : nil
     end
-    lines = __ir_split_lines__(args, chomp)
-    lines.each(&block)
+    return lines.each(&block) && self if sep.nil? || lines.empty?
+    # MRI yields each line as it finds it, and after a line that ended at the separator checks
+    # that the block left the separator alone (str_mod_check in rb_str_enumerate_lines). The
+    # lines are split up front here, so the check is made against the separator's length; a
+    # last line with no separator after it is not checked.
+    checked = ::Encoding.compatible?(self, sep) && end_with?(sep) ? lines.size : lines.size - 1
+    length = sep.bytesize
+    i = 0
+    while i < lines.size
+      block.call(lines[i])
+      ::Kernel.raise(::RuntimeError, "string modified") if i < checked && sep.bytesize != length
+      i += 1
+    end
     self
   end
 
@@ -10493,7 +10506,6 @@ class IO
 
     # Yields a buffer of the given size and answers what was written into it.
     def self.string(length)
-      ::Kernel.raise(::LocalJumpError, "no block given") unless block_given?
       # The size goes to rb_str_new, whose parameter is a long rather than the
       # size_t the rest of the buffer API takes.
       unless length.is_a?(::Integer)
@@ -10506,6 +10518,8 @@ class IO
         ::Kernel.raise(::ArgumentError, "negative string size (or size too big)")
       end
       string = "\0".b * length
+      # The string is made before the block is yielded to, so a bad size is reported first.
+      ::Kernel.raise(::LocalJumpError, "no block given") unless block_given?
       buffer = allocate
       buffer.__take_over__(string, 0, length, EXTERNAL, string)
       begin
@@ -10541,6 +10555,10 @@ class IO
       # A shared mapping asks mmap for PROT_WRITE, which the kernel refuses on a
       # descriptor that was not opened for writing; MAP_PRIVATE and a read-only
       # mapping do not need it.
+      # The descriptor is asked for only once the sizes are settled (rb_io_descriptor).
+      unless file.is_a?(::IO)
+        ::Kernel.raise(::TypeError, "expected IO or #fileno, #{__class_name__(file)} given")
+      end
       if (flags & (PRIVATE | READONLY)) == 0 && !file.__writable__?
         ::Kernel.raise(::Errno::EACCES, "io_buffer_map_file:mmap")
       end
@@ -10581,6 +10599,27 @@ class IO
         @size = size
         @flags = flags
       end
+    end
+
+    # dup and clone make an internal copy of the bytes (rb_io_buffer_initialize_copy): the copy
+    # is writable, owns its memory and is sized like a new buffer of its size.
+    def initialize_copy(source)
+      super
+      data = source.get_string
+      @offset = 0
+      @source = nil
+      @locked_source = false
+      @address = nil
+      if data.empty?
+        @data = nil
+        @size = 0
+        @flags = 0
+      else
+        @data = data
+        @size = data.bytesize
+        @flags = self.class.__flags_for_size__(@size)
+      end
+      self
     end
 
     # The "address" a buffer shows in #to_s. There is no real one here, so the object
@@ -10721,10 +10760,13 @@ class IO
     end
 
     # A lock stops the buffer itself from moving; reads and writes through it
-    # carry on.
+    # carry on. io_buffer_validate_for_writing: a buffer over a String that has been frozen since
+    # is no more writable than a read-only one, and that is checked before the validity.
     def __check_writable__
-      __check__
-      ::Kernel.raise(AccessError, "Buffer is not writable!") if readonly?
+      if readonly? || (!@source.nil? && @source.frozen?)
+        ::Kernel.raise(AccessError, "Buffer is not writable!")
+      end
+      ::Kernel.raise(InvalidatedError, "Buffer is invalid!") unless valid?
     end
     private :__check_writable__
 
@@ -10833,22 +10875,14 @@ class IO
       other
     end
 
-    def get_string(offset = 0, length = nil, encoding = ::Encoding::BINARY)
-      __check__
-      offset = self.class.__offset_arg__(offset)
-      length = @size - offset if length.nil?
-      length = self.class.__offset_arg__(length)
-      if offset < 0 || length < 0 || offset + length > @size
-        ::Kernel.raise(::ArgumentError, "Specified offset+length is bigger than the buffer size!")
-      end
-      if @data.nil?
-        result = "".dup
-      else
-        result = @data.byteslice(@offset + offset, length).to_s
-        result = result.dup if result.frozen?
-      end
-      result.force_encoding(encoding) if result.respond_to?(:force_encoding)
-      result
+    # io_buffer_get_string: the encoding is looked up (which can run #to_str) before the buffer
+    # is checked.
+    def get_string(offset = nil, length = nil, encoding = ::Encoding::BINARY)
+      offset, length = __offset_length__(offset, length)
+      encoding = ::Encoding.find(encoding) unless encoding.is_a?(::Encoding)
+      __validate_range__(offset, length)
+      result = @data.nil? ? "".b : @data.byteslice(@offset + offset, length)
+      result.force_encoding(encoding)
     end
     alias :to_str :get_string
 
@@ -10870,90 +10904,332 @@ class IO
       source.bytesize
     end
 
-    def clear(value = 0, offset = 0, length = nil)
+    # clear(value = 0, [offset, [length]]): the byte goes through NUM2UINT, so it can be any
+    # Integer an unsigned int holds, and only its low byte is written.
+    def clear(value = 0, offset = nil, length = nil)
+      value = __convert_value__(:U8, value) & 0xff
+      offset, length = __offset_length__(offset, length)
       __check_writable__
-      length = @size - offset if length.nil?
-      set_string([value & 0xff].pack("C") * length, offset)
+      __validate_range__(offset, length)
+      __unlocked__ { @data.bytesplice(@offset + offset, length, [value].pack("C") * length) } if length > 0
       self
     end
 
-    def __value_size__(type)
-      case type
-      when :U8, :S8 then 1
-      when :U16, :S16 then 2
-      when :U32, :S32, :f32 then 4
-      when :U64, :S64, :f64 then 8
-      else ::Kernel.raise(::ArgumentError, "Invalid type name!")
-      end
-    end
-    private :__value_size__
+    # MRI's data types (io_buffer.c): lower case is little-endian, upper case big-endian (network
+    # order), and the 8-bit ones are both. Each is [size, pack directive]; the 128-bit ones have
+    # no directive and are put together from their two 64-bit halves.
+    TYPES__ = {
+      U8: [1, "C"], S8: [1, "c"],
+      u16: [2, "S<"], U16: [2, "S>"], s16: [2, "s<"], S16: [2, "s>"],
+      u32: [4, "L<"], U32: [4, "L>"], s32: [4, "l<"], S32: [4, "l>"],
+      u64: [8, "Q<"], U64: [8, "Q>"], s64: [8, "q<"], S64: [8, "q>"],
+      u128: [16, nil], U128: [16, nil], s128: [16, nil], S128: [16, nil],
+      f32: [4, "e"], F32: [4, "g"], f64: [8, "E"], F64: [8, "G"],
+    }.freeze
+    __hide_constant__ :TYPES__
 
-    def __directive__(type)
-      case type
-      when :U8 then "C"
-      when :S8 then "c"
-      when :U16 then "S>"
-      when :S16 then "s>"
-      when :U32 then "L>"
-      when :S32 then "l>"
-      when :U64 then "Q>"
-      when :S64 then "q>"
-      when :f32 then "g"
-      when :f64 then "G"
-      else ::Kernel.raise(::ArgumentError, "Invalid type name!")
+    # RB_SYM2ID, then io_buffer_buffer_type_size.
+    def self.__type__(type)
+      unless type.is_a?(::Symbol)
+        ::Kernel.raise(::TypeError, "wrong argument type #{__class_name__(type)} (expected Symbol)")
+      end
+      TYPES__[type] || ::Kernel.raise(::ArgumentError, "Invalid type name!")
+    end
+
+    def self.size_of(type)
+      if type.is_a?(::Array)
+        type.sum { |t| __type__(t)[0] }
+      else
+        __type__(type)[0]
       end
     end
-    private :__directive__
+
+    # io_buffer_extract_offset, io_buffer_extract_length and io_buffer_extract_count: a negative
+    # one is refused by name before it is converted.
+    def __extract__(value, what)
+      value = self.class.__offset_arg__(value)
+      ::Kernel.raise(::ArgumentError, "#{what} can't be negative!") if value < 0
+      value
+    end
+    private :__extract__
+
+    # io_buffer_extract_offset_length: a missing length runs to the end of the buffer, which an
+    # offset past the end leaves nothing of.
+    def __offset_length__(offset, length)
+      offset = offset.nil? ? 0 : __extract__(offset, "Offset")
+      if length.nil?
+        if offset > @size
+          ::Kernel.raise(::ArgumentError, "The given offset is bigger than the buffer size!")
+        end
+        length = @size - offset
+      else
+        length = __extract__(length, "Length")
+      end
+      [offset, length]
+    end
+    private :__offset_length__
+
+    def __validate_range__(offset, length)
+      __check__
+      if offset + length > @size
+        ::Kernel.raise(::ArgumentError, "Specified offset+length is bigger than the buffer size!")
+      end
+    end
+    private :__validate_range__
+
+    def __validate_type__(offset, size)
+      if offset + size > @size
+        ::Kernel.raise(::ArgumentError, "Type extends beyond end of buffer! (offset=#{offset} > size=#{@size})")
+      end
+    end
+    private :__validate_type__
+
+    # The value conversions of IO_BUFFER_DECLARE_TYPE: NUM2UINT and NUM2INT for the types up to
+    # 32 bits (whatever an int holds is accepted and cut down to the type's width), NUM2ULL and
+    # NUM2LL for the 64-bit ones, rb_numeric_to_(u)int128 - an Integer and nothing else - for the
+    # 128-bit ones and NUM2DBL for the floats.
+    def __convert_value__(type, value)
+      case type
+      when :f32, :F32, :f64, :F64
+        case value
+        when ::Float then value
+        when ::Integer, ::Rational then value.to_f
+        when ::String then ::Kernel.raise(::TypeError, "no implicit conversion to float from string")
+        when nil, true, false
+          ::Kernel.raise(::TypeError, "no implicit conversion to float from #{::IO::Buffer.__class_name__(value)}")
+        else
+          unless value.respond_to?(:to_f)
+            ::Kernel.raise(::TypeError, "can't convert #{value.class} into Float")
+          end
+          value.to_f
+        end
+      when :u128, :U128, :s128, :S128
+        ::Kernel.raise(::TypeError, "not an integer") unless value.is_a?(::Integer)
+        if type == :u128 || type == :U128
+          if value < 0
+            ::Kernel.raise(::RangeError, "negative integer cannot be converted to unsigned 128-bit integer")
+          end
+          if value >= 0x1_0000_0000_0000_0000_0000_0000_0000_0000
+            ::Kernel.raise(::RangeError, "bignum too big to convert into 'unsigned 128-bit integer'")
+          end
+        elsif value >= 0x8000_0000_0000_0000_0000_0000_0000_0000 || value < -0x8000_0000_0000_0000_0000_0000_0000_0000
+          ::Kernel.raise(::RangeError, "bignum too big to convert into 'signed 128-bit integer'")
+        end
+        value
+      else
+        wide = type == :u64 || type == :U64 || type == :s64 || type == :S64
+        unsigned = type == :U8 || type == :u16 || type == :U16 || type == :u32 || type == :U32 ||
+                   type == :u64 || type == :U64
+        if value.is_a?(::Float)
+          low, high = wide && unsigned ? [-0x8000_0000_0000_0000, 0x1_0000_0000_0000_0000] :
+                                         [-0x8000_0000_0000_0000, 0x8000_0000_0000_0000]
+          unless value >= low && value < high
+            range = !wide ? "integer" : unsigned ? "unsigned long long" : "long long"
+            ::Kernel.raise(::RangeError, "float #{format("%-.10g", value)} out of range of #{range}")
+          end
+          value = value.to_i
+        elsif !value.is_a?(::Integer)
+          unless value.respond_to?(:to_int)
+            ::Kernel.raise(::TypeError, "no implicit conversion of #{::IO::Buffer.__class_name__(value)} into Integer")
+          end
+          value = value.to_int
+        end
+        if wide
+          if unsigned ? (value >= 0x1_0000_0000_0000_0000 || value <= -0x1_0000_0000_0000_0000) :
+                        (value >= 0x8000_0000_0000_0000 || value < -0x8000_0000_0000_0000)
+            ::Kernel.raise(::RangeError, "bignum too big to convert into '#{unsigned ? "unsigned " : ""}long long'")
+          end
+        else
+          if unsigned ? (value >= 0x1_0000_0000_0000_0000 || value <= -0x1_0000_0000_0000_0000) :
+                        (value >= 0x8000_0000_0000_0000 || value < -0x8000_0000_0000_0000)
+            ::Kernel.raise(::RangeError, "bignum too big to convert into '#{unsigned ? "unsigned " : ""}long'")
+          end
+          c_type = unsigned ? "unsigned int" : "int"
+          if value > (unsigned ? 0xffff_ffff : 0x7fff_ffff)
+            ::Kernel.raise(::RangeError, "integer #{value} too big to convert to '#{c_type}'")
+          end
+          if value < -0x8000_0000
+            ::Kernel.raise(::RangeError, "integer #{value} too small to convert to '#{c_type}'")
+          end
+        end
+        value
+      end
+    end
+    private :__convert_value__
+
+    # io_buffer_read_<type>: offset is already known not to be negative.
+    def __get_value__(type, offset)
+      size, directive = self.class.__type__(type)
+      __validate_type__(offset, size)
+      bytes = @data.byteslice(@offset + offset, size)
+      return bytes.unpack1(directive) if directive
+      if type == :u128 || type == :s128
+        low, high = bytes.unpack("Q<Q<")
+      else
+        high, low = bytes.unpack("Q>Q>")
+      end
+      value = (high << 64) | low
+      value -= 0x1_0000_0000_0000_0000_0000_0000_0000_0000 if (type == :s128 || type == :S128) && high >= 0x8000_0000_0000_0000
+      value
+    end
+    private :__get_value__
+
+    # io_buffer_write_<type>: the range is checked, the value converted - which runs Ruby code
+    # that can free or shrink the buffer - and then the buffer is checked again. Answers the
+    # offset after the value.
+    def __set_value__(type, offset, value)
+      size, directive = self.class.__type__(type)
+      __check_writable__
+      __validate_type__(offset, size)
+      value = __convert_value__(type, value)
+      __check_writable__
+      __validate_type__(offset, size)
+      if directive
+        bytes = [value].pack(directive)
+      else
+        value &= 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff
+        low = value & 0xffff_ffff_ffff_ffff
+        high = value >> 64
+        bytes = (type == :u128 || type == :s128) ? [low, high].pack("Q<Q<") : [high, low].pack("Q>Q>")
+      end
+      at = @offset + offset
+      __unlocked__ { @data.bytesplice(at, size, bytes) }
+      offset + size
+    end
+    private :__set_value__
+
+    # MRI locks the buffer while it writes (io_buffer_try_lock), so a conversion that tries to
+    # free, resize or transfer it is refused.
+    def __while_locked__
+      return yield if locked?
+      @flags |= LOCKED
+      begin
+        yield
+      ensure
+        @flags &= ~LOCKED
+      end
+    end
+    private :__while_locked__
 
     def get_value(type, offset)
-      get_string(offset, __value_size__(type)).unpack(__directive__(type))[0]
+      offset = __extract__(offset, "Offset")
+      __check__
+      __get_value__(type, offset)
     end
 
     def set_value(type, offset, value)
-      set_string([value].pack(__directive__(type)), offset)
+      __check_writable__
+      offset = __extract__(offset, "Offset")
+      __while_locked__ { __set_value__(type, offset, value) }
     end
 
-    def get_values(types, offset = 0)
-      at = offset
+    def get_values(types, offset)
+      offset = __extract__(offset, "Offset")
+      __check__
+      ::Kernel.raise(::ArgumentError, "Argument buffer_types should be an array!") unless types.is_a?(::Array)
       types.map do |type|
-        v = get_value(type, at)
-        at += __value_size__(type)
-        v
+        value = __get_value__(type, offset)
+        offset += self.class.__type__(type)[0]
+        value
       end
     end
 
-    def each(type = :U8, offset = 0, count = nil)
-      return ::Enumerator.new { |y| each(type, offset, count) { |i, v| y << [i, v] } } unless block_given?
-      step = __value_size__(type)
+    def set_values(types, offset, values)
+      __check_writable__
+      ::Kernel.raise(::ArgumentError, "Argument buffer_types should be an array!") unless types.is_a?(::Array)
+      offset = __extract__(offset, "Offset")
+      ::Kernel.raise(::ArgumentError, "Argument values should be an array!") unless values.is_a?(::Array)
+      if types.size != values.size
+        ::Kernel.raise(::ArgumentError, "Argument buffer_types and values should have the same length!")
+      end
+      __while_locked__ do
+        types.each_with_index { |type, i| offset = __set_value__(type, offset, values[i]) }
+      end
+      offset
+    end
+
+    # io_buffer_extract_offset_count: without a count, as many values as fit after the offset.
+    def __offset_count__(type, offset, count)
+      offset = offset.nil? ? 0 : __extract__(offset, "Offset")
+      if count.nil?
+        if offset > @size
+          ::Kernel.raise(::ArgumentError, "The given offset is bigger than the buffer size!")
+        end
+        count = (@size - offset) / self.class.__type__(type)[0]
+      else
+        count = __extract__(count, "Count")
+      end
+      [offset, count]
+    end
+    private :__offset_count__
+
+    def each(type = :U8, offset = nil, count = nil)
+      # MRI's RETURN_ENUMERATOR gives these no size function, so their #size is nil.
+      return to_enum(:each, type, offset, count) { nil } unless block_given?
+      __check__
+      offset, count = __offset_count__(type, offset, count)
+      count.times do
+        at = offset
+        value = __get_value__(type, offset)
+        offset += self.class.__type__(type)[0]
+        yield at, value
+      end
+      self
+    end
+
+    def values(type = :U8, offset = nil, count = nil)
+      __check__
+      offset, count = __offset_count__(type, offset, count)
+      ::Array.new(count) do
+        value = __get_value__(type, offset)
+        offset += self.class.__type__(type)[0]
+        value
+      end
+    end
+
+    # Each byte on its own, without its offset.
+    def each_byte(offset = nil, count = nil)
+      return to_enum(:each_byte, offset, count) { nil } unless block_given?
+      __check__
+      offset, count = __offset_count__(:U8, offset, count)
+      if offset + count > @size
+        ::Kernel.raise(::ArgumentError, "Specified offset+count is bigger than the buffer size!")
+      end
+      count.times { |i| yield @data.getbyte(@offset + offset + i) }
+      self
+    end
+
+    # hexdump([offset, [length, [width]]]): offset, sixteen bytes (or width) in hex padded out to
+    # a fixed width, then the same bytes as text with anything unprintable shown as a dot -
+    # io_buffer_hexdump's layout. A null buffer has nothing to dump.
+    HEXDUMP_MAXIMUM_WIDTH__ = 1024
+    __hide_constant__ :HEXDUMP_MAXIMUM_WIDTH__
+
+    def hexdump(offset = nil, length = nil, width = nil)
+      offset, length = __offset_length__(offset, length)
+      if width.nil?
+        width = 16
+      else
+        width = self.class.__integer_arg__(width) if !width.is_a?(::Integer)
+        ::Kernel.raise(::ArgumentError, "Width can't be negative!") if width < 0
+        ::Kernel.raise(::ArgumentError, "Width must be at least 1!") if width < 1
+        if width > HEXDUMP_MAXIMUM_WIDTH__
+          ::Kernel.raise(::ArgumentError, "Width must be at most #{HEXDUMP_MAXIMUM_WIDTH__}!")
+        end
+      end
+      __validate_range__(offset, length)
+      return nil if @data.nil?
+      bytes = @data.byteslice(@offset + offset, length).bytes
+      lines = []
       at = offset
-      n = count || ((@size - offset) / step)
-      n.times do
-        yield at, get_value(type, at)
-        at += step
-      end
-      self
-    end
-
-    def each_byte(offset = 0, count = nil)
-      return ::Enumerator.new { |y| each_byte(offset, count) { |i, v| y << [i, v] } } unless block_given?
-      each(:U8, offset, count) { |i, v| yield i, v }
-      self
-    end
-
-    def values(type = :U8, offset = 0, count = nil)
-      result = []
-      each(type, offset, count) { |_, v| result << v }
-      result
-    end
-
-    # Offset, sixteen bytes in hex padded out to a fixed width, then the same
-    # bytes as text with anything unprintable shown as a dot - MRI's layout.
-    def hexdump
-      get_string.bytes.each_slice(16).each_with_index.map { |row, i|
-        hex = row.map { |b| format("%02x", b) }.join(" ")
+      bytes.each_slice(width) do |row|
+        hex = row.map { |b| format(" %02x", b) }.join
+        hex << "   " * (width - row.size)
         text = row.map { |b| (b >= 0x20 && b < 0x7f) ? b.chr : "." }.join
-        format("0x%08x  %-47s %s", i * 16, hex, text)
-      }.join("\n")
+        lines << format("0x%08x %s %s", at, hex, text)
+        at += width
+      end
+      lines.join("\n")
     end
 
     def to_s
@@ -10989,16 +11265,16 @@ class IO
       other.is_a?(::IO::Buffer) && get_string == other.get_string
     end
 
-    # The copying operators also want a Buffer. The result is the size of the
-    # receiver: a shorter mask repeats over it, and a longer one is cut off.
+    # The copying operators (io_buffer_and and the rest): the result is the size of the
+    # receiver, and the mask repeats over it.
     def __binary_op__(other, op)
       __require_buffer__(other)
-      a = get_string
-      b = other.get_string
-      bytes = a.bytes
-      unless b.empty?
-        bytes.each_index { |i| bytes[i] = bytes[i].__send__(op, b.getbyte(i % b.bytesize)) & 0xff }
-      end
+      __check__
+      other.__send__(:__check__)
+      mask = other.get_string
+      ::Kernel.raise(MaskError, "Zero-length mask given!") if mask.empty?
+      bytes = get_string.bytes
+      bytes.each_index { |i| bytes[i] = bytes[i].__send__(op, mask.getbyte(i % mask.bytesize)) & 0xff }
       result = ::IO::Buffer.new(bytes.size)
       result.set_string(bytes.pack("C*"))
       result
@@ -11018,15 +11294,25 @@ class IO
     end
     private :__require_buffer__
 
+    # io_buffer_overlaps: two windows onto the same memory, one starting inside the other.
+    def __overlaps__(other)
+      data = other.__data__
+      return false if @data.nil? || !@data.equal?(data)
+      a, b = @offset, other.__offset__
+      a, b, size = a > b ? [b, a, other.__size__] : [a, b, @size]
+      b < a + size
+    end
+    private :__overlaps__
+
     def __in_place_op__(other, op)
-      __check_writable__
       __require_buffer__(other)
-      a = get_string
-      b = other.get_string
-      bytes = a.bytes
-      unless b.empty?
-        bytes.each_index { |i| bytes[i] = bytes[i].__send__(op, b.getbyte(i % b.bytesize)) & 0xff }
-      end
+      ::Kernel.raise(MaskError, "Zero-length mask given!") if other.size == 0
+      ::Kernel.raise(MaskError, "Mask overlaps source buffer!") if __overlaps__(other)
+      __check_writable__
+      other.__send__(:__check__)
+      mask = other.get_string
+      bytes = get_string.bytes
+      bytes.each_index { |i| bytes[i] = bytes[i].__send__(op, mask.getbyte(i % mask.bytesize)) & 0xff }
       set_string(bytes.pack("C*"))
       self
     end
@@ -11076,9 +11362,32 @@ class IO
       io.pwrite(get_string(offset, size - offset), from)
     end
 
-    def copy(source, offset = 0, length = nil, source_offset = 0)
+    # io_buffer_copy_from: the source's bytes are taken first, so a copy within one buffer
+    # behaves like memmove whichever way the two ranges overlap.
+    def copy(source, offset = nil, length = nil, source_offset = nil)
       __require_buffer__(source)
-      set_string(source.get_string, offset, length, source_offset)
+      bytes = source.get_string
+      offset = offset.nil? ? 0 : __extract__(offset, "Offset")
+      if source_offset.nil?
+        source_offset = 0
+      else
+        source_offset = __extract__(source_offset, "Offset")
+        if source_offset > bytes.bytesize
+          ::Kernel.raise(::ArgumentError, "The given source offset is bigger than the source itself!")
+        end
+      end
+      length = length.nil? ? bytes.bytesize - source_offset : __extract__(length, "Length")
+      __check_writable__
+      __validate_range__(offset, length)
+      if source_offset + length > bytes.bytesize
+        ::Kernel.raise(::ArgumentError, "The computed source range exceeds the size of the source buffer!")
+      end
+      if length > 0
+        piece = bytes.byteslice(source_offset, length)
+        at = @offset + offset
+        __unlocked__ { @data.bytesplice(at, length, piece) }
+      end
+      length
     end
 
     def &(other)
