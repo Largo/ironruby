@@ -2043,6 +2043,41 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/towersink (bisect, 2026-11-28, not gated) - only a method with a regex literal is a match sink: AWFY
+  Towers' 2-7% against master since round 7 was perf/lightmatch + perf/sinkcarrier making every light method one**
+  (on 597b8dc9).
+  - **The bisect.** Instructions per Towers#benchmark (Util/perf/callgrind/count.sh, AWFY's towers.rb run in place
+    after 300 warm-up runs; steady to the instruction): master c4719ea 64.40 M, round 6's gate 348fde1 54.21 M, round 7
+    33818f7 56.50 M, round 8 fcbc67b 56.52 M, round 9 597b8dc9 56.37 M. Round 7 moves; within it the step is the merge
+    6251293 (claude/perf-dmethjit: lightmatch, sinkcarrier), 54.13 -> 56.50 M, and `IR_LIGHT_MATCH_SINK=0` on it gives
+    54.18 M back. (Master counts more instructions than every round, yet ran faster by clock before this fix:
+    instruction counts are taken with tiered compilation off, and say which round moved, not how far master is.)
+  - **Why it cost.** MethodDefinition.IsMatchSink made every method whose body reads no $~ a match sink, regex or not.
+    In one, every light call by a name of MatchSinkMethods - `[]', `[]=', `===', `index', `slice' are an Array's, a
+    Hash's and a Range's as much as a String's - took the frame's sink as its scope (RubyOps.TakeMatchSink: a
+    thread-static read, a pool slot taken) and the frame gave it back on return (ReturnMatchSink: `$~' cleared, the
+    slot stored), and the site lost the precompiled light call (RubyCallAction returns null for a HasMatchSink site).
+    Towers' push_disk and pop_disk_from do `@piles[pile]' and `@piles[pile] = ...' on every move: TakeMatchSink 9.6 M,
+    ReturnMatchSink 10.8 M, write barriers 35 M, __tls_get_addr 5.9 M more per section of 30 runs. The sink exists to
+    let a method with a regex literal given to a $~ method be a light frame at all; a method without one was a light
+    frame before it.
+  - **The fix.** IsMatchSink also asks for a regex literal in the body (MatchObserverFinder.HasRegex). The finder now
+    walks the right side of a parallel assignment, which Walker.Walk(ParallelAssignmentExpression) leaves out: without
+    that, `a, b = s.match(/x/).captures' and `x, y = s.scan(/re/).last' lost the sink (four stdlib methods went from
+    light to scope in the census), and a $~ read there would go unseen. Tried first and dropped: choosing the sink by
+    the receiver at run time (String, Symbol or Regexp by exact class, else the plain light site), 57.3 M - the second
+    site costs more than the sink.
+  - **Numbers.** Towers 56.37 -> 53.97 M (the same as IR_LIGHT_MATCH_SINK=0, 0.957); Json 131.20 -> 129.11 M (0.984,
+    the same as the sink off). regex-shapes (count.sh, N=20000), sink-for-all -> regex-literal methods: every shape
+    within 0.4% (space 0.988, uri 0.994, kase 0.994) but split 1.008; the sink's gains over the switch off stay
+    (gsub 0.984, eqt 0.962 of off). Clock, AWFY Towers, 8 rounds pinned to two CPUs, order rotated, medians: master
+    84,416 us, fcbc67b 88,292 (1.046 of master), this 81,341 (0.964); minimums 82,335 / 86,429 / 80,054. Census (AWFY,
+    Src/StdLib, app-shapes, against fcbc67b): 8 methods changed, all round 9's keyword-parameter JIT verdicts; none
+    from this (0 up, 0 down) once the parallel assignment's right side is walked.
+  - **Checks**: gate-matrices light-match-sink, regex-light, global-light, light-entry, shared-rule-light, super-light,
+    literal-block-light, hot-shapes, jit in every mode and with `IR_LIGHT_MATCH_SINK=0`: PASS (base fcbc67b);
+    IronRuby.Tests (Debug) PASSED.
+
 - **perf/yieldloop (2026-11-28) - a `while` loop with a yield in its body runs in its compiled copy (gap 18, stage
   3a of `Docs/jit-resume-deopt.md`)** - not gated. The OSR copy gave up at the YieldCall (`[osr] emitter: node:
   YieldCall`), so `def each; i = 0; while i < @a.size; yield @a[i]; i += 1; end; end` ran its loop generic: about 22 ns
