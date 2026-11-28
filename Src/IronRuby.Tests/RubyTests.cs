@@ -1084,6 +1084,7 @@ namespace IronRuby.Tests {
                 Enumerator_LazyEachResult1,
                 Enumerator_LazyAncestors1,
                 Enumerator_ChainNoNext1,
+                Enumerator_SingletonAfterInstanceVariable1,
                 Io_Messages1,
                 Encoding_Misc1,
                 Encoding_List1,

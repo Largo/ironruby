@@ -242,5 +242,29 @@ false
 [[1, 2]]
 ");
         }
+
+        /// <summary>
+        /// An Enumerator keeps its instance variables itself (IRubyInstanceDataOwner). Its first one, written by a
+        /// compiled @ivar store, made the data without marking the object in the context's instance-data filter, so a
+        /// singleton class it was given later was never found and calling a singleton method spun for good.
+        /// </summary>
+        public void Enumerator_SingletonAfterInstanceVariable1() {
+            TestOutput(@"
+class Enumerator
+  def mark_(v)
+    @mark_ = v
+    self
+  end
+end
+e = [1, 2].each.mark_(3)
+def e.foo = :singleton
+p e.foo, e.singleton_methods, e.to_a, e.instance_variable_get(:@mark_)
+", @"
+:singleton
+[:foo]
+[1, 2]
+3
+");
+        }
     }
 }
