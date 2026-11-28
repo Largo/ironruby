@@ -145,5 +145,53 @@ namespace IronRuby.StandardLibrary.Threading {
             }
             return Enqueue(context, self, value, options);
         }
+
+        // MRI defines these on SizedQueue itself, which #owner and `super' from a subclass see: the same as Queue's but for
+        // waking the threads that wait to push (here every waiter on the queue is woken, so they are Queue's).
+
+        [RubyMethod("deq")]
+        [RubyMethod("pop")]
+        [RubyMethod("shift")]
+        public static object Dequeue(SizedQueue/*!*/ self, [Optional]bool nonBlocking) {
+            return RubyQueue.Dequeue(self, nonBlocking);
+        }
+
+        [RubyMethod("deq")]
+        [RubyMethod("pop")]
+        [RubyMethod("shift")]
+        public static object Dequeue(RubyContext/*!*/ context, SizedQueue/*!*/ self, [Keywords, NotNull]Hash/*!*/ options) {
+            return RubyQueue.Dequeue(context, self, options);
+        }
+
+        [RubyMethod("deq")]
+        [RubyMethod("pop")]
+        [RubyMethod("shift")]
+        public static object Dequeue(RubyContext/*!*/ context, SizedQueue/*!*/ self, bool nonBlocking, [Keywords, NotNull]Hash/*!*/ options) {
+            return RubyQueue.Dequeue(context, self, nonBlocking, options);
+        }
+
+        [RubyMethod("deq")]
+        [RubyMethod("pop")]
+        [RubyMethod("shift")]
+        public static object Dequeue(SizedQueue/*!*/ self, object nonBlocking, object other) {
+            return RubyQueue.Dequeue(self, nonBlocking, other);
+        }
+
+        [RubyMethod("clear")]
+        public static SizedQueue/*!*/ Clear(SizedQueue/*!*/ self) {
+            RubyQueue.Clear(self);
+            return self;
+        }
+
+        [RubyMethod("num_waiting")]
+        public static int GetNumberOfWaitingThreads(SizedQueue/*!*/ self) {
+            return RubyQueue.GetNumberOfWaitingThreads(self);
+        }
+
+        [RubyMethod("close")]
+        public static SizedQueue/*!*/ Close(SizedQueue/*!*/ self) {
+            RubyQueue.Close(self);
+            return self;
+        }
     }
 }

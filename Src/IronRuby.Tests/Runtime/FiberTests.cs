@@ -169,6 +169,37 @@ p [$reclaim_continued, $reclaim_rescued, $reclaim_ensured, FiberReclaimInterop.c
         }
 
         /// <summary>
+        /// Thread::SizedQueue defines #pop (#shift, #deq), #clear, #close and #num_waiting itself, as MRI does, rather
+        /// than inheriting Queue's: #owner says so, and a subclass's super reaches them there.
+        /// </summary>
+        public void SizedQueue_OwnMethods1() {
+            TestOutput(@"
+require 'ruby4'
+p Thread::SizedQueue.instance_method(:pop).owner, Thread::SizedQueue.instance_method(:close).owner, Thread::SizedQueue.instance_method(:clear).owner, Thread::SizedQueue.instance_method(:num_waiting).owner
+q = Thread::SizedQueue.new(1)
+a = (q.pop(true) rescue $!.class)
+b = (q.pop(true, timeout: 1) rescue $!.message)
+c = (q.pop(1, 2) rescue $!.message)
+p a, q.pop(timeout: 0), q.num_waiting, b, c
+q << 5
+p q.clear.size, q.close.closed?, q.pop
+", @"
+Thread::SizedQueue
+Thread::SizedQueue
+Thread::SizedQueue
+Thread::SizedQueue
+ThreadError
+nil
+0
+""can't set a timeout if non_block is enabled""
+""wrong number of arguments (given 2, expected 0..1)""
+0
+true
+nil
+");
+        }
+
+        /// <summary>
         /// Thread#backtrace of a thread blocked in a core method shows that method on top, as MRI's does:
         /// Mutex#lock, Queue#pop, SizedQueue#push, Thread#join and #value, ConditionVariable#wait,
         /// Thread.stop.
