@@ -2115,5 +2115,45 @@ p ""a\x00\n\x00\n\x00\r\x00"".b.force_encoding(""UTF-16LE"").chomp("""").b
 ""a\x00\n\x00\n\x00\r\x00""
 ");
         }
+
+        /// <summary>
+        /// str[/re/] = obj: when obj#to_str shortens the string the match was made in, MRI's rb_str_subpat_set raises
+        /// "string modified" instead of splicing past its end (CRuby's TestString#test_ASET_string_modified_during_conversion).
+        /// </summary>
+        public void MutableString_RegexpSetModified1() {
+            TestOutput(@"
+str = ""hello"" * 3
+obj = Object.new
+obj.define_singleton_method(:to_str) do
+  str.replace("""")
+  ""x""
+end
+begin
+  str[/l+/] = obj
+rescue => e
+  p e
+end
+named = +""hello""
+cut = Object.new
+cut.define_singleton_method(:to_str) do
+  named.replace(""he"")
+  ""x""
+end
+begin
+  named[/(?<v>l+)/, ""v""] = cut
+rescue => e
+  p e
+end
+s = +""hello""
+plain = Object.new
+def plain.to_str = ""L""
+s[/l+/] = plain
+p s
+", @"
+#<RuntimeError: string modified>
+#<RuntimeError: string modified>
+""heLo""
+");
+        }
     }
 }
