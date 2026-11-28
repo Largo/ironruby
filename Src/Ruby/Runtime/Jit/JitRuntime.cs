@@ -428,6 +428,24 @@ namespace IronRuby.Runtime.Jit {
             return Osr.OsrLoopSite.Retry;
         }
 
+        /// <summary>
+        /// After a yield in an outlined loop (JitCompiler.EmitYieldLoopBody): whether the block left by a jump - `break', or a
+        /// `return' or `retry' aimed at the caller - which the generic loop's post-yield test (MethodYield) turns into what the
+        /// generic yield does.
+        /// </summary>
+        public static bool YieldJumped(BlockParam/*!*/ bfc) {
+            return bfc.ReturnReason != BlockReturnReason.Undefined;
+        }
+
+        /// <summary>
+        /// After a yield in an outlined loop: whether something the copy was built on changed while the block ran (a method or
+        /// a constant: the code epoch it was compiled at moved) or a TracePoint is on, either of which the statements after the
+        /// yield must see as the generic code would (OsrYieldOutcome.RunTail).
+        /// </summary>
+        public static bool YieldWorldChanged(long epoch) {
+            return RubyUtils.CodeEpoch != epoch || TracePoint.ActiveEvents != 0;
+        }
+
         /// <summary>An entry guard of an outlined loop did not hold; hand the loop back.</summary>
         public static object OsrGuardFailed(string/*!*/ what) {
             if (Osr.OsrLoopSite.Verbose) { Console.Error.WriteLine("[osr]   guard failed: {0}", what); }
@@ -460,6 +478,11 @@ namespace IronRuby.Runtime.Jit {
         /// <summary>The value the prologue binds keyword number <paramref name="index"/> to.</summary>
         public static object KeywordValue(object/*!*/ keywords, object kw, int index) {
             return ((JitKeywords)keywords).Value(kw, index);
+        }
+
+        /// <summary>The **rest of a method with keywords (JitKeywords.Rest).</summary>
+        public static object KeywordRest(object/*!*/ keywords, object kw, bool take) {
+            return ((JitKeywords)keywords).Rest(kw, take);
         }
 
         // KeywordsMatch and KeywordValue in one call, for a method with up to three keywords.
