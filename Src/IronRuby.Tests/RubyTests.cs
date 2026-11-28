@@ -152,6 +152,7 @@ namespace IronRuby.Tests {
                 Scenario_DescriptionEncoding1,
                 Scenario_DescriptionEncoding2,
                 Scenario_DescriptionEncoding3,
+                Scenario_DescriptionEncoding4,
 
                 Scenario_RubyMethodMissing1, 
                 Scenario_RubyMethodMissing2, 

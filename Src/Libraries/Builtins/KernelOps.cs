@@ -1547,6 +1547,23 @@ namespace IronRuby.Builtins {
             return self == null ? MutableString.CreateEmpty() : MutableString.Create(self.ToString(), RubyEncoding.UTF8);
         }
 
+        // The core classes whose instances are not Ruby objects, and whose #to_s is Kernel's in MRI too: rb_any_to_s's
+        // "#<IO:0x...>" (BINARY), not the CLR's ToString - "." for File.stat("."), "IronRuby.Builtins.TracePoint".
+        [RubyMethod("to_s")]
+        public static MutableString/*!*/ ToS(RubyContext/*!*/ context, [NotNull]RubyIO/*!*/ self) {
+            return RubyUtils.ObjectToMutableString(context, self);
+        }
+
+        [RubyMethod("to_s")]
+        public static MutableString/*!*/ ToS(RubyContext/*!*/ context, [NotNull]RubyFileOps.StatInfo/*!*/ self) {
+            return RubyUtils.ObjectToMutableString(context, self);
+        }
+
+        [RubyMethod("to_s")]
+        public static MutableString/*!*/ ToS(RubyContext/*!*/ context, [NotNull]TracePoint/*!*/ self) {
+            return RubyUtils.ObjectToMutableString(context, self);
+        }
+
         /// <summary>
         /// Returns a string containing a human-readable representation of obj.
         /// If not overridden, uses the to_s method to generate the string. 
