@@ -226,6 +226,28 @@ p m { raise NameError, ""x"" }, m { Object.new.é }, NameError.new.message.encod
         }
 
         /// <summary>
+        /// Exception#detailed_message is US-ASCII and #full_message BINARY while they are ASCII, whatever the
+        /// message's encoding, as MRI's; a message that is not ASCII makes them UTF-8.
+        /// </summary>
+        public void Exception_DetailedMessageEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+e = (nil.foo rescue $!)
+p e.detailed_message.encoding, e.full_message(highlight: false).encoding
+p RuntimeError.new(""x"").detailed_message.encoding, RuntimeError.new(""é"").detailed_message.encoding, RuntimeError.new("""").detailed_message.encoding
+p RuntimeError.new(""x"".b).full_message(highlight: false).encoding, RuntimeError.new(""é"").full_message(highlight: false).encoding
+", @"
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+");
+        }
+
+        /// <summary>
         /// NameError#local_variables: those of the scope an undefined local variable or method was named
         /// in, or NameError.new was called in, which did_you_mean suggests. A struct's missing member
         /// carries its name and the struct, for did_you_mean to suggest the members.

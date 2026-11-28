@@ -12670,7 +12670,7 @@ class Exception
       # MRI singles out RuntimeError: it is what a bare `raise "..."` produces,
       # so an empty one means nobody ever gave a reason.
       plain = self.class.equal?(::RuntimeError) ? "unhandled exception" : (name || self.class.to_s)
-      return highlight ? "\e[1;4m#{plain}\e[m" : plain
+      return __ir_us_ascii_if_ascii__(highlight ? "\e[1;4m#{plain}\e[m" : plain)
     end
 
     # a multi-line message carries the class on its first line only; a message
@@ -12684,7 +12684,8 @@ class Exception
     elsif name
       first = "#{first} (#{name})"
     end
-    lines.unshift(first).join("\n")
+    # US-ASCII while it is ASCII, whatever the message's encoding, as MRI's (exc_detailed_message)
+    __ir_us_ascii_if_ascii__(lines.unshift(first).join("\n"))
   end
 
   def full_message(highlight: Exception.to_tty?, order: :top, **options)
@@ -12705,7 +12706,8 @@ class Exception
     here = caller(1, 1)[0]
     fallback = here ? [here.sub(/:in .*\z/, ":in 'full_message'")] : nil
     Exception.send(:__append_full_message__, result, self, highlight, order, options, fallback, [])
-    result
+    # BINARY while it is ASCII, as MRI's (rb_error_write into a binary buffer)
+    __ir_binary_if_ascii__(result)
   end
 
   def self.__check_highlight__(highlight)

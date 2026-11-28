@@ -1664,6 +1664,20 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// As <see cref="BinaryIfAscii"/>, for a text MRI makes US-ASCII while it is ASCII (Exception#detailed_message, a copy
+        /// of the message with the class's name appended).
+        /// </summary>
+        [RubyMethod("__ir_us_ascii_if_ascii__", RubyMethodAttributes.PrivateInstance)]
+        public static MutableString/*!*/ UsAsciiIfAscii(object self, [NotNull]MutableString/*!*/ text) {
+            if (text.Encoding == RubyEncoding.Ascii || !text.IsAscii()) {
+                return text;
+            }
+            var copy = text.Clone();
+            copy.ForceEncoding(RubyEncoding.Ascii);
+            return copy;
+        }
+
+        /// <summary>
         /// MRI's rb_inspect for the prelude: #inspect, escaped when its result is in an
         /// encoding the output cannot take (see RubyContext.Inspect).
         /// </summary>
