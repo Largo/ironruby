@@ -1163,6 +1163,37 @@ utf-8: [0, 0]
 absent /i: [""\xE9"", ""a"", ""\xC9a"", ""\xE9a""]
 ");
         }
+
+        /// <summary>
+        /// MRI keeps a regexp timeout as nanoseconds in a uint64 (double2hrtime) and answers it back in seconds: from
+        /// 2**63 s up it is the largest count, a product of 10**9 too big for a uint64 is 0, and under a nanosecond is no
+        /// timeout (CRuby's TestRegexp#test_s_timeout_corner_cases, #test_timeout_corner_cases).
+        /// </summary>
+        public void Regex_TimeoutNanoseconds1() {
+            TestOutput(@"
+require 'ruby4'
+Regexp.timeout = Float::INFINITY
+p Regexp.timeout
+Regexp.timeout = 1e300
+p Regexp.timeout
+Regexp.timeout = 1.23456789012
+p Regexp.timeout
+Regexp.timeout = 1e-10
+p Regexp.timeout
+Regexp.timeout = 1e11
+p Regexp.timeout
+Regexp.timeout = nil
+p Regexp.new(""a"", timeout: Float::INFINITY).timeout, Regexp.new(""a"", timeout: 2.5).timeout
+", @"
+18446744073.709553
+18446744073.709553
+1.23456789
+nil
+nil
+18446744073.709553
+2.5
+");
+        }
     }
 }
 
