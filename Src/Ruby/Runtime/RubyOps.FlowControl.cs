@@ -31,17 +31,41 @@ namespace IronRuby.Runtime {
         /// already, so nothing can target this call: it shares one frame that is never active and never a converter.
         /// </summary>
         [Emitted]
-        // AggressiveOptimization: see RubyOps.Yield0.
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
         public static RuntimeFlowControl/*!*/ CreateRfcForMethod(Proc proc) {
-            if (proc != null && proc.Kind == ProcKind.Block) {
-                proc.ConvertAsFrame();
-                return proc;
+            if (proc != null) {
+                if (proc.Kind == ProcKind.Block) {
+                    if (HeldMethodBlocksEnabled) {
+                        // The method's scope holds the block, as a light frame's does once it is made (Proc.HeldFlag): reusable
+                        // again if the scope is parked (EndPark), which a method that names its block or calls super never is.
+                        proc.ConvertAsLightFrame();
+                        proc.HoldForScope();
+                    } else {
+                        proc.ConvertAsFrame();
+                    }
+                    return proc;
+                }
+                // A block another method passed on (Proc.PassHeldFlag): this method's scope holds it and may keep it, and may pass
+                // it on to a receiver that confirms the pass - which must not make it reusable again. So the scope holds it
+                // (Proc.HeldFlag), which only the parking of this scope releases (EndPark: nothing kept the scope); a method that
+                // names its block or calls super is never parked, and keeps it not reusable for good.
+                if (HeldMethodBlocksEnabled) {
+                    proc.ConfirmPass();
+                    proc.HoldForScope();
+                } else {
+                    proc.ClearReusable();
+                }
             }
             return InactiveRfc;
         }
 
         private static readonly RuntimeFlowControl/*!*/ InactiveRfc = new RuntimeFlowControl();
+
+        /// <summary>
+        /// IR_HELD_METHOD_BLOCKS=0: a Ruby method with a scope converts a literal block for good (ConvertAsFrame), as it did, rather
+        /// than hold it until its scope is parked (see CreateRfcForMethod). A method that evaluates a literal block on every call
+        /// has its scope made at entry since round thirty-seven's perf/literalcode, and its caller could then never park.
+        /// </summary>
+        internal static readonly bool HeldMethodBlocksEnabled = Environment.GetEnvironmentVariable("IR_HELD_METHOD_BLOCKS") != "0";
 
         [Emitted]
         public static void EnterLoop(RubyScope/*!*/ scope) {
@@ -338,7 +362,6 @@ namespace IronRuby.Runtime {
         }
 
         [Emitted]
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
         public static void LeaveProcCall(BlockParam/*!*/ call) {
             call.IsActiveLambdaCall = false;
         }
@@ -387,7 +410,6 @@ namespace IronRuby.Runtime {
         /// </summary>
         /// <returns>True if the block should terminate returning the result of yield.</returns>
         [Emitted]
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
         public static bool BlockYield(RubyScope/*!*/ scope, BlockParam/*!*/ ownerBlockFlowControl, BlockParam/*!*/ yieldedBlockFlowControl, object returnValue) {
             Assert.NotNull(scope, ownerBlockFlowControl, yieldedBlockFlowControl);
 
@@ -414,7 +436,6 @@ namespace IronRuby.Runtime {
         /// </summary>
         /// <returns>True if the method should terminate returning the result of yield.</returns>
         [Emitted]
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
         public static bool MethodYield(RubyScope/*!*/ scope, BlockParam/*!*/ yieldedBlockFlowControl, object returnValue) {
             if (yieldedBlockFlowControl.ReturnReason == BlockReturnReason.Undefined) {
                 return false;
@@ -518,7 +539,6 @@ namespace IronRuby.Runtime {
         /// Post-proc-call: Handles break and return from the called block.
         /// </summary>
         [Emitted]
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
         public static object MethodProcCall(BlockParam/*!*/ blockFlowControl, object returnValue) {
             switch (blockFlowControl.ReturnReason) {
                 case BlockReturnReason.Break:

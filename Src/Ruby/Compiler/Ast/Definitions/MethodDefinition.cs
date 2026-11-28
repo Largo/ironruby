@@ -239,6 +239,8 @@ namespace IronRuby.Compiler.Ast {
             gen.CurrentMethod.FrameLabel = frameLabel;
             gen.CurrentMethod.HasOwnCompiledFrame = true;
             gen.CurrentMethod.ForwardedRestSplat = ForwardedRest.Find(_parameters, Body);
+            gen.CurrentMethod.PassedBlock = (IronRuby.Builtins.Proc.PassedBlocksEnabled && _parameters.Block != null &&
+                IronRuby.Runtime.Jit.JitStub.BlockParameterOnlyPassed(this)) ? _parameters.Block : null;
 
             // The literals of the body take their Procs from this slot if the body turns out to park its scope (below).
             if (ParkedScopesEnabled && allowLightFrame && _parameters.Block == null && definitionRefinements == null && gen.Profiler == null &&
@@ -701,6 +703,11 @@ namespace IronRuby.Compiler.Ast {
         /// where the frame would otherwise make its scope for them on every call and call them again (gap 16 of
         /// Util/perf/LEDGER.md). A scope the frame makes later gets that $~, for a TracePoint's binding; $~ after the method
         /// returns is its caller's, as in CRuby.
+        /// Only a method with a regex literal: the sink is what lets one be a light frame at all (without it a regex literal given to
+        /// a $~ method keeps the method out), while every method without one was a light frame before it. Made a sink too, every
+        /// light call it made by one of MatchSinkMethods' names - an Array's `[]' and `[]=', a Range's `===' as much as a String's -
+        /// took the sink and gave it back on return (a thread static, a pool slot stored and cleared) and lost the precompiled light
+        /// call (RubyCallAction): AWFY Towers 4.4% more instructions, Json 1.6% (Util/perf/LEDGER.md, perf/towersink).
         /// </summary>
         private bool IsMatchSink() {
             if (!LightMatchSinkEnabled || !LightRegexEnabled) {
@@ -711,11 +718,24 @@ namespace IronRuby.Compiler.Ast {
                 optional.Walk(finder);
             }
             Body.Walk(finder);
-            return !finder.Found;
+            return !finder.Found && finder.HasRegex;
         }
 
         private sealed class MatchObserverFinder : Walker {
             internal bool Found;
+            // A regex literal in the body: only such a method is made a sink (IsMatchSink)
+            internal bool HasRegex;
+
+            public override bool Enter(RegularExpression/*!*/ node) { HasRegex = true; return true; }
+            // the right side too, which Walker.Walk(ParallelAssignmentExpression) leaves out: `a, b = s.match(/x/)...' has a regex
+            // literal there, and a read of $~ may be there as well
+            public override bool Enter(ParallelAssignmentExpression/*!*/ node) {
+                foreach (var value in node.Right) {
+                    if (Found) { break; }
+                    value.Walk(this);
+                }
+                return !Found;
+            }
 
             public override bool Enter(RegexMatchReference/*!*/ node) { Found = true; return false; }
             public override bool Enter(GlobalVariable/*!*/ node) { Found |= !MatchSinkGlobals.Contains(node.Name); return !Found; }
@@ -876,8 +896,16 @@ namespace IronRuby.Compiler.Ast {
             /// </summary>
             internal bool NamesBlock;
 
+            // The method only passes its named block on (AstGenerator.MethodScope.PassedBlock).
+            internal bool PassesBlock;
+
+            private static readonly MethodInfo/*!*/ _EnterLightMethodPassingBlock = typeof(RubyOps).GetMethod("EnterLightMethodPassingBlock");
+
             private MSA.Expression/*!*/ EnterMethod {
-                get { return NamesBlock ? Ast.Call(_EnterLightMethodNamingBlock, _blockParameter) : Methods.EnterLightMethod.OpCall(_blockParameter); }
+                get {
+                    return PassesBlock ? Ast.Call(_EnterLightMethodPassingBlock, _blockParameter) :
+                        NamesBlock ? Ast.Call(_EnterLightMethodNamingBlock, _blockParameter) : Methods.EnterLightMethod.OpCall(_blockParameter);
+                }
             }
 
             private MSA.Expression/*!*/ StackCheck {
@@ -1918,6 +1946,8 @@ namespace IronRuby.Compiler.Ast {
             light._blockParameter = blockParameter;
             // super hands the method's block on as `&b' would (SuperCall.TransformReadCore)
             light.NamesBlock = _parameters.Block != null || gen.CurrentMethod.HasSuperCall;
+            // (a block it only passes on may stay reusable: RubyOps.EnterLightMethodPassingBlock)
+            light.PassesBlock = gen.CurrentMethod.PassedBlock != null && !gen.CurrentMethod.HasSuperCall;
 
             var shape = Ast.Constant(new MethodFrameShape((string[])names.Value, visibleParameterCountAndSignatureFlags, _name));
             Func<MethodInfo, MSA.Expression, MSA.Expression> make = (method, locals) => method.OpCall(new AstExpressions {

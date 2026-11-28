@@ -203,6 +203,51 @@ p bad.size
         }
 
         /// <summary>
+        /// NameError and NoMethodError messages the runtime makes are US-ASCII while they are ASCII, as MRI's
+        /// name_err_mesg_to_str makes them; one naming something that is not ASCII is UTF-8, and one given to
+        /// raise keeps its own encoding.
+        /// </summary>
+        public void NameError_MessageEncoding1() {
+            TestOutput(@"
+def m = yield rescue $!.message.encoding
+p m { nil.foo }, m { Object.new.foo }, m { undefined_local }, m { Undefined_Const }, m { Object.new.method(:nope) }
+p m { raise NameError, ""x"" }, m { Object.new.é }, NameError.new.message.encoding, NoMethodError.new.message.encoding
+", @"
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+");
+        }
+
+        /// <summary>
+        /// Exception#detailed_message is US-ASCII and #full_message BINARY while they are ASCII, whatever the
+        /// message's encoding, as MRI's; a message that is not ASCII makes them UTF-8.
+        /// </summary>
+        public void Exception_DetailedMessageEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+e = (nil.foo rescue $!)
+p e.detailed_message.encoding, e.full_message(highlight: false).encoding
+p RuntimeError.new(""x"").detailed_message.encoding, RuntimeError.new(""é"").detailed_message.encoding, RuntimeError.new("""").detailed_message.encoding
+p RuntimeError.new(""x"".b).full_message(highlight: false).encoding, RuntimeError.new(""é"").full_message(highlight: false).encoding
+", @"
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+");
+        }
+
+        /// <summary>
         /// NameError#local_variables: those of the scope an undefined local variable or method was named
         /// in, or NameError.new was called in, which did_you_mean suggests. A struct's missing member
         /// carries its name and the struct, for did_you_mean to suggest the members.
@@ -499,6 +544,88 @@ p q(1)
 [102, 93, 95, 98]
 [104, 107]
 111
+");
+        }
+
+        /// <summary>
+        /// A class or module body is a frame of its own when it is compiled too, as IronRuby.Tests compile
+        /// everything: the expression compiler compiles its call into the code around it, and the backtrace
+        /// reports its frame record there. It used to be left out, its lines going to the frame outside it.
+        /// </summary>
+        public void Backtrace_CompiledModuleBody1() {
+            TestOutput(@"
+def show(t) = p(t.map { |l| l[/:(\d+:in .*)/, 1] })
+def m1 = caller(0)
+module M
+  class A
+    show caller(0)
+    show m1
+    class << self
+      show caller(0)
+    end
+    begin
+      raise ""x""
+    rescue => e
+      show e.backtrace
+    end
+    [1].each { show caller(0) }
+  end
+end
+", @"
+[""6:in '<class:A>'"", ""5:in '<module:M>'"", ""4:in '<main>'""]
+[""3:in 'Object#m1'"", ""7:in '<class:A>'"", ""5:in '<module:M>'"", ""4:in '<main>'""]
+[""9:in 'singleton class'"", ""8:in '<class:A>'"", ""5:in '<module:M>'"", ""4:in '<main>'""]
+[""12:in '<class:A>'"", ""5:in '<module:M>'"", ""4:in '<main>'""]
+[""16:in 'block in <class:A>'"", ""16:in 'Array#each'"", ""16:in '<class:A>'"", ""5:in '<module:M>'"", ""4:in '<main>'""]
+");
+        }
+
+        /// <summary>
+        /// The conversion of an interpolated local variable on a later line of a string (a heredoc's) reports that line, as
+        /// MRI's does: the variable's node carries its declaration's span, so the part's line comes from StringConstructor.PartLines.
+        /// </summary>
+        public void Backtrace_InterpolatedLocalLine1() {
+            TestOutput(@"
+require 'ruby4'; class Bad; def to_s = raise(""no""); end
+def bt = yield rescue $!.backtrace_locations[1].lineno
+def m(x)
+  y = 1
+  s = <<~E
+    a #{y}
+    b #{x}
+  E
+  s
+end
+p bt { m(Bad.new) }
+def m2(x) = ""a
+#{x}""
+p bt { m2(Bad.new) }
+def m3(x)
+  ""#{x}""
+end
+p bt { m3(Bad.new) }
+def m4(x)
+  v = :""s
+#{x}""
+  v
+end
+p bt { m4(Bad.new) }
+def m5(x)
+  [1,
+   ""#{x}""]
+end
+p bt { m5(Bad.new) }
+r = nil
+3000.times { r = m(1) }
+p r, bt { m(Bad.new) }
+", @"
+8
+14
+17
+22
+28
+""a 1\nb 1\n""
+8
 ");
         }
 

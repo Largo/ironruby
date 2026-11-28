@@ -1404,6 +1404,55 @@ p M.singleton_methods.sort
         }
 
         /// <summary>
+        /// private/protected change the visibility of an alias in place, as MRI does: the entry stays the alias
+        /// (#original_name), and the method it aliased stays aliased, so neither name warns when it is redefined
+        /// or aliased again (ostruct.rb's alias_method of table! warned under -w).
+        /// </summary>
+        public void AliasVisibilityKeepsAlias1() {
+            TestOutput(@"
+$w = []
+def Warning.warn(m, **) = $w << m[/:(\d+: warning: .*)/, 1]
+class D
+  def a; end
+  alias b a
+  private :b
+  p instance_method(:b).original_name, instance_method(:b).owner
+  def u; end
+  alias v u
+  private :u
+  def u; end
+  def t; end
+  alias t! t
+  protected :t!
+  alias_method ""t!"", :t
+end
+p $w
+", @"
+:a
+D
+[]
+");
+        }
+
+        /// <summary>
+        /// "method redefined; discarding old m" and "previous definition of m was here" reach Warning.warn
+        /// as one message, as in MRI.
+        /// </summary>
+        public void MethodRedefinitionWarningMessage1() {
+            TestOutput(@"
+$n = []
+def Warning.warn(m, **) = $n << m.lines.map { |l| l[/:(\d+: warning: .*)/, 1] }
+class B
+  def m; end
+  def m; end
+end
+p $n
+", @"
+[[""6: warning: method redefined; discarding old m"", ""5: warning: previous definition of m was here""]]
+");
+        }
+
+        /// <summary>
         /// alias, alias_method ignore the current scope visibility flags and copy methods with their visibility unmodified.
         /// </summary>
         public void AliasedMethodVisibility1() {
@@ -1643,6 +1692,56 @@ end
 ", @"
 0
 1
+");
+        }
+
+        /// <summary>
+        /// Method#inspect and UnboundMethod#inspect are BINARY strings in MRI (method_inspect), unless a part of
+        /// them is not ASCII: a method named in UTF-8 gives UTF-8.
+        /// </summary>
+        public void MethodInspect_Encoding1() {
+            TestOutput(@"
+class Foo; def a(x, y = 1, *r, k:, &b); end; def é; end; end
+o = Object.new
+def o.s; end
+p method(:p).inspect.encoding, Foo.new.method(:a).inspect.encoding, Foo.instance_method(:a).inspect.encoding
+p Foo.new.method(:é).inspect.encoding, o.method(:s).inspect.encoding
+p 1.method(:+).inspect.encoding, [].method(:each).unbind.inspect.encoding
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+");
+        }
+
+        /// <summary>
+        /// Method#inspect writes the module it was looked up on with #inspect and the one that defines the
+        /// method, in parentheses, with #to_s (MRI's method_inspect: rb_inspect and PRIsVALUE); both come out
+        /// escaped where the default external encoding cannot take a name that is not ASCII.
+        /// </summary>
+        public void MethodInspect_Modules1() {
+            TestOutput(@"
+class Café; def b; end; end
+class Sub < Café; end
+class Loud; def self.inspect = ""LOUD!""; def x; end; end
+class LoudSub < Loud; end
+class T1; def self.to_s = ""TOS""; def x; end; end
+class T1s < T1; end
+def s(m) = m.inspect.sub(/ \S+:\d+>\z/, "">"")
+puts s(LoudSub.new.method(:x)), s(T1s.new.method(:x)), s(Sub.new.method(:b))
+Encoding.default_external = Encoding::US_ASCII
+puts s(Sub.new.method(:b)), s(Café.new.method(:b))
+Encoding.default_external = Encoding::UTF_8
+", @"
+#<Method: LOUD!(Loud)#x()>
+#<Method: T1s(TOS)#x()>
+#<Method: Sub(Café)#b()>
+#<Method: Sub(Caf\u00E9)#b()>
+#<Method: Caf\u00E9#b()>
 ");
         }
 

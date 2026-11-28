@@ -65,6 +65,98 @@ true
         }
 
         /// <summary>
+        /// The default descriptions (rb_any_to_s, rb_obj_inspect, and the core #inspect methods that
+        /// start with #&lt;Foo:0x...) are BINARY strings in MRI; a class name, an instance variable name
+        /// or a part that is not ASCII takes them over to UTF-8.
+        /// </summary>
+        public void Scenario_DescriptionEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+class Foo; def initialize(v); @v = v; end; end
+class Café; end
+o = Object.new
+o.instance_variable_set(:@é, 1)
+p Object.new.to_s.encoding, Object.new.inspect.encoding, Foo.new(1).inspect.encoding
+p Café.new.to_s.encoding, Café.new.inspect.encoding, o.inspect.encoding
+p proc {}.inspect.encoding, Thread::Mutex.new.inspect.encoding, binding.inspect.encoding
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+");
+        }
+
+        /// <summary>
+        /// Dir, File, File::Stat, MatchData and Exception#inspect are BINARY in MRI while they are ASCII; an
+        /// exception with a message that is not gives UTF-8, and one with an empty message gives its class's
+        /// name, US-ASCII.
+        /// </summary>
+        public void Scenario_DescriptionEncoding2() {
+            TestOutput(@"
+p Dir.new(""."").inspect.encoding, File.open(IO::NULL).inspect.encoding, File::Stat.new(""."").inspect.encoding
+p(/(.)/.match(""a"").inspect.encoding)
+p RuntimeError.new(""x"").inspect.encoding, RuntimeError.new(""é"").inspect.encoding, RuntimeError.new("""").inspect.encoding
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+");
+        }
+
+        /// <summary>
+        /// The descriptions the prelude builds - Enumerator and its kinds, Data, Set, Fiber - are BINARY while
+        /// they are ASCII, as MRI's; a refinement's is US-ASCII, as a module name is.
+        /// </summary>
+        public void Scenario_DescriptionEncoding3() {
+            TestOutput(@"
+require 'ruby4'
+p [1].each.inspect.encoding, [1].lazy.map { }.inspect.encoding, ([1].each + [2]).inspect.encoding, 1.step(10, 2).inspect.encoding
+p Data.define(:a).new(a: 1).inspect.encoding, Set[1].inspect.encoding, Fiber.new { }.inspect.encoding
+p Module.new { refine(String) { } }.refinements.first.inspect.encoding, TracePoint.new(:line) { }.inspect.encoding
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+");
+        }
+
+        /// <summary>
+        /// IO, File, File::Stat and TracePoint#to_s are Kernel's, rb_any_to_s's BINARY #&lt;Class:0x...&gt;, as in MRI:
+        /// not the CLR's ToString ("." for a File::Stat), nor a UTF-8 string.
+        /// </summary>
+        public void Scenario_DescriptionEncoding4() {
+            TestOutput(@"
+p File.open(IO::NULL).to_s.encoding, File::Stat.new(""."").to_s.encoding, TracePoint.new(:line) { }.to_s.encoding
+p File::Stat.new(""."").to_s.match?(/\A#<File::Stat:0x\h+>\z/), TracePoint.new(:line) { }.to_s.match?(/\A#<TracePoint:0x\h+>\z/)
+p File.instance_method(:to_s).owner, File::Stat.instance_method(:to_s).owner
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+true
+Kernel
+Kernel
+");
+        }
+
+        /// <summary>
         /// Kernel#inspect of an object met again inside its own inspect: MRI's "#&lt;Foo:0x... ...&gt;".
         /// </summary>
         public void Scenario_InspectRecursive1() {
@@ -6185,6 +6277,25 @@ step kw: [[1, 3, 5], [1, 3, 5]]
         }
 
         /// <summary>
+        /// Rational#to_s/inspect and Complex#to_s/inspect are US-ASCII, as MRI makes them (rb_usascii_str_new):
+        /// rational.rb and complex.rb are US-ASCII sources.
+        /// </summary>
+        public void Rational_StringEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+p Rational(1, 2).to_s.encoding, Rational(-1, 2).inspect.encoding, Complex(1, 2).to_s.encoding, Complex(1.5, -2r).inspect.encoding
+p Rational(1, 3), Complex(1.5, -2r)
+", @"
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+(1/3)
+(1.5-(2/1)*i)
+");
+        }
+
+        /// <summary>
         /// Rational as a C# type (RubyRational) with its arithmetic, comparison, #to_f and #hash in C#, and
         /// Kernel#Rational: Integer, Float, Rational and big operands, coercion, division by zero, NaN,
         /// Marshal, hash keys, the conversions and errors left to rational.rb. The expected output is CRuby's.
@@ -8707,6 +8818,43 @@ true
 {added: 0}
 {}
 {""s"" => 1, added: 2}
+");
+        }
+
+        /// <summary>
+        /// Keyword methods with **rest in the method JIT (JitKeywords.HasRest, IR_JIT_KWREST), run hot: a guard that fails after
+        /// warm-up, a body that deopts (an overflow) and a missing keyword run the generic body, which binds from an intact
+        /// hash; the typed body's **rest is the call's own hash only when it cannot deopt. Expected output from CRuby 4.0.
+        /// </summary>
+        public void Method_KeywordRestJit1() {
+            TestOutput(@"
+def jr_req(k:, **o) = k + o.size
+def jr_opt(a, k: 1, **o) = [a + k, o]
+def jr_only(**o) = o
+def jr_mut(k: 0, **o) = (o[:added] = k; o)
+def jr_def(a, k: a * 2, j: 5, **o) = [k, j, o]
+seen = []
+3000.times do |i|
+  r = [
+    (jr_req(k: i == 2900 ? ""s"" : 1, z: 1) rescue $!.class),
+    jr_req(k: i == 2950 ? 2**62 + 2**62 - 1 : 1),
+    ((i == 2990 ? jr_req(z: 1) : jr_req(k: 1)) rescue $!.message),
+    jr_opt(i == 2900 ? 1.5 : 1, k: 2, z: 3),
+    jr_only(**(i.even? ? {a: 1} : {})),
+    (jr_only({a: 1}) rescue $!.message),
+    jr_def(3), jr_def(3, k: 1, z: 9)
+  ]
+  h = {k: 1, z: 2}; m = jr_mut(**h); r << m << h
+  a = jr_only(a: 1); b = jr_only(a: 1); a[:x] = 1; r << b
+  seen << r unless seen.include?(r)
+end
+seen.each { |r| p r }
+", @"
+[2, 1, 1, [3, {z: 3}], {a: 1}, ""wrong number of arguments (given 1, expected 0)"", [6, 5, {}], [1, 5, {z: 9}], {z: 2, added: 1}, {k: 1, z: 2}, {a: 1}]
+[2, 1, 1, [3, {z: 3}], {}, ""wrong number of arguments (given 1, expected 0)"", [6, 5, {}], [1, 5, {z: 9}], {z: 2, added: 1}, {k: 1, z: 2}, {a: 1}]
+[TypeError, 1, 1, [3.5, {z: 3}], {a: 1}, ""wrong number of arguments (given 1, expected 0)"", [6, 5, {}], [1, 5, {z: 9}], {z: 2, added: 1}, {k: 1, z: 2}, {a: 1}]
+[2, 9223372036854775807, 1, [3, {z: 3}], {a: 1}, ""wrong number of arguments (given 1, expected 0)"", [6, 5, {}], [1, 5, {z: 9}], {z: 2, added: 1}, {k: 1, z: 2}, {a: 1}]
+[2, 1, ""missing keyword: :k"", [3, {z: 3}], {a: 1}, ""wrong number of arguments (given 1, expected 0)"", [6, 5, {}], [1, 5, {z: 9}], {z: 2, added: 1}, {k: 1, z: 2}, {a: 1}]
 ");
         }
 

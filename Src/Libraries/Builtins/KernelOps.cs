@@ -1547,6 +1547,23 @@ namespace IronRuby.Builtins {
             return self == null ? MutableString.CreateEmpty() : MutableString.Create(self.ToString(), RubyEncoding.UTF8);
         }
 
+        // The core classes whose instances are not Ruby objects, and whose #to_s is Kernel's in MRI too: rb_any_to_s's
+        // "#<IO:0x...>" (BINARY), not the CLR's ToString - "." for File.stat("."), "IronRuby.Builtins.TracePoint".
+        [RubyMethod("to_s")]
+        public static MutableString/*!*/ ToS(RubyContext/*!*/ context, [NotNull]RubyIO/*!*/ self) {
+            return RubyUtils.ObjectToMutableString(context, self);
+        }
+
+        [RubyMethod("to_s")]
+        public static MutableString/*!*/ ToS(RubyContext/*!*/ context, [NotNull]RubyFileOps.StatInfo/*!*/ self) {
+            return RubyUtils.ObjectToMutableString(context, self);
+        }
+
+        [RubyMethod("to_s")]
+        public static MutableString/*!*/ ToS(RubyContext/*!*/ context, [NotNull]TracePoint/*!*/ self) {
+            return RubyUtils.ObjectToMutableString(context, self);
+        }
+
         /// <summary>
         /// Returns a string containing a human-readable representation of obj.
         /// If not overridden, uses the to_s method to generate the string. 
@@ -1646,6 +1663,35 @@ namespace IronRuby.Builtins {
         [RubyMethod("__ir_equal__", RubyMethodAttributes.PrivateInstance)]
         public static bool IsSameObject(object self, object other) {
             return BasicObjectOps.IsEqual(self, other);
+        }
+
+        /// <summary>
+        /// For the descriptions the prelude builds (Enumerator, Set, Data, Fiber...#inspect), which MRI builds with rb_sprintf or
+        /// rb_str_buf_new: BINARY while all of the text is ASCII. A copy then, since the text may be one the caller keeps;
+        /// a text that is not ASCII is returned as it is, in its own encoding, as MRI's is.
+        /// </summary>
+        [RubyMethod("__ir_binary_if_ascii__", RubyMethodAttributes.PrivateInstance)]
+        public static MutableString/*!*/ BinaryIfAscii(object self, [NotNull]MutableString/*!*/ text) {
+            if (text.Encoding == RubyEncoding.Binary || !text.IsAscii()) {
+                return text;
+            }
+            var copy = text.Clone();
+            copy.ForceEncoding(RubyEncoding.Binary);
+            return copy;
+        }
+
+        /// <summary>
+        /// As <see cref="BinaryIfAscii"/>, for a text MRI makes US-ASCII while it is ASCII (Exception#detailed_message, a copy
+        /// of the message with the class's name appended).
+        /// </summary>
+        [RubyMethod("__ir_us_ascii_if_ascii__", RubyMethodAttributes.PrivateInstance)]
+        public static MutableString/*!*/ UsAsciiIfAscii(object self, [NotNull]MutableString/*!*/ text) {
+            if (text.Encoding == RubyEncoding.Ascii || !text.IsAscii()) {
+                return text;
+            }
+            var copy = text.Clone();
+            copy.ForceEncoding(RubyEncoding.Ascii);
+            return copy;
         }
 
         /// <summary>

@@ -2342,9 +2342,17 @@ namespace IronRuby.Builtins {
 
         // thread-safe:
         public void AddMethodAlias(string/*!*/ newName, string/*!*/ oldName) {
+            AddMethodAlias(newName, oldName, true);
+        }
+
+        /// <param name="warn">
+        /// False for the second of two modules one `alias' is made in (a hosted top level's, RubyOps.AliasMethod): MRI has
+        /// one module there, and one warning.
+        /// </param>
+        public void AddMethodAlias(string/*!*/ newName, string/*!*/ oldName, bool warn) {
             // `alias foo foo' discards nothing: the entry stays the same body (and, aliased, `def foo'
             // after it does not warn either)
-            if (newName != oldName) {
+            if (warn && newName != oldName) {
                 WarnMethodRedefinition(newName);
             }
 
@@ -2457,16 +2465,9 @@ namespace IronRuby.Builtins {
                 return;
             }
 
-            if (sourcePath != null && sourceLine > 0) {
-                _context.ReportWarningAt(sourcePath, sourceLine, "method redefined; discarding old " + name);
-            } else {
-                _context.ReportWarning("method redefined; discarding old " + name, true);
-            }
-
-            // a C# method, as a C one, has no previous definition to point at
-            if (file != null) {
-                _context.ReportWarningAt(file, line, "previous definition of " + name + " was here");
-            }
+            // a C# method, as a C one, has no previous definition to point at (file is null)
+            _context.ReportMethodRedefinitionWarning("method redefined; discarding old " + name, sourcePath, sourceLine,
+                "previous definition of " + name + " was here", file, line);
         }
 
         // Module#module_function/private/protected/public:
@@ -2485,7 +2486,17 @@ namespace IronRuby.Builtins {
                 // CLR members: Detaches the member from its underlying type (by creating a copy).
                 // MRI changes the visibility of an own entry in place: not a new entry, so not "redefining".
                 Mutate();
-                SetMethodNoMutateNoEventNoLock(callerContext, name, redefined.Copy((RubyMemberFlags)visibility, this), !own);
+                var copy = redefined.Copy((RubyMemberFlags)visibility, this);
+                if (own) {
+                    // The entry MRI changes in place stays the alias it was, or the method that was aliased:
+                    // #owner and #original_name keep reporting the alias, and redefining either name later
+                    // is not warned about (`alias table! table; protected :table!; alias_method "table!", :table'
+                    // in ostruct.rb warned under -w).
+                    copy.AliasOwner = existing.AliasOwner;
+                    copy.OriginalName = existing.OriginalName;
+                    copy.IsAliased = existing.IsAliased;
+                }
+                SetMethodNoMutateNoEventNoLock(callerContext, name, copy, !own);
             } else {
                 SetMethodNoEventNoLock(callerContext, name, new SuperForwarderInfo((RubyMemberFlags)visibility, method.DeclaringModule, name));
             }
@@ -3449,7 +3460,7 @@ namespace IronRuby.Builtins {
                 // Note: Do not allow mangling for CLR virtual lookups - we want to match the overridden name exactly as is, 
                 // so that it corresponds to the base method call the override stub performs.
                 bool mapNames = (Restrictions & ModuleRestrictions.NoNameMapping) == 0;
-                bool unmangleNames = !virtualLookup && (mapNames || IsUnmangledBuiltin());
+                bool unmangleNames = !virtualLookup && mapNames;
 
                 if (IsModuleType(_typeTracker.Type) ?
                     TryGetDefaultInterfaceMember(name, unmangleNames, out method) :
@@ -3462,15 +3473,6 @@ namespace IronRuby.Builtins {
 
             method = null;
             return false;
-        }
-
-        /// <summary>
-        /// Integer and Float map no names (<see cref="ModuleRestrictions.NoNameMapping"/>), yet the CLR instance methods of
-        /// their Int32 and Double take snake_case names as any CLR type's do: 5.to_string("X"), 1.5.compare_to(2.0). Such a
-        /// member is still left out of the method lists (<see cref="IsUnlisted"/>), and an operator or indexer is not mapped.
-        /// </summary>
-        private bool IsUnmangledBuiltin() {
-            return _typeTracker.Type.IsPrimitive && this is RubyClass cls && !cls.IsSingletonClass;
         }
 
         // The public instance members of an interface and its base interfaces that have a default implementation (C# 8),
