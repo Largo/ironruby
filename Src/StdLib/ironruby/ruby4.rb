@@ -13924,5 +13924,17 @@ end
   end
 end
 
+# Methods MRI defines on the class itself that IronRuby has only on a module above it: #owner,
+# instance_methods(false) and a subclass's super see them on the class, as in MRI. The same
+# bodies, so the same arity, parameters and behaviour. (Array, Hash and String#freeze and
+# String#hash are C# methods of their own: a copy of Kernel's binds more slowly.)
+{
+  ::Array => [[::Enumerable, :drop], [::Enumerable, :one?]],
+}.each do |klass, methods|
+  methods.each do |mod, name|
+    klass.send(:define_method, name, mod.instance_method(name)) unless klass.instance_methods(false).include?(name)
+  end
+end
+
 # Gem compatibility patches (see the file for the policy on adding one).
 require "ironruby/gem_compat"

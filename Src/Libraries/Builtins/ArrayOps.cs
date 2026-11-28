@@ -35,6 +35,14 @@ namespace IronRuby.Builtins {
     [RubyClass("Array", Extends = typeof(RubyArray), Inherits = typeof(object)), Includes(typeof(IList), Copy = true)]
     public static class ArrayOps {
 
+        // MRI defines #freeze on Array itself (#owner, instance_methods(false), super), with Kernel's behaviour; a C#
+        // method rather than a copy of Kernel's, which a call cannot bind as quickly.
+        [RubyMethod("freeze")]
+        public static RubyArray/*!*/ Freeze(RubyContext/*!*/ context, RubyArray/*!*/ self) {
+            KernelOps.Freeze(context, self);
+            return self;
+        }
+
         #region Constructors
 
         // MRI defines new on the class itself (String.singleton_methods(false) includes it); it
