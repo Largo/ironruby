@@ -242,5 +242,70 @@ false
 [[1, 2]]
 ");
         }
+
+        /// <summary>
+        /// An Enumerator keeps its instance variables itself (IRubyInstanceDataOwner). Its first one, written by a
+        /// compiled @ivar store, made the data without marking the object in the context's instance-data filter, so a
+        /// singleton class it was given later was never found and calling a singleton method spun for good.
+        /// </summary>
+        public void Enumerator_SingletonAfterInstanceVariable1() {
+            TestOutput(@"
+class Enumerator
+  def mark_(v)
+    @mark_ = v
+    self
+  end
+end
+e = [1, 2].each.mark_(3)
+def e.foo = :singleton
+p e.foo, e.singleton_methods, e.to_a, e.instance_variable_get(:@mark_)
+", @"
+:singleton
+[:foo]
+[1, 2]
+3
+");
+        }
+
+        /// <summary>
+        /// Kernel#to_enum without a block makes an enumerator with no size function: #size is nil whatever the
+        /// receiver and method, as in MRI. The core methods' own enumerators keep theirs.
+        /// </summary>
+        public void Enumerator_ToEnumSize1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new
+def o.each
+  yield 1
+  yield 2
+end
+def o.size = 5
+p o.to_enum.size, o.enum_for(:each).size, o.to_enum { 7 }.size
+p [1, 2].to_enum.size, [1, 2].to_enum(:map).size, 3.to_enum(:times).size
+p [1, 2].each.size, [1, 2].map.size, {a: 1}.each_pair.size, 3.times.size
+p o.to_enum.to_a, o.to_enum.with_index.size, o.to_enum.lazy.size
+e = Object.new.to_enum
+def e.each
+  yield 0, ""a""
+end
+p e.first, e.lazy.map { |a, b| b }.force
+", @"
+nil
+nil
+7
+nil
+nil
+nil
+2
+2
+1
+3
+[1, 2]
+nil
+nil
+[0, ""a""]
+[""a""]
+");
+        }
     }
 }
