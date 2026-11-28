@@ -1977,12 +1977,16 @@ namespace IronRuby.Builtins {
         }
 
         private static MutableString/*!*/ Inspect(RubyFile/*!*/ self) {
-            var result = MutableString.CreateMutable(self.Context.GetPathEncoding()).
+            string className = self.Context.GetClassOf(self).GetName(self.Context);
+            var result = RubyUtils.CreateObjectDescription(self.Context, className).
                 Append("#<").
-                Append(self.Context.GetClassOf(self).GetName(self.Context)).
+                Append(className).
                 Append(':');
             if (self.Path != null) {
-                result.Append(self.Path).Append(self.Closed ? " (closed)" : "");
+                // the path as File#path gives it, in the encoding of the string the file was opened with (MRI's
+                // fptr->pathv): under LANG=C a UTF-8 path is not made an invalid US-ASCII string
+                RubyUtils.AppendToObjectDescription(result, GetPath(self));
+                result.Append(self.Closed ? " (closed)" : "");
             } else if (self.Closed) {
                 // a File made from a descriptor has no path to show, only the descriptor
                 result.Append("(closed)");
@@ -2026,12 +2030,16 @@ namespace IronRuby.Builtins {
             if (self.Path == null) {
                 return null;
             }
-            // File#path hands back the path in the encoding it was opened with.
-            MutableString result = self.Context.EncodePath(self.Path);
-            if (self.PathEncoding != null) {
-                result = MutableString.CreateMutable(result.ConvertToString(), self.PathEncoding);
+            // File#path hands back the path in the encoding it was opened with, made from its characters: not from
+            // EncodePath's text, which under LANG=C is the name's UTF-8 bytes in a BINARY string, and read back as
+            // characters gave one for each byte ("d3\u00C3\u00A9" for "d3\u00E9").
+            if (self.PathEncoding == RubyEncoding.Binary) {
+                return MutableString.CreateBinary(Encoding.UTF8.GetBytes(self.Path), RubyEncoding.Binary);
             }
-            return result;
+            if (self.PathEncoding != null) {
+                return MutableString.CreateMutable(self.Path, self.PathEncoding);
+            }
+            return self.Context.EncodePath(self.Path);
         }
 
         #endregion
