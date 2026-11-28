@@ -29,6 +29,19 @@ namespace IronRuby.Runtime.Calls {
 
         protected internal string/*!*/ InstanceVariableName { get { return _instanceVariableName; } }
 
+        /// <summary>
+        /// Where the attr_reader, attr_writer or attr_accessor that made the method was called (MRI
+        /// reports that as the method's source_location), or null where that was not known cheaply.
+        /// </summary>
+        public string SourcePath { get; set; }
+        public int SourceLine { get; set; }
+
+        protected T/*!*/ CopyLocationTo<T>(T/*!*/ copy) where T : RubyAttributeAccessorInfo {
+            copy.SourcePath = SourcePath;
+            copy.SourceLine = SourceLine;
+            return copy;
+        }
+
         protected RubyAttributeAccessorInfo(RubyMemberFlags flags, RubyModule/*!*/ declaringModule, string/*!*/ variableName)
             : base(flags, declaringModule) {
             Assert.NotEmpty(variableName);
@@ -114,7 +127,7 @@ namespace IronRuby.Runtime.Calls {
         }
 
         protected internal override RubyMemberInfo/*!*/ Copy(RubyMemberFlags flags, RubyModule/*!*/ module) {
-            return new RubyAttributeReaderInfo(flags, module, InstanceVariableName);
+            return CopyLocationTo(new RubyAttributeReaderInfo(flags, module, InstanceVariableName));
         }
 
         public override RubyMemberInfo TrySelectOverload(Type/*!*/[]/*!*/ parameterTypes) {
@@ -158,7 +171,7 @@ namespace IronRuby.Runtime.Calls {
         }
 
         protected internal override RubyMemberInfo/*!*/ Copy(RubyMemberFlags flags, RubyModule/*!*/ module) {
-            return new RubyAttributeWriterInfo(flags, module, InstanceVariableName);
+            return CopyLocationTo(new RubyAttributeWriterInfo(flags, module, InstanceVariableName));
         }
 
         // the value to assign: Method#arity 1, #parameters [[:req]]

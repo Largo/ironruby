@@ -360,6 +360,16 @@ namespace IronRuby.Builtins {
                 };
             }
 
+            // an attr_reader's, attr_writer's or attr_accessor's method is located where that was called,
+            // unless that was the prelude, which stands in for C
+            var accessorInfo = info as RubyAttributeAccessorInfo;
+            if (accessorInfo != null && accessorInfo.SourcePath != null && !RubyStackTraceBuilder.IsInternalFile(accessorInfo.SourcePath)) {
+                return new RubyArray(2) {
+                    accessorInfo.DeclaringModule.Context.EncodePath(accessorInfo.SourcePath),
+                    accessorInfo.SourceLine
+                };
+            }
+
             // a method define_method made out of a block is located where the block was written
             // (unless that is the prelude, which stands in for C)
             var lambdaInfo = info as RubyLambdaMethodInfo;

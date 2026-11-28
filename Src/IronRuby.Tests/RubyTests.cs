@@ -1302,6 +1302,7 @@ namespace IronRuby.Tests {
                 KeywordsOmitted1,
                 DefineMethodCallee1,
                 CurrentMethod_ClassBody1,
+                AttrAccessor_SourceLocation1,
                 ToIntegerConversion1,
                 Kernel_IntegerFloat1,
                 Kernel_FloatOptions1,

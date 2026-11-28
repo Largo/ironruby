@@ -751,15 +751,27 @@ namespace IronRuby.Builtins {
                 }
             }
 
+            // the methods' source_location is where attr_* was called
+            string sourcePath;
+            int sourceLine;
+            if (scope.IsEmpty || !RubyUtils.TryGetCallerSourceLocation(scope, out sourcePath, out sourceLine)) {
+                sourcePath = null;
+                sourceLine = 0;
+            }
+
             if (readable) {
                 var flags = (RubyMemberFlags)RubyUtils.GetSpecialMethodVisibility(visibility, name);
                 self.WarnMethodRedefinition(name);
-                self.AddMethod(scope.RubyContext, name, new RubyAttributeReaderInfo(flags, self, varName));
+                self.AddMethod(scope.RubyContext, name, new RubyAttributeReaderInfo(flags, self, varName) {
+                    SourcePath = sourcePath, SourceLine = sourceLine
+                });
             }
             
             if (writable) {
                 self.WarnMethodRedefinition(name + "=");
-                self.AddMethod(scope.RubyContext, name + "=", new RubyAttributeWriterInfo((RubyMemberFlags)visibility, self, varName));
+                self.AddMethod(scope.RubyContext, name + "=", new RubyAttributeWriterInfo((RubyMemberFlags)visibility, self, varName) {
+                    SourcePath = sourcePath, SourceLine = sourceLine
+                });
             }
         }
 
