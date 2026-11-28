@@ -6976,11 +6976,24 @@ class String
     # of the cost of a short string's each_line (URI.decode_www_form splits on "&").
     if no_chomp && args.size == 1 && (sep = args[0]).is_a?(::String) && !sep.empty? &&
         encoding.ascii_compatible? && (empty? || ::Encoding.compatible?(self, sep))
-      __ir_lines__(sep).each(&block)
-      return self
+      lines = __ir_lines__(sep)
+    else
+      lines = __ir_split_lines__(args, chomp)
+      sep = args.size == 1 && args[0].is_a?(::String) && !args[0].empty? ? args[0] : nil
     end
-    lines = __ir_split_lines__(args, chomp)
-    lines.each(&block)
+    return lines.each(&block) && self if sep.nil? || lines.empty?
+    # MRI yields each line as it finds it, and after a line that ended at the separator checks
+    # that the block left the separator alone (str_mod_check in rb_str_enumerate_lines). The
+    # lines are split up front here, so the check is made against the separator's length; a
+    # last line with no separator after it is not checked.
+    checked = ::Encoding.compatible?(self, sep) && end_with?(sep) ? lines.size : lines.size - 1
+    length = sep.bytesize
+    i = 0
+    while i < lines.size
+      block.call(lines[i])
+      ::Kernel.raise(::RuntimeError, "string modified") if i < checked && sep.bytesize != length
+      i += 1
+    end
     self
   end
 

@@ -2155,5 +2155,34 @@ p s
 ""heLo""
 ");
         }
+
+        /// <summary>
+        /// String#each_line checks after each line that ended at the separator that the block left the separator's length
+        /// alone (str_mod_check in rb_str_enumerate_lines; CRuby's TestString#test_each_line_modified_separator).
+        /// </summary>
+        public void MutableString_EachLineModifiedSeparator1() {
+            TestOutput(@"
+require 'ruby4'
+sep = +""--""
+begin
+  ""a--b--c"".each_line(sep) { |l| p l; sep.clear }
+rescue => e
+  p e
+end
+sep = +""--""
+""a--b"".each_line(sep) { |l| p l; sep << ""x"" if l == ""b"" }
+sep = +""--""
+""a--b"".each_line(sep, chomp: true) { |l| p l; sep.replace(""++"") if l == ""b"" }
+p ""a--b--"".each_line(""--"").to_a
+", @"
+""a--""
+#<RuntimeError: string modified>
+""a--""
+""b""
+""a""
+""b""
+[""a--"", ""b--""]
+");
+        }
     }
 }
