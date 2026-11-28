@@ -1465,6 +1465,8 @@ namespace IronRuby.Tests {
                 Continuation_CrossThread1,
                 RbConfig_ExecutableExts1,
                 IOBuffer_ExperimentalWarning1,
+                IOBuffer_Values1,
+                IOBuffer_CopyAndMasks1,
                 Array_Cycle1,
                 Range_Recursive1,
                 Array_JoinRecursive1,
