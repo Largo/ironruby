@@ -912,6 +912,7 @@ namespace IronRuby.Tests {
                 MethodDefinitionInModuleEval1A,
 
                 MainSingleton1,
+                SingletonClass_ToS1,
                 MainSingleton2,
                 Singletons1A,
                 Singletons1B,
