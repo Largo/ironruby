@@ -1380,6 +1380,7 @@ namespace IronRuby.Tests {
                 ModuleEvalString2,
                 InstanceEvalString2,
                 ModuleInstanceEvalString3,
+                EvalSourceEncoding1,
                 AliasInModuleEval1,
                 MethodAliasInModuleEval1,
                 SuperInModuleEval1,
