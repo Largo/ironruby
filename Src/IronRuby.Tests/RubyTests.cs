@@ -152,6 +152,7 @@ namespace IronRuby.Tests {
                 Scenario_DescriptionEncoding1,
                 Scenario_DescriptionEncoding2,
                 Scenario_DescriptionEncoding3,
+                Scenario_DescriptionEncoding4,
 
                 Scenario_RubyMethodMissing1, 
                 Scenario_RubyMethodMissing2, 
@@ -1160,6 +1161,8 @@ namespace IronRuby.Tests {
                 DidYouMean_LazyThreads1,
                 DidYouMean_LazyRequire1,
                 NameError_LocalVariables1,
+                NameError_MessageEncoding1,
+                Exception_DetailedMessageEncoding1,
                 ErrorHighlight_Spots1,
                 ErrorHighlight_Report1,
                 ErrorHighlight_Threads1,

@@ -137,6 +137,26 @@ p Module.new { refine(String) { } }.refinements.first.inspect.encoding, TracePoi
         }
 
         /// <summary>
+        /// IO, File, File::Stat and TracePoint#to_s are Kernel's, rb_any_to_s's BINARY #&lt;Class:0x...&gt;, as in MRI:
+        /// not the CLR's ToString ("." for a File::Stat), nor a UTF-8 string.
+        /// </summary>
+        public void Scenario_DescriptionEncoding4() {
+            TestOutput(@"
+p File.open(IO::NULL).to_s.encoding, File::Stat.new(""."").to_s.encoding, TracePoint.new(:line) { }.to_s.encoding
+p File::Stat.new(""."").to_s.match?(/\A#<File::Stat:0x\h+>\z/), TracePoint.new(:line) { }.to_s.match?(/\A#<TracePoint:0x\h+>\z/)
+p File.instance_method(:to_s).owner, File::Stat.instance_method(:to_s).owner
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+true
+Kernel
+Kernel
+");
+        }
+
+        /// <summary>
         /// Kernel#inspect of an object met again inside its own inspect: MRI's "#&lt;Foo:0x... ...&gt;".
         /// </summary>
         public void Scenario_InspectRecursive1() {
