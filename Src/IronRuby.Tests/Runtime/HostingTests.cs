@@ -559,6 +559,38 @@ end
             }
         }
 
+        private static LanguageSetup/*!*/ ParseRubyOptions(params string[]/*!*/ args) {
+            var setup = Ruby.CreateRubySetup();
+            new IronRuby.Hosting.RubyOptionsParser().Parse(args, new ScriptRuntimeSetup(), setup, PlatformAdaptationLayer.Default);
+            return setup;
+        }
+
+        /// <summary>
+        /// Single-letter switches cluster as in MRI's proc_options, which reads a cluster a letter at a time: -cw is
+        /// -c -w, -wr lib is -w -r lib, -W takes a digit or nothing before the rest goes on (-Wx is -W -x, -W0c is
+        /// -W0 -c), and -K a letter (-cKe is -c -Ke). CRuby's TestRubyOptions#test_syntax_check, #test_warning and
+        /// #test_assignment_in_conditional run them.
+        /// </summary>
+        public void HostingOptionClusters1() {
+            var options = ParseRubyOptions("-cw", "-e", "1").Options;
+            Assert((bool)options["CheckSyntaxOnly"] && (int)options["Verbosity"] == 2);
+
+            options = ParseRubyOptions("-wr", "set", "-e", "1").Options;
+            Assert((int)options["Verbosity"] == 2 && ((IList<string>)options["RequiredPaths"]).Contains("set"));
+
+            options = ParseRubyOptions("-Wx", "-e", "1").Options;
+            Assert((int)options["Verbosity"] == 2 && (bool)options["SkipToRubyShebang"]);
+
+            options = ParseRubyOptions("-W0c", "-e", "1").Options;
+            Assert((int)options["Verbosity"] == 0 && (bool)options["CheckSyntaxOnly"]);
+
+            options = ParseRubyOptions("-W1", "-e", "1").Options;
+            Assert((int)options["Verbosity"] == 1);
+
+            options = ParseRubyOptions("-cKe", "-e", "1").Options;
+            Assert((bool)options["CheckSyntaxOnly"] && ((RubyEncoding)options["DefaultEncoding"]).Name == "EUC-JP");
+        }
+
         public void Interactive1() {
             ScriptScope scope = Runtime.CreateScope();
             AssertOutput(() => Engine.CreateScriptSourceFromString("", SourceCodeKind.InteractiveCode).Execute(scope), "");

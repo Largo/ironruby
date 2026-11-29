@@ -1557,6 +1557,7 @@ namespace IronRuby.Tests {
                 Enumerable_TallyBasicObject1,
                 Enumerable_InjectPrivateOp1,
                 HostingHelpOption1,
+                HostingOptionClusters1,
                 String_CompareInverse1,
                 String_EachLineParagraphChomp1,
                 String_UptoCopies1,

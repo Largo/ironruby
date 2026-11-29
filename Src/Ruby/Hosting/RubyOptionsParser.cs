@@ -342,12 +342,28 @@ namespace IronRuby.Hosting {
 
             string mainFileFromPath = null;
 
-            // The flags that take no argument cluster with whatever follows them, so -ne 'code'
-            // is -n -e 'code'. Peeling one off at a time also covers -np, -nal and so on.
-            if (arg.Length > 2 && arg[0] == '-' && "nplads".IndexOf(arg[1]) >= 0) {
-                ParseArgument(arg.Substring(0, 2));
-                ParseArgument("-" + arg.Substring(2));
-                return;
+            // The flags that take no argument cluster with whatever follows them, as in MRI's proc_options,
+            // which reads a cluster a letter at a time: -ne 'code' is -n -e 'code', -cw is -c -w, and
+            // -wr lib is -w -r lib. -W takes a digit (or nothing) and -K a letter before the rest goes
+            // on: -Wx is -W -x, -wKe is -w -Ke. Peeling one off at a time covers the longer clusters.
+            // IronRuby's own -profile and -compileRegexps are words, not clusters.
+            if (arg.Length > 2 && arg[0] == '-' && arg != "-profile" && arg != "-compileRegexps") {
+                if ("npladscvw".IndexOf(arg[1]) >= 0) {
+                    ParseArgument(arg.Substring(0, 2));
+                    ParseArgument("-" + arg.Substring(2));
+                    return;
+                }
+                int levelEnd = (arg[2] >= '0' && arg[2] <= '2') ? 3 : 2;
+                if (arg[1] == 'W' && arg[2] != ':' && arg.Length > levelEnd) {
+                    ParseArgument(arg.Substring(0, levelEnd));
+                    ParseArgument("-" + arg.Substring(levelEnd));
+                    return;
+                }
+                if (arg[1] == 'K' && arg.Length > 3) {
+                    ParseArgument(arg.Substring(0, 3));
+                    ParseArgument("-" + arg.Substring(3));
+                    return;
+                }
             }
 
             if (arg.StartsWith("-e", StringComparison.Ordinal)) {
