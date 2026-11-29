@@ -8775,7 +8775,26 @@ module Process
     # We have no way to ask the platform, so report the resolution the source we
     # actually use has: Stopwatch for the monotonic clocks, and Time for the rest.
     def clock_getres(clock_id, unit = :float_second)
-      seconds = CLOCK_RESOLUTIONS__[clock_id.to_s] || 1.0 / System::Diagnostics::Stopwatch.frequency.to_f
+      # The clocks clock_gettime knows, and Errno::EINVAL for any other (MRI's clock_getres): a
+      # Symbol names an emulated clock, anything else is a clockid_t (NUM2CLOCKID)
+      if clock_id.is_a?(::Symbol)
+        seconds = CLOCK_RESOLUTIONS__[clock_id.to_s]
+        seconds = nil if clock_id == :MACH_ABSOLUTE_TIME_BASED_CLOCK_MONOTONIC && !RUBY_PLATFORM.include?("darwin")
+        ::Kernel.raise(::Errno::EINVAL, "clock_getres(#{clock_id.inspect})") unless seconds
+      else
+        ::Kernel.raise(::TypeError, "no implicit conversion from nil to integer") if clock_id.nil?
+        id = clock_id
+        unless id.is_a?(::Integer)
+          unless id.respond_to?(:to_int, true)
+            ::Kernel.raise(::TypeError, "no implicit conversion of #{clock_id.class} into Integer")
+          end
+          id = id.__send__(:to_int)
+        end
+        unless (0..11).include?(id) && id != 10
+          ::Kernel.raise(::Errno::EINVAL, "clock_getres(#{clock_id.inspect})")
+        end
+        seconds = 1.0 / System::Diagnostics::Stopwatch.frequency.to_f
+      end
       case unit
       when :float_second then seconds
       when :float_millisecond then seconds * 1_000.0
@@ -8784,6 +8803,9 @@ module Process
       when :millisecond then (seconds * 1_000).to_i
       when :microsecond then (seconds * 1_000_000).to_i
       when :nanosecond then (seconds * 1_000_000_000).to_i
+      # clock_getres alone takes :hertz, the ticks per second (timetick2dblnum_reciprocal); every
+      # resolution here is one over a whole number of ticks
+      when :hertz then (1.0 / seconds).round.to_f
       when nil then seconds
       else ::Kernel.raise(::ArgumentError, "unexpected unit: #{unit}")
       end
@@ -9217,6 +9239,14 @@ module Process
       if (command.valid_encoding? ? command : command.b) =~ SPAWN_SHELL_META
         return __spawn_shell__(command)
       end
+      # so does an assignment before the command name - an "=" in the first word, ahead of
+      # any "/" (rb_exec_fillarg)
+      unless SPAWN_WINDOWS
+        first_word = command.b[/\A[ \t]*[^ \t]*/]
+        assign = first_word.index("=")
+        slash = first_word.index("/")
+        return __spawn_shell__(command) if assign && (slash.nil? || assign < slash)
+      end
       words = command.split(" ")
       raise Errno::ENOENT, command if words.empty?
       builtins = SPAWN_WINDOWS ? SPAWN_CMD_BUILTINS : SPAWN_SHELL_BUILTINS
@@ -9288,7 +9318,34 @@ module Process
     end
   end
 
+  # MRI opens a redirection's file in the parent (rb_execarg_parent_start), so a file that cannot
+  # be opened is the error, naming the file: Errno::ENOENT "d/notexist", not the command. Here
+  # the child opens it, and a spawn that failed has the files tried in the parent to tell.
+  def self.__spawn_open_failure__(actions)
+    (actions || []).each do |action|
+      next unless action[0] == SPAWN_OPEN
+      _, _, path, flags, perm = action
+      mode = [File::RDONLY, File::WRONLY, File::RDWR][flags & 3] || File::RDONLY
+      mode |= File::CREAT if flags & SPAWN_O_CREAT != 0
+      mode |= File::TRUNC if flags & SPAWN_O_TRUNC != 0
+      mode |= File::APPEND if flags & SPAWN_O_APPEND != 0
+      begin
+        IO.for_fd(IO.sysopen(path, mode, perm), autoclose: true).close
+      rescue SystemCallError => e
+        raise e.class, path.to_s
+      end
+    end
+  end
+
   def self.spawn(*args)
+    __spawn_reporting__(args, nil)
+  end
+
+  # Process.spawn. A file a redirection cannot open is the error MRI meets before it forks, so
+  # $? is left alone and the error is added to parent_failures (when given) for Kernel#system,
+  # which raises it where it reports a command it could not run as nil.
+  def self.__spawn_reporting__(args, parent_failures)
+    parent_failure = nil
     file, argv, envp, actions, pgroup, options = __spawn_setup__(args)
     close_others = options[:close_others] ? true : false
     __with_umask__(options[:umask]) do
@@ -9298,12 +9355,21 @@ module Process
       if result == -8 && !SPAWN_WINDOWS && file != "/bin/sh"
         result = __spawn__("/bin/sh", ["sh", file] + argv[1..-1], envp, actions, pgroup, close_others)
       end
+      if result.is_a?(Integer) && result < 0
+        begin
+          __spawn_open_failure__(actions)
+        rescue SystemCallError => e
+          parent_failure = e
+          parent_failures << e if parent_failures
+          raise
+        end
+      end
       __check__(result, file)
     end
-  rescue SystemCallError
+  rescue SystemCallError => e
     # MRI forks first and only then discovers that the command cannot be run, so the child
     # it already has exits with 127 and $? says so even though spawn itself raises.
-    __set_last_status__(__make_status__(-1, 127 << 8))
+    __set_last_status__(__make_status__(-1, 127 << 8)) unless e.equal?(parent_failure)
     raise
   end
 
@@ -9420,6 +9486,20 @@ module Process
     # __setrlimit__ takes it as a signed long and reinterprets the bits, so anything above
     # 2**63-1 has to be folded into the negative half first or the conversion overflows.
     def __rlimit_value__(value)
+      # rlimit_resource_value: a Symbol, or a String (or what #to_str makes one), names one of
+      # the RLIM_ constants without the prefix; anything else is a number
+      name = if value.is_a?(::Symbol)
+        value.to_s
+      elsif value.is_a?(::String) || (!value.is_a?(::Integer) && value.respond_to?(:to_str) && (value = value.to_str).is_a?(::String))
+        ::Kernel.raise(::ArgumentError, "string contains null byte") if value.include?("\0")
+        value
+      end
+      if name
+        unless %w[INFINITY SAVED_MAX SAVED_CUR].include?(name) && const_defined?("RLIM_#{name}")
+          ::Kernel.raise(::ArgumentError, "invalid resource value: #{value}")
+        end
+        value = const_get("RLIM_#{name}")
+      end
       unless value.is_a?(Integer)
         unless value.respond_to?(:to_int)
           raise TypeError, "no implicit conversion of #{value.class} into Integer"
@@ -9496,13 +9576,22 @@ module Process
   end
 
   def self.groups=(list)
-    gids = list.to_ary.map { |gid| __group_id__(gid) }
+    list = list.to_ary
+    # proc_setgroups checks the count before it looks at a single group
+    if list.size > maxgroups
+      ::Kernel.raise(::ArgumentError, "too many groups, #{maxgroups} max")
+    end
+    gids = list.map { |gid| __group_id__(gid) }
     __check__(__setgroups__(gids))
     list
   end
 
   def self.initgroups(user, group)
-    __check__(__initgroups__(user.to_s, __group_id__(group)))
+    # the user name is StringValueCStr's: a String (or #to_str), without a NUL
+    name = ::String.try_convert(user)
+    ::Kernel.raise(::TypeError, "no implicit conversion of #{user.nil? ? "nil" : user.class} into String") unless name
+    ::Kernel.raise(::ArgumentError, "string contains null byte") if name.include?("\0")
+    __check__(__initgroups__(name, __group_id__(group)))
     groups
   end
 
@@ -9535,8 +9624,13 @@ module Process
     module UID
       def rid;  Process.uid; end
       def eid;  Process.euid; end
-      def sid_available?; false; end
-      module_function :rid, :eid, :sid_available?
+      # whether the platform has setresuid (a saved id) and setreuid: every Unix IronRuby
+      # runs on, and not Windows, where MRI has neither
+      def sid_available?; ::File::ALT_SEPARATOR != "\\"; end
+      def re_exchangeable?; ::File::ALT_SEPARATOR != "\\"; end
+      # the id of a name, as OBJ2UID reads it: an Integer is the id itself
+      def from_name(name); Process.__user_id__(name); end
+      module_function :rid, :eid, :sid_available?, :re_exchangeable?, :from_name
     end
   end
 
@@ -9544,8 +9638,13 @@ module Process
     module GID
       def rid;  Process.gid; end
       def eid;  Process.egid; end
-      def sid_available?; false; end
-      module_function :rid, :eid, :sid_available?
+      # whether the platform has setresgid (a saved id) and setregid: every Unix IronRuby
+      # runs on, and not Windows, where MRI has neither
+      def sid_available?; ::File::ALT_SEPARATOR != "\\"; end
+      def re_exchangeable?; ::File::ALT_SEPARATOR != "\\"; end
+      # the id of a name, as OBJ2GID reads it: an Integer is the id itself
+      def from_name(name); Process.__group_id__(name); end
+      module_function :rid, :eid, :sid_available?, :re_exchangeable?, :from_name
     end
   end
 
@@ -9697,10 +9796,17 @@ module Kernel
       ::Kernel.raise(::ArgumentError, "expected true or false as exception: #{exception.inspect}")
     end
 
+    parent_failures = []
     begin
-      pid = Process.spawn(*args)
-    rescue SystemCallError
-      # MRI reports "could not even start it" as nil rather than as false.
+      pid = Process.__spawn_reporting__(args, parent_failures)
+    rescue SystemCallError => e
+      # MRI reports "could not even start it" as nil rather than as false. A redirection it could
+      # not open is raised whatever exception: says, and leaves $? nil (rb_f_system clears the
+      # status before rb_execarg_parent_start fails).
+      if parent_failures.any? { |failure| failure.equal?(e) }
+        Process.__set_last_status__(nil)
+        raise
+      end
       raise if exception
       return nil
     end
@@ -9709,11 +9815,18 @@ module Kernel
     status = $?
     return true if status.success?
     if exception
-      if status.exitstatus
-        raise RuntimeError, "Command failed with status (#{status.exitstatus}): #{args.first}"
+      # rb_f_system: "Command failed with" and pst_message_status's reading of the status, then the
+      # command as it was named - the program of an argv form, the whole string of a shell one.
+      how = if status.exitstatus
+        "exit #{status.exitstatus}"
       else
-        raise RuntimeError, "Command failed with signal #{status.termsig}: #{args.first}"
+        name = Signal.signame(status.termsig)
+        (name ? "SIG#{name} (signal #{status.termsig})" : "signal #{status.termsig}") +
+          (status.coredump? ? " (core dumped)" : "")
       end
+      command = args.find { |arg| !arg.is_a?(::Hash) }
+      command = command.first if command.is_a?(::Array)
+      raise RuntimeError, "Command failed with #{how}: #{command}"
     end
     false
   end

@@ -585,5 +585,24 @@ false
 true
 ");
         }
+
+        /// <summary>
+        /// Module#autoload?(name, false) looks in the module's own constants only, not in the modules it includes (CRuby's
+        /// TestAutoload#test_autoload_p).
+        /// </summary>
+        public void Autoload_QueryNotInherited1() {
+            TestOutput(@"
+a = Module.new { autoload :X, ""/nonexistent/foo.rb"" }
+b = Module.new { include a }
+p a.autoload?(:X), b.autoload?(:X), a.autoload?(:X, false), a.autoload?(:X, nil), b.autoload?(:X, false), b.autoload?(:X, nil)
+", @"
+""/nonexistent/foo.rb""
+""/nonexistent/foo.rb""
+""/nonexistent/foo.rb""
+""/nonexistent/foo.rb""
+nil
+nil
+");
+        }
     }
 }

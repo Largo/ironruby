@@ -114,7 +114,12 @@ namespace IronRuby.Runtime.Calls {
 
                 if (scopeNesting == -1) {
                     metaBuilder.AddCondition(Methods.IsSuperOutOfMethodScope.OpCall(scopeExpr));
-                    metaBuilder.SetError(Methods.MakeTopLevelSuperException.OpCall());
+                    if (_signature.ResolveOnly) {
+                        // defined?(super) outside any method is nil, not the error a call raises
+                        metaBuilder.Result = AstUtils.Constant(false);
+                    } else {
+                        metaBuilder.SetError(Methods.MakeTopLevelSuperException.OpCall());
+                    }
                     return true;
                 }
 

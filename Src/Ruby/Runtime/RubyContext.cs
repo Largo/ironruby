@@ -845,9 +845,9 @@ namespace IronRuby.Runtime {
             _itemSeparator = null;
             _mainThread = Thread.CurrentThread;
             
-            // $0 is in the locale's encoding, whatever -K and -E make of the filesystem's (MRI)
+            // $0 is in the locale's encoding, whatever -K and -E make of the filesystem's, and frozen (MRI)
             if (_options.MainFile != null) {
-                CommandLineProgramPath = EncodePath(_options.MainFile, _options.LocaleEncoding);
+                CommandLineProgramPath = EncodePath(_options.MainFile, _options.LocaleEncoding).Freeze();
             }
 
             if (_options.Verbosity <= 0) {
@@ -4957,7 +4957,7 @@ namespace IronRuby.Runtime {
                 }
             }
 
-            CommandLineProgramPath = (mainFile != null) ? EncodePath(mainFile, _options.LocaleEncoding) : null;
+            CommandLineProgramPath = (mainFile != null) ? EncodePath(mainFile, _options.LocaleEncoding).Freeze() : null;
             _inputProvider.ReplaceCommandLineArguments(_options.Arguments, CommandLineArgumentEncoding);
 
             // The prelude keeps the $0 the program started with for Process.argv0 (in a hidden
@@ -5196,6 +5196,7 @@ namespace IronRuby.Runtime {
                 try {
                     exitHandler();
                 } catch (SystemExit e) {
+                    CurrentException = e;
                     lastSystemExit = e;
                 } catch (Exception e) {
                     CurrentException = e;
@@ -5222,6 +5223,9 @@ namespace IronRuby.Runtime {
                     } catch (SystemExit e) {
                         // Kernel#at_exit can call exit and set the exitcode. Furthermore, exit can be called 
                         // from multiple blocks registered with Kernel#at_exit.
+                        // The handlers after it see the SystemExit as $!, as MRI's rb_ec_exec_end_proc leaves
+                        // it in errinfo for them.
+                        CurrentException = e;
                         lastSystemExit = e;
                     } catch (Exception e) {
 			            CurrentException = e;

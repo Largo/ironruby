@@ -1446,5 +1446,75 @@ s = ""あ""
 #<TypeError: no implicit conversion of ToHashOptions into String>
 ");
         }
+
+        /// <summary>
+        /// String#lines in UTF-16 and UTF-32 splits the way MRI's rb_str_enumerate_lines does: the separator is searched for a
+        /// character's width at a time (a one-byte one at any byte), and a hit that is not at a character's head moves the line's
+        /// start to the next head, past the end for a broken UTF-32 tail (CRuby's TestString#test_lines).
+        /// </summary>
+        public void String_LinesWideBrokenSeparator1() {
+            TestOutput(@"
+require 'ruby4'
+u32 = Encoding::UTF_32LE
+p (+""AB"").force_encoding(u32).lines((+""B"").force_encoding(u32))
+p (+""ABCDE"").force_encoding(Encoding::UTF_32BE).lines((+""B"").force_encoding(Encoding::UTF_32BE)).map(&:bytes)
+p (+""ABC"").force_encoding(Encoding::UTF_16BE).lines((+""B"").force_encoding(Encoding::UTF_16BE)).map(&:bytes)
+s = ""䉁C"".encode(""UTF-16LE"")
+p s.lines(""䍂"".encode(""UTF-16LE"")).map(&:bytes)
+p ""a\u{1F600}b\u{1F600}"".encode(""UTF-16LE"").lines(""b"".encode(""UTF-16LE"")).map { |l| l.encode(""UTF-8"").codepoints }
+p ""ab\ncd"".encode(""UTF-32BE"").lines(""\n"".encode(""UTF-32BE"")).map { |l| l.encode(""UTF-8"").codepoints }
+p (+""ABCDE"").force_encoding(u32).each_line((+""B"").force_encoding(u32)).map(&:bytes)
+", @"
+[]
+[[69]]
+[[67]]
+[[65, 66, 67, 0]]
+[[97, 128512, 98], [128512]]
+[[97, 98, 10], [99, 100]]
+[[69]]
+");
+        }
+
+        /// <summary>
+        /// String#setbyte and #<< report a chilled receiver's first mutation before they read its length or encoding, as MRI's
+        /// rb_str_setbyte and rb_str_buf_append do: a Warning.warn that changes the string then changes what they see (CRuby's
+        /// TestString#test_setbyte_chilled_string_warning and #test_concat_chilled_string_warning).
+        /// </summary>
+        public void String_ChilledWarningChangesReceiver1() {
+            TestOutput(@"
+Warning[:deprecated] = true
+module ShrinkOnWarning
+  def warn(message, category: nil, **kwargs)
+    return super unless category == :deprecated
+    $target.replace($replacement)
+    nil
+  end
+end
+Warning.extend(ShrinkOnWarning)
+[7, -7].each do |i|
+  $target = ""abcdefghij""
+  $replacement = ""ab""
+  begin
+    $target.setbyte(i, 0)
+  rescue IndexError => e
+    p e
+  end
+end
+$target = ""abcdefghij""
+$replacement = ""\xff\xfe"".b
+$target << $target
+p $target, $target.encoding
+$target = ""abcdefghij""
+$replacement = ""abc""
+p $target.setbyte(1, 66), $target
+", @"
+#<IndexError: index 7 out of string>
+#<IndexError: index -7 out of string>
+""\xFF\xFE\xFF\xFE""
+#<Encoding:BINARY (ASCII-8BIT)>
+66
+""aBc""
+");
+        }
     }
 }

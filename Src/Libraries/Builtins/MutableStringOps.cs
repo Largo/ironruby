@@ -821,6 +821,9 @@ namespace IronRuby.Builtins {
         [RubyMethod("<<")]
         [RubyStackTraceOperator]
         public static MutableString/*!*/ Append(MutableString/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ other) {
+            // the encodings are resolved after the chilled warning, whose Warning.warn may change the
+            // receiver - and the argument, when it is the receiver (rb_str_buf_append)
+            self.ReportChilledMutation();
             return self.Append(other);
         }
 
@@ -1484,7 +1487,9 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("setbyte")]
         public static object SetByte(MutableString/*!*/ self, [DefaultProtocol]int index, [DefaultProtocol]int value) {
+            // the length is read after the chilled warning, whose Warning.warn may change it (rb_str_setbyte)
             self.RequireNotFrozen();
+            self.ReportChilledMutation();
             int count = self.GetByteCount();
             int at = index < 0 ? index + count : index;
             if (at < 0 || at >= count) {
@@ -2901,6 +2906,12 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("__ir_lines__", RubyMethodAttributes.PrivateInstance)]
         public static RubyArray/*!*/ GetLines(MutableString/*!*/ self, [NotNull]MutableString/*!*/ separator, bool chompNewline) {
+            int codePage = self.Encoding.CodePage;
+            if (!separator.IsEmpty && (codePage == RubyEncoding.CodePageUTF16LE || codePage == RubyEncoding.CodePageUTF16BE ||
+                codePage == RubyEncoding.CodePageUTF32LE || codePage == RubyEncoding.CodePageUTF32BE)) {
+                return GetWideLines(self, separator, codePage);
+            }
+
             var result = new RubyArray();
             int start = 0;
             // Length counts in the representation the receiver is held in, and the search switches a
@@ -2921,6 +2932,108 @@ namespace IronRuby.Builtins {
                 start = end;
             }
             return result;
+        }
+
+        /// <summary>
+        /// The lines of a UTF-16 or UTF-32 string, split the way MRI's rb_str_enumerate_lines splits them, in
+        /// bytes: rb_memsearch looks for the separator a character's width at a time from the start of the
+        /// line (a one-byte separator at any byte), and a hit that is not at a character's head moves the
+        /// start of the line to the next head (rb_enc_right_char_head) - past the end of the string for a
+        /// broken UTF-32 tail, which leaves nothing more. A separator that is itself a broken character
+        /// ("B" in UTF-32LE) finds such hits; any other one finds the same lines a character search does.
+        /// </summary>
+        private static RubyArray/*!*/ GetWideLines(MutableString/*!*/ self, MutableString/*!*/ separator, int codePage) {
+            byte[] bytes = self.ToByteArray();
+            byte[] sep = separator.ToByteArray();
+            int unit = (codePage == RubyEncoding.CodePageUTF32LE || codePage == RubyEncoding.CodePageUTF32BE) ? 4 : 2;
+            var result = new RubyArray();
+            int start = 0;
+            while (start < bytes.Length) {
+                int hit = WideMemsearch(bytes, start, sep, unit);
+                if (hit < 0) {
+                    break;
+                }
+                int adjusted = WideRightCharHead(bytes, start, hit, codePage);
+                if (adjusted != hit) {
+                    start = adjusted;
+                    continue;
+                }
+                int end = hit + sep.Length;
+                result.Add(self.CreateDerived(bytes.AsSpan(start, end - start).ToArray(), end - start));
+                start = end;
+            }
+            if (start < bytes.Length) {
+                result.Add(self.CreateDerived(bytes.AsSpan(start).ToArray(), bytes.Length - start));
+            }
+            return result;
+        }
+
+        // rb_memsearch for an encoding whose characters are at least 2 or 4 bytes long
+        private static int WideMemsearch(byte[]/*!*/ y, int start, byte[]/*!*/ x, int unit) {
+            int n = y.Length - start, m = x.Length;
+            if (m > n) {
+                return -1;
+            }
+            if (m == n) {
+                return y.AsSpan(start).SequenceEqual(x) ? start : -1;
+            }
+            if (m == 1) {
+                return Array.IndexOf(y, x[0], start);
+            }
+            for (int p = start; p + m <= y.Length; p += unit) {
+                if (y.AsSpan(p, m).SequenceEqual(x)) {
+                    return p;
+                }
+            }
+            return -1;
+        }
+
+        // onigenc_get_right_adjust_char_head with UTF-16's and UTF-32's left_adjust_char_head and enclen
+        private static int WideRightCharHead(byte[]/*!*/ s, int start, int p, int codePage) {
+            if (p <= start) {
+                return p;
+            }
+            int end = s.Length;
+            int q = p;
+            if (codePage == RubyEncoding.CodePageUTF32LE || codePage == RubyEncoding.CodePageUTF32BE) {
+                q -= (q - start) % 4;
+                // a fixed-width encoding's enclen is the width, whatever is left
+                return (q < p) ? q + 4 : q;
+            }
+            bool le = codePage == RubyEncoding.CodePageUTF16LE;
+            if ((q - start) % 2 == 1) {
+                q--;
+            }
+            int low = le ? q + 1 : q;
+            if (low < end && (s[low] & 0xfc) == 0xdc && q > start + 1) {
+                q -= 2;
+            }
+            if (q < p) {
+                q += Utf16CharLength(s, q, end, le);
+            }
+            return q;
+        }
+
+        // onigenc_mbclen for UTF-16: a character's length, what is left of a character cut short, or 1
+        private static int Utf16CharLength(byte[]/*!*/ s, int p, int end, bool le) {
+            int len = end - p;
+            if (len < 2) {
+                return len;
+            }
+            int high = le ? s[p + 1] : s[p];
+            if ((high & 0xf8) != 0xd8) {
+                return 2;
+            }
+            if ((high & 0xfc) == 0xd8) {
+                if (len < 4) {
+                    // UTF-16BE looks at a third byte when it has one
+                    return (le || len == 2 || (s[p + 2] & 0xfc) == 0xdc) ? len : 1;
+                }
+                if ((s[le ? p + 3 : p + 2] & 0xfc) == 0xdc) {
+                    return 4;
+                }
+            }
+            return 1;
         }
 
         /// <summary>

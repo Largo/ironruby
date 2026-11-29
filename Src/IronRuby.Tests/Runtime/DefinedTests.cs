@@ -368,5 +368,25 @@ nil
 nil
 ");
         }
+
+        /// <summary>
+        /// defined?(super) outside any method - at the top level, in a class body, in a block or eval there - is nil, not
+        /// the NoMethodError a super call raises there (CRuby's TestDefined#test_super_toplevel).
+        /// </summary>
+        public void DefinedOperator_SuperOutsideMethod1() {
+            TestOutput(@"
+p defined?(super)
+p eval(""defined?(super)"")
+class Foo; p defined?(super); end
+p [1].map { defined?(super) }
+p Object.new.instance_eval { defined?(super) }
+", @"
+nil
+nil
+nil
+[nil]
+nil
+");
+        }
     }
 }

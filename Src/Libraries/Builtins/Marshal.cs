@@ -319,7 +319,8 @@ namespace IronRuby.Builtins {
                 }
 
                 Type type = cls.GetUnderlyingSystemType();
-                return typeof(Exception).IsAssignableFrom(type) || typeof(Range).IsAssignableFrom(type);
+                return typeof(Exception).IsAssignableFrom(type) || typeof(Range).IsAssignableFrom(type) ||
+                    typeof(RubyProcess.Status).IsAssignableFrom(type);
             }
             return true;
         }
@@ -679,6 +680,24 @@ namespace IronRuby.Builtins {
                 }
             }
 
+            /// <summary>
+            /// MRI marshals a Process::Status through rb_marshal_define_compat: an 'o' record of the class
+            /// holding the wait status and the pid as "status" and "pid" (process_status_dump), or nothing
+            /// at all for one with no pid (Process::Status.allocate).
+            /// </summary>
+            private void WriteProcessStatus(RubyProcess.Status/*!*/ status) {
+                WriteObject(status);
+                if (status.ProcessId == 0) {
+                    WriteInt32(0);
+                    return;
+                }
+                WriteInt32(2);
+                WriteSymbol("status", RubyEncoding.Binary);
+                WriteAnObject(ScriptingRuntimeHelpers.Int32ToObject(status.RawStatus));
+                WriteSymbol("pid", RubyEncoding.Binary);
+                WriteAnObject(ScriptingRuntimeHelpers.Int32ToObject(status.ProcessId));
+            }
+
             private void WriteRange(Range/*!*/ range) {
                 WriteObject(range);
                 WriteInt32(3);
@@ -795,7 +814,15 @@ namespace IronRuby.Builtins {
                 }
             }
 
+            // MRI's arg->userdefs: the objects whose _dump string's instance variables are being written.
+            // Meeting one of them again among those - a Time whose @v is itself - is a recursion
+            // MRI refuses, where it would otherwise call _dump without end.
+            private HashSet<object> _userDefs;
+
             private void WriteUsingDump(object/*!*/ obj) {
+                if (_userDefs != null && _userDefs.Contains(obj)) {
+                    throw RubyExceptions.CreateRuntimeError("can't dump recursive object using _dump()");
+                }
                 MutableString dumpResult = _sites.Dump.Target(_sites.Dump, obj, _recursionLimit) as MutableString;
                 if (dumpResult == null) {
                     throw RubyExceptions.CreateTypeError("_dump() must return string");
@@ -818,7 +845,15 @@ namespace IronRuby.Builtins {
                 WriteModuleName(theClass);
                 WriteStringValue(dumpResult);
                 if (hasIVars) {
-                    WriteIVars(dumpResult, resultIVars, resultEncoding);
+                    if (_userDefs == null) {
+                        _userDefs = new HashSet<object>(ReferenceEqualityComparer<object>.Instance);
+                    }
+                    _userDefs.Add(obj);
+                    try {
+                        WriteIVars(dumpResult, resultIVars, resultEncoding);
+                    } finally {
+                        _userDefs.Remove(obj);
+                    }
                 }
             }
 
@@ -1198,6 +1233,8 @@ namespace IronRuby.Builtins {
                                 WriteStruct((RubyStruct)obj, theClass);
                             } else if (obj is Range) {
                                 WriteRange((Range)obj);
+                            } else if (obj is RubyProcess.Status) {
+                                WriteProcessStatus((RubyProcess.Status)obj);
                             } else if (obj is Exception) {
                                 WriteException((Exception)obj, instanceNames);
                             } else {
@@ -1843,6 +1880,9 @@ namespace IronRuby.Builtins {
                 if (typeof(Range).IsAssignableFrom(type)) {
                     return ReadRange(theClass, count, objectRef);
                 }
+                if (typeof(RubyProcess.Status).IsAssignableFrom(type)) {
+                    return ReadProcessStatus(theClass, count, objectRef);
+                }
                 if (typeof(Exception).IsAssignableFrom(type)) {
                     // built from its attributes, which are not instance variables of the result
                     var attributes = new Dictionary<string, object>();
@@ -1906,6 +1946,39 @@ namespace IronRuby.Builtins {
             /// not nil). Any other pair in the record is ignored, as MRI ignores it (IronRuby used to write a
             /// subclass's instance variables there).
             /// </summary>
+            // MRI's process_status_load: the "status" and "pid" of the record, each 0 when it is absent
+            private object/*!*/ ReadProcessStatus(RubyClass/*!*/ theClass, int count, int objectRef) {
+                var status = (RubyProcess.Status)RubyUtils.CreateObject(theClass);
+                if (objectRef >= 0) {
+                    _objects[objectRef] = status;
+                }
+                int pid = 0, word = 0;
+                for (int i = 0; i < count; i++) {
+                    string name = ReadIdentifier();
+                    object value = ReadAnObject(false);
+                    if (value == null) {
+                        continue;
+                    }
+                    switch (name) {
+                        case "status": word = LoadedInt(value); break;
+                        case "pid": pid = LoadedInt(value); break;
+                    }
+                }
+                status.InitializeLoaded(pid, word);
+                return status;
+            }
+
+            // NUM2INT of a value read back from a dump
+            private int LoadedInt(object/*!*/ value) {
+                if (value is int) {
+                    return (int)value;
+                }
+                if (value is BigInteger) {
+                    throw RubyExceptions.CreateRangeError("bignum too big to convert into 'int'");
+                }
+                throw RubyExceptions.CreateTypeError("no implicit conversion of {0} into Integer", Context.GetClassDisplayName(value));
+            }
+
             private object/*!*/ ReadRange(RubyClass/*!*/ theClass, int count, int objectRef) {
                 return ReadRange(theClass, count, objectRef, false);
             }
@@ -2266,7 +2339,14 @@ namespace IronRuby.Builtins {
                         SetIVar(obj, ivar.Key, ivar.Value);
                     }
                 } else {
+                    // MRI's partial_objects: what an 'I' record wraps is not finished until its instance
+                    // variables are read, so a reference to it among them - a string whose @v is itself -
+                    // is not handed to the proc, which would freeze it before they are set.
+                    bool wasFinished = objectRef >= 0 && _finished.Remove(objectRef);
                     ReadIVars(obj);
+                    if (wasFinished) {
+                        _finished.Add(objectRef);
+                    }
                 }
                 return obj;
             }
