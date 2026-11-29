@@ -13710,7 +13710,7 @@ class Range
       if b.nil?
         raise RangeError, "cannot get the maximum of beginless range with custom comparison method"
       end
-      return ::Enumerable.instance_method(:max).bind_call(self, &block)
+      return __range_super__(:max, &block)
     end
 
     c = b.nil? ? -1 : (b <=> e)
@@ -13740,7 +13740,7 @@ class Range
       if self.end.nil?
         raise RangeError, "cannot get the minimum of endless range with custom comparison method"
       end
-      return ::Enumerable.instance_method(:min).bind_call(self, &block)
+      return __range_super__(:min, &block)
     end
 
     e = self.end
@@ -13749,7 +13749,17 @@ class Range
     b
   end
 
-  private :__min__, :__max__
+  # What CRuby's range_min and range_max reach with rb_call_super: the next #min (#max) after Range's
+  # own, which an undef in Enumerable hides; none is "super: no superclass method".
+  def __range_super__(name, &block)
+    method = ::Range.instance_method(name).super_method
+    unless method
+      ::Kernel.raise ::NoMethodError.new("super: no superclass method '#{name}' for an instance of #{self.class}", name, receiver: self)
+    end
+    method.bind_call(self, &block)
+  end
+
+  private :__min__, :__max__, :__range_super__
 
   def minmax(&block)
     return super(&block) if block

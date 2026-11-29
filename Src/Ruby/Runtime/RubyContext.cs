@@ -5475,10 +5475,10 @@ namespace IronRuby.Runtime {
 
                 // --backtrace-limit=N keeps N "from" lines and says how many it left out - but only
                 // when that is at least two, as MRI's print_backtrace does; -1 means no cap.
-                int limit = RubyOptions.BacktraceLimit;
+                long limit = RubyOptions.BacktraceLimit;
                 int count = backtrace.Count;
                 if (limit >= 0 && count > limit + 2) {
-                    count = limit + 1;
+                    count = (int)limit + 1;
                 }
                 for (int i = 1; i < count; i++) {
                     sb.Append("\tfrom ").Append(Protocols.ToClrStringNoThrow(this, backtrace[i])).AppendLine();

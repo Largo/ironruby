@@ -34,7 +34,7 @@ test_econv                          85 tests     4 failures     1 errors    0 sk
 test_encoding                       15 tests     1 failures     0 errors    0 skips
 test_enum                           90 tests     2 failures     0 errors    0 skips
 test_enumerator                     70 tests     0 failures     0 errors    0 skips
-test_env                            94 tests     7 failures     0 errors    1 skips
+test_env                            94 tests     1 failures     0 errors    1 skips
 test_eval                           40 tests     2 failures     1 errors    0 skips
 test_exception                     101 tests    13 failures     1 errors    0 skips
 test_fiber                          35 tests     2 failures     0 errors    2 skips
@@ -79,7 +79,7 @@ test_name_error                     11 tests     0 failures     0 errors    0 sk
 test_nomethod_error                 10 tests     0 failures     0 errors    0 skips
 test_not                             2 tests     0 failures     0 errors    0 skips
 test_numeric                        27 tests     1 failures     0 errors    0 skips
-test_object                         67 tests     4 failures     0 errors    0 skips
+test_object                         67 tests     3 failures     0 errors    0 skips
 test_object_id                     132 tests     0 failures     0 errors    0 skips
 test_objectspace                    37 tests    10 failures     8 errors    0 skips
 test_optimization                   90 tests    47 failures    23 errors    0 skips
@@ -91,7 +91,7 @@ test_pipe                           12 tests     0 failures     2 errors    0 sk
 test_primitive                      25 tests     0 failures     0 errors    0 skips
 test_proc                          120 tests     2 failures     1 errors    0 skips
 test_process                       143 tests    18 failures     9 errors    1 skips
-test_ractor                         19 tests    10 failures     0 errors    0 skips
+test_ractor                         19 tests     2 failures     0 errors    0 skips
 test_rand                           41 tests     0 failures     0 errors    0 skips
 test_random_formatter               26 tests     0 failures     0 errors    0 skips
 test_range                          67 tests     0 failures     0 errors    0 skips
@@ -102,7 +102,7 @@ test_refinement                    122 tests     6 failures     2 errors    0 sk
 test_regexp                        167 tests    29 failures     8 errors    0 skips
 test_require                        52 tests     8 failures     5 errors    1 skips
 test_require_lib                    39 tests     0 failures     0 errors    0 skips
-test_rubyoptions                    68 tests    51 failures     1 errors    0 skips
+test_rubyoptions                    68 tests    38 failures     1 errors    0 skips
 test_rubyvm                          3 tests     1 failures     2 errors    0 skips
 test_set                            63 tests     0 failures     0 errors    2 skips
 test_settracefunc                  102 tests    43 failures     6 errors    0 skips
@@ -142,4 +142,4 @@ test_yjit_exit_locations             0 tests     0 failures     0 errors    0 sk
 test_zjit                            0 tests     0 failures     0 errors    0 skips
 
 142 files: 69 clean, 72 with failures, 1 without a summary
-10371 tests, 2552197 assertions, 454 failures, 3123 errors, 70 skips; 6724 passing
+10371 tests, 2552412 assertions, 426 failures, 3123 errors, 70 skips; 6752 passing

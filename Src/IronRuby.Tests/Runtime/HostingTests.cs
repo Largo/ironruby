@@ -559,6 +559,134 @@ end
             }
         }
 
+        private static LanguageSetup/*!*/ ParseRubyOptions(params string[]/*!*/ args) {
+            var setup = Ruby.CreateRubySetup();
+            new IronRuby.Hosting.RubyOptionsParser().Parse(args, new ScriptRuntimeSetup(), setup, PlatformAdaptationLayer.Default);
+            return setup;
+        }
+
+        /// <summary>
+        /// Single-letter switches cluster as in MRI's proc_options, which reads a cluster a letter at a time: -cw is
+        /// -c -w, -wr lib is -w -r lib, -W takes a digit or nothing before the rest goes on (-Wx is -W -x, -W0c is
+        /// -W0 -c), and -K a letter (-cKe is -c -Ke). CRuby's TestRubyOptions#test_syntax_check, #test_warning and
+        /// #test_assignment_in_conditional run them.
+        /// </summary>
+        public void HostingOptionClusters1() {
+            var options = ParseRubyOptions("-cw", "-e", "1").Options;
+            Assert((bool)options["CheckSyntaxOnly"] && (int)options["Verbosity"] == 2);
+
+            options = ParseRubyOptions("-wr", "set", "-e", "1").Options;
+            Assert((int)options["Verbosity"] == 2 && ((IList<string>)options["RequiredPaths"]).Contains("set"));
+
+            options = ParseRubyOptions("-Wx", "-e", "1").Options;
+            Assert((int)options["Verbosity"] == 2 && (bool)options["SkipToRubyShebang"]);
+
+            options = ParseRubyOptions("-W0c", "-e", "1").Options;
+            Assert((int)options["Verbosity"] == 0 && (bool)options["CheckSyntaxOnly"]);
+
+            options = ParseRubyOptions("-W1", "-e", "1").Options;
+            Assert((int)options["Verbosity"] == 1);
+
+            options = ParseRubyOptions("-cKe", "-e", "1").Options;
+            Assert((bool)options["CheckSyntaxOnly"] && ((RubyEncoding)options["DefaultEncoding"]).Name == "EUC-JP");
+        }
+
+        /// <summary>
+        /// -K under -w warns before anything runs, as MRI's process_options does (CRuby's TestRubyOptions#test_kanji);
+        /// without -w, or with a -K letter that names no encoding, it does not.
+        /// </summary>
+        public void HostingKanjiWarning1() {
+            var saved = Console.Error;
+            foreach (var args in new[] { new[] { "-wKe", "-e", "1" }, new[] { "-Ke", "-e", "1" }, new[] { "-w", "-Kz", "-e", "1" } }) {
+                var error = new System.IO.StringWriter();
+                Console.SetError(error);
+                try {
+                    ParseRubyOptions(args);
+                } finally {
+                    Console.SetError(saved);
+                }
+                Assert(error.ToString() == (args[0] == "-wKe" ? "ruby: warning: -K is specified; it is for 1.8 compatibility and may cause odd behavior\n" : ""));
+            }
+        }
+
+        /// <summary>
+        /// A switch that needs an argument and ends the command line is reported in MRI's words ("ruby: missing argument
+        /// for --enable (RuntimeError)", "no code specified for -e", "Can't chdir"), and -I, -r and -S with nothing after
+        /// them are ignored, as MRI ignores them (CRuby's TestRubyOptions#test_option_missing_argument, #test_enable,
+        /// #test_disable, #test_eval, #test_chdir and #test_backtrace_limit).
+        /// </summary>
+        public void HostingMissingOptionArgument1() {
+            foreach (var option in new[] { "--enable", "--disable", "--backtrace-limit", "-E", "--encoding", "--external-encoding", "--internal-encoding", "--dump" }) {
+                string message = null;
+                try {
+                    ParseRubyOptions("-0", option);
+                } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                    message = e.Message;
+                }
+                Assert(message == "ruby: missing argument for " + option + " (RuntimeError)");
+            }
+            foreach (var pair in new[] { new[] { "-e", "ruby: no code specified for -e (RuntimeError)" }, new[] { "-C", "ruby: Can't chdir (fatal)" } }) {
+                string message = null;
+                try {
+                    ParseRubyOptions(pair[0]);
+                } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                    message = e.Message;
+                }
+                Assert(message == pair[1]);
+            }
+            foreach (var option in new[] { "-I", "-r", "-S" }) {
+                ParseRubyOptions(option);
+            }
+        }
+
+        /// <summary>
+        /// --backtrace-limit takes a C long, -1 for no limit, as MRI's proc_options does: an empty value is a missing
+        /// argument, and one that is no number or is below -1 "wrong limit for backtrace length" (CRuby's
+        /// TestRubyOptions#test_backtrace_limit).
+        /// </summary>
+        public void HostingBacktraceLimitOption1() {
+            foreach (var pair in new[] {
+                new[] { "--backtrace-limit=", "ruby: missing argument for --backtrace-limit (RuntimeError)" },
+                new[] { "--backtrace-limit=x", "ruby: wrong limit for backtrace length (RuntimeError)" },
+                new[] { "--backtrace-limit=-2", "ruby: wrong limit for backtrace length (RuntimeError)" },
+            }) {
+                string message = null;
+                try {
+                    ParseRubyOptions(pair[0], "-e", "1");
+                } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                    message = e.Message;
+                }
+                Assert(message == pair[1]);
+            }
+            Assert((long)ParseRubyOptions("--backtrace-limit=9223372036854775807", "-e", "1").Options["BacktraceLimit"] == Int64.MaxValue);
+            Assert((long)ParseRubyOptions("--backtrace-limit=-1", "-e", "1").Options["BacktraceLimit"] == -1);
+
+            // RUBYOPT's limit gives way to the command line's, as MRI reads RUBYOPT first
+            string rubyopt = Environment.GetEnvironmentVariable("RUBYOPT");
+            Environment.SetEnvironmentVariable("RUBYOPT", "--backtrace-limit=5");
+            try {
+                Assert((long)ParseRubyOptions("--backtrace-limit=1", "-e", "1").Options["BacktraceLimit"] == 1);
+                Assert((long)ParseRubyOptions("-e", "1").Options["BacktraceLimit"] == 5);
+            } finally {
+                Environment.SetEnvironmentVariable("RUBYOPT", rubyopt);
+            }
+        }
+
+        /// <summary>
+        /// MRI changes directory as it reads each -C, so a second -C is relative to the first (CRuby's
+        /// TestRubyOptions#test_chdir); an absolute one replaces it.
+        /// </summary>
+        public void HostingChdirOption1() {
+            var parser = new IronRuby.Hosting.RubyOptionsParser();
+            parser.Parse(new[] { "-C", "base", "-Csub", "-e", "1" }, new ScriptRuntimeSetup(), Ruby.CreateRubySetup(), PlatformAdaptationLayer.Default);
+            Assert(((IronRuby.Hosting.RubyConsoleOptions)parser.CommonConsoleOptions).ChangeDirectory == System.IO.Path.Combine("base", "sub"));
+
+            string root = System.IO.Path.GetTempPath();
+            parser = new IronRuby.Hosting.RubyOptionsParser();
+            parser.Parse(new[] { "-C", "base", "-C", root, "-e", "1" }, new ScriptRuntimeSetup(), Ruby.CreateRubySetup(), PlatformAdaptationLayer.Default);
+            Assert(((IronRuby.Hosting.RubyConsoleOptions)parser.CommonConsoleOptions).ChangeDirectory == root);
+        }
+
         public void Interactive1() {
             ScriptScope scope = Runtime.CreateScope();
             AssertOutput(() => Engine.CreateScriptSourceFromString("", SourceCodeKind.InteractiveCode).Execute(scope), "");

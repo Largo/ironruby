@@ -10929,5 +10929,54 @@ end
 #<TypeError: superclass mismatch for class Digest::Base (Object is given but was Digest::Class)>
 ");
         }
+
+        /// <summary>
+        /// Ractor.new warns that the API is experimental only before the first Ractor, as MRI warns while
+        /// ruby_single_main_ractor is set, which the first Ractor.new clears for good - not again once the others have ended
+        /// (CRuby's TestEnv#test_*_in_ractor, whose harness spends the warning on a first Ractor).
+        /// </summary>
+        public void Ractor_ExperimentalWarningOnce1() {
+            TestOutput(@"
+require 'ruby4'
+$warnings = []
+def Warning.warn(message, category: nil, **) = $warnings << [category, message.sub(/\A.*?warning: /, """")]
+Warning[:experimental] = true
+Ractor.new { 1 }.join
+Ractor.new { 2 }.join
+p Ractor.new { 3 }.value
+p $warnings
+", @"
+3
+[[:experimental, ""Ractor API is experimental and may change in future versions of Ruby.\n""]]
+");
+        }
+
+        /// <summary>
+        /// Range#min and #max with a block go on to the next #min (#max) after Range's own, as CRuby's range_min and range_max
+        /// do with rb_call_super, so with Enumerable's undefined there is none: "super: no superclass method" (CRuby's
+        /// TestObject#test_superclass_method).
+        /// </summary>
+        public void Range_MinMaxBlockSuper1() {
+            TestOutput(@"
+require 'ruby4'
+p (1..3).min { |a, b| b <=> a }, (1..3).max { |a, b| b <=> a }
+module Enumerable
+  undef min
+end
+begin
+  (1..2).min {}
+rescue NoMethodError => e
+  p e.message, e.name, e.receiver
+end
+p (1..3).max { |a, b| b <=> a }
+", @"
+3
+1
+""super: no superclass method 'min' for an instance of Range""
+:min
+1..2
+1
+");
+        }
     }
 }
