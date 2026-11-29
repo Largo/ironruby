@@ -186,3 +186,84 @@ t('kept by a receiver that passes it on to one that only yields') {
   N.times { |n| kc.keep_yield(n) }
   s.saved.values_at(0, 1, 1500, -1).map { |b| b.call(5) }
 }
+
+# Passing methods with optional, rest and keyword parameters (JitStub.BlockParameterOnlyPassedByFrame; IR_PASSED_BLOCK_PARAMS=0
+# takes them out): the same cases, and the defaults - which run before the block is passed on, may call methods, and may read
+# the block: a default cannot name the block parameter, which is bound after it, but it can yield (`def m(x = yield, &b)'),
+# which the frame does not take as only passing it.
+class PassP
+  def initialize(s); @s = s; @calls = 0; end
+  attr_reader :calls
+  def each(x = nil, &b) = @s.each_yield(&b)
+  def each_rest(*r, &b) = @s.each_yield(&b)
+  def each_kw(k: 1, &b) = @s.each_yield(&b)
+  def keep(x = nil, &b) = @s.keep(&b)
+  def keep_rest(*r, &b) = @s.keep(&b)
+  def keep_kw(k: nil, **o, &b) = @s.keep(&b)
+  def maybe_keep(k = false, &b); k ? @s.keep(&b) : @s.each_yield(&b); end
+  def default_calls(x = (@calls += 1), &b) = @s.each_yield(&b)        # a default that calls methods
+  def default_yields(x = (yield 10), &b) = [x, @s.each_yield(&b)]    # a default that yields: not "only passed"
+  def unused(x = nil, &b) = x || :none                                # never used at all
+  def given(x = nil, &b) = @s.given?(&b)
+  def chain(x = 0, *r, k: 2, &b) = PassP.new(@s).each(x, &b)
+  def chain_keep(x = 0, &b) = PassP.new(@s).keep(x, &b)
+end
+
+class CallerP
+  def initialize(p); @p = p; end
+  def sum; c = 0; @p.each { |x| c += x }; c; end
+  def sum_rest; c = 0; @p.each_rest(1, 2) { |x| c += x }; c; end
+  def sum_kw; c = 0; @p.each_kw(k: 3) { |x| c += x }; c; end
+  def keep(n); @p.keep { [n, :opt] }; end
+  def keep_rest(n); @p.keep_rest(n, n) { [n, :rest] }; end
+  def keep_kw(n); @p.keep_kw(k: n, z: 1) { [n, :kw] }; end
+  def maybe(n); c = 0; @p.maybe_keep(n % 1000 == 7) { |*x| c += 1; [n, c] }; c; end
+  def calls; c = 0; @p.default_calls { |x| c += x }; c; end
+  def yields(n); c = 0; r = @p.default_yields { |x| c += x; n + x }; [r, c]; end
+  def unused(n); @p.unused { n }; end
+  def given; @p.given { 1 }; end
+  def chain; c = 0; @p.chain { |x| c += x }; c; end
+  def chain_keep(n); @p.chain_keep { n * 3 }; end
+  def brk; @p.each { |x| break x * 100 if x == 2 }; end
+end
+
+t('optional parameter: passed to a light frame that only yields, hot') { c = CallerP.new(PassP.new(Store.new)); r = 0; N.times { r += c.sum }; r }
+t('rest parameter: passed on, hot') { c = CallerP.new(PassP.new(Store.new)); r = 0; N.times { r += c.sum_rest }; r }
+t('keyword parameter: passed on, hot') { c = CallerP.new(PassP.new(Store.new)); r = 0; N.times { r += c.sum_kw }; r }
+t('optional parameter: every kept block is its own call\'s') {
+  s = Store.new
+  c = CallerP.new(PassP.new(s))
+  N.times { |n| c.keep(n) }
+  s.saved.map(&:call).values_at(0, 1, 1500, -1) + [s.saved.map(&:object_id).uniq.size]
+}
+t('rest parameter: kept') {
+  s = Store.new
+  c = CallerP.new(PassP.new(s))
+  N.times { |n| c.keep_rest(n) }
+  s.saved.map(&:call).values_at(0, 2999) + [s.saved.map(&:object_id).uniq.size]
+}
+t('keyword and keyword rest parameters: kept') {
+  s = Store.new
+  c = CallerP.new(PassP.new(s))
+  N.times { |n| c.keep_kw(n) }
+  s.saved.map(&:call).values_at(0, 2999) + [s.saved.map(&:object_id).uniq.size]
+}
+t('optional parameter: kept on some calls only') {
+  s = Store.new
+  c = CallerP.new(PassP.new(s))
+  N.times { |n| c.maybe(n) }
+  s.saved.map { |b| b.call(:z) }
+}
+t('a default that calls a method, hot') { p = PassP.new(Store.new); c = CallerP.new(p); r = 0; N.times { r += c.calls }; [r, p.calls] }
+t('a default that yields to the block') { c = CallerP.new(PassP.new(Store.new)); r = nil; N.times { |n| r = c.yields(n) }; r }
+t('never used, hot') { c = CallerP.new(PassP.new(Store.new)); r = nil; N.times { |n| r = c.unused(n) }; r }
+t('block_given? through it') { c = CallerP.new(PassP.new(Store.new)); [c.given, PassP.new(Store.new).given] }
+t('through two methods with optional, rest and keyword parameters, hot') { c = CallerP.new(PassP.new(Store.new)); r = 0; N.times { r += c.chain }; r }
+t('kept through such a chain') {
+  s = Store.new
+  c = CallerP.new(PassP.new(s))
+  N.times { |n| c.chain_keep(n) if n % 500 == 0; c.chain }
+  s.saved.map(&:call)
+}
+t('break out of a block passed through an optional-parameter method') { c = CallerP.new(PassP.new(Store.new)); r = nil; N.times { r = c.brk }; r }
+t('called without a block') { p = PassP.new(Store.new); [p.unused(nil), (p.each rescue $!.class), p.keep, Store.new.tap { |s| PassP.new(s).keep }.saved] }

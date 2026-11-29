@@ -240,7 +240,7 @@ namespace IronRuby.Compiler.Ast {
             gen.CurrentMethod.HasOwnCompiledFrame = true;
             gen.CurrentMethod.ForwardedRestSplat = ForwardedRest.Find(_parameters, Body);
             gen.CurrentMethod.PassedBlock = (IronRuby.Builtins.Proc.PassedBlocksEnabled && _parameters.Block != null &&
-                IronRuby.Runtime.Jit.JitStub.BlockParameterOnlyPassed(this)) ? _parameters.Block : null;
+                IronRuby.Runtime.Jit.JitStub.BlockParameterOnlyPassedByFrame(this)) ? _parameters.Block : null;
 
             // The literals of the body take their Procs from this slot if the body turns out to park its scope (below).
             if (ParkedScopesEnabled && allowLightFrame && _parameters.Block == null && definitionRefinements == null && gen.Profiler == null &&

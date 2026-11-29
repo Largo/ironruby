@@ -2051,6 +2051,35 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/aotosr, fourth round (2026-11-29) - a method that only passes its block on keeps the caller's literal reusable
+  with optional, rest and keyword parameters too** (`JitStub.BlockParameterOnlyPassedByFrame`, `IR_PASSED_BLOCK_PARAMS=0`)
+  - not gated. MethodDefinition's PassedBlock (IR_PASSED_BLOCKS: `RubyOps.EnterLightMethodPassingBlock`,
+  `HoldPassedBlock`) asked the JIT's `BlockParameterOnlyPassed`, which takes only mandatory parameters because the typed
+  bodies need that; the frame does not. So `def m(x = nil, &b) = @a.each(&b)`, `(*r, &b)` and `(k: 1, &b)` named their
+  block (`EnterLightMethodNamingBlock`: never reusable) and the caller made a Proc every call. Measured first (R2R,
+  library off, bytes allocated per call with a literal block): `(&b)` unused 55, `(i, &b)` 52; `(i = 0, &b)` 358,
+  `(*r, &b)` 368, `(k: 0, &b)` 363; passing it on with an optional parameter 328 against 72 without. The frame now asks
+  its own test: the block parameter only passed on or unused, the optional defaults walked too (a default that yields or
+  calls super refuses it; one cannot name the block parameter, which is bound after it). The JIT keeps its own.
+  - Allocation per call, switch off -> on: `(i = 0, &b)` 304 -> 80, `(i = 0, &b) = i` 280 -> 56, `(*r, &b)` 368 -> 144,
+    `(k: 0, &b)` 354 -> 169.
+  - Time (`ab.rb -r 4`, new `Util/bench/passed-block-shapes.rb`, R2R, CRuby / off / on): `opt_pass` 176.0 / 163.9 /
+    149.5 (0.91), `rest_pass` 0.91, `kw_pass` 0.93, `opt_unused` 46.4 / 78.9 / 58.2 (0.74), `opt_wrap` (two such methods)
+    0.91; controls (`each(&b)`, `(x, &b)`) 1.01-1.03 overlapping. Not moved: Enumerator#with_index, `to_enum` and Array#sum
+    with a block (0.98-1.00, overlapping): with_index's and to_enum's time is the Enumerator, and the Lazy with_index
+    uses its block; sum's allocation (680-720 bytes a call on four elements, either way) is in `__array_sum__`, which
+    yields - left to perf/iter's rework of sum.
+  - Census: 0 methods changed (the switch off against on, the same build).
+  - Checks: `Util/passed-block-matrix.rb` gains fifteen rows (passers with optional, rest, keyword and keyword-rest
+    parameters: passed to one that only yields, kept on every call or some, a default that calls a method, a default that
+    yields, never used, block_given?, through a chain of such methods, kept through it, break, called without a block):
+    CRuby's output on the R2R host by default, with `IR_PASSED_BLOCK_PARAMS=0`, `IR_PASSED_BLOCKS=0`,
+    `IR_PARKED_SCOPES=0`, `-X:NoJIT -X:NoOSR` and without the library. block-pass, held-block, block-given,
+    jit-blockparam, parked-scope, literal-block-light, splat-pass, block-nest-reuse, block-scope-reuse, aot-tier,
+    parked-iterator and jit matrices: CRuby's output, as base. ruby/spec language, core proc, enumerable, enumerator,
+    array, hash, kernel and method (10,039 examples): the same with the switch on and off. IronRuby.Tests (Debug, whole
+    suite): PASSED.
+
 - **perf/aotosr, third round (2026-11-29) - measured only: Ruby code compiled at run time has no tiered PGO**
   (`Docs/tiered-ruby-code.md`, `Util/perf/pgoprobe`; nothing in the runtime changed). Why `filter_map` and some hash
   shapes ran faster precompiled than from source after round two's tier-up: the precompiled body is a static method,
