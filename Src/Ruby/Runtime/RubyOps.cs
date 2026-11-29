@@ -368,7 +368,10 @@ namespace IronRuby.Runtime {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ParkedProcs BeginPark(ParkedScopeSlot/*!*/ slot, RubyScope scope, ParkedProcs taken) {
             // a call that made no scope, or a slot that gave up: nothing to do, inlined into the body
-            if (scope == null || slot.Failures > ParkedScopeSlot.MaxFailures) {
+            if (scope == null) {
+                return null;
+            }
+            if (slot.Failures > ParkedScopeSlot.MaxFailures && !slot.Retry()) {
                 return null;
             }
             return BeginParkSlow(slot, scope, taken);
