@@ -469,6 +469,27 @@ How it stays correct:
   and `FileUtils#mkdir_p` for the included copy). `IR_STARTUP_DLL_TRACE=1` says which defs are
   compiled from source; `ir -e 1`, `require "set"`/`"json"` and requiring optparse, time,
   tempfile, pp, fileutils, date, stringio, strscan, delegate, tmpdir and io/console compile none.
+- Loops. The compiler outlines no loop into saved code (`SavePath` turns `AstGenerator.CanReplaceLoops`
+  off: an OSR site is a runtime object), so a compiled `while` or `until` ran in generic code for good,
+  and the prelude's loops that have compiled copies were slower with the library than without it
+  (`Array#sum` with a block 1.37 times, `take_while` 1.16, `drop_while` 1.12, four elements). A def
+  with such a loop (in its body or in a block in it) is marked, and where OSR is on `RubyMethodBody`
+  compiles it from its source at its first call, the same way as above; its compiled body serves
+  `-X:NoOSR` and a source that no longer matches. `ir -e 1` compiles none of them; requiring set and
+  json, three. `IR_STARTUP_DLL_TRACE=1` names them ("it has a loop, and OSR is on").
+- Hot methods. A precompiled body is never a light frame either (`MethodDefinition.TransformBody`'s
+  `allowLightFrame`: a light frame's shape and sites are object constants), so every call makes its
+  scope: `[1, 2].tap { }` allocated 518 bytes a call against 51 without the library, and a quarter of
+  core-small's shapes were 5-60% slower (`tap` 1.61, `String()` 1.53, `dig` 1.3-1.45). So each
+  precompiled body runs behind a stub (`PrecompiledTierStub`) that counts its calls and, at
+  `IR_AOT_TIER_UP` (default 1000; 0 keeps every precompiled body), has the def compiled from its
+  source the same way, then forwards to it; the body points its dispatchers at the new delegate as for
+  a LightLambda that has been compiled. Start-up is what the library is for, and its methods run fewer
+  times than that: `gem list` and `require "irb"` compile two defs from source, `ir -e 1` none (at 50:
+  88 and 76, and 27% slower start-ups). Callers had given up parking their literal blocks against the
+  scope-making body long before it was replaced (after 64 calls), so a slot that gave up now tries
+  again once in 4,096 calls (`ParkedScopeSlot.Retry`). `IR_STARTUP_DLL_TRACE=1` names the defs ("it is
+  hot"). `Util/aot-tier-matrix.rb` checks calls across the switch against CRuby.
 - Other threads' backtraces (`Thread#backtrace`, `#backtrace_locations`) are built from the
   interpreter's frame chain, because .NET cannot walk another thread's stack, and precompiled
   code is compiled code from its first call. Without help, `Kernel#loop`, `Set#each` and

@@ -13,6 +13,9 @@
 # type (Int to Bignum after the swap, a Float, an object); an instance variable write deopts on
 # a frozen self, after which the generic body must not repeat what came before; the value of
 # the expression is an Array of the right-hand values where it is used.
+# The destructuring section (`a, b = v', JitCompiler.EmitDestructuringAssignment): an Array of any class is taken as it
+# is, its own to_ary (an Array subclass's, a singleton one) never called; anything else, nil included, is the generic
+# body's, which calls to_ary; nil past the end; the value is v.
 
 def t(label)
   print label.ljust(52), ' => '
@@ -148,3 +151,62 @@ class MA
   end
 end
 t("redefined")             { o.ma_swap(3, 4) }
+
+# destructuring: `a, b = v'
+class MD
+  def initialize; @a = nil; @b = nil; @n = 0; end
+  attr_reader :a, :b, :n
+  def md_two(v)
+    x, y = v
+    [x, y]
+  end
+  def md_sum(v)
+    x, y = v
+    x + y
+  end
+  def md_ivars(v)
+    @a, @b = v
+    @a
+  end
+  def md_value(v) = (x, y = v)
+  def md_one(v)
+    x, = v
+    x
+  end
+  def md_swap(x, y)
+    x, y = [y, x]
+    x - y
+  end
+  def md_effect(v)
+    @n += 1
+    x, y = v
+    x
+  end
+end
+
+class ArySub < Array
+  def to_ary = [:sub_to_ary]
+end
+class Pairish
+  def to_ary = [:p1, :p2]
+end
+
+md = MD.new
+t("md two, hot")           { warm { |i| md.md_two([i, i + 1]) } }
+t("md lengths")            { [[], [1], [1, 2], [1, 2, 3]].map { |v| md.md_two(v) } }
+t("md nil")                { md.md_two(nil) }
+t("md a String")           { md.md_two("s") }
+t("md a Hash")             { md.md_two({ a: 1 }) }
+t("md to_ary")             { md.md_two(Pairish.new) }
+t("md Array subclass")     { md.md_two(ArySub[1, 2]) }
+t("md singleton to_ary")   { a = [3, 4]; def a.to_ary = [:single]; md.md_two(a) }
+t("md sum, hot")           { warm { |i| md.md_sum([i, 2]) } }
+t("md sum, Bignum")        { md.md_sum([2**62, 2**62]) }
+t("md sum, Floats")        { md.md_sum([1.5, 2]) }
+t("md ivars")              { warm { |i| md.md_ivars([i, -i]) }; [md.a, md.b, md.md_ivars([1]), md.b] }
+t("md ivars, frozen")      { q = MD.new; warm { |i| q.md_ivars([i, i]) }; q.freeze; [(q.md_ivars([7, 8]) rescue $!.class), q.a] }
+t("md value")              { warm { |i| md.md_value([i]) }; v = [1, 2]; r = md.md_value(v); [r, r.equal?(v)] }
+t("md trailing comma")     { warm { |i| md.md_one([i, 0]) }; [md.md_one([9, 8]), md.md_one([])] }
+t("md swap literal")       { warm { |i| md.md_swap(i, 1) } }
+t("md effect, then nil")   { q = MD.new; warm { |i| q.md_effect([i]) }; [q.md_effect(nil), q.n] }
+t("md effect, to_ary")     { q = MD.new; warm { |i| q.md_effect([i]) }; [q.md_effect(Pairish.new), q.n] }

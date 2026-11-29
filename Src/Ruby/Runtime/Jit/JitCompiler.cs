@@ -1543,6 +1543,7 @@ namespace IronRuby.Runtime.Jit {
         private MSA.Expression/*!*/ EmitArrayLiteral(ArrayConstructor/*!*/ node, out JT type) {
             var items = node.Arguments.Expressions;
             if (items.Length > MaxArrayLiteral) { throw Bail("array literal of " + items.Length); }
+            if (HasSplattedItem(node)) { return EmitSplattingArrayLiteral(node, out type); }
             var values = new List<MSA.Expression>(items.Length);
             foreach (var item in items) {
                 JT t;
@@ -1551,6 +1552,42 @@ namespace IronRuby.Runtime.Jit {
             }
             type = JT.Obj;
             return IronRuby.Compiler.Methods.MakeArrayOpCall(values);
+        }
+
+        // IR_JIT_SPLAT_LITERAL=0 turns EmitSplattingArrayLiteral off
+        internal static readonly bool SplatLiterals = Environment.GetEnvironmentVariable("IR_JIT_SPLAT_LITERAL") != "0";
+
+        /// <summary>An Array literal with a `*x' among its items, which EmitSplattingArrayLiteral takes.</summary>
+        internal static bool HasSplattedItem(ArrayConstructor/*!*/ node) {
+            foreach (var item in node.Arguments.Expressions) {
+                if (item is SplattedArgument) { return true; }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// `[*a, x]', `[constant, *requireds, rest, *posts]' (prism's child_nodes), `[:mlhs, *inner]': the items left to right
+        /// into a new Array (JitRuntime.NewArrayOfCapacity, ArrayAppend), a splatted item's elements appended where it stands
+        /// (JitRuntime.SplatAppend). An Array of any class gives its elements as it is: CRuby's splat calls no to_a for a
+        /// T_ARRAY (rb_check_to_array). Anything else - nil, whose to_a may have been redefined, and any object, whose to_a is
+        /// Ruby code - deopts, while the new Array is still nobody's. Keyword splats (`**h') are not Array items here.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitSplattingArrayLiteral(ArrayConstructor/*!*/ node, out JT type) {
+            if (!SplatLiterals) { throw Bail("array literal with a splat"); }
+            var items = node.Arguments.Expressions;
+            var list = Ast.Variable(typeof(RubyArray), "#list");
+            var parts = new List<MSA.Expression> { Ast.Assign(list, Ast.Call(JitRuntime.M("NewArrayOfCapacity"), Ast.Constant(items.Length))) };
+            foreach (var item in items) {
+                var splat = item as SplattedArgument;
+                JT t;
+                var value = Emit((splat != null) ? splat.Argument : item, out t);
+                if (t == JT.None || t == JT.Never) { throw Bail("array literal item that jumps away"); }
+                parts.Add(Ast.Call(JitRuntime.M((splat != null) ? "SplatAppend" : "ArrayAppend"), list, Coerce(value, t, JT.Obj)));
+            }
+            _canDeopt = true;
+            parts.Add(list);
+            type = JT.Obj;
+            return Ast.Block(typeof(object), new[] { list }, parts);
         }
 
         /// <summary>
@@ -1591,10 +1628,10 @@ namespace IronRuby.Runtime.Jit {
         /// EmittedValue, so a local keeps its type and an instance variable write its effect and its deopt on a frozen
         /// self, exactly as the same writes spelled as statements. Only locals of the method and instance variables as
         /// targets, no `*rest' and no nested target, and two or more values, none splatted (IsListAssignment): a single
-        /// value is destructured by to_ary, which would be Ruby code run from the typed body, or a deopt after the effect
-        /// that computed it. The value of the expression, an Array of the right-hand values, is made only where it is used.
+        /// value is destructured (EmitDestructuringAssignment). The value of the expression, an Array of the right-hand values, is made only where it is used.
         /// </summary>
         private MSA.Expression/*!*/ EmitParallelAssignment(ParallelAssignmentExpression/*!*/ node, out JT type) {
+            if (IsDestructuringAssignment(node, _scopeDepth)) { return EmitDestructuringAssignment(node, out type); }
             if (!IsListAssignment(node, _scopeDepth)) { throw Bail("parallel assignment"); }
             var lefts = node.Left.LeftValues;
             var rights = node.Right;
@@ -1626,17 +1663,60 @@ namespace IronRuby.Runtime.Jit {
             return Ast.Block(typeof(object), temps, parts);
         }
 
+        // IR_JIT_DESTRUCTURE=0 turns EmitDestructuringAssignment off
+        internal static readonly bool Destructuring = Environment.GetEnvironmentVariable("IR_JIT_DESTRUCTURE") != "0";
+
+        /// <summary>`a, b = v': one value, not splatted, into the targets IsListAssignment takes.</summary>
+        internal static bool IsDestructuringAssignment(ParallelAssignmentExpression/*!*/ node, int scopeDepth) {
+            return Destructuring && node.Right.Length == 1 && !(node.Right[0] is SplattedArgument) && HasPlainTargets(node, scopeDepth);
+        }
+
+        /// <summary>
+        /// `a, b = v', `errno, cred = data', `@x, @y = pair' (JitRuntime.DestructuredArray): an Array - of any class: CRuby
+        /// takes a T_ARRAY as it is, calling no to_ary (rb_check_array_type) - gives its elements to the targets left to
+        /// right, nil past its end, each written as `target = value' writes it (EmitAssignment). Any other value (nil, an
+        /// object with a to_ary, which is Ruby code) deopts, after v is evaluated and before any target is written; a deopt
+        /// there, like any, only before an effect. The value of the expression is v.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitDestructuringAssignment(ParallelAssignmentExpression/*!*/ node, out JT type) {
+            var lefts = node.Left.LeftValues;
+            JT t;
+            var v = Emit(node.Right[0], out t);
+            if (t == JT.None || t == JT.Never) { throw Bail("parallel assignment of a value that jumps away"); }
+            var value = Ast.Variable(typeof(object), "#masgn");
+            var list = Ast.Variable(typeof(RubyArray), "#masgnArray");
+            var parts = new List<MSA.Expression> {
+                Ast.Assign(value, Coerce(v, t, JT.Obj)),
+                Ast.Assign(list, Ast.Call(JitRuntime.M("DestructuredArray"), value)),
+            };
+            _canDeopt = true;
+            for (int i = 0; i < lefts.Length; i++) {
+                var element = new EmittedValue(Ast.Call(JitRuntime.M("ElementOrNil"), list, Ast.Constant(i)), JT.Obj);
+                JT ignored;
+                parts.Add(Emit(new SimpleAssignmentExpression(lefts[i], element, null, node.Location), out ignored));
+            }
+            parts.Add(value);
+            type = JT.Obj;
+            return Ast.Block(typeof(object), new[] { value, list }, parts);
+        }
+
         /// <summary>The parallel assignments EmitParallelAssignment takes (JitScreen walks the same).</summary>
         internal static bool IsListAssignment(ParallelAssignmentExpression/*!*/ node, int scopeDepth) {
+            if (node.Right.Length < 2) { return false; }
+            foreach (var value in node.Right) {
+                if (value is SplattedArgument) { return false; }
+            }
+            return HasPlainTargets(node, scopeDepth);
+        }
+
+        // locals of the method and instance variables, with no `*rest' and nothing nested
+        private static bool HasPlainTargets(ParallelAssignmentExpression/*!*/ node, int scopeDepth) {
             var left = node.Left;
-            if (left.HasUnsplattedValue || node.Right.Length < 2) { return false; }
+            if (left.HasUnsplattedValue) { return false; }
             foreach (var target in left.LeftValues) {
                 if (target is InstanceVariable) { continue; }
                 var local = target as LocalVariable;
                 if (local == null || local.DefinitionLexicalDepth != scopeDepth) { return false; }
-            }
-            foreach (var value in node.Right) {
-                if (value is SplattedArgument) { return false; }
             }
             return true;
         }
@@ -2744,6 +2824,52 @@ namespace IronRuby.Runtime.Jit {
         internal static readonly bool SinkBoxedBooleans = Environment.GetEnvironmentVariable("IR_JIT_SINK_BOXED") != "0";
         internal static readonly bool ScreenRefusesCall = Environment.GetEnvironmentVariable("IR_JIT_SCREEN_CALL") != "0";
 
+        // IR_JIT_RANGE_SLICE=0 turns EmitRangeSlice off
+        internal static readonly bool RangeSlices = Environment.GetEnvironmentVariable("IR_JIT_RANGE_SLICE") != "0";
+
+        /// <summary>`x[a..b]', `x[a...b]': one argument, a range literal with both ends, no block.</summary>
+        internal static bool IsRangeSlice(MethodCall/*!*/ node) {
+            if (!RangeSlices || node.Target == null || node.MethodName != "[]" || node.Block != null) { return false; }
+            var args = node.Arguments;
+            if (args == null || args.Expressions.Length != 1) { return false; }
+            var range = args.Expressions[0] as RangeExpression;
+            return range != null && range.GetType() == typeof(RangeExpression) && range.Begin != null && range.End != null &&
+                !IsNilLiteral(range.Begin) && !IsNilLiteral(range.End);
+        }
+
+        private static bool IsNilLiteral(RExpr/*!*/ node) {
+            var literal = node as Literal;
+            return literal != null && literal.Value == null;
+        }
+
+        /// <summary>
+        /// `s[a..b]', `ary[a...b]' with Integer ends (`ref[0..6]', `@path[1..-1]', `@buffer[@position...length]'): String#[] or
+        /// Array#[] of a Range, without the Range (JitRuntime.RangeSlice). The receiver must be a String or an Array whose
+        /// class is String or Array itself, under the library method, as StringIndex and IndexInt take theirs; the ends become
+        /// a start and a length as CRuby's rb_range_component_beg_len makes them, a start outside the receiver giving nil.
+        /// Any other receiver deopts. An instance variable end is typed by what it held when the body was compiled (NumericIVar,
+        /// a guarded read); ends the body does not hold as Integers are the generic call's.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitRangeSlice(MethodCall/*!*/ node, out JT type) {
+            if (!_refinements.IsEmpty) { throw Bail("[] of a range with refinements active"); }
+            var range = (RangeExpression)node.Arguments.Expressions[0];
+            JT rt;
+            var recv = Emit(node.Target, out rt);
+            if (rt != JT.Obj) { throw Bail("[] of a range on a " + rt); }
+            JT bt, et;
+            var begin = NumericIVar(range.Begin, Emit(range.Begin, out bt), ref bt);
+            var end = NumericIVar(range.End, Emit(range.End, out et), ref et);
+            if (!IsInteger(bt) || !IsInteger(et)) { throw Bail("[] of a range of " + bt + " and " + et); }
+            var stringClass = KindClass(JitRuntime.KindString);
+            bool strings = IsPlainLibraryMethod(stringClass, "[]") && IsPublic(stringClass, "[]");
+            bool arrays = IsPlainLibraryMethod(ArrayClass, "[]") && IsPublic(ArrayClass, "[]");
+            if (!strings && !arrays) { throw Bail("[] is neither String's nor Array's library method"); }
+            _canDeopt = true;
+            type = JT.Obj;
+            return Ast.Call(JitRuntime.M("RangeSlice"), recv, Ast.Convert(begin, typeof(long)), Ast.Convert(end, typeof(long)),
+                Ast.Constant(range.IsExclusive), Ast.Constant(strings), Ast.Constant(arrays));
+        }
+
         // IR_JIT_DEFINED_IVAR=0 turns EmitDefinedInstanceVariable off
         internal static readonly bool DefinedInstanceVariables = Environment.GetEnvironmentVariable("IR_JIT_DEFINED_IVAR") != "0";
 
@@ -2905,6 +3031,9 @@ namespace IronRuby.Runtime.Jit {
             // `x.is_a?(C)', `kind_of?', `instance_of?' (EmitTypeTest)
             if (IsTypeTest(node)) { return EmitTypeTest(node, out type); }
             if (_loop != null && IsModuleCaseCompare(node)) { return EmitModuleCaseCompare(node, out type); }
+
+            // `s[a..b]', `ary[a...b]' (EmitRangeSlice)
+            if (IsRangeSlice(node)) { return EmitRangeSlice(node, out type); }
 
             // `C === x' (EmitModuleCaseEquality)
             if (IsModuleCaseEquality(node)) { return EmitModuleCaseEquality(node, out type); }
@@ -4496,7 +4625,7 @@ namespace IronRuby.Runtime.Jit {
             // `a, b = x, y' into locals and instance variables (JitCompiler.EmitParallelAssignment)
             var parallel = node as ParallelAssignmentExpression;
             if (parallel != null) {
-                if (!JitCompiler.IsListAssignment(parallel, _scopeDepth) || _inKeywordDefault) { return No(node); }
+                if (!(JitCompiler.IsListAssignment(parallel, _scopeDepth) || JitCompiler.IsDestructuringAssignment(parallel, _scopeDepth)) || _inKeywordDefault) { return No(node); }
                 foreach (var value in parallel.Right) {
                     if (!Walk(value)) { return false; }
                 }
@@ -4523,6 +4652,12 @@ namespace IronRuby.Runtime.Jit {
                 var items = arrayLiteral.Arguments.Expressions;
                 if (items.Length > JitCompiler.MaxArrayLiteral) { return No(node); }
                 foreach (var item in items) {
+                    // `[*a, x]' (JitCompiler.EmitSplattingArrayLiteral): the splatted value is any object
+                    var splat = item as SplattedArgument;
+                    if (splat != null && JitCompiler.SplatLiterals) {
+                        if (!Walk(splat.Argument)) { return false; }
+                        continue;
+                    }
                     if (!Walk(item)) { return false; }
                 }
                 return true;
@@ -4670,6 +4805,12 @@ namespace IronRuby.Runtime.Jit {
             if (JitCompiler.IsRaiseCall(node)) { return true; }
             var args = node.Arguments;
             int argc = (args == null) ? 0 : args.Expressions.Length;
+
+            if (JitCompiler.IsRangeSlice(node)) {
+                // `s[a..b]' (JitCompiler.EmitRangeSlice): the ends are Integers or the body bails
+                var sliceRange = (RangeExpression)args.Expressions[0];
+                return Walk(node.Target) && WalkOperand(sliceRange.Begin) && WalkOperand(sliceRange.End);
+            }
 
             if (node.Target != null && ((node.MethodName == "[]" && argc == 1) || JitCompiler.IsHashQuery(node.MethodName, argc))) {
                 if (!Walk(node.Target)) { return false; }

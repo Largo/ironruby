@@ -1851,6 +1851,32 @@ namespace IronRuby.Runtime.Jit {
             return !finder.Refused;
         }
 
+        // IR_PASSED_BLOCK_PARAMS=0: the frame's test takes only what the JIT's does (mandatory parameters)
+        private static readonly bool _passedBlockAnyParameters = Environment.GetEnvironmentVariable("IR_PASSED_BLOCK_PARAMS") != "0";
+
+        /// <summary>
+        /// BlockParameterOnlyPassed for the frame (MethodDefinition's PassedBlock, RubyOps.EnterLightMethodPassingBlock): the
+        /// block parameter is only passed on, or not used at all, whatever else the parameter list has. The JIT's test takes only
+        /// mandatory parameters, which its typed bodies need; the frame's handling of the block does not depend on them, and with
+        /// optional, rest or keyword parameters (lowered onto optional and rest ones, and taken apart in the body) a literal block
+        /// given to `def sum(init = 0, &amp;block) = __array_sum__(init, &amp;block)' or `def m(x = nil, &amp;b)' was converted as
+        /// a frame that names it, which may keep it: never reusable, about 300 bytes a call. A default that reads the block
+        /// parameter (`def m(x = b, &amp;b)'), yields or calls super refuses it, as the body does.
+        /// </summary>
+        internal static bool BlockParameterOnlyPassedByFrame(MethodDeclaration/*!*/ ast) {
+            var ps = ast.Parameters;
+            if (!_passedBlockAnyParameters) {
+                return BlockParameterOnlyPassed(ast);
+            }
+            if (ps.Block == null || ast.Body == null) { return false; }
+            var finder = new BlockPassFinder(ps.Block);
+            foreach (var optional in ps.Optional) {
+                optional.Right.Walk(finder);
+            }
+            ast.Body.Walk(finder);
+            return !finder.Refused;
+        }
+
         private sealed class BlockPassFinder : Walker {
             private readonly string/*!*/ _name;
             private readonly int _depth;

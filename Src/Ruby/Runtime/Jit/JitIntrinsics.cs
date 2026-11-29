@@ -819,6 +819,54 @@ namespace IronRuby.Runtime.Jit {
             throw Deopt();
         }
 
+        /// <summary>
+        /// `s[b..e]', `a[b...e]' (JitCompiler.EmitRangeSlice): String#[] and Array#[] of a Range of Integers, for a String or
+        /// an Array whose class is String or Array itself (<paramref name="strings"/>, <paramref name="arrays"/>: the library
+        /// methods). A String is sliced by characters, as StringIndex reads one; an Array gives a new Array of the elements.
+        /// A start outside the receiver is nil. Anything else deopts - also a String whose bytes are no characters and an Array
+        /// another thread shrinks while it is copied: nothing but a deopt leaves this helper.
+        /// </summary>
+        public static object RangeSlice(object recv, long begin, long end, bool exclusive, bool strings, bool arrays) {
+            if (recv != null) {
+                Type t = recv.GetType();
+                try {
+                    if (t == typeof(MutableString) && strings) {
+                        var self = ((MutableString)recv).PrepareForCharacterRead();
+                        int length = self.KnowsCharIndexIsClrIndex ? self.GetCharCount() : self.GetCharacterCount();
+                        int start, count;
+                        if (!RangeStartLength(begin, end, exclusive, length, out start, out count)) { return null; }
+                        self.ToClrRange(ref start, ref count);
+                        return self.GetSlice(start, count);
+                    }
+                    if (t == typeof(RubyArray) && arrays) {
+                        var array = (RubyArray)recv;
+                        int start, count;
+                        if (!RangeStartLength(begin, end, exclusive, array.Count, out start, out count)) { return null; }
+                        return new RubyArray(array, start, count);
+                    }
+                } catch (Exception e) when (!(e is JitDeoptException)) {
+                }
+            }
+            throw Deopt();
+        }
+
+        // rb_range_component_beg_len with err 0 (String#[], Array#[]): false for a start outside [0, length]
+        private static bool RangeStartLength(long begin, long end, bool exclusive, int length, out int start, out int count) {
+            start = count = 0;
+            if (begin < 0) {
+                begin += length;
+                if (begin < 0) { return false; }
+            }
+            if (begin > length) { return false; }
+            if (end < 0) { end += length; }
+            if (!exclusive && end < Int64.MaxValue) { end++; }
+            if (end > length) { end = length; }
+            long n = end - begin;
+            start = (int)begin;
+            count = (n < 0) ? 0 : (int)n;
+            return true;
+        }
+
         /// <summary>Array#empty?, Hash#empty?, and String#empty? of a String whose class is String itself; anything else deopts.</summary>
         public static bool IsEmptyOrString(object recv, bool arrays, bool hashes) {
             if (recv != null && recv.GetType() == typeof(MutableString)) { return ((MutableString)recv).IsEmpty; }
