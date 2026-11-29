@@ -2258,6 +2258,97 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   language in full: 2935 examples, the one known error (send_spec's `into`/`to`). IronRuby.Tests in full on Debug: PASSED.
 
 - **perf/jitdefined (2026-11-29, census and timed, gated 2026-11-29 (round 12's gate entry)) - `defined?(@x)` in the method JIT's typed body** (the
+
+- **perf/jitsplatlit (2026-11-29, census and timed, not gated) - `[*a, x]` Array literals in the method JIT's typed
+  body** (the census's SplattedArgument: 42 methods refused by it alone; switch `IR_JIT_SPLAT_LITERAL`). Built on
+  perf/jitslice 7e258de.
+  - **Choosing it.** The splats left are nearly all in Array literals: `[*@fixed, Type::Builtin::VARARGS]`,
+    `[:mlhs, *inner]` and prism's node `child_nodes`, `[*arguments]` and `[constant, *requireds, rest, *posts]`.
+    Splats in call arguments are perf/lsite's area and stay out.
+  - **What.** `JitCompiler.EmitSplattingArrayLiteral`: the items left to right into a new Array
+    (`NewArrayOfCapacity`, `ArrayAppend`), a splatted item's elements appended where it stands (`SplatAppend`).
+    CRuby's splat takes a T_ARRAY as it is, calling no to_a (rb_check_to_array), so an Array of any class gives its
+    elements without calling a subclass's or a singleton to_a. Anything else deopts while the new Array is still
+    nobody's: nil, a Hash, a Range, a Struct, an object with to_a, a String, which has none. (CRuby does not call a
+    redefined NilClass#to_a for `[*nil]`; the generic body decides that, as before.) An Array changed by another
+    thread under the copy deopts too. The three helpers are on the sinking allow-list.
+  - **Census** (Src/StdLib, Util/bench, AWFY, against 7e258de): 40 methods up (2 never -> compiles, 38 never -> maybe,
+    37 of them behind a call, mostly an attribute reader such as prism's `arguments`), none down.
+  - **app-shapes, traced:** specialized 124 -> 124, declined 29 -> 29 (prism_walk does not go through child_nodes).
+  - **Clock** (ab.rb -r 5, `Util/bench/splatlit-shapes.rb`, ns, off -> new, CRuby): `[*a]` 96.2 -> 83.8 (72.1),
+    `[*a, :x]` 98.9 -> 88.6 (151.4), `[c, *req, rest, *posts]` 150.8 -> 142.3 (217.9, overlapping).
+  - **Checks.** `Util/jit-splatlit-matrix.rb` (new, 21 rows): one splat, a splat and an item, the child_nodes shape,
+    an instance-variable splat; empty Arrays; the result new and unfrozen; an Array subclass with its own to_a; a
+    singleton to_a; nil, a Hash, a Range, a String, a Struct, an Integer, an Enumerator, an object with to_a and one
+    with only to_ary; the order of evaluation with a splat of nil; NilClass#to_a redefined, then restored. It prints
+    CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off.
+    splat-pass, jit-masgn, jit, jit-calls, jit-const, jit-objops and hot-shapes in the same five modes: CRuby's
+    output on both builds (40 runs with jit-splatlit). ruby/spec language/array and core/array/constructor: no
+    failures on either build. IronRuby.Tests (Debug), all 1,441: PASSED.
+
+- **perf/jitslice (2026-11-29, census and timed, not gated) - `s[a..b]` and `ary[a...b]` in the method JIT's typed body**
+  (the census's RangeExpression: 47 first refusals, 32 alone; switch `IR_JIT_RANGE_SLICE`). Built on perf/jitmasgn1
+  530202d.
+  - **Choosing it.** After parallel assignment, the refusals keeping the most methods out alone are interpolation
+    (45, nearly all a part that is a call: deliberate), splatted arguments (42), constants the census cannot
+    resolve (40) and ranges (32). The ranges are almost all slices: `ref[0..6]`, `@path[1..-1]`,
+    `@buffer[@position...length]`.
+  - **What.** `JitCompiler.EmitRangeSlice`: `x[a..b]` / `x[a...b]` with both ends present compiles without a Range to
+    `JitRuntime.RangeSlice`. A String of class String is sliced by characters, as StringIndex reads one (an
+    ASCII-incompatible encoding too); an Array of class Array gives a new Array. This holds while String#[] and
+    Array#[] are the library methods (IsPlainLibraryMethod, as for StringIndex and IndexInt). Start and length come
+    from the ends as CRuby's rb_range_component_beg_len makes them (err 0): a start outside [0, length] is nil, an
+    end past the length is clamped, a negative end counts from the end. Any other receiver (nil, a Hash, a
+    subclass, an Integer) deopts, as do a String whose bytes are no characters and an Array shrunk by another
+    thread mid-copy. The ends must be Integers in the body; an instance variable end is typed by its profile
+    (NumericIVar), and a Bignum or Float end is the generic call's. Not where a refinement is active.
+  - **Census** (Src/StdLib, Util/bench, AWFY, against 530202d): 25 methods up (9 never -> compiles, 16 never ->
+    maybe), none down. RangeExpression as the first refusal: 47 -> 10.
+  - **app-shapes, traced:** specialized 124 -> 124, declined 29 -> 29.
+  - **Clock** (ab.rb -r 5, `Util/bench/slice-shapes.rb`, ns, off -> new, CRuby): a String's tail `s[1..-1]` 116.1 ->
+    92.0 (113.0), an Array's head `a[0...3]` 108.6 -> 90.5 (92.6), `@buf[@pos...@lim]` 128.3 -> 96.6 (205.6).
+  - **Checks.** `Util/jit-slice-matrix.rb` (new, 31 rows): heads, tails and windows; ends at, past and before both
+    ends of the receiver, inclusive and exclusive; Arrays and empty receivers; multi-byte, binary, broken UTF-8
+    and UTF-16LE Strings; a frozen source; the result unfrozen and independent; instance-variable ends turning
+    Float, nil, Bignum and negative; huge, Bignum and Float ends; nil, a Hash and an Integer receiver; String and
+    Array subclasses, with and without their own []; a singleton []; String#[] and Array#[] redefined, then
+    restored; refined. It prints CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls,
+    IR_LIGHT_FRAMES=0 and the switch off. jit-aref, jit-strop, jit, jit-calls, jit-const, jit-objops and hot-shapes
+    in the same five modes: CRuby's output on both builds (40 runs with jit-slice). ruby/spec core/string
+    element_reference and slice, core/array element_reference and slice: no failures on either build.
+    IronRuby.Tests (Debug), all 1,441: PASSED.
+
+- **perf/jitmasgn1 (2026-11-29, census and timed, not gated) - `a, b = v` of an Array in the method JIT's typed body**
+  (the census's ParallelAssignmentExpression: 367 first refusals, 67 alone; switch `IR_JIT_DESTRUCTURE`). Built on
+  perf/jitdefined 67ac8ea.
+  - **Choosing it.** Of the refusals that keep the most methods out on their own, StringLiteral (82) and
+    RegularExpression (71) are deliberate (a String literal argument; $~). Next comes parallel assignment (67), whose
+    two-value form `a, b = x, y` perf/jitmasgn took. The 67 are nearly all one value destructured: `errno, cred =
+    data`, `gem_name, gem_version = args`, `@byte_pointer, @line_index = @mark_pointer`, `x, y = some_call(...)`.
+  - **What.** `JitCompiler.EmitDestructuringAssignment`: v is evaluated, then `JitRuntime.DestructuredArray` takes an
+    Array of any class as it is. CRuby's rb_check_array_type takes a T_ARRAY without calling to_ary, so an Array
+    subclass's or a singleton to_ary is not called. Anything else deopts, before any target is written: nil, and an
+    object whose to_ary would be Ruby code, are the generic body's. Each target is then written as `target = value`
+    writes it, from `ElementOrNil` (nil past the end, also past an end another thread just moved). The value of the
+    expression is v. Same targets as the list form: locals of the method and instance variables, no `*rest`,
+    nothing nested. Both helpers are on the sinking allow-list.
+  - **Census** (Src/StdLib, Util/bench, AWFY, against 67ac8ea): 23 methods up (5 never -> compiles, 18 never ->
+    maybe, 16 of them behind a call), none down.
+  - **Left as declines.** A typed body still cannot write an element, an object, into a local the profile typed as
+    an Integer (`x, y = [y, x]` with Integer parameters), nor add two such objects (`x, y = pair; x + y`). Those
+    methods pass the screen and are declined, as `x = @h[k]; x + y` already is.
+  - **app-shapes, traced:** specialized 124 -> 124, declined 29 -> 29.
+  - **Clock** (ab.rb -r 5, `Util/bench/jit-masgn-shapes.rb`, ns, off -> new, CRuby): destructure into locals 76.0 ->
+    65.8 (43.7), into instance variables 67.8 -> 64.0 (39.8, overlapping); seq, the control, overlaps.
+  - **Checks.** `Util/jit-masgn-matrix.rb`'s new destructuring section (18 rows): lengths 0 to 3; nil, a String, a
+    Hash; an object with to_ary; an Array subclass and an Array with a singleton to_ary (not called); typed sums
+    with a Bignum and Floats; instance variables and a frozen self; the value; a trailing comma; a swap through a
+    literal; an effect then nil or a to_ary object. It prints CRuby's output with the JIT on, -X:NoJIT -X:NoOSR,
+    -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off. jit, jit-calls, jit-const, jit-objops, hot-shapes and
+    jit-defined in the same five modes: CRuby's output on both builds (35 runs with jit-masgn). ruby/spec
+    language/variables: 119 examples, no failures on either build. IronRuby.Tests (Debug), all 1,441: PASSED.
+
+- **perf/jitdefined (2026-11-29, census and timed, not gated) - `defined?(@x)` in the method JIT's typed body** (the
   census's `IsDefinedExpression`: 118 methods refused, 36 by it alone, nearly all `defined?(@ivar)`; switch
   `IR_JIT_DEFINED_IVAR`). Built on perf/jitcaseeq da02d10 (happy-gauss 50b2427 merged).
   - **First, the screen refusals passed over.** `@x ||= v` (296 first refusals, 44 alone) is already compiled. The
