@@ -1259,11 +1259,17 @@ namespace IronRuby.Aot {
                 Expression.Constant(ps.Unsplat != null ? ((LocalVariable)ps.Unsplat).Name : null, typeof(string)),
                 Expression.Constant(ps.Block?.Name, typeof(string)),
                 SerializeSignature(ps.Signature));
+            // A def with a loop is compiled from its source at run time where OSR is on (RubyMethodBody.Compile): this
+            // compilation has none of the loops' OSR sites, which hold runtime objects. Its compiled body still serves
+            // -X:NoOSR, and a file edited since this compilation, whose defs are not parsed from it.
+            bool hasLoops = WhileFinder.HasLoop(ast);
+            if (hasLoops) Count("method bodies with a loop, compiled from source where OSR is on");
             return Expression.Call(typeof(PrecompiledCode).GetMethod("CreateMethodBody",
-                    new[] { typeof(MethodDefinition), typeof(string), typeof(RubyEncoding), typeof(Func<RubyScope, RubyModule, Delegate>), typeof(string), typeof(string) }),
+                    new[] { typeof(MethodDefinition), typeof(string), typeof(RubyEncoding), typeof(Func<RubyScope, RubyModule, Delegate>), typeof(string), typeof(string), typeof(bool) }),
                 header, StringExpression(body.Document?.FileName),
                 ConstantField(AotHost.GetEncoding(body), typeof(RubyEncoding)), factory,
-                Expression.Constant(JitSource(body, ast), typeof(string)), Expression.Constant(label, typeof(string)));
+                Expression.Constant(JitSource(body, ast), typeof(string)), Expression.Constant(label, typeof(string)),
+                Expression.Constant(hasLoops));
         }
 
         /// <summary>
@@ -1454,6 +1460,29 @@ namespace IronRuby.Aot {
                 }
                 if (node.Block is BlockDefinition block) block.Walk(this);
                 return true;
+            }
+        }
+
+        // a `while' or `until' loop in a def's body or in a block in it, not in a nested def (see SerializeMethodBody)
+        private sealed class WhileFinder : Walker {
+            public bool Found;
+
+            public static bool HasLoop(MethodDefinition def) {
+                var finder = new WhileFinder();
+                def.Body.Walk(finder);
+                return finder.Found;
+            }
+
+            public override bool Enter(WhileLoopExpression node) {
+                Found = true;
+                return false;
+            }
+
+            public override bool Enter(MethodDefinition node) => false;
+
+            public override bool Enter(MethodCall node) {
+                if (node.Block is BlockDefinition block) block.Walk(this);
+                return !Found;
             }
         }
 
