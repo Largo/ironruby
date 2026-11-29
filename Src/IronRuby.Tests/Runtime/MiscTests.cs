@@ -10491,5 +10491,30 @@ false
 true
 ");
         }
+
+        /// <summary>
+        /// Process.clock_getres takes the :hertz unit, the clock's ticks per second as a Float, and clock_gettime does not (MRI's
+        /// clock_getres and timetick2dblnum_reciprocal; CRuby's TestProcess#test_clock_getres_TIMES_BASED_CLOCK_MONOTONIC).
+        /// </summary>
+        public void Process_ClockGetresHertz1() {
+            TestOutput(@"
+require 'ruby4'
+[:GETTIMEOFDAY_BASED_CLOCK_REALTIME, :TIME_BASED_CLOCK_REALTIME, :GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID,
+ :TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID, :CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID, :TIMES_BASED_CLOCK_MONOTONIC].each do |c|
+  p [c, Process.clock_getres(c, :hertz)]
+end
+p Process.clock_getres(Process::CLOCK_MONOTONIC, :hertz).class
+p((Process.clock_gettime(Process::CLOCK_MONOTONIC, :hertz) rescue $!))
+", @"
+[:GETTIMEOFDAY_BASED_CLOCK_REALTIME, 1000000.0]
+[:TIME_BASED_CLOCK_REALTIME, 1.0]
+[:GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID, 1000000.0]
+[:TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID, 100.0]
+[:CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID, 1000000.0]
+[:TIMES_BASED_CLOCK_MONOTONIC, 100.0]
+Float
+#<ArgumentError: unexpected unit: hertz>
+");
+        }
     }
 }

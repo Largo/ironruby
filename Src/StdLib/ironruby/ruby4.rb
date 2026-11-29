@@ -8855,6 +8855,9 @@ module Process
       when :millisecond then (seconds * 1_000).to_i
       when :microsecond then (seconds * 1_000_000).to_i
       when :nanosecond then (seconds * 1_000_000_000).to_i
+      # clock_getres alone takes :hertz, the ticks per second (timetick2dblnum_reciprocal); every
+      # resolution here is one over a whole number of ticks
+      when :hertz then (1.0 / seconds).round.to_f
       when nil then seconds
       else ::Kernel.raise(::ArgumentError, "unexpected unit: #{unit}")
       end
