@@ -277,7 +277,9 @@ namespace IronRuby.Runtime {
                     throw ReadOnlyError(name);
 
                 case GlobalVariableId.CommandLineProgramPath:
-                    context.CommandLineProgramPath = context.CastToString(value);
+                    // MRI's set_arg0 keeps a frozen copy (rb_str_new_frozen): the string itself if it is frozen
+                    MutableString programPath = context.CastToString(value);
+                    context.CommandLineProgramPath = programPath.IsFrozen ? programPath : programPath.Clone().Freeze();
                     SetProcessTitle(context.CommandLineProgramPath.ToByteArray());
                     return;
                 

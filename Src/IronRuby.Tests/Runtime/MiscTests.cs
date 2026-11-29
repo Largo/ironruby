@@ -10470,5 +10470,26 @@ nil
 127
 ");
         }
+
+        /// <summary>
+        /// $0 holds a frozen copy of what is assigned to it - the string itself if it is frozen - as MRI's set_arg0 does with
+        /// rb_str_new_frozen (CRuby's TestProcess#test_argv0_frozen).
+        /// </summary>
+        public void Globals_ProgramNameFrozen1() {
+            TestOutput(@"
+s = +""name""
+$0 = s
+p $0.frozen?, s.frozen?, $0.equal?(s), $0
+f = ""frozen"".freeze
+$0 = f
+p $0.equal?(f)
+", @"
+true
+false
+false
+""name""
+true
+");
+        }
     }
 }
