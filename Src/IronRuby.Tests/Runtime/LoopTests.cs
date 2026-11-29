@@ -354,6 +354,49 @@ TypeError
         }
 
         /// <summary>
+        /// IR_OSR_YIELD: a loop whose yield's value is its statement's - `break unless yield(e)', `v = yield(e)', the prelude's
+        /// take_while and drop_while - runs in its compiled copy once hot, and the rest of that statement is made on the yield's
+        /// value whichever code finishes the iteration: a Float the block answers, a `break' from the block.
+        /// </summary>
+        public void OsrYieldLoop2() {
+            TestOutput(@"
+require 'ruby4'
+class Z
+  def initialize(a) = (@a = a)
+  def tw
+    i = 0
+    while i < @a.size
+      break unless yield(@a[i])
+      i += 1
+    end
+    i
+  end
+  def mapv
+    i = 0
+    s = 0
+    while i < @a.size
+      v = yield(@a[i])
+      s += v
+      i += 1
+    end
+    s
+  end
+end
+z = Z.new((1..100).to_a)
+a = (1..100).to_a
+300.times { z.tw { true }; z.mapv { |x| x }; a.take_while { true } }
+p z.tw { |x| x < 40 }, z.mapv { |x| x == 50 ? 0.5 : x }, z.mapv { |x| break x if x == 30; x }
+p a.take_while { |x| x < 5 ? 0 : nil }, a.drop_while { |x| x < 98 }
+", @"
+39
+5000.5
+30
+[1, 2, 3, 4]
+[98, 99, 100]
+");
+        }
+
+        /// <summary>
         /// IR_OSR_YIELD (stage 3a of Docs/jit-resume-deopt.md): a `while' loop with a yield in its body runs in its compiled
         /// copy once hot, and what the generic loop does after the yield is kept - the block's `break' returns from the method,
         /// a raise leaves the loop's counter for the method's rescue, and a counter that outgrows Int32 in the statements
