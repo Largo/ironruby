@@ -11215,5 +11215,41 @@ true
 -4427700000
 ");
         }
+
+        /// <summary>
+        /// Time.new reads the year of a string as MRI's parse_int does, with a sign that counts among its "4 or more digits"
+        /// (+000 is year 0, "+00" too short) and a sign alone as no number at all (CRuby's TestTime#test_new_from_string).
+        /// </summary>
+        public void Time_NewStringSignedYear1() {
+            TestOutput(@"
+require 'ruby4'
+[""+00"", ""-00"", ""+2020-01-02 03:04:05"", ""-2020-01-02 03:04:05 UTC"", ""+12345-01-01 00:00:00"", ""-0001-01-01 00:00:00 UTC"",
+ ""+"", ""-"", ""+0000"", ""--2020"", ""+000"", ""+x"", ""-1"", ""-000 UTC"", ""+ 1"", ""x"", ""+-1"", ""-4427700000-01-01 00:00:00 UTC""].each do |s|
+  t = Time.new(s)
+  p [t.year, t.month]
+rescue ArgumentError => e
+  p e.message
+end
+", @"
+""year must be 4 or more digits: +00""
+""year must be 4 or more digits: -00""
+[2020, 1]
+[-2020, 1]
+[12345, 1]
+[-1, 1]
+""can't parse: \""+\""""
+""can't parse: \""-\""""
+[0, 1]
+""year must be 4 or more digits: -""
+[0, 1]
+""year must be 4 or more digits: +""
+""year must be 4 or more digits: -1""
+[0, 1]
+""year must be 4 or more digits: +""
+""can't parse: \""x\""""
+""year must be 4 or more digits: +""
+[-4427700000, 1]
+");
+        }
     }
 }

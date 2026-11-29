@@ -674,7 +674,8 @@ namespace IronRuby.Builtins {
             }
 
             string text = str.ConvertToString();
-            int year, month = 1, day = 1, hour = 0, minute = 0;
+            long year;
+            int month = 1, day = 1, hour = 0, minute = 0;
             ExactNum second = ExactNum.Zero;
             string fraction = null, zoneText = null;
             ParseTimeText(context, str, text, out year, ref month, ref day, ref hour, ref minute, ref second, ref fraction, ref zoneText);
@@ -711,22 +712,32 @@ namespace IronRuby.Builtins {
         /// MRI's time_init_parse: "YYYY[-MM[-DD[ HH:MM:SS[.fraction]]]] [zone]", with its messages
         /// for what is missing or malformed.
         /// </summary>
-        private static void ParseTimeText(RubyContext/*!*/ context, MutableString/*!*/ str, string/*!*/ text, out int year,
+        private static void ParseTimeText(RubyContext/*!*/ context, MutableString/*!*/ str, string/*!*/ text, out long year,
             ref int month, ref int day, ref int hour, ref int minute, ref ExactNum second, ref string fraction, ref string zoneText) {
 
             int pos = 0, end = text.Length;
+            // MRI's parse_int (rb_int_parse_cstr with a sign): the year may have a sign, which counts among its
+            // "4 or more digits" (+000 is year 0); nothing at all, or a sign alone, is not a number
+            int sign = (end > 0 && (text[0] == '+' || text[0] == '-')) ? 1 : 0;
             int digits = 0;
-            while (pos + digits < end && IsAsciiDigit(text[pos + digits])) {
+            while (sign + digits < end && IsAsciiDigit(text[sign + digits])) {
                 digits++;
             }
-            if (digits == 0) {
+            if (digits == 0 && (sign == 0 || end == 1)) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can't parse: {0}", context.Inspect(str).ToString()));
             }
-            if (digits < 4) {
-                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("year must be 4 or more digits: {0}", text.Substring(pos, digits)));
+            if (sign + digits < 4) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("year must be 4 or more digits: {0}", text.Substring(0, sign + digits)));
             }
-            year = ToInt32(BigInteger.Parse(text.Substring(pos, digits), CultureInfo.InvariantCulture));
-            pos += digits;
+            BigInteger parsedYear = BigInteger.Parse(text.Substring(sign, digits), CultureInfo.InvariantCulture);
+            if (sign == 1 && text[0] == '-') {
+                parsedYear = -parsedYear;
+            }
+            if (parsedYear > Int64.MaxValue || parsedYear < Int64.MinValue) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
+            }
+            year = (long)parsedYear;
+            pos = sign + digits;
             bool hasTime = false;
 
             if (pos < end && text[pos] == '-') {

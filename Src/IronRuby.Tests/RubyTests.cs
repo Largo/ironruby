@@ -1079,6 +1079,7 @@ namespace IronRuby.Tests {
                 Regexp_RepeatRangeLimits1,
                 Regexp_UndefinedBackreference1,
                 Time_YearBeyondInt1,
+                Time_NewStringSignedYear1,
                 IoConsole_WinsizeOffTerminal1,
                 Ripper_Filter1,
                 Require_ExtensionByLibraryName1,
