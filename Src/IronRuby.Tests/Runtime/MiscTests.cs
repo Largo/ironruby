@@ -11051,5 +11051,31 @@ end
 ""undefined method 'nonexistent_xyz'""
 ");
         }
+
+        /// <summary>
+        /// A "C" record around a struct (or a link to one) relabels it with its class, which must have as many members, as
+        /// MRI's r_object does for TYPE_UCLASS: "struct W not compatible (struct size differs)"; a struct of the right size is
+        /// the relabelled one (CRuby's TestMarshal#test_user_class_struct_size).
+        /// </summary>
+        public void Marshal_UserClassStructSize1() {
+            TestOutput(@"
+W = Struct.new(:a, :b, :c, :d, :e)
+N = Struct.new(:a)
+M = Struct.new(:x)
+wide = Marshal.dump(W.new(1, 2, 3, 4, 5)).byteslice(2..)
+narrow = Marshal.dump(N.new(6)).byteslice(2..)
+data = ""\x04\b[\b"".b + wide + narrow + ""C;\0@\a"".b
+begin; p Marshal.load(data); rescue TypeError => e; p e; end
+s = Marshal.dump(N.new(7)).byteslice(2..)
+begin; p Marshal.load(""\x04\bC:\x06W"".b + s); rescue TypeError => e; p e; end
+x = Marshal.load(""\x04\bC:\x06M"".b + s)
+p x, x.class
+", @"
+#<TypeError: struct W not compatible (struct size differs)>
+#<TypeError: struct W not compatible (struct size differs)>
+#<struct M x=7>
+M
+");
+        }
     }
 }
