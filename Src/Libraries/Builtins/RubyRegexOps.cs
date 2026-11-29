@@ -214,7 +214,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static void RequireUninitialized(RubyContext/*!*/ context, RubyRegex/*!*/ self) {
             if (context.IsObjectFrozen(self)) {
-                throw RubyExceptions.CreateObjectFrozenError(context, self);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(context, self));
             }
 
             if (self.IsInitialized) {

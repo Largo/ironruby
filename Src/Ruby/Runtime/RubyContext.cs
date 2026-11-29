@@ -3191,7 +3191,7 @@ namespace IronRuby.Runtime {
         private RubyInstanceData MutateInstanceVariables(object obj) {
             RubyInstanceData data;
             if (IsObjectFrozen(obj, out data)) {
-                throw RubyExceptions.CreateObjectFrozenError(this, obj);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(this, obj));
             }
 
             // Giving a chilled string literal an instance variable is a change a frozen string

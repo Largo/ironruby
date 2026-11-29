@@ -817,7 +817,7 @@ namespace IronRuby.Builtins {
             if (c < 0) {
                 // MRI's rb_str_concat checks the receiver first: a frozen string raises FrozenError whatever it is given
                 self.RequireNotFrozen();
-                throw RubyExceptions.CreateRangeError("{0} out of char range", c);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0} out of char range", c));
             }
 
             // #5855: appending a 0x80-0xff code point to a US-ASCII string widens the receiver
@@ -846,7 +846,7 @@ namespace IronRuby.Builtins {
         // range" there, where Integer#chr in those encodings says "invalid codepoint 0x100 in ASCII-8BIT".
         private static void RequireByteCode(MutableString/*!*/ self, uint c) {
             if (c > 0xff && (self.Encoding == RubyEncoding.Binary || self.Encoding == RubyEncoding.Ascii)) {
-                throw RubyExceptions.CreateRangeError("{0} out of char range", c);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0} out of char range", c));
             }
         }
 
@@ -863,9 +863,9 @@ namespace IronRuby.Builtins {
                 return self.Append(Integer.ToChr(self.Encoding, self.Encoding, (uint)c));
             }
             if (c >= -((BigInteger)1 << 62) && c < ((BigInteger)1 << 62)) {
-                throw RubyExceptions.CreateRangeError("{0} out of char range", c);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0} out of char range", c));
             }
-            throw RubyExceptions.CreateRangeError("bignum out of char range");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum out of char range"));
         }
 
         /// <summary>

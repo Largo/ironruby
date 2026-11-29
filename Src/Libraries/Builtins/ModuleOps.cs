@@ -886,9 +886,9 @@ namespace IronRuby.Builtins {
             }
             var cls = self as RubyClass;
             if (cls != null && cls.IsSingletonClass) {
-                throw RubyExceptions.CreateObjectFrozenError(self.Context, cls.SingletonClassOf);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(self.Context, cls.SingletonClassOf));
             }
-            throw RubyExceptions.CreateObjectFrozenError(self.Context, self);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(self.Context, self));
         }
 
         // thread-safe:

@@ -3,16 +3,28 @@
 #
 #   ruby Util/unkept-matrix.rb > cruby.txt; ./ir.sh Util/unkept-matrix.rb | diff cruby.txt -    (also IR_UNKEPT_LIB=0, -X:NoJIT)
 #
-# The frozen String's backtrace leaves out 'String#<<', which IronRuby shows and CRuby 4.0 does not (a difference older than
-# perf/unkept, with or without it).
-A = []; S = "abc"
-def bt(e) = e.backtrace.reject { |l| l.include?("in 'String#<<'") }.map { |l| l.sub(/^.*\//, '') }.first(6)
+# A FrozenError's backtrace leaves out the frame of the core method that raised it ('String#<<', 'Array#<<', 'Hash#[]='),
+# which IronRuby shows and CRuby 4.0 does not; and StringIO#readline's, which CRuby 4.0 names
+# 'IO::generic_readable#readline' and IronRuby 'StringIO#readline'. Both differences are older than perf/unkept.
+require "stringio"
+A = []; S = "abc"; SIO = StringIO.new(""); FA = [].freeze; FH = {}.freeze
+def bt(e)
+  lines = e.backtrace.reject { |l| l.include?("#readline'") }
+  lines = lines.drop(1) if e.is_a?(FrozenError) && lines.first =~ /in '(String|Array|Hash)#/
+  lines.map { |l| l.sub(/^.*\//, '') }.first(6)
+end
 def k_fetch = A.fetch(1)
 def k_arity = k_fetch(1)
 def k_coerce = 1 + nil
 def k_frozen = "x".freeze << "y"
 def k_strset = (S[10, 1] = "z")
-KINDS = %i[k_fetch k_arity k_coerce k_frozen k_strset]
+def k_zdiv = 1 / 0
+def k_zmod = 1 % 0
+def k_eof = SIO.readline
+def k_farr = FA << 1
+def k_fhash = FH[1] = 2
+def k_range = 300.chr
+KINDS = %i[k_fetch k_arity k_coerce k_frozen k_strset k_zdiv k_zmod k_eof k_farr k_fhash k_range]
 def deep3(m) = deep2(m)
 def deep2(m) = deep1(m)
 def deep1(m) = send(m)

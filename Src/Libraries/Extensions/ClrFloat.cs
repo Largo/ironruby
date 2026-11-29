@@ -1247,7 +1247,7 @@ namespace IronRuby.Builtins {
             if (Double.IsNaN(other)) {
                 div = mod = other;
             } else if (other == 0.0) {
-                throw new DivideByZeroException("divided by 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
             } else {
                 if (self == 0.0 || (Double.IsInfinity(other) && !Double.IsInfinity(self))) {
                     mod = self;

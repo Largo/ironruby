@@ -214,7 +214,7 @@ namespace IronRuby.Builtins {
                 throw RubyExceptions.CreateArgumentError("cannot define finalizer for {0}", context.GetClassDisplayName(obj));
             }
             if (context.IsObjectFrozen(obj)) {
-                throw RubyExceptions.CreateObjectFrozenError(context, obj);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(context, obj));
             }
 
             // A finalizer that holds on to the object keeps it alive for good, so it only runs at exit.
@@ -272,7 +272,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("undefine_finalizer", RubyMethodAttributes.PublicSingleton)]
         public static object UndefineFinalizer(RubyContext/*!*/ context, RubyModule/*!*/ self, object obj) {
             if (context.IsObjectFrozen(obj)) {
-                throw RubyExceptions.CreateObjectFrozenError(context, obj);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(context, obj));
             }
 
             object invokerObj;
