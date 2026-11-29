@@ -591,6 +591,24 @@ end
             Assert((bool)options["CheckSyntaxOnly"] && ((RubyEncoding)options["DefaultEncoding"]).Name == "EUC-JP");
         }
 
+        /// <summary>
+        /// -K under -w warns before anything runs, as MRI's process_options does (CRuby's TestRubyOptions#test_kanji);
+        /// without -w, or with a -K letter that names no encoding, it does not.
+        /// </summary>
+        public void HostingKanjiWarning1() {
+            var saved = Console.Error;
+            foreach (var args in new[] { new[] { "-wKe", "-e", "1" }, new[] { "-Ke", "-e", "1" }, new[] { "-w", "-Kz", "-e", "1" } }) {
+                var error = new System.IO.StringWriter();
+                Console.SetError(error);
+                try {
+                    ParseRubyOptions(args);
+                } finally {
+                    Console.SetError(saved);
+                }
+                Assert(error.ToString() == (args[0] == "-wKe" ? "ruby: warning: -K is specified; it is for 1.8 compatibility and may cause odd behavior\n" : ""));
+            }
+        }
+
         public void Interactive1() {
             ScriptScope scope = Runtime.CreateScope();
             AssertOutput(() => Engine.CreateScriptSourceFromString("", SourceCodeKind.InteractiveCode).Execute(scope), "");

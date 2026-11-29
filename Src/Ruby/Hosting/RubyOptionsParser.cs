@@ -886,6 +886,11 @@ namespace IronRuby.Hosting {
             LanguageSetup.Options["RequiredPaths"] = _requiredPaths;
 
             LanguageSetup.Options["DefaultEncoding"] = _defaultEncoding;
+            // MRI's process_options warns about -K, under -w, before anything runs (rb_warning: no location yet)
+            object verbosity;
+            if (_defaultEncoding != null && LanguageSetup.Options.TryGetValue("Verbosity", out verbosity) && verbosity is int && (int)verbosity == 2) {
+                Console.Error.Write("ruby: warning: -K is specified; it is for 1.8 compatibility and may cause odd behavior\n");
+            }
             LanguageSetup.Options["WarningCategoryFlags"] = _warningCategoryFlags;
             LanguageSetup.Options["ExternalEncoding"] = _externalEncodingName;
             LanguageSetup.Options["InternalEncoding"] = _internalEncodingName;
