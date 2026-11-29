@@ -1183,6 +1183,34 @@ namespace IronRuby.Builtins {
 
         #region raise, fail
 
+        // What a constant written under a `# shareable_constant_value:` magic comment goes through
+        // (PrismAstBridge.ShareableConstantValue): MRI's RubyVM::FrozenCore.make_shareable and
+        // make_shareable_copy, under a name of its own that a program does not redefine.
+        [RubyMethod("__ir_make_shareable__", RubyMethodAttributes.PublicSingleton)]
+        public static object MakeShareableConstant(
+            CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ cloneStorage,
+            CallSiteStorage<Func<CallSite, RubyClass, object>>/*!*/ allocateStorage,
+            CallSiteStorage<Func<CallSite, object, object>>/*!*/ freezeStorage,
+            RubyModule/*!*/ self, object obj, bool copy) {
+
+            var context = self.Context;
+            if (copy) {
+                obj = new Copier(context, cloneStorage, allocateStorage, false).Copy(obj);
+            }
+            new Shareability(context, freezeStorage).MakeShareable(obj);
+            return obj;
+        }
+
+        // MRI's RubyVM::FrozenCore.ensure_shareable (rb_ractor_ensure_shareable): under
+        // `# shareable_constant_value: literal` a value that is no literal must be shareable already.
+        [RubyMethod("__ir_ensure_shareable__", RubyMethodAttributes.PublicSingleton)]
+        public static object EnsureShareableConstant(RubyModule/*!*/ self, object obj, [NotNull]RubySymbol/*!*/ name) {
+            if (!Shareability.IsShareable(self.Context, obj)) {
+                throw new RactorIsolationError("cannot assign unshareable object to " + name.ToString());
+            }
+            return obj;
+        }
+
         [RubyMethod("raise", RubyMethodAttributes.PrivateInstance)]
         [RubyMethod("raise", RubyMethodAttributes.PublicSingleton)]
         [RubyMethod("fail", RubyMethodAttributes.PrivateInstance)]

@@ -1065,6 +1065,8 @@ namespace IronRuby.Tests {
                 Argf_SeekOpensNextFile1,
                 Argf_ReadAtEndBuffer1,
                 Argf_NonStringArgv1,
+                Compiler_ShareableConstantValue1,
+                Compiler_ShareableConstantValue2,
                 IoConsole_WinsizeOffTerminal1,
                 Ripper_Filter1,
                 Require_ExtensionByLibraryName1,
