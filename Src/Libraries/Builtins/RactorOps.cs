@@ -444,7 +444,9 @@ namespace IronRuby.Builtins {
                 throw RubyExceptions.CreateArgumentError("must be called with a block");
             }
             var registry = GetRegistry(context);
-            if (Volatile.Read(ref registry.Alive) == 1) {
+            // only before the first Ractor, as MRI warns while ruby_single_main_ractor is set, which the
+            // first Ractor.new clears for good (cancel_single_ractor_mode): not each time the others have ended
+            if (Volatile.Read(ref registry.Activated) == 0) {
                 context.ReportCategoryWarning("experimental", "Ractor API is experimental and may change in future versions of Ruby.");
             }
             if (Interlocked.Exchange(ref registry.Activated, 1) == 0) {

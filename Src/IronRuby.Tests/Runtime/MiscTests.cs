@@ -10904,5 +10904,26 @@ end
 #<TypeError: superclass mismatch for class Digest::Base (Object is given but was Digest::Class)>
 ");
         }
+
+        /// <summary>
+        /// Ractor.new warns that the API is experimental only before the first Ractor, as MRI warns while
+        /// ruby_single_main_ractor is set, which the first Ractor.new clears for good - not again once the others have ended
+        /// (CRuby's TestEnv#test_*_in_ractor, whose harness spends the warning on a first Ractor).
+        /// </summary>
+        public void Ractor_ExperimentalWarningOnce1() {
+            TestOutput(@"
+require 'ruby4'
+$warnings = []
+def Warning.warn(message, category: nil, **) = $warnings << [category, message.sub(/\A.*?warning: /, """")]
+Warning[:experimental] = true
+Ractor.new { 1 }.join
+Ractor.new { 2 }.join
+p Ractor.new { 3 }.value
+p $warnings
+", @"
+3
+[[:experimental, ""Ractor API is experimental and may change in future versions of Ruby.\n""]]
+");
+        }
     }
 }
