@@ -1554,6 +1554,18 @@ namespace IronRuby.Runtime.Jit {
             return IronRuby.Compiler.Methods.MakeArrayOpCall(values);
         }
 
+        // IR_JIT_SYMBOL_EQ=0 turns IsSymbolComparison off
+        internal static readonly bool SymbolComparisons = Environment.GetEnvironmentVariable("IR_JIT_SYMBOL_EQ") != "0";
+
+        /// <summary>`x == :sym', `:sym != x', `x.equal?(:sym)': a comparison with a Symbol literal on one side.</summary>
+        internal static bool IsSymbolComparison(MethodCall/*!*/ node) {
+            if (!SymbolComparisons || node.Target == null || node.Block != null) { return false; }
+            if (node.MethodName != "==" && node.MethodName != "!=" && node.MethodName != "equal?") { return false; }
+            var args = node.Arguments;
+            if (args == null || args.Expressions.Length != 1) { return false; }
+            return node.Target is SymbolLiteral || args.Expressions[0] is SymbolLiteral;
+        }
+
         // IR_JIT_SPLAT_LITERAL=0 turns EmitSplattingArrayLiteral off
         internal static readonly bool SplatLiterals = Environment.GetEnvironmentVariable("IR_JIT_SPLAT_LITERAL") != "0";
 
@@ -3253,6 +3265,10 @@ namespace IronRuby.Runtime.Jit {
                     // x = self or a node walked to): IsIdentical checks the receiver's `==' and deopts where it is not
                     // BasicObject's, as for a profiled one.
                     if (observed == null && JitRuntime.InlineUnsampled && IsLocalObject(node.Target)) { observed = typeof(RubyObject); }
+                    // `:on_nl == tk[:kind]', `options[:domain] == :both': a Symbol literal on either side. Symbol#== is
+                    // identity; the other side, when it is the receiver, is taken to be a Symbol as well, which IsIdentical
+                    // checks (its class's `==' BasicObject's or Symbol's), deopting for anything else (IsSymbolComparison).
+                    if (observed == null && IsSymbolComparison(node)) { observed = typeof(RubySymbol); }
                     if (observed == typeof(void) && node.Target is ConstantVariable && node.MethodName != "equal?" && _refinements.IsEmpty) {
                         // `NO_WORK == x' (Richards), NO_WORK a constant whose value is nil, which the constant
                         // version guard keeps: NilClass#== (and BasicObject#!=, which calls it) being the public
@@ -4773,7 +4789,9 @@ namespace IronRuby.Runtime.Jit {
             // which this must not pre-empt (a String literal is no operand Walk takes).
             if (node.Target != null && ((argc == 0 && node.MethodName == "nil?") ||
                 argc == 1 && !JitCompiler.IsStringLiteralComparison(node) && (node.MethodName == "equal?" || node.MethodName == "==" || node.MethodName == "!=") &&
-                !(args.Expressions[0] is SplattedArgument) && !IsElementRead(node.Target) && !IsElementRead(args.Expressions[0]))) {
+                !(args.Expressions[0] is SplattedArgument) &&
+                // an element read beside a number is a number's comparison (EmitBinary); beside a Symbol literal it is an identity
+                (JitCompiler.IsSymbolComparison(node) || !IsElementRead(node.Target) && !IsElementRead(args.Expressions[0])))) {
                 return Walk(node.Target) && (argc == 0 || Walk(args.Expressions[0]));
             }
 

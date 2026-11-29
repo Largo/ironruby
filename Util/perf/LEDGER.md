@@ -2043,6 +2043,34 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/jitsymeq (2026-11-29, census and timed, not gated) - a comparison with a Symbol literal in the method JIT's
+  typed body** (the census's SymbolLiteral: 21 methods refused by it alone; switch `IR_JIT_SYMBOL_EQ`). Built on
+  perf/jitsplatlit e34abb3.
+  - **Choosing it, and what was passed over.** The constants left (40 alone) are nearly all dynamic lookups, `self::X`
+    (21) and `self.class::X` (17). The generic lookup reports deprecations with a warning, refuses private
+    constants, autoloads, calls const_missing, wraps values for Ractors and needs a scope: much to reproduce for
+    cold methods, left. Next were the Symbol literals: `:on_nl == tk[:kind]`, `options[:domain] == :both`,
+    `arguments[0] == :args_add_block`. The screen sends a comparison with an element read to the numeric path (to
+    speculate numbers), and refuses a Symbol literal there as an operand.
+  - **What.** `JitCompiler.IsSymbolComparison`: `==`, `!=` or `equal?` with a Symbol literal on either side goes to
+    the identity path (EmitIdentityCall), element reads included. Symbol#== is identity. The other side, when it is
+    the receiver, is taken to be a Symbol, and `JitRuntime.IsIdentical` checks it as before: its class's `==` must
+    be BasicObject's or Symbol's library method, under the method version, else it deopts (a String, a number, an
+    object with its own `==`). Not where a refinement is active.
+  - **Census** (Src/StdLib, Util/bench, AWFY, against e34abb3): 42 methods up (21 maybe -> compiles, 15 never ->
+    compiles, 6 never -> maybe), none down.
+  - **app-shapes, traced:** specialized 124 -> 128 (IO#__decorated__, ruby4.rb's newline-option test, compiled
+    where it was declined), declined 29 -> 28.
+  - **Clock** (ab.rb -r 9, `Util/bench/symeq-shapes.rb`, ns, off -> new; CRuby about 57): `tk[:kind] == :on_nl` 86.6
+    -> 74.6, `:on_nl == tk[:kind]` 86.5 -> 79.8.
+  - **Checks.** `Util/jit-symeq-matrix.rb` (new, 13 rows): both sides, `!=` and `equal?`; the other side a Symbol, a
+    String, nil, an Integer, a Float, an Array, an object with its own `==`, a BasicObject; an attribute reader's
+    Hash; Symbol#== redefined, then restored; refined. It prints CRuby's output with the JIT on, -X:NoJIT
+    -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off. jit, jit-calls, jit-const, jit-isa,
+    jit-objops, jit-aref and hot-shapes in the same five modes: CRuby's output on both builds (40 runs with
+    jit-symeq). ruby/spec core/symbol, basicobject and kernel equal_value: no failures on either build.
+    IronRuby.Tests (Debug), all 1,441: PASSED.
+
 - **perf/jitsplatlit (2026-11-29, census and timed, not gated) - `[*a, x]` Array literals in the method JIT's typed
   body** (the census's SplattedArgument: 42 methods refused by it alone; switch `IR_JIT_SPLAT_LITERAL`). Built on
   perf/jitslice 7e258de.
