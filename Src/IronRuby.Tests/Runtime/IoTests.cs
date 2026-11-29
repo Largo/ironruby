@@ -1402,6 +1402,54 @@ realdirpath: ./real/new
         }
 
         /// <summary>
+        /// Unix: an error from opening a file names rb_sysopen, the C function MRI names (rb_syserr_fail_path_in): ENOENT, EISDIR,
+        /// EEXIST, ENOTDIR, from File.open, File.new, IO.read and IO.copy_stream. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void File_OpenErrorMessages1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+dir = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_sysopen_#{$$}"")
+Dir.mkdir(dir)
+begin
+  Dir.chdir(dir) do
+    File.open(""mine"", ""w"") { |f| f.write(""x"") }
+    Dir.mkdir(""adir"")
+    show = ->(&b) do
+      b.call
+      puts ""ok""
+    rescue SystemCallError => e
+      puts ""#{e.class}: #{e.message} (#{e.errno})""
+    end
+    show.() { File.open(""nope"") }
+    show.() { File.open(""adir"", ""w"") }
+    show.() { File.open(""mine"", ""wx"") }
+    show.() { File.new("""") }
+    show.() { File.open(""mine/x"", ""w"") }
+    show.() { IO.read(""nope"") }
+    show.() { IO.copy_stream(""nope"", ""mine"") }
+    p Errno::ENOENT.new(""x"").message, Errno::ENOENT.new(""x"", ""f"").message
+  end
+ensure
+  Dir.glob(""#{dir}/**/*"").sort.reverse.each { |f| File.file?(f) ? File.delete(f) : Dir.rmdir(f) }
+  Dir.rmdir(dir)
+end
+", @"
+Errno::ENOENT: No such file or directory @ rb_sysopen - nope (2)
+Errno::EISDIR: Is a directory @ rb_sysopen - adir (21)
+Errno::EEXIST: File exists @ rb_sysopen - mine (17)
+Errno::ENOENT: No such file or directory @ rb_sysopen -  (2)
+Errno::ENOTDIR: Not a directory @ rb_sysopen - mine/x (20)
+Errno::ENOENT: No such file or directory @ rb_sysopen - nope (2)
+Errno::ENOENT: No such file or directory @ rb_sysopen - nope (2)
+""No such file or directory - x""
+""No such file or directory @ f - x""
+");
+        }
+
+        /// <summary>
         /// An escaped character in a bracket expression is that character: "[a\-c]" is 'a', '-' and 'c', not the range
         /// a-c, and an escaped '!' does not negate (CRuby's TestFnmatch#test_escape).
         /// </summary>

@@ -1534,6 +1534,7 @@ namespace IronRuby.Tests {
                 File_OpenParentComponents1,
                 Dir_ExistParentComponents1,
                 File_RealpathParentComponents1,
+                File_OpenErrorMessages1,
                 Array_Cycle1,
                 Range_Recursive1,
                 Array_JoinRecursive1,

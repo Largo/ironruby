@@ -1013,10 +1013,11 @@ namespace IronRuby.Runtime {
             // a redefined #new reads the message (DescribeForContext)
             instanceData.DescribeForContext(context);
             object message = instanceData.Message;
+            object function = null;
             // Errno classes extend CLR exceptions of several roots (ExternalException,
             // IOException, ...), so SystemCallError membership is decided on the Ruby side.
             if (exceptionClass.IsSubclassOf(context.GetClass(typeof(System.Runtime.InteropServices.ExternalException)))) {
-                message = StripSystemCallErrorPrefix(exceptionClass, message);
+                message = StripSystemCallErrorPrefix(exceptionClass, message, out function);
             }
 
             // The new exception is never thrown and has no trace of its own: it gets the one the thrown exception has come by
@@ -1024,10 +1025,15 @@ namespace IronRuby.Runtime {
             // which would reuse the PrecompiledFrames slots of the compiled frames the exception left (and their lines).
             bool captured = instanceData.CaptureTrace(scope, instanceData.TakePassedEnsureCapture());
 
-            var site = exceptionClass.NewSite;
             Exception newException;
             try {
-                newException = site.Target(site, exceptionClass, message) as Exception;
+                if (function == null) {
+                    var site = exceptionClass.NewSite;
+                    newException = site.Target(site, exceptionClass, message) as Exception;
+                } else {
+                    var site = exceptionClass.NewSite2;
+                    newException = site.Target(site, exceptionClass, message, function) as Exception;
+                }
             } catch (Exception e) {
                 // MRI: this can lead to stack overflow:
                 return HandleException(scope, e);
@@ -1061,8 +1067,11 @@ namespace IronRuby.Runtime {
         /// the prelude's SystemCallError#initialize - builds that same form from the detail, so it
         /// gets the detail alone, or the error would name itself twice: "No such file or directory
         /// - No such file or directory - path". The class's strerror text is its hidden @__message__ (see the prelude's Errno).
+        /// "&lt;strerror&gt; @ &lt;function&gt; - &lt;detail&gt;", the form of an error MRI names the C function of (rb_sysopen), is
+        /// handed on as the detail and the function, initialize's two arguments, which make that form again.
         /// </summary>
-        private static object StripSystemCallErrorPrefix(RubyClass/*!*/ exceptionClass, object message) {
+        private static object StripSystemCallErrorPrefix(RubyClass/*!*/ exceptionClass, object message, out object function) {
+            function = null;
             var text = message as MutableString;
             if (text == null) {
                 return message;
@@ -1081,6 +1090,13 @@ namespace IronRuby.Runtime {
                     }
                     if (s.StartsWith(p + " - ", StringComparison.Ordinal)) {
                         return MutableString.Create(s.Substring(p.Length + 3), text.Encoding);
+                    }
+                    if (s.StartsWith(p + " @ ", StringComparison.Ordinal)) {
+                        int dash = s.IndexOf(" - ", p.Length + 3, StringComparison.Ordinal);
+                        if (dash > 0) {
+                            function = MutableString.Create(s.Substring(p.Length + 3, dash - p.Length - 3), RubyEncoding.UTF8);
+                            return MutableString.Create(s.Substring(dash + 3), text.Encoding);
+                        }
                     }
                     return message;
                 }
