@@ -2069,7 +2069,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     grp 559 -> 367 B, the same as grp_md. The construct cost 10% of the pair to start with, the regex being most of
     the method, so perf-frame's 15% bar cannot be met on any regex method; kept off by default by that rule, with the
     allocation as the case for turning it on.
-  - **Checks.** `Util/light-match-read-matrix.rb` (new, 36 rows): every special read, before any match (nil, the
+  - **Checks.** `Util/light-match-read-matrix.rb` (new, 38 rows): every special read, before any match (nil, the
     caller's kept), two matches, a failed one, defined?; `=~`, `===`, `when`, match, gsub (and with a Hash), sub,
     scan, split, index, `[]`, start_with?, partition, a Symbol, a Regexp; receivers nil, a Symbol, an object with its
     own `=~`; recursion, a callee that matches, local_variables (the scope made, then a match or a read), a loop,
