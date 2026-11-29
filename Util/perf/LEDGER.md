@@ -2043,6 +2043,38 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/jitslice (2026-11-29, census and timed, not gated) - `s[a..b]` and `ary[a...b]` in the method JIT's typed body**
+  (the census's RangeExpression: 47 first refusals, 32 alone; switch `IR_JIT_RANGE_SLICE`). Built on perf/jitmasgn1
+  530202d.
+  - **Choosing it.** After parallel assignment, the refusals keeping the most methods out alone are interpolation
+    (45, nearly all a part that is a call: deliberate), splatted arguments (42), constants the census cannot
+    resolve (40) and ranges (32). The ranges are almost all slices: `ref[0..6]`, `@path[1..-1]`,
+    `@buffer[@position...length]`.
+  - **What.** `JitCompiler.EmitRangeSlice`: `x[a..b]` / `x[a...b]` with both ends present compiles without a Range to
+    `JitRuntime.RangeSlice`. A String of class String is sliced by characters, as StringIndex reads one (an
+    ASCII-incompatible encoding too); an Array of class Array gives a new Array. This holds while String#[] and
+    Array#[] are the library methods (IsPlainLibraryMethod, as for StringIndex and IndexInt). Start and length come
+    from the ends as CRuby's rb_range_component_beg_len makes them (err 0): a start outside [0, length] is nil, an
+    end past the length is clamped, a negative end counts from the end. Any other receiver (nil, a Hash, a
+    subclass, an Integer) deopts, as do a String whose bytes are no characters and an Array shrunk by another
+    thread mid-copy. The ends must be Integers in the body; an instance variable end is typed by its profile
+    (NumericIVar), and a Bignum or Float end is the generic call's. Not where a refinement is active.
+  - **Census** (Src/StdLib, Util/bench, AWFY, against 530202d): 25 methods up (9 never -> compiles, 16 never ->
+    maybe), none down. RangeExpression as the first refusal: 47 -> 10.
+  - **app-shapes, traced:** specialized 124 -> 124, declined 29 -> 29.
+  - **Clock** (ab.rb -r 5, `Util/bench/slice-shapes.rb`, ns, off -> new, CRuby): a String's tail `s[1..-1]` 116.1 ->
+    92.0 (113.0), an Array's head `a[0...3]` 108.6 -> 90.5 (92.6), `@buf[@pos...@lim]` 128.3 -> 96.6 (205.6).
+  - **Checks.** `Util/jit-slice-matrix.rb` (new, 33 rows): heads, tails and windows; ends at, past and before both
+    ends of the receiver, inclusive and exclusive; Arrays and empty receivers; multi-byte, binary, broken UTF-8
+    and UTF-16LE Strings; a frozen source; the result unfrozen and independent; instance-variable ends turning
+    Float, nil, Bignum and negative; huge, Bignum and Float ends; nil, a Hash and an Integer receiver; String and
+    Array subclasses, with and without their own []; a singleton []; String#[] and Array#[] redefined, then
+    restored; refined. It prints CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls,
+    IR_LIGHT_FRAMES=0 and the switch off. jit-aref, jit-strop, jit, jit-calls, jit-const, jit-objops and hot-shapes
+    in the same five modes: CRuby's output on both builds (40 runs with jit-slice). ruby/spec core/string
+    element_reference and slice, core/array element_reference and slice: no failures on either build.
+    IronRuby.Tests (Debug), all 1,441: PASSED.
+
 - **perf/jitmasgn1 (2026-11-29, census and timed, not gated) - `a, b = v` of an Array in the method JIT's typed body**
   (the census's ParallelAssignmentExpression: 367 first refusals, 67 alone; switch `IR_JIT_DESTRUCTURE`). Built on
   perf/jitdefined 67ac8ea.

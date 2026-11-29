@@ -2764,6 +2764,52 @@ namespace IronRuby.Runtime.Jit {
         internal static readonly bool SinkBoxedBooleans = Environment.GetEnvironmentVariable("IR_JIT_SINK_BOXED") != "0";
         internal static readonly bool ScreenRefusesCall = Environment.GetEnvironmentVariable("IR_JIT_SCREEN_CALL") != "0";
 
+        // IR_JIT_RANGE_SLICE=0 turns EmitRangeSlice off
+        internal static readonly bool RangeSlices = Environment.GetEnvironmentVariable("IR_JIT_RANGE_SLICE") != "0";
+
+        /// <summary>`x[a..b]', `x[a...b]': one argument, a range literal with both ends, no block.</summary>
+        internal static bool IsRangeSlice(MethodCall/*!*/ node) {
+            if (!RangeSlices || node.Target == null || node.MethodName != "[]" || node.Block != null) { return false; }
+            var args = node.Arguments;
+            if (args == null || args.Expressions.Length != 1) { return false; }
+            var range = args.Expressions[0] as RangeExpression;
+            return range != null && range.GetType() == typeof(RangeExpression) && range.Begin != null && range.End != null &&
+                !IsNilLiteral(range.Begin) && !IsNilLiteral(range.End);
+        }
+
+        private static bool IsNilLiteral(RExpr/*!*/ node) {
+            var literal = node as Literal;
+            return literal != null && literal.Value == null;
+        }
+
+        /// <summary>
+        /// `s[a..b]', `ary[a...b]' with Integer ends (`ref[0..6]', `@path[1..-1]', `@buffer[@position...length]'): String#[] or
+        /// Array#[] of a Range, without the Range (JitRuntime.RangeSlice). The receiver must be a String or an Array whose
+        /// class is String or Array itself, under the library method, as StringIndex and IndexInt take theirs; the ends become
+        /// a start and a length as CRuby's rb_range_component_beg_len makes them, a start outside the receiver giving nil.
+        /// Any other receiver deopts. An instance variable end is typed by what it held when the body was compiled (NumericIVar,
+        /// a guarded read); ends the body does not hold as Integers are the generic call's.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitRangeSlice(MethodCall/*!*/ node, out JT type) {
+            if (!_refinements.IsEmpty) { throw Bail("[] of a range with refinements active"); }
+            var range = (RangeExpression)node.Arguments.Expressions[0];
+            JT rt;
+            var recv = Emit(node.Target, out rt);
+            if (rt != JT.Obj) { throw Bail("[] of a range on a " + rt); }
+            JT bt, et;
+            var begin = NumericIVar(range.Begin, Emit(range.Begin, out bt), ref bt);
+            var end = NumericIVar(range.End, Emit(range.End, out et), ref et);
+            if (!IsInteger(bt) || !IsInteger(et)) { throw Bail("[] of a range of " + bt + " and " + et); }
+            var stringClass = KindClass(JitRuntime.KindString);
+            bool strings = IsPlainLibraryMethod(stringClass, "[]") && IsPublic(stringClass, "[]");
+            bool arrays = IsPlainLibraryMethod(ArrayClass, "[]") && IsPublic(ArrayClass, "[]");
+            if (!strings && !arrays) { throw Bail("[] is neither String's nor Array's library method"); }
+            _canDeopt = true;
+            type = JT.Obj;
+            return Ast.Call(JitRuntime.M("RangeSlice"), recv, Ast.Convert(begin, typeof(long)), Ast.Convert(end, typeof(long)),
+                Ast.Constant(range.IsExclusive), Ast.Constant(strings), Ast.Constant(arrays));
+        }
+
         // IR_JIT_DEFINED_IVAR=0 turns EmitDefinedInstanceVariable off
         internal static readonly bool DefinedInstanceVariables = Environment.GetEnvironmentVariable("IR_JIT_DEFINED_IVAR") != "0";
 
@@ -2911,6 +2957,9 @@ namespace IronRuby.Runtime.Jit {
 
             // `x.is_a?(C)', `kind_of?', `instance_of?' (EmitTypeTest)
             if (IsTypeTest(node)) { return EmitTypeTest(node, out type); }
+
+            // `s[a..b]', `ary[a...b]' (EmitRangeSlice)
+            if (IsRangeSlice(node)) { return EmitRangeSlice(node, out type); }
 
             // `defined?(@x)' as a value (EmitDefinedInstanceVariable)
             if (IsFrozenDefinedInstanceVariable(node)) { return EmitDefinedInstanceVariable((IsDefinedExpression)node.Target, true, out type); }
@@ -4630,6 +4679,12 @@ namespace IronRuby.Runtime.Jit {
             if (JitCompiler.IsRaiseCall(node)) { return true; }
             var args = node.Arguments;
             int argc = (args == null) ? 0 : args.Expressions.Length;
+
+            if (JitCompiler.IsRangeSlice(node)) {
+                // `s[a..b]' (JitCompiler.EmitRangeSlice): the ends are Integers or the body bails
+                var sliceRange = (RangeExpression)args.Expressions[0];
+                return Walk(node.Target) && WalkOperand(sliceRange.Begin) && WalkOperand(sliceRange.End);
+            }
 
             if (node.Target != null && ((node.MethodName == "[]" && argc == 1) || JitCompiler.IsHashQuery(node.MethodName, argc))) {
                 if (!Walk(node.Target)) { return false; }
