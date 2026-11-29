@@ -86,7 +86,8 @@ namespace IronRuby.Compiler.Ast {
             if (_isPostTest || !YieldLoopsEnabled) { return -1; }
             int index = -1;
             for (int i = 0; i < _statements.Count; i++) {
-                var yieldCall = _statements[i] as YieldCall;
+                YieldStatementKind kind;
+                var yieldCall = GetYieldOf(_statements[i], out kind);
                 if (yieldCall != null) {
                     if (index >= 0 || !IsPlainYield(yieldCall)) { return -1; }
                     index = i;
@@ -97,7 +98,8 @@ namespace IronRuby.Compiler.Ast {
             _condition.Walk(finder);
             for (int i = 0; i < _statements.Count && !finder.Refused; i++) {
                 if (i == index) {
-                    var args = ((YieldCall)_statements[i]).Arguments;
+                    YieldStatementKind kind;
+                    var args = GetYieldOf(_statements[i], out kind).Arguments;
                     if (args != null) {
                         foreach (var arg in args.Expressions) { arg.Walk(finder); }
                     }
@@ -107,6 +109,51 @@ namespace IronRuby.Compiler.Ast {
                 }
             }
             return finder.Refused ? -1 : index;
+        }
+
+        /// <summary>How a loop's yield statement uses the yield's value (GetYieldOf).</summary>
+        internal enum YieldStatementKind {
+            // `yield e': not at all
+            Statement,
+            // `break if yield(e)', `break unless yield(e)': ends the loop, with nil, on its truth or on its falsehood
+            BreakIfTrue,
+            BreakIfFalse,
+            // `x = yield(e)', x a local
+            AssignLocal,
+        }
+
+        /// <summary>
+        /// The yield of a statement of the forms YieldStatementKind names, or null: the forms whose rest after the yield - a test
+        /// and a `break', a store to a local - the generic loop can make on the yield's value alone (MakeYieldHandBack).
+        /// </summary>
+        internal static YieldCall GetYieldOf(Expression/*!*/ statement, out YieldStatementKind kind) {
+            kind = YieldStatementKind.Statement;
+            var plain = statement as YieldCall;
+            if (plain != null) { return plain; }
+            var assignment = statement as SimpleAssignmentExpression;
+            if (assignment != null && assignment.Operation == null && assignment.Left is LocalVariable && assignment.Right is YieldCall) {
+                kind = YieldStatementKind.AssignLocal;
+                return (YieldCall)assignment.Right;
+            }
+            var ifExpression = statement as IfExpression;
+            if (ifExpression != null && ifExpression.Condition is YieldCall && IsBareBreak(ifExpression.Body) &&
+                (ifExpression.ElseIfClauses == null || ifExpression.ElseIfClauses.Count == 0)) {
+                kind = YieldStatementKind.BreakIfTrue;
+                return (YieldCall)ifExpression.Condition;
+            }
+            var unlessExpression = statement as UnlessExpression;
+            if (unlessExpression != null && unlessExpression.Condition is YieldCall && IsBareBreak(unlessExpression.Statements) &&
+                unlessExpression.ElseClause == null) {
+                kind = YieldStatementKind.BreakIfFalse;
+                return (YieldCall)unlessExpression.Condition;
+            }
+            return null;
+        }
+
+        private static bool IsBareBreak(Statements statements) {
+            if (statements == null || statements.Count != 1) { return false; }
+            var jump = statements.First as BreakStatement;
+            return jump != null && (jump.Arguments == null || jump.Arguments.Expressions.Length == 0);
         }
 
         private static bool IsPlainYield(YieldCall/*!*/ node) {
@@ -131,7 +178,12 @@ namespace IronRuby.Compiler.Ast {
             public override bool Enter(ForLoopExpression/*!*/ node) { Refused |= InTail; return !Refused; }
             public override bool Enter(Body/*!*/ node) { Refused |= InTail; return !Refused; }
             public override bool Enter(RescueExpression/*!*/ node) { Refused |= InTail; return !Refused; }
-            public override bool Enter(BreakStatement/*!*/ node) { Refused |= InTail; return !Refused; }
+            // a bare `break' leaves the loop with nil, from the copy (JitCompiler.EmitBreak) or from the generic tail, which is
+            // inside the loop (MakeYieldHandBack); one with a value is the copy's to refuse
+            public override bool Enter(BreakStatement/*!*/ node) {
+                Refused |= InTail && node.Arguments != null && node.Arguments.Expressions.Length > 0;
+                return !Refused;
+            }
             public override bool Enter(NextStatement/*!*/ node) { Refused |= InTail; return !Refused; }
             public override bool Enter(RedoStatement/*!*/ node) { Refused |= InTail; return !Refused; }
             public override bool Enter(RetryStatement/*!*/ node) { Refused |= InTail; return !Refused; }
@@ -148,10 +200,29 @@ namespace IronRuby.Compiler.Ast {
         /// head, the next back edge asking the copy again.
         /// </summary>
         private static MSA.Expression/*!*/ MakeYieldHandBack(AstGenerator/*!*/ gen, MSA.Expression/*!*/ osrResult, MSA.Expression/*!*/ tail,
-            MSA.Expression/*!*/ osrCountdown, MSA.LabelTarget/*!*/ continueLabel) {
+            MSA.Expression/*!*/ osrCountdown, MSA.LabelTarget/*!*/ continueLabel, MSA.LabelTarget/*!*/ breakLabel, MSA.Expression/*!*/ loopResult,
+            Expression/*!*/ yieldStatement) {
             var outcome = Ast.Variable(typeof(OsrYieldOutcome), "#yield-outcome");
             var bfc = Ast.Field(outcome, _OutcomeBfc);
             var result = Ast.Field(outcome, _OutcomeResult);
+            // the rest of the yield's statement, on the yield's value
+            YieldStatementKind kind;
+            GetYieldOf(yieldStatement, out kind);
+            MSA.Expression rest;
+            switch (kind) {
+                case YieldStatementKind.AssignLocal:
+                    rest = ((LocalVariable)((SimpleAssignmentExpression)yieldStatement).Left).TransformWrite(gen, result);
+                    break;
+                case YieldStatementKind.BreakIfTrue:
+                case YieldStatementKind.BreakIfFalse:
+                    MSA.Expression truth = Methods.IsTrue.OpCall(AstUtils.Box(result));
+                    rest = Ast.IfThen((kind == YieldStatementKind.BreakIfTrue) ? truth : Ast.Not(truth),
+                        Ast.Block(Ast.Assign(loopResult, AstUtils.Constant(null, typeof(object))), Ast.Break(breakLabel)));
+                    break;
+                default:
+                    rest = AstUtils.Empty();
+                    break;
+            }
             return Ast.Block(new[] { outcome },
                 Ast.Assign(outcome, Ast.TypeAs(osrResult, typeof(OsrYieldOutcome))),
                 Ast.IfThen(Ast.NotEqual(outcome, AstUtils.Constant(null, typeof(OsrYieldOutcome))),
@@ -163,6 +234,7 @@ namespace IronRuby.Compiler.Ast {
                             ),
                             gen.Return(result)
                         ),
+                        rest,
                         tail,
                         Ast.Assign(osrCountdown, AstUtils.Constant(1L)),
                         Ast.Continue(continueLabel)
@@ -283,7 +355,8 @@ namespace IronRuby.Compiler.Ast {
                 ),
                 Ast.Block(
                     Ast.Assign(osrResult, Ast.Call(Ast.Constant(osrSite, typeof(OsrLoopSite)), OsrLoopSite.RunMethod, osrArguments)),
-                    (transformedTail == null) ? (MSA.Expression)AstUtils.Empty() : MakeYieldHandBack(gen, osrResult, transformedTail, osrCountdown, continueLabel),
+                    (transformedTail == null) ? (MSA.Expression)AstUtils.Empty() :
+                        MakeYieldHandBack(gen, osrResult, transformedTail, osrCountdown, continueLabel, breakLabel, resultVariable, _statements[yieldIndex]),
                     AstUtils.If(
                         Ast.Not(Ast.ReferenceEqual(osrResult, Ast.Constant(OsrLoopSite.Retry, typeof(object)))),
                         Ast.Assign(resultVariable, osrResult),

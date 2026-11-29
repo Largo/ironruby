@@ -10170,5 +10170,60 @@ p ""a\0b\e あ"".dump.undump == ""a\0b\e あ""
 true
 ");
         }
+
+        /// <summary>
+        /// With Warning#warn undefined, Kernel#warn fails as MRI's call to it does, with NoMethodError, rather than a
+        /// NameError from asking for the method first (CRuby's TestException#test_undef_Warning_warn).
+        /// </summary>
+        public void Warning_UndefinedWarn1() {
+            TestOutput(@"
+require 'ruby4'
+Warning.undef_method(:warn)
+begin
+  warn ""x""
+rescue NoMethodError => e
+  p e.class, e.message
+end
+", @"
+NoMethodError
+""undefined method 'warn' for module Warning""
+");
+        }
+
+        /// <summary>
+        /// Warning[], Warning[]= and Warning.categories are singleton methods only: #warn is the one instance method,
+        /// for a module that extends Warning to override.
+        /// </summary>
+        public void Warning_InstanceMethods1() {
+            TestOutput(@"
+require 'ruby4'
+p Warning.instance_methods(false), Warning.singleton_methods.sort
+o = Object.new.extend(Warning)
+p o.respond_to?(:warn), o.respond_to?(:categories), o.respond_to?(:[])
+p [true, false].include?(Warning[:deprecated]), Warning.categories.include?(:experimental)
+", @"
+[:warn]
+[:[], :[]=, :categories, :warn]
+true
+false
+false
+true
+true
+");
+        }
+
+        /// <summary>
+        /// Encoding::UNICODE_VERSION, which the standard library's unicode_normalize checks its tables against
+        /// (CRuby's TestRequireLib for unicode_normalize/normalize and tables).
+        /// </summary>
+        public void Encoding_UnicodeVersion1() {
+            TestOutput(@"
+p Encoding::UNICODE_VERSION, Encoding::UNICODE_VERSION.frozen?, Encoding::UNICODE_VERSION.encoding
+", @"
+""17.0.0""
+true
+#<Encoding:US-ASCII>
+");
+        }
     }
 }

@@ -1483,9 +1483,31 @@ class Array
   def __array_sum__(init, &block)
     acc = init
     i = 0
-    while i < __ary_size__
-      x = yield(__ary_at__(i))
-      i = i.succ
+    pending = false
+    if ::Integer === acc && __builtin_exact_plus__?
+      # Integers all along, the common case, in a loop of its own that a compiled copy can run with its yield
+      # (Docs/jit-resume-deopt.md, stage 3a). It leaves at the first value that is not an Integer, or once acc is not
+      # one, and the loop below takes that value first: j, the index after the last value added, tells a value left
+      # over from the end of the Array. Its #+ is the built-in one (asked once a call): MRI's rb_ary_sum calls no
+      # Integer#+ a program has defined, and with one the loop below adds with __exact_add__ instead.
+      j = 0
+      while i < __ary_size__
+        x = yield(__ary_at__(i))
+        i = i.succ
+        break unless ::Integer === x && ::Integer === acc
+        acc = acc + x
+        j = i
+      end
+      return acc if j == i
+      pending = true
+    end
+    while pending || i < __ary_size__
+      if pending
+        pending = false
+      else
+        x = yield(__ary_at__(i))
+        i = i.succ
+      end
       # Integers and Rationals are added exactly, as MRI's rb_ary_sum does until its first Float
       # (rb_fix_plus, rb_big_plus, rb_rational_plus, whatever Integer#+ and Rational#+ are now): a
       # Rational must not take the plain fold of __sum_rest__, which leaves out the compensation
@@ -3567,7 +3589,9 @@ module Kernel
       end
 
       # rb_warning_warn_arity: an override that takes exactly one argument gets no keywords.
-      if ::Warning.method(:warn).arity == 1
+      # With Warning#warn undefined MRI's call is what fails, with a NoMethodError, so the
+      # arity is only asked of a method that is there.
+      if ::Warning.respond_to?(:warn, true) && ::Warning.method(:warn).arity == 1
         ::Warning.warn(text)
       else
         ::Warning.warn(text, category: category)
