@@ -1277,9 +1277,18 @@ namespace IronRuby.Builtins {
             }
         }
 
+        /// <summary>
+        /// MRI's str_modifiable and rb_check_frozen: a frozen string refuses, and a chilled one is reported (once) as a write to
+        /// it would be - a method that checks before it looks, such as "ABC".upcase! or "abc".force_encoding("UTF-8"), warns
+        /// even where it then changes nothing.
+        /// </summary>
         public void RequireNotFrozen() {
-            if (IsFrozen) {
-                throw RubyExceptions.CreateStringFrozenError(this);
+            uint flags = _flags;
+            if ((flags & (IsFrozenFlag | IsChilledFlag)) != 0) {
+                if ((flags & IsFrozenFlag) != 0) {
+                    throw RubyExceptions.CreateStringFrozenError(this);
+                }
+                ReportChilledChange(this);
             }
         }
 

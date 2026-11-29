@@ -3919,24 +3919,18 @@ class String
   # The frozen check happens before the affix is even looked at: MRI raises
   # FrozenError even when nothing would have been removed.
   def delete_prefix!(prefix)
-    prefix = __affix__(prefix)
     __ir_require_unfrozen__
+    prefix = __affix__(prefix)
     result = delete_prefix(prefix)
     result == self ? nil : replace(result)
   end unless method_defined?(:delete_prefix!)
 
   def delete_suffix!(suffix)
-    suffix = __affix__(suffix)
     __ir_require_unfrozen__
+    suffix = __affix__(suffix)
     result = delete_suffix(suffix)
     result == self ? nil : replace(result)
   end unless method_defined?(:delete_suffix!)
-
-  def __ir_require_unfrozen__
-    return unless frozen?
-    ::Kernel.raise(::FrozenError.new("can't modify frozen String: #{inspect}", receiver: self))
-  end
-  private :__ir_require_unfrozen__
 
   # 3.4's name for -@. Spelled out rather than aliased: String#-@ is itself
   # defined further down this file.

@@ -1944,6 +1944,15 @@ namespace IronRuby.Builtins {
             return (self.IsFrozen || self.IsChilled) ? self.Clone() : self;
         }
 
+        /// <summary>
+        /// MRI's str_modifiable, for the prelude's String methods (#prepend, #delete_prefix!, #delete_suffix!): a frozen
+        /// String refuses, and a chilled one warns, before the method looks at its arguments.
+        /// </summary>
+        [RubyMethod("__ir_require_unfrozen__", RubyMethodAttributes.PrivateInstance)]
+        public static void RequireUnfrozen(MutableString/*!*/ self) {
+            self.RequireNotFrozen();
+        }
+
         // String#-@ (ruby4.rb) interns a bare String here: MRI's fstring table is the one that
         // frozen string literals and "literal".freeze come from, so -str can answer the very
         // object a literal evaluates to.

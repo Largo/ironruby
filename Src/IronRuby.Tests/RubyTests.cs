@@ -176,6 +176,7 @@ namespace IronRuby.Tests {
                 String_NonCharacter1,
                 String_SuccSeparators1,
                 String_AppendFrozenFirst1,
+                String_ChilledNoOpBang1,
                 String_AppendFrozenAnyArgument1,
                 String_CountDeleteSqueeze1,
                 String_CountDeleteSqueeze2,
