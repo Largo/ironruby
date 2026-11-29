@@ -67,7 +67,7 @@ test_lazy_enumerator                64 tests     0 failures     0 errors    0 sk
 test_literal                        29 tests     1 failures     1 errors    0 skips
 test_m17n                          127 tests     2 failures     0 errors    1 skips
 test_m17n_comb                      82 tests     0 failures     0 errors    0 skips
-test_marshal                       234 tests     7 failures     2 errors    0 skips
+test_marshal                       234 tests     5 failures     2 errors    0 skips
 test_math                           34 tests     0 failures     0 errors    0 skips
 test_memory_view                     0 tests     0 failures     0 errors    0 skips
 test_metaclass                       1 tests     0 failures     0 errors    0 skips
@@ -142,4 +142,4 @@ test_yjit_exit_locations             0 tests     0 failures     0 errors    0 sk
 test_zjit                            0 tests     0 failures     0 errors    0 skips
 
 142 files: 69 clean, 72 with failures, 1 without a summary
-10371 tests, 2552523 assertions, 423 failures, 3120 errors, 70 skips; 6758 passing
+10371 tests, 2552523 assertions, 421 failures, 3120 errors, 70 skips; 6760 passing
