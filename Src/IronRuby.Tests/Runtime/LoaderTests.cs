@@ -560,5 +560,30 @@ false
 1
 ");
         }
+
+        /// <summary>
+        /// main.public and main.private in a wrapped load work on the wrapper module, where the file's methods went, as
+        /// MRI's rb_top_main_class has it, rather than on Object (CRuby's TestRequire#test_private_in_wrapped_load).
+        /// </summary>
+        public void Load_WrappedMainVisibility1() {
+            TestOutput(@"
+require 'ruby4'
+require ""tempfile""
+Tempfile.create([""wrapped"", "".rb""]) do |t|
+  t.puts ""def foo_in_wrap; end"", ""private :foo_in_wrap"", ""public :foo_in_wrap"", ""$wrap_main = self""
+  t.close
+  verbose, $VERBOSE = $VERBOSE, false
+  p load(t.path, true)
+  $VERBOSE = verbose
+  p Object.method_defined?(:foo_in_wrap), Object.private_method_defined?(:foo_in_wrap)
+  p $wrap_main.singleton_class.method_defined?(:foo_in_wrap)
+end
+", @"
+true
+false
+false
+true
+");
+        }
     }
 }

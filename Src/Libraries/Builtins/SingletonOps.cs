@@ -52,7 +52,7 @@ namespace IronRuby.Builtins {
         public static object SetPublicVisibility(ConversionStorage<string>/*!*/ stringCast, RubyScope/*!*/ scope, object/*!*/ self,
             params object[]/*!*/ methodNames) {
 
-            SetVisibility(scope, self, ModuleOps.ToMethodNames(stringCast, methodNames), RubyMethodAttributes.PublicInstance);
+            SetVisibility(scope, self, ModuleOps.ToMethodNames(stringCast, methodNames), RubyMethodAttributes.PublicInstance, "public");
             return ModuleOps.VisibilityResult(methodNames);
         }
 
@@ -61,12 +61,22 @@ namespace IronRuby.Builtins {
         public static object SetPrivateVisibility(ConversionStorage<string>/*!*/ stringCast, RubyScope/*!*/ scope, object/*!*/ self,
             params object[]/*!*/ methodNames) {
 
-            SetVisibility(scope, self, ModuleOps.ToMethodNames(stringCast, methodNames), RubyMethodAttributes.PrivateInstance);
+            SetVisibility(scope, self, ModuleOps.ToMethodNames(stringCast, methodNames), RubyMethodAttributes.PrivateInstance, "private");
             return ModuleOps.VisibilityResult(methodNames);
         }
 
-        private static RubyModule/*!*/ SetVisibility(RubyScope/*!*/ scope, object/*!*/ self, string/*!*/[]/*!*/ methodNames, RubyMethodAttributes attributes) {
+        private static RubyModule/*!*/ SetVisibility(RubyScope/*!*/ scope, object/*!*/ self, string/*!*/[]/*!*/ methodNames,
+            RubyMethodAttributes attributes, string/*!*/ methodName) {
             Assert.NotNull(scope, self, methodNames);
+
+            // In a wrapped load (load(file, true)) MRI's rb_top_main_class answers the wrapper module, where
+            // the file's top-level `def's went, rather than Object, and says so under -w.
+            RubyModule wrapper = scope.Top.Module;
+            if (wrapper != null && scope.Top.Kind == ScopeKind.TopLevel) {
+                scope.RubyContext.ReportWarning("main." + methodName + " in the wrapped load is effective only in wrapper module", true);
+                ModuleOps.SetMethodAttributes(scope, wrapper, methodNames, attributes);
+                return wrapper;
+            }
 
             // MRI: Method is searched in the class of self (Object), not in the main singleton class.
             // IronRuby specific: If we are in a top-level scope with redirected method lookup module we use that module (hosted scopes).
