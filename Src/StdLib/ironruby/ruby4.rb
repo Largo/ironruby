@@ -287,52 +287,36 @@ module Enumerable
   # added as Floats too: [10**16, 1, -10**16].each.sum(0.0) is 1.0, not 0.0.
   def sum(init = 0)
     acc = init
-    compensation = 0.0
-    compensating = ::Float === init
+    # The compensated sum (__kahan_begin__), once there is one. The numbers are added with the
+    # built-in arithmetic (Enumerable#__exact_add__, __kahan_add__): MRI's enum_sum calls no
+    # Integer#+ or Float#+ a program has redefined.
+    kb = (::Float === init) ? __kahan_begin__(init) : nil
+    # While Integer#+ and Rational#+ are the built-in ones, a value that is not a Float is added
+    # with #+, which is what __exact_add__ would do for an Integer or a Rational, the compiler
+    # adding two Integers in place: testing for both and calling __exact_add__ made #each.sum
+    # of Integers 10-15% slower.
+    plain = __builtin_exact_plus__?
     each do |*values|
       x = __enum_item__(values)
       x = yield(x) if block_given?
-      unless compensating
-        unless x.is_a?(Float) && (acc.is_a?(Integer) || acc.is_a?(Float) || acc.is_a?(Rational))
-          acc = acc + x
-          next
-        end
-        compensating = true
-        acc = acc.to_f
-      end
-      unless x.is_a?(Integer) || x.is_a?(Float) || x.is_a?(Rational)
+      if kb
+        next if __kahan_add__(kb, x)
         # back out of float mode. The compensation is dropped, not added in: MRI's
         # sum_iter_Kahan_Babuska goes on from the Float sum alone (memo->f), and so does rb_ary_sum.
-        compensation = 0.0
-        compensating = false
+        acc = __kahan_sum__(kb) + x
+        kb = nil
+      elsif plain && !(::Float === x)
         acc = acc + x
-        next
+      elsif (::Integer === x || ::Rational === x) && (::Integer === acc || ::Rational === acc)
+        acc = __exact_add__(acc, x)
+      elsif ::Float === x && (::Integer === acc || ::Float === acc || ::Rational === acc)
+        kb = __kahan_begin__(acc)
+        __kahan_add__(kb, x)
+      else
+        acc = acc + x
       end
-      x = x.to_f
-
-      # Nothing infinite can be compensated: (1.0 - Infinity) + Infinity is NaN, which is
-      # how a single Infinity in the list used to take the whole sum with it. A NaN stays,
-      # an infinity swallows the sum unless the sum is the other infinity, and a finite
-      # number adds nothing to an infinite sum.
-      if acc.nan?
-        next
-      elsif x.nan?
-        acc = x
-        compensation = 0.0
-        next
-      elsif x.infinite?
-        acc = (acc.infinite? == -x.infinite?) ? (0.0 / 0.0) : x
-        compensation = 0.0
-        next
-      elsif acc.infinite?
-        next
-      end
-
-      t = acc + x
-      compensation += acc.abs >= x.abs ? (acc - t) + x : (x - t) + acc
-      acc = t
     end
-    compensating ? acc + compensation : acc
+    kb ? __kahan_result__(kb) : acc
   end unless method_defined?(:sum)
 
   alias :filter :select unless method_defined?(:filter)
@@ -1502,14 +1486,11 @@ class Array
     while i < __ary_size__
       x = yield(__ary_at__(i))
       i = i.succ
-      if ::Integer === x && ::Integer === acc
-        acc = acc + x
-        next
-      end
-      # an Integer and a Rational, or two Rationals, are added exactly, as MRI's rb_ary_sum does
-      # until its first Float (rb_rational_plus, whatever Rational#+ is now): a Rational must not
-      # take the plain fold of __sum_rest__, which leaves out the compensation at a later Float
-      if (::Rational === x || ::Integer === x) && (::Rational === acc || ::Integer === acc)
+      # Integers and Rationals are added exactly, as MRI's rb_ary_sum does until its first Float
+      # (rb_fix_plus, rb_big_plus, rb_rational_plus, whatever Integer#+ and Rational#+ are now): a
+      # Rational must not take the plain fold of __sum_rest__, which leaves out the compensation
+      # at a later Float
+      if (::Integer === x || ::Rational === x) && (::Integer === acc || ::Rational === acc)
         acc = __exact_add__(acc, x)
         next
       end
@@ -1517,31 +1498,15 @@ class Array
         # (a Float initial value ends up here at the first value: see __sum_rest__)
         return __sum_rest__(acc, x, i, &block)
       end
-      acc = acc.to_f
-      compensation = 0.0
-      while true
-        # x is an Integer, a Float or a Rational
-        x = x.to_f
-        if acc.nan?
-          # a NaN stays
-        elsif x.nan?
-          acc = x
-          compensation = 0.0
-        elsif x.infinite?
-          acc = (acc.infinite? == -x.infinite?) ? (0.0 / 0.0) : x
-          compensation = 0.0
-        elsif !acc.infinite?
-          t = acc + x
-          compensation += acc.abs >= x.abs ? (acc - t) + x : (x - t) + acc
-          acc = t
-        end
-        return acc + compensation unless i < __ary_size__
+      # the compensated sum, with the built-in Float arithmetic (__kahan_add__)
+      kb = __kahan_begin__(acc)
+      __kahan_add__(kb, x)
+      while i < __ary_size__
         x = yield(__ary_at__(i))
         i = i.succ
-        unless ::Integer === x || ::Float === x || ::Rational === x
-          return __sum_rest__(acc, x, i, &block)
-        end
+        return __sum_rest__(__kahan_sum__(kb), x, i, &block) unless __kahan_add__(kb, x)
       end
+      return __kahan_result__(kb)
     end
     acc
   end
@@ -1563,47 +1528,29 @@ class Array
     while true
       if ::Integer === x || ::Rational === x
         exact = __exact_add__(exact, x)
-        return init + exact.to_f unless i < __ary_size__
+        # (MRI's finish_exact_sum adds a Rational sum with rb_rational_plus, which calls the
+        # Float's #+; an Integer one with rb_fix_plus or rb_big_plus, which call nothing)
+        return (::Rational === exact ? init + exact.to_f : __float_init_add__(init, exact)) unless i < __ary_size__
         x = __ary_at__(i)
         x = yield(x) if block
         i = i.succ
         next
       end
-      acc = exact.to_f
-      compensation = 0.0
-      y = init
-      pending = true
+      # the compensated sum (__kahan_add__), from the exact sum, the initial value and x
+      kb = __kahan_begin__(exact)
+      __kahan_add__(kb, init)
+      y = x
       while true
-        # y is an Integer, a Float or a Rational
-        y = y.to_f
-        if acc.nan?
-          # a NaN stays
-        elsif y.nan?
-          acc = y
-          compensation = 0.0
-        elsif y.infinite?
-          acc = (acc.infinite? == -y.infinite?) ? (0.0 / 0.0) : y
-          compensation = 0.0
-        elsif !acc.infinite?
-          t = acc + y
-          compensation += acc.abs >= y.abs ? (acc - t) + y : (y - t) + acc
-          acc = t
-        end
-        if pending
-          # the value that ended the exact part
-          y = x
-          pending = false
-        else
-          return acc + compensation unless i < __ary_size__
-          y = __ary_at__(i)
-          y = yield(y) if block
-          i = i.succ
-        end
-        unless ::Integer === y || ::Float === y || ::Rational === y
+        unless __kahan_add__(kb, y)
           # without the compensation, as in MRI (see Enumerable#sum)
+          acc = __kahan_sum__(kb)
           return __sum_tail__(acc, y, i, &block) if block
           return __sum_tail__(acc, y, i) { |e| e }
         end
+        return __kahan_result__(kb) unless i < __ary_size__
+        y = __ary_at__(i)
+        y = yield(y) if block
+        i = i.succ
       end
     end
   end
