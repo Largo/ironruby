@@ -9676,8 +9676,13 @@ module Process
     module UID
       def rid;  Process.uid; end
       def eid;  Process.euid; end
-      def sid_available?; false; end
-      module_function :rid, :eid, :sid_available?
+      # whether the platform has setresuid (a saved id) and setreuid: every Unix IronRuby
+      # runs on, and not Windows, where MRI has neither
+      def sid_available?; ::File::ALT_SEPARATOR != "\\"; end
+      def re_exchangeable?; ::File::ALT_SEPARATOR != "\\"; end
+      # the id of a name, as OBJ2UID reads it: an Integer is the id itself
+      def from_name(name); Process.__user_id__(name); end
+      module_function :rid, :eid, :sid_available?, :re_exchangeable?, :from_name
     end
   end
 
@@ -9685,8 +9690,13 @@ module Process
     module GID
       def rid;  Process.gid; end
       def eid;  Process.egid; end
-      def sid_available?; false; end
-      module_function :rid, :eid, :sid_available?
+      # whether the platform has setresgid (a saved id) and setregid: every Unix IronRuby
+      # runs on, and not Windows, where MRI has neither
+      def sid_available?; ::File::ALT_SEPARATOR != "\\"; end
+      def re_exchangeable?; ::File::ALT_SEPARATOR != "\\"; end
+      # the id of a name, as OBJ2GID reads it: an Integer is the id itself
+      def from_name(name); Process.__group_id__(name); end
+      module_function :rid, :eid, :sid_available?, :re_exchangeable?, :from_name
     end
   end
 

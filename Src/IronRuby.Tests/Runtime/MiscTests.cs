@@ -10586,5 +10586,33 @@ true
 ""a=b\n""
 ");
         }
+
+        /// <summary>
+        /// Process::UID and ::GID answer re_exchangeable? and sid_available? for the platform (setreuid and setresuid are there
+        /// on Unix) and look a name up with from_name, as MRI's p_uid_exchangeable, p_uid_have_saved_id and p_uid_from_name do
+        /// (CRuby's TestProcess#test_uid_re_exchangeable_p and #test_gid_re_exchangeable_p).
+        /// </summary>
+        public void Process_UidGidReExchangeable1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+p Process::UID.re_exchangeable?, Process::GID.re_exchangeable?, Process::UID.sid_available?, Process::GID.sid_available?
+p Process::UID.from_name(""root""), Process::GID.from_name(""root""), Process::UID.from_name(0)
+p((Process::UID.from_name(""nosuchuserx"") rescue $!), (Process::GID.from_name(""nosuchgrpx"") rescue $!), (Process::UID.from_name(:root) rescue $!))
+", @"
+true
+true
+true
+true
+0
+0
+0
+#<ArgumentError: can't find user for nosuchuserx>
+#<ArgumentError: can't find group for nosuchgrpx>
+#<TypeError: no implicit conversion of Symbol into Integer>
+");
+        }
     }
 }
