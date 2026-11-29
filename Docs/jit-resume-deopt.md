@@ -565,8 +565,9 @@ Second round (perf/yieldloop2): the yield's value may be its statement's - `brea
 yield(e)`, `v = yield(e)` (`WhileLoopExpression.YieldStatementKind`): the copy makes the rest (the test and the loop's
 break, the store to an object slot) itself, and the generic loop makes it on the outcome's value when it finishes the
 iteration. With `__ary_size__`, `__ary_at__(i)` (on a plain Array self) and `i.succ` in the copy, the prelude's
-`take_while` and `drop_while` run in their copies. Not `sum` (its tail has `next` and calls), `uniq` (calls in its
-tail) or `to_h` (`element = yield(element) if given`).
+`take_while` and `drop_while` run in their copies. Not `uniq` (calls in its tail) or `to_h` (`element = yield(element)
+if given`, and calls). Third round (perf/yieldloop3): `sum` with a block got an Integer loop of its own in front of its
+general one, which the copy runs with `C === x` (a constant module) and a bare `break` in the tail.
 
 Status: design, with its matrix (`Util/yield-loop-matrix.rb`, which CRuby and the unchanged build print
 alike). Written in round thirty-seven (perf/yieldresume) after perf/yieldloop measured the gap:

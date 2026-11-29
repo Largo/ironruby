@@ -178,7 +178,12 @@ namespace IronRuby.Compiler.Ast {
             public override bool Enter(ForLoopExpression/*!*/ node) { Refused |= InTail; return !Refused; }
             public override bool Enter(Body/*!*/ node) { Refused |= InTail; return !Refused; }
             public override bool Enter(RescueExpression/*!*/ node) { Refused |= InTail; return !Refused; }
-            public override bool Enter(BreakStatement/*!*/ node) { Refused |= InTail; return !Refused; }
+            // a bare `break' leaves the loop with nil, from the copy (JitCompiler.EmitBreak) or from the generic tail, which is
+            // inside the loop (MakeYieldHandBack); one with a value is the copy's to refuse
+            public override bool Enter(BreakStatement/*!*/ node) {
+                Refused |= InTail && node.Arguments != null && node.Arguments.Expressions.Length > 0;
+                return !Refused;
+            }
             public override bool Enter(NextStatement/*!*/ node) { Refused |= InTail; return !Refused; }
             public override bool Enter(RedoStatement/*!*/ node) { Refused |= InTail; return !Refused; }
             public override bool Enter(RetryStatement/*!*/ node) { Refused |= InTail; return !Refused; }

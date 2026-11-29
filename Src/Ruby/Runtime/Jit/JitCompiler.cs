@@ -2777,6 +2777,34 @@ namespace IronRuby.Runtime.Jit {
                 Ast.Constant(node.MethodName == "instance_of?"));
         }
 
+        /// <summary>`C === x' in an outlined loop, C a constant and no block (the prelude's `::Integer === x').</summary>
+        internal static bool IsModuleCaseCompare(MethodCall/*!*/ node) {
+            if (!TypeTests || node.Block != null || node.MethodName != "===" || !(node.Target is ConstantVariable)) { return false; }
+            var args = node.Arguments;
+            return args != null && args.Expressions.Length == 1 && !(args.Expressions[0] is SplattedArgument);
+        }
+
+        /// <summary>
+        /// `C === x', C a constant that is a module: Module#=== (CRuby's rb_mod_eqq, rb_obj_is_kind_of: x's own is_a? is not
+        /// asked), the walk of the ancestors of x's class that EmitTypeTest makes (JitRuntime.ModuleCaseCompare), no call. C is
+        /// the folded constant, which the loop's constant version guards; the site checks that C's class (its singleton class if
+        /// it has one) resolves `===' to Module's under the current method version, and deopts otherwise. Not where a refinement
+        /// is active.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitModuleCaseCompare(MethodCall/*!*/ node, out JT type) {
+            if (!_refinements.IsEmpty) { throw Bail("=== with refinements active"); }
+            JT ct;
+            var module = Coerce(Emit(node.Target, out ct), ct, JT.Obj);
+            var folded = module as MSA.ConstantExpression;
+            if (folded == null || !(folded.Value is RubyModule)) { throw Bail("=== of a constant that is no module"); }
+            var site = new JitRuntime.KernelMethodSite("===", LibraryMethods("===", _context.ModuleClass));
+            JT vt;
+            var value = Coerce(Emit(node.Arguments.Expressions[0], out vt), vt, JT.Obj);
+            _canDeopt = true;
+            type = JT.Bool;
+            return Ast.Call(JitRuntime.M("ModuleCaseCompare"), Ast.Constant(_context), module, value, Ast.Constant(site));
+        }
+
         private MSA.Expression/*!*/ EmitCall(MethodCall/*!*/ node, out JT type) {
             if (node.Block != null && !PassesNoBlock(node)) {
                 // an iterator with a literal block inside a core iterator's outlined loop: run in place (JitCompiler.Nest.cs)
@@ -2798,6 +2826,7 @@ namespace IronRuby.Runtime.Jit {
 
             // `x.is_a?(C)', `kind_of?', `instance_of?' (EmitTypeTest)
             if (IsTypeTest(node)) { return EmitTypeTest(node, out type); }
+            if (_loop != null && IsModuleCaseCompare(node)) { return EmitModuleCaseCompare(node, out type); }
 
             // Self-recursion: `fib(n - 1)' inside `def fib'. Sound because the entry stub pins
             // the receiver class and the global method version, so no override can slip in.

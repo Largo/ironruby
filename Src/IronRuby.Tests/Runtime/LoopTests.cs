@@ -354,6 +354,30 @@ TypeError
         }
 
         /// <summary>
+        /// IR_OSR_YIELD: Array#sum with a block, whose Integer loop (the prelude's __array_sum__) runs in its compiled copy once
+        /// hot and hands the first value that is not an Integer to the general loop: a Float, a Rational, nil (TypeError), a
+        /// `break' from the block.
+        /// </summary>
+        public void OsrYieldLoop3() {
+            TestOutput(@"
+require 'ruby4'
+a = (1..100).to_a
+300.times { a.sum { |x| x } }
+p a.sum { |x| x * 2 }, a.sum { |x| x == 50 ? 0.5 : x }, a.sum { |x| x == 30 ? 1r / 3 : x }
+p a.sum { |x| break x if x == 7; x }, [].sum { |x| x }, a.sum(10) { |x| x }
+begin; a.sum { |x| x == 33 ? nil : x }; rescue TypeError => e; p e.message; end
+", @"
+10100
+5000.5
+(15061/3)
+7
+0
+5060
+""nil can't be coerced into Integer""
+");
+        }
+
+        /// <summary>
         /// IR_OSR_YIELD: a loop whose yield's value is its statement's - `break unless yield(e)', `v = yield(e)', the prelude's
         /// take_while and drop_while - runs in its compiled copy once hot, and the rest of that statement is made on the yield's
         /// value whichever code finishes the iteration: a Float the block answers, a `break' from the block.

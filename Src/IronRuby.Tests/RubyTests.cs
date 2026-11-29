@@ -430,6 +430,7 @@ namespace IronRuby.Tests {
                 BlockLoopEachIndex1,
                 OsrYieldLoop1,
                 OsrYieldLoop2,
+                OsrYieldLoop3,
                 BlockLoopNested1,
 
                 RangeConditionInclusive1,
