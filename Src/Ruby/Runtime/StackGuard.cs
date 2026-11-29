@@ -51,7 +51,7 @@ namespace IronRuby.Runtime {
                 try {
                     result = action();
                 } catch (Exception e) {
-                    error = ExceptionDispatchInfo.Capture(e);
+                    error = ExceptionDispatchInfo.Capture(RubyExceptionData.MarkKept(e));
                 }
             }, FreshStackSize);
             thread.Name = "IronRuby deep tree walk";
@@ -135,7 +135,7 @@ namespace IronRuby.Runtime {
                 try {
                     work.Result = work.Action();
                 } catch (Exception e) {
-                    work.Error = ExceptionDispatchInfo.Capture(e);
+                    work.Error = ExceptionDispatchInfo.Capture(RubyExceptionData.MarkKept(e));
                 } finally {
                     work.Done.Set();
                 }

@@ -88,6 +88,22 @@ namespace IronRuby.Runtime {
             return UnkeptLibraryErrors ? MarkUnkept(exception) : exception;
         }
 
+        /// <summary>
+        /// Code that keeps an exception to hand it to Ruby again later - a thread's, re-raised by every Thread#join and #value, one a
+        /// callback threw for a library to throw after, one the C API holds - calls this as it keeps it: whatever made it, it is no
+        /// longer one nothing can have kept (<see cref="RaisedUnkept"/>), so a rescue of it later takes its catch-site walk at once.
+        /// </summary>
+        public static Exception MarkKept(Exception exception) {
+            var data = (exception != null) ? TryGetInstance(exception) : null;
+            if (data != null) {
+                if (data._pendingCatchSite != null) {
+                    data.ResolveCatchSite();
+                }
+                data.RaisedUnkept = false;
+            }
+            return exception;
+        }
+
         public static Exception/*!*/ MarkUnkept(Exception/*!*/ exception) {
             GetInstance(exception).RaisedUnkept = true;
             return exception;

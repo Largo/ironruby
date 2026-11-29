@@ -118,7 +118,7 @@ namespace IronRuby.StandardLibrary.Sockets {
         protected internal Socket/*!*/ Socket {
             get {
                 if (_socket == null) {
-                    throw RubyExceptions.CreateIOError("uninitialized stream"); 
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("uninitialized stream")); 
                 }
                 return _socket; 
             }
@@ -215,7 +215,7 @@ namespace IronRuby.StandardLibrary.Sockets {
                 // restarted puma could not pick up its own listeners.
                 Socket inherited = AdoptKernelSocket(self.Context, fileDescriptor);
                 if (inherited == null) {
-                    throw RubyExceptions.CreateEBADF();
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
                 }
                 return CreateForClass(self, inherited);
             }
@@ -331,7 +331,7 @@ namespace IronRuby.StandardLibrary.Sockets {
                 return UNIXSocket.ToEndPoint(Encoding.UTF8.GetString(bytes, 2, end - 2));
             }
             if (bytes.Length < 8) {
-                throw RubyExceptions.CreateArgumentError("not a valid sockaddr");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("not a valid sockaddr"));
             }
             int family = bytes[0] | (bytes[1] << 8);
             bool v6 = family == 10 || family == 23 || family == 28 || family == 30;
@@ -486,7 +486,7 @@ namespace IronRuby.StandardLibrary.Sockets {
         [RubyMethod("shutdown")]
         public static int Shutdown(RubyBasicSocket/*!*/ self, [DefaultProtocol, DefaultParameterValue(2)]int how) {
             if (how < 0 || 2 < how) {
-                throw RubyExceptions.CreateArgumentError("`how' should be either :SHUT_RD, :SHUT_WR, :SHUT_RDWR");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("`how' should be either :SHUT_RD, :SHUT_WR, :SHUT_RDWR"));
             }
             // This used to close() instead, to work around webrick trouble in 2009. Closing is
             // observably wrong -- the socket stays open after shutdown in every other Ruby, and
@@ -797,10 +797,10 @@ namespace IronRuby.StandardLibrary.Sockets {
             foreach (object item in controls) {
                 RubyArray triple = item as RubyArray;
                 if (triple == null || triple.Count != 3) {
-                    throw RubyExceptions.CreateArgumentError("ancillary data must be [level, type, data]");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("ancillary data must be [level, type, data]"));
                 }
                 if (!(triple[0] is int) || !(triple[1] is int) || !(triple[2] is MutableString)) {
-                    throw RubyExceptions.CreateArgumentError("ancillary data must be [Integer, Integer, String]");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("ancillary data must be [Integer, Integer, String]"));
                 }
                 result.Add(new ControlMessage((int)triple[0], (int)triple[1], ((MutableString)triple[2]).ConvertToBytes()));
             }
@@ -1168,7 +1168,7 @@ namespace IronRuby.StandardLibrary.Sockets {
                     return new IPAddress(bytes).ToString();
                 }
             } else {
-                throw RubyExceptions.CreateRangeError("bignum too big to convert into 'unsigned long'");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'unsigned long'"));
             }
         }
 

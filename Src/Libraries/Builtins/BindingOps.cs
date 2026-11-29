@@ -58,9 +58,9 @@ namespace IronRuby.Builtins {
             var context = toStr.Context;
             string parameterName = CheckImplicitParameterName(toStr, name);
             if (!IsImplicitParameter(self, parameterName)) {
-                throw RubyExceptions.CreateNameError(
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(
                     String.Format("implicit parameter '{0}' is not defined for {1}", parameterName, context.Inspect(self))
-                );
+                ));
             }
             return self.FrameScope.GetImplicitParameterValue(ImplicitParameterSlot(parameterName));
         }
@@ -83,9 +83,9 @@ namespace IronRuby.Builtins {
         private static string/*!*/ CheckImplicitParameterName(ConversionStorage<MutableString>/*!*/ toStr, object name) {
             string text = ToIdentifier(toStr, name);
             if (text != "it" && !(text.Length == 2 && text[0] == '_' && text[1] >= '1' && text[1] <= '9')) {
-                throw RubyExceptions.CreateNameError(
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(
                     String.Format("'{0}' is not an implicit parameter", text)
-                );
+                ));
             }
             return text;
         }
@@ -124,9 +124,9 @@ namespace IronRuby.Builtins {
             string identifier = ToIdentifier(toStr, name);
             object value;
             if (!self.LocalScope.TryResolveBindingLocal(identifier, out value)) {
-                throw RubyExceptions.CreateNameError(
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(
                     String.Format("local variable '{0}' is not defined for {1}", identifier, toStr.Context.Inspect(self))
-                );
+                ));
             }
             return value;
         }
@@ -157,8 +157,8 @@ namespace IronRuby.Builtins {
             if (converted != null) {
                 return converted.ToString();
             }
-            throw RubyExceptions.CreateTypeError("{0} is not a symbol nor a string",
-                toStr.Context.Inspect(name).ToString());
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("{0} is not a symbol nor a string",
+                toStr.Context.Inspect(name).ToString()));
         }
 
         [RubyMethod("to_s"), RubyMethod("inspect")]

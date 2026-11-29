@@ -235,7 +235,7 @@ namespace IronRuby.Builtins {
             byte[] chunk = new byte[count];
             while (true) {
                 if (_closed) {
-                    throw RubyExceptions.CreateIOError("stream closed in another thread");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("stream closed in another thread"));
                 }
 
                 // Ask first, without waiting, and only then park in poll(2) - see WaitFor.
@@ -268,7 +268,7 @@ namespace IronRuby.Builtins {
                 // gone by now, so read(2) would report a bad descriptor rather than the
                 // IOError Ruby defines for a stream closed underneath a blocked read.
                 if (_closed) {
-                    throw RubyExceptions.CreateIOError("stream closed in another thread");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("stream closed in another thread"));
                 }
 
                 int read = (int)sys_read(_descriptor, chunk, (IntPtr)count);
@@ -281,7 +281,7 @@ namespace IronRuby.Builtins {
                     }
                     if (error == EISDIR) {
                         // a directory opened by TryOpenDirectory
-                        throw RubyExceptions.CreateEISDIR(_directoryPath ?? "read");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEISDIR(_directoryPath ?? "read"));
                     }
                     if (error == EIO) {
                         // a pty master whose slave side is all closed - see InputOutputError
@@ -411,7 +411,7 @@ namespace IronRuby.Builtins {
 
         public int ReadNonBlocking(byte[]/*!*/ buffer, int offset, int count) {
             if (_closed) {
-                throw RubyExceptions.CreateIOError("stream closed in another thread");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("stream closed in another thread"));
             }
             SetNonBlocking();
             byte[] chunk = new byte[count];
@@ -441,7 +441,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         public int WriteNonBlocking(byte[]/*!*/ buffer, int offset, int count) {
             if (_closed) {
-                throw RubyExceptions.CreateIOError("stream closed in another thread");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("stream closed in another thread"));
             }
             SetNonBlocking();
             return WriteOnce(buffer, offset, count);
@@ -454,7 +454,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         public int WriteOnce(byte[]/*!*/ buffer, int offset, int count) {
             if (_closed) {
-                throw RubyExceptions.CreateIOError("stream closed in another thread");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("stream closed in another thread"));
             }
             byte[] chunk = new byte[count];
             Buffer.BlockCopy(buffer, offset, chunk, 0, count);

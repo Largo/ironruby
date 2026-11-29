@@ -248,8 +248,8 @@ namespace IronRuby.Builtins {
         // the arithmetic on them.  MRI keeps a bignum and has no such limit.
         private static long ClampSeconds(BigInteger value) {
             if (value > new BigInteger(Int64.MaxValue / 2) || value < new BigInteger(Int64.MinValue / 2)) {
-                throw RubyExceptions.CreateRangeError(String.Format(System.Globalization.CultureInfo.InvariantCulture,
-                    "time {0} out of Time range", value));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "time {0} out of Time range", value)));
             }
             return (long)value;
         }

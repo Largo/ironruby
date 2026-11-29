@@ -90,21 +90,21 @@ namespace IronRuby.Runtime.CApi {
 
         private static RubyIO/*!*/ IoOf(void* fptr) {
             if (fptr == null) {
-                throw RubyExceptions.CreateIOError("uninitialized stream");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("uninitialized stream"));
             }
             var io = FromValue(*(VALUE*)((byte*)fptr + IoLayout()[1])) as RubyIO;
             if (io == null) {
-                throw RubyExceptions.CreateTypeError("not an IO");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("not an IO"));
             }
             return io;
         }
 
         private static RubyIO/*!*/ CheckOpen(RubyIO/*!*/ io) {
             if (!io.Initialized) {
-                throw RubyExceptions.CreateIOError("uninitialized stream");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("uninitialized stream"));
             }
             if (io.Closed) {
-                throw RubyExceptions.CreateIOError("closed stream");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("closed stream"));
             }
             return io;
         }
@@ -112,7 +112,7 @@ namespace IronRuby.Runtime.CApi {
         private static RubyIO/*!*/ OpenIo(VALUE io) {
             var rio = FromValue(io) as RubyIO;
             if (rio == null) {
-                throw RubyExceptions.CreateTypeError("wrong argument type " + _context.GetClassDisplayName(FromValue(io)) + " (expected IO)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type " + _context.GetClassDisplayName(FromValue(io)) + " (expected IO)"));
             }
             return CheckOpen(rio);
         }
@@ -120,7 +120,7 @@ namespace IronRuby.Runtime.CApi {
         internal static VALUE rb_io_taint_check(VALUE obj) {
             object o = FromValue(obj);
             if (_context.IsObjectFrozen(o)) {
-                throw RubyExceptions.CreateObjectFrozenError(_context, o);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(_context, o));
             }
             if (o is RubyIO io) {
                 RefreshFptr(obj, io);
@@ -139,7 +139,7 @@ namespace IronRuby.Runtime.CApi {
         private static void CheckMode(void* fptr, int flag, string/*!*/ message) {
             RubyIO io = CheckOpen(IoOf(fptr));
             if ((FileMode(io) & flag) == 0) {
-                throw RubyExceptions.CreateIOError(message);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError(message));
             }
         }
 

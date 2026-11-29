@@ -175,7 +175,7 @@ namespace IronRuby.Builtins {
             if (self is BigInteger) {
                 return (BigInteger)self;
             }
-            throw RubyExceptions.CreateTypeError("can't convert {0} into Integer", self == null ? "nil" : self.GetType().Name);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} into Integer", self == null ? "nil" : self.GetType().Name));
         }
 
         #endregion
@@ -1115,7 +1115,7 @@ namespace IronRuby.Builtins {
 
                 // If the comparison failed (i.e. returned null) then we throw an error.
                 if (compare == null) {
-                    throw RubyExceptions.MakeComparisonError(greaterThanStorage.Context, i, other);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.MakeComparisonError(greaterThanStorage.Context, i, other));
                 }
 
                 // If the comparison worked but returned false then we carry on
@@ -1208,7 +1208,7 @@ namespace IronRuby.Builtins {
 
                 // If the comparison failed (i.e. returned null) then we throw an error.
                 if (compare == null) {
-                    throw RubyExceptions.MakeComparisonError(lessThanStorage.Context, i, other);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.MakeComparisonError(lessThanStorage.Context, i, other));
                 }
 
                 // If the comparison worked but returned false then we 
@@ -1274,7 +1274,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("gcd")]
         public static object/*!*/ Gcd(object/*!*/ self, object other) {
-            throw RubyExceptions.CreateTypeError("not an integer");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("not an integer"));
         }
 
         [RubyMethod("lcm")]
@@ -1289,7 +1289,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("lcm")]
         public static object/*!*/ Lcm(object/*!*/ self, object other) {
-            throw RubyExceptions.CreateTypeError("not an integer");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("not an integer"));
         }
 
         [RubyMethod("gcdlcm")]
@@ -1306,7 +1306,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("gcdlcm")]
         public static RubyArray/*!*/ GcdLcm(object/*!*/ self, object other) {
-            throw RubyExceptions.CreateTypeError("not an integer");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("not an integer"));
         }
 
         #endregion
@@ -1494,7 +1494,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("pow")]
         public static object Pow(int self, int exponent, int modulus) {
             if (exponent < 0) {
-                throw RubyExceptions.CreateRangeError("Integer#pow() 1st argument cannot be negative when 2nd argument specified");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("Integer#pow() 1st argument cannot be negative when 2nd argument specified"));
             }
             // MRI's shortcut: 0 ** x is 0 for any modulus, 0 included, unless x is 0
             if (self == 0 && exponent != 0) {
@@ -1532,13 +1532,13 @@ namespace IronRuby.Builtins {
         public static object Pow(object/*!*/ self, object exponent, object modulus) {
             BigInteger b, m;
             if (!TryGetInteger(exponent, out b)) {
-                throw RubyExceptions.CreateTypeError("Integer#pow() 2nd argument not allowed unless a 1st argument is integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("Integer#pow() 2nd argument not allowed unless a 1st argument is integer"));
             }
             if (b.Sign < 0) {
-                throw RubyExceptions.CreateRangeError("Integer#pow() 1st argument cannot be negative when 2nd argument specified");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("Integer#pow() 1st argument cannot be negative when 2nd argument specified"));
             }
             if (!TryGetInteger(modulus, out m)) {
-                throw RubyExceptions.CreateTypeError("Integer#pow() 2nd argument not allowed unless all arguments are integers");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("Integer#pow() 2nd argument not allowed unless all arguments are integers"));
             }
             BigInteger a;
             TryGetInteger(self, out a);
@@ -1584,10 +1584,10 @@ namespace IronRuby.Builtins {
 
             BigInteger radixValue = (radix == Missing.Value) ? new BigInteger(10) : CastToBigInteger(integerCast, radix);
             if (radixValue.Sign < 0) {
-                throw RubyExceptions.CreateArgumentError("negative radix");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative radix"));
             }
             if (radixValue < 2) {
-                throw RubyExceptions.CreateArgumentError(String.Format("invalid radix {0}", radixValue));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("invalid radix {0}", radixValue)));
             }
 
             var result = new RubyArray();

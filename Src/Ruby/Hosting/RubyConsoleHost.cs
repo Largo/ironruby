@@ -69,7 +69,7 @@ namespace IronRuby.Hosting {
 
         private static readonly PlatformAdaptationLayer/*!*/ SharedPlatform = new RubyPlatformAdaptationLayer();
 
-        private sealed class RubyPlatformAdaptationLayer : PlatformAdaptationLayer {
+        internal sealed class RubyPlatformAdaptationLayer : PlatformAdaptationLayer {
             public override Stream OpenInputFileStream(string path, FileMode mode, FileAccess access, FileShare share, int bufferSize) {
                 return base.OpenInputFileStream(path, mode, access, share | FileShare.ReadWrite | FileShare.Delete, bufferSize);
             }

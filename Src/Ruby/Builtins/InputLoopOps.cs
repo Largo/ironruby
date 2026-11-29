@@ -61,9 +61,9 @@ namespace IronRuby.Builtins {
         private static object/*!*/ GetInputLine(RubyContext/*!*/ context, RubyScope/*!*/ scope) {
             object line = scope.GetInnerMostClosureScope().LastInputLine;
             if (!(line is MutableString)) {
-                throw RubyExceptions.CreateTypeError(String.Format("$_ value need to be String ({0} given)",
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("$_ value need to be String ({0} given)",
                     line == null ? "nil" : context.GetClassDisplayName(line)
-                ));
+                )));
             }
             return line;
         }

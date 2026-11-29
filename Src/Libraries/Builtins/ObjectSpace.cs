@@ -207,11 +207,11 @@ namespace IronRuby.Builtins {
 
             var context = respondTo.Context;
             if (!Protocols.RespondTo(respondTo, finalizer, "call")) {
-                throw RubyExceptions.CreateArgumentError("finalizer should be callable (respond to :call)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("finalizer should be callable (respond to :call)"));
             }
             // an immediate - nil, true, a Symbol, a small Integer - is never collected
             if (obj == null || obj is bool || obj is RubySymbol || !RubyUtils.HasObjectState(obj)) {
-                throw RubyExceptions.CreateArgumentError("cannot define finalizer for {0}", context.GetClassDisplayName(obj));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("cannot define finalizer for {0}", context.GetClassDisplayName(obj)));
             }
             if (context.IsObjectFrozen(obj)) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(context, obj));
@@ -303,14 +303,14 @@ namespace IronRuby.Builtins {
             var objects = context.GetObjectSpaceObjects();
             if (objects == null) {
                 if (theModule == null || !OnlyModulesAreInstances(theModule)) {
-                    throw RubyExceptions.CreateRuntimeError(
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError(
                         "each_object only supported for modules and classes unless ObjectSpace is enabled (-X:ObjectSpace)"
-                    );
+                    ));
                 }
             } else if (theModule != null && !CanFindInstances(theModule)) {
-                throw RubyExceptions.CreateRuntimeError(
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError(
                     "each_object only supported for modules, classes and objects of classes derived from Object or BasicObject"
-                );
+                ));
             }
 
             int matches = 0;
@@ -406,7 +406,7 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            throw RubyExceptions.CreateRangeError(String.Format("\"{0}\" is not an id value", id.IsFixnum ? id.Fixnum.ToString() : id.Bignum.ToString()));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("\"{0}\" is not an id value", id.IsFixnum ? id.Fixnum.ToString() : id.Bignum.ToString())));
         }
 
         // GC.start's keywords (full_mark:, immediate_sweep:) have no CLR counterpart and are ignored

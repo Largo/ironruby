@@ -46,7 +46,7 @@ namespace IronRuby.Builtins {
                 context.ChildProcessExitStatus = new RubyProcess.Status(p);
                 return p;
             } catch (Exception e) {
-                throw RubyExceptions.CreateENOENT(psi.FileName, e);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(psi.FileName, e));
             }
         }
 
@@ -85,7 +85,7 @@ namespace IronRuby.Builtins {
             try {
                 p.Start();
             } catch (Exception e) {
-                throw RubyExceptions.CreateENOENT(p.StartInfo.FileName, e);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(p.StartInfo.FileName, e));
             }
 
             context.ChildProcessExitStatus = new RubyProcess.Status(p);
@@ -95,7 +95,7 @@ namespace IronRuby.Builtins {
         private static void GetExecutable(PlatformAdaptationLayer/*!*/ pal, string/*!*/ command, out string executable, out string arguments) {
             command = command.Trim(' ');
             if (command.Length == 0) {
-                throw RubyExceptions.CreateEINVAL(command);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL(command));
             }
 
             // This seems to be quite complicated:
@@ -160,12 +160,12 @@ namespace IronRuby.Builtins {
                     }
                 } catch (Exception e) {
                     if (next < 0) {
-                        throw RubyExceptions.CreateENOENT(command, e);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(command, e));
                     }
                 }
 
                 if (next < 0) {
-                    throw RubyExceptions.CreateENOENT(command);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(command));
                 }
 
                 start = next + 1;
@@ -730,11 +730,11 @@ namespace IronRuby.Builtins {
             var symbol = clockId as RubySymbol;
             if (symbol != null) {
                 if (!_emulatedClocks.TryGetValue(symbol.ToString(), out kind)) {
-                    throw RubyExceptions.CreateEINVAL("clock_gettime({0})", context.Inspect(clockId));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL("clock_gettime({0})", context.Inspect(clockId)));
                 }
             } else if (clockId == null) {
                 // NUM2CLOCKID's wording, not to_int's
-                throw RubyExceptions.CreateTypeError("no implicit conversion from nil to integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion from nil to integer"));
             } else {
                 switch (Protocols.CastToFixnum(fixnumCast, clockId)) {
                     case CLOCK_REALTIME: case CLOCK_REALTIME_COARSE: case CLOCK_REALTIME_ALARM: case CLOCK_TAI:
@@ -750,7 +750,7 @@ namespace IronRuby.Builtins {
                         kind = ClockKind.ThreadTime;
                         break;
                     default:
-                        throw RubyExceptions.CreateEINVAL("clock_gettime({0})", context.Inspect(clockId));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL("clock_gettime({0})", context.Inspect(clockId)));
                 }
             }
 
@@ -784,7 +784,7 @@ namespace IronRuby.Builtins {
                 case "microsecond": return ClrFloat.ToInt(seconds * 1000000);
                 case "nanosecond": return ClrFloat.ToInt(seconds * 1000000000);
                 default:
-                    throw RubyExceptions.CreateArgumentError("unexpected unit: " + Protocols.ConvertToString(tosConversion, unit).ToString());
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unexpected unit: " + Protocols.ConvertToString(tosConversion, unit).ToString()));
             }
         }
 
@@ -800,7 +800,7 @@ namespace IronRuby.Builtins {
                 case "microsecond": return Protocols.Normalize(nanoseconds / 1000);
                 case "nanosecond": return Protocols.Normalize(nanoseconds);
                 default:
-                    throw RubyExceptions.CreateArgumentError("unexpected unit: " + Protocols.ConvertToString(tosConversion, unit).ToString());
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unexpected unit: " + Protocols.ConvertToString(tosConversion, unit).ToString()));
             }
         }
 

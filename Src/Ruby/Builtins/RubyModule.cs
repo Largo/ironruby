@@ -1001,7 +1001,7 @@ namespace IronRuby.Builtins {
             // `1.instance_eval { }' looks methods up through - is not a place to put one. MRI
             // refuses the same way, because there is no singleton class to put it in.
             if (IsDummySingletonClass) {
-                throw RubyExceptions.CreateTypeError("can't define singleton");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't define singleton"));
             }
             if (IsFrozen) {
                 // MRI raises FrozenError and names what is frozen:
@@ -1584,8 +1584,8 @@ namespace IronRuby.Builtins {
                 // inherited from a superclass cannot have its visibility changed from here.
                 ConstantStorage storage;
                 if (!TryGetConstantNoAutoloadCheck(name, out storage)) {
-                    throw RubyExceptions.CreateNameError(String.Format("constant {0}::{1} not defined",
-                        Context.GetModuleDisplayName(this), name));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("constant {0}::{1} not defined",
+                        Context.GetModuleDisplayName(this), name)));
                 }
 
                 if (isPrivate) {
@@ -1645,8 +1645,8 @@ namespace IronRuby.Builtins {
             using (Context.ClassHierarchyLocker()) {
                 ConstantStorage storage;
                 if (!TryGetConstantNoAutoloadCheck(name, out storage)) {
-                    throw RubyExceptions.CreateNameError(String.Format("constant {0}::{1} not defined",
-                        Context.GetModuleDisplayName(this), name));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("constant {0}::{1} not defined",
+                        Context.GetModuleDisplayName(this), name)));
                 }
 
                 if (_deprecatedConstants == null) {
@@ -2082,7 +2082,7 @@ namespace IronRuby.Builtins {
                 }
 
                 if (autoloadScope.Context != Context) {
-                    throw RubyExceptions.CreateTypeError(String.Format("Cannot autoload constants to a foreign runtime #{0}", autoloadScope.Context.RuntimeId));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("Cannot autoload constants to a foreign runtime #{0}", autoloadScope.Context.RuntimeId)));
                 }
 
                 // Another thread is already running the file. MRI makes this one wait for it rather
@@ -2390,7 +2390,7 @@ namespace IronRuby.Builtins {
                 }
 
                 if (method == null) {
-                    throw RubyExceptions.CreateUndefinedMethodError(this, oldName);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(this, oldName));
                 }
 
                 // Alias preserves visibility and declaring module even though the alias is declared in a different module (e.g. subclass) =>
@@ -2573,8 +2573,8 @@ namespace IronRuby.Builtins {
             Assert.NotNull(name, method);
 
             if (callerContext != _context) {
-                throw RubyExceptions.CreateTypeError(String.Format("Cannot define a method on a {0} '{1}' defined in a foreign runtime #{2}",
-                    IsClass ? "class" : "module", _name, _context.RuntimeId));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("Cannot define a method on a {0} '{1}' defined in a foreign runtime #{2}",
+                    IsClass ? "class" : "module", _name, _context.RuntimeId)));
             }
 
             if (newEntry) {

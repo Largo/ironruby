@@ -28,7 +28,7 @@ namespace IronRuby.Builtins {
 
         [RubyConstructor]
         public static void Error(RubyClass/*!*/ self, params object[] args) {
-            throw RubyExceptions.CreateAllocatorUndefinedError(self);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateAllocatorUndefinedError(self));
         }
 
         #region ==, eql?, hash, dup, clone
@@ -83,9 +83,9 @@ namespace IronRuby.Builtins {
                 foreach (var entry in options) {
                     var key = entry.Key as RubySymbol;
                     if (key == null || key.ToString() != "lambda") {
-                        throw RubyExceptions.CreateArgumentError(
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
                             String.Format(CultureInfo.InvariantCulture, "unknown keyword: {0}",
-                                context.Inspect(entry.Key).ToString()));
+                                context.Inspect(entry.Key).ToString())));
                     }
                     // an explicit nil means "do not override", matching MRI
                     if (entry.Value != null) {
@@ -117,12 +117,12 @@ namespace IronRuby.Builtins {
         [RubyMethod("binding")]
         public static Binding/*!*/ GetLocalScope(Proc/*!*/ self) {
             if (self.IsIsolated) {
-                throw RubyExceptions.CreateArgumentError("Can't create Binding from isolated Proc");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("Can't create Binding from isolated Proc"));
             }
             // a curried or composed proc has no Ruby scope of its own to hand out, nor does
             // Symbol#to_proc's, which MRI makes as a C level (ifunc) proc
             if (self.LocalScope.IsEmpty || self.SymbolName != null) {
-                throw RubyExceptions.CreateArgumentError("Can't create Binding from C level Proc");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("Can't create Binding from C level Proc"));
             }
             // Method#to_proc makes a proc whose self is the method's receiver rather than the
             // scope's, and the binding reports that one
@@ -399,7 +399,7 @@ namespace IronRuby.Builtins {
 
         private static void RequireCallable(RespondToStorage/*!*/ respondTo, object other) {
             if (!Protocols.RespondTo(respondTo, other, "call")) {
-                throw RubyExceptions.CreateTypeError("callable object is expected");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("callable object is expected"));
             }
         }
 
@@ -422,14 +422,14 @@ namespace IronRuby.Builtins {
             BlockParam block, RubyClass/*!*/ self, params object[]/*!*/ args) {
 
             if (block == null) {
-                throw RubyExceptions.CreateArgumentError("tried to create Proc object without a block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("tried to create Proc object without a block"));
             }
 
             var proc = block.Proc;
             if (ReferenceEquals(self.Context.GetClassOf(proc), self)) {
                 // Proc itself takes no arguments; a subclass hands them to its #initialize
                 if (args.Length > 0) {
-                    throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0)", args.Length);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0)", args.Length));
                 }
                 return proc;
             }

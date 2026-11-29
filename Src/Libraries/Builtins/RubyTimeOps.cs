@@ -102,7 +102,7 @@ namespace IronRuby.Builtins {
             if (value is double) {
                 return new BigInteger((double)value);
             }
-            throw RubyExceptions.CreateTypeError("can't convert to an exact number");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert to an exact number"));
         }
 
         private static bool TryToExactSimple(object value, out ExactNum result) {
@@ -214,11 +214,11 @@ namespace IronRuby.Builtins {
         private static int ToInt32(BigInteger value) {
             // rb_num2int goes through rb_num2long, which has its own message for a Bignum
             if (value > Int64.MaxValue || value < Int64.MinValue) {
-                throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
             }
             if (value > Int32.MaxValue || value < Int32.MinValue) {
-                throw RubyExceptions.CreateRangeError(String.Format(CultureInfo.InvariantCulture,
-                    "integer {0} too {1} to convert to 'int'", value, value.Sign < 0 ? "small" : "big"));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format(CultureInfo.InvariantCulture,
+                    "integer {0} too {1} to convert to 'int'", value, value.Sign < 0 ? "small" : "big")));
             }
             return (int)value;
         }
@@ -252,14 +252,14 @@ namespace IronRuby.Builtins {
             }
 
             if (!str.IsAscii() && !str.Encoding.IsAsciiIdentity) {
-                throw RubyExceptions.CreateArgumentError("string contains null byte");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string contains null byte"));
             }
 
             string s;
             try {
                 s = str.ConvertToString();
             } catch (Exception) {
-                throw RubyExceptions.CreateArgumentError("string contains null byte");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string contains null byte"));
             }
 
             // MRI's utc_offset_arg compares "UTC" ignoring case (STRNCASECMP); "Z" has to be upper case.
@@ -299,7 +299,7 @@ namespace IronRuby.Builtins {
             int sec = m.Groups["s"].Success ? Int32.Parse(m.Groups["s"].Value, CultureInfo.InvariantCulture) : 0;
 
             if (h > 23) {
-                throw RubyExceptions.CreateArgumentError("utc_offset out of range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("utc_offset out of range"));
             }
             if (min > 59 || sec > 59) {
                 throw InvalidUtcOffset(s);
@@ -324,7 +324,7 @@ namespace IronRuby.Builtins {
 
         private static void CheckOffsetRange(ExactNum offset) {
             if (offset.CompareTo(ExactNum.FromInteger(86400)) >= 0 || offset.CompareTo(ExactNum.FromInteger(-86400)) <= 0) {
-                throw RubyExceptions.CreateArgumentError("utc_offset out of range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("utc_offset out of range"));
             }
         }
 
@@ -385,7 +385,7 @@ namespace IronRuby.Builtins {
             if (value != null && RespondTo(context, value, "to_i")) {
                 return (long)ToExact(context, Invoke(context, "to_i", value)).Floor();
             }
-            throw RubyExceptions.CreateTypeError("can't convert {0} into an exact number", context.GetClassName(value));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} into an exact number", context.GetClassName(value)));
         }
 
         /// <summary>
@@ -394,7 +394,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static RubyTime/*!*/ ApplyZoneObjectToInstant(RubyContext/*!*/ context, RubyTime/*!*/ instant, object/*!*/ zoneObject) {
             if (!RespondTo(context, zoneObject, "utc_to_local")) {
-                throw RubyExceptions.CreateTypeError("can't convert {0} into an exact number", context.GetClassName(zoneObject));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} into an exact number", context.GetClassName(zoneObject)));
             }
 
             var utcView = new RubyTime(instant.Seconds, ExactNum.Zero, RubyTimeZoneKind.Utc, ExactNum.Zero);
@@ -407,7 +407,7 @@ namespace IronRuby.Builtins {
 
             long offsetSeconds = localSeconds - instant.Seconds;
             if (offsetSeconds <= -86400 || offsetSeconds >= 86400) {
-                throw RubyExceptions.CreateArgumentError("utc_offset out of range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("utc_offset out of range"));
             }
 
             var result = instant.WithZone(RubyTimeZoneKind.FixedOffset, ExactNum.FromInteger(offsetSeconds), zoneObject);
@@ -490,7 +490,7 @@ namespace IronRuby.Builtins {
                     var symbol = key as RubySymbol;
                     string name = symbol != null ? symbol.ToString() : null;
                     if (name != "in" && !(allowPrecision && name == "precision")) {
-                        throw RubyExceptions.CreateArgumentError("unknown keyword: {0}", symbol != null ? ":" + name : key.ToString());
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword: {0}", symbol != null ? ":" + name : key.ToString()));
                     }
                 }
             }
@@ -560,7 +560,7 @@ namespace IronRuby.Builtins {
 
         private static void RequireUninitialized(RubyContext/*!*/ context, RubyTime/*!*/ self) {
             if (self.IsInitialized) {
-                throw RubyExceptions.CreateTypeError("already initialized {0}", context.GetClassOf(self).Name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("already initialized {0}", context.GetClassOf(self).Name));
             }
         }
 
@@ -594,15 +594,15 @@ namespace IronRuby.Builtins {
             }
 
             if (args.Length > 7) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..7)", args.Length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..7)", args.Length));
             }
 
             if (args[0] == null) {
-                throw RubyExceptions.CreateTypeError("no implicit conversion of nil into Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of nil into Integer"));
             }
 
             if (args.Length == 7 && inZone != null) {
-                throw RubyExceptions.CreateArgumentError("timezone argument given as positional and keyword arguments");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("timezone argument given as positional and keyword arguments"));
             }
             object zone = (args.Length == 7) ? args[6] : inZone;
 
@@ -638,7 +638,7 @@ namespace IronRuby.Builtins {
             object inZone, IDictionary<object, object> options) {
 
             if (!str.Encoding.IsAsciiIdentity) {
-                throw RubyExceptions.CreateArgumentError("time string should have ASCII compatible encoding");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("time string should have ASCII compatible encoding"));
             }
 
             // MRI's time_init_parse converts precision: before it reads the string, which the
@@ -650,7 +650,7 @@ namespace IronRuby.Builtins {
                 if (precisionValue == null) {
                     precision = -1;
                 } else if (precisionValue is MutableString) {
-                    throw RubyExceptions.CreateTypeError("no implicit conversion of String into Integer");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of String into Integer"));
                 } else {
                     precision = ToIntComponent(context, precisionValue);
                 }
@@ -703,10 +703,10 @@ namespace IronRuby.Builtins {
                 digits++;
             }
             if (digits == 0) {
-                throw RubyExceptions.CreateArgumentError("can't parse: {0}", context.Inspect(str).ToString());
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can't parse: {0}", context.Inspect(str).ToString()));
             }
             if (digits < 4) {
-                throw RubyExceptions.CreateArgumentError("year must be 4 or more digits: {0}", text.Substring(pos, digits));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("year must be 4 or more digits: {0}", text.Substring(pos, digits)));
             }
             year = ToInt32(BigInteger.Parse(text.Substring(pos, digits), CultureInfo.InvariantCulture));
             pos += digits;
@@ -724,12 +724,12 @@ namespace IronRuby.Builtins {
                     int timePart = pos + 1;
                     hour = TwoDigits(text, ref pos, "hour");
                     if (pos < end && text[pos] == '.') {
-                        throw RubyExceptions.CreateArgumentError("fraction hour is not supported: {0}", text.Substring(timePart, pos + 1 - timePart));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("fraction hour is not supported: {0}", text.Substring(timePart, pos + 1 - timePart)));
                     }
                     if (pos < end && text[pos] == ':') {
                         minute = TwoDigits(text, ref pos, "min");
                         if (pos < end && text[pos] == '.') {
-                            throw RubyExceptions.CreateArgumentError("fraction min is not supported: {0}", text.Substring(timePart, pos + 1 - timePart));
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("fraction min is not supported: {0}", text.Substring(timePart, pos + 1 - timePart)));
                         }
                         if (pos < end && text[pos] == ':') {
                             second = ExactNum.FromInteger(TwoDigits(text, ref pos, "sec"));
@@ -741,17 +741,17 @@ namespace IronRuby.Builtins {
                                 }
                                 if (pos == start) {
                                     int shown = Math.Min(end, pos + 1);
-                                    throw RubyExceptions.CreateArgumentError("subsecond expected after dot: {0}", text.Substring(timePart, shown - timePart));
+                                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("subsecond expected after dot: {0}", text.Substring(timePart, shown - timePart)));
                                 }
                                 fraction = text.Substring(start, pos - start);
                             }
                         } else {
                             // MRI shows the time part up to and including the character that was
                             // not the expected ':'
-                            throw RubyExceptions.CreateArgumentError("missing sec part: {0}", text.Substring(timePart, Math.Min(end, pos + 1) - timePart));
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("missing sec part: {0}", text.Substring(timePart, Math.Min(end, pos + 1) - timePart)));
                         }
                     } else {
-                        throw RubyExceptions.CreateArgumentError("missing min part: {0}", text.Substring(timePart, Math.Min(end, pos + 1) - timePart));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("missing min part: {0}", text.Substring(timePart, Math.Min(end, pos + 1) - timePart)));
                     }
                 }
             } else {
@@ -765,7 +765,7 @@ namespace IronRuby.Builtins {
                 }
                 // whitespace has to introduce a zone; trailing whitespace alone is a parse error
                 if (pos == end) {
-                    throw RubyExceptions.CreateArgumentError("can't parse: {0}", context.Inspect(str).ToString());
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can't parse: {0}", context.Inspect(str).ToString()));
                 }
             }
             if (pos < end) {
@@ -778,13 +778,13 @@ namespace IronRuby.Builtins {
                     pos++;
                 }
                 if (pos < end) {
-                    throw RubyExceptions.CreateArgumentError("can't parse at: {0}", text.Substring(pos));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can't parse at: {0}", text.Substring(pos)));
                 }
             }
 
             // a date without a time of day or a zone is not a Time
             if (!hasTime && zoneText == null) {
-                throw RubyExceptions.CreateArgumentError("no time information");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no time information"));
             }
         }
 
@@ -802,7 +802,7 @@ namespace IronRuby.Builtins {
                     message += " after '" + separator + "'";
                 }
                 int shown = Math.Min(len > 10 ? 10 : len, len) + 1;
-                throw RubyExceptions.CreateArgumentError(message + ": {0}", text.Substring(pos, Math.Min(shown, text.Length - pos)));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(message + ": {0}", text.Substring(pos, Math.Min(shown, text.Length - pos))));
             }
             pos = start + 2;
             return (text[start] - '0') * 10 + (text[start + 1] - '0');
@@ -849,32 +849,32 @@ namespace IronRuby.Builtins {
             // (obj2ubits lets 0..15 through for the month, 0..31 for the day and the hour,
             // and the range check that follows names the field.)
             if (month < 1 || month > 12) {
-                throw RubyExceptions.CreateArgumentError((month >= 0 && month <= 15) ? "mon out of range" : "argument out of range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError((month >= 0 && month <= 15) ? "mon out of range" : "argument out of range"));
             }
             if (hour < 0 || hour > 24) {
-                throw RubyExceptions.CreateArgumentError((hour >= 25 && hour <= 31) ? "hour out of range" : "argument out of range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError((hour >= 25 && hour <= 31) ? "hour out of range" : "argument out of range"));
             }
             if (minute < 0 || minute > 59) {
-                throw RubyExceptions.CreateArgumentError((minute >= 60 && minute <= 63) ? "min out of range" : "argument out of range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError((minute >= 60 && minute <= 63) ? "min out of range" : "argument out of range"));
             }
             if (second.Sign < 0) {
-                throw RubyExceptions.CreateArgumentError("argument out of range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("argument out of range"));
             }
             if (second.CompareTo(ExactNum.FromInteger(61)) >= 0) {
-                throw RubyExceptions.CreateArgumentError(
-                    second.CompareTo(ExactNum.FromInteger(64)) < 0 ? "sec out of range" : "argument out of range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
+                    second.CompareTo(ExactNum.FromInteger(64)) < 0 ? "sec out of range" : "argument out of range"));
             }
             // A day beyond the end of the month rolls into the next one (Feb 31 == Mar 3),
             // but a day outside 1..31 is an error.
             if (day < 1 || day > 31) {
-                throw RubyExceptions.CreateArgumentError(day == 0 ? "mday out of range" : "argument out of range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(day == 0 ? "mday out of range" : "argument out of range"));
             }
             // 24:00:00 is the end of the day; anything past it is not a time of that day.
             if (hour == 24 && minute != 0) {
-                throw RubyExceptions.CreateArgumentError("min out of range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("min out of range"));
             }
             if (hour == 24 && second.Sign != 0) {
-                throw RubyExceptions.CreateArgumentError("sec out of range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("sec out of range"));
             }
 
             long wallSeconds;
@@ -882,7 +882,7 @@ namespace IronRuby.Builtins {
                 wallSeconds = checked(RubyTime.DaysFromCivil(year, month, 1) * 86400
                     + (long)(day - 1) * 86400 + (long)hour * 3600 + (long)minute * 60);
             } catch (OverflowException) {
-                throw RubyExceptions.CreateArgumentError("argument out of range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("argument out of range"));
             }
 
             BigInteger wholeSecond = second.Floor();
@@ -919,7 +919,7 @@ namespace IronRuby.Builtins {
         private static RubyTime/*!*/ ApplyTimezoneObject(RubyContext/*!*/ context, long wallSeconds, ExactNum fraction, object/*!*/ zoneObject) {
             // Hand the zone object a UTC "Time-like" value and let it map it to a real instant.
             if (!RespondTo(context, zoneObject, "local_to_utc")) {
-                throw RubyExceptions.CreateTypeError("can't convert {0} into an exact number", context.GetClassName(zoneObject));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} into an exact number", context.GetClassName(zoneObject)));
             }
 
             var asUtc = new RubyTime(wallSeconds, ExactNum.Zero, RubyTimeZoneKind.Utc, ExactNum.Zero);
@@ -927,7 +927,7 @@ namespace IronRuby.Builtins {
 
             long offsetSeconds = wallSeconds - utcSeconds;
             if (offsetSeconds <= -86400 || offsetSeconds >= 86400) {
-                throw RubyExceptions.CreateArgumentError("utc_offset out of range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("utc_offset out of range"));
             }
 
             var result = new RubyTime(utcSeconds, fraction, RubyTimeZoneKind.FixedOffset, ExactNum.FromInteger(offsetSeconds));
@@ -945,7 +945,7 @@ namespace IronRuby.Builtins {
             object inZone = GetInOption(options);
 
             if (args.Length < 1 || args.Length > 3) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..3)", args.Length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..3)", args.Length));
             }
 
             ExactNum offset;
@@ -962,7 +962,7 @@ namespace IronRuby.Builtins {
 
             RubyTime other = args[0] as RubyTime;
             if (other != null && args.Length > 1) {
-                throw RubyExceptions.CreateTypeError("can't convert Time into an exact number");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert Time into an exact number"));
             }
 
             ExactNum seconds = (other != null) ? other.ToExactSeconds() : ToExact(context, args[0]);
@@ -974,7 +974,7 @@ namespace IronRuby.Builtins {
                 if (args.Length == 3) {
                     var unit = args[2] as RubySymbol;
                     if (unit == null) {
-                        throw RubyExceptions.CreateArgumentError("unexpected unit: {0}", context.Inspect(args[2]).ToString());
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unexpected unit: {0}", context.Inspect(args[2]).ToString()));
                     }
                     switch (unit.ToString()) {
                         case "millisecond": unitDivisor = new BigInteger(1000); break;
@@ -983,7 +983,7 @@ namespace IronRuby.Builtins {
                         case "nsec":
                         case "nanosecond": unitDivisor = RubyTime.NanosecondsPerSecond; break;
                         default:
-                            throw RubyExceptions.CreateArgumentError("unexpected unit: {0}", context.Inspect(args[2]).ToString());
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unexpected unit: {0}", context.Inspect(args[2]).ToString()));
                     }
                 }
 
@@ -1016,7 +1016,7 @@ namespace IronRuby.Builtins {
         public static RubyTime/*!*/ Now(RubyContext/*!*/ context, RubyClass/*!*/ self, [NotNull]params object[]/*!*/ args) {
             var options = ExtractOptions(ref args);
             if (args.Length != 0) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0)", args.Length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0)", args.Length));
             }
             return Subclass(context, self, NowInternal(context, self, GetInOption(options)));
         }
@@ -1049,7 +1049,7 @@ namespace IronRuby.Builtins {
                 Array.Reverse(newComponents);
                 components = newComponents;
             } else if (components.Length > 8 || components.Length == 0) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..8)", components.Length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..8)", components.Length));
             }
 
             int year = GetYear(context, components, 0);
@@ -1064,7 +1064,7 @@ namespace IronRuby.Builtins {
             if (components.Length == 7 && components[6] != null) {
                 ExactNum usec = ToExactComponent(context, components[6]);
                 if (usec.Sign < 0 || usec.CompareTo(ExactNum.FromInteger(RubyTime.MicrosecondsPerSecond)) >= 0) {
-                    throw RubyExceptions.CreateArgumentError("subsecx out of range");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("subsecx out of range"));
                 }
                 // An explicit microsecond argument supersedes any fraction of the seconds argument.
                 second = ExactNum.FromInteger(second.Floor()) + usec / ExactNum.FromInteger(RubyTime.MicrosecondsPerSecond);
@@ -1085,7 +1085,7 @@ namespace IronRuby.Builtins {
 
         private static int GetYear(RubyContext/*!*/ context, object[]/*!*/ components, int index) {
             if (index >= components.Length || components[index] == null) {
-                throw RubyExceptions.CreateTypeError("no implicit conversion of nil into Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of nil into Integer"));
             }
             return ToIntComponent(context, components[index]);
         }
@@ -1309,7 +1309,7 @@ namespace IronRuby.Builtins {
         public static RubyTime/*!*/ Load(RubyContext/*!*/ context, RubyClass/*!*/ self, [NotNull]MutableString/*!*/ time) {
             byte[] data = time.ConvertToBytes();
             if (data.Length < 8) {
-                throw RubyExceptions.CreateTypeError("marshaled time format differ");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("marshaled time format differ"));
             }
 
             uint dword1 = GetUint(data, 0);
@@ -1391,7 +1391,7 @@ namespace IronRuby.Builtins {
                     instant = AssembleTime(context, year, month, day, hour, minute, seconds,
                         RubyTimeZoneKind.Utc, ExactNum.Zero, null, false);
                 } catch (Exception) {
-                    throw RubyExceptions.CreateTypeError("marshaled time format differ");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("marshaled time format differ"));
                 }
 
                 return CopyExtraIVars(context, time, Subclass(context, self,
@@ -1412,13 +1412,13 @@ namespace IronRuby.Builtins {
         [RubyMethod("+")]
         public static RubyTime/*!*/ AddSeconds(RubyContext/*!*/ context, RubyTime/*!*/ self, object seconds) {
             if (seconds is RubyTime) {
-                throw RubyExceptions.CreateTypeError("time + time?");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("time + time?"));
             }
             RubyTime result;
             try {
                 result = Shift(self, ToExact(context, seconds));
             } catch (OverflowException) {
-                throw RubyExceptions.CreateRangeError(String.Format("time + {0} out of Time range", context.Inspect(seconds).ToString()));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("time + {0} out of Time range", context.Inspect(seconds).ToString())));
             }
             return RezoneShifted(context, self, result);
         }
@@ -1436,7 +1436,7 @@ namespace IronRuby.Builtins {
             try {
                 result = Shift(self, -ToExact(context, other));
             } catch (OverflowException) {
-                throw RubyExceptions.CreateRangeError(String.Format("time - {0} out of Time range", context.Inspect(other).ToString()));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("time - {0} out of Time range", context.Inspect(other).ToString())));
             }
             return RezoneShifted(context, self, result);
         }
@@ -1705,12 +1705,12 @@ namespace IronRuby.Builtins {
                 digits = 0;
             } else if (ndigits is MutableString) {
                 // NUM2INT: a String is not converted here
-                throw RubyExceptions.CreateImplicitConversionError("String", "Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("String", "Integer"));
             } else {
                 digits = ToIntComponent(context, ndigits);
             }
             if (digits < 0) {
-                throw RubyExceptions.CreateArgumentError("negative ndigits given");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative ndigits given"));
             }
 
             ExactNum scale = ExactNum.FromInteger(BigInteger.Pow(new BigInteger(10), digits));
@@ -1830,8 +1830,8 @@ namespace IronRuby.Builtins {
             if (keys != null) {
                 list = keys as IList;
                 if (list == null) {
-                    throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected Array or nil)",
-                        context.GetClassName(keys));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected Array or nil)",
+                        context.GetClassName(keys)));
                 }
             }
 
@@ -1935,7 +1935,7 @@ namespace IronRuby.Builtins {
             [DefaultProtocol, NotNull]MutableString/*!*/ format) {
 
             if (!format.Encoding.IsAsciiIdentity) {
-                throw RubyExceptions.CreateArgumentError("format should have ASCII compatible encoding");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("format should have ASCII compatible encoding"));
             }
             if (format.IsEmpty) {
                 // MRI's time_strftime: rb_warning, shown under -w only

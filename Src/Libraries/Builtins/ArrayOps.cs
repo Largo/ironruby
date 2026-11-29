@@ -168,12 +168,12 @@ namespace IronRuby.Builtins {
         // Array.new(nil) is a size that is not an Integer, not a missing array.
         [RubyConstructor]
         public static RubyArray/*!*/ CreateArray(RubyClass/*!*/ self, DynamicNull size) {
-            throw RubyExceptions.CreateImplicitConversionError("nil", "Integer");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "Integer"));
         }
 
         [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
         public static RubyArray/*!*/ Reinitialize(RubyArray/*!*/ self, DynamicNull size) {
-            throw RubyExceptions.CreateImplicitConversionError("nil", "Integer");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "Integer"));
         }
 
         [RubyConstructor]
@@ -199,11 +199,11 @@ namespace IronRuby.Builtins {
 
         private static void CheckArraySize(int size) {
             if (size < 0) {
-                throw RubyExceptions.CreateArgumentError("negative array size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative array size"));
             }
 
             if (size > Int32.MaxValue / 8) {
-                throw RubyExceptions.CreateArgumentError("array size too big");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("array size too big"));
             }
         }
 
@@ -214,10 +214,10 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static int CheckArraySize(BigInteger size) {
             if (size.Sign < 0) {
-                throw RubyExceptions.CreateArgumentError("negative array size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative array size"));
             }
             if (size > Int32.MaxValue / 8) {
-                throw RubyExceptions.CreateArgumentError("array size too big");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("array size too big"));
             }
             return (int)size;
         }
@@ -291,7 +291,7 @@ namespace IronRuby.Builtins {
                 foreach (var option in options) {
                     var key = option.Key as RubySymbol;
                     if (key == null || key.ToString() != "buffer") {
-                        throw RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(option.Key));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(option.Key)));
                     }
                     // buffer: nil is no buffer
                     if (option.Value == null) {
@@ -299,8 +299,8 @@ namespace IronRuby.Builtins {
                     }
                     buffer = option.Value as MutableString;
                     if (buffer == null) {
-                        throw RubyExceptions.CreateTypeError("buffer must be String, not {0}",
-                            context.GetClassDisplayName(option.Value));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("buffer must be String, not {0}",
+                            context.GetClassDisplayName(option.Value)));
                     }
                     buffer.RequireNotFrozen();
                 }
@@ -365,7 +365,7 @@ namespace IronRuby.Builtins {
                         }
 
                         if (result == null) {
-                            throw RubyExceptions.MakeComparisonError(context, x, y);
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.MakeComparisonError(context, x, y));
                         }
 
                         return Protocols.ConvertCompareResult(comparisonStorage, result);
@@ -676,7 +676,7 @@ namespace IronRuby.Builtins {
             }
             long value;
             if (!count.Bignum.AsInt64(out value)) {
-                throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
             }
             return value;
         }

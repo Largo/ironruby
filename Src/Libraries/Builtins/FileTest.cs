@@ -136,8 +136,8 @@ namespace IronRuby.Builtins {
             }
             io = converted as RubyIO;
             if (io == null) {
-                throw RubyExceptions.CreateTypeError("can't convert {0} to IO ({0}#to_io gives {1})",
-                    context.GetClassDisplayName(obj), context.GetClassDisplayName(converted));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to IO ({0}#to_io gives {1})",
+                    context.GetClassDisplayName(obj), context.GetClassDisplayName(converted)));
             }
             return io;
         }

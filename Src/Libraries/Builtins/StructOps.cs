@@ -31,7 +31,7 @@ namespace IronRuby.Builtins {
     public static partial class RubyStructOps {
         [RubyConstructor]
         public static void AllocatorUndefined(RubyClass/*!*/ self, params object[] args) {
-            throw RubyExceptions.CreateAllocatorUndefinedError(self);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateAllocatorUndefinedError(self));
         }
 
         [RubyMethod("new", RubyMethodAttributes.PublicSingleton)]
@@ -58,7 +58,7 @@ namespace IronRuby.Builtins {
 
             string strName = className.ConvertToString();
             if (!IronRuby.Compiler.Tokenizer.IsConstantName(strName)) {
-                throw RubyExceptions.CreateNameError(String.Format("identifier {0} needs to be constant", strName));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("identifier {0} needs to be constant", strName)));
             }
 
             // new_struct: MRI warns (rb_warn, so even without -w) and replaces the constant.
@@ -204,7 +204,7 @@ namespace IronRuby.Builtins {
             // MRI: anything but an instance of this very struct class is rejected with this message
             var other = source as RubyStruct;
             if (other == null || self.ImmediateClass.GetNonSingletonClass() != other.ImmediateClass.GetNonSingletonClass()) {
-                throw RubyExceptions.CreateTypeError("initialize_copy should take same class object");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("initialize_copy should take same class object"));
             }
 
             self.SetValues(other.Values);
@@ -448,8 +448,8 @@ namespace IronRuby.Builtins {
                 return normalized;
             }
             // MRI reports the index as given, and says which way it is out.
-            throw RubyExceptions.CreateIndexError(
-                index < 0 ? "offset {0} too small for struct(size:{1})" : "offset {0} too large for struct(size:{1})", index, itemCount);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError(
+                index < 0 ? "offset {0} too small for struct(size:{1})" : "offset {0} too large for struct(size:{1})", index, itemCount));
         }
     }
 }

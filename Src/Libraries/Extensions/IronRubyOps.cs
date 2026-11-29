@@ -135,7 +135,7 @@ namespace IronRuby.Builtins {
             foreach (object path in paths) {
                 var str = path as MutableString;
                 if (str == null) {
-                    throw RubyExceptions.CreateTypeError("jit_census takes an Array of paths");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("jit_census takes an Array of paths"));
                 }
                 files.Add(str.ConvertToString());
             }
@@ -147,7 +147,7 @@ namespace IronRuby.Builtins {
             [RubyMethod("profile", RubyMethodAttributes.PublicSingleton)]
             public static Hash/*!*/ GetProfile(RubyContext/*!*/ context, object self) {
                 if (!context.RubyOptions.Profile) {
-                    throw RubyExceptions.CreateSystemCallError("You must enable profiling to use Clr.profile");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateSystemCallError("You must enable profiling to use Clr.profile"));
                 }
 
                 Hash result = new Hash(context);
@@ -160,7 +160,7 @@ namespace IronRuby.Builtins {
             [RubyMethod("profile", RubyMethodAttributes.PublicSingleton)]
             public static object GetProfile(RubyContext/*!*/ context, BlockParam/*!*/ block, object self) {
                 if (!context.RubyOptions.Profile) {
-                    throw RubyExceptions.CreateSystemCallError("You must enable profiling to use Clr.profile");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateSystemCallError("You must enable profiling to use Clr.profile"));
                 }
 
                 var start = Profiler.Instance.GetProfile();

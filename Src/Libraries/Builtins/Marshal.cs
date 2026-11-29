@@ -219,7 +219,7 @@ namespace IronRuby.Builtins {
                 if (b is BigInteger big) {
                     return (int)(big & 0xff);
                 }
-                throw RubyExceptions.CreateTypeConversionError(_sites.Context.GetClassDisplayName(b), "Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeConversionError(_sites.Context.GetClassDisplayName(b), "Integer"));
             }
 
             public override int Read(byte[]/*!*/ buffer, int offset, int count) {
@@ -562,14 +562,14 @@ namespace IronRuby.Builtins {
                 for (int i = 0; i < value.Count; i++) {
                     WriteAnObject(value[i]);
                     if (value.Count != count) {
-                        throw RubyExceptions.CreateRuntimeError("array modified during dump");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("array modified during dump"));
                     }
                 }
             }
 
             private void WriteHash(Hash/*!*/ value, RubyClass/*!*/ theClass) {
                 if (value.DefaultProc != null) {
-                    throw RubyExceptions.CreateTypeError("can't dump hash with default proc");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't dump hash with default proc"));
                 }
 
                 WriteSubclassData(value, theClass, typeof(Hash));
@@ -673,10 +673,10 @@ namespace IronRuby.Builtins {
                 // MRI's class2path: a module whose path starts with "#" is anonymous too - a class
                 // defined in a singleton class ("#<Class:#<Object:...>>::C") has no name to load by.
                 if (theModule.Name == null || theModule.GetDisplayName(_context, false).ToString().StartsWith("#", StringComparison.Ordinal)) {
-                    throw RubyExceptions.CreateTypeError("can't dump anonymous {0} {1}",
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't dump anonymous {0} {1}",
                         theModule.IsClass ? "class" : "module",
                         theModule.GetDisplayName(_context, false)
-                    );
+                    ));
                 }
             }
 
@@ -721,9 +721,9 @@ namespace IronRuby.Builtins {
 
             private void RequireDumpableAsObject(RubyClass/*!*/ theClass) {
                 if (!IsDumpableAsObject(theClass)) {
-                    throw RubyExceptions.CreateTypeError("no _dump_data is defined for class {0}",
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no _dump_data is defined for class {0}",
                         theClass.Name ?? theClass.GetDisplayName(_context, false).ToString()
-                    );
+                    ));
                 }
             }
 
@@ -825,7 +825,7 @@ namespace IronRuby.Builtins {
                 }
                 MutableString dumpResult = _sites.Dump.Target(_sites.Dump, obj, _recursionLimit) as MutableString;
                 if (dumpResult == null) {
-                    throw RubyExceptions.CreateTypeError("_dump() must return string");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("_dump() must return string"));
                 }
 
                 // What gets written are the instance variables of the string _dump returned, and
@@ -867,15 +867,15 @@ namespace IronRuby.Builtins {
                 // compares the immediate classes, so an object with a singleton class may answer
                 // another instance of its own class as long as that one has no singleton of its own.
                 if (data != null && ReferenceEquals(_context.GetImmediateClassOf(data), _context.GetImmediateClassOf(obj))) {
-                    throw RubyExceptions.CreateRuntimeError("{0}#marshal_dump returned same class instance",
-                        _context.GetImmediateClassOf(obj).GetDisplayName(_context, false));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("{0}#marshal_dump returned same class instance",
+                        _context.GetImmediateClassOf(obj).GetDisplayName(_context, false)));
                 }
                 WriteAnObject(data);
             }
 
             private void WriteClass(RubyClass/*!*/ obj) {
                 if (obj.IsSingletonClass) {
-                    throw RubyExceptions.CreateTypeError("singleton class can't be dumped");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("singleton class can't be dumped"));
                 }
                 WriteModuleDefinition((byte)'c', obj);
             }
@@ -1036,12 +1036,12 @@ namespace IronRuby.Builtins {
                     obj is IronRuby.StandardLibrary.Monitors.RubyMonitor ||
                     obj is System.Threading.Thread || obj is Binding) {
 
-                    throw RubyExceptions.CreateTypeError("no _dump_data is defined for class {0}",
-                        _context.GetClassDisplayName(obj));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no _dump_data is defined for class {0}",
+                        _context.GetClassDisplayName(obj)));
                 }
 
                 if (obj is RubyIO || obj is MatchData) {
-                    throw RubyExceptions.CreateTypeError("can't dump {0}", _context.GetClassDisplayName(obj));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't dump {0}", _context.GetClassDisplayName(obj)));
                 }
             }
 
@@ -1055,7 +1055,7 @@ namespace IronRuby.Builtins {
                         hasState = _context.GetInstanceVariableNames(immediate).Length > 0;
                     }
                     if (hasState) {
-                        throw RubyExceptions.CreateTypeError("singleton can't be dumped");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("singleton can't be dumped"));
                     }
                 }
             }
@@ -1069,9 +1069,9 @@ namespace IronRuby.Builtins {
                     if (prepends.Length > 0) {
                         foreach (var prepended in prepends) {
                             if (prepended.Name == null) {
-                                throw RubyExceptions.CreateTypeError("can't dump anonymous class {0}",
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't dump anonymous class {0}",
                                     prepended.GetDisplayName(_context, false)
-                                );
+                                ));
                             }
                             _writer.Write((byte)'e');
                             WriteModuleName(prepended);
@@ -1084,9 +1084,9 @@ namespace IronRuby.Builtins {
                         // MRI reaches an extended module through its iclass and reports an
                         // anonymous one as a class, not as a module.
                         if (mixin.Name == null) {
-                            throw RubyExceptions.CreateTypeError("can't dump anonymous class {0}",
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't dump anonymous class {0}",
                                 mixin.GetDisplayName(_context, false)
-                            );
+                            ));
                         }
                         WriteModuleName(mixin);
                     }
@@ -1095,7 +1095,7 @@ namespace IronRuby.Builtins {
 
             private void WriteAnObject(object obj) {
                 if (_recursionLimit == 0) {
-                    throw RubyExceptions.CreateArgumentError("exceed depth limit");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("exceed depth limit"));
                 }
                 if (_recursionLimit > 0) {
                     _recursionLimit--;
@@ -1242,7 +1242,7 @@ namespace IronRuby.Builtins {
                                 // (Queue's own says "can't dump"), such as a Queue.dup that removed it: a Ruby class
                                 // as far as the class chain says, backed by C data all the same ([Bug #9674]).
                                 if (obj is IronRuby.StandardLibrary.Threading.RubyQueue || obj is IronRuby.StandardLibrary.Threading.RubyConditionVariable) {
-                                    throw RubyExceptions.CreateTypeError("no _dump_data is defined for class {0}", _context.GetClassDisplayName(obj));
+                                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no _dump_data is defined for class {0}", _context.GetClassDisplayName(obj)));
                                 }
                                 RequireDumpableAsObject(theClass);
                                 WriteObject(obj);
@@ -1454,10 +1454,10 @@ namespace IronRuby.Builtins {
                 int major = _reader.ReadByte();
                 int minor = _reader.ReadByte();
                 if (major != MAJOR_VERSION || minor > MINOR_VERSION) {
-                    throw RubyExceptions.CreateTypeError(
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(
                         "incompatible marshal file format (can't be read)\n\tformat version {0}.{1} required; {2}.{3} given",
                         MAJOR_VERSION, MINOR_VERSION, major, minor
-                    );
+                    ));
                 }
 
                 if (minor < MINOR_VERSION) {
@@ -1472,11 +1472,11 @@ namespace IronRuby.Builtins {
 
             private byte[]/*!*/ ReadBytes(int count) {
                 if (count < 0) {
-                    throw RubyExceptions.CreateArgumentError("negative string size (or size too big)");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative string size (or size too big)"));
                 }
                 byte[] data = _reader.ReadBytes(count);
                 if (data.Length != count) {
-                    throw RubyExceptions.CreateArgumentError("marshal data too short");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("marshal data too short"));
                 }
                 return data;
             }
@@ -1493,7 +1493,7 @@ namespace IronRuby.Builtins {
                 }
                 int words = ReadInt32();
                 if (words < 0) {
-                    throw RubyExceptions.CreateArgumentError("negative length");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative length"));
                 }
                 // MRI reads up to four 16-bit words a byte at a time (r_byte, so an IO-like source
                 // is asked for #getbyte) and a longer payload in one piece (r_bytes0). A length
@@ -1505,7 +1505,7 @@ namespace IronRuby.Builtins {
                         data[i] = _reader.ReadByte();
                     }
                 } else if (words > Int32.MaxValue / 2) {
-                    throw RubyExceptions.CreateArgumentError("marshal data too short");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("marshal data too short"));
                 } else {
                     data = ReadBytes(words * 2);
                 }
@@ -1742,7 +1742,7 @@ namespace IronRuby.Builtins {
             private RubyArray/*!*/ ReadArray(RubyArray/*!*/ result) {
                 int count = ReadInt32();
                 if (count < 0) {
-                    throw RubyExceptions.CreateArgumentError("negative array size (or size too big)");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative array size (or size too big)"));
                 }
                 AddReadable(count - 1);
                 for (int i = 0; i < count; i++) {
@@ -1778,13 +1778,13 @@ namespace IronRuby.Builtins {
                 if (typeFlag == ';') {
                     int position = ReadInt32();
                     if (!_symbols.TryGetValue(position, out result) || result == null) {
-                        throw RubyExceptions.CreateArgumentError("bad symbol");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("bad symbol"));
                     }
                 } else if (typeFlag == 'I') {
                     // An encoded symbol: "I" ":" <bytes> <ivars>.
                     int inner = _reader.ReadByte();
                     if (inner != ':') {
-                        throw RubyExceptions.CreateArgumentError("dump format error for symbol");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("dump format error for symbol"));
                     }
                     result = ReadEncodedSymbol(symbol);
                 } else {
@@ -1872,7 +1872,7 @@ namespace IronRuby.Builtins {
                 // record, and the reading side refuses to take one out of it: an 'o' record is
                 // instance variables and nothing else, so it cannot rebuild a File.
                 if (!IsDumpableAsObject(theClass)) {
-                    throw RubyExceptions.CreateArgumentError("dump format error");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("dump format error"));
                 }
 
                 int count = ReadInt32();
@@ -1989,7 +1989,7 @@ namespace IronRuby.Builtins {
 
             private object/*!*/ ReadRange(RubyClass/*!*/ theClass, int count, int objectRef, bool asStruct) {
                 if (asStruct && count != RangeMembers.Length) {
-                    throw RubyExceptions.CreateTypeError("struct {0} not compatible (struct size differs)", theClass.Name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("struct {0} not compatible (struct size differs)", theClass.Name));
                 }
                 var range = (Range)RubyUtils.CreateObject(theClass);
                 if (objectRef >= 0) {
@@ -2000,7 +2000,7 @@ namespace IronRuby.Builtins {
                 for (int i = 0; i < count; i++) {
                     string name = ReadIdentifier();
                     if (asStruct && name != RangeMembers[i]) {
-                        throw RubyExceptions.CreateTypeError("struct {0} not compatible (:{1} for :{2})", theClass.Name, name, RangeMembers[i]);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("struct {0} not compatible (:{1} for :{2})", theClass.Name, name, RangeMembers[i]));
                     }
                     object value = ReadAnObject(false);
                     switch (name) {
@@ -2016,7 +2016,7 @@ namespace IronRuby.Builtins {
                 if (rangeBegin != null && rangeEnd != null) {
                     var compare = _sites.Compare;
                     if (compare.Target(compare, rangeBegin, rangeEnd) == null) {
-                        throw RubyExceptions.CreateArgumentError("bad value for range");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("bad value for range"));
                     }
                 }
                 range.InitializeLoaded(rangeBegin, rangeEnd, excludeEnd, theClass == Context.GetClass(typeof(Range)));
@@ -2110,8 +2110,8 @@ namespace IronRuby.Builtins {
                 bool ranUserCode = false;
                 if (!Context.ResolveMethod(theClass, "_load", VisibilityContext.AllVisible).Found
                     && !ObjRespondTo(_sites, Context.GetImmediateClassOf(theClass), theClass, "_load", ref ranUserCode)) {
-                    throw RubyExceptions.CreateTypeError("class {0} needs to have method '_load'",
-                        theClass.GetDisplayName(Context, false).ToString());
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("class {0} needs to have method '_load'",
+                        theClass.GetDisplayName(Context, false).ToString()));
                 }
             }
 
@@ -2120,7 +2120,7 @@ namespace IronRuby.Builtins {
             private object/*!*/ ReadData(int objectRef) {
                 RubyClass theClass = ReadType();
                 if (IsDumpableAsObject(theClass)) {
-                    throw RubyExceptions.CreateArgumentError("dump format error");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("dump format error"));
                 }
 
                 object obj = RubyUtils.CreateObject(theClass);
@@ -2128,8 +2128,8 @@ namespace IronRuby.Builtins {
                     _objects[objectRef] = obj;
                 }
                 if (!Context.ResolveMethod(obj, "_load_data", true).Found) {
-                    throw RubyExceptions.CreateTypeError("class {0} needs to have instance method '_load_data'",
-                        theClass.GetDisplayName(Context, false).ToString());
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("class {0} needs to have instance method '_load_data'",
+                        theClass.GetDisplayName(Context, false).ToString()));
                 }
                 object data = ReadAnObject(false);
                 _sites.LoadData.Target(_sites.LoadData, obj, data);
@@ -2149,8 +2149,8 @@ namespace IronRuby.Builtins {
                     ModuleOps.ExtendObject(extension, obj);
                 }
                 if (!Context.ResolveMethod(obj, "marshal_load", VisibilityContext.AllVisible).Found) {
-                    throw RubyExceptions.CreateTypeError("instance of {0} needs to have method 'marshal_load'",
-                        Context.GetClassOf(obj).GetDisplayName(Context, false).ToString());
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("instance of {0} needs to have method 'marshal_load'",
+                        Context.GetClassOf(obj).GetDisplayName(Context, false).ToString()));
                 }
                 object data = ReadAnObject(false);
                 _sites.MarshalLoad.Target(_sites.MarshalLoad, obj, data);
@@ -2185,9 +2185,9 @@ namespace IronRuby.Builtins {
                 bool notModule;
                 if (!Context.TryGetModule(_globalScope, name, out result, out notModule)) {
                     if (notModule) {
-                        throw RubyExceptions.CreateTypeError("{0} does not refer to class/module", name);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("{0} does not refer to class/module", name));
                     }
-                    throw RubyExceptions.CreateArgumentError("undefined class/module {0}", name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("undefined class/module {0}", name));
                 }
                 return result;
             }
@@ -2197,10 +2197,10 @@ namespace IronRuby.Builtins {
 
                 bool isClass = result is RubyClass;
                 if (isClass && typeFlag == 'm') {
-                    throw RubyExceptions.CreateArgumentError("{0} does not refer to module", name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("{0} does not refer to module", name));
                 }
                 if (!isClass && typeFlag == 'c') {
-                    throw RubyExceptions.CreateArgumentError("{0} does not refer to class", name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("{0} does not refer to class", name));
                 }
                 return result;
             }
@@ -2216,7 +2216,7 @@ namespace IronRuby.Builtins {
                 // rb_struct_s_members says before the object is made ([ruby-dev:31709]).
                 bool isStruct = theClass.IsSubclassOf(Context.GetClass(typeof(RubyStruct)));
                 if (!isStruct && GetDataMembers(theClass) == null) {
-                    throw RubyExceptions.CreateTypeError("class {0} not a struct", theClass.Name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("class {0} not a struct", theClass.Name));
                 }
 
                 object instance = RubyUtils.CreateObject(theClass);
@@ -2233,14 +2233,14 @@ namespace IronRuby.Builtins {
                 var names = obj.GetNames();
                 int count = ReadInt32();
                 if (count != names.Count) {
-                    throw RubyExceptions.CreateTypeError("struct {0} not compatible (struct size differs)", Context.GetClassOf(obj).Name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("struct {0} not compatible (struct size differs)", Context.GetClassOf(obj).Name));
                 }
 
                 AddReadable((count - 1) * 2L);
                 for (int i = 0; i < count; i++) {
                     string name = ReadIdentifier();
                     if (name != names[i]) {
-                        throw RubyExceptions.CreateTypeError("struct {0} not compatible (:{1} for :{2})", theClass.Name, name, names[i]);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("struct {0} not compatible (:{1} for :{2})", theClass.Name, name, names[i]));
                     }
                     obj[i] = ReadAnObject(false);
                     AddReadable(-2);
@@ -2259,13 +2259,13 @@ namespace IronRuby.Builtins {
                 RubyArray members = GetDataMembers(dataClass);
                 int count = ReadInt32();
                 if (members != null && count != members.Count) {
-                    throw RubyExceptions.CreateTypeError("struct {0} not compatible (struct size differs)", dataClass.Name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("struct {0} not compatible (struct size differs)", dataClass.Name));
                 }
                 AddReadable((count - 1) * 2L);
                 for (int i = 0; i < count; i++) {
                     string name = ReadIdentifier();
                     if (members != null && name != members[i].ToString()) {
-                        throw RubyExceptions.CreateTypeError("struct {0} not compatible (:{1} for :{2})", dataClass.Name, name, members[i]);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("struct {0} not compatible (:{1} for :{2})", dataClass.Name, name, members[i]));
                     }
                     Context.SetInstanceVariable(instance, RubyUtils.GetHiddenInstanceVariableName(name), ReadAnObject(false));
                     AddReadable(-2);
@@ -2367,8 +2367,8 @@ namespace IronRuby.Builtins {
                         }
                     }
                     if (count > 0) {
-                        throw RubyExceptions.CreateTypeError("can't override instance variable of {0} '{1}'",
-                            module.IsClass ? "class" : "module", module.GetDisplayName(Context, false).ToString());
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't override instance variable of {0} '{1}'",
+                            module.IsClass ? "class" : "module", module.GetDisplayName(Context, false).ToString()));
                     }
                     return;
                 }
@@ -2387,8 +2387,8 @@ namespace IronRuby.Builtins {
                     // MRI's r_ivar: the flag Hash.ruby2_keywords_hash leaves, whatever its value
                     Hash hash = obj as Hash;
                     if (hash == null) {
-                        throw RubyExceptions.CreateArgumentError("ruby2_keywords flag is given but {0} is not a Hash",
-                            ((obj as MutableString) ?? RubyUtils.ObjectToMutableString(Context, obj)).ToString());
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("ruby2_keywords flag is given but {0} is not a Hash",
+                            ((obj as MutableString) ?? RubyUtils.ObjectToMutableString(Context, obj)).ToString()));
                     }
                     hash.IsRuby2KeywordsHash = true;
                 } else {
@@ -2409,8 +2409,8 @@ namespace IronRuby.Builtins {
                     object instance = ReadAnObject(typeFlag, objectRef);
                     RubyClass actual = Context.GetClassOf(instance);
                     if (actual != originClass) {
-                        throw RubyExceptions.CreateArgumentError("prepended class {0} differs from class {1}",
-                            extensionName, actual.GetDisplayName(Context, false).ToString());
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("prepended class {0} differs from class {1}",
+                            extensionName, actual.GetDisplayName(Context, false).ToString()));
                     }
                     _prependedBelow = true;
                     return instance;
@@ -2511,7 +2511,7 @@ namespace IronRuby.Builtins {
                         break;
                 }
                 if (!loaded) {
-                    throw RubyExceptions.CreateArgumentError("incompatible base type");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("incompatible base type"));
                 }
                 return obj;
             }
@@ -2572,13 +2572,13 @@ namespace IronRuby.Builtins {
                     case '@':
                         int link = ReadInt32();
                         if (!_objects.TryGetValue(link, out obj)) {
-                            throw RubyExceptions.CreateArgumentError("dump format error (unlinked)");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("dump format error (unlinked)"));
                         }
                         // A Regexp's instance variables are read before the Regexp exists (ReadRegex): one of them
                         // that refers to it is MRI's "bad link" (r_object's link to an entry that is still Qundef).
                         // Not any empty slot: a _load that answers nil fills its slot with nil.
                         if (link == _regexBeingRead) {
-                            throw RubyExceptions.CreateArgumentError("dump format error (bad link)");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("dump format error (bad link)"));
                         }
                         // MRI runs the proc over a back-reference too - the proc sees each place
                         // an object appears in the dump, not each object - but only once the
@@ -2667,8 +2667,8 @@ namespace IronRuby.Builtins {
                                 obj = ReadUserClass(objectRef);
                                 break;
                             default:
-                                throw RubyExceptions.CreateArgumentError("dump format error({0})",
-                                    "0x" + ((int)typeFlag).ToString("x", CultureInfo.InvariantCulture));
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("dump format error({0})",
+                                    "0x" + ((int)typeFlag).ToString("x", CultureInfo.InvariantCulture)));
                         }
                         if (objectRef >= 0 && !_selfLinked) {
                             _objects[objectRef] = obj;
@@ -2745,12 +2745,12 @@ namespace IronRuby.Builtins {
                     if (FromStream && !_started) {
                         throw IronRuby.Runtime.RubyExceptionData.Unkept(new EOFError("end of file reached"));
                     }
-                    throw RubyExceptions.CreateArgumentError("marshal data too short", e);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("marshal data too short", e));
                 } catch (EOFError) {
                     // an IO-like source's #getbyte answered nil (MRI's r_byte: rb_eof_error)
                     throw;
                 } catch (IOException e) {
-                    throw RubyExceptions.CreateArgumentError("marshal data too short", e);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("marshal data too short", e));
                 }
             }
         }
@@ -2807,7 +2807,7 @@ namespace IronRuby.Builtins {
                 stream = RubyIOOps.CreateIOWrapper(respondToStorage, io, FileAccess.Write);
             }
             if (stream == null || !stream.CanWrite) {
-                throw RubyExceptions.CreateTypeError("instance of IO needed");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("instance of IO needed"));
             }
 
             SetBinaryMode(sites.Binmode, respondToStorage, io);
@@ -2838,7 +2838,7 @@ namespace IronRuby.Builtins {
                         if (key != null && key.ToString() == "freeze") {
                             freeze = RubyOps.IsTrue(pair.Value);
                         } else {
-                            throw RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(pair.Key));
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(pair.Key)));
                         }
                     }
                     continue;
@@ -2892,7 +2892,7 @@ namespace IronRuby.Builtins {
 
             if (source == null || !Protocols.RespondTo(respondToStorage, source, "getbyte") ||
                 !Protocols.RespondTo(respondToStorage, source, "read")) {
-                throw RubyExceptions.CreateTypeError("instance of IO needed");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("instance of IO needed"));
             }
 
             SetBinaryMode(sites.Binmode, respondToStorage, source);

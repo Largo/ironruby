@@ -2006,10 +2006,10 @@ namespace IronRuby.Runtime {
             Assert.NotNull(owner, superClass);
 
             if (superClass.TypeTracker != null && superClass.TypeTracker.Type.ContainsGenericParameters) {
-                throw RubyExceptions.CreateTypeError(String.Format(
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format(
                     "{0}: cannot inherit from open generic instantiation {1}. Only closed instantiations are supported.",
                     name, superClass.Name
-                ));
+                )));
             }
 
             string qualifiedName = owner.MakeNestedModuleName(name);
@@ -2084,11 +2084,11 @@ namespace IronRuby.Runtime {
                         bool isClass = typeof(T) == typeof(RubyClass);
                         if (result == null || result.IsClass != isClass) {
                             // MRI's rb_define_class/rb_define_module: "Zlib is not a module (Class)"
-                            throw RubyExceptions.CreateTypeError("{0} is not a {1} ({2})", name, isClass ? "class" : "module",
-                                GetClassName(c.Value));
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("{0} is not a {1} ({2})", name, isClass ? "class" : "module",
+                                GetClassName(c.Value)));
                         }
                         if (isClass && (restrictions & ModuleRestrictions.AllowReopening) == 0) {
-                            throw RubyExceptions.CreateTypeError("cannot redefine {1} '{0}'", name, isClass ? "class" : "module");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("cannot redefine {1} '{0}'", name, isClass ? "class" : "module"));
                         }
                         return result;
                     }
@@ -2174,11 +2174,11 @@ namespace IronRuby.Runtime {
 
             if (exists) {
                 if (super != null && super != result.SuperClass) {
-                    throw RubyExceptions.CreateTypeError("superclass mismatch for class {0}", name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("superclass mismatch for class {0}", name));
                 }
 
                 if (factories != null && factories.Length != 0) {
-                    throw RubyExceptions.CreateTypeError("Cannot add factories to an existing class");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("Cannot add factories to an existing class"));
                 }
 
                 result.IncludeLibraryModule(instanceTrait, classTrait, constantsInitializer, mixins, builtin);
@@ -3707,7 +3707,7 @@ namespace IronRuby.Runtime {
 
             // "$! = nil" is allowed
             if (value != null && e == null) {
-                throw RubyExceptions.CreateTypeError("assigning non-exception to $!");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("assigning non-exception to $!"));
             }
 
             Debug.Assert(RubyUtils.GetVisibleException(e) == e);
@@ -3744,7 +3744,7 @@ namespace IronRuby.Runtime {
             }
             var array = backtrace as RubyArray;
             if (array == null || !CollectionUtils.TrueForAll(array, (item) => item is MutableString)) {
-                throw RubyExceptions.CreateTypeError("backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("backtrace must be an Array of String or an Array of Thread::Backtrace::Location"));
             }
             return array;
         }
@@ -3755,7 +3755,7 @@ namespace IronRuby.Runtime {
             // first check availability of the current exception:
             Exception e = _currentException;
             if (e == null) {
-                throw RubyExceptions.CreateArgumentError("$! not set");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("$! not set"));
             }
 
             // MRI's errat_setter goes through #set_backtrace, which also takes an Array of
@@ -4021,7 +4021,7 @@ namespace IronRuby.Runtime {
             lock (_fileDescriptors) {
                 var fd = TryGetFileDescriptorNoLock(descriptor);
                 if (fd == null) {
-                    throw RubyExceptions.CreateEBADF();
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
                 }
                 if (fd.Stream != stream) {
                     fd.Close();
@@ -4034,12 +4034,12 @@ namespace IronRuby.Runtime {
             lock (_fileDescriptors) {
                 var fd = TryGetFileDescriptorNoLock(descriptor);
                 if (fd == null) {
-                    throw RubyExceptions.CreateEBADF();
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
                 }
 
                 var toFd = TryGetFileDescriptorNoLock(toDescriptor);
                 if (toFd == null) {
-                    throw RubyExceptions.CreateEBADF();
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
                 }
 
                 if (fd == toFd) {
@@ -4078,7 +4078,7 @@ namespace IronRuby.Runtime {
             lock (_fileDescriptors) {
                 var fd = TryGetFileDescriptorNoLock(descriptor);
                 if (fd == null) {
-                    throw RubyExceptions.CreateEBADF();
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
                 }
                 fd.DuplicateCount++;
                 return AddFileDescriptorNoLock(fd);
@@ -4089,7 +4089,7 @@ namespace IronRuby.Runtime {
             lock (_fileDescriptors) {
                 var fd = TryGetFileDescriptorNoLock(descriptor);
                 if (fd == null) {
-                    throw RubyExceptions.CreateEBADF();
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
                 }
                 fd.Close();
                 _fileDescriptors[descriptor] = null;
@@ -4099,7 +4099,7 @@ namespace IronRuby.Runtime {
         public void RemoveFileDescriptor(int descriptor) {
             lock (_fileDescriptors) {
                 if (TryGetFileDescriptorNoLock(descriptor) == null) {
-                    throw RubyExceptions.CreateEBADF();
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
                 }
 
                 _fileDescriptors[descriptor] = null;
@@ -4585,13 +4585,13 @@ namespace IronRuby.Runtime {
             try {
                 return MutableString.Create(path, encoding).CheckEncoding();
             } catch (EncoderFallbackException e) {
-                throw RubyExceptions.CreateEINVAL(
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL(
                     e,
                     "Path \"{0}\" contains characters that cannot be represented in encoding {1}: {2}",
                     path.ToAsciiString(),
                     encoding.Name,
                     e.Message
-                );
+                ));
             }
         }
 
@@ -4608,7 +4608,7 @@ namespace IronRuby.Runtime {
                     return path.ConvertToString();
                 }
             } catch (DecoderFallbackException) {
-                throw RubyExceptions.CreateEINVAL("Invalid multi-byte sequence in path '{0}'", path.ToAsciiString());
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL("Invalid multi-byte sequence in path '{0}'", path.ToAsciiString()));
             }
         }
 
@@ -5659,12 +5659,12 @@ namespace IronRuby.Runtime {
             // #encode, Integer#chr and IO as well as from Encoding.find. .NET's own message for an
             // unknown name talks about Encoding.RegisterProvider, which means nothing in Ruby.
             if (!name.IsAscii()) {
-                throw RubyExceptions.CreateArgumentError("invalid encoding name (non ASCII)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid encoding name (non ASCII)"));
             }
             try {
                 return GetRubyEncoding(name.ToString());
             } catch (ArgumentException) {
-                throw RubyExceptions.CreateArgumentError("unknown encoding name - {0}", name.ToAsciiString());
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown encoding name - {0}", name.ToAsciiString()));
             }
         }
 
@@ -5897,7 +5897,7 @@ namespace IronRuby.Runtime {
                 }
             }
 
-            throw RubyExceptions.CreateImplicitConversionError(GetClassDisplayName(value), "Integer");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError(GetClassDisplayName(value), "Integer"));
         }
 
         /// <summary>The to_str protocol, for assignment to $0.</summary>
@@ -5919,7 +5919,7 @@ namespace IronRuby.Runtime {
                 }
             }
 
-            throw RubyExceptions.CreateImplicitConversionError(GetClassDisplayName(value), "String");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError(GetClassDisplayName(value), "String"));
         }
 
         public bool RespondTo(object target, string/*!*/ methodName) {
