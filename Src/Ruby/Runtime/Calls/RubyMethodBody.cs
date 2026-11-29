@@ -186,7 +186,25 @@ namespace IronRuby.Runtime.Calls {
             if (light != null) {
                 _interpretedDelegate = primary;
                 light.Compile += (sender, e) => OnLightCompiled(primary, e.Compiled);
+                return;
             }
+            // a precompiled body compiled from its source once it is hot: its dispatchers are pointed at the new body as a
+            // LightLambda's are at its compiled code (set before the stub can fire: GetDelegate has not returned it yet)
+            var tier = primary.Target as PrecompiledTierStub;
+            if (tier != null) {
+                _interpretedDelegate = primary;
+                tier.Compiled = compiled => OnLightCompiled(primary, compiled);
+            }
+        }
+
+        /// <summary>
+        /// The def of a precompiled body compiled from its source, for <see cref="PrecompiledTierStub"/>; null if its file is no
+        /// longer the source the library was compiled from (the precompiled body then stays).
+        /// </summary>
+        internal Delegate CompileTierUp(RubyScope/*!*/ declaringScope, RubyModule/*!*/ declaringModule) {
+            var source = Precompiled.PrecompiledCode.ParseDefinition(declaringScope.RubyContext, _ast, _encoding,
+                _document != null ? _document.FileName : null, "it is hot (IR_AOT_TIER_UP)");
+            return (source != null) ? CompileFromSyntaxTree(source, declaringScope, declaringModule) : null;
         }
 
         private void OnLightCompiled(Delegate/*!*/ interpreted, Delegate/*!*/ compiled) {
@@ -510,6 +528,10 @@ namespace IronRuby.Runtime.Calls {
                         compiled = IronRuby.Runtime.Jit.JitStub.Wrap(compiled, ast, jitContext, declaringModule, declaringScope, null);
                         IronRuby.Runtime.Jit.JitStub.SetOwner(compiled, this);
                     }
+                }
+                // once it is hot, compiled from its source, as without the library (PrecompiledTierStub)
+                if (PrecompiledTierStub.Calls > 0 && _document != null && _encoding == RubyEncoding.UTF8) {
+                    compiled = PrecompiledTierStub.Create(compiled, this, declaringScope, declaringModule) ?? compiled;
                 }
                 return compiled;
             }

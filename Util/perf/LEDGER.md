@@ -2093,6 +2093,98 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   now runs nine of them (rubygems' Version#<=> and #release, optparse's parse_in_order, the prelude's
   __array_select_bang__, each_line, rstrip, to_h, uniq...), about 50 ms. Level with master rather than worse; perf/dmethjit
   is to fold the from-source compile into its tier-up (counted calls, not the first one).
+- **perf/aotosr, fourth round (2026-11-29) - a method that only passes its block on keeps the caller's literal reusable
+  with optional, rest and keyword parameters too** (`JitStub.BlockParameterOnlyPassedByFrame`, `IR_PASSED_BLOCK_PARAMS=0`)
+  - not gated. MethodDefinition's PassedBlock (IR_PASSED_BLOCKS: `RubyOps.EnterLightMethodPassingBlock`,
+  `HoldPassedBlock`) asked the JIT's `BlockParameterOnlyPassed`, which takes only mandatory parameters because the typed
+  bodies need that; the frame does not. So `def m(x = nil, &b) = @a.each(&b)`, `(*r, &b)` and `(k: 1, &b)` named their
+  block (`EnterLightMethodNamingBlock`: never reusable) and the caller made a Proc every call. Measured first (R2R,
+  library off, bytes allocated per call with a literal block): `(&b)` unused 55, `(i, &b)` 52; `(i = 0, &b)` 358,
+  `(*r, &b)` 368, `(k: 0, &b)` 363; passing it on with an optional parameter 328 against 72 without. The frame now asks
+  its own test: the block parameter only passed on or unused, the optional defaults walked too (a default that yields or
+  calls super refuses it; one cannot name the block parameter, which is bound after it). The JIT keeps its own.
+  - Allocation per call, switch off -> on: `(i = 0, &b)` 304 -> 80, `(i = 0, &b) = i` 280 -> 56, `(*r, &b)` 368 -> 144,
+    `(k: 0, &b)` 354 -> 169.
+  - Time (`ab.rb -r 4`, new `Util/bench/passed-block-shapes.rb`, R2R, CRuby / off / on): `opt_pass` 176.0 / 163.9 /
+    149.5 (0.91), `rest_pass` 0.91, `kw_pass` 0.93, `opt_unused` 46.4 / 78.9 / 58.2 (0.74), `opt_wrap` (two such methods)
+    0.91; controls (`each(&b)`, `(x, &b)`) 1.01-1.03 overlapping. Not moved: Enumerator#with_index, `to_enum` and Array#sum
+    with a block (0.98-1.00, overlapping): with_index's and to_enum's time is the Enumerator, and the Lazy with_index
+    uses its block; sum's allocation (680-720 bytes a call on four elements, either way) is in `__array_sum__`, which
+    yields - left to perf/iter's rework of sum.
+  - Census: 0 methods changed (the switch off against on, the same build).
+  - Checks: `Util/passed-block-matrix.rb` gains fifteen rows (passers with optional, rest, keyword and keyword-rest
+    parameters: passed to one that only yields, kept on every call or some, a default that calls a method, a default that
+    yields, never used, block_given?, through a chain of such methods, kept through it, break, called without a block):
+    CRuby's output on the R2R host by default, with `IR_PASSED_BLOCK_PARAMS=0`, `IR_PASSED_BLOCKS=0`,
+    `IR_PARKED_SCOPES=0`, `-X:NoJIT -X:NoOSR` and without the library. block-pass, held-block, block-given,
+    jit-blockparam, parked-scope, literal-block-light, splat-pass, block-nest-reuse, block-scope-reuse, aot-tier,
+    parked-iterator and jit matrices: CRuby's output, as base. ruby/spec language, core proc, enumerable, enumerator,
+    array, hash, kernel and method (10,039 examples): the same with the switch on and off. IronRuby.Tests (Debug, whole
+    suite): PASSED.
+
+- **perf/aotosr, third round (2026-11-29) - measured only: Ruby code compiled at run time has no tiered PGO**
+  (`Docs/tiered-ruby-code.md`, `Util/perf/pgoprobe`; nothing in the runtime changed). Why `filter_map` and some hash
+  shapes ran faster precompiled than from source after round two's tier-up: the precompiled body is a static method,
+  which tiered compilation compiles again with Dynamic PGO; a body compiled at run time is a `DynamicMethod`, which it
+  never does. R2R host, core-small, `ab.rb -r 4`, static method (`DOTNET_ReadyToRun=0`) / DynamicMethod
+  (`-X:NoAdaptiveCompilation`): `filter_map` 427.9 / 503.3 (0.85), `hash_group_by` 0.86, `hash_filter_map` 0.87,
+  `hash_each_w_obj` 0.91, `zip` 0.93, `inject_sym` 0.99; with `DOTNET_TieredPGO=0` the two are the same (542.8 / 563.9,
+  1,021.0 / 1,015.6). Ten switches ruled out first (OSR, JIT, parking, light frames and blocks, nested and passed
+  blocks); the interpreter-first compile is a small part (`-X:NoAdaptiveCompilation` 523 -> 501 on `filter_map`);
+  about 1,500 of 11,800 instructions (callgrind, no PGO anywhere) stay unexplained.
+  - The probe on .NET 10.0.15 (`DOTNET_JitDisasmSummary`): a `DynamicMethod` and a method of a **collectible**
+    `AssemblyBuilder` are both compiled once, FullOpts; only a method of a non-collectible one goes Instrumented Tier0 ->
+    Tier1 with PGO (111-124 ns against 129-137 on the probe's loop). .NET 11 was not installed in this session: the
+    probe answers it in one run, the first step of any build.
+  - Costs, from the probe: emitting a type and method into a ModuleBuilder 186-207 us against 160-176 for a
+    DynamicMethod; about 1.3 KB of managed memory per method never freed, plus native type and code; Tier0 warm-up
+    (first 2,000 calls 549-646 ns against 432-596); no runtime objects in statics (several runtimes per process), so
+    constants stay in a closure argument; and a compiler, since `System.Linq.Expressions` cannot target a
+    MethodBuilder - the AOT tool's port (about 11,300 lines) can. The note orders the work: .NET 11 probe, a prototype
+    of the tier-up's compile into a per-runtime module on its own branch after #303, then LightLambda's with a cap.
+
+- **perf/aotosr, second round (2026-11-29) - the startup library's methods are compiled from source once hot
+  (`PrecompiledTierStub`, `IR_AOT_TIER_UP`)** - not gated. A precompiled body is never a light frame
+  (`MethodDefinition.TransformBody`'s `allowLightFrame`: a light frame's shape and sites are object constants that
+  cannot be saved), so on the R2R host every method of ruby4.rb, rubygems and the startup stdlib made its scope on
+  every call. Measured first (R2R, library / `IR_STARTUP_DLL=none`): `[1, 2, 3, 4].tap { |x| x }` 518 / 51 bytes a call
+  (`System::GC.GetAllocatedBytesForCurrentThread`); core-small, `ab.rb -r 3`, all 96 shapes: `tap` 1.61, `String()` 1.53,
+  `then` 1.46, `dig_arr*` 1.21-1.45, `String(int/nil/sym)` 1.28-1.38, `range_sum` 1.29, `strip` 1.24, `sum` 1.21, about a
+  quarter of the shapes over 5%. Not ReadyToRun code (`DOTNET_ReadyToRun=0` keeps the gap), not the thread frames (a
+  library built with `IR_AOT_THREAD_FRAMES=0` is as slow); callgrind instructions +10% on `tap`, so it is allocation.
+  - The change: every precompiled body gets an arity-specialized stub (0-5 arguments and `object[]`: every Ruby method
+    delegate type), a CLR frame without a Ruby name, as JitStub's trampolines are. It counts calls down from
+    `IR_AOT_TIER_UP` (default 1000, 0 = today's behaviour); at zero one thread (compare-exchange) has the def compiled
+    from its source (`RubyMethodBody.CompileTierUp`, through `PrecompiledCode.ParseDefinition` and its hash check), and
+    publishes it through a volatile field; others keep calling the precompiled body until then. The body points its
+    dispatchers at the new delegate through `OnLightCompiled`, as for a LightLambda; a rule that baked the stub in calls
+    through it. One stub per compilation (per runtime, per declaring module).
+  - The trap that set the threshold: a caller's parking slot gives up for good after 64 calls in a row that could not
+    park (`ParkedScopeSlot.MaxFailures`), and the precompiled callee holds the caller's literal block in its scope on
+    every call. With N = 1000 `tap` became a light frame and still allocated 351 bytes a call; with N = 1, 57. N = 32
+    or 50 instead compiled 76-122 defs during `gem list` and `require "irb"`, 27% slower start-ups (about 2 ms a def:
+    transform, CLR JIT of the light lambdas, GC). So the slot now retries once in 4,096 calls (`ParkedScopeSlot.Retry`;
+    a success resets it, a failure gives up again), and N stays above what start-up runs: at 1000, `gem list` and
+    `require "irb"` compile two defs from source, `ir -e 1` none.
+  - Time, against the branch head 5304c2c built the same way (R2R): core-small, all 96 shapes in groups of 12, `ab.rb
+    -r 3`: new/base geomean 0.971 (0.68-1.15), new/library-off 1.012. `tap` 192.0 -> 132.0, `then` 191.6 -> 130.9,
+    `String()` 134.8 -> 91.1, `dig_arr1` 156.5 -> 116.0, `range_sum` 124.0 -> 92.0, `String(nil)` 137.5 -> 100.0, `sum`
+    159.4 -> 134.5, `strip` 230.8 -> 194.1. Slower where the precompiled body was faster than the source one (new matches
+    the library off there): `filter_map` 1.15, `hash_each_w_obj` 1.11, `hash_filter_map` and `hash_group_by` 1.09,
+    `inject_sym` 1.09, `zip` 1.08. app-shapes, `ab.rb -r 3`: geomean 0.994; `gem_requirement`'s 1.34 in the grouped run was
+    noise (alone, four rounds: 201.7 -> 190.8 us, `invoice_render` 306.8 -> 269.7). Start-up, R2R, alternating, medians:
+    `ir -e 1` 374 / 374 ms (9 rounds), `gem list` 806 / 816, `require "irb"` 810 / 802 (15 rounds), spreads overlapping.
+  - Census: 0 methods changed, up or down.
+  - Checks: the new `Util/aot-tier-matrix.rb` (prelude, set and rubygems methods called across the threshold: values,
+    break/return/next through a block, backtraces and caller_locations with the method once and no stub frame,
+    __method__, a Method object and an alias taken cold, threads crossing it together, a method redefined and restored
+    after it, a subclass) matches CRuby on the R2R host with the default, `IR_AOT_TIER_UP=1`, `=7`, `=0` and without the
+    library; it crosses 21 tier-ups. On the R2R host new and base are identical on the yield-loop, array-sum, osr-array,
+    block-loop, jit, parked-iterator, light-lambda and light-match-sink matrices, and on ruby/spec core array,
+    enumerable, hash, range, integer, string, kernel, struct, set, proc, method, exception, thread and language (15,759
+    examples). check-startup.sh: as base (its thread-backtrace rows fail on both). IronRuby.Tests (Debug, whole suite):
+    PASSED.
+
 - **Gate of 2026-11-29 for round 13 of round thirty-seven** (claude/cruby-test's rounds 8-10 - test/ruby 6,676 ->
   6,684 passing, perf/aotosr, perf/unkept and perf/unkept2, perf/jitmasgn1, perf/jitslice and perf/jitsplatlit): the
   branch at 7cde67ee against master c4719ea, Release net10.0, the composite R2R host on both, four cores: **PASS**.
@@ -2126,6 +2218,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   Start-up on the composite R2R host, best of ten alternating, two runs, base -> new ms: `-e 1` 404 -> 362 and
   397 -> 352, `gem --version` 463 -> 452 and 449 -> 463, `gem list` 870 -> 785 and 873 -> 763, `require "irb"`
   863 -> 769 and 849 -> 779, irb 1+1 939 -> 877 and 943 -> 923: 0.87-0.98 (`gem --version` 1.03 in one run).
+
 - **Gate of 2026-11-29 for round 12 of round thirty-seven** (perf/crubydiff's twenty-first and twenty-second rounds
   with the attr_* source locations reconciled with claude/cruby-test's, claude/cruby-test's rounds 5-7 (test/ruby
   6,660 -> 6,676 passing), perf/yieldloop2 and perf/yieldloop3, perf/ignoredblock with literalcode's census reason and
@@ -2155,6 +2248,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   Start-up on the composite R2R host, best of ten alternating, two runs, base -> new ms: `-e 1` 394 -> 377 and
   366 -> 349, `gem --version` 466 -> 437 and 441 -> 412, `gem list` 864 -> 725 and 811 -> 709, `require "irb"`
   888 -> 739 and 854 -> 774, irb 1+1 973 -> 869 and 966 -> 821: 0.83-0.96.
+
 - **perf/aotosr (2026-11-29) - the startup library's defs with a loop are compiled from source where OSR is on (gap 18
   on the shipped host)** - gated 2026-11-29 (round 13's gate entry). The R2R host (what `./ir.sh` picks when it is newest, and the release download)
   runs the startup library, IronRuby.Startup.dll, which the compiler makes with `SavePath` set: `AstGenerator.
