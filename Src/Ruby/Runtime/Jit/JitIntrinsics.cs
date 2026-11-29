@@ -951,8 +951,8 @@ namespace IronRuby.Runtime.Jit {
         public static void ArrayStore(RubyArray/*!*/ array, int index, object value, JitUndoLog/*!*/ log) {
             int position;
             object old;
-            if (log.IsFull || !array.JitReplaceElement(index, value, out position, out old)) { throw Deopt(); }
-            log.Replaced(array, position, old);
+            if (log != null && log.IsFull || !array.JitReplaceElement(index, value, out position, out old)) { throw Deopt(); }
+            log?.Replaced(array, position, old);
         }
 
         // ---- Array#[]=, Hash#[]= -------------------------------------------------------------

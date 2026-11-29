@@ -563,8 +563,12 @@ namespace IronRuby.Compiler.Ast {
                 if (node is TraceLineExpression || node is TraceReturnExpression || node is CompiledFrameExpression || node is Microsoft.Scripting.Ast.LightDynamicExpression) {
                     return base.VisitExtension(node);
                 }
-                if (node is SourceLineMarker || node is EnterInterpretedFrameExpression || node is CompiledFrameDepthExpression) {
+                if (node is SourceLineMarker || node is EnterInterpretedFrameExpression || node is CompiledFrameDepthExpression ||
+                    node is IronRuby.Runtime.Jit.ResumePointMarker) {
                     return node;
+                }
+                if (node is IronRuby.Runtime.Jit.ResumeDispatchExpression) {
+                    return base.VisitExtension(node);
                 }
                 // a light frame's exception handling (MethodDefinition.LightFrameRewriter.Handling)
                 if (node is RubyFilterExpression || node is EnsureGuardExpression || node is Microsoft.Scripting.Ast.FinallyFlowControlExpression) {

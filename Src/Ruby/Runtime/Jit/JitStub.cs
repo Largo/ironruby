@@ -1005,6 +1005,7 @@ namespace IronRuby.Runtime.Jit {
             spec.PinnedClass = needsClassGuard ? _receiverClass : null;
             spec.Typed = typed;
             if (code.Resume != null) { code.Resume.Specialization = spec; }
+            if (code.InterpInfo != null) { code.InterpInfo.Specialization = spec; }
             spec.Entry = CompileEntry(BuildEntry(code, callee, version, needsClassGuard ? _receiverClass : null, spec));
             if (_keywords != null && !needsClassGuard && _positional <= JitKeywordCall.MaxPositional &&
                 _keywords.Count <= JitKeywordCall.MaxKeywords && !_keywords.HasRest) {
@@ -1115,7 +1116,8 @@ namespace IronRuby.Runtime.Jit {
             // Element writes are undone by the entry's undo log, or are the last thing the body does; a
             // construction runs an initialize, which may redefine what the caller has bound. A body with
             // fallbacks (-X:JITResume) takes the block and makes its frame, which its entry is for.
-            if (code.WritesElements || code.Construction || code.Resume != null) { return null; }
+            // (SPIKE: a body that resumes in the interpreter makes its stores in place and handles its own deopts)
+            if ((code.WritesElements && !code.InterpResumes) || code.Construction || code.Resume != null) { return null; }
             // The body's own inlined and direct calls were resolved from the class its entry pins.
             if (spec.PinnedClass != null && spec.PinnedClass != receiverClass) { return null; }
 
@@ -1155,8 +1157,14 @@ namespace IronRuby.Runtime.Jit {
         }
 
         private JitCompiler.ReceiverHints/*!*/ Hints() {
+            if (JitResumeInterp.Verbose && JitResumeInterp.Enabled && !(_generic.Target is Microsoft.Scripting.Interpreter.LightLambda)) {
+                Console.Error.WriteLine("[resume] {0}: generic body is {1}, not a LightLambda: no interpreter resume", _ast.Name,
+                    _generic.Target == null ? "static" : _generic.Target.GetType().Name);
+            }
             return new JitCompiler.ReceiverHints { Parameters = (Type[])_argClrType.Clone(), Self = _selfClrType, SelfSample = _selfSample, ArgSamples = _argSample,
-                ArgClasses = ArgClasses(), Resume = ResumeInfo() };
+                ArgClasses = ArgClasses(), Resume = ResumeInfo(),
+                InterpGeneric = (JitResumeInterp.Enabled && _keywords == null && _hasDefault == null && _perCountMandatory < 0 &&
+                    _generic.Target is Microsoft.Scripting.Interpreter.LightLambda) ? _generic : null };
         }
 
         /// <summary>

@@ -837,7 +837,7 @@ namespace IronRuby.Runtime.Jit {
 
         private static void WriteLoggedIVar(RubyObject/*!*/ obj, object value, InstanceVariableSite/*!*/ variable, JitUndoLog/*!*/ log) {
             var data = obj._instanceData;
-            if (data == null || data._frozen || log.IsFull) {
+            if (data == null || data._frozen || log != null && log.IsFull) {
                 throw Deopt();
             }
             object[] slots = data._ivars;
@@ -865,7 +865,7 @@ namespace IronRuby.Runtime.Jit {
                 // make the write again where they are now; the variable exists, so it is a store
                 data.SetInstanceVariable(variable.Name, value);
             }
-            log.Replaced(data, variable.Name, old);
+            log?.Replaced(data, variable.Name, old);
         }
 
         /// <summary>
@@ -1215,7 +1215,7 @@ namespace IronRuby.Runtime.Jit {
                 throw Deopt();
             }
             var data = obj._instanceData;
-            if (data == null || data._frozen || log.IsFull) {
+            if (data == null || data._frozen || log != null && log.IsFull) {
                 throw Deopt();
             }
             object[] slots = data._ivars;
@@ -1242,16 +1242,16 @@ namespace IronRuby.Runtime.Jit {
                 if (location != null) {
                     // read and written by this thread alone here; another thread's store in between is
                     // a race the generic code has too (the rollback would then undo it)
-                    log.ReplacedFloat(data, variable.Name, location.Value);
+                    log?.ReplacedFloat(data, variable.Name, location.Value);
                 } else {
-                    log.Replaced(data, variable.Name, old);
+                    log?.Replaced(data, variable.Name, old);
                 }
                 if (RubyInstanceData.TryWriteFloat(slots, shape, index, value)) {
                     return;
                 }
             } else {
                 // a boxed store, or the object's promotion (RubyInstanceData.TryWriteFloatPlain)
-                log.Replaced(data, variable.Name, old);
+                log?.Replaced(data, variable.Name, old);
                 var now = data.TryWriteFloatPlain(slots, plain, index, value, obj.ImmediateClass);
                 if (now != null) {
                     if (now != plain) {

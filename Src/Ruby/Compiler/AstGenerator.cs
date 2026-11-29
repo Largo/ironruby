@@ -417,6 +417,8 @@ namespace IronRuby.Compiler.Ast {
         }
 
         public sealed class MethodScope : FrameScope {
+            // SPIKE (JitResumeInterp): the method body's resume token, which its statement markers name; null when off
+            internal object ResumeToken;
             private readonly MSA.Expression _blockVariable;
             private readonly string _methodName;
             private readonly Parameters _parameters;
@@ -1048,10 +1050,10 @@ namespace IronRuby.Compiler.Ast {
 
                 if (resultOperation.IsIgnore) {
                     var trace = TraceLine(statements, 0);
-                    return Traced(trace, statements.First.Transform(this));
+                    return WithResumePoint(statements, 0, Traced(trace, statements.First.Transform(this)));
                 } else {
                     var trace = TraceLine(statements, 0);
-                    return Traced(trace, statements.First.TransformResult(this, resultOperation));
+                    return WithResumePoint(statements, 0, Traced(trace, statements.First.TransformResult(this, resultOperation)));
                 }
 
             } else {
@@ -1065,15 +1067,15 @@ namespace IronRuby.Compiler.Ast {
                 int last = statements.Count - 1;
                 for (int i = 0; i < last; i++) {
                     var trace = TraceLine(statements, i);
-                    result.Add(Traced(trace, statements[i].Transform(this)));
+                    result.Add(WithResumePoint(statements, i, Traced(trace, statements[i].Transform(this))));
                 }
 
                 if (statements.Count > 0) {
                     var trace = TraceLine(statements, last);
                     if (resultOperation.IsIgnore) {
-                        result.Add(Traced(trace, statements.Last.Transform(this)));
+                        result.Add(WithResumePoint(statements, last, Traced(trace, statements.Last.Transform(this))));
                     } else {
-                        result.Add(Traced(trace, statements.Last.TransformResult(this, resultOperation)));
+                        result.Add(WithResumePoint(statements, last, Traced(trace, statements.Last.TransformResult(this, resultOperation))));
                     }
                 }
 
@@ -1084,6 +1086,16 @@ namespace IronRuby.Compiler.Ast {
                 result.Add(AstUtils.Empty());
                 return result;
             }
+        }
+
+        // SPIKE (JitResumeInterp): a statement of a method body (not of a block in it) starts at a marker a resume can jump to
+        private MSA.Expression/*!*/ WithResumePoint(Statements/*!*/ statements, int index, MSA.Expression/*!*/ transformed) {
+            if (!IronRuby.Runtime.Jit.JitResumeInterp.Enabled || CurrentBlock != null || _currentMethod == null || _currentMethod.ResumeToken == null) {
+                return transformed;
+            }
+            var marker = new IronRuby.Runtime.Jit.ResumePointMarker(_currentMethod.ResumeToken, statements.GetStartLine(index), CurrentScope.EnsureDepth > 0);
+            IronRuby.Runtime.Jit.JitResumeInterp.Register(statements[index], marker);
+            return Ast.Block(marker, transformed);
         }
 
         internal MSA.Expression/*!*/ TransformStatementsToBooleanExpression(Statements statements, bool positive) {
@@ -1107,7 +1119,8 @@ namespace IronRuby.Compiler.Ast {
             int lastIndex = statements.Count - 1;
             if (statements.Count == 1) {
                 var trace = TraceLine(statements, 0);
-                return Traced(trace, toBoolean ? statements.Last.TransformCondition(this, positive) : statements.Last.TransformReadStep(this));
+                var only = Traced(trace, toBoolean ? statements.Last.TransformCondition(this, positive) : statements.Last.TransformReadStep(this));
+                return toBoolean ? only : WithResumePoint(statements, 0, only);
             }
 
             // the last statement is transformed first (as it always has been), but its hook is
@@ -1117,9 +1130,9 @@ namespace IronRuby.Compiler.Ast {
             var result = new AstBlock();
             for (int i = 0; i < lastIndex; i++) {
                 var trace = TraceLine(statements, i);
-                result.Add(Traced(trace, statements[i].Transform(this)));
+                result.Add(toBoolean ? Traced(trace, statements[i].Transform(this)) : WithResumePoint(statements, i, Traced(trace, statements[i].Transform(this))));
             }
-            result.Add(Traced(TraceLine(statements, lastIndex), last));
+            result.Add(toBoolean ? Traced(TraceLine(statements, lastIndex), last) : WithResumePoint(statements, lastIndex, Traced(TraceLine(statements, lastIndex), last)));
 
             return result;
         }

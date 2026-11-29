@@ -1,0 +1,14 @@
+DeltaBlue | env0 64928us ok=1 s=29,d=0,r=0 | env1 63867us ok=1 s=30,d=0,r=0
+Richards | env0 425593us ok=1 s=20,d=0,r=0 | env1 438795us ok=1 s=22,d=0,r=0
+Json | env0 72854us ok=1 s=23,d=0,r=0 | env1 73204us ok=1 s=25,d=0,r=0
+CD | env0 543737us ok=1 s=31,d=304,r=0 | env1 1142456us ok=1 s=29,d=620208,r=0
+Bounce | env0 67362us ok=1 s=4,d=0,r=0 | env1 89562us ok=1 s=4,d=0,r=0
+List | env0 40797us ok=1 s=5,d=320,r=6 | env1 38169us ok=1 s=5,d=400,r=6
+Mandelbrot | env0 68906us ok=1 s=0,d=0,r=0 | env1 69148us ok=1 s=0,d=0,r=0
+NBody | env0 747362us ok=1 s=0,d=0,r=0 | env1 729576us ok=1 s=0,d=0,r=0
+Permute | env0 176838us ok=1 s=2,d=0,r=0 | env1 183672us ok=1 s=2,d=0,r=0
+Queens | env0 116440us ok=1 s=3,d=0,r=0 | env1 112745us ok=1 s=3,d=0,r=0
+Sieve | env0 66534us ok=1 s=1,d=0,r=0 | env1 79466us ok=1 s=1,d=0,r=0
+Storage | env0 105086us ok=1 s=3,d=0,r=0 | env1 111326us ok=1 s=3,d=0,r=0
+Towers | env0 141577us ok=1 s=3,d=0,r=0 | env1 69282us ok=1 s=6,d=0,r=0
+Havlak | env0 3281836us ok=1 s=26,d=0,r=0 | env1 3375342us ok=1 s=28,d=0,r=0

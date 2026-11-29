@@ -1,0 +1,14 @@
+[:subclass, [nil, [CountingDisk, 4, 5], nil], ["Piles#[]=(1) from towers_deopt.rb:36:in 'T#push_disk'", "Piles#[]=(1) from towers_deopt.rb:36:in 'T#push_disk'"]]
+[:sets, 2]
+[:float, [[TowersDisk, 2.5, 3], nil, nil], []]
+[:bignum, [[TowersDisk, -1180591620717411303424, 2.5], nil, nil], []]
+[:frozen, FrozenError, 9, 1]
+towers_deopt.rb:36:in 'T#push_disk'
+towers_deopt.rb:88:in '<main>'
+[:frozen_plain, FrozenError, 9]
+towers_deopt.rb:36:in 'T#push_disk'
+towers_deopt.rb:100:in '<main>'
+[:redefined, [[TowersDisk, 5, 6], nil, nil], ["redefined []=(0)", "redefined []=(0)"]]
+[:raise, "Cannot put a big disk on a smaller one"]
+towers_deopt.rb:32:in 'T#push_disk'
+towers_deopt.rb:124:in '<main>'

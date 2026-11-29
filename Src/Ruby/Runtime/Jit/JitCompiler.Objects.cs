@@ -1090,6 +1090,8 @@ namespace IronRuby.Runtime.Jit {
             internal bool LongRuns;
             // -X:JITResume: the body may fall back to an attribute operation's call after its first effect (JitResume.cs).
             internal JitResumeInfo Resume;
+            // SPIKE (IR_JIT_RESUME_INTERP=1): the generic body, which a deopt resumes in the interpreter (JitResumeInterp.cs).
+            internal Delegate InterpGeneric;
         }
 
         /// <summary>The CLR type a ReceiverHints entry has once two different ones were seen.</summary>
@@ -1680,10 +1682,11 @@ namespace IronRuby.Runtime.Jit {
                 Ast.Assign(valueTemp, value),
                 (valueType == JT.Dbl)
                     // a Float stored raw (RubyInstanceData, "Float locations")
+                    // (SPIKE, measure-only: IR_JIT_RESUME_NOLOG=1 stores without logging, as a resume would let it)
                     ? Ast.Call(JitRuntime.M("WriteSelfAttrDouble"), receiver, valueTemp,
-                        Ast.Constant(new JitRuntime.SelfAttrSite(name, variableName, true, true)), _undoLog)
+                        Ast.Constant(new JitRuntime.SelfAttrSite(name, variableName, true, true)), JitResumeInterp.NoLogInLoops ? Ast.Constant(null, typeof(JitUndoLog)) : (MSA.Expression)_undoLog)
                     : Ast.Call(JitRuntime.M("WriteSelfAttr"), receiver, BoxForStore(valueTemp, valueType),
-                        Ast.Constant(new JitRuntime.SelfAttrSite(name, variableName, true, true)), _undoLog),
+                        Ast.Constant(new JitRuntime.SelfAttrSite(name, variableName, true, true)), JitResumeInterp.NoLogInLoops ? Ast.Constant(null, typeof(JitUndoLog)) : (MSA.Expression)_undoLog),
                 valueTemp
             );
         }
@@ -1851,6 +1854,10 @@ namespace IronRuby.Runtime.Jit {
             string variableName = JitRuntime.SelfAttrSite.ReaderVariable(JitRuntime.ClassOf(_context, sample), node.MethodName, explicitReceiver);
             if (variableName == null) {
                 return (sample is RubyStruct) ? EmitStructMemberRead(node, sample, explicitReceiver, out type) : null;
+            }
+            if (_interp && explicitReceiver) {
+                if (_attrReadVariables == null) { _attrReadVariables = new Dictionary<string, string>(); }
+                _attrReadVariables[node.MethodName] = variableName;
             }
 
             MSA.Expression receiver;

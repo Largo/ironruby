@@ -282,7 +282,24 @@ namespace IronRuby.Compiler.Ast {
             MSA.Expression optionalsInitialization = _parameters.TransformOptionalsInitialization(gen);
             gen.BindingParameters = false;
             gen.CountParameterAssignments(_parameters);
+            // SPIKE (JitResumeInterp): the statements' resume markers and the dispatch that jumps to one
+            object resumeToken = null;
+            if (IronRuby.Runtime.Jit.JitResumeInterp.Enabled && gen.Profiler == null && !gen.TraceEnabled && !gen.CompilerOptions.IsEval) {
+                gen.CurrentMethod.ResumeToken = resumeToken = new object();
+            }
             MSA.Expression statements = methodBody.TransformResult(gen, ResultOperation.Return);
+            if (resumeToken != null) {
+                var assigns = new List<MSA.Expression>();
+                foreach (var entry in DefinedScope) {
+                    var local = entry.Value;
+                    if (local.ClosureIndex < 0) { continue; }
+                    var accessor = gen.CurrentScope.GetVariableAccessor(local.DefinitionLexicalDepth, local.ClosureIndex);
+                    assigns.Add(Ast.Assign(accessor, Ast.Call(typeof(IronRuby.Runtime.Jit.JitResumeInterp).GetMethod("Local"),
+                        AstUtils.Constant(local.Name), accessor)));
+                }
+                assigns.Add(AstUtils.Empty());
+                statements = Ast.Block(new IronRuby.Runtime.Jit.ResumeDispatchExpression(resumeToken) { AssignLocals = Ast.Block(assigns) }, statements);
+            }
 
             // A body that never needs its scope makes none (see TransformLightFrame). The optional parameters' defaults are
             // rewritten with it (AreLightOptionals); they run first either way.
@@ -2469,8 +2486,11 @@ namespace IronRuby.Compiler.Ast {
                     }
                     return traceReturn.Update(hookScope, Visit(traceReturn.Value));
                 }
-                if (node is EnterInterpretedFrameExpression || node is SourceLineMarker) {
+                if (node is EnterInterpretedFrameExpression || node is SourceLineMarker || node is IronRuby.Runtime.Jit.ResumePointMarker) {
                     return node;
+                }
+                if (node is IronRuby.Runtime.Jit.ResumeDispatchExpression) {
+                    return base.VisitExtension(node);
                 }
                 if (Handling) {
                     // the exception handling's own nodes (Body.TransformExceptionHandling): their scope operands are the helpers'

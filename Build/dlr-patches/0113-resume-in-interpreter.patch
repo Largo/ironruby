@@ -1,0 +1,73 @@
+diff --git a/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs b/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs
+index 5d1e9ba..82c21d6 100644
+--- a/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs
++++ b/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs
+@@ -30,6 +30,31 @@ namespace Microsoft.Scripting.Interpreter {
+ 
+         public readonly StrongBox<object>[] Closure;
+ 
++        // What a frame entered by LightLambda.Interpret to resume at an instruction carries (see there); null otherwise.
++        public object ResumeState;
++
++        /// <summary>
++        /// The offset to jump by from the current instruction to <paramref name="targetIndex"/>, a point further on in the same
++        /// lambda where the evaluation stack is <paramref name="targetStackDepth"/> deep, entering every try region with a
++        /// finally block that lies on the way and holds the target, as its EnterTryFinally instruction would have. A try region
++        /// with only handlers needs nothing (they are found by instruction index); a target inside a handler or a finally block
++        /// is not one this can jump to.
++        /// </summary>
++        public int GotoResume(int targetIndex, int targetStackDepth) {
++            var instructions = Interpreter.Instructions.Instructions;
++            for (int i = InstructionIndex + 1; i < targetIndex; i++) {
++                if (instructions[i] is EnterTryFinallyInstruction enter && Interpreter._labels[enter._labelIndex].Index > targetIndex) {
++                    PushContinuation(enter._labelIndex);
++                } else if (instructions[i] is InitializeLocalInstruction) {
++                    // the variables of the blocks on the way, as entering them would (a slot is shared by variables of blocks
++                    // that do not overlap, so a later block's initialization is the one that stands)
++                    instructions[i].Run(this);
++                }
++            }
++            SetStackDepth(targetStackDepth);
++            return targetIndex - InstructionIndex;
++        }
++
+         public int StackIndex;
+         public int InstructionIndex;
+ 
+diff --git a/src/core/Microsoft.Dynamic/Interpreter/LightLambda.cs b/src/core/Microsoft.Dynamic/Interpreter/LightLambda.cs
+index 0f9ec01..3c3912c 100644
+--- a/src/core/Microsoft.Dynamic/Interpreter/LightLambda.cs
++++ b/src/core/Microsoft.Dynamic/Interpreter/LightLambda.cs
+@@ -240,6 +240,32 @@ namespace Microsoft.Scripting.Interpreter {
+             }
+         }
+ 
++        /// <summary>
++        /// Runs the lambda in the interpreter whether or not it has been compiled, with <paramref name="resumeState"/> on its frame
++        /// (InterpretedFrame.ResumeState): a language that deoptimizes compiled code of its own into the lambda's instructions
++        /// hands the frame state over this way, and an instruction of its own picks it up and continues at the instruction
++        /// the state names (InterpretedFrame.GotoResume). Null if the lambda has no interpreted form (it was compiled at once).
++        /// </summary>
++        public bool CanInterpret => (_interpreter ?? _delegateCreator.EnsureLightCompiled()) is not null;
++
++        public object Interpret(object resumeState, params object[] arguments) {
++            var interpreter = _interpreter ?? _delegateCreator.EnsureLightCompiled();
++            if (interpreter is null) {
++                throw new InvalidOperationException("the lambda has no interpreted form");
++            }
++            var frame = new InterpretedFrame(interpreter, _closure) { ResumeState = resumeState };
++            for (int i = 0; i < arguments.Length; i++) {
++                frame.Data[i] = arguments[i];
++            }
++            var currentFrame = frame.Enter();
++            try {
++                interpreter.Run(frame);
++            } finally {
++                frame.Leave(currentFrame);
++            }
++            return frame.Pop();
++        }
++
+         public object Run(params object[] arguments) {
+             if (_compiled is not null || TryGetCompiled()) {
+                 try {
