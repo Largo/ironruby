@@ -1819,7 +1819,7 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         internal static string ParameterShape(MethodDeclaration/*!*/ ast) {
             var ps = ast.Parameters;
-            if (ps.Unsplat != null) { return "rest parameter"; }
+            if (ps.Unsplat != null && !IsTypedRest(ast)) { return "rest parameter"; }
             if (ps.Block != null) {
                 if (!BlockParameterOnlyPassed(ast)) { return "block parameter"; }
             } else if (ast.UsesBlock) {
@@ -1830,6 +1830,23 @@ namespace IronRuby.Runtime.Jit {
                 if (!(ps.Mandatory[i] is LocalVariable)) { return "destructuring parameter"; }
             }
             return null;
+        }
+
+        // IR_JIT_REST=0 turns IsTypedRest off
+        internal static readonly bool TypedRest = Environment.GetEnvironmentVariable("IR_JIT_REST") != "0";
+
+        /// <summary>
+        /// A rest parameter the typed body takes as one more parameter, the last: `def m(a, *r)'. The generic delegate has it there
+        /// already, the Array the call made for this method (RubyMethodInfo binds `*r' to a fresh Array, which the callee may
+        /// change), so the entry hands it over as it does a mandatory argument and the typed body has it as an object. Only after
+        /// leading mandatory parameters - no optional, post, keyword or block parameter, which the delegate orders and lowers
+        /// differently (PrismAstBridge.LowerGeneralParameters) - and only a named one the body may read.
+        /// </summary>
+        internal static bool IsTypedRest(MethodDeclaration/*!*/ ast) {
+            var ps = ast.Parameters;
+            var rest = ps.Unsplat as LocalVariable;
+            return TypedRest && rest != null && ps.Optional.Length == 0 && ps.Block == null && !ast.UsesBlock && ps.SuperSplat == null &&
+                ps.LeadingMandatoryCount == ps.Mandatory.Length && ps.Mandatory.Length + 1 <= MaxArity;
         }
 
         // IR_JIT_BLOCK_PARAM=0 turns it off
@@ -1895,7 +1912,7 @@ namespace IronRuby.Runtime.Jit {
 
             var ps = ast.Parameters;
             int mandatoryCount = ps.Mandatory.Length;
-            arity = mandatoryCount + ps.Optional.Length;
+            arity = mandatoryCount + ps.Optional.Length + ((ps.Unsplat != null) ? 1 : 0);
             if (ParameterShape(ast) != null) { return false; }
 
             // An optional parameter is taken when its default is a literal the typed body could

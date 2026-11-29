@@ -2047,6 +2047,38 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/jitrest (2026-11-29, census and timed, not gated) - a rest parameter in the method JIT's typed body: `def
+  m(a, *r)`** (the census's "rest parameter": 1,163 methods refused at the parameter stage; switch `IR_JIT_REST`).
+  Built on perf/lightmread 687cabc0.
+  - **What.** `JitStub.IsTypedRest`: a named rest after leading mandatory parameters only - no optional, post,
+    keyword, double-splat or block parameter, and no yield - is one more typed parameter, the last. The generic
+    delegate has it there already (`<self>, &<block>, mandatory..., optional..., *<unsplat>`), holding the Array the
+    call made for this method, so the entry hands it over as it does a mandatory argument and the body has it as an
+    object; ParameterShape lets such a method through, Screen counts it in the arity, the compiler names it. The
+    self-call path is off for such a method (`m(x)` would bind x to the rest). Inlining and -X:JITCalls binding keep
+    refusing a rest (JitCode.Inlinable, IsCallableParameterList): a caller would have to build the Array. A method
+    with keywords beside its rest is lowered to SplatParameterRead, which the screen refuses, as before. Away from
+    perf/lsite's area: nothing about splats in call arguments changes.
+  - **Census** (Src/StdLib, Util/bench, AWFY, switch off -> on): 131 methods up (93 never -> compiles, 38 never ->
+    maybe), none down. "rest parameter" at the parameter stage 1,163 -> 467 (what is left has optionals, a block or
+    keywords); the rest go on to the screen, where most stop at a call, as other methods do.
+  - **app-shapes, traced:** specialized 131 -> 132 (`incompatible_argument_styles`); 28 more methods reach the screen
+    and are rejected there (no wrapper, no cost).
+  - **Clock** (ab.rb -r 9, `Util/bench/rest-shapes.rb`, ns, off -> new; CRuby 85-99): `lead(a, *r) = a * 2 +
+    r.length` 102.5 -> 88.6 (0.86), `opts(a, *r)` called with none 78.6 -> 65.5 (0.83); `size` 0.95 and `first` 0.96,
+    within the spread. Most of such a call is building the rest Array, which a light frame already did without a scope.
+  - **Checks.** `Util/jit-rest-matrix.rb` (new, 33 rows): empty, one, many; too few arguments; a splatted Array
+    copied, pushing to and writing an element of the method's own Array (the caller's unchanged); reassigning it; an
+    Array subclass splatted in (a plain Array arrives); recursion with a splat, a self-call with the rest empty; an
+    Integer overflow deopt after reading it; keywords beside it; a block given; frozen?, class, a fresh Array per
+    call; an anonymous `*`; send, Method#call, &method, public_send; redefined after hot. It prints CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls,
+    IR_LIGHT_FRAMES=0 and the switch off; with jit, jit-calls, jit-objops, jit-splatlit, jit-blockparam, light-rest and
+    hot-shapes in the same five modes (40 runs). ruby/spec
+    language/def, method, send, block, core/kernel/send, core/method call and arity, core/proc/arity: the same on
+    either side of the switch (send_spec's one known `into`/`to` error). IronRuby.Tests (Debug), all 1,478: PASSED, with JitCensus1 updated (its
+    `log(*messages)` became `log(level = 0, *messages)`, still refused for its rest, and `rest(a, *r)` was added, which
+    compiles).
+
 - **perf/lightmread, second round (2026-11-29, measured, not gated) - `$~` itself, guarded on the global: both
   still off (`IR_LIGHT_MATCH_READ=1`)** (gap 16). Asked of the parent: add `$~`, then flip both on only if the two
   together meet perf-frame's bar or show an end-to-end gain on app-shapes.
