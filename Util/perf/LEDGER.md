@@ -9321,6 +9321,25 @@ after master (#228 to #233) had been merged into both trees.
 
 ## Rejected
 
+- **perf/jitpurecall (2026-11-29) - a typed body calling a pure typed callee on another receiver (stage 4's first
+  piece, without resume): counted, not built** (gap 1). The idea: `o.m(args)` from a typed body, o's class seen by the
+  profile, m's typed body known pure (`JitCode.Pure`: no effect, so a deopt inside it may still restart the caller) but
+  not inlinable (a loop, constants, direct calls), entered directly with unboxed arguments behind a class and method
+  version check. Counted dynamically, with a temporary trace (not committed) of each specialized body's `Pure` and
+  `Inlinable` at bc0d5ac:
+  - **AWFY** (all 14, small iteration counts): 88 specialized bodies, 38 pure and inlinable (already inlined where
+    the screen lets the call through), 43 impure, 7 pure and not inlinable - `Dictionary#at` (a loop),
+    `RedBlackTree#find_node`, `#get`, `Node#successor`, `tree_minimum`, `CollisionDetector#is_in_voxel`,
+    `Vector3D#magnitude`. Callers refused at the screen by one of those calls (`census.rb -u` on the same runs, every
+    refusal listed): 5, and only two have nothing else in the way - DeltaBlue's `Strength.of` and `Strength#initialize`,
+    setup code whose receiver is a constant (`STRENGTH_TABLE.at(sym)`), not a local or instance variable. Richards has
+    no pure non-inlinable callee at all, and `schedule`'s `t.step` is impure; the callers CD and Havlak would need
+    (`put_into_map`, `find_intersection`, `create_node`) also call `new`, `put`, `append`, `at_put`, `dot`, `plus`.
+  - **app-shapes:** 111 specialized, 9 pure and not inlinable; one caller (of `tax_rate`) is refused by such a call first.
+  This confirms the second round's finding above with counts: what keeps AWFY's hot methods out is the effect rule,
+  not a missing call into a pure body. What is next on gap 1 is unchanged: stage 3a's suffix compiler and the resume
+  at a statement, then calls after an effect.
+
 - **perf/ownerpark (round thirty-seven, 2026-11-28) - a parked scope the thread that parked first takes and parks with plain
   loads and stores: measured, not kept** (gap 13). The take of a parked scope is the cycle's one atomic left after
   perf/endpark. The prototype (`IR_PARK_OWNER`) gave `ParkedScopeSlot` an `Owner` (the first thread to park, set once by
