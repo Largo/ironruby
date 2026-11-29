@@ -10321,5 +10321,27 @@ p system(""exit 1"", exception: false)
 false
 ");
         }
+
+        /// <summary>
+        /// An at_exit block that runs after another one called exit sees that SystemExit as $!, as MRI's
+        /// rb_ec_exec_end_proc leaves it in errinfo; a rescue in a block puts it back (CRuby's
+        /// TestBeginEndBlock#test_errinfo_at_exit).
+        /// </summary>
+        public void AtExit_ErrinfoAfterExit1() {
+            var engine = Ruby.CreateEngine();
+            var log = (RubyArray)engine.Execute(@"
+$log = []
+at_exit { $log << ""1:#{$!}"" }
+at_exit { $log << ""2:#{$!}""; raise 'x' rescue nil }
+at_exit { exit }
+$log
+");
+            try {
+                engine.Runtime.Shutdown();
+            } catch (SystemExit) {
+                // the exit the last block registered called
+            }
+            Assert(log.Count == 2 && log[0].ToString() == "2:exit" && log[1].ToString() == "1:exit");
+        }
     }
 }

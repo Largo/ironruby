@@ -5169,6 +5169,7 @@ namespace IronRuby.Runtime {
                 try {
                     exitHandler();
                 } catch (SystemExit e) {
+                    CurrentException = e;
                     lastSystemExit = e;
                 } catch (Exception e) {
                     CurrentException = e;
@@ -5195,6 +5196,9 @@ namespace IronRuby.Runtime {
                     } catch (SystemExit e) {
                         // Kernel#at_exit can call exit and set the exitcode. Furthermore, exit can be called 
                         // from multiple blocks registered with Kernel#at_exit.
+                        // The handlers after it see the SystemExit as $!, as MRI's rb_ec_exec_end_proc leaves
+                        // it in errinfo for them.
+                        CurrentException = e;
                         lastSystemExit = e;
                     } catch (Exception e) {
 			            CurrentException = e;
