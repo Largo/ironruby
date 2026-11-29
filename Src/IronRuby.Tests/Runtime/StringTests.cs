@@ -1446,5 +1446,33 @@ s = ""あ""
 #<TypeError: no implicit conversion of ToHashOptions into String>
 ");
         }
+
+        /// <summary>
+        /// String#lines in UTF-16 and UTF-32 splits the way MRI's rb_str_enumerate_lines does: the separator is searched for a
+        /// character's width at a time (a one-byte one at any byte), and a hit that is not at a character's head moves the line's
+        /// start to the next head, past the end for a broken UTF-32 tail (CRuby's TestString#test_lines).
+        /// </summary>
+        public void String_LinesWideBrokenSeparator1() {
+            TestOutput(@"
+require 'ruby4'
+u32 = Encoding::UTF_32LE
+p (+""AB"").force_encoding(u32).lines((+""B"").force_encoding(u32))
+p (+""ABCDE"").force_encoding(Encoding::UTF_32BE).lines((+""B"").force_encoding(Encoding::UTF_32BE)).map(&:bytes)
+p (+""ABC"").force_encoding(Encoding::UTF_16BE).lines((+""B"").force_encoding(Encoding::UTF_16BE)).map(&:bytes)
+s = ""䉁C"".encode(""UTF-16LE"")
+p s.lines(""䍂"".encode(""UTF-16LE"")).map(&:bytes)
+p ""a\u{1F600}b\u{1F600}"".encode(""UTF-16LE"").lines(""b"".encode(""UTF-16LE"")).map { |l| l.encode(""UTF-8"").codepoints }
+p ""ab\ncd"".encode(""UTF-32BE"").lines(""\n"".encode(""UTF-32BE"")).map { |l| l.encode(""UTF-8"").codepoints }
+p (+""ABCDE"").force_encoding(u32).each_line((+""B"").force_encoding(u32)).map(&:bytes)
+", @"
+[]
+[[69]]
+[[67]]
+[[65, 66, 67, 0]]
+[[97, 128512, 98], [128512]]
+[[97, 98, 10], [99, 100]]
+[[69]]
+");
+        }
     }
 }
