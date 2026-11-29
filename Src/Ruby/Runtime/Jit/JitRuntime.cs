@@ -1252,6 +1252,31 @@ namespace IronRuby.Runtime.Jit {
         // unboxed while it holds the type it held when the loop was compiled, a deopt once it does not.
 
         /// <summary>
+        /// The value `a, b = v' destructures (JitCompiler.EmitDestructuringAssignment): an Array of any class as it is, which
+        /// CRuby takes without calling to_ary; anything else deopts, before any target is written.
+        /// </summary>
+        public static RubyArray/*!*/ DestructuredArray(object value) {
+            var array = value as RubyArray;
+            if (array == null) { throw Deopt(); }
+            return array;
+        }
+
+        /// <summary>
+        /// The element a target of `a, b = array' gets: the one at its index, or nil past the end - also past an end another
+        /// thread has just moved (no GVL): nothing but a deopt may leave a typed body's helper.
+        /// </summary>
+        public static object ElementOrNil(RubyArray/*!*/ array, int index) {
+            if (index >= array.Count) { return null; }
+            try {
+                return array[index];
+            } catch (ArgumentOutOfRangeException) {
+                return null;
+            } catch (IndexOutOfRangeException) {
+                return null;
+            }
+        }
+
+        /// <summary>
         /// `defined?(@x)' (JitCompiler.EmitDefinedInstanceVariable): whether self has the variable, read as
         /// RubyOps.IsDefinedInstanceVariable reads it.
         /// </summary>

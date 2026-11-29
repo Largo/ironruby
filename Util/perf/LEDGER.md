@@ -2043,6 +2043,36 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/jitmasgn1 (2026-11-29, census and timed, not gated) - `a, b = v` of an Array in the method JIT's typed body**
+  (the census's ParallelAssignmentExpression: 367 first refusals, 67 alone; switch `IR_JIT_DESTRUCTURE`). Built on
+  perf/jitdefined 67ac8ea.
+  - **Choosing it.** Of the refusals that keep the most methods out on their own, StringLiteral (82) and
+    RegularExpression (71) are deliberate (a String literal argument; $~). Next comes parallel assignment (67), whose
+    two-value form `a, b = x, y` perf/jitmasgn took. The 67 are nearly all one value destructured: `errno, cred =
+    data`, `gem_name, gem_version = args`, `@byte_pointer, @line_index = @mark_pointer`, `x, y = some_call(...)`.
+  - **What.** `JitCompiler.EmitDestructuringAssignment`: v is evaluated, then `JitRuntime.DestructuredArray` takes an
+    Array of any class as it is. CRuby's rb_check_array_type takes a T_ARRAY without calling to_ary, so an Array
+    subclass's or a singleton to_ary is not called. Anything else deopts, before any target is written: nil, and an
+    object whose to_ary would be Ruby code, are the generic body's. Each target is then written as `target = value`
+    writes it, from `ElementOrNil` (nil past the end, also past an end another thread just moved). The value of the
+    expression is v. Same targets as the list form: locals of the method and instance variables, no `*rest`,
+    nothing nested. Both helpers are on the sinking allow-list.
+  - **Census** (Src/StdLib, Util/bench, AWFY, against 67ac8ea): 23 methods up (5 never -> compiles, 18 never ->
+    maybe, 16 of them behind a call), none down.
+  - **Left as declines.** A typed body still cannot write an element, an object, into a local the profile typed as
+    an Integer (`x, y = [y, x]` with Integer parameters), nor add two such objects (`x, y = pair; x + y`). Those
+    methods pass the screen and are declined, as `x = @h[k]; x + y` already is.
+  - **app-shapes, traced:** specialized 124 -> 124, declined 29 -> 29.
+  - **Clock** (ab.rb -r 5, `Util/bench/jit-masgn-shapes.rb`, ns, off -> new, CRuby): destructure into locals 76.0 ->
+    65.8 (43.7), into instance variables 67.8 -> 64.0 (39.8, overlapping); seq, the control, overlaps.
+  - **Checks.** `Util/jit-masgn-matrix.rb`'s new destructuring section (18 rows): lengths 0 to 3; nil, a String, a
+    Hash; an object with to_ary; an Array subclass and an Array with a singleton to_ary (not called); typed sums
+    with a Bignum and Floats; instance variables and a frozen self; the value; a trailing comma; a swap through a
+    literal; an effect then nil or a to_ary object. It prints CRuby's output with the JIT on, -X:NoJIT -X:NoOSR,
+    -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off. jit, jit-calls, jit-const, jit-objops, hot-shapes and
+    jit-defined in the same five modes: CRuby's output on both builds (35 runs with jit-masgn). ruby/spec
+    language/variables: 119 examples, no failures on either build. IronRuby.Tests (Debug), all 1,441: PASSED.
+
 - **perf/jitdefined (2026-11-29, census and timed, not gated) - `defined?(@x)` in the method JIT's typed body** (the
   census's `IsDefinedExpression`: 118 methods refused, 36 by it alone, nearly all `defined?(@ivar)`; switch
   `IR_JIT_DEFINED_IVAR`). Built on perf/jitcaseeq da02d10 (happy-gauss 50b2427 merged).

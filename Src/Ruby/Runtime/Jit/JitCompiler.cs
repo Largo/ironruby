@@ -1591,10 +1591,10 @@ namespace IronRuby.Runtime.Jit {
         /// EmittedValue, so a local keeps its type and an instance variable write its effect and its deopt on a frozen
         /// self, exactly as the same writes spelled as statements. Only locals of the method and instance variables as
         /// targets, no `*rest' and no nested target, and two or more values, none splatted (IsListAssignment): a single
-        /// value is destructured by to_ary, which would be Ruby code run from the typed body, or a deopt after the effect
-        /// that computed it. The value of the expression, an Array of the right-hand values, is made only where it is used.
+        /// value is destructured (EmitDestructuringAssignment). The value of the expression, an Array of the right-hand values, is made only where it is used.
         /// </summary>
         private MSA.Expression/*!*/ EmitParallelAssignment(ParallelAssignmentExpression/*!*/ node, out JT type) {
+            if (IsDestructuringAssignment(node, _scopeDepth)) { return EmitDestructuringAssignment(node, out type); }
             if (!IsListAssignment(node, _scopeDepth)) { throw Bail("parallel assignment"); }
             var lefts = node.Left.LeftValues;
             var rights = node.Right;
@@ -1626,17 +1626,60 @@ namespace IronRuby.Runtime.Jit {
             return Ast.Block(typeof(object), temps, parts);
         }
 
+        // IR_JIT_DESTRUCTURE=0 turns EmitDestructuringAssignment off
+        internal static readonly bool Destructuring = Environment.GetEnvironmentVariable("IR_JIT_DESTRUCTURE") != "0";
+
+        /// <summary>`a, b = v': one value, not splatted, into the targets IsListAssignment takes.</summary>
+        internal static bool IsDestructuringAssignment(ParallelAssignmentExpression/*!*/ node, int scopeDepth) {
+            return Destructuring && node.Right.Length == 1 && !(node.Right[0] is SplattedArgument) && HasPlainTargets(node, scopeDepth);
+        }
+
+        /// <summary>
+        /// `a, b = v', `errno, cred = data', `@x, @y = pair' (JitRuntime.DestructuredArray): an Array - of any class: CRuby
+        /// takes a T_ARRAY as it is, calling no to_ary (rb_check_array_type) - gives its elements to the targets left to
+        /// right, nil past its end, each written as `target = value' writes it (EmitAssignment). Any other value (nil, an
+        /// object with a to_ary, which is Ruby code) deopts, after v is evaluated and before any target is written; a deopt
+        /// there, like any, only before an effect. The value of the expression is v.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitDestructuringAssignment(ParallelAssignmentExpression/*!*/ node, out JT type) {
+            var lefts = node.Left.LeftValues;
+            JT t;
+            var v = Emit(node.Right[0], out t);
+            if (t == JT.None || t == JT.Never) { throw Bail("parallel assignment of a value that jumps away"); }
+            var value = Ast.Variable(typeof(object), "#masgn");
+            var list = Ast.Variable(typeof(RubyArray), "#masgnArray");
+            var parts = new List<MSA.Expression> {
+                Ast.Assign(value, Coerce(v, t, JT.Obj)),
+                Ast.Assign(list, Ast.Call(JitRuntime.M("DestructuredArray"), value)),
+            };
+            _canDeopt = true;
+            for (int i = 0; i < lefts.Length; i++) {
+                var element = new EmittedValue(Ast.Call(JitRuntime.M("ElementOrNil"), list, Ast.Constant(i)), JT.Obj);
+                JT ignored;
+                parts.Add(Emit(new SimpleAssignmentExpression(lefts[i], element, null, node.Location), out ignored));
+            }
+            parts.Add(value);
+            type = JT.Obj;
+            return Ast.Block(typeof(object), new[] { value, list }, parts);
+        }
+
         /// <summary>The parallel assignments EmitParallelAssignment takes (JitScreen walks the same).</summary>
         internal static bool IsListAssignment(ParallelAssignmentExpression/*!*/ node, int scopeDepth) {
+            if (node.Right.Length < 2) { return false; }
+            foreach (var value in node.Right) {
+                if (value is SplattedArgument) { return false; }
+            }
+            return HasPlainTargets(node, scopeDepth);
+        }
+
+        // locals of the method and instance variables, with no `*rest' and nothing nested
+        private static bool HasPlainTargets(ParallelAssignmentExpression/*!*/ node, int scopeDepth) {
             var left = node.Left;
-            if (left.HasUnsplattedValue || node.Right.Length < 2) { return false; }
+            if (left.HasUnsplattedValue) { return false; }
             foreach (var target in left.LeftValues) {
                 if (target is InstanceVariable) { continue; }
                 var local = target as LocalVariable;
                 if (local == null || local.DefinitionLexicalDepth != scopeDepth) { return false; }
-            }
-            foreach (var value in node.Right) {
-                if (value is SplattedArgument) { return false; }
             }
             return true;
         }
@@ -4413,7 +4456,7 @@ namespace IronRuby.Runtime.Jit {
             // `a, b = x, y' into locals and instance variables (JitCompiler.EmitParallelAssignment)
             var parallel = node as ParallelAssignmentExpression;
             if (parallel != null) {
-                if (!JitCompiler.IsListAssignment(parallel, _scopeDepth) || _inKeywordDefault) { return No(node); }
+                if (!(JitCompiler.IsListAssignment(parallel, _scopeDepth) || JitCompiler.IsDestructuringAssignment(parallel, _scopeDepth)) || _inKeywordDefault) { return No(node); }
                 foreach (var value in parallel.Right) {
                     if (!Walk(value)) { return false; }
                 }
