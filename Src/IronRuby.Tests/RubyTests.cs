@@ -1486,6 +1486,7 @@ namespace IronRuby.Tests {
                 IOBuffer_Values1,
                 IOBuffer_CopyAndMasks1,
                 File_FnmatchEscapedInBracket1,
+                File_FnmatchNullPattern1,
                 Array_Cycle1,
                 Range_Recursive1,
                 Array_JoinRecursive1,

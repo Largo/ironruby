@@ -1254,5 +1254,26 @@ false
 true
 ");
         }
+
+        /// <summary>
+        /// File.fnmatch reads its pattern as a C string: a NUL in it is an ArgumentError (CRuby's TestFnmatch#test_nullchar).
+        /// </summary>
+        public void File_FnmatchNullPattern1() {
+            TestOutput(@"
+begin
+  File.fnmatch(""a\0z"", ""a"")
+rescue ArgumentError => e
+  p e.message
+end
+begin
+  File.fnmatch(""a"", ""a\0z"")
+rescue ArgumentError => e
+  p e.message
+end
+", @"
+""string contains null byte""
+""path name contains null byte""
+");
+        }
     }
 }
