@@ -1,0 +1,236 @@
+diff --git a/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs b/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs
+--- a/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs
++++ b/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs
+@@ -30,6 +30,33 @@ namespace Microsoft.Scripting.Interpreter {
+ 
+         public readonly StrongBox<object>[] Closure;
+ 
++        /// <summary>
++        /// What the language handed a frame it runs to carry on at a point of its own choosing (LightLambda.Interpret, see
++        /// ResumeTarget); null otherwise. The language's instruction that takes it clears it.
++        /// </summary>
++        public object ResumeState;
++
++        /// <summary>
++        /// Jumps from <paramref name="source"/>, the point the current instruction stands at, to <paramref name="target"/>,
++        /// entering the regions on the way as running into them would have (see ResumeTarget): returns the offset for the
++        /// current instruction's Run to return. <paramref name="entryCode"/> is the language's code that the regions on the
++        /// way run when they are entered, as ranges of instructions [start, end) in order (or null): straight-line code that
++        /// leaves the evaluation stack as it found it. What the jump does is worked out the first time and kept on the target.
++        /// </summary>
++        public int GotoResume(ResumeTarget source, ResumeTarget target, int[] entryCode) {
++            var plan = target.GetPlan(Interpreter, source, entryCode);
++            foreach (int continuation in plan.Continuations) {
++                PushContinuation(continuation);
++            }
++            foreach (var instruction in plan.Run) {
++                if (instruction.Run(this) != 1) {
++                    throw new InvalidOperationException("resume: the entry code of a region on the way jumps");
++                }
++            }
++            SetStackDepth(target.StackDepth);
++            return target.Index - InstructionIndex;
++        }
++
+         public int StackIndex;
+         public int InstructionIndex;
+ 
+diff --git a/src/core/Microsoft.Dynamic/Interpreter/LightCompiler.cs b/src/core/Microsoft.Dynamic/Interpreter/LightCompiler.cs
+--- a/src/core/Microsoft.Dynamic/Interpreter/LightCompiler.cs
++++ b/src/core/Microsoft.Dynamic/Interpreter/LightCompiler.cs
+@@ -206,6 +206,22 @@ namespace Microsoft.Scripting.Interpreter {
+ 
+         public InstructionList Instructions { get; }
+ 
++        /// <summary>
++        /// Marks the current point of the instructions as one a frame may carry on at without having run the instructions
++        /// before it (see ResumeTarget): a point inside a catch handler, a finally block or a filter is marked refused.
++        /// </summary>
++        public ResumeTarget MarkResumeTarget() {
++            string refusal = null;
++            for (var scope = _labelBlock; scope is not null && refusal is null; scope = scope.Parent) {
++                switch (scope.Kind) {
++                    case LabelScopeKind.Catch: refusal = "in a catch handler"; break;
++                    case LabelScopeKind.Finally: refusal = "in a finally block"; break;
++                    case LabelScopeKind.Filter: refusal = "in a filter"; break;
++                }
++            }
++            return new ResumeTarget(Instructions.Count, Instructions.CurrentStackDepth, Instructions.CurrentContinuationsDepth, refusal);
++        }
++
+         public LocalVariables Locals => _locals;
+ 
+         internal static Expression Unbox(Expression strongBoxExpression) {
+diff --git a/src/core/Microsoft.Dynamic/Interpreter/LightLambda.cs b/src/core/Microsoft.Dynamic/Interpreter/LightLambda.cs
+--- a/src/core/Microsoft.Dynamic/Interpreter/LightLambda.cs
++++ b/src/core/Microsoft.Dynamic/Interpreter/LightLambda.cs
+@@ -240,6 +240,38 @@ namespace Microsoft.Scripting.Interpreter {
+             }
+         }
+ 
++        /// <summary>
++        /// Whether the lambda has an interpreted form that <see cref="Interpret"/> can run: false for one that was compiled to IL
++        /// at once, which the light compiler could not take.
++        /// </summary>
++        public bool CanInterpret => EnsureInterpreter() is not null;
++
++        private Interpreter EnsureInterpreter() {
++            // a lambda whose light compile was put off has its interpreter once that is done (see LightDelegateCreator)
++            return _interpreter ??= _delegateCreator.EnsureLightCompiled();
++        }
++
++        /// <summary>
++        /// Runs the lambda in the interpreter, whether or not it has been compiled to IL since, with <paramref name="resumeState"/>
++        /// on its frame (<see cref="InterpretedFrame.ResumeState"/>): a language that gives up on code of its own compiled from
++        /// the same source hands the rest of the call to the lambda this way, and an instruction of its own near the start takes
++        /// the state and jumps to where its code had got to (see ResumeTarget). Returns what the lambda returns (null for void).
++        /// </summary>
++        public object Interpret(object resumeState, params object[] arguments) {
++            var interpreter = EnsureInterpreter() ?? throw new InvalidOperationException("the lambda has no interpreted form");
++            var frame = new InterpretedFrame(interpreter, _closure) { ResumeState = resumeState };
++            for (int i = 0; i < arguments.Length; i++) {
++                frame.Data[i] = arguments[i];
++            }
++            var currentFrame = frame.Enter();
++            try {
++                interpreter.Run(frame);
++            } finally {
++                frame.Leave(currentFrame);
++            }
++            return frame.StackIndex > interpreter.LocalCount ? frame.Pop() : null;
++        }
++
+         public object Run(params object[] arguments) {
+             if (_compiled is not null || TryGetCompiled()) {
+                 try {
+diff --git a/src/core/Microsoft.Dynamic/Interpreter/ResumeTarget.cs b/src/core/Microsoft.Dynamic/Interpreter/ResumeTarget.cs
+new file mode 100644
+--- /dev/null
++++ b/src/core/Microsoft.Dynamic/Interpreter/ResumeTarget.cs
+@@ -0,0 +1,126 @@
++// Licensed to the .NET Foundation under one or more agreements.
++// The .NET Foundation licenses this file to you under the Apache 2.0 License.
++// See the LICENSE file in the project root for more information.
++
++using System;
++using System.Collections.Generic;
++using System.Threading;
++
++namespace Microsoft.Scripting.Interpreter {
++    /// <summary>
++    /// A point in a lambda's instructions where a frame can carry on that did not get there by running the instructions before
++    /// it: a language that compiles code of its own from the same source, and gives up on it part way (a guard of a type it
++    /// assumed fails), hands the rest of the call to the interpreter at the point its own code had reached. The language marks
++    /// such points while the lambda is light-compiled (<see cref="LightCompiler.MarkResumeTarget"/>), runs the lambda in the
++    /// interpreter with a state of its own (<see cref="LightLambda.Interpret"/>), and an instruction of its own near the
++    /// lambda's start takes the state and jumps (<see cref="InterpretedFrame.GotoResume"/>).
++    /// </summary>
++    /// <remarks>
++    /// The jump enters the regions on the way as running into them would have. A try region with a finally block is entered
++    /// by its EnterTryFinally instruction, which the jump runs in its place (the continuation the finally block returns
++    /// through); a region with only handlers needs nothing, its handlers are found by instruction index; a block's variables
++    /// are initialized by its InitializeLocal instructions, which the jump runs too (the slot of a variable is shared with the
++    /// variables of blocks that do not overlap it, so it may hold another's value). Code of the language that a region runs
++    /// when it is entered - state it sets up for its handlers, say - is named by the language (the entry ranges of
++    /// GotoResume) and is run on the way as well. A point inside a catch handler, a finally block or a filter cannot be
++    /// jumped to (<see cref="Refusal"/>): the handler would run without the exception it handles, a finally block without
++    /// the jump or exception it is finishing.
++    /// </remarks>
++    public sealed class ResumeTarget {
++        // the plan of the last jump to here: the same source and entry code each time in practice (one dispatch per lambda)
++        private Plan _plan;
++
++        internal ResumeTarget(int index, int stackDepth, int continuationDepth, string refusal) {
++            Index = index;
++            StackDepth = stackDepth;
++            ContinuationDepth = continuationDepth;
++            Refusal = refusal;
++        }
++
++        /// <summary>The index of the first instruction after the point.</summary>
++        public int Index { get; }
++
++        /// <summary>How many values the evaluation stack holds at the point.</summary>
++        public int StackDepth { get; }
++
++        /// <summary>How many finally blocks are pending at the point (try regions with a finally block it is in).</summary>
++        public int ContinuationDepth { get; }
++
++        /// <summary>Why a jump cannot enter the point, or null if it can.</summary>
++        public string Refusal { get; }
++
++        /// <summary>
++        /// Whether a frame at <paramref name="source"/> can jump here: the point is not refused, it is further on, and the
++        /// evaluation stack is as deep at both.
++        /// </summary>
++        public bool CanJumpFrom(ResumeTarget source) {
++            return Refusal is null && source is not null && source.Refusal is null && source.Index < Index && source.StackDepth == StackDepth &&
++                source.ContinuationDepth <= ContinuationDepth;
++        }
++
++        internal Plan GetPlan(Interpreter interpreter, ResumeTarget source, int[] entryCode) {
++            var plan = Volatile.Read(ref _plan);
++            if (plan is not null && plan.Interpreter == interpreter && plan.Source == source && plan.EntryCode == entryCode) {
++                return plan;
++            }
++            plan = new Plan(interpreter, source, this, entryCode);
++            Volatile.Write(ref _plan, plan);
++            return plan;
++        }
++
++        public override string ToString() {
++            return $"resume target {Index} (stack {StackDepth}, finally {ContinuationDepth}{(Refusal is null ? "" : ", refused: " + Refusal)})";
++        }
++
++        /// <summary>
++        /// What a jump from one point to this one does on the way, worked out once from the instructions between them: the
++        /// continuations to push and the instructions to run (block variable initializers and the language's entry code), in
++        /// instruction order.
++        /// </summary>
++        internal sealed class Plan {
++            internal readonly Interpreter Interpreter;
++            internal readonly ResumeTarget Source;
++            internal readonly int[] EntryCode;
++            internal readonly int[] Continuations;
++            internal readonly Instruction[] Run;
++
++            internal Plan(Interpreter interpreter, ResumeTarget source, ResumeTarget target, int[] entryCode) {
++                if (!target.CanJumpFrom(source)) {
++                    throw new InvalidOperationException($"cannot jump from {source} to {target}");
++                }
++                Interpreter = interpreter;
++                Source = source;
++                EntryCode = entryCode;
++
++                var instructions = interpreter.Instructions.Instructions;
++                var labels = interpreter._labels;
++                var continuations = new List<int>();
++                var run = new List<Instruction>();
++                int range = 0;
++                for (int i = source.Index; i < target.Index; i++) {
++                    var instruction = instructions[i];
++                    // the language's entry code: ranges [start, end) in order, which are not in a nested lambda's instructions
++                    while (entryCode is not null && range + 1 < entryCode.Length && entryCode[range + 1] <= i) {
++                        range += 2;
++                    }
++                    if (entryCode is not null && range + 1 < entryCode.Length && entryCode[range] <= i && i < entryCode[range + 1]) {
++                        run.Add(instruction);
++                    } else if (instruction is EnterTryFinallyInstruction enter) {
++                        // a try region the point is in (its finally block is further on; it is not in a handler, or it would be
++                        // refused) is entered; one passed by on the way has its finally block before the point
++                        if (labels[enter._labelIndex].Index > target.Index) {
++                            continuations.Add(enter._labelIndex);
++                        }
++                    } else if (instruction is InitializeLocalInstruction) {
++                        run.Add(instruction);
++                    }
++                }
++                if (source.ContinuationDepth + continuations.Count != target.ContinuationDepth) {
++                    throw new InvalidOperationException($"cannot jump from {source} to {target}: {continuations.Count} try regions entered on the way");
++                }
++                Continuations = continuations.ToArray();
++                Run = run.ToArray();
++            }
++        }
++    }
++}

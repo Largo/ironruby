@@ -1,0 +1,39 @@
+# Counts per unit of work of an AWFY benchmark: user-mode instructions, near calls, branches and cycles
+# of the whole process, as (count at HI outer iterations - count at LO) / ((HI - LO) x inner), so that
+# start-up and warm-up cancel out. Steadier than time on a shared machine: instructions move by 1-2%
+# from run to run, cycles by 4-5%. Needs perf (see profile.sh).
+#
+#   ruby Util/perf/counts.rb "base=env IR_CONFIG=Release ../wt-base/ir.sh" "new=env IR_CONFIG=Release ./ir.sh" -- Towers:60 NBody:250000
+#   LO=150 HI=350 ruby Util/perf/counts.rb ...      # past a slow warm-up (Towers needs some 50 iterations)
+#
+# A unit is one inner iteration of the benchmark; divide by what one inner iteration does (Towers: a
+# benchmark of 8191 moves) for a per-operation count.
+ROOT = File.expand_path('../..', __dir__)
+PERF_HOME = ENV['PERF_HOME'] || File.join(File.dirname(ROOT), 'ironruby-perf')
+HARNESS = File.join(PERF_HOME, 'awfy/benchmarks/Ruby/harness.rb')
+LO = Integer(ENV['LO'] || 20)
+HI = Integer(ENV['HI'] || 60)
+EVENTS = %w[instructions:u br_inst_retired.near_call:u br_inst_retired.all_branches:u cycles:u]
+
+split = ARGV.index('--') or abort 'usage: counts.rb NAME=CMD... -- Bench:inner...'
+engines = ARGV[0...split].map { |s| s.split('=', 2) }
+benches = ARGV[split + 1..].map { |s| b, n = s.split(':'); [b, Integer(n)] }
+abort "no harness at #{HARNESS} (PERF_HOME, see Util/perf/setup.sh)" unless File.exist?(HARNESS)
+
+def counts(cmd, bench, outer, inner)
+  out = `IR_SERVER=0 perf stat -x, -e #{EVENTS.join(',')} #{cmd} #{HARNESS} #{bench} #{outer} #{inner} 2>&1 >/dev/null`
+  EVENTS.map do |e|
+    line = out.lines.find { |l| l.split(',')[2] == e } or abort "#{bench}: no #{e} in perf's output:\n#{out}"
+    line.split(',')[0].to_f
+  end
+end
+
+puts '%-10s %-8s %12s %10s %10s %10s %6s' % %w[bench engine instr calls branches cycles IPC]
+benches.each do |bench, inner|
+  engines.each do |name, cmd|
+    lo = counts(cmd, bench, LO, inner)
+    hi = counts(cmd, bench, HI, inner)
+    d = hi.zip(lo).map { |h, l| (h - l) / ((HI - LO) * inner) }
+    puts '%-10s %-8s %12.0f %10.1f %10.0f %10.0f %6.2f' % [bench, name, *d, d[0] / d[3]]
+  end
+end
