@@ -1252,6 +1252,19 @@ namespace IronRuby.Builtins {
         /// comes before it has been done, as it was when the format was read as the work went along (MRI
         /// reads it so too: ["x"].pack("Cy") is a TypeError for the "x", not the unknown 'y').
         /// </summary>
+        // Whether the format goes on past its last directive with whitespace or a comment, which
+        // no directive contains.
+        private static bool EndsOutsideDirective(string/*!*/ format) {
+            if (format.Length == 0) {
+                return false;
+            }
+            if (Char.IsWhiteSpace(format[format.Length - 1])) {
+                return true;
+            }
+            int comment = format.LastIndexOf('#');
+            return comment >= 0 && format.IndexOf('\n', comment) < 0;
+        }
+
         private sealed class ParsedFormat {
             internal readonly FormatDirective[]/*!*/ Directives;
             private readonly bool _invalid;
@@ -1548,8 +1561,10 @@ namespace IronRuby.Builtins {
                     i += count;
                 }
                 // The directive MRI cannot read is reached through the same check as the others,
-                // so a format a conversion has resized fails on that first.
-                if (parsed.IsInvalid && format.GetByteCount() != formatLength) {
+                // so a format a conversion has resized fails on that first. So does whitespace or a
+                // comment after the last directive: pack_pack checks on every byte of the format
+                // it steps over, not only before a directive.
+                if ((parsed.IsInvalid || EndsOutsideDirective(formatString)) && format.GetByteCount() != formatLength) {
                     throw RubyExceptions.CreateRuntimeError("format string modified");
                 }
                 parsed.ThrowIfInvalid(formatString, true);

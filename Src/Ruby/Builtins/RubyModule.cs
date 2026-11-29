@@ -1844,6 +1844,12 @@ namespace IronRuby.Builtins {
         }
 
         private void SetConstantNoLock(string/*!*/ name, object value) {
+            // MRI's rb_const_set checks the module itself (rb_check_frozen) and names it, a frozen
+            // object's singleton class included - "can't modify frozen Class: #<Class:#<Object:...>>"
+            // - where a method definition names the object (Mutate, rb_class_modify_check).
+            if (IsFrozen && !IsDummySingletonClass) {
+                throw RubyExceptions.CreateObjectFrozenError(_context, this);
+            }
             Mutate();
             SetConstantNoMutateNoLock(name, value);
         }
@@ -3824,10 +3830,28 @@ namespace IronRuby.Builtins {
         // The table lock is always the innermost one - nothing here takes the class-hierarchy lock
         // while holding it - so the order the two are acquired in is fixed and cannot deadlock.
 
+        /// <summary>
+        /// The modules a class variable of this one is looked for in, in MRI's order (CVAR_LOOKUP and
+        /// mod_cvar_of, through cvar_front_klass): a singleton class of a class or module has its own,
+        /// and then those of the class or module it belongs to and that one's ancestors - not of the
+        /// modules the class was extended with, which are the singleton class's ancestors. Any other
+        /// module, an object's singleton class included, goes up its own ancestors.
+        /// </summary>
+        private bool ForEachClassVariableOwner(Func<RubyModule/*!*/, bool>/*!*/ action) {
+            Context.RequiresClassHierarchyLock();
+            var singleton = this as RubyClass;
+            RubyModule attached;
+            if (singleton != null && singleton.IsSingletonClass && (attached = singleton.SingletonClassOf as RubyModule) != null) {
+                return action(this) || attached.ForEachAncestor(action);
+            }
+            return ForEachAncestor(action);
+        }
+
         public void ForEachClassVariable(bool inherited, Func<RubyModule, string, object, bool>/*!*/ action) {
             Context.RequiresClassHierarchyLock();
 
-            ForEachAncestor(inherited, delegate(RubyModule/*!*/ module) {
+            Func<Func<RubyModule/*!*/, bool>, bool> walk = inherited ? (Func<Func<RubyModule/*!*/, bool>, bool>)ForEachClassVariableOwner : ForEachDeclaredAncestor;
+            walk(delegate(RubyModule/*!*/ module) {
                 // notification that we entered the module (it could have no class variable):
                 if (action(module, null, Missing.Value)) return true;
 
@@ -3875,7 +3899,7 @@ namespace IronRuby.Builtins {
             // MRI's CVAR_LOOKUP: the variable is the one furthest up the ancestors; one defined
             // lower down as well is "overtaken" by it, which is an error.
             using (Context.ClassHierarchyLocker()) {
-                ForEachAncestor(delegate(RubyModule/*!*/ module) {
+                ForEachClassVariableOwner(delegate(RubyModule/*!*/ module) {
                     object moduleValue;
                     if (module.TryGetClassVariable(name, out moduleValue)) {
                         if (front == null) {
@@ -3906,7 +3930,7 @@ namespace IronRuby.Builtins {
             Assert.NotNull(name);
             bool found = false;
             using (Context.ClassHierarchyLocker()) {
-                ForEachAncestor(delegate(RubyModule/*!*/ module) {
+                ForEachClassVariableOwner(delegate(RubyModule/*!*/ module) {
                     object value;
                     return found = module.TryGetClassVariable(name, out value);
                 });

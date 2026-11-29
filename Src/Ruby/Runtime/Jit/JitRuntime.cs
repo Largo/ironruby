@@ -1267,6 +1267,16 @@ namespace IronRuby.Runtime.Jit {
         // An instance variable used as a numeric operand of an outlined loop (JitCompiler.NumericIVar):
         // unboxed while it holds the type it held when the loop was compiled, a deopt once it does not.
 
+        /// <summary>
+        /// `defined?(@x)' (JitCompiler.EmitDefinedInstanceVariable): whether self has the variable, read as
+        /// RubyOps.IsDefinedInstanceVariable reads it.
+        /// </summary>
+        public static bool HasInstanceVariable(RubyContext/*!*/ context, object self, string/*!*/ name) {
+            RubyInstanceData data = context.TryGetInstanceData(self);
+            object value;
+            return data != null && data.TryGetInstanceVariable(name, out value);
+        }
+
         /// <summary>`!x' of an x speculated to be true, false or nil (JitCompiler.EmitNot).</summary>
         public static bool NotBoolean(object value) {
             if (value == null) { return true; }
@@ -1382,6 +1392,18 @@ namespace IronRuby.Runtime.Jit {
             result.AppendUnlinked(key2, value2);
             result.AppendUnlinked(key3, value3);
             return result;
+        }
+
+        /// <summary>
+        /// The block of a call whose typed body returned, for a method that never uses its block (JitStub: the body ignored it):
+        /// a literal one is marked as the generic body's light frame would have left it (Proc.MarkIgnored), so that the caller
+        /// may make it again and park its scope with it (perf/ignoredblock). Without this the literal stayed a plain block nothing
+        /// had converted, which StageParkedProc cannot tell from one a callee kept: `nb { }' never parked.
+        /// </summary>
+        public static void IgnoredBlock(Proc block) {
+            if (block != null && block.Kind == ProcKind.Block) {
+                block.MarkIgnored();
+            }
         }
 
         internal static MethodInfo/*!*/ M(string/*!*/ name) {

@@ -418,6 +418,15 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>Every name and alias, in MRI's order (Encoding.name_list).</summary>
+        /// <summary>
+        /// The version of Unicode the character tables (UnicodeProperties) come from: MRI's
+        /// Encoding::UNICODE_VERSION, which the standard library's unicode_normalize checks its
+        /// own tables against.
+        /// </summary>
+        public static string/*!*/ UnicodeVersion {
+            get { return UnicodeProperties.UnicodeVersion; }
+        }
+
         public static IEnumerable<string>/*!*/ GetAllNames() {
             foreach (var entry in _names) {
                 yield return entry.Name;

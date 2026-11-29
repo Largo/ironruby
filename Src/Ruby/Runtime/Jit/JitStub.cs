@@ -1485,6 +1485,18 @@ namespace IronRuby.Runtime.Jit {
                 );
             }
 
+            // A method that never uses its block: the typed body ignores it, where the generic body's light frame converted a literal
+            // one and left it reusable. Marked so once the body has returned (JitRuntime.IgnoredBlock); a deopt that ran the generic
+            // body has converted it already, and one the stub declined (AssumesNoBlock) never gets here with a block.
+            if (!_ast.UsesBlock && _ast.Parameters.Block == null && !code.AssumesNoBlock) {
+                var value = Ast.Variable(typeof(object), "#value");
+                fast = Ast.Block(typeof(object), new[] { value },
+                    Ast.Assign(value, fast),
+                    Ast.Call(JitRuntime.M("IgnoredBlock"), blk),
+                    value
+                );
+            }
+
             MSA.Expression body = (test != null) ? Ast.Condition(test, fast, GenericCall(self, blk, args), typeof(object)) : fast;
             if (keywordValues != null) {
                 body = Ast.Block(typeof(object), keywordValues, body);
