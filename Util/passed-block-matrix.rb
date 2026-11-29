@@ -267,3 +267,49 @@ t('kept through such a chain') {
 }
 t('break out of a block passed through an optional-parameter method') { c = CallerP.new(PassP.new(Store.new)); r = nil; N.times { r = c.brk }; r }
 t('called without a block') { p = PassP.new(Store.new); [p.unused(nil), (p.each rescue $!.class), p.keep, Store.new.tap { |s| PassP.new(s).keep }.saved] }
+
+# The block parameter tested for truth as well (IR_PASSED_BLOCK_TESTS=0 takes that out): the condition of an if, unless,
+# elsif or `?:' reads it without keeping it; `!b' is a call (BasicObject#!) and is not taken.
+class PassT
+  def initialize(s); @s = s; end
+  def each_unless(&b); return :none unless b; @s.each_yield(&b); end
+  def each_if(&b) = (if b then @s.each_yield(&b) else :none end)
+  def each_tern(x = nil, &b) = b ? @s.each_yield(&b) : :none
+  def each_mod(&b) = (@s.each_yield(&b) if b)
+  def each_elsif(k, &b) = (if k then :k elsif b then @s.each_yield(&b) else :none end)
+  def keep_tern(&b) = b ? @s.keep(&b) : :none
+  def keep_unless(k = nil, &b); return :none unless b; @s.keep(&b); end
+  def bang(&b) = (!b ? :none : @s.keep(&b))
+end
+
+class Proc
+  def !; $bang_procs << self; false; end   # a Proc#! that keeps its receiver: `!b' must stay a call
+end
+$bang_procs = []
+
+class CallerT
+  def initialize(p); @p = p; end
+  def sum(m); c = 0; @p.send(m) { |x| c += x }; c; end
+  def sum_elsif; c = 0; @p.each_elsif(false) { |x| c += x }; c; end
+  def keep_tern(n); @p.keep_tern { [n, :tern] }; end
+  def keep_unless(n); @p.keep_unless { [n, :unless] }; end
+  def bang(n); @p.bang { [n, :bang] }; end
+end
+
+t('tested for truth (unless, if, ?:, modifier if), hot') {
+  c = CallerT.new(PassT.new(Store.new))
+  %i[each_unless each_if each_tern each_mod].map { |m| r = 0; N.times { r += c.sum(m) }; r } + [c.sum_elsif]
+}
+t('tested, then kept: every kept block is its own call\'s') {
+  s = Store.new
+  c = CallerT.new(PassT.new(s))
+  N.times { |n| c.keep_tern(n); c.keep_unless(n) }
+  s.saved.map(&:call).values_at(0, 1, 2, 3, 5000, -1) + [s.saved.map(&:object_id).uniq.size]
+}
+t('!b with a Proc#! that keeps the Proc') {
+  s = Store.new
+  c = CallerT.new(PassT.new(s))
+  N.times { |n| c.bang(n) }
+  [$bang_procs.size, $bang_procs.map(&:call).values_at(0, 1500, -1), $bang_procs.map(&:object_id).uniq.size, s.saved.size]
+}
+t('tested, called without a block') { p = PassT.new(Store.new); [p.each_unless, p.each_if, p.each_tern, p.each_mod, p.each_elsif(false), p.bang] }

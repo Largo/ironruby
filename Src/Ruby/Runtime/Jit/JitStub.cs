@@ -1860,8 +1860,13 @@ namespace IronRuby.Runtime.Jit {
         /// mandatory parameters, which its typed bodies need; the frame's handling of the block does not depend on them, and with
         /// optional, rest or keyword parameters (lowered onto optional and rest ones, and taken apart in the body) a literal block
         /// given to `def sum(init = 0, &amp;block) = __array_sum__(init, &amp;block)' or `def m(x = nil, &amp;b)' was converted as
-        /// a frame that names it, which may keep it: never reusable, about 300 bytes a call. A default that reads the block
-        /// parameter (`def m(x = b, &amp;b)'), yields or calls super refuses it, as the body does.
+        /// a frame that names it, which may keep it: never reusable, about 300 bytes a call. A default that yields or calls super
+        /// refuses it, as the body does (a default cannot name the block parameter, which is bound after it).
+        /// The frame also takes a block parameter tested for truth in the body itself - `return to_enum(:take_while) unless
+        /// block', `block ? to_a.sort(&amp;block) : to_a.sort' - which no method is called for and which keeps nothing: the
+        /// condition of an if, unless, elsif or `?:' (not `!b', a call of BasicObject#!, which may be redefined). Uses inside a
+        /// nested block are not seen here: such a block reads the parameter from the method's scope, so the method is never a
+        /// light frame (Docs/block-parameter-calls.md). IR_PASSED_BLOCK_TESTS=0 takes tests out.
         /// </summary>
         internal static bool BlockParameterOnlyPassedByFrame(MethodDeclaration/*!*/ ast) {
             var ps = ast.Parameters;
@@ -1869,7 +1874,7 @@ namespace IronRuby.Runtime.Jit {
                 return BlockParameterOnlyPassed(ast);
             }
             if (ps.Block == null || ast.Body == null) { return false; }
-            var finder = new BlockPassFinder(ps.Block);
+            var finder = new BlockPassFinder(ps.Block) { AllowTests = _passedBlockTests };
             foreach (var optional in ps.Optional) {
                 optional.Right.Walk(finder);
             }
@@ -1877,10 +1882,15 @@ namespace IronRuby.Runtime.Jit {
             return !finder.Refused;
         }
 
+        // IR_PASSED_BLOCK_TESTS=0: the frame's test takes no truth test of the block parameter (BlockParameterOnlyPassedByFrame)
+        private static readonly bool _passedBlockTests = Environment.GetEnvironmentVariable("IR_PASSED_BLOCK_TESTS") != "0";
+
         private sealed class BlockPassFinder : Walker {
             private readonly string/*!*/ _name;
             private readonly int _depth;
             internal bool Refused;
+            // the parameter may be the condition of an if, unless, elsif or `?:' (BlockParameterOnlyPassedByFrame)
+            internal bool AllowTests;
 
             internal BlockPassFinder(LocalVariable/*!*/ parameter) {
                 _name = parameter.Name;
@@ -1895,6 +1905,34 @@ namespace IronRuby.Runtime.Jit {
             public override bool Enter(BlockReference/*!*/ node) {
                 // `&k': the parameter passed on, and not otherwise read
                 return !IsParameter(node.Expression);
+            }
+
+            // a truth test of the parameter: the rest of the node is walked, its condition is not
+            public override bool Enter(IfExpression/*!*/ node) {
+                if (!AllowTests || !IsParameter(node.Condition)) { return true; }
+                VisitOptionalList(node.Body);
+                VisitOptionalList(node.ElseIfClauses);
+                return false;
+            }
+
+            public override bool Enter(ElseIfClause/*!*/ node) {
+                if (!AllowTests || node.Condition == null || !IsParameter(node.Condition)) { return true; }
+                VisitOptionalList(node.Statements);
+                return false;
+            }
+
+            public override bool Enter(UnlessExpression/*!*/ node) {
+                if (!AllowTests || !IsParameter(node.Condition)) { return true; }
+                VisitOptionalList(node.Statements);
+                if (node.ElseClause != null) { node.ElseClause.Walk(this); }
+                return false;
+            }
+
+            public override bool Enter(ConditionalExpression/*!*/ node) {
+                if (!AllowTests || !IsParameter(node.Condition)) { return true; }
+                node.TrueExpression.Walk(this);
+                node.FalseExpression.Walk(this);
+                return false;
             }
 
             // any other read, or an assignment

@@ -2051,6 +2051,31 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/aotosr, fifth round (2026-11-29) - a block parameter tested for truth still counts as only passed on**
+  (`IR_PASSED_BLOCK_TESTS=0` takes it out; `Docs/block-parameter-calls.md`, `Util/perf/block-param-uses.rb`) - not
+  gated. The parent's lead was a block-parameter proxy for `b.call`, to be designed first. Counted before designing
+  (Prism over ruby4.rb / Src/StdLib, methods with a named block parameter): only passed on 19 / 373, passed and tested
+  for truth in the body 33 / 87, also called (`b.call`, `b.()`, `b[]`) 5 / 26, used inside a nested block 33 / 148,
+  yields or super 17 / 259, other uses 36 / 173. So the truth tests came first: `BlockParameterOnlyPassedByFrame` takes
+  the parameter as the condition of an if, unless, elsif or `?:` (no call is made for a truth test; `!b` is a call of
+  BasicObject#! and is not taken). Steps 2 (calls, with a guard on Proc's methods), 3 (nested blocks: the scope's
+  parking) and 4 (`[BlockNotKept]` on C# methods) are designed in the doc, not built.
+  - Bytes a call, R2R, library off, switch off -> on: `unless b`, `if b`, `b ? :`, `x if b` 296-302 -> 72-86; `!b ?` 296
+    -> 304 (not taken, as designed). Time (`ab.rb -r 4`, `Util/bench/passed-block-shapes.rb`, CRuby / off / on):
+    `test_unless` 179.0 / 167.4 / 143.9 (0.86), `test_ternary` 183.8 / 167.7 / 153.9 (0.92); controls 1.01-1.02.
+  - Not reached: the prelude methods of the kind looked at (`Array#bsearch`, `sort_by!`, `uniq!` with a block,
+    Enumerable `each_slice`/`each_cons`, `to_enum`, Array#sum) are light frames that now take the passing entry, but
+    pass their block to C# methods not marked `[BlockNotKept]`, so the pass is never confirmed: their allocation did not
+    move (368-1,984 bytes a call). Step 4 of the doc.
+  - Census: 0 methods changed (switch off against on).
+  - Checks: `Util/passed-block-matrix.rb` gains four rows (unless/if/`?:`/modifier if/elsif hot, tested then kept on every
+    call, `!b` with a Proc#! that keeps its receiver, called without a block); its 39 rows give CRuby's output with
+    the default, `IR_PASSED_BLOCK_TESTS=0`, `IR_PASSED_BLOCK_PARAMS=0`, `IR_PASSED_BLOCKS=0`, `IR_PARKED_SCOPES=0`,
+    `-X:NoJIT -X:NoOSR` and without the library. block-pass, held-block, block-given, jit-blockparam, parked-scope,
+    literal-block-light, block-nest-reuse, aot-tier and jit matrices: CRuby's output. ruby/spec language, core proc,
+    enumerable, enumerator, array and range (7,404 examples): the same with the switch on and off. IronRuby.Tests
+    (Debug, whole suite): PASSED.
+
 - **perf/aotosr, fourth round (2026-11-29) - a method that only passes its block on keeps the caller's literal reusable
   with optional, rest and keyword parameters too** (`JitStub.BlockParameterOnlyPassedByFrame`, `IR_PASSED_BLOCK_PARAMS=0`)
   - not gated. MethodDefinition's PassedBlock (IR_PASSED_BLOCKS: `RubyOps.EnterLightMethodPassingBlock`,
