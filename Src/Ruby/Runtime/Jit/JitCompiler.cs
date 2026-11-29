@@ -1359,6 +1359,9 @@ namespace IronRuby.Runtime.Jit {
             var or = node as OrExpression;
             if (or != null) { return EmitAndOr(or.Left, or.Right, false, out type); }
 
+            var isDefined = node as IsDefinedExpression;
+            if (isDefined != null && IsDefinedInstanceVariable(isDefined)) { return EmitDefinedInstanceVariable(isDefined, out type); }
+
             var ivar = node as InstanceVariable;
             if (ivar != null) {
                 if (_loop != null && _ivarProfile == null) { throw Bail("instance variable in a loop entered without self"); }
@@ -2526,6 +2529,13 @@ namespace IronRuby.Runtime.Jit {
         }
 
         private MSA.Expression/*!*/ EmitCondition(RExpr/*!*/ node, out JT t) {
+            // `if defined?(@x)': the test alone, as the generic body's TransformReadBoolean makes it - no String
+            var isDefined = node as IsDefinedExpression;
+            if (isDefined != null && IsDefinedInstanceVariable(isDefined)) {
+                if (_loop != null) { throw Bail("defined?(@x) in an outlined loop"); }
+                t = JT.Bool;
+                return Ast.Call(JitRuntime.M("HasInstanceVariable"), Ast.Constant(_context), _self, Ast.Constant(((InstanceVariable)isDefined.Expression).Name));
+            }
             // `a && b' / `a || b' tested for truth: only the truth of the operands matters
             var and = node as AndExpression;
             var or = node as OrExpression;
@@ -2711,6 +2721,49 @@ namespace IronRuby.Runtime.Jit {
         internal static readonly bool SinkBoxedBooleans = Environment.GetEnvironmentVariable("IR_JIT_SINK_BOXED") != "0";
         internal static readonly bool ScreenRefusesCall = Environment.GetEnvironmentVariable("IR_JIT_SCREEN_CALL") != "0";
 
+        // IR_JIT_DEFINED_IVAR=0 turns EmitDefinedInstanceVariable off
+        internal static readonly bool DefinedInstanceVariables = Environment.GetEnvironmentVariable("IR_JIT_DEFINED_IVAR") != "0";
+
+        /// <summary>`defined?(@x)'.</summary>
+        internal static bool IsDefinedInstanceVariable(IsDefinedExpression/*!*/ node) {
+            return DefinedInstanceVariables && node.Expression is InstanceVariable;
+        }
+
+        /// <summary>`defined?(@x)' where its value is used: PrismAstBridge makes it `defined?(@x).freeze', CRuby's frozen String.</summary>
+        internal static bool IsFrozenDefinedInstanceVariable(MethodCall/*!*/ node) {
+            var isDefined = node.Target as IsDefinedExpression;
+            return isDefined != null && node.MethodName == "freeze" && node.Block == null && (node.Arguments == null || node.Arguments.IsEmpty) &&
+                IsDefinedInstanceVariable(isDefined);
+        }
+
+        /// <summary>
+        /// `defined?(@x)': whether self has the instance variable (JitRuntime.HasInstanceVariable, which reads what
+        /// RubyOps.IsDefinedInstanceVariable reads), and then the String the generic body makes for it, made as it makes it
+        /// (RubyOps.CreateMutableStringL of "instance-variable", binary), or nil. The variable's value is not read, so nothing
+        /// is converted or deopts. A body that holds a write of the variable back calls a helper the held writes do not
+        /// allow (JitCompiler.Sink.cs), and is compiled storing them where they are. Not in an outlined loop.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitDefinedInstanceVariable(IsDefinedExpression/*!*/ node, out JT type) {
+            return EmitDefinedInstanceVariable(node, false, out type);
+        }
+
+        // frozen: the `.freeze' the bridge adds (IsFrozenDefinedInstanceVariable), String#freeze and NilClass#freeze the library's
+        private MSA.Expression/*!*/ EmitDefinedInstanceVariable(IsDefinedExpression/*!*/ node, bool frozen, out JT type) {
+            if (_loop != null) { throw Bail("defined?(@x) in an outlined loop"); }
+            if (frozen && (!IsPlainLibraryMethod(KindClass(JitRuntime.KindString), "freeze") || !IsPublicBuiltin(_context.NilClass, "freeze"))) {
+                throw Bail("freeze is not the library's");
+            }
+            var name = ((InstanceVariable)node.Expression).Name;
+            type = JT.Obj;
+            MSA.Expression str = Ast.Call(typeof(RubyOps).GetMethod("CreateMutableStringL"), Ast.Constant("instance-variable"), Ast.Constant(RubyEncoding.Binary));
+            if (frozen) { str = Ast.Call(str, typeof(MutableString).GetMethod("Freeze", Type.EmptyTypes)); }
+            return Ast.Condition(
+                Ast.Call(JitRuntime.M("HasInstanceVariable"), Ast.Constant(_context), _self, Ast.Constant(name)),
+                Ast.Convert(str, typeof(object)),
+                Ast.Constant(null, typeof(object)),
+                typeof(object));
+        }
+
         // IR_JIT_CASE_EQ=0 turns EmitModuleCaseEquality off
         internal static readonly bool ModuleCaseEquality = Environment.GetEnvironmentVariable("IR_JIT_CASE_EQ") != "0";
 
@@ -2815,6 +2868,9 @@ namespace IronRuby.Runtime.Jit {
 
             // `x.is_a?(C)', `kind_of?', `instance_of?' (EmitTypeTest)
             if (IsTypeTest(node)) { return EmitTypeTest(node, out type); }
+
+            // `defined?(@x)' as a value (EmitDefinedInstanceVariable)
+            if (IsFrozenDefinedInstanceVariable(node)) { return EmitDefinedInstanceVariable((IsDefinedExpression)node.Target, true, out type); }
 
             // `C === x' (EmitModuleCaseEquality)
             if (IsModuleCaseEquality(node)) { return EmitModuleCaseEquality(node, out type); }
@@ -4217,6 +4273,9 @@ namespace IronRuby.Runtime.Jit {
                 return (v is int || v is long || v is double || v is bool || v == null) || No(node);
             }
             if (node is SymbolLiteral) { return true; }
+            // `defined?(@x)' (JitCompiler.EmitDefinedInstanceVariable)
+            var isDefined = node as IsDefinedExpression;
+            if (isDefined != null) { return JitCompiler.IsDefinedInstanceVariable(isDefined) || No(node); }
             // a String literal is any other object (JitCompiler.EmitStringLiteral), never an operand (WalkOperand)
             if (node is StringLiteral) { return _inOperand == 0 || No(node); }
             // and so is an interpolated String (JitCompiler.EmitInterpolation), whose parts are any values
@@ -4554,6 +4613,9 @@ namespace IronRuby.Runtime.Jit {
                 // `!x' (JitCompiler.EmitNot)
                 return WalkCondition(node.Target);
             }
+
+            // `defined?(@x)' as a value: `defined?(@x).freeze' (JitCompiler.EmitDefinedInstanceVariable)
+            if (JitCompiler.IsFrozenDefinedInstanceVariable(node)) { return true; }
 
             if (JitCompiler.IsModuleCaseEquality(node)) {
                 // `C === x' (JitCompiler.EmitModuleCaseEquality): C a constant, x any object

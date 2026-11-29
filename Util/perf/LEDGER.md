@@ -2043,6 +2043,41 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/jitdefined (2026-11-29, census and timed, not gated) - `defined?(@x)` in the method JIT's typed body** (the
+  census's `IsDefinedExpression`: 118 methods refused, 36 by it alone, nearly all `defined?(@ivar)`; switch
+  `IR_JIT_DEFINED_IVAR`). Built on perf/jitcaseeq da02d10 (happy-gauss 50b2427 merged).
+  - **First, the screen refusals passed over.** `@x ||= v` (296 first refusals, 44 alone) is already compiled. The
+    screen refuses it only where v is a call, on purpose: the 44 are memos of real work (`compute_*`, `find_*`,
+    `new`), which would be wrapped to be declined. String-literal arguments and regexps (they set $~) are
+    deliberate refusals too.
+  - **What.** As a condition (`if defined?(@x)`, `return @m if defined?(@m)`, `!defined?(@x)`), it is
+    `JitRuntime.HasInstanceVariable`: whether self has the variable, read as `RubyOps.IsDefinedInstanceVariable`
+    reads it, with no String made (the generic body's TransformReadBoolean). As a value, which PrismAstBridge
+    writes `defined?(@x).freeze`, it is the String the generic body makes (`RubyOps.CreateMutableStringL` of
+    "instance-variable", binary, frozen) or nil, while String#freeze and NilClass#freeze are the library's. The
+    variable's value is not read, so nothing converts or deopts. A body holding a write back calls a helper the
+    held writes do not allow, and is compiled storing them where they are. Not in an outlined loop.
+  - **Caught by the clock.** The first version made the String in a condition too, then tested it. With the
+    variable set, that was slower than the generic body (cond 62.7 -> 75.7 ns, memo 60.1 -> 81.5). EmitCondition
+    now takes the test alone.
+  - **Census** (Src/StdLib, Util/bench, AWFY, against da02d10): 44 methods up (31 never -> compiles, 13 never ->
+    maybe), none down. `IsDefinedExpression` as the first refusal: 118 -> 43.
+  - **app-shapes, traced:** specialized 123 -> 124 (URI::Generic#parser), declined 29 -> 29.
+  - **Clock** (ab.rb -r 5, `Util/bench/defined-shapes.rb`, ns, off -> new, CRuby): a set variable as a condition
+    64.4 -> 48.6 (28.9), an unset one 65.1 -> 49.7 (27.7), the memo idiom 59.6 -> 54.2 (28.9).
+  - **A difference found on the way (all builds, not this change's).** PrismAstBridge's `.freeze` dispatches, so
+    with String#freeze redefined `defined?(@x)` answers its value; CRuby's frozen String calls nothing. The String
+    is BINARY and a new one each time; CRuby's is US-ASCII and always the same object. Left as it is; the matrix
+    leaves those three out.
+  - **Checks.** `Util/jit-defined-matrix.rb` (new, 18 rows): unset, nil, false and set variables;
+    remove_instance_variable and instance_variable_set after hot; the memo idiom; a write and then defined? of it
+    or of another (held writes); a frozen self; an outlined loop; define_method; self an Integer and a String
+    subclass; the value form. It prints CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls,
+    IR_LIGHT_FRAMES=0 and the switch off. jit, jit-calls, jit-const, jit-objops, jit-caseeq, hot-shapes, loop-ivar
+    and unsampled in the same five modes: CRuby's output on both builds. jit-defined, jit, loop-ivar and
+    jit-objops again after the condition fix. ruby/spec language/defined: 258 examples, no failures on either
+    build. IronRuby.Tests (Debug), all 1,441: PASSED, before and after the condition fix.
+
 - **perf/jitcaseeq (2026-11-28, checks finished 2026-11-29, census and timed, not gated) - `C === x` with
   C a class or module constant in the method JIT's typed body** (the census's `MethodCall ===`: 304 methods refused,
   170 by it alone; switch `IR_JIT_CASE_EQ`). Built on happy-gauss fcbc67b.
