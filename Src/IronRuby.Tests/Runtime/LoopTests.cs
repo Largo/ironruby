@@ -978,7 +978,7 @@ $census_ran = true
 class Point
   def add(a, b) = a + b
   def each; yield @x; end
-  def log(*messages) = messages
+  def log(level = 0, *messages) = messages
   def safe
     @x.fetch
   rescue StandardError
@@ -995,6 +995,7 @@ class Point
   end
 end
 def top = puts(1)
+def rest(a, *r) = r.size + a
 ");
             try {
                 TestOutput(@"
@@ -1012,6 +1013,7 @@ p IronRuby.jit_census(['/no/such/census.rb']).map { |m| m.key?(:error) }
 [""Point.zero"", 13, true, nil, ""compiles"", nil, nil, """"]
 [""Point#jump"", 14, true, nil, ""never"", ""screen"", ""Body"", nil]
 [""Object#top"", 22, true, nil, ""never"", ""screen"", ""MethodCall puts (self)"", nil]
+[""Object#rest"", 23, true, nil, ""compiles"", nil, nil, ""Obj""]
 nil
 [true]
 ");

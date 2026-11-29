@@ -256,7 +256,9 @@ namespace IronRuby.Runtime.Jit {
             var optional = ast.Parameters.Optional;
             // the positionals of a keyword method: the mandatory ones, then any optional ones before the keywords
             int positional = mandatory.Length + ((keywords != null) ? keywords.OptionalPositionals : 0);
-            int expected = (keywords != null) ? positional + keywords.Count : mandatory.Length + ((_supplied >= 0) ? _supplied : optional.Length);
+            // a rest parameter (JitStub.IsTypedRest): one more, the last, holding the call's Array
+            var rest = (keywords == null) ? ast.Parameters.Unsplat as LocalVariable : null;
+            int expected = (keywords != null) ? positional + keywords.Count : mandatory.Length + ((_supplied >= 0) ? _supplied : optional.Length) + ((rest != null) ? 1 : 0);
             _paramNames = new string[paramTypes.Length];
             _paramExprs = new MSA.ParameterExpression[paramTypes.Length];
             _resolvedTypes = (JT[])paramTypes.Clone();
@@ -264,7 +266,8 @@ namespace IronRuby.Runtime.Jit {
             for (int i = 0; i < paramTypes.Length; i++) {
                 string name;
                 if (i < positional || keywords == null) {
-                    var lv = (i < mandatory.Length) ? mandatory[i] as LocalVariable : optional[i - mandatory.Length].Left as LocalVariable;
+                    var lv = (i < mandatory.Length) ? mandatory[i] as LocalVariable :
+                        (rest != null && i == paramTypes.Length - 1) ? rest : optional[i - mandatory.Length].Left as LocalVariable;
                     if (lv == null) { throw JitBailout.Instance; }
                     name = lv.Name;
                 } else {
@@ -3111,7 +3114,8 @@ namespace IronRuby.Runtime.Jit {
 
             // Self-recursion: `fib(n - 1)' inside `def fib'. Sound because the entry stub pins
             // the receiver class and the global method version, so no override can slip in.
-            if (_ast != null && _keywords == null && node.Target == null && !node.IsVariableCall && node.MethodName == _ast.Name && argc == _paramNames.Length) {
+            // (not with a rest parameter, whose argument is the call's Array of what is left: `m(x)' would bind x to it)
+            if (_ast != null && _keywords == null && _ast.Parameters.Unsplat == null && node.Target == null && !node.IsVariableCall && node.MethodName == _ast.Name && argc == _paramNames.Length) {
                 var callArgs = new MSA.Expression[argc + 1];
                 callArgs[0] = _self;
                 for (int i = 0; i < argc; i++) {
