@@ -353,6 +353,17 @@ namespace IronRuby.Builtins {
                     if (InternalMethods.SourceLines.TryGetValue(key, out mriLine)) {
                         line = mriLine;
                     }
+                } else if (rubyInfo.DeclaringModule.Context.Loader.IsIronRubyLibraryFile(file)) {
+                    // A method of a library IronRuby writes in its own Ruby where CRuby writes it in an internal file is
+                    // located where CRuby's is: Pathname's, <internal:pathname_builtin>. One CRuby does not write there
+                    // keeps its own file.
+                    string mriFile;
+                    int mriLine;
+                    string key = MethodReflection.GetInternalMethodKey(rubyInfo.DeclaringModule, rubyInfo.DefinitionName);
+                    if (InternalMethods.SourceFiles.TryGetValue(key, out mriFile) && InternalMethods.SourceLines.TryGetValue(key, out mriLine)) {
+                        file = mriFile;
+                        line = mriLine;
+                    }
                 }
                 return new RubyArray(2) {
                     rubyInfo.DeclaringModule.Context.EncodePath(file),

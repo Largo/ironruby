@@ -1773,6 +1773,21 @@ true
         }
 
         /// <summary>
+        /// A method an IronRuby library file defines where CRuby defines it in an internal file is located there, as a
+        /// prelude method is: Pathname's, in &lt;internal:pathname_builtin&gt;.
+        /// </summary>
+        public void Method_SourceLocationInLibraryFile1() {
+            TestOutput(@"
+require 'ruby4'; require 'pathname'
+p Pathname.instance_method(:+).source_location, Pathname.instance_method(:children).source_location, Pathname.method(:pwd).source_location
+", @"
+[""<internal:pathname_builtin>"", 665]
+[""<internal:pathname_builtin>"", 758]
+[""<internal:pathname_builtin>"", 1120]
+");
+        }
+
+        /// <summary>
         /// Method#inspect shows the parameter list for library methods and attribute accessors
         /// too, as MRI does ("_" for a required parameter with no name); a rule-generator method
         /// such as Class#new takes any arguments and says so in its arity.
