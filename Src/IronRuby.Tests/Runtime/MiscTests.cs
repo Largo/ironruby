@@ -11251,5 +11251,38 @@ end
 [-4427700000, 1]
 ");
         }
+
+        /// <summary>
+        /// Time.new checks each two-digit field of a string against the bits its broken-down form has as it reads it, as MRI's
+        /// expect_two_digits does: a month past 15, a day or hour past 31, a minute or second past 63 is "mon (mday, hour, min,
+        /// sec) out of range" (CRuby's TestTime#test_new_from_string).
+        /// </summary>
+        public void Time_NewStringFieldRange1() {
+            TestOutput(@"
+require 'ruby4'
+[""2020-12-25 00:00:60 UTC"", ""2020-12-25 00:00:61 UTC"", ""2020-12-25 00:56:64 +0900"", ""2020-12-25 00:00:99"", ""2020-12-25 00:60:00"", ""2020-12-25 00:64:00"", ""2020-12-25 24:00:00 UTC"", ""2020-12-25 25:00:00"", ""2020-12-25 32:00:00"", ""2020-12-32"", ""2020-12-32 00:00:00"", ""2020-13-01"", ""2020-16-01"", ""2020-13-01 00:00:00"", ""2020-00-01 00:00:00""].each do |s|
+  t = Time.new(s)
+  p t.utc.to_a[0, 6]
+rescue ArgumentError => e
+  p e.message
+end
+", @"
+[0, 1, 0, 25, 12, 2020]
+""sec out of range""
+""sec out of range""
+""sec out of range""
+""min out of range""
+""min out of range""
+[0, 0, 0, 26, 12, 2020]
+""hour out of range""
+""hour out of range""
+""mday out of range""
+""mday out of range""
+""no time information""
+""mon out of range""
+""mon out of range""
+""mon out of range""
+");
+        }
     }
 }

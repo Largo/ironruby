@@ -833,7 +833,14 @@ namespace IronRuby.Builtins {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(message + ": {0}", text.Substring(pos, Math.Min(shown, text.Length - pos))));
             }
             pos = start + 2;
-            return (text[start] - '0') * 10 + (text[start + 1] - '0');
+            int value = (text[start] - '0') * 10 + (text[start + 1] - '0');
+            // expect_two_digits: the field has as many bits as its broken-down form - 4 for the month, 5 for the day
+            // and the hour, 6 for the minute and the second - and a value past them is out of range right here
+            int bits = (name == "mon") ? 4 : (name == "mday" || name == "hour") ? 5 : 6;
+            if (value > (1 << bits) - 1) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(name + " out of range"));
+            }
+            return value;
         }
 
         private static int GetMonth(RubyContext/*!*/ context, object value) {
