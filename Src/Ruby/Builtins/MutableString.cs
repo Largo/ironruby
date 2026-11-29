@@ -1263,6 +1263,20 @@ namespace IronRuby.Builtins {
             get { return (_flags & IsInternedFlag) != 0; }
         }
 
+        /// <summary>
+        /// Reports a chilled string's first mutation, as the mutation that follows would (with that
+        /// mutation's other checks: frozen, locked, shared), for a caller that reads the string's length
+        /// or encoding first. MRI makes the string modifiable before it reads them (str_make_independent
+        /// in rb_str_setbyte, str_modifiable in rb_str_buf_append), and a Warning.warn override that the
+        /// chilled warning calls can change both.
+        /// </summary>
+        public void ReportChilledMutation() {
+            uint flags = _flags;
+            if ((flags & IsChilledFlag) != 0) {
+                FrozenOrCopyOnWrite(flags);
+            }
+        }
+
         public void RequireNotFrozen() {
             if (IsFrozen) {
                 throw RubyExceptions.CreateStringFrozenError(this);

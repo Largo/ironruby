@@ -821,6 +821,9 @@ namespace IronRuby.Builtins {
         [RubyMethod("<<")]
         [RubyMethod("concat")]
         public static MutableString/*!*/ Append(MutableString/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ other) {
+            // the encodings are resolved after the chilled warning, whose Warning.warn may change the
+            // receiver - and the argument, when it is the receiver (rb_str_buf_append)
+            self.ReportChilledMutation();
             return self.Append(other);
         }
 
@@ -1462,7 +1465,9 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("setbyte")]
         public static object SetByte(MutableString/*!*/ self, [DefaultProtocol]int index, [DefaultProtocol]int value) {
+            // the length is read after the chilled warning, whose Warning.warn may change it (rb_str_setbyte)
             self.RequireNotFrozen();
+            self.ReportChilledMutation();
             int count = self.GetByteCount();
             int at = index < 0 ? index + count : index;
             if (at < 0 || at >= count) {

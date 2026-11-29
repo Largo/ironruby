@@ -1048,6 +1048,7 @@ namespace IronRuby.Tests {
                 Kernel_SystemExceptionMessage1,
                 AtExit_ErrinfoAfterExit1,
                 String_LinesWideBrokenSeparator1,
+                String_ChilledWarningChangesReceiver1,
                 IoConsole_WinsizeOffTerminal1,
                 Ripper_Filter1,
                 Require_ExtensionByLibraryName1,

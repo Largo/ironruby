@@ -1474,5 +1474,47 @@ p (+""ABCDE"").force_encoding(u32).each_line((+""B"").force_encoding(u32)).map(&
 [[69]]
 ");
         }
+
+        /// <summary>
+        /// String#setbyte and #<< report a chilled receiver's first mutation before they read its length or encoding, as MRI's
+        /// rb_str_setbyte and rb_str_buf_append do: a Warning.warn that changes the string then changes what they see (CRuby's
+        /// TestString#test_setbyte_chilled_string_warning and #test_concat_chilled_string_warning).
+        /// </summary>
+        public void String_ChilledWarningChangesReceiver1() {
+            TestOutput(@"
+Warning[:deprecated] = true
+module ShrinkOnWarning
+  def warn(message, category: nil, **kwargs)
+    return super unless category == :deprecated
+    $target.replace($replacement)
+    nil
+  end
+end
+Warning.extend(ShrinkOnWarning)
+[7, -7].each do |i|
+  $target = ""abcdefghij""
+  $replacement = ""ab""
+  begin
+    $target.setbyte(i, 0)
+  rescue IndexError => e
+    p e
+  end
+end
+$target = ""abcdefghij""
+$replacement = ""\xff\xfe"".b
+$target << $target
+p $target, $target.encoding
+$target = ""abcdefghij""
+$replacement = ""abc""
+p $target.setbyte(1, 66), $target
+", @"
+#<IndexError: index 7 out of string>
+#<IndexError: index -7 out of string>
+""\xFF\xFE\xFF\xFE""
+#<Encoding:BINARY (ASCII-8BIT)>
+66
+""aBc""
+");
+        }
     }
 }
