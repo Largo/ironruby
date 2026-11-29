@@ -25,6 +25,7 @@ using Microsoft.Scripting.Utils;
 using IronRuby.Builtins;
 using IronRuby.Runtime;
 using IronRuby.Runtime.Calls;
+using IronRuby.Runtime.Jit;
 
 namespace IronRuby.Compiler.Ast {
     using Ast = MSA.Expression;
@@ -282,7 +283,20 @@ namespace IronRuby.Compiler.Ast {
             MSA.Expression optionalsInitialization = _parameters.TransformOptionalsInitialization(gen);
             gen.BindingParameters = false;
             gen.CountParameterAssignments(_parameters);
+
+            // IR_JIT_RESUME_INTERP: the body's resume points, and the dispatch that jumps to one, first in the frame after its
+            // prologue (Runtime/Jit/JitResumeInterp.cs); finished below, once the rewrites have made the variables final. Not in
+            // code compiled ahead of time, which has no interpreted form, nor where the generic body is not the method JIT's.
+            ResumeTable resumeTable = null;
+            if (JitResumeInterp.Enabled && allowLightFrame && gen.Profiler == null && !gen.TraceEnabled && !gen.CompilerOptions.IsEval &&
+                gen.Coverage == null) {
+                gen.CurrentMethod.Resume = resumeTable = new ResumeTable(scope);
+            }
             MSA.Expression statements = methodBody.TransformResult(gen, ResultOperation.Return);
+            if (resumeTable != null) {
+                resumeTable.Dispatch = new ResumeDispatch(resumeTable);
+                statements = Ast.Block(SourceLineMarker.CreateDispatch(resumeTable.Dispatch), statements);
+            }
 
             // A body that never needs its scope makes none (see TransformLightFrame). The optional parameters' defaults are
             // rewritten with it (AreLightOptionals); they run first either way.
@@ -431,6 +445,12 @@ namespace IronRuby.Compiler.Ast {
                         })
                     )
                 );
+            }
+
+            if (resumeTable != null) {
+                resumeTable.SlotNames = scope.SlotNames;
+                resumeTable.Dispatch.AssignLocals = scope.AssignLocals(slot => Ast.Call(JitResumeInterp.ValueMethod, AstUtils.Constant(slot)));
+                gen.ResumeTable = resumeTable;
             }
 
             body = scope.CreateScope(

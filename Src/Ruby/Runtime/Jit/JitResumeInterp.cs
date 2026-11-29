@@ -1,0 +1,297 @@
+/* ****************************************************************************
+ *
+ * IR_JIT_RESUME_INTERP=1: a typed body that gives up after it has done something observable hands the rest of
+ * the call to the DLR interpreter running the method's own generic lambda, at the statement it had reached,
+ * instead of starting the call again (which is what forces the method JIT's effect rule and its undo log).
+ * One program: the generic body both back ends already run. See Build/dlr-patches/0113 for the jump itself.
+ *
+ * The generic body's half (this file and the transform):
+ *   - a resume point at the start of each statement of the method's own statement lists - the method body, the
+ *     bodies of its while loops and begin blocks, the branches of its conditionals (AstGenerator.ResumeMark) -
+ *     but not in its blocks, its rescue, else and ensure clauses, nor in the copy of a loop's tail an outlined
+ *     loop hands back to. A point is a SourceLineMarker with a ResumePoint and no line: the passes over the tree
+ *     already keep a line marker where it is, the interpreter records the instruction it stands at
+ *     (LightCompiler.MarkResumeTarget), and compiled code is the same as without it;
+ *   - the code a while loop and a begin block run when they are entered (EnterLoop, the loop's OSR budget, $! as
+ *     the block found it), marked as entry ranges (ResumeEntry): a jump into the region runs it on the way;
+ *   - the dispatch, first in the method's frame, after its prologue (the scope, the light frame, the optional
+ *     parameters): on a frame the interpreter was handed a request for, it writes every local of the method -
+ *     into the register variables while there is no locals tuple, into the tuple otherwise, as the body itself
+ *     would (ScopeBuilder.AssignLocals) - and jumps. It is built after the light frame's and the register locals'
+ *     rewrites, from the variables they leave, into a placeholder those passes kept as a line marker.
+ *
+ * Nothing here runs unless a request is made (Resume); with the switch on, a call the interpreter runs pays the
+ * dispatch's test, and a compiled one nothing.
+ *
+ * ***************************************************************************/
+
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using IronRuby.Compiler.Ast;
+using Microsoft.Scripting.Interpreter;
+using MSA = System.Linq.Expressions;
+
+namespace IronRuby.Runtime.Jit {
+    using Ast = MSA.Expression;
+
+    public static class JitResumeInterp {
+        /// <summary>IR_JIT_RESUME_INTERP=1. Settable for IronRuby.Tests, before the code it is for is compiled.</summary>
+        internal static bool Enabled = Environment.GetEnvironmentVariable("IR_JIT_RESUME_INTERP") == "1";
+
+        // The resume points of each generic delegate, and of the delegate the method JIT put in front of it, if any.
+        private static readonly ConditionalWeakTable<Delegate, ResumeTable> _tables = new ConditionalWeakTable<Delegate, ResumeTable>();
+
+        /// <summary>
+        /// Records that <paramref name="table"/> is of the body <paramref name="generic"/> was compiled from, and of
+        /// <paramref name="method"/>, the delegate the method's calls go to (the same one, or the method JIT's stub in front of it).
+        /// </summary>
+        internal static void Attach(Delegate/*!*/ generic, Delegate/*!*/ method, Node/*!*/ ast, ResumeTable/*!*/ table) {
+            table.Generic = generic;
+            _tables.AddOrUpdate(generic, table);
+            if (method != generic) {
+                _tables.AddOrUpdate(method, table);
+            }
+            // the method's delegate is replaced by the generic body's compiled form once the interpreter has compiled it
+            // (RubyMethodBody.OnLightCompiled): the last body compiled from the definition is found from it as well
+            _byDefinition.AddOrUpdate(ast, table);
+        }
+
+        private static readonly ConditionalWeakTable<Node, ResumeTable> _byDefinition = new ConditionalWeakTable<Node, ResumeTable>();
+
+        /// <summary>The resume points of the generic body last compiled from the definition <paramref name="ast"/>, or null.</summary>
+        internal static ResumeTable FindTable(Node/*!*/ ast) {
+            ResumeTable table;
+            return _byDefinition.TryGetValue(ast, out table) ? table : null;
+        }
+
+        internal static ResumeTable FindTable(Delegate/*!*/ generic) {
+            ResumeTable table;
+            return _tables.TryGetValue(generic, out table) ? table : null;
+        }
+
+        internal static readonly System.Reflection.MethodInfo/*!*/ ValueMethod = typeof(JitResumeInterp).GetMethod(nameof(Value));
+
+        // The locals of the request the dispatch is taking, between its two instructions (one thread, no Ruby code between).
+        [ThreadStatic]
+        private static object[] _values;
+
+        /// <summary>The value of the local in slot <paramref name="slot"/> the dispatch is writing (ScopeBuilder.AssignLocals).</summary>
+        public static object Value(int slot) {
+            return _values[slot];
+        }
+
+        internal static void SetValues(object[] values) {
+            _values = values;
+        }
+
+        /// <summary>
+        /// Runs the rest of a call of the generic body in the interpreter, from the start of the statement of <paramref name="point"/>:
+        /// <paramref name="arguments"/> as the body's lambda takes them (self, the block, the parameters), and the method's locals
+        /// in their slots (<paramref name="locals"/>, ResumeTable.SlotNames). Answers what the call answers.
+        /// </summary>
+        internal static object Resume(ResumePoint/*!*/ point, object[]/*!*/ arguments, object[]/*!*/ locals) {
+            var light = (LightLambda)point.Table.Generic.Target;
+            if (locals.Length != point.Table.SlotNames.Length) {
+                throw new InvalidOperationException("resume: the locals do not fit the body's slots");
+            }
+            return light.Interpret(new ResumeRequest(point, locals), arguments);
+        }
+
+        /// <summary>Whether the generic body can be resumed at <paramref name="point"/>: it has an interpreted form, the point is marked and not refused.</summary>
+        internal static bool CanResume(ResumePoint/*!*/ point) {
+            var generic = point.Table.Generic;
+            var light = (generic != null) ? generic.Target as LightLambda : null;
+            return light != null && light.CanInterpret && point.CanJump;
+        }
+
+        internal sealed class ResumeRequest {
+            internal readonly ResumePoint Point;
+            internal readonly object[] Locals;
+
+            internal ResumeRequest(ResumePoint point, object[] locals) {
+                Point = point;
+                Locals = locals;
+            }
+        }
+    }
+
+    /// <summary>The resume points of one transform of a method body, and its dispatch.</summary>
+    internal sealed class ResumeTable {
+        // statement -> its point; a statement transformed twice is no point at all (null)
+        private readonly Dictionary<Node, ResumePoint> _points = new Dictionary<Node, ResumePoint>();
+
+        // the entry ranges of the regions the statements being transformed are in, outermost first
+        private readonly List<ResumeEntry> _open = new List<ResumeEntry>();
+
+        // the method's ScopeBuilder: statements of another scope (a block, a singleton class body) are not the method's
+        internal readonly object/*!*/ Scope;
+
+        // > 0 while statements that cannot be resume points are transformed (rescue, else and ensure clauses, a loop's tail copy)
+        internal int Excluded;
+
+        internal ResumeDispatch Dispatch;
+
+        // the generic delegate compiled from the body (JitResumeInterp.Attach)
+        internal Delegate Generic;
+
+        // the name of the local in each slot of the locals tuple
+        internal string[] SlotNames;
+
+        internal ResumeTable(object/*!*/ scope) {
+            Scope = scope;
+        }
+
+        internal ResumePoint MakePoint(Node/*!*/ statement) {
+            ResumePoint existing;
+            if (_points.TryGetValue(statement, out existing)) {
+                // a statement whose code is in the body twice is not one place to jump to
+                _points[statement] = null;
+                return null;
+            }
+            var point = new ResumePoint(this, statement, _open.ToArray());
+            _points.Add(statement, point);
+            return point;
+        }
+
+        /// <summary>The point at the start of <paramref name="statement"/>, or null if it has none.</summary>
+        internal ResumePoint Find(Node/*!*/ statement) {
+            ResumePoint point;
+            return _points.TryGetValue(statement, out point) ? point : null;
+        }
+
+        internal void Enter(ResumeEntry[]/*!*/ entries) {
+            _open.AddRange(entries);
+        }
+
+        internal void Leave(ResumeEntry[]/*!*/ entries) {
+            _open.RemoveRange(_open.Count - entries.Length, entries.Length);
+        }
+    }
+
+    /// <summary>The start of a statement a resume can jump to (see the top of the file).</summary>
+    internal sealed class ResumePoint {
+        internal readonly ResumeTable/*!*/ Table;
+        internal readonly Node/*!*/ Statement;
+        // the entry code of the regions the statement is in
+        private readonly ResumeEntry[]/*!*/ _entries;
+        private int[] _entryCode;
+
+        // recorded when the generic body is light-compiled
+        internal ResumeTarget Target;
+
+        internal ResumePoint(ResumeTable/*!*/ table, Node/*!*/ statement, ResumeEntry[]/*!*/ entries) {
+            Table = table;
+            Statement = statement;
+            _entries = entries;
+        }
+
+        internal bool CanJump {
+            get {
+                var dispatch = Table.Dispatch;
+                return Target != null && dispatch != null && dispatch.Source != null && Target.CanJumpFrom(dispatch.Source);
+            }
+        }
+
+        // the entry ranges as InterpretedFrame.GotoResume takes them, in instruction order; the same array each time
+        internal int[]/*!*/ EntryCode {
+            get {
+                var result = _entryCode;
+                if (result == null) {
+                    var ranges = new List<ResumeEntry>();
+                    foreach (var entry in _entries) {
+                        if (entry.Start >= 0 && entry.End >= entry.Start) { ranges.Add(entry); }
+                    }
+                    ranges.Sort((a, b) => a.Start.CompareTo(b.Start));
+                    result = new int[ranges.Count * 2];
+                    for (int i = 0; i < ranges.Count; i++) {
+                        result[2 * i] = ranges[i].Start;
+                        result[2 * i + 1] = ranges[i].End;
+                    }
+                    _entryCode = result;
+                }
+                return result;
+            }
+        }
+    }
+
+    /// <summary>A range of code a region runs when it is entered, which a jump into the region runs too (marked at both ends).</summary>
+    internal sealed class ResumeEntry {
+        internal int Start = -1, End = -1;
+    }
+
+    /// <summary>
+    /// The dispatch (see the top of the file): built by MethodDefinition once the body's variables are final, compiled by the
+    /// interpreter from its placeholder (a SourceLineMarker), nothing in compiled code.
+    /// </summary>
+    internal sealed class ResumeDispatch {
+        internal readonly ResumeTable/*!*/ Table;
+        // the writes of the method's locals from JitResumeInterp.Value
+        internal MSA.Expression AssignLocals;
+        // where the dispatch jumps from (recorded when light-compiled)
+        internal ResumeTarget Source;
+
+        internal ResumeDispatch(ResumeTable/*!*/ table) {
+            Table = table;
+        }
+
+        internal void AddInstructions(LightCompiler/*!*/ compiler) {
+            if (AssignLocals == null) {
+                // a body whose transform did not finish the dispatch has no points to jump to
+                return;
+            }
+            var skip = compiler.Instructions.MakeLabel();
+            compiler.Instructions.Emit(new TakeInstruction(this));
+            compiler.Instructions.EmitBranchFalse(skip);
+            compiler.Compile(Ast.Block(AssignLocals, Ast.Empty()));
+            Source = compiler.MarkResumeTarget();
+            compiler.Instructions.Emit(new JumpInstruction(this));
+            compiler.Instructions.MarkLabel(skip);
+        }
+
+        private sealed class TakeInstruction : Instruction {
+            private readonly ResumeDispatch/*!*/ _dispatch;
+
+            internal TakeInstruction(ResumeDispatch/*!*/ dispatch) {
+                _dispatch = dispatch;
+            }
+
+            public override int ProducedStack { get { return 1; } }
+
+            public override int Run(InterpretedFrame/*!*/ frame) {
+                var request = frame.ResumeState as JitResumeInterp.ResumeRequest;
+                if (request == null) {
+                    frame.Push(false);
+                    return 1;
+                }
+                if (request.Point.Table != _dispatch.Table) {
+                    throw new InvalidOperationException("resume: the point is not of this generic body");
+                }
+                JitResumeInterp.SetValues(request.Locals);
+                frame.Push(true);
+                return 1;
+            }
+
+            public override string InstructionName { get { return "Ruby:ResumeTake"; } }
+        }
+
+        private sealed class JumpInstruction : Instruction {
+            private readonly ResumeDispatch/*!*/ _dispatch;
+
+            internal JumpInstruction(ResumeDispatch/*!*/ dispatch) {
+                _dispatch = dispatch;
+            }
+
+            public override int Run(InterpretedFrame/*!*/ frame) {
+                var request = (JitResumeInterp.ResumeRequest)frame.ResumeState;
+                frame.ResumeState = null;
+                JitResumeInterp.SetValues(null);
+                var point = request.Point;
+                return frame.GotoResume(_dispatch.Source, point.Target, point.EntryCode);
+            }
+
+            public override string InstructionName { get { return "Ruby:ResumeJump"; } }
+        }
+    }
+}
