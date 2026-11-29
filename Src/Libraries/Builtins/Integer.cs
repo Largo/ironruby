@@ -225,9 +225,9 @@ namespace IronRuby.Builtins {
                 // "bignum" is what MRI calls a number that is no Fixnum there, one beyond 62 bits:
                 // 2**32 is named.
                 if (self.IsFixnum || value >= -(BigInteger.One << 62) && value < (BigInteger.One << 62)) {
-                    throw RubyExceptions.CreateRangeError("{0} out of char range", value);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0} out of char range", value));
                 }
-                throw RubyExceptions.CreateRangeError("bignum out of char range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum out of char range"));
             }
             uint codepoint = (uint)value;
 
@@ -240,7 +240,7 @@ namespace IronRuby.Builtins {
                 }
                 var internalEncoding = toStr.Context.DefaultInternalEncoding;
                 if (internalEncoding == null) {
-                    throw RubyExceptions.CreateRangeError("{0} out of char range", codepoint);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0} out of char range", codepoint));
                 }
                 return ToChr(internalEncoding, internalEncoding, codepoint);
             }
@@ -251,7 +251,7 @@ namespace IronRuby.Builtins {
 
         internal static MutableString/*!*/ ToChr(RubyEncoding/*!*/ encoding, RubyEncoding/*!*/ resultEncoding, int codepoint) {
             if (codepoint < 0) {
-                throw RubyExceptions.CreateRangeError("{0} out of char range", codepoint);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0} out of char range", codepoint));
             }
             return ToChr(encoding, resultEncoding, (uint)codepoint);
         }
@@ -565,7 +565,7 @@ namespace IronRuby.Builtins {
                         if (codepoint <= 0xffff) {
                             return MutableString.CreateBinary(new[] { (byte)(codepoint >> 8), (byte)(codepoint & 0xff) }, resultEncoding);
                         }
-                        throw RubyExceptions.CreateRangeError("{0} out of char range", codepoint);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0} out of char range", codepoint));
                     }
                     // Everything else - single byte encodings (BINARY too), dummy encodings, and anything
                     // whose structure we don't model - has no character this wide. CRuby 4.0's onigmo
@@ -1502,7 +1502,7 @@ namespace IronRuby.Builtins {
             }
             long m = Math.Abs((long)modulus);
             if (m == 0) {
-                throw new DivideByZeroException("divided by 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
             }
             if (m == 1) {
                 return ClrInteger.Zero;
@@ -1551,7 +1551,7 @@ namespace IronRuby.Builtins {
                 m = -m;
             }
             if (m.IsZero) {
-                throw new DivideByZeroException("divided by 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
             }
             if (m.IsOne) {
                 return ClrInteger.Zero;

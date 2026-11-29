@@ -176,7 +176,7 @@ namespace IronRuby.Builtins {
             int result = index < 0 ? index + length + 1 : index;
             if (result > length || result < 0) {
                 // MRI inserts before index + 1 for a negative index and reports that one
-                throw RubyExceptions.CreateIndexError("index {0} out of string", index < 0 ? index + 1 : index);
+                throw RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("index {0} out of string", index < 0 ? index + 1 : index));
             }
             return result;
         }
@@ -830,7 +830,7 @@ namespace IronRuby.Builtins {
             if (c < 0) {
                 // MRI's rb_str_concat checks the receiver first: a frozen string raises FrozenError whatever it is given
                 self.RequireNotFrozen();
-                throw RubyExceptions.CreateRangeError("{0} out of char range", c);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0} out of char range", c));
             }
 
             // #5855: appending a 0x80-0xff code point to a US-ASCII string widens the receiver
@@ -859,7 +859,7 @@ namespace IronRuby.Builtins {
         // range" there, where Integer#chr in those encodings says "invalid codepoint 0x100 in ASCII-8BIT".
         private static void RequireByteCode(MutableString/*!*/ self, uint c) {
             if (c > 0xff && (self.Encoding == RubyEncoding.Binary || self.Encoding == RubyEncoding.Ascii)) {
-                throw RubyExceptions.CreateRangeError("{0} out of char range", c);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0} out of char range", c));
             }
         }
 
@@ -876,9 +876,9 @@ namespace IronRuby.Builtins {
                 return self.Append(Integer.ToChr(self.Encoding, self.Encoding, (uint)c));
             }
             if (c >= -((BigInteger)1 << 62) && c < ((BigInteger)1 << 62)) {
-                throw RubyExceptions.CreateRangeError("{0} out of char range", c);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0} out of char range", c));
             }
-            throw RubyExceptions.CreateRangeError("bignum out of char range");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum out of char range"));
         }
 
         /// <summary>
@@ -1466,7 +1466,7 @@ namespace IronRuby.Builtins {
             int count = self.GetByteCount();
             int at = index < 0 ? index + count : index;
             if (at < 0 || at >= count) {
-                throw RubyExceptions.CreateIndexError("index {0} out of string", index);
+                throw RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("index {0} out of string", index));
             }
             self.SetByte(at, unchecked((byte)value));
             // MRI answers the value that was written, not the receiver.
@@ -1482,7 +1482,7 @@ namespace IronRuby.Builtins {
                 throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
             }
             self.RequireNotFrozen();
-            throw RubyExceptions.CreateIndexError("index {0} out of string", index);
+            throw RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("index {0} out of string", index));
         }
 
         // MRI's rb_str_setbyte takes the low byte of any Integer (rb_int_and(value, 0xff)).
@@ -1535,7 +1535,7 @@ namespace IronRuby.Builtins {
             // Appending at the very end is allowed, which is the only way "" can be assigned to.
             if (at < 0 || at > length) {
                 // MRI quotes the index as it was given
-                throw RubyExceptions.CreateIndexError("index {0} out of string", index);
+                throw RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("index {0} out of string", index));
             }
 
             if (at == length) {
@@ -1565,7 +1565,7 @@ namespace IronRuby.Builtins {
 
             int length = GetCharacterLength(self);
             if (System.Math.Abs((long)start) > length) {
-                throw RubyExceptions.CreateIndexError("index {0} out of string", start);
+                throw RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("index {0} out of string", start));
             }
 
             start = start < 0 ? start + length : start;

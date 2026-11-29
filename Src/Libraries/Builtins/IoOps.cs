@@ -2193,7 +2193,7 @@ namespace IronRuby.Builtins {
 
             var result = Read(self, bytes, buffer, false);
             if (result == null) {
-                throw new EOFError("end of file reached");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new EOFError("end of file reached"));
             }
             return result;
         }
@@ -2229,7 +2229,7 @@ namespace IronRuby.Builtins {
             MutableString result = null;
             self.RunNonBlocking(() => result = ReadOnceWithoutWaiting(self, bytes, buffer), true);
             if (result == null) {
-                throw new EOFError("end of file reached");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new EOFError("end of file reached"));
             }
             return result;
         }
@@ -2387,7 +2387,7 @@ namespace IronRuby.Builtins {
         public static object/*!*/ ReadChar(TranscodeStorage/*!*/ transcode, TranscodeStorage/*!*/ universal, RubyIO/*!*/ self) {
             object c = Getc(transcode, universal, self);
             if (c == null) {
-                throw new EOFError("end of file reached");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new EOFError("end of file reached"));
             }
             return c;
         }
@@ -2397,7 +2397,7 @@ namespace IronRuby.Builtins {
             self.RequireByteReadable();
             int b = self.ReadByteNormalizeEoln();
             if (b == -1) {
-                throw new EOFError("end of file reached");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new EOFError("end of file reached"));
             }
             return b;
         }
@@ -2425,7 +2425,7 @@ namespace IronRuby.Builtins {
 
         private static MutableString/*!*/ RequireLine(MutableString line) {
             if (line == null) {
-                throw new EOFError("end of file reached");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new EOFError("end of file reached"));
             }
             return line;
         }

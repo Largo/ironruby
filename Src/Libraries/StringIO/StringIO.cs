@@ -659,7 +659,7 @@ namespace IronRuby.StandardLibrary.StringIO {
                 self._position = length;
                 buffer.Append(content, start, length - start);
             } else if (eofError) {
-                throw new EOFError("end of file reached");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new EOFError("end of file reached"));
             }
 
             // Only a read of so many bytes answers bytes; the rest of the string keeps its encoding.
@@ -754,7 +754,7 @@ namespace IronRuby.StandardLibrary.StringIO {
                     self._position = offset;
                     var result = Read(self, count, buffer);
                     if (result == null) {
-                        throw new EOFError("end of file reached");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(new EOFError("end of file reached"));
                     }
                     return result;
                 } finally {
@@ -783,7 +783,7 @@ namespace IronRuby.StandardLibrary.StringIO {
         public static MutableString/*!*/ SystemRead(StringIO/*!*/ self, [DefaultProtocol]int bytes, [DefaultProtocol, Optional, NotNull]MutableString buffer) {
             var result = Read(self, bytes, buffer);
             if (result == null) {
-                throw new EOFError("end of file reached");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new EOFError("end of file reached"));
             }
             return result;
         }
@@ -917,7 +917,7 @@ namespace IronRuby.StandardLibrary.StringIO {
             int length = content.GetByteCount();
 
             if (self._position >= length) {
-                throw new EOFError("end of file reached");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new EOFError("end of file reached"));
             }
 
             return content.GetByte(self._position++);
@@ -1091,7 +1091,7 @@ namespace IronRuby.StandardLibrary.StringIO {
             // no dynamic call, modifies $_ scope variable:
             MutableString result = Gets(toHash, toStr, toInt, scope, self, separatorOrLimit, limitOrOptions, options);
             if (result == null) {
-                throw new EOFError("end of file reached");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new EOFError("end of file reached"));
             }
 
             return result;

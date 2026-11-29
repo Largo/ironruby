@@ -207,7 +207,7 @@ namespace IronRuby.Builtins {
                 var site = _sites.Getbyte;
                 object b = site.Target(site, _io);
                 if (b == null) {
-                    throw new EOFError("end of file reached");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(new EOFError("end of file reached"));
                 }
                 if (b is MutableString str) {
                     // NUM2CHR takes a String's first byte
@@ -2686,7 +2686,7 @@ namespace IronRuby.Builtins {
                     // A stream that ended before a single record began is at its end, which MRI
                     // reports as such; a record that started and ran out is a short dump.
                     if (FromStream && !_started) {
-                        throw new EOFError("end of file reached");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(new EOFError("end of file reached"));
                     }
                     throw RubyExceptions.CreateArgumentError("marshal data too short", e);
                 } catch (EOFError) {

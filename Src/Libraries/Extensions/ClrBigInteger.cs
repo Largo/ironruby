@@ -256,7 +256,7 @@ namespace IronRuby.Builtins {
         public static object Divide(RubyContext/*!*/ context, BigInteger/*!*/ self, double other) {
             // rb_big_divide: the zero check comes before the conversion, so it does not warn.
             if (other == 0.0) {
-                throw new DivideByZeroException("divided by 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
             }
             return ClrFloat.Floor(Protocols.ConvertToDouble(context, self) / other);
         }
@@ -707,7 +707,7 @@ namespace IronRuby.Builtins {
             // Converted (and warned about) before the zero check, as MRI's coercion does.
             double dividend = Protocols.ConvertToDouble(context, self);
             if (other == 0.0) {
-                throw new DivideByZeroException("divided by 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
             }
             // A Fixnum's remainder is MRI's num_remainder, which answers the dividend itself - an Integer - for an infinite
             // divisor of the other sign: -3.remainder(Float::INFINITY) is -3.

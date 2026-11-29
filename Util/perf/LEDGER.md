@@ -1364,6 +1364,14 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     methods, not the 461 the census used to say, all cold wrappers whose rescued part is a
     call; a handler as a deopt can take only a call-free protected part (1 method). Left: a
     handler emitted in the typed body, worth it only once a run shows hot methods needing it.
+    perf/unkept (2026-11-29, see Landed): an error a library method or a call rule throws was 26-29 us rescued against a
+    raise in Ruby's 5-6 (CRuby 0.9-1.8): only an exception Kernel#raise made could defer its catch-site walk. Rule errors
+    (arity, method missing...) and the throw sites of `Array#fetch`, `String#[]=`, a frozen String and a failed numeric
+    coercion are now 4.7-5.5 us. perf/unkept2 (2026-11-29, see Landed) did `1 / 0` and `1 % 0`, `EOFError`, a frozen
+    Array or Hash and `Integer#chr`'s RangeError (5.0-7.0 us). Left: `read_nonblock` with nothing to read (45.6 us, CRuby 2.3),
+    `File.open` of a missing file (58.8, 3.4), both errno errors made by helpers, and the other library throw sites; marking
+    every `throw new`/`throw RubyExceptions.Create...` at once would need the places that keep an exception and hand it on
+    (a thread's, `Thread#join`/`value`, Ractor, Fiddle, MessagePack...) to clear the mark first.
 23. **A method made by `define_method` is called at 2.3 times CRuby's time** (64 against
     28 ns; a `def` of the same body 31; YJIT 2-5 ns): the method JIT takes no block as a
     method body. Rails-style code defines most of its small methods this way.
@@ -2183,6 +2191,53 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   Start-up on the composite R2R host, best of ten alternating, two runs, base -> new ms: `-e 1` 369 -> 363 and
   360 -> 347, `gem --version` 449 -> 443 and 454 -> 438, `gem list` 802 -> 695 and 819 -> 679, `require "irb"`
   856 -> 727 and 817 -> 726, irb 1+1 894 -> 807 and 954 -> 828: 0.83-0.98.
+
+- **perf/unkept2 (round thirty-seven, 2026-11-29) - more library errors defer their catch-site walk: division by zero, EOFError,
+  frozen objects, `chr`'s RangeError (gap 22)** - time, not gated. perf/unkept's second round. `1 / 0` and `1 % 0` were not
+  thrown by a site at all: `Integer#/` and `#%` on two Fixnums divided and let the CLR raise its DivideByZeroException. They
+  now test the divisor and throw a marked one with the CRuby message ("divided by 0", as the CLR's was mapped to), as the Float
+  overload already did. And 61 sites that throw what they have just made are marked (`RubyExceptionData.Unkept`, one line
+  each, `IR_UNKEPT_LIB=0` for the old code): every `throw new DivideByZeroException(...)` (Integer, Rational, Complex, Bignum,
+  Float, Time), every `throw new EOFError("end of file reached")` (StringIO, IO, Marshal), every throw of
+  `RubyExceptions.CreateObjectFrozenError` (Array, Hash, Struct, Range, Module, ObjectSpace...) and `chr`'s four RangeErrors.
+  Per rescued raise (`craise2.rb`, best of five of 30,000, us, off/on; CRuby): `1 / 0` 29.9/5.5 (1.1), `1 % 0` 29.4/5.2 (1.1),
+  `StringIO#readline` at the end 27.4/7.0 (1.2), a frozen Array's `<<` 29.3/6.3 (1.7), a frozen Hash's `[]=` 27.6/5.1 (1.7),
+  `300.chr` 27.6/5.7 (1.3). Not done: `read_nonblock` with nothing to read 45.6 (2.3) and `File.open` of a missing file 58.8
+  (3.4), errno errors made by helpers, and the other library throw sites (see gap 22). Census: no method changed. Checked:
+  `Util/unkept-matrix.rb`, now with these six kinds, CRuby's output with the switch on and off and the JIT on and off (two
+  differences older than this, the same either way, left out of the comparison with a comment: CRuby 4.0 shows no frame for
+  the core method that raised a FrozenError, and names StringIO#readline's frame 'IO::generic_readable#readline'); errinfo,
+  jit-raise, jit-rescue, raise, rescue-light, set-backtrace, thread-backtrace and unkept in the six modes and with the switch
+  off: PASS, 55 same; Integer and Float division and modulo of every kind against CRuby (`1/0`, `5 % 0`, `(-2**31)/-1`, a
+  Bignum by 0, `1 % 0.0`, `divmod`, `div`, `modulo`); ruby/spec core/integer, core/rational, core/exception, library/stringio,
+  Array#push and `<<`, Hash#[]=, Float#/ and #%, Kernel#freeze: 1738 examples, the same two errors on both builds (the known
+  `into`/`to` wording in Integer.try_convert); ruby/spec language in full: 2935 examples, the one known error. IronRuby.Tests
+  in full on Debug: PASSED.
+
+- **perf/unkept (round thirty-seven, 2026-11-29) - errors that rules and a few library methods throw defer their catch-site
+  walk, as Kernel#raise's do (gap 22)** - time, not gated. A rescued `[].fetch(1)` cost 23.8-28.8 us against a rescued
+  `raise` in Ruby's 5.4-6.0 (CRuby 1.0 and 0.8). dotnet-trace (sampled thread time): `StackTrace..ctor` and
+  `StackFrameHelper.InitializeSourceInfo` under `CanRescueDeferTrace` -> `CaptureExceptionTrace` -> `CaptureTrace`, the eager
+  catch-site walk of the whole CLR stack. Deferring that walk until the exception is exposed (`TryDeferCatchSite`) is only for an
+  exception nothing can have kept (`RaisedUnkept`), which Kernel#raise and method_missing mark and no library throw site did:
+  C# code may keep an exception and hand it to Ruby later (`Encoding::Converter#last_error`, MiniSsl, Yajl, MessagePack, Fiddle,
+  OpenSSL callbacks, the C API, a thread's pending exception), so the default stays as it is. Now marked
+  (`RubyExceptionData.Unkept`, `IR_UNKEPT_LIB=0` for the old code): every error a call rule throws (`MetaObjectBuilder`'s
+  `SetError`/`SetArityError`, all of them a factory's new exception thrown at once: arity, NoMethodError, private and protected
+  calls, conversions, allocators), and the throw sites of `Array#fetch`'s IndexError, `String`'s index errors (five),
+  `MutableString`'s FrozenError (two) and `Protocols`' coercion TypeError (five) - each throws what it has just made. Per
+  rescued raise (`craise.rb`, best of five of 50,000, us, off/on; CRuby): `[].fetch(1)` 28.8/4.8 (1.2), `S[10, 1] = "x"`
+  27.5/5.5 (1.2), a wrong argument count 26.8/4.8 (7.4), `1 + nil` 26.3/4.9 (1.6), a frozen String's `<<` 27.6/5.2 (1.8);
+  unchanged: `{}.fetch` 5.3, `Integer("zz")` 4.8, `nil.foo` 4.6, `raise` 5.9, `1 / 0` 28.1/28.6 (the CLR's own
+  DivideByZeroException: no throw site to mark). Census: no method changed (runtime only). Checked: `Util/unkept-matrix.rb`
+  (new: each marked kind raised one and three frames deep and through a block, rescued and dropped, rescued with `=> e`, kept
+  and read after its frame returned, read through `$!` in an ensure, re-raised bare, two hundred dropped and then one read)
+  with CRuby's output, the switch on and off, with and without the JIT (CRuby 4.0 leaves `String#<<` out of a frozen error's
+  backtrace and IronRuby shows it, with or without this change: the matrix leaves that frame out); caller, errinfo, jit-raise,
+  jit-rescue, raise, rescue-light, set-backtrace and thread-backtrace in the six modes and with the switch off: PASS, 49 same;
+  ruby/spec core/exception, core/array/fetch, core/string/element_set and append, core/kernel/raise, core/integer/plus,
+  language/rescue and ensure: 516 examples, no failure on either build; ruby/spec language in full: 2935 examples, the one
+  known error. IronRuby.Tests in full on Debug: PASSED.
 
 - **perf/ignoredblock (round thirty-seven, 2026-11-29) - a literal block given to a method whose typed body ignored it is
   left reusable (gap 13)** - allocation, not time; gated 2026-11-29 (round 12's gate entry). `nb { }` to `def nb; 1; end` never parked: the parked slot's

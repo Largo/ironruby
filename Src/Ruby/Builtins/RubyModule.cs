@@ -950,7 +950,7 @@ namespace IronRuby.Builtins {
 
         public void InitializeModuleCopy(RubyModule/*!*/ module) {
             if (_context.IsObjectFrozen(this)) {
-                throw RubyExceptions.CreateObjectFrozenError(_context, this);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(_context, this));
             }
 
             using (Context.ClassHierarchyLocker()) {
@@ -1010,9 +1010,9 @@ namespace IronRuby.Builtins {
                 //   `class FrozenC; end`  => "can't modify frozen Class: FrozenC"
                 var cls = this as RubyClass;
                 if (cls != null && cls.IsSingletonClass) {
-                    throw RubyExceptions.CreateObjectFrozenError(_context, cls.SingletonClassOf);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(_context, cls.SingletonClassOf));
                 }
-                throw RubyExceptions.CreateObjectFrozenError(_context, this);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(_context, this));
             }
         }
 

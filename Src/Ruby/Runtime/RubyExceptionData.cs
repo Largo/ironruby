@@ -80,6 +80,14 @@ namespace IronRuby.Runtime {
         /// have kept (<see cref="RaisedUnkept"/>): its catch-site walk may then wait for it to be exposed, as that of an
         /// exception Kernel#raise made does. Only for a throw site that keeps no reference to the exception.
         /// </summary>
+        /// <summary>IR_UNKEPT_LIB=0: a rule's error and the throw sites marked in perf/unkept are walked for at once, as before.</summary>
+        public static readonly bool UnkeptLibraryErrors = Environment.GetEnvironmentVariable("IR_UNKEPT_LIB") != "0";
+
+        /// <summary>MarkUnkept for a throw site of a library method, under <see cref="UnkeptLibraryErrors"/>.</summary>
+        public static Exception/*!*/ Unkept(Exception/*!*/ exception) {
+            return UnkeptLibraryErrors ? MarkUnkept(exception) : exception;
+        }
+
         public static Exception/*!*/ MarkUnkept(Exception/*!*/ exception) {
             GetInstance(exception).RaisedUnkept = true;
             return exception;

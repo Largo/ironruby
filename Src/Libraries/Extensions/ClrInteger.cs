@@ -759,6 +759,10 @@ namespace IronRuby.Builtins {
         /// </remarks>
         [RubyMethod("/"), RubyMethod("div")]
         public static object/*!*/ Divide(int self, int other) {
+            if (other == 0) {
+                // thrown here rather than by the CLR's division, as one nothing can have kept (perf/unkept)
+                throw RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
+            }
             if (self == Int32.MinValue && other == -1) {
                 return MinusMinValue();
             }
@@ -839,7 +843,7 @@ namespace IronRuby.Builtins {
                 throw new FloatDomainError(other > 0 ? "Infinity" : "-Infinity");
             }
             if (other == 0.0) {
-                throw new DivideByZeroException("divided by 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
             }
             // other = mantissa * 2**exponent, the mantissa an integer of at most 53 bits
             long bits = BitConverter.DoubleToInt64Bits(other);
@@ -880,6 +884,9 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("%"), RubyMethod("modulo")]
         public static int Modulo(int self, int other) {
+            if (other == 0) {
+                throw RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
+            }
             return MathUtils.FloorRemainder(self, other);
         }
 
@@ -888,7 +895,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("%"), RubyMethod("modulo")]
         public static double Modulo(int self, double other) {
             if (other == 0.0) {
-                throw new DivideByZeroException("divided by 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
             }
             return ClrFloat.Modulo((double)self, other);
         }
