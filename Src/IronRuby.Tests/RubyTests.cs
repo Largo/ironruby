@@ -1341,6 +1341,7 @@ namespace IronRuby.Tests {
                 ErrorMessages_Ruby40,
                 MethodAliasExpression,
                 AliasUndefWithQuotedSymbols,
+                Alias_SuperForwarderWithoutTarget1,
                 BasicObject1,
                 BasicObject2,
                 ClassDuplication1,
