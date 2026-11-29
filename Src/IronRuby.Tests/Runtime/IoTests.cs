@@ -1231,5 +1231,28 @@ IO::Buffer::MaskError: Mask overlaps source buffer!
 IO::Buffer::AccessError: Buffer is not writable!
 ");
         }
+
+        /// <summary>
+        /// An escaped character in a bracket expression is that character: "[a\-c]" is 'a', '-' and 'c', not the range
+        /// a-c, and an escaped '!' does not negate (CRuby's TestFnmatch#test_escape).
+        /// </summary>
+        public void File_FnmatchEscapedInBracket1() {
+            TestOutput(@"
+p File.fnmatch('[a\-c]', '-'), File.fnmatch('[a\-c]', 'a'), File.fnmatch('[a\-c]', 'c'), File.fnmatch('[a\-c]', 'b')
+p File.fnmatch('[a-c]', 'b'), File.fnmatch('[\!a]', '!'), File.fnmatch('[\!a]', 'b'), File.fnmatch('[!a]', 'b')
+p File.fnmatch('[a\-c]', '-', File::FNM_NOESCAPE), File.fnmatch('[a\-c]', 'b', File::FNM_NOESCAPE)
+", @"
+true
+true
+true
+false
+true
+true
+false
+true
+false
+true
+");
+        }
     }
 }
