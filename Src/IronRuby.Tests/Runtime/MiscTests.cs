@@ -10953,5 +10953,38 @@ p (1..3).max { |a, b| b <=> a }
 1
 ");
         }
+
+        /// <summary>
+        /// A pattern in parentheses is the pattern it groups - an alternation, an array or hash pattern, a value - wherever
+        /// patterns go (CRuby's TestSyntax#test_syntax_sample parses sample/prism/find_calls.rb, which groups an alternation).
+        /// </summary>
+        public void Pattern_Parenthesized1() {
+            TestOutput(@"
+require 'ruby4'
+def t(x)
+  case x
+  in (Integer | Float) then :num
+  in ([a, (String | Symbol) => b]) then [:pair, a, b]
+  in {k: (1 | 2) => v} then [:k, v]
+  in (1..) then :never
+  in (nil) then :nil
+  else :other
+  end
+end
+p t(1), t(2.5), t([1, ""x""]), t([1, :y]), t([1, 2]), t({k: 2}), t({k: 3}), t(nil)
+r = ({a: [1]} in {a: [(Integer | String)]})
+p r
+", @"
+:num
+:num
+[:pair, 1, ""x""]
+[:pair, 1, :y]
+:other
+[:k, 2]
+:other
+:nil
+true
+");
+        }
     }
 }

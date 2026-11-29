@@ -3619,6 +3619,9 @@ namespace IronRuby.Prism {
                     return HashPattern(hashPattern, subject, span);
                 case Pm.FindPatternNode findPattern:
                     return FindPattern(findPattern, subject, span);
+                // `in (Integer | String)`, `in ([a])`: prism keeps the grouping, whose body is the pattern itself
+                case Pm.ParenthesesNode group when group.Body != null && !(group.Body is Pm.StatementsNode):
+                    return PatternTest(group.Body, subject, span);
                 default:
                     return ValuePattern(Expr(pattern), subject, span); // value pattern
             }
