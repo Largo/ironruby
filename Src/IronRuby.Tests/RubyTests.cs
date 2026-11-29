@@ -1049,6 +1049,7 @@ namespace IronRuby.Tests {
                 AtExit_ErrinfoAfterExit1,
                 String_LinesWideBrokenSeparator1,
                 String_ChilledWarningChangesReceiver1,
+                Process_SetrlimitValueName1,
                 IoConsole_WinsizeOffTerminal1,
                 Ripper_Filter1,
                 Require_ExtensionByLibraryName1,

@@ -9451,6 +9451,20 @@ module Process
     # __setrlimit__ takes it as a signed long and reinterprets the bits, so anything above
     # 2**63-1 has to be folded into the negative half first or the conversion overflows.
     def __rlimit_value__(value)
+      # rlimit_resource_value: a Symbol, or a String (or what #to_str makes one), names one of
+      # the RLIM_ constants without the prefix; anything else is a number
+      name = if value.is_a?(::Symbol)
+        value.to_s
+      elsif value.is_a?(::String) || (!value.is_a?(::Integer) && value.respond_to?(:to_str) && (value = value.to_str).is_a?(::String))
+        ::Kernel.raise(::ArgumentError, "string contains null byte") if value.include?("\0")
+        value
+      end
+      if name
+        unless %w[INFINITY SAVED_MAX SAVED_CUR].include?(name) && const_defined?("RLIM_#{name}")
+          ::Kernel.raise(::ArgumentError, "invalid resource value: #{value}")
+        end
+        value = const_get("RLIM_#{name}")
+      end
       unless value.is_a?(Integer)
         unless value.respond_to?(:to_int)
           raise TypeError, "no implicit conversion of #{value.class} into Integer"

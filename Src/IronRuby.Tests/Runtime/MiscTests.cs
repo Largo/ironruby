@@ -10343,5 +10343,38 @@ $log
             }
             Assert(log.Count == 2 && log[0].ToString() == "2:exit" && log[1].ToString() == "1:exit");
         }
+
+        /// <summary>
+        /// Process.setrlimit takes a limit as MRI's rlimit_resource_value does: a Symbol or String names one of the RLIM_
+        /// constants without its prefix (INFINITY, SAVED_MAX, SAVED_CUR), anything else is an ArgumentError naming it (CRuby's
+        /// TestProcess#test_rlimit_value).
+        /// </summary>
+        public void Process_SetrlimitValueName1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+def t; yield; rescue ArgumentError, TypeError => e; p [e.class, e.message]; end
+t { Process.setrlimit(:CORE, :FOO) }
+t { Process.setrlimit(:CORE, ""BAR"") }
+t { Process.setrlimit(:CORE, ""INFINITY\0"") }
+o = Object.new
+def o.to_str = ""NOPE""
+t { Process.setrlimit(:CORE, 0, o) }
+t { Process.setrlimit(:CORE, 1.5, :x) }
+cur, max = Process.getrlimit(:CORE)
+p Process.setrlimit(:CORE, cur, max == Process::RLIM_INFINITY ? :INFINITY : max)
+p Process.getrlimit(:CORE) == [cur, max]
+", @"
+[ArgumentError, ""invalid resource value: FOO""]
+[ArgumentError, ""invalid resource value: BAR""]
+[ArgumentError, ""string contains null byte""]
+[ArgumentError, ""invalid resource value: NOPE""]
+[ArgumentError, ""invalid resource value: x""]
+nil
+true
+");
+        }
     }
 }
