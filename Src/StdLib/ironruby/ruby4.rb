@@ -3620,7 +3620,9 @@ module Kernel
       end
 
       # rb_warning_warn_arity: an override that takes exactly one argument gets no keywords.
-      if ::Warning.method(:warn).arity == 1
+      # With Warning#warn undefined MRI's call is what fails, with a NoMethodError, so the
+      # arity is only asked of a method that is there.
+      if ::Warning.respond_to?(:warn, true) && ::Warning.method(:warn).arity == 1
         ::Warning.warn(text)
       else
         ::Warning.warn(text, category: category)

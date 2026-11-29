@@ -10145,5 +10145,24 @@ p ""a\0b\e あ"".dump.undump == ""a\0b\e あ""
 true
 ");
         }
+
+        /// <summary>
+        /// With Warning#warn undefined, Kernel#warn fails as MRI's call to it does, with NoMethodError, rather than a
+        /// NameError from asking for the method first (CRuby's TestException#test_undef_Warning_warn).
+        /// </summary>
+        public void Warning_UndefinedWarn1() {
+            TestOutput(@"
+require 'ruby4'
+Warning.undef_method(:warn)
+begin
+  warn ""x""
+rescue NoMethodError => e
+  p e.class, e.message
+end
+", @"
+NoMethodError
+""undefined method 'warn' for module Warning""
+");
+        }
     }
 }
