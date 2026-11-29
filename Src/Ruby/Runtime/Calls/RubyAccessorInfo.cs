@@ -42,6 +42,19 @@ namespace IronRuby.Runtime.Calls {
         }
 
         /// <summary>
+        /// Where the attr_reader, attr_writer or attr_accessor that made it was called, which is its Method#source_location
+        /// in MRI; null for one made otherwise (a Data or Struct member's reader).
+        /// </summary>
+        public string SourcePath { get; set; }
+        public int SourceLine { get; set; }
+
+        protected RubyAttributeAccessorInfo/*!*/ WithLocationOf(RubyAttributeAccessorInfo/*!*/ original) {
+            SourcePath = original.SourcePath;
+            SourceLine = original.SourceLine;
+            return this;
+        }
+
+        /// <summary>
         /// `alias` copies the info, so an aliased attribute accessor is a different object
         /// reading or writing the same instance variable - and Method#== has to see the two
         /// as the one method, which is what `Complex.instance_method(:imag) ==
@@ -114,7 +127,7 @@ namespace IronRuby.Runtime.Calls {
         }
 
         protected internal override RubyMemberInfo/*!*/ Copy(RubyMemberFlags flags, RubyModule/*!*/ module) {
-            return new RubyAttributeReaderInfo(flags, module, InstanceVariableName);
+            return new RubyAttributeReaderInfo(flags, module, InstanceVariableName).WithLocationOf(this);
         }
 
         public override RubyMemberInfo TrySelectOverload(Type/*!*/[]/*!*/ parameterTypes) {
@@ -158,7 +171,7 @@ namespace IronRuby.Runtime.Calls {
         }
 
         protected internal override RubyMemberInfo/*!*/ Copy(RubyMemberFlags flags, RubyModule/*!*/ module) {
-            return new RubyAttributeWriterInfo(flags, module, InstanceVariableName);
+            return new RubyAttributeWriterInfo(flags, module, InstanceVariableName).WithLocationOf(this);
         }
 
         // the value to assign: Method#arity 1, #parameters [[:req]]

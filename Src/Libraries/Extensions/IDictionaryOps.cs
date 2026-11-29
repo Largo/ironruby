@@ -127,6 +127,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("[]")]
+        [RubyStackTraceOperator]
         public static object GetElement(RubyContext/*!*/ context, IDictionary<object, object>/*!*/ self, object key) {
             object result;
             if (!self.TryGetValue(CustomStringDictionary.NullToObj(key), out result)) {
@@ -137,16 +138,33 @@ namespace IronRuby.Builtins {
 
         // The Hash overload exists for the frozen check: Hash's indexer does not make it (see Hash).
         [RubyMethod("[]=")]
-        [RubyMethod("store")]
+        [RubyStackTraceOperator]
         public static object SetElement(RubyContext/*!*/ context, Hash/*!*/ self, object key, object value) {
             self.RequireNotFrozen();
             return RubyUtils.SetHashElement(context, self, key, value);
         }
 
         [RubyMethod("[]=")]
-        [RubyMethod("store")]
+        [RubyStackTraceOperator]
         public static object SetElement(RubyContext/*!*/ context, IDictionary<object, object>/*!*/ self, object key, object value) {
             return RubyUtils.SetHashElement(context, self, key, value);
+        }
+
+        // #store: #[]='s, in a frame of its own, as MRI's Hash#store has one where Hash#[]= has none
+        // (RubyStackTraceOperatorAttribute). Not inlined, which would leave the frame of #[]= in its place.
+
+        [RubyMethod("store")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("SetElement")]
+        public static object Store(RubyContext/*!*/ context, Hash/*!*/ self, object key, object value) {
+            return SetElement(context, self, key, value);
+        }
+
+        [RubyMethod("store")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("SetElement")]
+        public static object Store(RubyContext/*!*/ context, IDictionary<object, object>/*!*/ self, object key, object value) {
+            return SetElement(context, self, key, value);
         }
 
         // The Hash overload exists for the frozen check: Hash.Clear does not make it (see Hash).

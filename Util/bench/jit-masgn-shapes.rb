@@ -1,6 +1,7 @@
 # What a multiple assignment costs in a method the method JIT can take (JitCompiler.EmitParallelAssignment): ns per
 # call of the method, the caller a `while' loop. swap `x, y = y, x', three `a, b, c = x, x + 1, x * 2', ivars
-# `@a, @b = x, y', value the expression's Array used; seq `a = x; b = x + 1' is the control (taken already).
+# `@a, @b = x, y', value the expression's Array used; seq `a = x; b = x + 1' is the control (taken already);
+# destructure `a, b = pair' of an Array (JitCompiler.EmitDestructuringAssignment), into locals and into ivars.
 #
 #   ruby Util/perf/ab.rb -r 6 Util/bench/jit-masgn-shapes.rb "base=env IR_CONFIG=Release ../ironruby/ir.sh" \
 #        "new=env IR_CONFIG=Release ./ir.sh"
@@ -30,6 +31,14 @@ class MaShapes
     b = x + 1
     a + b
   end
+  def destructure(pair)
+    a, b = pair
+    b.nil? ? a : b
+  end
+  def destructure_ivars(pair)
+    @a, @b = pair
+    @b
+  end
 end
 
 def cpu; File.read("/proc/thread-self/schedstat").to_i / 1e9; end
@@ -54,3 +63,6 @@ t("three", N) { |n| i = 0; r = 0; while i < n; r += s.three(i); i += 1; end; r }
 t("ivars", N) { |n| i = 0; r = 0; while i < n; r += s.ivars(i, 2); i += 1; end; r }
 t("value", N) { |n| i = 0; r = 0; while i < n; r += s.value(i); i += 1; end; r }
 t("seq", N)   { |n| i = 0; r = 0; while i < n; r += s.seq(i); i += 1; end; r }
+PAIR = [1, 2]
+t("destructure", N)       { |n| i = 0; r = 0; while i < n; r += s.destructure(PAIR); i += 1; end; r }
+t("destructure_ivars", N) { |n| i = 0; r = 0; while i < n; r += s.destructure_ivars(PAIR); i += 1; end; r }

@@ -1746,6 +1746,70 @@ Encoding.default_external = Encoding::UTF_8
         }
 
         /// <summary>
+        /// Array#drop, #one? and #freeze, Hash#freeze and String#freeze and #hash are defined on the class, as in MRI,
+        /// rather than inherited from Enumerable or Kernel: #owner says so; they behave as before.
+        /// </summary>
+        public void Methods_OwnedByClass1() {
+            TestOutput(@"
+require 'ruby4'
+p [[Array, :drop], [Array, :one?], [Array, :freeze], [Hash, :freeze], [String, :freeze], [String, :hash]].map { |c, m| c.instance_method(m).owner }
+p [1, 2, 3].drop(1), [1].one?, [1, 2].one?(Integer), ([1].drop(-1) rescue $!.message)
+class S < String; end
+s = ""ab""
+p s.hash == ""ab"".hash, S.new(""ab"").hash == ""ab"".hash, s.freeze.frozen?, [1].freeze.frozen?, {}.freeze.frozen?, S.new(""x"").freeze.frozen?
+", @"
+[Array, Array, Array, Hash, String, String]
+[2, 3]
+true
+false
+""attempt to drop negative size""
+true
+true
+true
+true
+true
+true
+");
+        }
+
+        /// <summary>
+        /// A method an IronRuby library file defines where CRuby defines it in an internal file is located there, as a
+        /// prelude method is: Pathname's, in &lt;internal:pathname_builtin&gt;.
+        /// </summary>
+        public void Method_SourceLocationInLibraryFile1() {
+            TestOutput(@"
+require 'ruby4'; require 'pathname'
+p Pathname.instance_method(:+).source_location, Pathname.instance_method(:children).source_location, Pathname.method(:pwd).source_location
+", @"
+[""<internal:pathname_builtin>"", 665]
+[""<internal:pathname_builtin>"", 758]
+[""<internal:pathname_builtin>"", 1120]
+");
+        }
+
+        /// <summary>
+        /// An attribute accessor is located where attr_reader, attr_writer or attr_accessor was called, as in MRI (a Struct
+        /// member's reader has no location), and in a library file standing in for an internal one of CRuby's, there.
+        /// </summary>
+        public void Method_SourceLocationOfAttributes1() {
+            TestOutput(@"
+require 'ruby4'; class A
+  attr_reader :x
+  attr_accessor :y
+end
+p A.instance_method(:x).source_location[1], A.instance_method(:y=).source_location[1], A.instance_method(:y).source_location[1], Struct.new(:a).instance_method(:a).source_location
+require 'pathname'
+p Pathname.instance_method(:path).source_location
+", @"
+3
+4
+4
+nil
+[""<internal:pathname_builtin>"", 205]
+");
+        }
+
+        /// <summary>
         /// Method#inspect shows the parameter list for library methods and attribute accessors
         /// too, as MRI does ("_" for a required parameter with no name); a rule-generator method
         /// such as Class#new takes any arguments and says so in its arity.
@@ -1987,6 +2051,62 @@ r = nil; 3000.times { r = [c.am, c.am3] }; p r
 :am
 [:dm2, :am3]
 [:am, [:dm2, :am3]]
+");
+        }
+
+        /// <summary>
+        /// __method__ in a class body is nil, even in a class opened by an eval in a method or a class << self in a method
+        /// body; a block keeps its method (CRuby's TestMethod#test_callee).
+        /// </summary>
+        public void CurrentMethod_ClassBody1() {
+            TestOutput(@"
+def m1
+  eval(""class TestCallee; __method__; end"")
+end
+def m2
+  class << self; __method__; end
+end
+def m3
+  eval(""class TestCallee; [1].map { __method__ }; end"")
+end
+def m4
+  String.class_eval { __method__ }
+end
+p m1, m2, m3, m4
+", @"
+nil
+nil
+[nil]
+:m4
+");
+        }
+
+        /// <summary>
+        /// The methods attr_reader, attr_writer and attr_accessor make are located where that was called, an alias
+        /// of one too (CRuby's TestProc#test_attr_source_location).
+        /// </summary>
+        public void AttrAccessor_SourceLocation1() {
+            TestOutput(@"
+base = __LINE__
+class Foo
+  attr_reader :r
+  attr_writer :w
+  attr_accessor :a
+end
+p Foo.instance_method(:r).source_location[1] - base, Foo.instance_method(:w=).source_location[1] - base
+p Foo.instance_method(:a).source_location[1] - base, Foo.instance_method(:a=).source_location[1] - base
+p Foo.new.method(:r).source_location[0] == __FILE__
+class Foo
+  alias rr r
+end
+p Foo.instance_method(:rr).source_location[1] - base
+", @"
+2
+3
+4
+4
+true
+2
 ");
         }
     }

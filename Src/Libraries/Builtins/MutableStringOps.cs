@@ -78,6 +78,19 @@ namespace IronRuby.Builtins {
             return MutableString.CreateBinary(value);
         }
 
+        // MRI defines #freeze and #hash on String itself (#owner, instance_methods(false), super), with Kernel's behaviour; a C#
+        // method rather than a copy of Kernel's, which a call cannot bind as quickly.
+        [RubyMethod("freeze")]
+        public static MutableString/*!*/ Freeze(RubyContext/*!*/ context, MutableString/*!*/ self) {
+            KernelOps.Freeze(context, self);
+            return self;
+        }
+
+        [RubyMethod("hash")]
+        public static int GetHashCode(MutableString/*!*/ self) {
+            return self.GetHashCode();
+        }
+
         #region Helpers
 
         // Ruby indexes a String by character, the CLR by UTF-16 code unit, and the two differ for
@@ -806,13 +819,37 @@ namespace IronRuby.Builtins {
 
         // encoding aware
         [RubyMethod("<<")]
-        [RubyMethod("concat")]
+        [RubyStackTraceOperator]
         public static MutableString/*!*/ Append(MutableString/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ other) {
+            // the encodings are resolved after the chilled warning, whose Warning.warn may change the
+            // receiver - and the argument, when it is the receiver (rb_str_buf_append)
+            self.ReportChilledMutation();
             return self.Append(other);
         }
 
-        [RubyMethod("<<")]
+        // #concat of one value: #<<'s, in a frame of its own, as MRI's String#concat has one where String#<< has none
+        // (RubyStackTraceOperatorAttribute). Not inlined, which would leave the frame of #<< in its place.
+
         [RubyMethod("concat")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static MutableString/*!*/ Concat(MutableString/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ other) {
+            return Append(self, other);
+        }
+
+        [RubyMethod("concat")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static MutableString/*!*/ Concat(MutableString/*!*/ self, int c) {
+            return Append(self, c);
+        }
+
+        [RubyMethod("concat")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static MutableString/*!*/ Concat(MutableString/*!*/ self, [NotNull]BigInteger/*!*/ c) {
+            return Append(self, c);
+        }
+
+        [RubyMethod("<<")]
+        [RubyStackTraceOperator]
         public static MutableString/*!*/ Append(MutableString/*!*/ self, int c) {
             if (c < 0) {
                 // MRI's rb_str_concat checks the receiver first: a frozen string raises FrozenError whatever it is given
@@ -851,7 +888,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("<<")]
-        [RubyMethod("concat")]
+        [RubyStackTraceOperator]
         public static MutableString/*!*/ Append(MutableString/*!*/ self, [NotNull]BigInteger/*!*/ c) {
             self.RequireNotFrozen();
 
@@ -874,6 +911,7 @@ namespace IronRuby.Builtins {
         /// where the binder's conversion of a [DefaultProtocol] parameter would raise the TypeError first.
         /// </summary>
         [RubyMethod("<<")]
+        [RubyStackTraceOperator]
         public static MutableString/*!*/ Append(ConversionStorage<MutableString>/*!*/ stringCast, MutableString/*!*/ self, object other) {
             self.RequireNotFrozen();
             return self.Append(Protocols.CastToString(stringCast, other));
@@ -1449,7 +1487,9 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("setbyte")]
         public static object SetByte(MutableString/*!*/ self, [DefaultProtocol]int index, [DefaultProtocol]int value) {
+            // the length is read after the chilled warning, whose Warning.warn may change it (rb_str_setbyte)
             self.RequireNotFrozen();
+            self.ReportChilledMutation();
             int count = self.GetByteCount();
             int at = index < 0 ? index + count : index;
             if (at < 0 || at >= count) {
@@ -1562,6 +1602,17 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>Replaces the CLR range [start, start + count) with value.</summary>
+        // str[/re/] = obj: obj#to_str runs after the match, and can shorten the string the match
+        // was made in. MRI's rb_str_subpat_set checks the matched range against the string's
+        // length once the conversion is done and raises "string modified" rather than splice
+        // past the end.
+        private static MutableString/*!*/ ReplaceMatchedRange(MutableString/*!*/ self, int start, int count, MutableString/*!*/ value) {
+            if (start + count > self.Length) {
+                throw RubyExceptions.CreateRuntimeError("string modified");
+            }
+            return ReplaceClrRange(self, start, count, value);
+        }
+
         private static MutableString/*!*/ ReplaceClrRange(MutableString/*!*/ self, int start, int count, MutableString/*!*/ value) {
             self.Replace(start, count, value);
             return value;
@@ -1660,7 +1711,7 @@ namespace IronRuby.Builtins {
             }
 
             var replacement = value as MutableString ?? Protocols.CastToString(stringCast, value);
-            return ReplaceClrRange(self, match.GetNamedGroupStart(groupName), match.GetNamedGroupLength(groupName), replacement);
+            return ReplaceMatchedRange(self, match.GetNamedGroupStart(groupName), match.GetNamedGroupLength(groupName), replacement);
         }
 
         // The match of str[/re/] = s is a match like any other: it sets $~ (and its failure too).
@@ -1695,7 +1746,7 @@ namespace IronRuby.Builtins {
 
             var replacement = value as MutableString ?? Protocols.CastToString(stringCast, value);
 
-            return ReplaceClrRange(self, match.GetGroupStart(groupIndex), match.GetGroupLength(groupIndex), replacement);
+            return ReplaceMatchedRange(self, match.GetGroupStart(groupIndex), match.GetGroupLength(groupIndex), replacement);
         }
 
         #endregion
@@ -1891,6 +1942,15 @@ namespace IronRuby.Builtins {
         [RubyMethod("+@")]
         public static MutableString/*!*/ Unchill(MutableString/*!*/ self) {
             return (self.IsFrozen || self.IsChilled) ? self.Clone() : self;
+        }
+
+        /// <summary>
+        /// MRI's str_modifiable, for the prelude's String methods (#prepend, #delete_prefix!, #delete_suffix!): a frozen
+        /// String refuses, and a chilled one warns, before the method looks at its arguments.
+        /// </summary>
+        [RubyMethod("__ir_require_unfrozen__", RubyMethodAttributes.PrivateInstance)]
+        public static void RequireUnfrozen(MutableString/*!*/ self) {
+            self.RequireNotFrozen();
         }
 
         // String#-@ (ruby4.rb) interns a bare String here: MRI's fstring table is the one that
@@ -2855,6 +2915,12 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("__ir_lines__", RubyMethodAttributes.PrivateInstance)]
         public static RubyArray/*!*/ GetLines(MutableString/*!*/ self, [NotNull]MutableString/*!*/ separator, bool chompNewline) {
+            int codePage = self.Encoding.CodePage;
+            if (!separator.IsEmpty && (codePage == RubyEncoding.CodePageUTF16LE || codePage == RubyEncoding.CodePageUTF16BE ||
+                codePage == RubyEncoding.CodePageUTF32LE || codePage == RubyEncoding.CodePageUTF32BE)) {
+                return GetWideLines(self, separator, codePage);
+            }
+
             var result = new RubyArray();
             int start = 0;
             // Length counts in the representation the receiver is held in, and the search switches a
@@ -2875,6 +2941,108 @@ namespace IronRuby.Builtins {
                 start = end;
             }
             return result;
+        }
+
+        /// <summary>
+        /// The lines of a UTF-16 or UTF-32 string, split the way MRI's rb_str_enumerate_lines splits them, in
+        /// bytes: rb_memsearch looks for the separator a character's width at a time from the start of the
+        /// line (a one-byte separator at any byte), and a hit that is not at a character's head moves the
+        /// start of the line to the next head (rb_enc_right_char_head) - past the end of the string for a
+        /// broken UTF-32 tail, which leaves nothing more. A separator that is itself a broken character
+        /// ("B" in UTF-32LE) finds such hits; any other one finds the same lines a character search does.
+        /// </summary>
+        private static RubyArray/*!*/ GetWideLines(MutableString/*!*/ self, MutableString/*!*/ separator, int codePage) {
+            byte[] bytes = self.ToByteArray();
+            byte[] sep = separator.ToByteArray();
+            int unit = (codePage == RubyEncoding.CodePageUTF32LE || codePage == RubyEncoding.CodePageUTF32BE) ? 4 : 2;
+            var result = new RubyArray();
+            int start = 0;
+            while (start < bytes.Length) {
+                int hit = WideMemsearch(bytes, start, sep, unit);
+                if (hit < 0) {
+                    break;
+                }
+                int adjusted = WideRightCharHead(bytes, start, hit, codePage);
+                if (adjusted != hit) {
+                    start = adjusted;
+                    continue;
+                }
+                int end = hit + sep.Length;
+                result.Add(self.CreateDerived(bytes.AsSpan(start, end - start).ToArray(), end - start));
+                start = end;
+            }
+            if (start < bytes.Length) {
+                result.Add(self.CreateDerived(bytes.AsSpan(start).ToArray(), bytes.Length - start));
+            }
+            return result;
+        }
+
+        // rb_memsearch for an encoding whose characters are at least 2 or 4 bytes long
+        private static int WideMemsearch(byte[]/*!*/ y, int start, byte[]/*!*/ x, int unit) {
+            int n = y.Length - start, m = x.Length;
+            if (m > n) {
+                return -1;
+            }
+            if (m == n) {
+                return y.AsSpan(start).SequenceEqual(x) ? start : -1;
+            }
+            if (m == 1) {
+                return Array.IndexOf(y, x[0], start);
+            }
+            for (int p = start; p + m <= y.Length; p += unit) {
+                if (y.AsSpan(p, m).SequenceEqual(x)) {
+                    return p;
+                }
+            }
+            return -1;
+        }
+
+        // onigenc_get_right_adjust_char_head with UTF-16's and UTF-32's left_adjust_char_head and enclen
+        private static int WideRightCharHead(byte[]/*!*/ s, int start, int p, int codePage) {
+            if (p <= start) {
+                return p;
+            }
+            int end = s.Length;
+            int q = p;
+            if (codePage == RubyEncoding.CodePageUTF32LE || codePage == RubyEncoding.CodePageUTF32BE) {
+                q -= (q - start) % 4;
+                // a fixed-width encoding's enclen is the width, whatever is left
+                return (q < p) ? q + 4 : q;
+            }
+            bool le = codePage == RubyEncoding.CodePageUTF16LE;
+            if ((q - start) % 2 == 1) {
+                q--;
+            }
+            int low = le ? q + 1 : q;
+            if (low < end && (s[low] & 0xfc) == 0xdc && q > start + 1) {
+                q -= 2;
+            }
+            if (q < p) {
+                q += Utf16CharLength(s, q, end, le);
+            }
+            return q;
+        }
+
+        // onigenc_mbclen for UTF-16: a character's length, what is left of a character cut short, or 1
+        private static int Utf16CharLength(byte[]/*!*/ s, int p, int end, bool le) {
+            int len = end - p;
+            if (len < 2) {
+                return len;
+            }
+            int high = le ? s[p + 1] : s[p];
+            if ((high & 0xf8) != 0xd8) {
+                return 2;
+            }
+            if ((high & 0xfc) == 0xd8) {
+                if (len < 4) {
+                    // UTF-16BE looks at a third byte when it has one
+                    return (le || len == 2 || (s[p + 2] & 0xfc) == 0xdc) ? len : 1;
+                }
+                if ((s[le ? p + 3 : p + 2] & 0xfc) == 0xdc) {
+                    return 4;
+                }
+            }
+            return 1;
         }
 
         /// <summary>

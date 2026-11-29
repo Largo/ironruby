@@ -129,6 +129,9 @@ namespace IronRuby.Builtins {
         /// form); plus an all upper case form whenever the name has a lower case letter. A name that
         /// starts with a digit ("646") makes no constant.
         /// </summary>
+        [RubyConstant("UNICODE_VERSION")]
+        public static readonly MutableString/*!*/ UnicodeVersion = MutableString.CreateAscii(RubyEncoding.UnicodeVersion).Freeze();
+
         [RubyConstant("UTF_8")]
         public static RubyEncoding/*!*/ DefineConstants(RubyModule/*!*/ module) {
             foreach (var name in RubyEncoding.GetAllNames()) {

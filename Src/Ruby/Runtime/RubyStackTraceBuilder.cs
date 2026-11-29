@@ -56,12 +56,18 @@ namespace IronRuby.Runtime {
         // Whether a call site has been seen since the library frame last deferred: it called the method that is still on top
         // as a Ruby method.
         private bool _callSiteSinceLastLibrary;
+        // The library frame last deferred is a method MRI runs inside its caller's frame when called as an operator
+        // (RubyStackTraceOperatorAttribute), and no hidden library method (Kernel#send) has been seen since: if the next
+        // frame is the caller's own, the call was Ruby code's, and the frame is dropped (DropOperatorFrame).
+        private bool _operatorFrameLast;
         private readonly RubyContext/*!*/ _context;
         // The number of frames of the trace up to and including the outermost one that is not a host's CLR frame, reported or
         // skipped (see RubyTrace); -1 while there is none.
         private int _rubyFrameEnd = -1;
         // The frame TryGetStackFrameInfo has just read is a CLR method of no Ruby library (a "visible CLR frame").
         private bool _isClrFrame;
+        // ... is a library method marked RubyStackTraceOperator, or one marked RubyStackTraceHidden.
+        private bool _isOperatorFrame, _isHiddenFrame;
         // TracePoint's c_call location needs the frame that really made the call, which inside a
         // core method written in Ruby is that method's own, not its caller's.
         private bool _keepInternalFrames;
@@ -164,7 +170,7 @@ namespace IronRuby.Runtime {
                 }
                 foreach (var deferred in _deferredMethodNames) {
                     if (skipFrames == 0) {
-                        _trace.Add(CreateFrame(FormatFrame(file, line, deferred)));
+                        _trace.Add(CreateFrame(file, line, deferred));
                     } else {
                         skipFrames--;
                         skippedAny = true;
@@ -172,7 +178,7 @@ namespace IronRuby.Runtime {
                 }
                 _deferredMethodNames.Clear();
                 if (skipFrames == 0) {
-                    _trace.Add(CreateFrame(FormatFrame(file, line, methodName)));
+                    _trace.Add(CreateFrame(file, line, methodName));
                 } else {
                     skipFrames--;
                     skippedAny = true;
@@ -471,11 +477,11 @@ namespace IronRuby.Runtime {
                 }
 
                 foreach (var deferred in _deferredMethodNames) {
-                    _trace.Add(CreateFrame(FormatFrame(file, line, deferred)));
+                    _trace.Add(CreateFrame(file, line, deferred));
                 }
                 _deferredMethodNames.Clear();
 
-                _trace.Add(CreateFrame(FormatFrame(file, line, methodName)));
+                _trace.Add(CreateFrame(file, line, methodName));
             }
         }
 
@@ -496,6 +502,26 @@ namespace IronRuby.Runtime {
         // error report raised "invalid byte sequence in US-ASCII".
         private MutableString/*!*/ CreateFrame(string/*!*/ frame) {
             return RubyContext.TryEncodeRawAsciiPath(frame, _encoding) ?? MutableString.Create(frame, _encoding);
+        }
+
+        // The path in the path encoding and a label that is not ASCII in UTF-8, as MRI joins them: a method named in UTF-8
+        // gives a UTF-8 frame under LANG=C, where the path encoding is US-ASCII and the frame was the bytes of it all, BINARY.
+        private MutableString/*!*/ CreateFrame(string file, int line, string label) {
+            string frame = FormatFrame(file, line, label);
+            if (label != null && !label.IsAscii() && (file == null || file.IsAscii())) {
+                return MutableString.Create(frame, RubyEncoding.UTF8);
+            }
+            // a frame of an eval is in the encoding of its file name (RubyContext.GetSourcePathEncoding): BINARY for
+            // "(eval at file:line)", the given string's for a name eval was told
+            if (file != null) {
+                string path = file;
+                RubyUtils.DecodeEvalLineOffset(ref path);
+                RubyEncoding encoding = _context.GetSourcePathEncoding(path);
+                if (encoding != _encoding && (frame.IsAscii() || encoding == RubyEncoding.UTF8)) {
+                    return MutableString.Create(frame, encoding);
+                }
+            }
+            return CreateFrame(frame);
         }
 
         private void SetCompiledFrames(Precompiled.PrecompiledFrames.Frame[] frames) {
@@ -743,11 +769,15 @@ namespace IronRuby.Runtime {
                                 _libraryRun++;
                             }
                             _callSiteSinceLastLibrary = false;
+                            _operatorFrameLast = _isOperatorFrame;
                             continue;
                         }
                     } else {
                         if (_libraryRun > 0 && IsCallSiteFrame(frame.GetMethod())) {
                             _callSiteSinceLastLibrary = true;
+                        }
+                        if (_isHiddenFrame) {
+                            _operatorFrameLast = false;
                         }
                         continue;
                     }
@@ -796,9 +826,10 @@ namespace IronRuby.Runtime {
                 return false;
             }
 
+            DropOperatorFrame();
             foreach (var deferred in _deferredMethodNames) {
                 if (skipFrames == 0) {
-                    _trace.Add(CreateFrame(FormatFrame(file, line, deferred)));
+                    _trace.Add(CreateFrame(file, line, deferred));
                 } else {
                     skipFrames--;
                     skippedAny = true;
@@ -810,7 +841,7 @@ namespace IronRuby.Runtime {
             _libraryRun = 0;
 
             if (skipFrames == 0) {
-                _trace.Add(CreateFrame(FormatFrame(file, line, methodName)));
+                _trace.Add(CreateFrame(file, line, methodName));
             } else {
                 skipFrames--;
                 skippedAny = true;
@@ -856,6 +887,7 @@ namespace IronRuby.Runtime {
                 return 0;
             }
             int deferred = _deferredMethodNames.Count;
+            DropOperatorFrame();
             string owner, name;
             SplitLabel(methodName, out owner, out name);
 
@@ -878,6 +910,18 @@ namespace IronRuby.Runtime {
                 _deferredMethodNames.Add(methodName);
             }
             return dropped;
+        }
+
+        /// <summary>
+        /// The library frame last deferred is gone when Ruby code called it as an operator (see RubyStackTraceOperatorAttribute):
+        /// called by a frame of Ruby code, the next one being reported, with nothing but call sites in between. (A receiver of a
+        /// subclass, which MRI calls the method for, is not told apart: `class S &lt; String; end' and S.new.freeze &lt;&lt; "x".)
+        /// </summary>
+        private void DropOperatorFrame() {
+            if (_operatorFrameLast && _libraryRun > 0) {
+                _deferredMethodNames.RemoveAt(_deferredMethodNames.Count - 1);
+            }
+            _operatorFrameLast = false;
         }
 
         // "Enumerable#map" -> ("Enumerable", "map"); "Math.sqrt" -> ("Math", "sqrt"); "foo" -> (null, "foo")
@@ -967,6 +1011,9 @@ namespace IronRuby.Runtime {
         private bool TryGetStackFrameInfo(StackFrame/*!*/ frame, out string/*!*/ methodName, out string/*!*/ fileName, out int line) {
             MethodBase method = frame.GetMethod();
             _isClrFrame = false;
+            _isOperatorFrame = false;
+            // a send the library dispatcher makes itself (LibraryDispatcher's SendCall) is Kernel#send's hidden frame
+            _isHiddenFrame = method.DeclaringType == typeof(Calls.SendCall);
             methodName = method.Name;
 
             fileName = (_needsClrFileInfo) ? GetFileName(frame) : null;
@@ -994,8 +1041,10 @@ namespace IronRuby.Runtime {
             } else {
                 FrameAttributes frameAttributes = GetFrameAttributes(method);
                 if (frameAttributes.Hidden) {
+                    _isHiddenFrame = true;
                     return false;
                 }
+                _isOperatorFrame = frameAttributes.Operator;
                 object[] attrs = frameAttributes.RubyMethods;
                 if (attrs.Length > 0) {
                     // Ruby library method:
@@ -1027,10 +1076,12 @@ namespace IronRuby.Runtime {
         /// <summary>The attributes of a CLR method that decide how its frame is reported.</summary>
         private sealed class FrameAttributes {
             internal readonly bool Hidden;
+            internal readonly bool Operator;
             internal readonly object[]/*!*/ RubyMethods;
 
             internal FrameAttributes(MethodBase/*!*/ method) {
                 Hidden = method.IsDefined(typeof(RubyStackTraceHiddenAttribute), false);
+                Operator = method.IsDefined(typeof(RubyStackTraceOperatorAttribute), false);
                 RubyMethods = Hidden ? new object[0] : method.GetCustomAttributes(typeof(RubyMethodAttribute), false);
             }
         }

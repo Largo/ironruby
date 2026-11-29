@@ -282,11 +282,30 @@ namespace IronRuby.Runtime {
         public int ConstantAccessVersion = 1;
 
         /// <summary>
+        /// The RubyModule.GlobalMethodVersion at which Integer#+ and Rational#+ were last found to be the built-in ones
+        /// (Enumerable#__builtin_exact_plus__?, which Enumerable#sum asks once a call), or -1: one comparison instead of
+        /// two method-table checks, which made #sum of a few values 5% slower.
+        /// </summary>
+        public int BuiltinExactPlusVersion = -1;
+
+        /// <summary>
         /// A constant was set, removed or may resolve differently: the constant caches, the typed bodies
         /// and the outlined loops that folded one find out by ConstantAccessVersion, on their next entry.
         /// </summary>
         internal void ConstantsChanged() {
             ConstantAccessVersion++;
+        }
+
+        /// <summary>
+        /// Moves when a class variable is added to or removed from any module, a module's table is copied, or a mixin
+        /// changes the ancestors a lookup goes through: what a class variable name resolves to (the module that has it)
+        /// can only change with it. The method JIT's class variable sites keep the module they found under it
+        /// (JitRuntime.ClassVariableSite); the value is read from that module on every access.
+        /// </summary>
+        public int ClassVariableVersion = 1;
+
+        internal void ClassVariablesChanged() {
+            System.Threading.Interlocked.Increment(ref ClassVariableVersion);
         }
 
         /// <summary>
@@ -838,9 +857,9 @@ namespace IronRuby.Runtime {
             _itemSeparator = null;
             _mainThread = Thread.CurrentThread;
             
-            // $0 is in the locale's encoding, whatever -K and -E make of the filesystem's (MRI)
+            // $0 is in the locale's encoding, whatever -K and -E make of the filesystem's, and frozen (MRI)
             if (_options.MainFile != null) {
-                CommandLineProgramPath = EncodePath(_options.MainFile, _options.LocaleEncoding);
+                CommandLineProgramPath = EncodePath(_options.MainFile, _options.LocaleEncoding).Freeze();
             }
 
             if (_options.Verbosity <= 0) {
@@ -4413,6 +4432,26 @@ namespace IronRuby.Runtime {
             return TryGetCurrentSourceLocation(false, out path, out line);
         }
 
+        /// <summary>
+        /// The file and line of the innermost Ruby frame, read from the interpreted frames and the compiled frames' records:
+        /// for a library method, where the Ruby code that called it is - precompiled startup-library code included, which
+        /// RubyUtils.TryGetCallerSourceLocation does not answer for.
+        /// </summary>
+        public bool TryGetCallerSourceLocation(out string path, out int line) {
+            // The core prelude's frames are left out of a backtrace, so while it loads the innermost frame is the require
+            // of it (gem_prelude.rb), which is not where its code is; a library file it loads (pathname_builtin.rb) has
+            // frames of its own, which are.
+            if (Loader.IsLoadingCorePrelude) {
+                if (TryGetCurrentSourceLocation(true, out path, out line) && Loader.IsIronRubyLibraryFile(path)) {
+                    return true;
+                }
+                path = null;
+                line = 0;
+                return false;
+            }
+            return TryGetCurrentSourceLocation(true, out path, out line);
+        }
+
         /// <param name="fromFrameRecords">
         /// Read the frames from the interpreted frames and the compiled frames' records (<see cref="RubyExceptionData.GetRecordedFrames"/>)
         /// instead of a CLR stack walk. They have every Ruby frame that can be the innermost one with a scope - the frame of
@@ -4458,6 +4497,41 @@ namespace IronRuby.Runtime {
         }
 
         #endregion
+
+        // The encodings of the strings sources were named with that are not the default for the name (see
+        // GetSourcePathEncoding): an eval's file name given in another. A name eval is given once per place it is written.
+        private readonly ConcurrentDictionary<string, RubyEncoding>/*!*/ _sourcePathEncodings =
+            new ConcurrentDictionary<string, RubyEncoding>(StringComparer.Ordinal);
+
+        /// <summary>
+        /// The encoding of the string a source was named with, which MRI keeps for its __FILE__ and the paths of its frames:
+        /// an eval's file name keeps the given string's, and the "(eval at file:line)" of an eval not told one is BINARY
+        /// (rb_sprintf); any other path is in the path encoding (US-ASCII under LANG=C).
+        /// </summary>
+        public RubyEncoding/*!*/ GetSourcePathEncoding(string path) {
+            RubyEncoding encoding;
+            if (path != null && _sourcePathEncodings.TryGetValue(path, out encoding)) {
+                return encoding;
+            }
+            return GetDefaultSourcePathEncoding(path);
+        }
+
+        private RubyEncoding/*!*/ GetDefaultSourcePathEncoding(string path) {
+            if (path != null && (path.StartsWith("(eval at ", StringComparison.Ordinal) || path == "(eval)")) {
+                return RubyEncoding.Binary;
+            }
+            return GetPathEncoding();
+        }
+
+        /// <summary>Records the encoding of the string an eval was told its file name in (<see cref="GetSourcePathEncoding"/>).</summary>
+        public void SetSourcePathEncoding(string/*!*/ path, RubyEncoding/*!*/ encoding) {
+            if (encoding == GetDefaultSourcePathEncoding(path)) {
+                RubyEncoding removed;
+                _sourcePathEncodings.TryRemove(path, out removed);
+            } else {
+                _sourcePathEncodings[path] = encoding;
+            }
+        }
 
         public RubyEncoding/*!*/ GetPathEncoding() {
             // On everything but Windows the filesystem encoding follows the default external
@@ -4895,7 +4969,7 @@ namespace IronRuby.Runtime {
                 }
             }
 
-            CommandLineProgramPath = (mainFile != null) ? EncodePath(mainFile, _options.LocaleEncoding) : null;
+            CommandLineProgramPath = (mainFile != null) ? EncodePath(mainFile, _options.LocaleEncoding).Freeze() : null;
             _inputProvider.ReplaceCommandLineArguments(_options.Arguments, CommandLineArgumentEncoding);
 
             // The prelude keeps the $0 the program started with for Process.argv0 (in a hidden
@@ -5134,6 +5208,7 @@ namespace IronRuby.Runtime {
                 try {
                     exitHandler();
                 } catch (SystemExit e) {
+                    CurrentException = e;
                     lastSystemExit = e;
                 } catch (Exception e) {
                     CurrentException = e;
@@ -5160,6 +5235,9 @@ namespace IronRuby.Runtime {
                     } catch (SystemExit e) {
                         // Kernel#at_exit can call exit and set the exitcode. Furthermore, exit can be called 
                         // from multiple blocks registered with Kernel#at_exit.
+                        // The handlers after it see the SystemExit as $!, as MRI's rb_ec_exec_end_proc leaves
+                        // it in errinfo for them.
+                        CurrentException = e;
                         lastSystemExit = e;
                     } catch (Exception e) {
 			            CurrentException = e;

@@ -33,21 +33,20 @@ namespace IronRuby.Builtins {
     [RubyModule("Warning")]
     public static class WarningOps {
 
+        // Warning[], Warning[]= and Warning.categories are the module's own (rb_define_singleton_method):
+        // only #warn is an instance method, for a module that extends Warning to override.
         [RubyMethod("[]", RubyMethodAttributes.PublicSingleton)]
-        [RubyMethod("[]", RubyMethodAttributes.PublicInstance)]
         public static bool GetCategory(RubyContext/*!*/ context, object self, [NotNull]RubySymbol/*!*/ category) {
             return context.IsWarningEnabled(CheckCategory(category));
         }
 
         [RubyMethod("[]=", RubyMethodAttributes.PublicSingleton)]
-        [RubyMethod("[]=", RubyMethodAttributes.PublicInstance)]
         public static object SetCategory(RubyContext/*!*/ context, object self, [NotNull]RubySymbol/*!*/ category, object flag) {
             context.SetWarningEnabled(CheckCategory(category), RubyOps.IsTrue(flag));
             return flag;
         }
 
         [RubyMethod("categories", RubyMethodAttributes.PublicSingleton)]
-        [RubyMethod("categories", RubyMethodAttributes.PublicInstance)]
         public static RubyArray/*!*/ GetCategories(RubyContext/*!*/ context, object self) {
             var result = new RubyArray(RubyContext.WarningCategories.Length);
             foreach (string category in RubyContext.WarningCategories) {

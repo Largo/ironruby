@@ -1618,6 +1618,12 @@ namespace IronRuby.Runtime {
             RubyModule lexicalConstantModule, MutableString file, int line) {
             Assert.NotNull(code, targetScope);
 
+            // MRI's parser reads only an ASCII-compatible source (must_be_ascii_compatible): code in
+            // UTF-16 or UTF-32 is refused rather than parsed as the bytes it happens to be.
+            if (!code.Encoding.IsAsciiIdentity) {
+                throw RubyExceptions.CreateArgumentError("invalid source encoding");
+            }
+
             // the code can make a Proc, Binding or method over the scope (a block scope is then not reused)
             targetScope.MarkCaptured();
 
@@ -1634,6 +1640,10 @@ namespace IronRuby.Runtime {
             // MRI's parser_prepare does (eval "\xEF\xBB\xBF..." from a binary or US-ASCII file).
             options.EvalSourceEncoding = StartsWithUtf8Bom(code) ? RubyEncoding.UTF8 : code.Encoding;
             string path = file != null ? file.ConvertToString() : DefaultEvalFileName(context);
+            if (file != null) {
+                // __FILE__ and the frames of the code are in the encoding the name was given in, as MRI keeps the string
+                context.SetSourcePathEncoding(path, file.Encoding);
+            }
             string sourcePath = (line <= 0) ? EncodeEvalLineOffset(path, line - 1) : path;
             byte[] bytes = code.ToByteArray();
 

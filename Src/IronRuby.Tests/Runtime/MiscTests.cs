@@ -8047,6 +8047,31 @@ p r, $c
         }
 
         /// <summary>
+        /// `defined?' answers with the deduplicated frozen US-ASCII String, the same object every time, made without a call of
+        /// #freeze (rb_iseq_defined_string). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Defined_FrozenUsAsciiString1() {
+            TestOutput(@"
+$c = 0
+module CountFreeze; def freeze; $c += 1; super; end; end
+String.prepend(CountFreeze)
+@a = 1
+x = 1
+r = [defined?(@a), defined?(x), defined?(String), defined?(x.succ), defined?(x ||= 2), defined?([x]), defined?(String.new(""""))]
+p r
+p r.map { |s| [s.encoding.to_s, s.frozen?] }.uniq
+p defined?(@a).equal?(defined?(@a)), defined?(x.succ).equal?(defined?(x.pred))
+p $c
+", @"
+[""instance-variable"", ""local-variable"", ""constant"", ""method"", ""assignment"", ""expression"", ""method""]
+[[""US-ASCII"", true]]
+true
+true
+0
+");
+        }
+
+        /// <summary>
         /// A method whose first statement is `return ... unless defined?(yield)' - Kernel#then, written as CRuby writes it - is
         /// still a light frame (MethodDefinition.IsBlockGuard): given a block it makes no scope, and without one the guard makes
         /// the scope on demand for the enumerator it returns. Expected output is CRuby 4.0's.
@@ -10143,6 +10168,765 @@ p ""a\0b\e あ"".dump.undump == ""a\0b\e あ""
 ""#""
 ""\""""
 true
+");
+        }
+
+        /// <summary>
+        /// With Warning#warn undefined, Kernel#warn fails as MRI's call to it does, with NoMethodError, rather than a
+        /// NameError from asking for the method first (CRuby's TestException#test_undef_Warning_warn).
+        /// </summary>
+        public void Warning_UndefinedWarn1() {
+            TestOutput(@"
+require 'ruby4'
+Warning.undef_method(:warn)
+begin
+  warn ""x""
+rescue NoMethodError => e
+  p e.class, e.message
+end
+", @"
+NoMethodError
+""undefined method 'warn' for module Warning""
+");
+        }
+
+        /// <summary>
+        /// Warning[], Warning[]= and Warning.categories are singleton methods only: #warn is the one instance method,
+        /// for a module that extends Warning to override.
+        /// </summary>
+        public void Warning_InstanceMethods1() {
+            TestOutput(@"
+require 'ruby4'
+p Warning.instance_methods(false), Warning.singleton_methods.sort
+o = Object.new.extend(Warning)
+p o.respond_to?(:warn), o.respond_to?(:categories), o.respond_to?(:[])
+p [true, false].include?(Warning[:deprecated]), Warning.categories.include?(:experimental)
+", @"
+[:warn]
+[:[], :[]=, :categories, :warn]
+true
+false
+false
+true
+true
+");
+        }
+
+        /// <summary>
+        /// Encoding::UNICODE_VERSION, which the standard library's unicode_normalize checks its tables against
+        /// (CRuby's TestRequireLib for unicode_normalize/normalize and tables).
+        /// </summary>
+        public void Encoding_UnicodeVersion1() {
+            TestOutput(@"
+p Encoding::UNICODE_VERSION, Encoding::UNICODE_VERSION.frozen?, Encoding::UNICODE_VERSION.encoding
+", @"
+""17.0.0""
+true
+#<Encoding:US-ASCII>
+");
+        }
+
+        /// <summary>
+        /// Marshal.load's proc does not see an object an 'I' record wraps until its instance variables are read (MRI's
+        /// partial_objects): a string whose @v is itself is not frozen by :freeze.to_proc before @v is set
+        /// (CRuby's TestMarshal::TestMarshalFreezeProc#test_string_subclass_cycle).
+        /// </summary>
+        public void Marshal_ProcPartialObject1() {
+            TestOutput(@"
+class MyString < String
+  def initialize(v, *args)
+    super(*args)
+    @v = v
+  end
+end
+str = MyString.new(10, ""b"")
+str.instance_eval { @v = str }
+o = Marshal.load(Marshal.dump(str), :freeze.to_proc)
+p o.frozen?, o.instance_eval { @v }.equal?(o)
+log = []
+Marshal.load(Marshal.dump(str), ->(x) { log << x.class; x })
+p log
+", @"
+true
+true
+[TrueClass, MyString]
+");
+        }
+
+        /// <summary>
+        /// Time#_dump writes any year, as MRI's time_mdump does: one outside 1900...1900+0xffff is the nearer end in the
+        /// sixteen bits and the distance from it after the eight bytes; Time._load reads it back. The dumps are CRuby's
+        /// byte for byte (CRuby's TestMarshal#test_recursive_userdef dumps Time.utc(0)).
+        /// </summary>
+        public void Marshal_TimeAnyYear1() {
+            TestOutput(@"
+[Time.utc(0), Time.utc(1850, 3, 4, 5, 6, 7), Time.utc(-12345, 6), Time.utc(99999, 12, 31, 23, 59, 59), Time.utc(2000, 1, 2, 3, 4, 5.5), Time.at(-1e10).utc, Time.utc(1899, 12, 31), Time.utc(67435, 1, 1), Time.utc(67436, 1, 1)].each do |t|
+  d = Marshal.dump(t)
+  l = Marshal.load(d)
+  p [d.unpack1(""H*""), l, l == t]
+end
+p Marshal.load(Marshal.dump(Time.new(1800, 1, 1, 0, 0, 0, ""+05:00"")))
+", @"
+[""040849753a0954696d6510200000c000000000076c07063a097a6f6e65492208555443063a064546"", 0000-01-01 00:00:00 UTC, true]
+[""040849753a0954696d650f850800c0000070180632063a097a6f6e65492208555443063a064546"", 1850-03-04 05:06:07 UTC, true]
+[""040849753a0954696d6510201400c00000000007a537063a097a6f6e65492208555443063a064546"", -12345-06-01 00:00:00 UTC, true]
+[""040849753a0954696d6510f7efffff0000b0ef07347f063a097a6f6e65492208555443063a064546"", 99999-12-31 23:59:59 UTC, true]
+[""040849753a0954696d650d430019c020a15710063a097a6f6e65492208555443063a064546"", 2000-01-02 03:04:05.5 UTC, true]
+[""040849753a0954696d650f460500c00000403506f7063a097a6f6e65492208555443063a064546"", 1653-02-10 06:13:20 UTC, true]
+[""040849753a0954696d650fe02f00c0000000000601063a097a6f6e65492208555443063a064546"", 1899-12-31 00:00:00 UTC, true]
+[""040849753a0954696d650d20c0ffff00000000063a097a6f6e65492208555443063a064546"", 67435-01-01 00:00:00 UTC, true]
+[""040849753a0954696d650f20c0ffff000000000601063a097a6f6e65492208555443063a064546"", 67436-01-01 00:00:00 UTC, true]
+1800-01-01 00:00:00 +0500
+");
+        }
+
+        /// <summary>
+        /// An object met again among the instance variables of its own _dump string is refused, as MRI's arg->userdefs
+        /// does, rather than dumped without end (CRuby's TestMarshal#test_recursive_userdef).
+        /// </summary>
+        public void Marshal_RecursiveUserDef1() {
+            TestOutput(@"
+t = Time.utc(2000)
+t.instance_eval { @v = t }
+begin
+  Marshal.dump(t)
+rescue RuntimeError => e
+  p e.message
+end
+u = Time.utc(2001)
+u.instance_eval { @w = [1, 2] }
+p Marshal.load(Marshal.dump([u, u])).map { |x| x.instance_variable_get(:@w) }
+", @"
+""can't dump recursive object using _dump()""
+[[1, 2], [1, 2]]
+");
+        }
+
+        /// <summary>
+        /// A compile warning in code an eval was told to start at a line below 1 names the eval's file and line, as a
+        /// backtrace does, not the file name with the line offset encoded in it (CRuby's TestBeginEndBlock#test_endblockwarn_in_eval).
+        /// </summary>
+        public void Eval_WarningLineBelowOne1() {
+            TestOutput(@"
+err = Object.new
+def err.write(*s) = (($w ||= +'') << s.join; s.join.bytesize)
+$stderr = err
+eval ""def end2\n  END {}\nend\n"", nil, ""test.rb"", 0
+eval ""def end3\n  END {}\nend\n"", nil, ""other.rb"", -3
+$stderr = STDERR
+print $w
+", @"
+test.rb:1: warning: END in method; use at_exit
+other.rb:-2: warning: END in method; use at_exit
+", 0, 2);
+        }
+
+        /// <summary>
+        /// system(..., exception: true) words a failure as MRI's rb_f_system does: "Command failed with", the status as
+        /// pst_message_status reads it, and the command as named - an argv form's program, a shell form's whole string
+        /// (CRuby's TestSystem#test_system_exception).
+        /// </summary>
+        public void Kernel_SystemExceptionMessage1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+[[""exit 3""], [{""A"" => ""1""}, ""exit 5""], [[""sh"", ""x""], ""-c"", ""exit 4""], [""sh"", ""-c"", ""kill -9 $$""]].each do |args|
+  system(*args, exception: true)
+rescue RuntimeError => e
+  p e.message
+end
+p system(""exit 1"", exception: false)
+", @"
+""Command failed with exit 3: exit 3""
+""Command failed with exit 5: exit 5""
+""Command failed with exit 4: sh""
+""Command failed with SIGKILL (signal 9): sh""
+false
+");
+        }
+
+        /// <summary>
+        /// An at_exit block that runs after another one called exit sees that SystemExit as $!, as MRI's
+        /// rb_ec_exec_end_proc leaves it in errinfo; a rescue in a block puts it back (CRuby's
+        /// TestBeginEndBlock#test_errinfo_at_exit).
+        /// </summary>
+        public void AtExit_ErrinfoAfterExit1() {
+            var engine = Ruby.CreateEngine();
+            var log = (RubyArray)engine.Execute(@"
+$log = []
+at_exit { $log << ""1:#{$!}"" }
+at_exit { $log << ""2:#{$!}""; raise 'x' rescue nil }
+at_exit { exit }
+$log
+");
+            try {
+                engine.Runtime.Shutdown();
+            } catch (SystemExit) {
+                // the exit the last block registered called
+            }
+            Assert(log.Count == 2 && log[0].ToString() == "2:exit" && log[1].ToString() == "1:exit");
+        }
+
+        /// <summary>
+        /// Process.setrlimit takes a limit as MRI's rlimit_resource_value does: a Symbol or String names one of the RLIM_
+        /// constants without its prefix (INFINITY, SAVED_MAX, SAVED_CUR), anything else is an ArgumentError naming it (CRuby's
+        /// TestProcess#test_rlimit_value).
+        /// </summary>
+        public void Process_SetrlimitValueName1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+def t; yield; rescue ArgumentError, TypeError => e; p [e.class, e.message]; end
+t { Process.setrlimit(:CORE, :FOO) }
+t { Process.setrlimit(:CORE, ""BAR"") }
+t { Process.setrlimit(:CORE, ""INFINITY\0"") }
+o = Object.new
+def o.to_str = ""NOPE""
+t { Process.setrlimit(:CORE, 0, o) }
+t { Process.setrlimit(:CORE, 1.5, :x) }
+cur, max = Process.getrlimit(:CORE)
+p Process.setrlimit(:CORE, cur, max == Process::RLIM_INFINITY ? :INFINITY : max)
+p Process.getrlimit(:CORE) == [cur, max]
+", @"
+[ArgumentError, ""invalid resource value: FOO""]
+[ArgumentError, ""invalid resource value: BAR""]
+[ArgumentError, ""string contains null byte""]
+[ArgumentError, ""invalid resource value: NOPE""]
+[ArgumentError, ""invalid resource value: x""]
+nil
+true
+");
+        }
+
+        /// <summary>
+        /// Process.clock_getres knows the clocks clock_gettime knows and raises Errno::EINVAL naming any other, as MRI's
+        /// clock_getres does (CRuby's TestProcess#test_clock_getres).
+        /// </summary>
+        public void Process_ClockGetresInvalid1() {
+            TestOutput(@"
+require 'ruby4'
+def t; yield; rescue SystemCallError, TypeError => e; p [e.class, e.message]; end
+t { Process.clock_getres(:foo) }
+t { Process.clock_getres(12345) }
+t { Process.clock_getres(10) }
+t { Process.clock_getres(nil) }
+t { Process.clock_getres(""x"") }
+t { Process.clock_getres(:MACH_ABSOLUTE_TIME_BASED_CLOCK_MONOTONIC) }
+p Process.clock_getres(:TIMES_BASED_CLOCK_MONOTONIC), Process.clock_getres(:TIME_BASED_CLOCK_REALTIME, :second)
+p Process.clock_getres(Process::CLOCK_MONOTONIC).class, Process.clock_getres(1.5).class
+", @"
+[Errno::EINVAL, ""Invalid argument - clock_getres(:foo)""]
+[Errno::EINVAL, ""Invalid argument - clock_getres(12345)""]
+[Errno::EINVAL, ""Invalid argument - clock_getres(10)""]
+[TypeError, ""no implicit conversion from nil to integer""]
+[TypeError, ""no implicit conversion of String into Integer""]
+[Errno::EINVAL, ""Invalid argument - clock_getres(:MACH_ABSOLUTE_TIME_BASED_CLOCK_MONOTONIC)""]
+0.01
+1
+Float
+Float
+");
+        }
+
+        /// <summary>
+        /// Process.groups= refuses more groups than Process.maxgroups before it looks at one, and Process.initgroups takes the
+        /// user name as StringValueCStr does: a String without a NUL (MRI's proc_setgroups and proc_initgroups; CRuby's
+        /// TestProcess#test_maxgroups and #test_initgroups).
+        /// </summary>
+        public void Process_GroupsArgumentChecks1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+def t; yield; rescue ArgumentError, TypeError => e; p [e.class, e.message]; end
+t { Process.initgroups(""\0"", 0) }
+t { Process.initgroups(:root, 0) }
+t { Process.initgroups(nil, 0) }
+t { Process.groups = [0] * (Process.maxgroups + 1) }
+t { Process.groups = [""no such group""] * (Process.maxgroups + 1) }
+", @"
+[ArgumentError, ""string contains null byte""]
+[TypeError, ""no implicit conversion of Symbol into String""]
+[TypeError, ""no implicit conversion of nil into String""]
+[ArgumentError, ""too many groups, 65536 max""]
+[ArgumentError, ""too many groups, 65536 max""]
+");
+        }
+
+        /// <summary>
+        /// A redirection whose file cannot be opened is the error, naming the file, as MRI opens it in the parent before it
+        /// forks: spawn leaves $? alone, and system raises it whatever exception: says and leaves $? nil (CRuby's
+        /// TestProcess#test_execopts_open_failure).
+        /// </summary>
+        public void Process_SpawnRedirectOpenFailure1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+system(""exit 3"")
+begin
+  Process.spawn(""true"", in: ""no/such/dir/file"")
+rescue Errno::ENOENT => e
+  p e.message, $?.exitstatus
+end
+[true, false].each do |exception|
+  begin
+    system(""true"", out: [""no/such/dir/file"", ""w""], exception: exception)
+  rescue Errno::ENOENT => e
+    p e.message, $?
+  end
+end
+p system(""no-such-command-anywhere"")
+p $?.exitstatus
+", @"
+""No such file or directory - no/such/dir/file""
+3
+""No such file or directory - no/such/dir/file""
+nil
+""No such file or directory - no/such/dir/file""
+nil
+nil
+127
+");
+        }
+
+        /// <summary>
+        /// $0 holds a frozen copy of what is assigned to it - the string itself if it is frozen - as MRI's set_arg0 does with
+        /// rb_str_new_frozen (CRuby's TestProcess#test_argv0_frozen).
+        /// </summary>
+        public void Globals_ProgramNameFrozen1() {
+            TestOutput(@"
+s = +""name""
+$0 = s
+p $0.frozen?, s.frozen?, $0.equal?(s), $0
+f = ""frozen"".freeze
+$0 = f
+p $0.equal?(f)
+", @"
+true
+false
+false
+""name""
+true
+");
+        }
+
+        /// <summary>
+        /// Process.clock_getres takes the :hertz unit, the clock's ticks per second as a Float, and clock_gettime does not (MRI's
+        /// clock_getres and timetick2dblnum_reciprocal; CRuby's TestProcess#test_clock_getres_TIMES_BASED_CLOCK_MONOTONIC).
+        /// </summary>
+        public void Process_ClockGetresHertz1() {
+            TestOutput(@"
+require 'ruby4'
+[:GETTIMEOFDAY_BASED_CLOCK_REALTIME, :TIME_BASED_CLOCK_REALTIME, :GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID,
+ :TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID, :CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID, :TIMES_BASED_CLOCK_MONOTONIC].each do |c|
+  p [c, Process.clock_getres(c, :hertz)]
+end
+p Process.clock_getres(Process::CLOCK_MONOTONIC, :hertz).class
+p((Process.clock_gettime(Process::CLOCK_MONOTONIC, :hertz) rescue $!))
+", @"
+[:GETTIMEOFDAY_BASED_CLOCK_REALTIME, 1000000.0]
+[:TIME_BASED_CLOCK_REALTIME, 1.0]
+[:GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID, 1000000.0]
+[:TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID, 100.0]
+[:CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID, 1000000.0]
+[:TIMES_BASED_CLOCK_MONOTONIC, 100.0]
+Float
+#<ArgumentError: unexpected unit: hertz>
+");
+        }
+
+        /// <summary>
+        /// A Process::Status marshals as MRI's rb_marshal_define_compat has it: an 'o' record holding the wait status and the pid
+        /// (process_status_dump), loaded back into an equal Status; one from Process::Status.allocate has neither and inspects as
+        /// uninitialized (CRuby's TestProcess#test_status, #test_status_kill and #test_pst_inspect).
+        /// </summary>
+        public void Process_StatusMarshal1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+system(""exit 3"")
+s = $?
+d = Marshal.dump(s)
+p d.sub(/pidi.*\z/m, ""pid..."")
+t = Marshal.load(d)
+p t == s, t.equal?(s), t.exitstatus, t.pid == s.pid, t.class
+system(""sh"", ""-c"", ""kill -9 $$"")
+k = Marshal.load(Marshal.dump($?))
+p [k.signaled?, k.termsig, k.exited?, k == $?]
+a = Process::Status.allocate
+p a.inspect, a.to_s, a.pid, a.exitstatus
+p Marshal.dump(a), Marshal.load(Marshal.dump(a)).inspect
+p Marshal.load(Marshal.dump([s, s])).then { |x, y| x.equal?(y) }
+", @"
+""\x04\bo:\x14Process::Status\a:\vstatusi\x02\x00\x03:\bpid...""
+true
+false
+3
+true
+Process::Status
+[true, 9, false, true]
+""#<Process::Status: uninitialized>""
+""pid 0 exit 0""
+0
+0
+""\x04\bo:\x14Process::Status\x00""
+""#<Process::Status: uninitialized>""
+true
+");
+        }
+
+        /// <summary>
+        /// A one-string command whose first word assigns a variable - an "=" ahead of any "/" - goes to the shell, as MRI's
+        /// rb_exec_fillarg sends it (CRuby's TestProcess#test_sh_env).
+        /// </summary>
+        public void Process_SpawnShellAssignment1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+p IO.popen(""foofoo=barbar env"") { |f| f.readlines.grep(/\Afoofoo=/) }
+p IO.popen(""  A1=x B2=y env"") { |f| f.readlines.grep(/\A[AB][12]=/).sort }
+p system(""ZZ=1 test 1 = 1"")
+begin
+  system(""./no/such=thing"", exception: true)
+rescue Errno::ENOENT => e
+  p e.message
+end
+p `echo a=b`
+", @"
+[""foofoo=barbar\n""]
+[""A1=x\n"", ""B2=y\n""]
+true
+""No such file or directory - ./no/such=thing""
+""a=b\n""
+");
+        }
+
+        /// <summary>
+        /// Process::UID and ::GID answer re_exchangeable? and sid_available? for the platform (setreuid and setresuid are there
+        /// on Unix) and look a name up with from_name, as MRI's p_uid_exchangeable, p_uid_have_saved_id and p_uid_from_name do
+        /// (CRuby's TestProcess#test_uid_re_exchangeable_p and #test_gid_re_exchangeable_p).
+        /// </summary>
+        public void Process_UidGidReExchangeable1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+p Process::UID.re_exchangeable?, Process::GID.re_exchangeable?, Process::UID.sid_available?, Process::GID.sid_available?
+p Process::UID.from_name(""root""), Process::GID.from_name(""root""), Process::UID.from_name(0)
+p((Process::UID.from_name(""nosuchuserx"") rescue $!), (Process::GID.from_name(""nosuchgrpx"") rescue $!), (Process::UID.from_name(:root) rescue $!))
+", @"
+true
+true
+true
+true
+0
+0
+0
+#<ArgumentError: can't find user for nosuchuserx>
+#<ArgumentError: can't find group for nosuchgrpx>
+#<TypeError: no implicit conversion of Symbol into Integer>
+");
+        }
+
+        /// <summary>
+        /// Module#const_get calls the module's own const_missing for every segment of a path it cannot find, inherited or not,
+        /// as MRI's rb_const_get_0 does with rb_funcall (CRuby's TestModule#test_nested_get_const_missing and
+        /// #test_const_get_evaled).
+        /// </summary>
+        public void Module_ConstGetPathConstMissing1() {
+            TestOutput(@"
+classes = []
+klass = Class.new {
+  define_singleton_method(:const_missing) { |name| classes << name; klass }
+}
+p klass.const_get(""Foo::Bar::Baz"") == klass, classes
+c1 = Class.new
+c2 = Class.new(c1)
+c1.instance_eval { def const_missing(x) = x }
+p c2.const_get(""Bar""), c2.const_get(""Bar"", false), c2.const_get(:Bar, false)
+p c2.const_get(""Bar11"", false)
+p((Object.const_get(""Foo::Bar"") rescue $!))
+", @"
+true
+[:Foo, :Bar, :Baz]
+:Bar
+:Bar
+:Bar
+:Bar11
+#<NameError: uninitialized constant Foo>
+");
+        }
+
+        /// <summary>
+        /// ARGF#seek, #pos, #pos= and #rewind open the first file, or the next one when the current file has been read to its
+        /// end, before they act on it, as MRI's next_argv does, and say there is no stream once every file is read (CRuby's
+        /// TestArgf#test_seek, #test_set_pos, #test_rewind and #test_tell).
+        /// </summary>
+        public void Argf_SeekOpensNextFile1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  files = [%w[1 2], %w[3 4], %w[5 6]].each_with_index.map do |lines, i|
+    File.join(d, ""f#{i}"").tap { |f| File.write(f, lines.map { |l| ""#{l}\n"" }.join) }
+  end
+  a = ARGF.class.new(*files)
+  a.seek(4)
+  p a.gets
+  a.seek(0, IO::SEEK_END)
+  p a.gets
+  a.seek(4)
+  p a.gets
+  begin
+    a.seek(0)
+  rescue ArgumentError => e
+    p e.message
+  end
+  b = ARGF.class.new(*files)
+  b.pos = 4
+  p b.gets, b.tell
+  b.rewind
+  p b.gets
+  c = ARGF.class.new(*files)
+  p c.pos
+  c.read
+  [-> { c.pos }, -> { c.pos = 1 }, -> { c.rewind }].each do |f|
+    f.call
+  rescue ArgumentError => e
+    p e.message
+  end
+end
+", @"
+""3\n""
+""5\n""
+nil
+""no stream to seek""
+""3\n""
+2
+""3\n""
+0
+""no stream to tell""
+""no stream to set position""
+""no stream to rewind""
+");
+        }
+
+        /// <summary>
+        /// ARGF#read with nothing left in any file answers the buffer it was given, emptied, and nil without one, as MRI's
+        /// argf_read returns its str (CRuby's TestArgf#test_read3).
+        /// </summary>
+        public void Argf_ReadAtEndBuffer1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  f = File.join(d, ""f"")
+  File.write(f, ""1\n2\n"")
+  a = ARGF.class.new(f)
+  nil while a.gets
+  p a.read, a.read(0, +""""), a.read(4, +""x""), a.read(nil, +""y""), a.read(4)
+end
+", @"
+nil
+""""
+""""
+""""
+nil
+");
+        }
+
+        /// <summary>
+        /// An ARGV entry that is not a String (nor makes one with #to_str) is a TypeError when ARGF comes to open it, as MRI's
+        /// next_argv takes it with FilePathValue; nil is not the empty name (CRuby's TestArgf#test_wrong_type).
+        /// </summary>
+        public void Argf_NonStringArgv1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  f = File.join(d, ""f"")
+  File.write(f, ""1\n2\n"")
+  [nil, 1, :sym].each do |bad|
+    b = ARGF.class.new(bad)
+    begin
+      b.gets
+    rescue TypeError => e
+      p e.message
+    end
+  end
+  o = Object.new
+  o.define_singleton_method(:to_str) { f }
+  p ARGF.class.new(o).gets
+end
+", @"
+""no implicit conversion of nil into String""
+""no implicit conversion of Integer into String""
+""no implicit conversion of Symbol into String""
+""1\n""
+");
+        }
+
+        /// <summary>
+        /// A constant written under a shareable_constant_value magic comment takes its value as MRI's
+        /// pm_compile_shareable_constant_value builds it: experimental_everything makes it shareable, experimental_copy a shareable
+        /// copy, and literal deep-freezes literals and raises Ractor::IsolationError naming the constant for any other value that is
+        /// not shareable (CRuby's TestParse#test_shareable_constant_value_*).
+        /// </summary>
+        public void Compiler_ShareableConstantValue1() {
+            TestOutput(@"
+require 'ruby4'
+# shareable_constant_value: experimental_everything
+A = [[1]]
+# shareable_constant_value: none
+B = [[2]]
+# shareable_constant_value: literal
+C = [[""shareable"", ""constant#{nil}""]]
+D = A
+p [A, B, C].map { |x| Ractor.shareable?(x) }, Ractor.shareable?(A[0]), A[0], C
+# shareable_constant_value: experimental_copy
+obj = [[""unshareable""]]
+E = obj
+p Ractor.shareable?(E), Ractor.shareable?(obj), E == obj, E.equal?(obj)
+# shareable_constant_value: literal
+foo = 1
+bar = 2
+F = { foo => bar }
+G = [foo, bar]
+p Ractor.shareable?(F), Ractor.shareable?(G), F, G
+H = { 'Object' => Object, 'String' => String }
+p Ractor.shareable?(H)
+def t
+  yield
+rescue Ractor::IsolationError => e
+  p [e.class, e.message]
+end
+t { I = [""Not "" + ""shareable""] }
+t { J = Class.new; J::K = [""Not "" + ""shareable""] }
+t { ::L = [""Not "" + ""shareable""] }
+t { ::J::M ||= [""Not "" + ""shareable""] }
+t { N ||= [""Not "" + ""shareable""] }
+O = true
+t { O &&= [""Not "" + ""shareable""] }
+P = [].freeze
+t { P += [""Not "" + ""shareable""] }
+var = [:shareable].freeze
+Q ||= var
+p Q, Ractor.shareable?(Q)
+def self.expr = J
+t { expr::R ||= [""Not "" + ""shareable""] }
+v2 = [:not_frozen]
+t { S = v2 }
+t { T = begin [] end }
+p U = ""str"", U.frozen?, (V = 1..2).frozen?
+", @"
+[true, false, true]
+true
+[1]
+[[""shareable"", ""constant""]]
+true
+false
+true
+false
+true
+true
+{1 => 2}
+[1, 2]
+true
+[Ractor::IsolationError, ""cannot assign unshareable object to I""]
+[Ractor::IsolationError, ""cannot assign unshareable object to J::K""]
+[Ractor::IsolationError, ""cannot assign unshareable object to ::L""]
+[Ractor::IsolationError, ""cannot assign unshareable object to ::J::M""]
+[Ractor::IsolationError, ""cannot assign unshareable object to N""]
+[Ractor::IsolationError, ""cannot assign unshareable object to O""]
+[Ractor::IsolationError, ""cannot assign unshareable object to P""]
+[:shareable]
+true
+[Ractor::IsolationError, ""cannot assign unshareable object to ...::R""]
+[Ractor::IsolationError, ""cannot assign unshareable object to S""]
+[Ractor::IsolationError, ""cannot assign unshareable object to T""]
+""str""
+true
+true
+");
+        }
+
+        /// <summary>
+        /// The shareable_constant_value magic comment holds for the section of the file it starts, inside a class body too, a
+        /// hash with a keyword splat is made shareable whole, and an object whose #freeze does not freeze it is a Ractor::Error
+        /// (CRuby's TestParse#test_shareable_constant_value_nested, _hash_with_keyword_splat and _unfrozen).
+        /// </summary>
+        public void Compiler_ShareableConstantValue2() {
+            TestOutput(@"
+require 'ruby4'
+# shareable_constant_value: none
+class X
+  # shareable_constant_value: experimental_everything
+  var = [[1]]
+  A = var
+end
+B = []
+p Ractor.shareable?(X::A), Ractor.shareable?(B), X::A[0]
+# shareable_constant_value: experimental_everything
+x = { x: {} }
+y = { y: {} }
+C = { **x }
+D = { x: {}, **y }
+p Ractor.shareable?(C), Ractor.shareable?(D), C, D
+o = Object.new
+def o.freeze; self; end
+begin
+  E = [o]
+rescue Ractor::Error => e
+  p e.class, e.message
+end
+", @"
+true
+false
+[1]
+true
+true
+{x: {}}
+{x: {}, y: {}}
+Ractor::Error
+""#freeze does not freeze object correctly""
+");
+        }
+
+        /// <summary>
+        /// A library's class or module nested in another meets what the program already put under its name as MRI's
+        /// rb_define_class_id_under does: a constant that is no class is a TypeError, and so is a class with another superclass
+        /// (CRuby's TestRequire#test_define_class_under).
+        /// </summary>
+        public void Library_NestedDefinitionConflict1() {
+            TestOutput(@"
+module Zlib; end
+Zlib::Error = 1
+begin
+  require ""zlib""
+rescue TypeError => e
+  p e
+end
+module Digest; class Base; end; end
+begin
+  require ""digest""
+rescue TypeError => e
+  p e
+end
+", @"
+#<TypeError: Zlib::Error is not a class (Integer)>
+#<TypeError: superclass mismatch for class Digest::Base (Object is given but was Digest::Class)>
 ");
         }
     }

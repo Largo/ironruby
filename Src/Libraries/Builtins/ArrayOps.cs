@@ -35,6 +35,14 @@ namespace IronRuby.Builtins {
     [RubyClass("Array", Extends = typeof(RubyArray), Inherits = typeof(object)), Includes(typeof(IList), Copy = true)]
     public static class ArrayOps {
 
+        // MRI defines #freeze on Array itself (#owner, instance_methods(false), super), with Kernel's behaviour; a C#
+        // method rather than a copy of Kernel's, which a call cannot bind as quickly.
+        [RubyMethod("freeze")]
+        public static RubyArray/*!*/ Freeze(RubyContext/*!*/ context, RubyArray/*!*/ self) {
+            KernelOps.Freeze(context, self);
+            return self;
+        }
+
         #region Constructors
 
         // MRI defines new on the class itself (String.singleton_methods(false) includes it); it
@@ -692,25 +700,29 @@ namespace IronRuby.Builtins {
 
         #region sum
 
-        // IR_INT_BLOCK_SUM=0: Array#sum with a block folds its Integers in the prelude, as before perf/sumblock.
+        // IR_INT_BLOCK_SUM=0: Array#sum with a block is the prelude's __array_sum__, as before perf/sumblock.
         private static readonly bool IntBlockSumEnabled = Environment.GetEnvironmentVariable("IR_INT_BLOCK_SUM") != "0";
 
         /// <summary>
         /// Array#sum with a block (the prelude's #sum hands it here): the block called for each element as #each calls it, and
-        /// what it gives folded here while that and the sum so far are Integers and Integer#+ is the built-in one, which MRI's
-        /// rb_ary_sum checks once before its loop too. At the first value it does not fold - a Float, a Rational, anything else
-        /// - the rest is the prelude's (__array_sum_from__: the exact sum with Rationals, the compensated one from the first
-        /// Float, __sum_rest__), from the sum so far, that value and the index after its element, as if the prelude had folded
-        /// the Integers itself. The prelude's loop was a `while' calling yield, 780 ns for four elements against CRuby's 188.
+        /// what it gives added here while that and the sum so far are Integers, as MRI's rb_ary_sum adds them (rb_fix_plus,
+        /// rb_big_plus: no Integer#+ a program has defined, as __exact_add__). At the first value that is not an Integer - a
+        /// Float, a Rational, anything else - the rest is the prelude's __array_sum_from__ (the exact sum with Rationals, the
+        /// compensated one from the first Float, __sum_rest__), from the sum so far, that value and the index after its
+        /// element. The prelude's Integer loop, compiled with its yield, took 300 ns for four elements against CRuby's 190.
         /// The block is not kept; a break out of it ends the call with its value.
         /// </summary>
         [RubyMethod("__int_block_sum__", RubyMethodAttributes.PrivateInstance)]
         [BlockNotKept]
         public static object IntBlockSum(CallSiteStorage<Func<CallSite, object, Proc, object, object, object, object>>/*!*/ fromStorage,
+            CallSiteStorage<Func<CallSite, object, Proc, object, object>>/*!*/ wholeStorage,
             [NotNull]BlockParam/*!*/ block, IList/*!*/ self, object init) {
 
-            bool fold = IntBlockSumEnabled && (init is int || init is long || init is BigInteger) &&
-                IListOps.IsBuiltinMethod(fromStorage.Context.IntegerClass, "+");
+            if (!IntBlockSumEnabled) {
+                var whole = wholeStorage.GetCallSite("__array_sum__", new RubyCallSignature(1, RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock));
+                return whole.Target(whole, self, block.Proc, init);
+            }
+            bool fold = init is int || init is long || init is BigInteger;
             long total = (init is int) ? (int)init : (init is long) ? (long)init : 0;
             BigInteger bigTotal = (init is BigInteger) ? (BigInteger)init : BigInteger.Zero;
             bool big = init is BigInteger;
@@ -759,9 +771,8 @@ namespace IronRuby.Builtins {
         /// sum if no Float follows, otherwise as the first addend of the compensated sum, which starts
         /// from the exact sum - so that [10**16, 1, -10**16].sum(0.0) is 1.0, not 0.0.
         /// Answers nil, having changed nothing, when an element or the initial value is anything else
-        /// (the prelude then does the whole sum), or when, from an Integer, Integer#+ or Float#+ is
-        /// not the built-in one: the prelude's Enumerable#sum calls a redefined one. From a Float,
-        /// MRI calls no #+ on a number at all, and neither does this.
+        /// (the prelude then does the whole sum). MRI calls no #+ on a number, whatever Integer#+ and
+        /// Float#+ are now, and neither does this.
         /// </summary>
         [RubyMethod("__numeric_sum__", RubyMethodAttributes.PrivateInstance)]
         public static object NumericSum(RubyContext/*!*/ context, IList/*!*/ self, object init) {
@@ -769,9 +780,6 @@ namespace IronRuby.Builtins {
                 return null;
             }
             bool floatInit = init is double;
-            if (!floatInit && (!IListOps.IsBuiltinMethod(context.IntegerClass, "+") || !IListOps.IsBuiltinMethod(context.GetClass(typeof(double)), "+"))) {
-                return null;
-            }
 
             int count = self.Count;
             if (count == 0) {
@@ -839,7 +847,7 @@ namespace IronRuby.Builtins {
         /// the sum unless the sum is the other infinity, and a finite number adds nothing to an
         /// infinite sum.
         /// </summary>
-        private static void KahanBabuskaAdd(ref double sum, ref double compensation, double value) {
+        internal static void KahanBabuskaAdd(ref double sum, ref double compensation, double value) {
             if (Double.IsNaN(sum)) {
                 return;
             } else if (Double.IsNaN(value)) {
@@ -861,11 +869,10 @@ namespace IronRuby.Builtins {
 
         /// <summary>
         /// a + b for Integers and Rationals, with the built-in arithmetic whatever Integer#+ and
-        /// Rational#+ are now: the exact part of Array#sum from a Float initial value (the prelude's
-        /// __float_init_sum__), which MRI's rb_ary_sum adds with rb_big_plus and rb_rational_plus.
+        /// Rational#+ are now, as MRI's rb_ary_sum and enum_sum add them (rb_fix_plus, rb_big_plus,
+        /// rb_rational_plus): Enumerable#__exact_add__.
         /// </summary>
-        [RubyMethod("__exact_add__", RubyMethodAttributes.PrivateInstance)]
-        public static object ExactAdd(IList/*!*/ self, object a, object b) {
+        internal static object ExactAdd(object a, object b) {
             RubyRational ra = a as RubyRational, rb = b as RubyRational;
             if (ra != null) {
                 return rb != null ? RubyRational.Add(ra, rb) : ra.AddInteger(b);
@@ -892,7 +899,7 @@ namespace IronRuby.Builtins {
             return x is int || x is double || x is BigInteger || x is long;
         }
 
-        private static double SummandToDouble(object x) {
+        internal static double SummandToDouble(object x) {
             if (x is int) {
                 return (int)x;
             } else if (x is double) {

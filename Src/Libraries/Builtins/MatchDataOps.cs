@@ -27,7 +27,11 @@ namespace IronRuby.Builtins {
         #region Private Instance Methods
 
         [RubyMethod("initialize_copy", RubyMethodAttributes.PrivateInstance)]
-        public static MatchData/*!*/ InitializeCopy(MatchData/*!*/ self, [NotNull]MatchData/*!*/ other) {
+        public static MatchData/*!*/ InitializeCopy(RubyContext/*!*/ context, MatchData/*!*/ self, [NotNull]MatchData/*!*/ other) {
+            // match_init_copy starts with rb_check_frozen: a frozen MatchData is not overwritten.
+            if (context.IsObjectFrozen(self)) {
+                throw RubyExceptions.CreateObjectFrozenError(context, self);
+            }
             self.InitializeFrom(other);
             return self;
         }

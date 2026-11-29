@@ -6257,7 +6257,14 @@ namespace IronRuby.Runtime {
             if (owner == null) {
                 return false;
             }
-            var data = owner.GetInstanceData(context);
+            // The object's first instance data is made through the context, which marks it in the
+            // filter that GetImmediateClassOf reads (MayHaveTableInstanceData): data made by the
+            // owner alone went unseen there, so a singleton class the object was given later was
+            // never found, and a call of its singleton method spun in the call site for good.
+            RubyInstanceData data;
+            if (!owner.TryGetInstanceData(context, out data) || data == null) {
+                data = context.GetInstanceData(self);
+            }
             return data != null && !data._frozen && data.TrySetCached(site.Cache, value, data.ImmediateClass);
         }
 

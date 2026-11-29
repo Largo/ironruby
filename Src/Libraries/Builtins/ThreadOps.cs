@@ -1454,7 +1454,7 @@ namespace IronRuby.Builtins {
             info.Group = starter.Group = new ThreadGroup();
             ractor.MainThread = result;
             starter.Body = body;
-            result.Start();
+            StartOrRaise(result);
             return result;
         }
 
@@ -1469,7 +1469,22 @@ namespace IronRuby.Builtins {
             startRoutine.IsThreadRoot = true;
             starter.StartRoutine = startRoutine;
             starter.Args = args;
-            thread.Start();
+            StartOrRaise(thread);
+        }
+
+        /// <summary>
+        /// The CLR reports a thread the system would not create (pthread_create's EAGAIN under a
+        /// low RLIMIT_NOFILE or RLIMIT_NPROC, say) as an OutOfMemoryException, which is Ruby's
+        /// NoMemoryError and gets past every rescue. MRI's thread_create_core raises a ThreadError
+        /// ("can't create Thread: ...") instead.
+        /// </summary>
+        private static void StartOrRaise(Thread/*!*/ thread) {
+            try {
+                thread.Start();
+            } catch (OutOfMemoryException) {
+                RubyThreadInfo.Unregister(RubyThreadInfo.FromThread(thread));
+                throw new ThreadError("can't create Thread: Resource temporarily unavailable");
+            }
         }
 
         // Keep ThreadStarter out of the context's lifetime-long termination callback closure.

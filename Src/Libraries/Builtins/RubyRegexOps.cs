@@ -172,7 +172,20 @@ namespace IronRuby.Builtins {
             if (Double.IsNaN(seconds) || seconds <= 0) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid timeout: {0}", context.Inspect(value).ToString()));
             }
-            return seconds;
+
+            // MRI keeps a timeout as a number of nanoseconds (double2hrtime) and reads it back as
+            // seconds (hrtime2double), so that is what Regexp.timeout and #timeout answer. From
+            // 2**63 seconds (TIMESPEC_SEC_MAX + 1) up it is the largest count there is; below that
+            // the seconds times 10**9 go into a uint64 as x86-64 converts them, a product too big
+            // for it giving 0. Fewer than one nanosecond, 0, is no timeout at all.
+            ulong nanoseconds;
+            if (seconds >= 9223372036854775808.0) {
+                nanoseconds = UInt64.MaxValue;
+            } else {
+                double product = seconds * 1e9;
+                nanoseconds = product >= 18446744073709551616.0 ? 0 : (ulong)product;
+            }
+            return nanoseconds == 0 ? (double?)null : nanoseconds / 1e9;
         }
 
         /// <summary>

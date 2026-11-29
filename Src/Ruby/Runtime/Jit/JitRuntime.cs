@@ -446,6 +446,22 @@ namespace IronRuby.Runtime.Jit {
             return RubyUtils.CodeEpoch != epoch || TracePoint.ActiveEvents != 0;
         }
 
+        /// <summary>`__ary_size__' in an outlined loop whose self is a plain Array (JitCompiler.EmitCall): Array#length.</summary>
+        public static int SelfArrayLength(object self) {
+            var array = self as RubyArray;
+            if (array == null || self.GetType() != typeof(RubyArray)) { throw Deopt(); }
+            return array.Count;
+        }
+
+        /// <summary>`__ary_at__(i)' in an outlined loop whose self is a plain Array: Array#at, nil past either end.</summary>
+        public static object SelfArrayAt(object self, long index) {
+            var array = self as RubyArray;
+            if (array == null || self.GetType() != typeof(RubyArray)) { throw Deopt(); }
+            int count = array.Count;
+            if (index < 0) { index += count; }
+            return (index < 0 || index >= count) ? null : array[(int)index];
+        }
+
         /// <summary>An entry guard of an outlined loop did not hold; hand the loop back.</summary>
         public static object OsrGuardFailed(string/*!*/ what) {
             if (Osr.OsrLoopSite.Verbose) { Console.Error.WriteLine("[osr]   guard failed: {0}", what); }
@@ -1250,6 +1266,152 @@ namespace IronRuby.Runtime.Jit {
 
         // An instance variable used as a numeric operand of an outlined loop (JitCompiler.NumericIVar):
         // unboxed while it holds the type it held when the loop was compiled, a deopt once it does not.
+
+        /// <summary>
+        /// A class variable access in a typed body (JitCompiler.EmitClassVariableRead and EmitClassVariableWrite): the method's
+        /// innermost lexical module the lookup starts from, the name, and the module the lookup last found the variable in, kept
+        /// with the RubyContext.ClassVariableVersion it was found under. While the version stays, the variable is still there
+        /// and nothing above it has one of the name (no variable added or removed, no mixin), so an access goes straight to that
+        /// module's table; the value is never kept. Several threads share a site: the pair is one object, replaced whole.
+        /// </summary>
+        public sealed class ClassVariableSite {
+            public readonly RubyModule/*!*/ Owner;
+            public readonly string/*!*/ Name;
+            private Resolution _resolved;
+
+            private sealed class Resolution {
+                public readonly RubyModule/*!*/ Target;
+                public readonly int Version;
+                public Resolution(RubyModule/*!*/ target, int version) { Target = target; Version = version; }
+            }
+
+            public ClassVariableSite(RubyModule/*!*/ owner, string/*!*/ name) {
+                Owner = owner;
+                Name = name;
+            }
+
+            /// <summary>The module the variable was found in, if nothing has moved the version since; else null.</summary>
+            internal RubyModule Cached(int version) {
+                if (!ClassVariableCache) { return null; }
+                var resolved = System.Threading.Volatile.Read(ref _resolved);
+                return (resolved != null && resolved.Version == version) ? resolved.Target : null;
+            }
+
+            /// <summary><paramref name="version"/> is the one read before the lookup: a change during it leaves the entry stale.</summary>
+            internal void Remember(RubyModule/*!*/ target, int version) {
+                System.Threading.Volatile.Write(ref _resolved, new Resolution(target, version));
+            }
+        }
+
+        // IR_JIT_CVAR_CACHE=0: every class variable access in a typed body looks the variable up (ClassVariableSite.Cached)
+        internal static readonly bool ClassVariableCache = Environment.GetEnvironmentVariable("IR_JIT_CVAR_CACHE") != "0";
+
+        /// <summary>
+        /// `@@x' (JitCompiler.EmitClassVariableRead): the variable as RubyOps.GetClassVariable finds it from the site's owner,
+        /// the method's innermost lexical module (its singleton classes passed over), or from the module the site found it in
+        /// (ClassVariableSite). One that is not defined, one "overtaken" (defined below the module that has it, which CRuby
+        /// raises for) and one read while Ractors run deopt: the generic body raises the NameError or RuntimeError, or checks
+        /// the Ractor.
+        /// </summary>
+        public static object ClassVariableRead(ClassVariableSite/*!*/ site) {
+            var owner = site.Owner;
+            var context = owner.Context;
+            if (context.RactorsStarted) { throw Deopt(); }
+            int version = System.Threading.Volatile.Read(ref context.ClassVariableVersion);
+            object value;
+            var cached = site.Cached(version);
+            if (cached != null && cached.TryGetClassVariable(site.Name, out value)) { return value; }
+            RubyModule front;
+            RubyModule target = owner.TryResolveClassVariableNoRaise(site.Name, out value, out front);
+            if (target == null || front != target) { throw Deopt(); }
+            site.Remember(target, version);
+            return value;
+        }
+
+        /// <summary>
+        /// `@@x = v' (JitCompiler.EmitClassVariableWrite): stored where RubyOps.SetClassVariable stores it - in the module that
+        /// already has the variable (the one the site found it in, while that holds), or in the site's owner. An overtaken
+        /// variable, a frozen module and a running Ractor deopt before anything is stored.
+        /// </summary>
+        public static object ClassVariableWrite(ClassVariableSite/*!*/ site, object value) {
+            var owner = site.Owner;
+            var context = owner.Context;
+            if (context.RactorsStarted) { throw Deopt(); }
+            int version = System.Threading.Volatile.Read(ref context.ClassVariableVersion);
+            var into = site.Cached(version);
+            if (into == null) {
+                object oldValue;
+                RubyModule front;
+                RubyModule target = owner.TryResolveClassVariableNoRaise(site.Name, out oldValue, out front);
+                if (front != target) { throw Deopt(); }
+                // a variable new here is added below, which moves the version: nothing to keep
+                if (target != null) { site.Remember(target, version); }
+                into = target ?? owner;
+            }
+            if (into.IsFrozen || into.IsDummySingletonClass) { throw Deopt(); }
+            into.SetClassVariable(site.Name, value);
+            return value;
+        }
+
+        /// <summary>The Array an Array literal with a splat is built in (JitCompiler.EmitSplattingArrayLiteral).</summary>
+        public static RubyArray/*!*/ NewArrayOfCapacity(int capacity) {
+            return new RubyArray(capacity);
+        }
+
+        /// <summary>An item of an Array literal with a splat, appended to the Array being built.</summary>
+        public static void ArrayAppend(RubyArray/*!*/ list, object item) {
+            list.Add(item);
+        }
+
+        /// <summary>
+        /// `*x' in an Array literal: the elements of an Array of any class, as CRuby's splat takes a T_ARRAY without to_a.
+        /// Anything else deopts (its to_a is the generic body's), and so does an Array another thread changes under the
+        /// copy: nothing but a deopt leaves this helper.
+        /// </summary>
+        public static void SplatAppend(RubyArray/*!*/ list, object value) {
+            var array = value as RubyArray;
+            if (array == null) { throw Deopt(); }
+            try {
+                list.AddRange(array, 0, array.Count);
+            } catch (Exception e) when (!(e is JitDeoptException)) {
+                throw Deopt();
+            }
+        }
+
+        /// <summary>
+        /// The value `a, b = v' destructures (JitCompiler.EmitDestructuringAssignment): an Array of any class as it is, which
+        /// CRuby takes without calling to_ary; anything else deopts, before any target is written.
+        /// </summary>
+        public static RubyArray/*!*/ DestructuredArray(object value) {
+            var array = value as RubyArray;
+            if (array == null) { throw Deopt(); }
+            return array;
+        }
+
+        /// <summary>
+        /// The element a target of `a, b = array' gets: the one at its index, or nil past the end - also past an end another
+        /// thread has just moved (no GVL): nothing but a deopt may leave a typed body's helper.
+        /// </summary>
+        public static object ElementOrNil(RubyArray/*!*/ array, int index) {
+            if (index >= array.Count) { return null; }
+            try {
+                return array[index];
+            } catch (ArgumentOutOfRangeException) {
+                return null;
+            } catch (IndexOutOfRangeException) {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// `defined?(@x)' (JitCompiler.EmitDefinedInstanceVariable): whether self has the variable, read as
+        /// RubyOps.IsDefinedInstanceVariable reads it.
+        /// </summary>
+        public static bool HasInstanceVariable(RubyContext/*!*/ context, object self, string/*!*/ name) {
+            RubyInstanceData data = context.TryGetInstanceData(self);
+            object value;
+            return data != null && data.TryGetInstanceVariable(name, out value);
+        }
 
         /// <summary>`!x' of an x speculated to be true, false or nil (JitCompiler.EmitNot).</summary>
         public static bool NotBoolean(object value) {
