@@ -74,10 +74,13 @@ namespace IronRuby.Builtins {
         private Regex _cachedAnchoredRegex;
         private Regex _cachedAnchoredSource;
 
-        // How many matches _cachedRegex and _cachedAnchoredRegex have run while still interpreted.
-        // A regex that keeps being used is rebuilt with RegexOptions.Compiled (see TierUp).
-        private int _cachedRegexUses;
+        // How many matches _cachedAnchoredRegex has run while still interpreted. A regex that keeps
+        // being used is rebuilt with RegexOptions.Compiled (see TierUp). _cachedRegex's uses, and those
+        // of its anchored form, are counted on _shared, which every Regexp of the same pattern shares.
         private int _cachedAnchoredUses;
+
+        // The entry of SharedRegex _cachedRegex came from.
+        private SharedRegex _shared;
 
         /// <summary>
         /// How long a match with this pattern may run before it is abandoned, as
@@ -790,11 +793,10 @@ namespace IronRuby.Builtins {
             TimeSpan timeout = EffectiveTimeout;
             Regex cached = _cachedRegex;
             if (cached != null && timeout == _cachedTimeout) {
-                if (countUse && (cached.Options & RegexOptions.Compiled) == 0 && ++_cachedRegexUses >= CompileThreshold) {
-                    Regex interpreted = cached;
-                    _cachedRegex = cached = TierUp(cached);
-                    if (cached != interpreted) {
-                        SharedRegex.Promote(GetClrPatternSource(), _options, interpreted, cached);
+                if (countUse && (cached.Options & RegexOptions.Compiled) == 0) {
+                    SharedRegex entry = _shared;
+                    if (entry != null && entry.Holds(cached)) {
+                        _cachedRegex = cached = entry.CountUse();
                     }
                 }
                 return cached;
@@ -813,11 +815,11 @@ namespace IronRuby.Builtins {
                 } catch (Exception e) {
                     throw TranslationError(e.Message);
                 }
-                SharedRegex.Add(pattern, _options, timeout, result, _hasGAnchor);
+                shared = SharedRegex.Add(pattern, _options, timeout, result, _hasGAnchor);
             }
 
             _cachedTimeout = timeout;
-            _cachedRegexUses = 0;
+            _shared = shared;
             _cachedRegex = result;
             return result;
         }
@@ -842,9 +844,15 @@ namespace IronRuby.Builtins {
         /// result is most of what Regexp.new costs, and an interpolated literal (/#{x}/) makes a
         /// new Regexp - usually of a pattern it has made before - every time it runs.
         ///
-        /// A CLR Regex is immutable and safe to share between threads. Each Regexp still counts
-        /// its own uses towards being compiled (TierUp); once one has been, the compiled regex
-        /// replaces the interpreted one here, so the Regexps made after it start out compiled.
+        /// A CLR Regex is immutable and safe to share between threads. The uses towards being
+        /// compiled (TierUp) are counted here, for all the Regexps of the pattern together: an
+        /// interpolated literal's Regexp is used a few times and dropped, so counted alone it never
+        /// reached the threshold, and a pattern a method makes on every call stayed interpreted
+        /// however often it ran (ERB's scanner's, CSV's writer's). Once compiled, the compiled
+        /// regex replaces the interpreted one here and every Regexp of the pattern changes over at
+        /// its next use. The anchored form StringScanner matches with is made and counted here too,
+        /// instead of being parsed again for each new Regexp. Counts are not locked: a lost
+        /// increment only puts the compile off by one match.
         /// Failures are not cached: a bad pattern is translated, and raises, every time.
         /// </summary>
         private sealed class SharedRegex {
@@ -852,8 +860,14 @@ namespace IronRuby.Builtins {
             private readonly TimeSpan _timeout;
             // Another entry for the same pattern under other options or another timeout.
             private SharedRegex _next;
+            // The regex the entry was made with, and the one to use now: the same, or its compiled form.
+            private readonly Regex _interpreted;
             internal Regex Regex;
             internal readonly bool HasGAnchor;
+            private int _uses;
+            // Regex with \G in front (AnchorAtSearchStart), and its uses while interpreted.
+            internal Regex Anchored;
+            internal int AnchoredUses;
 
             // Not the static Regex cache (its key is a struct type - see Glob's matcher cache - and
             // it holds the CLR pattern, not ours).
@@ -863,8 +877,26 @@ namespace IronRuby.Builtins {
             private SharedRegex(RubyRegexOptions options, TimeSpan timeout, Regex/*!*/ regex, bool hasGAnchor) {
                 _options = options;
                 _timeout = timeout;
+                _interpreted = regex;
                 Regex = regex;
                 HasGAnchor = hasGAnchor;
+            }
+
+            /// <summary>Whether <paramref name="regex"/> is this entry's, in either form.</summary>
+            internal bool Holds(Regex/*!*/ regex) {
+                return regex == _interpreted || regex == Regex;
+            }
+
+            /// <summary>
+            /// Counts a match with the interpreted regex and returns the regex to use from now on:
+            /// the compiled one once the pattern has run often enough, by any of its Regexps.
+            /// </summary>
+            internal Regex/*!*/ CountUse() {
+                Regex current = Regex;
+                if ((current.Options & RegexOptions.Compiled) == 0 && ++_uses >= CompileThreshold) {
+                    Regex = current = TierUp(current);
+                }
+                return current;
             }
 
             internal static SharedRegex Find(string/*!*/ pattern, RubyRegexOptions options, TimeSpan timeout) {
@@ -881,7 +913,7 @@ namespace IronRuby.Builtins {
                 return null;
             }
 
-            internal static void Add(string/*!*/ pattern, RubyRegexOptions options, TimeSpan timeout, Regex/*!*/ regex, bool hasGAnchor) {
+            internal static SharedRegex/*!*/ Add(string/*!*/ pattern, RubyRegexOptions options, TimeSpan timeout, Regex/*!*/ regex, bool hasGAnchor) {
                 var entry = new SharedRegex(options, timeout, regex, hasGAnchor);
                 lock (_entries) {
                     if (_entries.Count >= CacheSize) {
@@ -891,21 +923,7 @@ namespace IronRuby.Builtins {
                     entry._next = _entries.TryGetValue(pattern, out existing) ? existing : null;
                     _entries[pattern] = entry;
                 }
-            }
-
-            /// <summary>Puts the compiled form of <paramref name="interpreted"/> in its place.</summary>
-            internal static void Promote(string/*!*/ pattern, RubyRegexOptions options, Regex/*!*/ interpreted, Regex/*!*/ compiled) {
-                lock (_entries) {
-                    SharedRegex entry;
-                    if (_entries.TryGetValue(pattern, out entry)) {
-                        for (; entry != null; entry = entry._next) {
-                            if (entry._options == options && entry.Regex == interpreted) {
-                                entry.Regex = compiled;
-                                return;
-                            }
-                        }
-                    }
-                }
+                return entry;
             }
         }
 
@@ -1833,6 +1851,18 @@ namespace IronRuby.Builtins {
         /// the caller falls back to searching: slower, never wrong.
         /// </summary>
         private Regex/*!*/ AnchorAtSearchStart(Regex/*!*/ regex) {
+            // the anchored form of the pattern's shared regex is shared too (see SharedRegex)
+            SharedRegex shared = _shared;
+            if (shared != null && regex == _cachedRegex && shared.Holds(regex)) {
+                Regex anchored = shared.Anchored;
+                if (anchored == null) {
+                    shared.Anchored = anchored = Anchor(regex);
+                } else if ((anchored.Options & RegexOptions.Compiled) == 0 && ++shared.AnchoredUses >= CompileThreshold) {
+                    shared.Anchored = anchored = TierUp(anchored);
+                }
+                return anchored;
+            }
+
             Regex cached = _cachedAnchoredRegex;
             if (_cachedAnchoredSource == regex && cached != null) {
                 if ((cached.Options & RegexOptions.Compiled) == 0 && ++_cachedAnchoredUses >= CompileThreshold) {
@@ -1841,21 +1871,23 @@ namespace IronRuby.Builtins {
                 return cached;
             }
 
-            Regex result;
+            Regex result = Anchor(regex);
+            _cachedAnchoredSource = regex;
+            _cachedAnchoredUses = 0;
+            _cachedAnchoredRegex = result;
+            return result;
+        }
+
+        private static Regex/*!*/ Anchor(Regex/*!*/ regex) {
             try {
                 string body = regex.ToString();
                 string pattern = ((regex.Options & RegexOptions.IgnorePatternWhitespace) != 0)
                     ? "\\G(?:" + body + "\n)"
                     : "\\G(?:" + body + ")";
-                result = new Regex(pattern, regex.Options, regex.MatchTimeout);
+                return new Regex(pattern, regex.Options, regex.MatchTimeout);
             } catch (Exception) {
-                result = regex;
+                return regex;
             }
-
-            _cachedAnchoredSource = regex;
-            _cachedAnchoredUses = 0;
-            _cachedAnchoredRegex = result;
-            return result;
         }
 
         public MatchData LastMatch(MutableString/*!*/ input) {
