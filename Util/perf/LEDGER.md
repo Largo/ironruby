@@ -2051,6 +2051,39 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **Gate of 2026-11-29 for round 13 of round thirty-seven** (claude/cruby-test's rounds 8-10 - test/ruby 6,676 ->
+  6,684 passing, perf/aotosr, perf/unkept and perf/unkept2, perf/jitmasgn1, perf/jitslice and perf/jitsplatlit): the
+  branch at 7cde67ee against master c4719ea, Release net10.0, the composite R2R host on both, four cores: **PASS**.
+  perf/crubydiff's round 23 was held out of the round: its Array#sum change met perf/yieldloop3's Integer front loop
+  and its defined? change perf/jitdefined's screen; reconciled on its branch since (8c9285eb), for round 14. Gated in
+  a worktree of its own and pushed after.
+  The merge itself: only the ledger conflicted; it left perf/jitdefined's gated header orphaned (fixed, 7cde67ee) and
+  took perf/yieldloop2's and 3's entries back to "not gated" (marked again here). ReflectionCache.Generated.cs is
+  what ClassInitGenerator writes. No new DLR patch.
+  IronRuby.Tests (`parallel-tests.sh`, Debug): 1,488 tests, every one executed, none failed.
+  `gate-matrices.rb --all` in 7 modes (the six default ones, and IR_JIT_DESTRUCTURE, IR_JIT_RANGE_SLICE,
+  IR_JIT_SPLAT_LITERAL and IR_UNKEPT_LIB off at once): 1,375 same, 116 baseline, 14 DIFF, the two known ones:
+  regexp-binary-ctype as at round 12; string-race-matrix over five runs of each tree (rows not always ok 109 -> 89,
+  lost writes 105 -> 1). The one lost write is `=~` against `encode!`; round 8's new build lost two, `scan` against
+  `encode!`, and the other rounds none: a rare race in encode! that the round did not bring (a lead). The one row
+  failing only on the new build, `index` against `slice!` of the front, fails on master in earlier rounds.
+  A probe file for the round - one-value destructuring hot and then of an Array subclass (no to_ary), nil, an
+  object with to_ary, a short Array and a non-Array; range slices hot and then a non-ASCII String, past the end,
+  negative, broken bytes and a String subclass; splatted Array literals hot and then nil, a Hash, a Range, an Array
+  subclass, a String and a Struct; seven rescued library errors kept and read (class, message, a backtrace and its
+  locations), $! in an ensure, 1/0 rescued 200 times and then one read; defined?(super) at the top level,
+  alias_method of a zsuper name, autoload?(name, false), Marshal of a Time of year 0 and 1850 and a recursive
+  _dump; sum and take_while hot - prints CRuby's output with the JIT on and off, with the round's switches off and
+  on the R2R host. Master aborts on the recursive _dump (a stack overflow, the crash claude/cruby-test fixed).
+  ruby/spec, all five suites (32,285 examples): no failure the known list does not name.
+  Census against round 12: method JIT 88 up, nothing down; light frames unchanged.
+  AWFY, 8 iterations: all fourteen verify. AWFY 12 in both orders: geomean new/base 0.905 and 0.891; none more
+  than 5% slower in both. micro-table in both orders: no line more than 5% slower in both. On the R2R host
+  (core-small, three rounds, against master): sum_blk 0.83, take_while 0.89, drop_while 0.88, inject 0.93,
+  each_slice 0.97 (perf/aotosr).
+  Start-up on the composite R2R host, best of ten alternating, two runs, base -> new ms: `-e 1` 404 -> 362 and
+  397 -> 352, `gem --version` 463 -> 452 and 449 -> 463, `gem list` 870 -> 785 and 873 -> 763, `require "irb"`
+  863 -> 769 and 849 -> 779, irb 1+1 939 -> 877 and 943 -> 923: 0.87-0.98 (`gem --version` 1.03 in one run).
 - **Gate of 2026-11-29 for round 12 of round thirty-seven** (perf/crubydiff's twenty-first and twenty-second rounds
   with the attr_* source locations reconciled with claude/cruby-test's, claude/cruby-test's rounds 5-7 (test/ruby
   6,660 -> 6,676 passing), perf/yieldloop2 and perf/yieldloop3, perf/ignoredblock with literalcode's census reason and
@@ -2081,7 +2114,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   366 -> 349, `gem --version` 466 -> 437 and 441 -> 412, `gem list` 864 -> 725 and 811 -> 709, `require "irb"`
   888 -> 739 and 854 -> 774, irb 1+1 973 -> 869 and 966 -> 821: 0.83-0.96.
 - **perf/aotosr (2026-11-29) - the startup library's defs with a loop are compiled from source where OSR is on (gap 18
-  on the shipped host)** - not gated. The R2R host (what `./ir.sh` picks when it is newest, and the release download)
+  on the shipped host)** - gated 2026-11-29 (round 13's gate entry). The R2R host (what `./ir.sh` picks when it is newest, and the release download)
   runs the startup library, IronRuby.Startup.dll, which the compiler makes with `SavePath` set: `AstGenerator.
   CanReplaceLoops` is false there (an OsrLoopSite is a runtime object), so every `while`/`until` in ruby4.rb,
   rubygems and the rest ran in generic code for good, and stage 3a's copies (sum, take_while, drop_while) never ran on
@@ -2107,7 +2140,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     the R2R host: 11,733 examples, the same counts on both. IronRuby.Tests (Debug, the whole suite): PASSED.
 
 - **perf/yieldloop3 (2026-11-29) - Array#sum with a block: its Integer case in a loop of its own that the compiled copy
-  runs (gap 18)** - not gated. `__array_sum__`'s loop could not be compiled: its tail has `next`, `return`, calls and a
+  runs (gap 18)** - gated 2026-11-29 (round 12's gate entry). `__array_sum__`'s loop could not be compiled: its tail has `next`, `return`, calls and a
   nested `while true` with a second yield. The common case, Integers all along, now has a loop of its own in front of it
   (`x = yield(__ary_at__(i)); i = i.succ; break unless ::Integer === x && ::Integer === acc; acc = acc + x; j = i`):
   it leaves at the first value that is not an Integer (or once acc is not one, as a redefined Integer#+ can make it),
@@ -2132,7 +2165,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     the whole suite was not run (the session's permission check refuses it).
 
 - **perf/yieldloop2 (2026-11-29) - the prelude's `take_while` and `drop_while` run in their loops' compiled copies (gap
-  18, stage 3a's own measure)** - not gated. Stage 3a's design names its measure as the prelude's `while ... yield`
+  18, stage 3a's own measure)** - gated 2026-11-29 (round 12's gate entry). Stage 3a's design names its measure as the prelude's `while ... yield`
   methods, which round one did not reach. Of the prelude's 16 loops with one yield, 6 have it as a statement, 3 as a
   condition (`break unless yield(x)`), 7 in an expression; the hot iterators (`take_while`, `sum`, `to_h`, `uniq`) all
   stopped first at `__ary_size__`. Chosen over stage 3's method resume, which my design round measured at about 2%
@@ -2193,7 +2226,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   856 -> 727 and 817 -> 726, irb 1+1 894 -> 807 and 954 -> 828: 0.83-0.98.
 
 - **perf/unkept2 (round thirty-seven, 2026-11-29) - more library errors defer their catch-site walk: division by zero, EOFError,
-  frozen objects, `chr`'s RangeError (gap 22)** - time, not gated. perf/unkept's second round. `1 / 0` and `1 % 0` were not
+  frozen objects, `chr`'s RangeError (gap 22)** - time, gated 2026-11-29 (round 13's gate entry). perf/unkept's second round. `1 / 0` and `1 % 0` were not
   thrown by a site at all: `Integer#/` and `#%` on two Fixnums divided and let the CLR raise its DivideByZeroException. They
   now test the divisor and throw a marked one with the CRuby message ("divided by 0", as the CLR's was mapped to), as the Float
   overload already did. And 61 sites that throw what they have just made are marked (`RubyExceptionData.Unkept`, one line
@@ -2215,7 +2248,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   in full on Debug: PASSED.
 
 - **perf/unkept (round thirty-seven, 2026-11-29) - errors that rules and a few library methods throw defer their catch-site
-  walk, as Kernel#raise's do (gap 22)** - time, not gated. A rescued `[].fetch(1)` cost 23.8-28.8 us against a rescued
+  walk, as Kernel#raise's do (gap 22)** - time, gated 2026-11-29 (round 13's gate entry). A rescued `[].fetch(1)` cost 23.8-28.8 us against a rescued
   `raise` in Ruby's 5.4-6.0 (CRuby 1.0 and 0.8). dotnet-trace (sampled thread time): `StackTrace..ctor` and
   `StackFrameHelper.InitializeSourceInfo` under `CanRescueDeferTrace` -> `CaptureExceptionTrace` -> `CaptureTrace`, the eager
   catch-site walk of the whole CLR stack. Deferring that walk until the exception is exposed (`TryDeferCatchSite`) is only for an
@@ -2257,7 +2290,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   redefined to keep its block (each call's Proc its own), back, and a deopt: CRuby's output with the JIT on and off. ruby/spec
   language in full: 2935 examples, the one known error (send_spec's `into`/`to`). IronRuby.Tests in full on Debug: PASSED.
 
-- **perf/jitsplatlit (2026-11-29, census and timed, not gated) - `[*a, x]` Array literals in the method JIT's typed
+- **perf/jitsplatlit (2026-11-29, census and timed, gated 2026-11-29 (round 13's gate entry)) - `[*a, x]` Array literals in the method JIT's typed
   body** (the census's SplattedArgument: 42 methods refused by it alone; switch `IR_JIT_SPLAT_LITERAL`). Built on
   perf/jitslice 7e258de.
   - **Choosing it.** The splats left are nearly all in Array literals: `[*@fixed, Type::Builtin::VARARGS]`,
@@ -2284,7 +2317,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     output on both builds (40 runs with jit-splatlit). ruby/spec language/array and core/array/constructor: no
     failures on either build. IronRuby.Tests (Debug), all 1,441: PASSED.
 
-- **perf/jitslice (2026-11-29, census and timed, not gated) - `s[a..b]` and `ary[a...b]` in the method JIT's typed body**
+- **perf/jitslice (2026-11-29, census and timed, gated 2026-11-29 (round 13's gate entry)) - `s[a..b]` and `ary[a...b]` in the method JIT's typed body**
   (the census's RangeExpression: 47 first refusals, 32 alone; switch `IR_JIT_RANGE_SLICE`). Built on perf/jitmasgn1
   530202d.
   - **Choosing it.** After parallel assignment, the refusals keeping the most methods out alone are interpolation
@@ -2316,7 +2349,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     element_reference and slice, core/array element_reference and slice: no failures on either build.
     IronRuby.Tests (Debug), all 1,441: PASSED.
 
-- **perf/jitmasgn1 (2026-11-29, census and timed, not gated) - `a, b = v` of an Array in the method JIT's typed body**
+- **perf/jitmasgn1 (2026-11-29, census and timed, gated 2026-11-29 (round 13's gate entry)) - `a, b = v` of an Array in the method JIT's typed body**
   (the census's ParallelAssignmentExpression: 367 first refusals, 67 alone; switch `IR_JIT_DESTRUCTURE`). Built on
   perf/jitdefined 67ac8ea.
   - **Choosing it.** Of the refusals that keep the most methods out on their own, StringLiteral (82) and
