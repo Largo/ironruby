@@ -4425,6 +4425,26 @@ namespace IronRuby.Runtime {
             return TryGetCurrentSourceLocation(false, out path, out line);
         }
 
+        /// <summary>
+        /// The file and line of the innermost Ruby frame, read from the interpreted frames and the compiled frames' records:
+        /// for a library method, where the Ruby code that called it is - precompiled startup-library code included, which
+        /// RubyUtils.TryGetCallerSourceLocation does not answer for.
+        /// </summary>
+        public bool TryGetCallerSourceLocation(out string path, out int line) {
+            // The core prelude's frames are left out of a backtrace, so while it loads the innermost frame is the require
+            // of it (gem_prelude.rb), which is not where its code is; a library file it loads (pathname_builtin.rb) has
+            // frames of its own, which are.
+            if (Loader.IsLoadingCorePrelude) {
+                if (TryGetCurrentSourceLocation(true, out path, out line) && Loader.IsIronRubyLibraryFile(path)) {
+                    return true;
+                }
+                path = null;
+                line = 0;
+                return false;
+            }
+            return TryGetCurrentSourceLocation(true, out path, out line);
+        }
+
         /// <param name="fromFrameRecords">
         /// Read the frames from the interpreted frames and the compiled frames' records (<see cref="RubyExceptionData.GetRecordedFrames"/>)
         /// instead of a CLR stack walk. They have every Ruby frame that can be the innermost one with a scope - the frame of
@@ -4470,6 +4490,41 @@ namespace IronRuby.Runtime {
         }
 
         #endregion
+
+        // The encodings of the strings sources were named with that are not the default for the name (see
+        // GetSourcePathEncoding): an eval's file name given in another. A name eval is given once per place it is written.
+        private readonly ConcurrentDictionary<string, RubyEncoding>/*!*/ _sourcePathEncodings =
+            new ConcurrentDictionary<string, RubyEncoding>(StringComparer.Ordinal);
+
+        /// <summary>
+        /// The encoding of the string a source was named with, which MRI keeps for its __FILE__ and the paths of its frames:
+        /// an eval's file name keeps the given string's, and the "(eval at file:line)" of an eval not told one is BINARY
+        /// (rb_sprintf); any other path is in the path encoding (US-ASCII under LANG=C).
+        /// </summary>
+        public RubyEncoding/*!*/ GetSourcePathEncoding(string path) {
+            RubyEncoding encoding;
+            if (path != null && _sourcePathEncodings.TryGetValue(path, out encoding)) {
+                return encoding;
+            }
+            return GetDefaultSourcePathEncoding(path);
+        }
+
+        private RubyEncoding/*!*/ GetDefaultSourcePathEncoding(string path) {
+            if (path != null && (path.StartsWith("(eval at ", StringComparison.Ordinal) || path == "(eval)")) {
+                return RubyEncoding.Binary;
+            }
+            return GetPathEncoding();
+        }
+
+        /// <summary>Records the encoding of the string an eval was told its file name in (<see cref="GetSourcePathEncoding"/>).</summary>
+        public void SetSourcePathEncoding(string/*!*/ path, RubyEncoding/*!*/ encoding) {
+            if (encoding == GetDefaultSourcePathEncoding(path)) {
+                RubyEncoding removed;
+                _sourcePathEncodings.TryRemove(path, out removed);
+            } else {
+                _sourcePathEncodings[path] = encoding;
+            }
+        }
 
         public RubyEncoding/*!*/ GetPathEncoding() {
             // On everything but Windows the filesystem encoding follows the default external

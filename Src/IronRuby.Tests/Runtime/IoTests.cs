@@ -1135,5 +1135,145 @@ utf-32le universal readlines: [""ab\n"", ""cd\n"", ""\n"", ""\xC3\xA9\n"", ""f\x
 utf-32le universal each_char: ""ab\ncd\n\n\xC3\xA9\nf\xE0\xA8\x80\xC4\x8A\n\n\ng""
 ");
         }
+
+        /// <summary>
+        /// MRI's IO::Buffer value types: lower case little-endian, upper case big-endian, the 128-bit ones, and
+        /// the conversions and errors of IO_BUFFER_DECLARE_TYPE (CRuby's TestIOBuffer#test_get_set_values, #test_128_bit_integers).
+        /// </summary>
+        public void IOBuffer_Values1() {
+            TestOutput(@"
+require 'ruby4'
+Warning[:experimental] = false
+b = IO::Buffer.new(32)
+p IO::Buffer.size_of(:u128), IO::Buffer.size_of([:U8, :f64])
+p b.set_value(:u16, 0, 0x1234), b.get_value(:U16, 0)
+p b.set_values([:s32, :F32, :S8], 2, [-2, 1.5, -1])
+p b.get_values([:s32, :F32, :S8], 2)
+b.set_value(:U128, 16, 2**127 + 5)
+p b.get_value(:U128, 16), b.get_value(:S128, 16)
+p b.values(:U8, 0, 4), b.each(:u16, 0, 2).to_a, b.each_byte(0, 3).to_a
+[[:U8, 2**40], [:u128, -1], [:s64, 2**63], [:X8, 0], [""U8"", 0]].each do |t, v|
+  begin
+    b.set_value(t, 0, v)
+  rescue => e
+    puts ""#{e.class}: #{e.message}""
+  end
+end
+begin
+  b.get_value(:u32, 30)
+rescue => e
+  puts ""#{e.class}: #{e.message}""
+end
+", @"
+16
+9
+2
+13330
+11
+[-2, 1.5, -1]
+170141183460469231731687303715884105733
+-170141183460469231731687303715884105723
+[52, 18, 254, 255]
+[[0, 4660], [2, 65534]]
+[52, 18, 254]
+RangeError: integer 1099511627776 too big to convert to 'unsigned int'
+RangeError: negative integer cannot be converted to unsigned 128-bit integer
+RangeError: bignum too big to convert into 'long long'
+ArgumentError: Invalid type name!
+TypeError: wrong argument type String (expected Symbol)
+ArgumentError: Type extends beyond end of buffer! (offset=30 > size=32)
+");
+        }
+
+        /// <summary>
+        /// IO::Buffer#dup makes a writable internal copy, #copy moves bytes as memmove does, #clear and #hexdump take an
+        /// offset and length, and the in-place masks refuse an empty or overlapping mask (CRuby's TestIOBuffer).
+        /// </summary>
+        public void IOBuffer_CopyAndMasks1() {
+            TestOutput(@"
+require 'ruby4'
+Warning[:experimental] = false
+buf = IO::Buffer.for('0123456789').dup
+p buf.readonly?, buf.copy(buf, 3, 7), buf.get_string
+p buf.copy(buf, 0, 7, 3), buf.get_string
+buf.clear(0x141, 1, 2)
+p buf.get_string
+puts buf.hexdump(0, 10, 4)
+[-> { buf.hexdump(0, 1, 0) }, -> { buf.get_string(-1) }, -> { buf.clear(0, 11) },
+ -> { buf.and!(IO::Buffer.new(0)) }, -> { buf.xor!(buf.slice(2, 2)) }].each do |f|
+  f.call
+rescue => e
+  puts ""#{e.class}: #{e.message}""
+end
+s = +'Hello'
+t = IO::Buffer.for(s, &:transfer)
+s.freeze
+begin
+  t.set_string('J')
+rescue => e
+  puts ""#{e.class}: #{e.message}""
+end
+", @"
+false
+7
+""0120123456""
+7
+""0123456456""
+""0AA3456456""
+0x00000000  30 41 41 33 0AA3
+0x00000004  34 35 36 34 4564
+0x00000008  35 36       56
+ArgumentError: Width must be at least 1!
+ArgumentError: Offset can't be negative!
+ArgumentError: The given offset is bigger than the buffer size!
+IO::Buffer::MaskError: Zero-length mask given!
+IO::Buffer::MaskError: Mask overlaps source buffer!
+IO::Buffer::AccessError: Buffer is not writable!
+");
+        }
+
+        /// <summary>
+        /// An escaped character in a bracket expression is that character: "[a\-c]" is 'a', '-' and 'c', not the range
+        /// a-c, and an escaped '!' does not negate (CRuby's TestFnmatch#test_escape).
+        /// </summary>
+        public void File_FnmatchEscapedInBracket1() {
+            TestOutput(@"
+p File.fnmatch('[a\-c]', '-'), File.fnmatch('[a\-c]', 'a'), File.fnmatch('[a\-c]', 'c'), File.fnmatch('[a\-c]', 'b')
+p File.fnmatch('[a-c]', 'b'), File.fnmatch('[\!a]', '!'), File.fnmatch('[\!a]', 'b'), File.fnmatch('[!a]', 'b')
+p File.fnmatch('[a\-c]', '-', File::FNM_NOESCAPE), File.fnmatch('[a\-c]', 'b', File::FNM_NOESCAPE)
+", @"
+true
+true
+true
+false
+true
+true
+false
+true
+false
+true
+");
+        }
+
+        /// <summary>
+        /// File.fnmatch reads its pattern as a C string: a NUL in it is an ArgumentError (CRuby's TestFnmatch#test_nullchar).
+        /// </summary>
+        public void File_FnmatchNullPattern1() {
+            TestOutput(@"
+begin
+  File.fnmatch(""a\0z"", ""a"")
+rescue ArgumentError => e
+  p e.message
+end
+begin
+  File.fnmatch(""a"", ""a\0z"")
+rescue ArgumentError => e
+  p e.message
+end
+", @"
+""string contains null byte""
+""path name contains null byte""
+");
+        }
     }
 }

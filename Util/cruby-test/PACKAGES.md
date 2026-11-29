@@ -1,7 +1,7 @@
 # Work packages: passing more of CRuby's test/ruby
 
-Baseline (`baseline.txt`, CRuby v4.0.10's tests, net10.0, Linux): 142 files, 53 clean, 86 with
-failures, 3 without a summary; 10,325 tests counted, 6,342 passing. (The first sweep, of v4.0.9:
+Baseline (`baseline.txt`, CRuby v4.0.10's tests, net10.0, Linux): 142 files, 69 clean, 72 with
+failures, 1 without a summary (test_iseq); 10,369 tests counted, 6,676 passing. (The first sweep, of v4.0.9:
 48 clean, 11 without a summary, 6,903 counted, 4,939 passing.) Each package is a set of
 test files one person (or agent) takes, in a build tree of their own.
 
@@ -33,6 +33,17 @@ test files one person (or agent) takes, in a build tree of their own.
    endings. No client or machine names.
 7. **Report** per file: failures+errors before and after, what was fixed, what was excluded
    and why, and what remains with its cause in a line each, so the next round can be cut.
+
+## RSS-ratio tests are not regressions
+
+The `assert_no_memory_leak(..., rss: true)` tests (test_hash's `*_memory_leak`, test_string's
+`test_encode_fallback_*_memory_leak` and `test_initialize_nofree_memory_leak`, test_regexp's
+`test_regsub_no_memory_leak`, test_settracefunc's `test_tracepoint_memory_leak` and others) pass
+while the RSS at the end of the child is under twice the RSS at its start. On IronRuby the ratio
+is about 2.0, and the starting RSS depends on where a startup GC falls, which moves with the size
+of the prelude: 500 lines of unused methods added to `ruby4.rb` tip about fourteen of them over.
+A sweep in which these flip, and nothing else, has not regressed; do not chase them, and do not
+trim the prelude to make them pass.
 
 ## Packages
 

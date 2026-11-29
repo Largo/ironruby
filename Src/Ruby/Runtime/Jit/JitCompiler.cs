@@ -2344,13 +2344,23 @@ namespace IronRuby.Runtime.Jit {
             }
             bool pureBefore = _pure, canDeoptBefore = _canDeopt;
 
-            var yieldCall = (YieldCall)statements[yieldIndex];
+            WhileLoopExpression.YieldStatementKind kind;
+            var yieldCall = WhileLoopExpression.GetYieldOf(statements[yieldIndex], out kind);
             var args = new List<MSA.Expression>();
             if (yieldCall.Arguments != null) {
                 foreach (var arg in yieldCall.Arguments.Expressions) {
                     JT at;
                     args.Add(Coerce(Emit(arg, out at), at, JT.Obj));
                 }
+            }
+
+            // `x = yield(e)': x an object slot, bound before the tail is emitted so that the tail reads it as one
+            MSA.ParameterExpression storedLocal = null;
+            if (kind == WhileLoopExpression.YieldStatementKind.AssignLocal) {
+                var target = (LocalVariable)((SimpleAssignmentExpression)statements[yieldIndex]).Left;
+                JT lt;
+                bool known = TryLookup(Key(target), out storedLocal, out lt) || BindLoopLocal(target, JT.Obj, out storedLocal, out lt);
+                if (!known || lt != JT.Obj) { throw Bail("a yield's value stored into a local that holds " + lt); }
             }
 
             _pure = true;
@@ -2413,14 +2423,27 @@ namespace IronRuby.Runtime.Jit {
             parts.Add(Ast.IfThen(Ast.Call(JitRuntime.M("YieldJumped"), _yieldBfc),
                 Ast.Block(Ast.Assign(_yieldOutcome, Ast.New(typeof(Osr.OsrYieldOutcome).GetConstructor(new[] { typeof(BlockParam), typeof(object) }), _yieldBfc, value)),
                     Ast.Goto(_yieldExit))));
+            // the generic loop makes the rest of the yield's statement on its value (WhileLoopExpression.MakeYieldHandBack)
+            var runTail = Ast.New(typeof(Osr.OsrYieldOutcome).GetConstructor(new[] { typeof(BlockParam), typeof(object) }),
+                Ast.Constant(null, typeof(BlockParam)), value);
             parts.Add(Ast.IfThen(Ast.Call(JitRuntime.M("YieldWorldChanged"), Ast.Constant(_compileEpoch)),
-                Ast.Block(Ast.Assign(_yieldOutcome, Ast.Field(null, typeof(Osr.OsrYieldOutcome).GetField("RunTail"))), Ast.Goto(_yieldExit))));
+                Ast.Block(Ast.Assign(_yieldOutcome, runTail), Ast.Goto(_yieldExit))));
+            switch (kind) {
+                case WhileLoopExpression.YieldStatementKind.AssignLocal:
+                    parts.Add(StoreLoopSlot(storedLocal, value));
+                    break;
+                case WhileLoopExpression.YieldStatementKind.BreakIfTrue:
+                case WhileLoopExpression.YieldStatementKind.BreakIfFalse:
+                    MSA.Expression truth = Ast.Call(typeof(RubyOps).GetMethod("IsTrue", new[] { typeof(object) }), value);
+                    parts.Add(Ast.IfThen((kind == WhileLoopExpression.YieldStatementKind.BreakIfTrue) ? truth : Ast.Not(truth), Ast.Break(_breakLabel)));
+                    break;
+            }
             if (tail.Count > 0) {
                 MSA.Expression tailBlock = Ast.Block(typeof(void), tail);
                 if (tailCanDeopt) {
                     if (takeAfter.Count > 0) { parts.Add(Ast.Block(typeof(void), takeAfter)); }
                     var restore = new List<MSA.Expression>(restoreAfter);
-                    restore.Add(Ast.Assign(_yieldOutcome, Ast.Field(null, typeof(Osr.OsrYieldOutcome).GetField("RunTail"))));
+                    restore.Add(Ast.Assign(_yieldOutcome, runTail));
                     restore.Add(Ast.Goto(_yieldExit));
                     tailBlock = Ast.TryCatch(tailBlock, Ast.Catch(typeof(JitDeoptException), Ast.Block(typeof(void), restore)));
                 }
@@ -3044,6 +3067,34 @@ namespace IronRuby.Runtime.Jit {
                 Ast.Constant(node.MethodName == "instance_of?"));
         }
 
+        /// <summary>`C === x' in an outlined loop, C a constant and no block (the prelude's `::Integer === x').</summary>
+        internal static bool IsModuleCaseCompare(MethodCall/*!*/ node) {
+            if (!TypeTests || node.Block != null || node.MethodName != "===" || !(node.Target is ConstantVariable)) { return false; }
+            var args = node.Arguments;
+            return args != null && args.Expressions.Length == 1 && !(args.Expressions[0] is SplattedArgument);
+        }
+
+        /// <summary>
+        /// `C === x', C a constant that is a module: Module#=== (CRuby's rb_mod_eqq, rb_obj_is_kind_of: x's own is_a? is not
+        /// asked), the walk of the ancestors of x's class that EmitTypeTest makes (JitRuntime.ModuleCaseCompare), no call. C is
+        /// the folded constant, which the loop's constant version guards; the site checks that C's class (its singleton class if
+        /// it has one) resolves `===' to Module's under the current method version, and deopts otherwise. Not where a refinement
+        /// is active.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitModuleCaseCompare(MethodCall/*!*/ node, out JT type) {
+            if (!_refinements.IsEmpty) { throw Bail("=== with refinements active"); }
+            JT ct;
+            var module = Coerce(Emit(node.Target, out ct), ct, JT.Obj);
+            var folded = module as MSA.ConstantExpression;
+            if (folded == null || !(folded.Value is RubyModule)) { throw Bail("=== of a constant that is no module"); }
+            var site = new JitRuntime.KernelMethodSite("===", LibraryMethods("===", _context.ModuleClass));
+            JT vt;
+            var value = Coerce(Emit(node.Arguments.Expressions[0], out vt), vt, JT.Obj);
+            _canDeopt = true;
+            type = JT.Bool;
+            return Ast.Call(JitRuntime.M("ModuleCaseCompare"), Ast.Constant(_context), module, value, Ast.Constant(site));
+        }
+
         private MSA.Expression/*!*/ EmitCall(MethodCall/*!*/ node, out JT type) {
             if (node.Block != null && !PassesNoBlock(node)) {
                 // an iterator with a literal block inside a core iterator's outlined loop: run in place (JitCompiler.Nest.cs)
@@ -3065,6 +3116,7 @@ namespace IronRuby.Runtime.Jit {
 
             // `x.is_a?(C)', `kind_of?', `instance_of?' (EmitTypeTest)
             if (IsTypeTest(node)) { return EmitTypeTest(node, out type); }
+            if (_loop != null && IsModuleCaseCompare(node)) { return EmitModuleCaseCompare(node, out type); }
 
             // `s[a..b]', `ary[a...b]' (EmitRangeSlice)
             if (IsRangeSlice(node)) { return EmitRangeSlice(node, out type); }
@@ -3212,6 +3264,37 @@ namespace IronRuby.Runtime.Jit {
             // Hash#key? and #fetch, Array/Hash #size on an object (JitCompiler.Objects.cs).
             if (node.Target != null && IsHashQuery(node.MethodName, argc)) {
                 return EmitHashQuery(node, out type);
+            }
+
+            // An outlined loop of the prelude's Array methods, whose self is a plain Array: `__ary_size__' and `__ary_at__(i)',
+            // its private aliases of Array#length and Array#at (ruby4.rb), read the Array (JitRuntime.SelfArrayLength, SelfArrayAt),
+            // deopting for a self that is not one. A redefinition of either moves the code epoch the loop checks.
+            if (_loop != null && _hints != null && (node.Target == null || node.Target is SelfReference) &&
+                (argc == 0 && node.MethodName == "__ary_size__" || argc == 1 && node.MethodName == "__ary_at__" && !(args.Expressions[0] is SplattedArgument)) &&
+                _hints.LoopSelf != null && _hints.LoopSelf.GetType() == typeof(RubyArray) && JitRuntime.ClassOf(_context, _hints.LoopSelf) == ArrayClass &&
+                IsBuiltinAlias(ArrayClass, node.MethodName, argc == 0 ? "length" : "at")) {
+                _canDeopt = true;
+                if (argc == 0) {
+                    type = JT.Int;
+                    return Ast.Call(JitRuntime.M("SelfArrayLength"), _self);
+                }
+                JT it;
+                var index = Emit(args.Expressions[0], out it);
+                if (it != JT.Int && it != JT.Lng) { throw Bail("__ary_at__ of " + it); }
+                type = JT.Obj;
+                return Ast.Call(JitRuntime.M("SelfArrayAt"), _self, Coerce(index, it, JT.Lng));
+            }
+
+            // `n.succ' of an Integer: n + 1, as Integer#succ makes it.
+            if (argc == 0 && node.Target != null && node.MethodName == "succ") {
+                JT st;
+                var sv = Emit(node.Target, out st);
+                sv = NumericIVar(node.Target, sv, ref st);
+                if (st == JT.Int || st == JT.Lng) {
+                    RequireBuiltin(st, "succ");
+                    return EmitBinary("+", sv, st, Ast.Constant(1), JT.Int, out type);
+                }
+                throw Bail("succ on " + st);
             }
 
             // `f.to_i' of a Float, and `n.to_i' of an Integer, which is n.
@@ -3661,6 +3744,24 @@ namespace IronRuby.Runtime.Jit {
                 bool named = false;
                 foreach (RubyMethodAttribute a in member.GetCustomAttributes(typeof(RubyMethodAttribute), false)) {
                     if (a.Name == name) { named = true; break; }
+                }
+                if (!named) { return false; }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Whether <paramref name="aliasName"/> resolves on <paramref name="cls"/> to the library method that is named
+        /// <paramref name="builtinName"/> - an alias of it, as the prelude's `__ary_size__' is of Array#length.
+        /// </summary>
+        private bool IsBuiltinAlias(RubyClass/*!*/ cls, string/*!*/ aliasName, string/*!*/ builtinName) {
+            var resolved = cls.ResolveMethod(aliasName, VisibilityContext.AllVisible, _refinements);
+            var info = resolved.Found ? resolved.Info as RubyLibraryMethodInfo : null;
+            if (info == null) { return false; }
+            foreach (var member in info.GetMembers()) {
+                bool named = false;
+                foreach (RubyMethodAttribute a in member.GetCustomAttributes(typeof(RubyMethodAttribute), false)) {
+                    if (a.Name == builtinName) { named = true; break; }
                 }
                 if (!named) { return false; }
             }

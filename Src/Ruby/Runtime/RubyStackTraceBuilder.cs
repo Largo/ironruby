@@ -164,7 +164,7 @@ namespace IronRuby.Runtime {
                 }
                 foreach (var deferred in _deferredMethodNames) {
                     if (skipFrames == 0) {
-                        _trace.Add(CreateFrame(FormatFrame(file, line, deferred)));
+                        _trace.Add(CreateFrame(file, line, deferred));
                     } else {
                         skipFrames--;
                         skippedAny = true;
@@ -172,7 +172,7 @@ namespace IronRuby.Runtime {
                 }
                 _deferredMethodNames.Clear();
                 if (skipFrames == 0) {
-                    _trace.Add(CreateFrame(FormatFrame(file, line, methodName)));
+                    _trace.Add(CreateFrame(file, line, methodName));
                 } else {
                     skipFrames--;
                     skippedAny = true;
@@ -471,11 +471,11 @@ namespace IronRuby.Runtime {
                 }
 
                 foreach (var deferred in _deferredMethodNames) {
-                    _trace.Add(CreateFrame(FormatFrame(file, line, deferred)));
+                    _trace.Add(CreateFrame(file, line, deferred));
                 }
                 _deferredMethodNames.Clear();
 
-                _trace.Add(CreateFrame(FormatFrame(file, line, methodName)));
+                _trace.Add(CreateFrame(file, line, methodName));
             }
         }
 
@@ -496,6 +496,26 @@ namespace IronRuby.Runtime {
         // error report raised "invalid byte sequence in US-ASCII".
         private MutableString/*!*/ CreateFrame(string/*!*/ frame) {
             return RubyContext.TryEncodeRawAsciiPath(frame, _encoding) ?? MutableString.Create(frame, _encoding);
+        }
+
+        // The path in the path encoding and a label that is not ASCII in UTF-8, as MRI joins them: a method named in UTF-8
+        // gives a UTF-8 frame under LANG=C, where the path encoding is US-ASCII and the frame was the bytes of it all, BINARY.
+        private MutableString/*!*/ CreateFrame(string file, int line, string label) {
+            string frame = FormatFrame(file, line, label);
+            if (label != null && !label.IsAscii() && (file == null || file.IsAscii())) {
+                return MutableString.Create(frame, RubyEncoding.UTF8);
+            }
+            // a frame of an eval is in the encoding of its file name (RubyContext.GetSourcePathEncoding): BINARY for
+            // "(eval at file:line)", the given string's for a name eval was told
+            if (file != null) {
+                string path = file;
+                RubyUtils.DecodeEvalLineOffset(ref path);
+                RubyEncoding encoding = _context.GetSourcePathEncoding(path);
+                if (encoding != _encoding && (frame.IsAscii() || encoding == RubyEncoding.UTF8)) {
+                    return MutableString.Create(frame, encoding);
+                }
+            }
+            return CreateFrame(frame);
         }
 
         private void SetCompiledFrames(Precompiled.PrecompiledFrames.Frame[] frames) {
@@ -798,7 +818,7 @@ namespace IronRuby.Runtime {
 
             foreach (var deferred in _deferredMethodNames) {
                 if (skipFrames == 0) {
-                    _trace.Add(CreateFrame(FormatFrame(file, line, deferred)));
+                    _trace.Add(CreateFrame(file, line, deferred));
                 } else {
                     skipFrames--;
                     skippedAny = true;
@@ -810,7 +830,7 @@ namespace IronRuby.Runtime {
             _libraryRun = 0;
 
             if (skipFrames == 0) {
-                _trace.Add(CreateFrame(FormatFrame(file, line, methodName)));
+                _trace.Add(CreateFrame(file, line, methodName));
             } else {
                 skipFrames--;
                 skippedAny = true;

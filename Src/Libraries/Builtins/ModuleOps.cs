@@ -751,15 +751,26 @@ namespace IronRuby.Builtins {
                 }
             }
 
+            // the methods are located where attr_* was called, as MRI's are (Method#source_location): where the interpreted frame
+            // or a precompiled call's note says, else where the frame records say - code of the startup library, for which the
+            // first gives up (Pathname#path, in a file of it, is <internal:pathname_builtin>:205)
+            string sourcePath;
+            int sourceLine;
+            if (scope.IsEmpty || !RubyUtils.TryGetCallerSourceLocation(scope, out sourcePath, out sourceLine) &&
+                !scope.RubyContext.TryGetCallerSourceLocation(out sourcePath, out sourceLine)) {
+                sourcePath = null;
+                sourceLine = 0;
+            }
+
             if (readable) {
                 var flags = (RubyMemberFlags)RubyUtils.GetSpecialMethodVisibility(visibility, name);
                 self.WarnMethodRedefinition(name);
-                self.AddMethod(scope.RubyContext, name, new RubyAttributeReaderInfo(flags, self, varName));
+                self.AddMethod(scope.RubyContext, name, new RubyAttributeReaderInfo(flags, self, varName) { SourcePath = sourcePath, SourceLine = sourceLine });
             }
             
             if (writable) {
                 self.WarnMethodRedefinition(name + "=");
-                self.AddMethod(scope.RubyContext, name + "=", new RubyAttributeWriterInfo((RubyMemberFlags)visibility, self, varName));
+                self.AddMethod(scope.RubyContext, name + "=", new RubyAttributeWriterInfo((RubyMemberFlags)visibility, self, varName) { SourcePath = sourcePath, SourceLine = sourceLine });
             }
         }
 
@@ -1403,6 +1414,17 @@ namespace IronRuby.Builtins {
             return value;
         }
 
+        // A name in an encoding that is not ASCII-compatible (UTF-16, UTF-32) is no constant name in MRI
+        // (rb_is_const_name finds no ID for it), though its characters, decoded, would make one.
+        // thread-safe:
+        [RubyMethod("const_set")]
+        public static object SetConstantValue(RubyScope/*!*/ scope, RubyModule/*!*/ self, [NotNull]MutableString/*!*/ constantName, object value) {
+            if (!constantName.Encoding.IsAsciiIdentity) {
+                throw RubyExceptions.CreateNameError(String.Format("wrong constant name {0}", constantName.ToString()));
+            }
+            return SetConstantValue(scope, self, constantName.ConvertToString(), value);
+        }
+
         // thread-safe:
         [RubyMethod("const_set")]
         public static object SetConstantValue(RubyScope/*!*/ scope, RubyModule/*!*/ self, [DefaultProtocol, NotNull]string/*!*/ constantName, object value) {
@@ -1984,6 +2006,19 @@ namespace IronRuby.Builtins {
         [RubyMethod("to_s")]
         [RubyMethod("inspect")]
         public static MutableString/*!*/ ToS(RubyContext/*!*/ context, RubyModule/*!*/ self) {
+            // MRI's rb_mod_to_s writes the singleton class of a module as "#<Class:" + rb_inspect(module) + ">": the module's own
+            // #inspect shows (an ActiveRecord model's, "#<Class:I>" for `def self.inspect = "I"'), and a name the default external
+            // encoding cannot take comes out escaped ("#<Class:Caf\u00E9>" under LANG=C), US-ASCII
+            var singleton = self as RubyClass;
+            if (singleton != null && singleton.IsSingletonClass && singleton.SingletonClassOf is RubyModule attached) {
+                var result = MutableString.CreateMutable(RubyEncoding.Ascii).Append("#<Class:");
+                result.Append(context.Inspect(attached));
+                result.Append('>');
+                if (result.IsAscii() && result.Encoding != RubyEncoding.Ascii) {
+                    result.ForceEncoding(RubyEncoding.Ascii);
+                }
+                return result;
+            }
             return self.GetDisplayName(context, false);
         }
 

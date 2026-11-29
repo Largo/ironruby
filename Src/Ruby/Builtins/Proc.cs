@@ -155,6 +155,22 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// A literal block given to a method whose typed body ignored it and has returned (JitRuntime.IgnoredBlock): what
+        /// ConvertAsLightFrame and the light frame's exit (LeaveMethodFrame) leave, without the frame - nothing ran it, so no scope
+        /// it ran in was captured, and nothing holds it but the frame that made it.
+        /// </summary>
+        internal void MarkIgnored() {
+            if (IgnoredBlocksEnabled) {
+                _kind = ((_dispatcher.ReusesProc && TracePoint.ActiveEvents == 0)
+                    ? (int)ProcKind.Proc | SelfConverterFlag | ReusableFlag
+                    : (int)ProcKind.Proc | SelfConverterFlag) | (_kind & HeldFlag);
+            }
+        }
+
+        /// <summary>IR_IGNORED_BLOCKS=0: a literal block a typed body ignored stays unconverted, not reusable, as it was.</summary>
+        internal static readonly bool IgnoredBlocksEnabled = Environment.GetEnvironmentVariable("IR_IGNORED_BLOCKS") != "0";
+
+        /// <summary>
         /// ConvertAsFrame of a literal block for a light-frame method that names it (`def m(&amp;b)'): see MethodConverterFlag.
         /// </summary>
         internal void ConvertAsMethodFrame() {

@@ -1847,6 +1847,12 @@ namespace IronRuby.Builtins {
         }
 
         private void SetConstantNoLock(string/*!*/ name, object value) {
+            // MRI's rb_const_set checks the module itself (rb_check_frozen) and names it, a frozen
+            // object's singleton class included - "can't modify frozen Class: #<Class:#<Object:...>>"
+            // - where a method definition names the object (Mutate, rb_class_modify_check).
+            if (IsFrozen && !IsDummySingletonClass) {
+                throw RubyExceptions.CreateObjectFrozenError(_context, this);
+            }
             Mutate();
             SetConstantNoMutateNoLock(name, value);
         }
@@ -3827,10 +3833,28 @@ namespace IronRuby.Builtins {
         // The table lock is always the innermost one - nothing here takes the class-hierarchy lock
         // while holding it - so the order the two are acquired in is fixed and cannot deadlock.
 
+        /// <summary>
+        /// The modules a class variable of this one is looked for in, in MRI's order (CVAR_LOOKUP and
+        /// mod_cvar_of, through cvar_front_klass): a singleton class of a class or module has its own,
+        /// and then those of the class or module it belongs to and that one's ancestors - not of the
+        /// modules the class was extended with, which are the singleton class's ancestors. Any other
+        /// module, an object's singleton class included, goes up its own ancestors.
+        /// </summary>
+        private bool ForEachClassVariableOwner(Func<RubyModule/*!*/, bool>/*!*/ action) {
+            Context.RequiresClassHierarchyLock();
+            var singleton = this as RubyClass;
+            RubyModule attached;
+            if (singleton != null && singleton.IsSingletonClass && (attached = singleton.SingletonClassOf as RubyModule) != null) {
+                return action(this) || attached.ForEachAncestor(action);
+            }
+            return ForEachAncestor(action);
+        }
+
         public void ForEachClassVariable(bool inherited, Func<RubyModule, string, object, bool>/*!*/ action) {
             Context.RequiresClassHierarchyLock();
 
-            ForEachAncestor(inherited, delegate(RubyModule/*!*/ module) {
+            Func<Func<RubyModule/*!*/, bool>, bool> walk = inherited ? (Func<Func<RubyModule/*!*/, bool>, bool>)ForEachClassVariableOwner : ForEachDeclaredAncestor;
+            walk(delegate(RubyModule/*!*/ module) {
                 // notification that we entered the module (it could have no class variable):
                 if (action(module, null, Missing.Value)) return true;
 
@@ -3901,20 +3925,34 @@ namespace IronRuby.Builtins {
             // lower down as well is "overtaken" by it, which is an error. The walk is MRI's superclass
             // chain, where a class (or the module looked up from) comes before the modules prepended to
             // it - its origin, which they sit above, is skipped - and not the order of #ancestors.
+            // A singleton class of a class or module has its own, then those of the class or module it
+            // belongs to (ForEachClassVariableOwner).
             using (Context.ClassHierarchyLocker()) {
-                var cls = this as RubyClass;
-                if (cls == null) {
-                    ResolveClassVariableAt(name, ref nearest, ref target, ref targetValue);
+                var singleton = this as RubyClass;
+                RubyModule attached;
+                if (singleton != null && singleton.IsSingletonClass && (attached = singleton.SingletonClassOf as RubyModule) != null) {
+                    ResolveClassVariableIn(this, name, ref nearest, ref target, ref targetValue);
+                    attached.ResolveClassVariableChain(name, ref nearest, ref target, ref targetValue);
                 } else {
-                    for (RubyClass c = cls; c != null; c = c.SuperClass) {
-                        c.ResolveClassVariableAt(name, ref nearest, ref target, ref targetValue);
-                    }
+                    ResolveClassVariableChain(name, ref nearest, ref target, ref targetValue);
                 }
             }
 
             front = nearest;
             value = targetValue;
             return target;
+        }
+
+        // The superclass chain of a class, or the module alone, each level as ResolveClassVariableAt walks it.
+        private void ResolveClassVariableChain(string/*!*/ name, ref RubyModule nearest, ref RubyModule target, ref object targetValue) {
+            var cls = this as RubyClass;
+            if (cls == null) {
+                ResolveClassVariableAt(name, ref nearest, ref target, ref targetValue);
+            } else {
+                for (RubyClass c = cls; c != null; c = c.SuperClass) {
+                    c.ResolveClassVariableAt(name, ref nearest, ref target, ref targetValue);
+                }
+            }
         }
 
         // One level of TryResolveClassVariableNoRaise's walk: this module, then its prepended modules, then its mixins.
@@ -3970,7 +4008,7 @@ namespace IronRuby.Builtins {
             Assert.NotNull(name);
             bool found = false;
             using (Context.ClassHierarchyLocker()) {
-                ForEachAncestor(delegate(RubyModule/*!*/ module) {
+                ForEachClassVariableOwner(delegate(RubyModule/*!*/ module) {
                     object value;
                     return found = module.TryGetClassVariable(name, out value);
                 });

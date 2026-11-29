@@ -78,6 +78,19 @@ namespace IronRuby.Builtins {
             return MutableString.CreateBinary(value);
         }
 
+        // MRI defines #freeze and #hash on String itself (#owner, instance_methods(false), super), with Kernel's behaviour; a C#
+        // method rather than a copy of Kernel's, which a call cannot bind as quickly.
+        [RubyMethod("freeze")]
+        public static MutableString/*!*/ Freeze(RubyContext/*!*/ context, MutableString/*!*/ self) {
+            KernelOps.Freeze(context, self);
+            return self;
+        }
+
+        [RubyMethod("hash")]
+        public static int GetHashCode(MutableString/*!*/ self) {
+            return self.GetHashCode();
+        }
+
         #region Helpers
 
         // Ruby indexes a String by character, the CLR by UTF-16 code unit, and the two differ for
@@ -1562,6 +1575,17 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>Replaces the CLR range [start, start + count) with value.</summary>
+        // str[/re/] = obj: obj#to_str runs after the match, and can shorten the string the match
+        // was made in. MRI's rb_str_subpat_set checks the matched range against the string's
+        // length once the conversion is done and raises "string modified" rather than splice
+        // past the end.
+        private static MutableString/*!*/ ReplaceMatchedRange(MutableString/*!*/ self, int start, int count, MutableString/*!*/ value) {
+            if (start + count > self.Length) {
+                throw RubyExceptions.CreateRuntimeError("string modified");
+            }
+            return ReplaceClrRange(self, start, count, value);
+        }
+
         private static MutableString/*!*/ ReplaceClrRange(MutableString/*!*/ self, int start, int count, MutableString/*!*/ value) {
             self.Replace(start, count, value);
             return value;
@@ -1660,7 +1684,7 @@ namespace IronRuby.Builtins {
             }
 
             var replacement = value as MutableString ?? Protocols.CastToString(stringCast, value);
-            return ReplaceClrRange(self, match.GetNamedGroupStart(groupName), match.GetNamedGroupLength(groupName), replacement);
+            return ReplaceMatchedRange(self, match.GetNamedGroupStart(groupName), match.GetNamedGroupLength(groupName), replacement);
         }
 
         // The match of str[/re/] = s is a match like any other: it sets $~ (and its failure too).
@@ -1695,7 +1719,7 @@ namespace IronRuby.Builtins {
 
             var replacement = value as MutableString ?? Protocols.CastToString(stringCast, value);
 
-            return ReplaceClrRange(self, match.GetGroupStart(groupIndex), match.GetGroupLength(groupIndex), replacement);
+            return ReplaceMatchedRange(self, match.GetGroupStart(groupIndex), match.GetGroupLength(groupIndex), replacement);
         }
 
         #endregion

@@ -169,7 +169,7 @@ namespace IronRuby.Runtime {
         /// packager adds).  Code there stands in for MRI's C code, so what it redefines is not
         /// the user's doing.
         /// </summary>
-        internal bool IsIronRubyLibraryFile(string file) {
+        public bool IsIronRubyLibraryFile(string file) {
             if (file == null) {
                 return false;
             }
@@ -1544,6 +1544,20 @@ namespace IronRuby.Runtime {
             );
         }
 
+        /// <summary>
+        /// MRI's rb_feature_p compares the bytes of the paths. A non-ASCII path a program required
+        /// by its UTF-8 name is in $" as UTF-8, while the path tested here is in the filesystem
+        /// encoding, which is US-ASCII under LANG=C: the same bytes in two encodings that do not
+        /// compare equal as Strings, and the file was loaded again by every require of it.
+        /// </summary>
+        private static bool SameFeaturePath(MutableString/*!*/ loaded, MutableString/*!*/ path) {
+            if (loaded.Equals(path)) {
+                return true;
+            }
+            return loaded.Encoding != path.Encoding && loaded.GetByteCount() == path.GetByteCount()
+                && loaded.ToByteArray().AsSpan().SequenceEqual(path.ToByteArray());
+        }
+
         private bool AnyFileLoaded(IEnumerable<MutableString>/*!*/ paths) {
             var toPath = _toStrStorage.GetSite(CompositeConversionAction.Make(_context, CompositeConversion.ToPathToStr));
 
@@ -1554,7 +1568,7 @@ namespace IronRuby.Runtime {
 
                 // use case sensitive comparison
                 MutableString loadedPath = Protocols.CastToPath(toPath, file);
-                if (paths.Any((path) => loadedPath.Equals(path))) {
+                if (paths.Any((path) => SameFeaturePath(loadedPath, path))) {
                     return true;
                 }
             }
