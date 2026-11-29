@@ -209,7 +209,7 @@ namespace IronRuby.Runtime {
 
         public static void RequireDefinableSingleton(object obj) {
             if (!CanDefineSingletonMethod(obj)) {
-                throw RubyExceptions.CreateTypeError("can't define singleton");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't define singleton"));
             }
         }
 
@@ -259,10 +259,10 @@ namespace IronRuby.Runtime {
 
             var list = names as IList<object>;
             if (list == null) {
-                throw RubyExceptions.CreateTypeError(String.Format(
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format(
                     "Expected #instance_variables_to_inspect to return an Array or nil, but it returned {0}",
                     context.GetClassDisplayName(names)
-                ));
+                )));
             }
 
             var wanted = new List<string>(list.Count);
@@ -796,13 +796,13 @@ namespace IronRuby.Runtime {
 
         public static void CheckConstantName(string name) {
             if (!Tokenizer.IsConstantName(name)) {
-                throw RubyExceptions.CreateNameError(String.Format("wrong constant name {0}", name));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("wrong constant name {0}", name)));
             }
         }
 
         public static void CheckClassVariableName(string name) {
             if (!Tokenizer.IsClassVariableName(name)) {
-                throw RubyExceptions.CreateNameError(String.Format("'{0}' is not allowed as a class variable name", name));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("'{0}' is not allowed as a class variable name", name)));
             }
         }
 
@@ -859,7 +859,7 @@ namespace IronRuby.Runtime {
 
         public static void CheckInstanceVariableName(string name) {
             if (!Tokenizer.IsInstanceVariableName(name)) {
-                throw RubyExceptions.CreateNameError(String.Format("'{0}' is not allowed as an instance variable name", name));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("'{0}' is not allowed as an instance variable name", name)));
             }
         }
 
@@ -1278,11 +1278,11 @@ namespace IronRuby.Runtime {
         public static void RequireMixins(RubyModule/*!*/ target, params RubyModule[]/*!*/ modules) {
             foreach (RubyModule module in modules) {
                 if (module == null) {
-                    throw RubyExceptions.CreateTypeError("wrong argument type nil (expected Module)");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type nil (expected Module)"));
                 }
 
                 if (module.IsClass) {
-                    throw RubyExceptions.CreateTypeError("wrong argument type Class (expected Module)");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type Class (expected Module)"));
                 }
 
                 // including a module that already has the target among its ancestors would make a cycle
@@ -1292,13 +1292,13 @@ namespace IronRuby.Runtime {
                     cyclic = module == target || module.HasAncestorNoLock(target);
                 }
                 if (cyclic) {
-                    throw RubyExceptions.CreateArgumentError("cyclic include detected");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("cyclic include detected"));
                 }
 
                 if (module.Context != target.Context) {
-                    throw RubyExceptions.CreateTypeError(String.Format("cannot mix a foreign module '{0}' into '{1}' (runtime mismatch)",
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("cannot mix a foreign module '{0}' into '{1}' (runtime mismatch)",
                         module.GetName(target.Context), target.GetName(module.Context)
-                    ));
+                    )));
                 }
             }
         }
@@ -1306,11 +1306,11 @@ namespace IronRuby.Runtime {
         public static void RequirePrepends(RubyModule/*!*/ target, params RubyModule[]/*!*/ modules) {
             foreach (RubyModule module in modules) {
                 if (module == null) {
-                    throw RubyExceptions.CreateTypeError("wrong argument type nil (expected Module)");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type nil (expected Module)"));
                 }
 
                 if (module.IsClass) {
-                    throw RubyExceptions.CreateTypeError("wrong argument type Class (expected Module)");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type Class (expected Module)"));
                 }
 
                 // the monitor is reentrant, so this is safe whether or not the caller already holds the lock:
@@ -1319,13 +1319,13 @@ namespace IronRuby.Runtime {
                     cyclic = module == target || module.HasAncestorNoLock(target);
                 }
                 if (cyclic) {
-                    throw RubyExceptions.CreateArgumentError("cyclic prepend detected");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("cyclic prepend detected"));
                 }
 
                 if (module.Context != target.Context) {
-                    throw RubyExceptions.CreateTypeError(String.Format("cannot mix a foreign module '{0}' into '{1}' (runtime mismatch)",
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("cannot mix a foreign module '{0}' into '{1}' (runtime mismatch)",
                         module.GetName(target.Context), target.GetName(module.Context)
-                    ));
+                    )));
                 }
             }
         }
@@ -3247,7 +3247,7 @@ namespace IronRuby.Runtime {
                     if (length == 1 || path[1] == '/' || (FileSystemUsesDriveLetters && path[1] == '\\')) {
                         string homeDirectory = RubyEnvironment.GetVariable(platform, "HOME");
                         if (homeDirectory == null) {
-                            throw RubyExceptions.CreateArgumentError("couldn't find HOME environment -- expanding '~'");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("couldn't find HOME environment -- expanding '~'"));
                         }
 
                         if (length <= 2) {

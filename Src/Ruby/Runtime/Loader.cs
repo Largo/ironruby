@@ -361,7 +361,7 @@ namespace IronRuby.Runtime {
             } catch (Exception) when (!throwOnError) {
                 return null;
             } catch (Exception e) {
-                throw RubyExceptions.CreateLoadError(e);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
             }
         }
         
@@ -385,7 +385,7 @@ namespace IronRuby.Runtime {
                     DomainManager.LoadAssembly(assembly);
                 } catch (Exception e) {
                     if (throwOnError) {
-                        throw RubyExceptions.CreateLoadError(e);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
                     }
                     return false;
                 }
@@ -537,7 +537,7 @@ namespace IronRuby.Runtime {
                 DomainManager.LoadAssembly(assembly);
                 return assembly;
             } catch (Exception e) {
-                throw RubyExceptions.CreateLoadError(e);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
             }
         }
 
@@ -570,7 +570,7 @@ namespace IronRuby.Runtime {
             try {
                 assembly = LoadAssemblyFromFile(path);
             } catch (Exception e) {
-                throw RubyExceptions.CreateLoadError(e);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
             }
             Utils.Log(String.Format("Assembly '{0}' loaded for '{1}' from '{2}'", assembly.FullName, reference.FullName, path), "RESOLVE_ASSEMBLY");
 
@@ -796,12 +796,12 @@ namespace IronRuby.Runtime {
                         // A gem's compiled CRuby extension. It is not a CLR assembly and never will
                         // be, so say that rather than report a malformed one: "Bad IL format" sends
                         // people looking for a corrupt file.
-                        throw RubyExceptions.CreateLoadError(
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(
                             "cannot load such file -- " + file.Path +
                             " (a C extension; IronRuby has no C extension host)"
-                        );
+                        ));
                     } catch (Exception e) {
-                        throw RubyExceptions.CreateLoadError(e);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
                     }
                 }
 
@@ -927,7 +927,7 @@ namespace IronRuby.Runtime {
                 try {
                     isAbsolutePath = Platform.IsAbsolutePath(path);
                 } catch (ArgumentException e) {
-                    throw RubyExceptions.CreateLoadError(e);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
                 }
             }
 
@@ -1065,7 +1065,7 @@ namespace IronRuby.Runtime {
 
             for (int i = 0; i < loadPaths.Length; i++) {
                 if (loadPaths[i] == null) {
-                    throw RubyExceptions.CreateImplicitConversionError("nil", "String");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "String"));
                 }
 
                 result[i] = _context.DecodePath(Protocols.CastToPath(toPath, loadPaths[i]));
@@ -1102,7 +1102,7 @@ namespace IronRuby.Runtime {
                     return GetSourceUnit(path + matchingExtensions[0], expandedPath + matchingExtensions[0], matchingExtensions[0], true);
                 } else if (matchingExtensions.Count > 1) {
                     Exception e = new AmbiguousFileNameException(expandedPath + matchingExtensions[0], expandedPath + matchingExtensions[1]);
-                    throw RubyExceptions.CreateLoadError(e);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
                 }
 
                 foreach (string libExtension in _LibraryExtensions) {
@@ -1563,7 +1563,7 @@ namespace IronRuby.Runtime {
 
             foreach (object file in GetLoadedFiles()) {
                 if (file == null) {
-                    throw RubyExceptions.CreateImplicitConversionError("nil", "String");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "String"));
                 }
 
                 // use case sensitive comparison
@@ -1593,7 +1593,7 @@ namespace IronRuby.Runtime {
                 Assembly assembly = _context.DomainManager.Platform.LoadAssembly(GetIronRubyAssemblyLongName("IronRuby.Libraries"));
                 initializerType = assembly.GetType(LibraryInitializer.GetBuiltinsFullTypeName());
             } catch (Exception e) {
-                throw RubyExceptions.CreateLoadError(e);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
             }
 
             LoadLibrary(initializerType, true);
@@ -1620,16 +1620,16 @@ namespace IronRuby.Runtime {
             try {
                 initializer = Activator.CreateInstance(initializerType) as LibraryInitializer;
             } catch (TargetInvocationException e) {
-                throw RubyExceptions.CreateLoadError(e.InnerException);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e.InnerException));
             } catch (Exception e) {
-                throw RubyExceptions.CreateLoadError(e);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
             }
 
             if (initializer == null) {
-                throw RubyExceptions.CreateLoadError(String.Format("Specified type {0} is not a subclass of {1}", 
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(String.Format("Specified type {0} is not a subclass of {1}", 
                     initializerType.FullName,
                     typeof(LibraryInitializer).FullName)
-                );
+                ));
             }
 
             // Propagate exceptions from initializers (do not wrap them to LoadError).

@@ -197,7 +197,7 @@ namespace IronRuby.Runtime {
         public static MutableString/*!*/ CastToString(CallSite<Func<CallSite, object, MutableString>>/*!*/ toStrSite, object obj) {
             var result = toStrSite.Target(toStrSite, obj);
             if (result == null) {
-                throw RubyExceptions.CreateImplicitConversionError("nil", "String");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "String"));
             }
             return result;
         }
@@ -221,7 +221,7 @@ namespace IronRuby.Runtime {
         public static MutableString/*!*/ CastToPath(CallSite<Func<CallSite, object, MutableString>>/*!*/ toPath, object obj) {
             MutableString result = toPath.Target(toPath, obj);
             if (result == null) {
-                throw RubyExceptions.CreateImplicitConversionError("nil", "String");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "String"));
             }
             return CheckPath(result);
         }
@@ -240,7 +240,7 @@ namespace IronRuby.Runtime {
             }
 
             if (path.IndexOf('\0') >= 0) {
-                throw RubyExceptions.CreateArgumentError("path name contains null byte");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("path name contains null byte"));
             }
 
             return path;
@@ -377,7 +377,7 @@ namespace IronRuby.Runtime {
         [CLSCompliant(false)]
         public static uint CastToUInt32Unchecked(ConversionStorage<IntegerValue>/*!*/ integerConversion, object obj) {
             if (obj == null) {
-                throw RubyExceptions.CreateTypeError("no implicit conversion of nil into Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of nil into Integer"));
             }
 
             return CastToInteger(integerConversion, obj).ToUInt32Unchecked();
@@ -397,7 +397,7 @@ namespace IronRuby.Runtime {
             if (result != null) {
                 return Protocols.ConvertCompareResult(comparisonStorage, result);
             } else {
-                throw RubyExceptions.MakeComparisonError(comparisonStorage.Context, lhs, rhs);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.MakeComparisonError(comparisonStorage.Context, lhs, rhs));
             }
         }
 
@@ -524,7 +524,7 @@ namespace IronRuby.Runtime {
                 return RubyOps.IsTrue(result);
             }
 
-            throw RubyExceptions.MakeComparisonError(coercionStorage.Context, self, other);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.MakeComparisonError(coercionStorage.Context, self, other));
         }
 
         /// <summary>
@@ -713,7 +713,7 @@ namespace IronRuby.Runtime {
             if (coercedValues == null || coercedValues.Count != 2) {
                 // #coerce exists but answered something that is not a pair. MRI reports that
                 // as its own error rather than pretending the operand was not coercible.
-                throw RubyExceptions.CreateTypeError("coerce must return [x, y]");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("coerce must return [x, y]"));
             }
 
             pair = coercedValues;

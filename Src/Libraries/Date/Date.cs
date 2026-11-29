@@ -133,7 +133,7 @@ namespace IronRuby.StandardLibrary.Date {
             if (sg is long) {
                 return (long)sg;
             }
-            throw RubyExceptions.CreateTypeError("expected numeric");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("expected numeric"));
         }
 
         internal static long ToLong(object value) {
@@ -149,7 +149,7 @@ namespace IronRuby.StandardLibrary.Date {
             if (value is double) {
                 return (long)Math.Floor((double)value);
             }
-            throw RubyExceptions.CreateTypeError("expected numeric");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("expected numeric"));
         }
 
         internal static DateError InvalidDate() {
@@ -549,8 +549,8 @@ namespace IronRuby.StandardLibrary.Date {
             if (!(r is int || r is long || r is BigInteger)) {
                 RubyClass cls = context.GetClassOf(r);
                 if (cls.Name != "Rational") {
-                    throw RubyExceptions.CreateTypeError(String.Format(
-                        "wrong argument type {0} (expected Rational)", context.GetClassDisplayName(r)));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format(
+                        "wrong argument type {0} (expected Rational)", context.GetClassDisplayName(r))));
                 }
             }
 
@@ -602,7 +602,7 @@ namespace IronRuby.StandardLibrary.Date {
             RubyDate/*!*/ self, object other) {
             Frac f;
             if (!TryToFrac(toR, num, den, other, out f)) {
-                throw RubyExceptions.CreateTypeError("expected numeric");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("expected numeric"));
             }
             return self.AddDays(f);
         }
@@ -617,7 +617,7 @@ namespace IronRuby.StandardLibrary.Date {
             }
             Frac f;
             if (!TryToFrac(toR, num, den, other, out f)) {
-                throw RubyExceptions.CreateTypeError("expected numeric");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("expected numeric"));
             }
             return self.AddDays(new Frac(-f.N, f.D));
         }
@@ -797,8 +797,8 @@ namespace IronRuby.StandardLibrary.Date {
 
         internal static IList CheckDeconstructKeys(RubyContext/*!*/ context, object keys) {
             if (keys != null && !(keys is IList)) {
-                throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected Array or nil)",
-                    context.GetClassDisplayName(keys));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected Array or nil)",
+                    context.GetClassDisplayName(keys)));
             }
             return keys as IList;
         }
@@ -839,7 +839,7 @@ namespace IronRuby.StandardLibrary.Date {
         public static RubyDate/*!*/ MarshalLoad(UnaryOpStorage/*!*/ toR, UnaryOpStorage/*!*/ num, UnaryOpStorage/*!*/ den,
             RubyDate/*!*/ self, [NotNull]IList/*!*/ data) {
             if (data.Count < 6) {
-                throw RubyExceptions.CreateTypeError("invalid marshalled date");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("invalid marshalled date"));
             }
             Frac sf;
             if (!TryToFrac(toR, num, den, data[3], out sf)) {

@@ -75,7 +75,7 @@ namespace IronRuby.StandardLibrary.StringIO {
 
         private void SetPosition(long value) {
             if (value < 0 || value > Int32.MaxValue) {
-                throw RubyExceptions.CreateEINVAL();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL());
             }
             _position = (int)value; 
         }
@@ -89,21 +89,21 @@ namespace IronRuby.StandardLibrary.StringIO {
 
         private MutableString/*!*/ GetContent() {
             if (_mode.IsClosed() || _content == null) {
-                throw RubyExceptions.CreateIOError("closed stream");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("closed stream"));
             }
             return _content;
         }
 
         private MutableString/*!*/ GetReadableContent() {
             if (!_mode.CanRead() || _content == null) {
-                throw RubyExceptions.CreateIOError("not opened for reading");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("not opened for reading"));
             }
             return _content;
         }
 
         private MutableString/*!*/ GetWritableContent() {
             if (!_mode.CanWrite() || _content == null) {
-                throw RubyExceptions.CreateIOError("not opened for writing");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("not opened for writing"));
             }
             return _content;
         }
@@ -264,13 +264,13 @@ namespace IronRuby.StandardLibrary.StringIO {
             StringIO/*!*/ self, [NotNull]object/*!*/ other) {
 
             if (!Protocols.RespondTo(respondToStorage, other, "to_strio")) {
-                throw RubyExceptions.CreateImplicitConversionError(respondToStorage.Context.GetClassName(other), "StringIO");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError(respondToStorage.Context.GetClassName(other), "StringIO"));
             }
 
             var site = toStringIoStorage.GetCallSite("to_strio", 0);
             var strio = site.Target(site, other) as StringIO;
             if (strio == null) {
-                throw RubyExceptions.CreateTypeError("C#to_strio should return StringIO");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("C#to_strio should return StringIO"));
             }
 
             return Reopen(respondToStorage.Context, self, strio);
@@ -327,7 +327,7 @@ namespace IronRuby.StandardLibrary.StringIO {
         [RubyMethod("close_read")]
         public static void CloseRead(StringIO/*!*/ self) {
             if (!self._initialMode.CanRead()) {
-                throw RubyExceptions.CreateIOError("closing non-duplex IO for reading");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("closing non-duplex IO for reading"));
             }
             self._mode = self._mode.CloseRead();
         }
@@ -335,7 +335,7 @@ namespace IronRuby.StandardLibrary.StringIO {
         [RubyMethod("close_write")]
         public static void CloseWrite(StringIO/*!*/ self) {
             if (!self._initialMode.CanWrite()) {
-                throw RubyExceptions.CreateIOError("closing non-duplex IO for writing");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("closing non-duplex IO for writing"));
             }
             self._mode = self._mode.CloseWrite();
         }
@@ -380,7 +380,7 @@ namespace IronRuby.StandardLibrary.StringIO {
         public static object SetLength(ConversionStorage<int>/*!*/ fixnumCast, StringIO/*!*/ self, object lengthObj) {
             int length = Protocols.CastToFixnum(fixnumCast, lengthObj);
             if (length < 0) {
-                throw RubyExceptions.CreateEINVAL("negative length");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL("negative length"));
             }
             self.GetWritableContent().SetByteCount(length);
             // MRI answers 0, whatever the length
@@ -410,7 +410,7 @@ namespace IronRuby.StandardLibrary.StringIO {
                 case RubyIO.SEEK_SET: origin = SeekOrigin.Begin; break;
                 case RubyIO.SEEK_CUR: origin = SeekOrigin.Current; break;
                 case RubyIO.SEEK_END: origin = SeekOrigin.End; break;
-                default: throw RubyExceptions.CreateEINVAL("invalid whence");
+                default: throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL("invalid whence"));
             }
 
             self.SetPosition(RubyIO.GetSeekPosition(content.GetByteCount(), self._position, pos, origin));
@@ -566,7 +566,7 @@ namespace IronRuby.StandardLibrary.StringIO {
                 try {
                     content.WriteBytes(pos, value, 0, bytesWritten);
                 } catch (InvalidOperationException) {
-                    throw RubyExceptions.CreateIOError("not modifiable string");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("not modifiable string"));
                 }
 
                 self._position = pos + bytesWritten;
@@ -682,7 +682,7 @@ namespace IronRuby.StandardLibrary.StringIO {
         public static MutableString Read(StringIO/*!*/ self, [DefaultProtocol]int count, [DefaultProtocol, Optional, NotNull]MutableString buffer) {
             var content = self.GetReadableContent();
             if (count < 0) {
-                throw RubyExceptions.CreateArgumentError("negative length {0} given", count);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative length {0} given", count));
             }
 
             // A read of so many bytes answers bytes: MRI tags the result ASCII-8BIT however the
@@ -737,7 +737,7 @@ namespace IronRuby.StandardLibrary.StringIO {
 
             self.GetReadableContent();
             if (count < 0) {
-                throw RubyExceptions.CreateArgumentError(String.Format("negative string size (or size too big): {0}", count));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("negative string size (or size too big): {0}", count)));
             }
             // A zero length read is answered before anything is looked at: MRI neither seeks
             // nor touches a given buffer, so even a negative offset is accepted here.
@@ -745,7 +745,7 @@ namespace IronRuby.StandardLibrary.StringIO {
                 return buffer ?? MutableString.CreateBinary();
             }
             if (offset < 0) {
-                throw RubyExceptions.CreateEINVAL();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL());
             }
 
             lock (self._mutex) {
@@ -905,7 +905,7 @@ namespace IronRuby.StandardLibrary.StringIO {
                     }
                     self._position = pos;
                 } catch (InvalidOperationException) {
-                    throw RubyExceptions.CreateIOError("not modifiable string");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("not modifiable string"));
                 }
             }
         }
@@ -951,7 +951,7 @@ namespace IronRuby.StandardLibrary.StringIO {
         /// </summary>
         private static void CheckLineLimit(int limit, string/*!*/ methodName) {
             if (limit == 0) {
-                throw RubyExceptions.CreateArgumentError("invalid limit: 0 for {0}", methodName);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid limit: 0 for {0}", methodName));
             }
         }
 
@@ -1299,7 +1299,7 @@ namespace IronRuby.StandardLibrary.StringIO {
                     self._position = position - count;
                 }
             } catch (InvalidOperationException) {
-                throw RubyExceptions.CreateIOError("not modifiable string");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("not modifiable string"));
             }
         }
 

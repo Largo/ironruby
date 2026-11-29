@@ -339,7 +339,7 @@ namespace IronRuby.Builtins {
                 }
                 _terminated = true;
                 _value = value;
-                _exception = exception;
+                _exception = RubyExceptionData.MarkKept(exception);
                 foreach (var port in _openPorts) {
                     port.Closed = true;
                 }
@@ -426,12 +426,12 @@ namespace IronRuby.Builtins {
                     foreach (var entry in options) {
                         var key = entry.Key as RubySymbol;
                         if (key == null || key.ToString() != "name") {
-                            throw RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key));
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key)));
                         }
                         if (entry.Value != null) {
                             name = Protocols.CastToString(toStr, entry.Value);
                             if (!name.Encoding.IsAsciiIdentity) {
-                                throw RubyExceptions.CreateArgumentError("ASCII incompatible encoding ({0})", name.Encoding.Name);
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("ASCII incompatible encoding ({0})", name.Encoding.Name));
                             }
                             name = name.Clone();
                             name.Freeze();
@@ -441,7 +441,7 @@ namespace IronRuby.Builtins {
             }
 
             if (block == null) {
-                throw RubyExceptions.CreateArgumentError("must be called with a block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("must be called with a block"));
             }
             var registry = GetRegistry(context);
             // only before the first Ractor, as MRI warns while ruby_single_main_ractor is set, which the
@@ -480,15 +480,15 @@ namespace IronRuby.Builtins {
         internal static void Isolate(Proc/*!*/ proc) {
             var names = proc.Dispatcher.OuterVariableNames;
             if (names != null && names.Length > 0) {
-                throw RubyExceptions.CreateArgumentError("{0}",
-                    "can not isolate a Proc because it accesses outer variables (" + String.Join(", ", names) + ").");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("{0}",
+                    "can not isolate a Proc because it accesses outer variables (" + String.Join(", ", names) + ")."));
             }
             proc.IsIsolated = true;
         }
 
         [RubyMethod("allocate", RubyMethodAttributes.PublicSingleton)]
         public static RubyRactor/*!*/ Allocate(RubyClass/*!*/ self) {
-            throw RubyExceptions.CreateTypeError("allocator undefined for Ractor");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("allocator undefined for Ractor"));
         }
 
         [RubyMethod("current", RubyMethodAttributes.PublicSingleton)]
@@ -530,7 +530,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("select", RubyMethodAttributes.PublicSingleton)]
         public static RubyArray/*!*/ Select(RubyClass/*!*/ self, params object[]/*!*/ sources) {
             if (sources.Length == 0) {
-                throw RubyExceptions.CreateArgumentError("specify at least one Ractor::Port or Ractor");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("specify at least one Ractor::Port or Ractor"));
             }
 
             var context = self.Context;
@@ -547,7 +547,7 @@ namespace IronRuby.Builtins {
                         ractor.AddMonitor(port);
                         ports[i] = port;
                     } else if ((ports[i] = sources[i] as RactorPort) == null) {
-                        throw RubyExceptions.CreateArgumentError("should be Ractor::Port or Ractor");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("should be Ractor::Port or Ractor"));
                     }
                     ports[i].RequireReceiver(current);
                 }
@@ -655,7 +655,7 @@ namespace IronRuby.Builtins {
             if (str != null) {
                 return context.CreateSymbol(str);
             }
-            throw RubyExceptions.CreateTypeError("{0}", context.Inspect(key) + " is not a symbol nor a string");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("{0}", context.Inspect(key) + " is not a symbol nor a string"));
         }
 
         private object GetLocal(RubySymbol/*!*/ key) {
@@ -743,7 +743,7 @@ namespace IronRuby.Builtins {
                 foreach (var entry in options) {
                     var key = entry.Key as RubySymbol;
                     if (!options.IsKeywordArguments || key == null || key.ToString() != "copy") {
-                        throw RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key)));
                     }
                     copy = RubyOps.IsTrue(entry.Value);
                 }
@@ -774,13 +774,13 @@ namespace IronRuby.Builtins {
                 foreach (var entry in options) {
                     var key = entry.Key as RubySymbol;
                     if (!options.IsKeywordArguments || key == null || key.ToString() != "self") {
-                        throw RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key)));
                     }
                     procSelf = entry.Value;
                 }
             }
             if (block == null) {
-                throw RubyExceptions.CreateArgumentError("tried to create Proc object without a block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("tried to create Proc object without a block"));
             }
             if (!Shareability.IsShareable(context, procSelf)) {
                 // MRI formats it with #to_s
@@ -923,7 +923,7 @@ namespace IronRuby.Builtins {
                 foreach (var entry in options) {
                     var key = entry.Key as RubySymbol;
                     if (!options.IsKeywordArguments || key == null || key.ToString() != "move") {
-                        throw RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key)));
                     }
                     move = RubyOps.IsTrue(entry.Value);
                 }
@@ -1173,8 +1173,8 @@ namespace IronRuby.Builtins {
         internal static void CheckProc(RubyContext/*!*/ context, Proc/*!*/ proc, string/*!*/ operation) {
             var assigned = proc.Dispatcher.AssignedOuterVariableNames;
             if (assigned != null && assigned.Length > 0) {
-                throw RubyExceptions.CreateArgumentError("{0}",
-                    "can not " + operation + " because it accesses outer variables (" + String.Join(", ", assigned) + ").");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("{0}",
+                    "can not " + operation + " because it accesses outer variables (" + String.Join(", ", assigned) + ")."));
             }
             var names = proc.Dispatcher.OuterVariableNames;
             if (names != null) {
@@ -1304,7 +1304,7 @@ namespace IronRuby.Builtins {
             }
             // a copy is a clone, and MRI's rb_obj_clone has no allocator for these
             if (obj is Proc || obj is RubyMethod || obj is UnboundMethod || obj is Thread || obj is Binding) {
-                throw RubyExceptions.CreateTypeError("allocator undefined for {0}", _context.GetClassDisplayName(obj));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("allocator undefined for {0}", _context.GetClassDisplayName(obj)));
             }
             if (!structural && Shareability.IsNeverShareable(_context, obj)) {
                 throw new RactorError(String.Format("can not copy {0} object.", _context.GetClassDisplayName(obj)));

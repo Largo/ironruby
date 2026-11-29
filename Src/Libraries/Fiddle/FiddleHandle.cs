@@ -75,7 +75,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
 
                 MutableString name = library as MutableString;
                 if (library != null && name == null) {
-                    throw RubyExceptions.CreateTypeError("no implicit conversion into String");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion into String"));
                 }
 
                 if (name == null) {

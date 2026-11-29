@@ -393,7 +393,7 @@ namespace IronRuby.Builtins {
 
         public override Type/*!*/ GetUnderlyingSystemType() {
             if (_isSingletonClass) {
-                throw RubyExceptions.CreateTypeError("A singleton class doesn't have underlying system type.");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("A singleton class doesn't have underlying system type."));
             }
 
             if (_underlyingSystemType == null) {
@@ -769,10 +769,10 @@ namespace IronRuby.Builtins {
 
         object IDuplicable.Duplicate(RubyContext/*!*/ context, bool copySingletonMembers) {
             if (IsSingletonClass) {
-                throw RubyExceptions.CreateTypeError("can't copy singleton class");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't copy singleton class"));
             }
             if (IsBasicObjectClass) {
-                throw RubyExceptions.CreateTypeError("can't copy the root class");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't copy the root class"));
             }
 
             using (Context.ClassHierarchyLocker()) {
@@ -839,17 +839,17 @@ namespace IronRuby.Builtins {
         internal static RubyClass/*!*/ CheckInheritable(RubyContext/*!*/ context, object superClassObject) {
             RubyClass superClass = superClassObject as RubyClass;
             if (superClass == null) {
-                throw RubyExceptions.CreateTypeError("superclass must be an instance of Class (given an instance of {0})",
-                    context.GetClassDisplayName(superClassObject));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("superclass must be an instance of Class (given an instance of {0})",
+                    context.GetClassDisplayName(superClassObject)));
             }
             if (superClass.IsSingletonClass) {
-                throw RubyExceptions.CreateTypeError("can't make subclass of singleton class");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't make subclass of singleton class"));
             }
             if (superClass == context.ClassClass) {
-                throw RubyExceptions.CreateTypeError("can't make subclass of Class");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't make subclass of Class"));
             }
             if (superClass.IsUninitializedAllocation) {
-                throw RubyExceptions.CreateTypeError("can't inherit uninitialized class");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't inherit uninitialized class"));
             }
             return superClass;
         }
@@ -1057,7 +1057,7 @@ namespace IronRuby.Builtins {
             // Note: We don't cache results as this API is not used so frequently (e.g. for regular method dispatch).
             
             if (asType != null && !asType.IsAssignableFrom(type)) {
-                throw RubyExceptions.CreateNameError(String.Format("'{0}' does not inherit from '{1}'", cls.Name, Context.GetTypeName(asType, true)));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("'{0}' does not inherit from '{1}'", cls.Name, Context.GetTypeName(asType, true))));
             }
 
             method = null;
@@ -2203,7 +2203,7 @@ namespace IronRuby.Builtins {
             if ((ctor = GetConstructor(type)) != null) {
                 return ctor.Invoke(Array.Empty<object>());
             }
-            throw RubyExceptions.CreateTypeError(String.Format("allocator undefined for {0}", Name));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("allocator undefined for {0}", Name)));
         }
 
         internal void SetCAllocator(Func<RubyClass, object> allocator) {

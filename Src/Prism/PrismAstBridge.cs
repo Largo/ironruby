@@ -522,38 +522,7 @@ namespace IronRuby.Prism {
 
         // regex literals become $_ matches, ranges become flip-flops, etc.
         private Expression/*!*/ Condition(Pm.PmNode/*!*/ predicate) {
-            return UnfrozenDefined(Expr(predicate)).ToCondition(CurrentScope);
-        }
-
-        /// <summary>
-        /// `if defined?(x)', `while defined?(x) && ...': in a condition only whether the answer is nil counts, so the string
-        /// need not be frozen by a call to #freeze (see Freeze) - which CRuby's defined? does not make at all, and which, being a
-        /// call, made the method it is in need its scope (`return ... unless defined?(yield)', MethodDefinition.IsBlockGuard).
-        /// The operands of &amp;&amp;, || and ! in a condition are conditions too: what one of them gives back is only tested.
-        /// </summary>
-        private static Expression/*!*/ UnfrozenDefined(Expression/*!*/ condition) {
-            switch (condition) {
-                case MethodCall call when call.MethodName == "freeze" && call.Target is IsDefinedExpression &&
-                    call.Arguments == null && call.Block == null:
-                    return call.Target;
-
-                case AndExpression and: {
-                    var left = UnfrozenDefined(and.Left);
-                    var right = UnfrozenDefined(and.Right);
-                    return (left == and.Left && right == and.Right) ? condition : new AndExpression(left, right, and.Location);
-                }
-                case OrExpression or: {
-                    var left = UnfrozenDefined(or.Left);
-                    var right = UnfrozenDefined(or.Right);
-                    return (left == or.Left && right == or.Right) ? condition : new OrExpression(left, right, or.Location);
-                }
-                case NotExpression not: {
-                    var operand = UnfrozenDefined(not.Expression);
-                    return (operand == not.Expression) ? condition : new NotExpression(operand, not.Location);
-                }
-                default:
-                    return condition;
-            }
+            return Expr(predicate).ToCondition(CurrentScope);
         }
 
         // ---- program / statements ----
@@ -1507,7 +1476,6 @@ namespace IronRuby.Prism {
             }
         }
 
-        // defined? answers with a frozen String in CRuby; IsDefinedExpression builds a mutable one.
         /// <summary>
         /// prism flags a literal Frozen where frozen_string_literal is on and Mutable where it was
         /// explicitly turned off. Neither flag means the file said nothing, which since Ruby 3.4
@@ -1563,12 +1531,10 @@ namespace IronRuby.Prism {
                 ? StringLiteralMutability.Mutable : StringLiteralMutability.Chilled;
         }
 
-        private Expression/*!*/ Freeze(Expression/*!*/ value, SourceSpan span) {
-            return new MethodCall(value, "freeze", null, span);
-        }
-
+        // defined? answers with the deduplicated frozen US-ASCII String, made without a call of #freeze (a redefined
+        // String#freeze is not called), as IsDefinedExpression makes it (Expression.TransformIsDefined).
         private Expression/*!*/ FrozenString(string/*!*/ text, SourceSpan span) {
-            return Freeze(new StringLiteral(text, RubyEncoding.Binary, span), span);
+            return new StringLiteral(text, RubyEncoding.Ascii, StringLiteralMutability.Frozen, span);
         }
 
         // <test> ? "<category>".freeze : nil -- used where IsDefinedExpression would report
@@ -1641,7 +1607,7 @@ namespace IronRuby.Prism {
                         && !HasFlag(argumentsCall, Pm.CallNodeFlags.AttributeWrite):
                     var callDefined = argumentsCall.Receiver != null
                         ? GuardedDefined(argumentsCall.Receiver, new IsDefinedExpression(Expr(node), span), span)
-                        : Freeze(new IsDefinedExpression(Expr(node), span), span);
+                        : new IsDefinedExpression(Expr(node), span);
                     return new ConditionalExpression(ElementsDefined(((Pm.ArgumentsNode)argumentsCall.Arguments).Arguments, span),
                         callDefined, Literal.Nil(span), span);
 
@@ -1663,7 +1629,7 @@ namespace IronRuby.Prism {
                     return GuardedDefined(path.Parent, new IsDefinedExpression(Expr(node), span), span);
 
                 default:
-                    return Freeze(new IsDefinedExpression(Expr(node), span), span);
+                    return new IsDefinedExpression(Expr(node), span);
             }
         }
 
@@ -1671,9 +1637,8 @@ namespace IronRuby.Prism {
         // defined before it evaluates it, so `!$never_assigned` is nil rather than "method".
         // MethodCall/ConstantVariable only guard against the receiver *raising*.
         private Expression/*!*/ GuardedDefined(Pm.PmNode/*!*/ receiver, Expression/*!*/ defined, SourceSpan span) {
-            var result = Freeze(defined, span);
             var guard = DefinednessGuard(receiver, span);
-            return guard == null ? result : new ConditionalExpression(guard, result, Literal.Nil(span), span);
+            return guard == null ? defined : new ConditionalExpression(guard, defined, Literal.Nil(span), span);
         }
 
         // A test for "reading this receiver is defined", or null when reading it either always

@@ -93,7 +93,7 @@ namespace IronRuby.StandardLibrary.BigDecimal {
         private static string/*!*/ ToCString(MutableString/*!*/ str) {
             string value = str.ConvertToString();
             if (value.IndexOf('\0') >= 0) {
-                throw RubyExceptions.CreateArgumentError("string contains null byte");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string contains null byte"));
             }
             return value;
         }
@@ -107,7 +107,7 @@ namespace IronRuby.StandardLibrary.BigDecimal {
             string str = ToCString(value);
             BigDecimal result = BigDecimal.Parse(GetConfig(context), str, true);
             if (result == null && exception) {
-                throw RubyExceptions.CreateArgumentError("invalid value for BigDecimal(): \"" + str + "\"");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid value for BigDecimal(): \"" + str + "\""));
             }
             return result;
         }
@@ -124,7 +124,7 @@ namespace IronRuby.StandardLibrary.BigDecimal {
                 case long l: return BigDecimal.Create(config, l);
                 case BigInteger b: return BigDecimal.Create(config, b);
                 case double d: return BigDecimal.Create(config, d, digits);
-                default: throw RubyExceptions.CreateUnexpectedTypeError(context, value, "Integer");
+                default: throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUnexpectedTypeError(context, value, "Integer"));
             }
         }
 
@@ -147,13 +147,13 @@ namespace IronRuby.StandardLibrary.BigDecimal {
             int colon = text.IndexOf(':');
             for (int i = 0; i < (colon < 0 ? text.Length : colon); i++) {
                 if (text[i] < '0' || text[i] > '9') {
-                    throw RubyExceptions.CreateTypeError("load failed: invalid character in the marshaled string");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("load failed: invalid character in the marshaled string"));
                 }
             }
             string value = colon < 0 ? "" : text.Substring(colon + 1);
             BigDecimal result = BigDecimal.Parse(GetConfig(context), value, true);
             if (result == null) {
-                throw RubyExceptions.CreateArgumentError("invalid value for BigDecimal(): \"" + value + "\"");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid value for BigDecimal(): \"" + value + "\""));
             }
             return result;
         }
@@ -182,7 +182,7 @@ namespace IronRuby.StandardLibrary.BigDecimal {
                     return (int)config.ExceptionMode;
                 }
                 if (!(value is bool)) {
-                    throw RubyExceptions.CreateArgumentError("second argument must be true or false");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("second argument must be true or false"));
                 }
                 foreach (var flag in new[] { BigDecimal.ExceptionModes.Infinity, BigDecimal.ExceptionModes.NaN,
                     BigDecimal.ExceptionModes.Underflow, BigDecimal.ExceptionModes.ZeroDivide }) {
@@ -199,7 +199,7 @@ namespace IronRuby.StandardLibrary.BigDecimal {
                 }
                 return (int)config.RoundingMode;
             }
-            throw RubyExceptions.CreateTypeError("first argument for BigDecimal.mode invalid");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("first argument for BigDecimal.mode invalid"));
         }
 
         /// <summary>BigDecimal.limit([n]) answers the limit there was; nil leaves it as it is.</summary>
@@ -210,7 +210,7 @@ namespace IronRuby.StandardLibrary.BigDecimal {
             if (!(n is Missing) && n != null) {
                 int value = Protocols.CastToFixnum(fixnumCast, n);
                 if (value < 0) {
-                    throw RubyExceptions.CreateArgumentError("argument must be positive");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("argument must be positive"));
                 }
                 config.Limit = value;
             }
@@ -287,7 +287,7 @@ namespace IronRuby.StandardLibrary.BigDecimal {
         [RubyMethod("to_s")]
         public static MutableString/*!*/ ToString(BigDecimal/*!*/ self, [DefaultProtocol]int group) {
             if (group <= 0) {
-                throw RubyExceptions.CreateArgumentError("argument must be positive");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("argument must be positive"));
             }
             return MutableString.CreateAscii(self.ToString(group, "", false));
         }
@@ -393,13 +393,13 @@ namespace IronRuby.StandardLibrary.BigDecimal {
             string name = other == null || other is bool || other is RubySymbol
                 ? context.Inspect(other).ToString()
                 : context.GetClassOf(other).Name;
-            throw RubyExceptions.CreateTypeError(name + " can't be coerced into BigDecimal");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(name + " can't be coerced into BigDecimal"));
         }
 
         /// <summary>MRI's check_int_precision.</summary>
         private static int CheckPrecision(int n) {
             if (n < 0) {
-                throw RubyExceptions.CreateArgumentError("negative precision");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative precision"));
             }
             return n;
         }
@@ -617,11 +617,11 @@ namespace IronRuby.StandardLibrary.BigDecimal {
                 if (_roundingModeNames.TryGetValue(symbol.ToString(), out BigDecimal.RoundingModes result)) {
                     return result;
                 }
-                throw RubyExceptions.CreateArgumentError("invalid rounding mode (" + symbol.ToString() + ")");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid rounding mode (" + symbol.ToString() + ")"));
             }
             int value = Protocols.CastToFixnum(fixnumCast, mode);
             if (value < (int)BigDecimal.RoundingModes.Up || value > (int)BigDecimal.RoundingModes.HalfEven) {
-                throw RubyExceptions.CreateArgumentError("invalid rounding mode (" + value.ToString(CultureInfo.InvariantCulture) + ")");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid rounding mode (" + value.ToString(CultureInfo.InvariantCulture) + ")"));
             }
             return (BigDecimal.RoundingModes)value;
         }
@@ -640,13 +640,13 @@ namespace IronRuby.StandardLibrary.BigDecimal {
                 case "down": return BigDecimal.RoundingModes.HalfDown;
                 case "even": return BigDecimal.RoundingModes.HalfEven;
             }
-            throw RubyExceptions.CreateArgumentError("invalid rounding mode (" + (name ?? context.Inspect(half).ToString()) + ")");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid rounding mode (" + (name ?? context.Inspect(half).ToString()) + ")"));
         }
 
         /// <summary>NUM2INT, which takes no nil.</summary>
         private static int ToDigits(ConversionStorage<int>/*!*/ fixnumCast, object n) {
             if (n == null) {
-                throw RubyExceptions.CreateTypeError("no implicit conversion from nil to integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion from nil to integer"));
             }
             return Protocols.CastToFixnum(fixnumCast, n);
         }

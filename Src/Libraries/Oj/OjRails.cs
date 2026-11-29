@@ -106,11 +106,11 @@ namespace IronRuby.StandardLibrary.Oj {
                     // If not defined let an exception be raised, as upstream does.
                     object ar;
                     if (!context.ObjectClass.TryGetConstant(null, "ActiveRecord", out ar) || !(ar is RubyModule)) {
-                        throw RubyExceptions.CreateNameError("uninitialized constant ActiveRecord");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("uninitialized constant ActiveRecord"));
                     }
                     object arBase;
                     if (!((RubyModule)ar).TryGetConstant(null, "Base", out arBase)) {
-                        throw RubyExceptions.CreateNameError("uninitialized constant ActiveRecord::Base");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("uninitialized constant ActiveRecord::Base"));
                     }
                     state.ActiveRecordBase = arBase;
                 }

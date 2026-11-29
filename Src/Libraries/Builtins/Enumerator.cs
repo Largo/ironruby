@@ -1531,7 +1531,7 @@ namespace IronRuby.Builtins {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(context, self));
             }
             if (self._hasFeed) {
-                throw RubyExceptions.CreateTypeError("feed value already set");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("feed value already set"));
             }
             self._feedValue = value;
             self._hasFeed = true;

@@ -48,16 +48,16 @@ namespace IronRuby.StandardLibrary.Nio4r {
         internal static int ToInterest(RubyContext/*!*/ context, object interest, string/*!*/ what) {
             var symbol = interest as RubySymbol;
             if (symbol == null) {
-                throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected Symbol)",
-                    context.GetClassDisplayName(interest));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected Symbol)",
+                    context.GetClassDisplayName(interest)));
             }
             switch (symbol.ToString()) {
                 case "r": return InterestRead;
                 case "w": return InterestWrite;
                 case "rw": return InterestRead | InterestWrite;
                 default:
-                    throw RubyExceptions.CreateArgumentError("invalid {0} type {1} (must be :r, :w, or :rw)",
-                        what, context.Inspect(interest).ToString());
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid {0} type {1} (must be :r, :w, or :rw)",
+                        what, context.Inspect(interest).ToString()));
             }
         }
 
@@ -85,10 +85,10 @@ namespace IronRuby.StandardLibrary.Nio4r {
                 if (io != null) {
                     return io;
                 }
-                throw RubyExceptions.CreateTypeError("can't convert {0} to IO ({0}#to_io gives {1})",
-                    context.GetClassDisplayName(obj), context.GetClassDisplayName(converted));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to IO ({0}#to_io gives {1})",
+                    context.GetClassDisplayName(obj), context.GetClassDisplayName(converted)));
             }
-            throw RubyExceptions.CreateTypeError("no implicit conversion of {0} into IO", context.GetClassDisplayName(obj));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of {0} into IO", context.GetClassDisplayName(obj)));
         }
 
         #region Selector
@@ -163,7 +163,7 @@ namespace IronRuby.StandardLibrary.Nio4r {
                 if (backend != null && !(backend is Missing)) {
                     var symbol = backend as RubySymbol;
                     if (symbol == null || Array.IndexOf(SupportedBackends, symbol.ToString()) < 0) {
-                        throw RubyExceptions.CreateArgumentError("unsupported backend: {0}", context.Inspect(backend).ToString());
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unsupported backend: {0}", context.Inspect(backend).ToString()));
                     }
                     name = symbol.ToString();
                 }
@@ -188,7 +188,7 @@ namespace IronRuby.StandardLibrary.Nio4r {
 
             private void RequireOpen() {
                 if (_closed) {
-                    throw RubyExceptions.CreateIOError("selector is closed");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("selector is closed"));
                 }
             }
 
@@ -232,7 +232,7 @@ namespace IronRuby.StandardLibrary.Nio4r {
                 try {
                     self.RequireOpen();
                     if (io != null && self._selectables.ContainsKey(io)) {
-                        throw RubyExceptions.CreateArgumentError("this IO is already registered with selector");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("this IO is already registered with selector"));
                     }
 
                     var monitor = new Monitor(context.GetClass(typeof(Monitor)));
@@ -319,7 +319,7 @@ namespace IronRuby.StandardLibrary.Nio4r {
                 if (timeout != null && !(timeout is Missing)) {
                     double seconds = Protocols.CastToFloat(floatConversion, timeout);
                     if (seconds < 0) {
-                        throw RubyExceptions.CreateArgumentError("time interval must be positive");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("time interval must be positive"));
                     }
                     double ms = Math.Ceiling(seconds * 1000);
                     milliseconds = (Double.IsNaN(ms) || ms >= Int32.MaxValue) ? Timeout.Infinite : (int)ms;
@@ -1027,7 +1027,7 @@ namespace IronRuby.StandardLibrary.Nio4r {
             [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
             public static object Initialize(ByteBuffer/*!*/ self, [DefaultProtocol]int capacity) {
                 if (capacity < 0) {
-                    throw RubyExceptions.CreateArgumentError("negative buffer size");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative buffer size"));
                 }
                 self._capacity = capacity;
                 self._buffer = new byte[capacity];
@@ -1052,10 +1052,10 @@ namespace IronRuby.StandardLibrary.Nio4r {
             [RubyMethod("position=")]
             public static object SetPosition(ByteBuffer/*!*/ self, [DefaultProtocol]int position) {
                 if (position < 0) {
-                    throw RubyExceptions.CreateArgumentError("negative position given");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative position given"));
                 }
                 if (position > self._limit) {
-                    throw RubyExceptions.CreateArgumentError("specified position exceeds limit");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("specified position exceeds limit"));
                 }
                 self._position = position;
                 if (self._mark > self._position) {
@@ -1072,10 +1072,10 @@ namespace IronRuby.StandardLibrary.Nio4r {
             [RubyMethod("limit=")]
             public static object SetLimit(ByteBuffer/*!*/ self, [DefaultProtocol]int limit) {
                 if (limit < 0) {
-                    throw RubyExceptions.CreateArgumentError("negative limit given");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative limit given"));
                 }
                 if (limit > self._capacity) {
-                    throw RubyExceptions.CreateArgumentError("specified limit exceeds capacity");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("specified limit exceeds capacity"));
                 }
                 self._limit = limit;
                 if (self._position > limit) {
@@ -1112,7 +1112,7 @@ namespace IronRuby.StandardLibrary.Nio4r {
                     count = Protocols.CastToFixnum(fixnumCast, length);
                 }
                 if (count < 0) {
-                    throw RubyExceptions.CreateArgumentError("negative length given");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative length given"));
                 }
                 if (count > self._limit - self._position) {
                     throw new UnderflowError("not enough data in buffer");
@@ -1126,10 +1126,10 @@ namespace IronRuby.StandardLibrary.Nio4r {
             [RubyMethod("[]")]
             public static int Fetch(ByteBuffer/*!*/ self, [DefaultProtocol]int index) {
                 if (index < 0) {
-                    throw RubyExceptions.CreateArgumentError("negative index given");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative index given"));
                 }
                 if (index >= self._limit) {
-                    throw RubyExceptions.CreateArgumentError("specified index exceeds limit");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("specified index exceeds limit"));
                 }
                 return self._buffer[index];
             }
@@ -1241,7 +1241,7 @@ namespace IronRuby.StandardLibrary.Nio4r {
             [RubyMethod("each")]
             public static object Each(BlockParam block, ByteBuffer/*!*/ self) {
                 if (block == null) {
-                    throw RubyExceptions.CreateArgumentError("no block given");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no block given"));
                 }
                 for (int i = 0; i < self._limit; i++) {
                     object blockResult;

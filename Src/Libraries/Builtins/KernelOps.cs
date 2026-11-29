@@ -53,7 +53,7 @@ namespace IronRuby.Builtins {
             RubyClass selfClass = context.GetClassOf(self);
             RubyClass sourceClass = context.GetClassOf(source);
             if (sourceClass != selfClass) {
-                throw RubyExceptions.CreateTypeError("initialize_copy should take same class object");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("initialize_copy should take same class object"));
             }
 
             return self;
@@ -250,7 +250,7 @@ namespace IronRuby.Builtins {
             bool raise = TakeExceptionOption(fixnumCast.Context, ref radixOrOptions, options, 2);
             if (radixOrOptions == null) {
                 // a base given as nil is not a base left out (MRI's NUM2INT), whatever exception: says
-                throw RubyExceptions.CreateTypeError("no implicit conversion from nil to integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion from nil to integer"));
             }
             int radix = (radixOrOptions == Missing.Value) ? 0 : Protocols.CastToFixnum(fixnumCast, radixOrOptions);
             RubyContext context = fixnumCast.Context;
@@ -261,7 +261,7 @@ namespace IronRuby.Builtins {
                     if (!raise) {
                         return null;
                     }
-                    throw RubyExceptions.CreateArgumentError("base specified for non string value");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("base specified for non string value"));
                 }
                 value = str;
             }
@@ -283,7 +283,7 @@ namespace IronRuby.Builtins {
                 if (!raise) {
                     return null;
                 }
-                throw RubyExceptions.CreateTypeConversionError("NilClass", "Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeConversionError("NilClass", "Integer"));
             }
 
             // rb_protect(rb_check_to_int)
@@ -313,14 +313,14 @@ namespace IronRuby.Builtins {
 
             string className = RubyExceptions.MessageTypeName(context.GetClassName(value));
             if (!CanCall(context, value, "to_i")) {
-                throw RubyExceptions.CreateTypeConversionError(className, "Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeConversionError(className, "Integer"));
             }
             object result = Call(toI, value, "to_i");
             if (AsInteger(result) != null) {
                 return AsInteger(result);
             }
-            throw RubyExceptions.CreateTypeError("can't convert {0} to Integer ({0}#to_i gives {1})",
-                className, RubyExceptions.MessageTypeName(context.GetClassName(result)));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to Integer ({0}#to_i gives {1})",
+                className, RubyExceptions.MessageTypeName(context.GetClassName(result))));
         }
 
         /// <summary>
@@ -452,7 +452,7 @@ namespace IronRuby.Builtins {
             if (value is MutableString str) {
                 RequireAsciiCompatible(str);
                 if (str.IndexOf('\0') >= 0) {
-                    return raise ? throw RubyExceptions.CreateArgumentError("string for Float contains null byte") : null;
+                    return raise ? throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string for Float contains null byte")) : null;
                 }
                 if (!raise) {
                     double parsed;
@@ -464,14 +464,14 @@ namespace IronRuby.Builtins {
                 if (!raise) {
                     return null;
                 }
-                throw RubyExceptions.CreateTypeConversionError(context.GetClassName(value), "Float");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeConversionError(context.GetClassName(value), "Float"));
             }
 
             if (!CanCall(context, value, "to_f")) {
                 if (!raise) {
                     return null;
                 }
-                throw RubyExceptions.CreateTypeConversionError(context.GetClassName(value), "Float");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeConversionError(context.GetClassName(value), "Float"));
             }
 
             object result;
@@ -486,8 +486,8 @@ namespace IronRuby.Builtins {
             if (!raise) {
                 return null;
             }
-            throw RubyExceptions.CreateTypeError("can't convert {0} to Float ({0}#to_f gives {1})",
-                context.GetClassName(value), context.GetClassName(result));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to Float ({0}#to_f gives {1})",
+                context.GetClassName(value), context.GetClassName(result)));
         }
 
         /// <summary>
@@ -500,12 +500,12 @@ namespace IronRuby.Builtins {
             if (options != Missing.Value) {
                 keywords = options as Hash;
                 if (keywords == null || !keywords.IsKeywordArguments) {
-                    throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..{1})", maxArgs + 1, maxArgs);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..{1})", maxArgs + 1, maxArgs));
                 }
             } else if ((keywords = arg as Hash) != null && keywords.IsKeywordArguments) {
                 arg = Missing.Value;
             } else if (maxArgs == 1 && arg != Missing.Value) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given 2, expected 1)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given 2, expected 1)"));
             } else {
                 return true;
             }
@@ -514,10 +514,10 @@ namespace IronRuby.Builtins {
             foreach (var entry in keywords) {
                 var key = entry.Key as RubySymbol;
                 if (key == null || key.ToString() != "exception") {
-                    throw RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key)));
                 }
                 if (!(entry.Value is bool flag)) {
-                    throw RubyExceptions.CreateArgumentError("expected true or false as exception: {0}", context.Inspect(entry.Value));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("expected true or false as exception: {0}", context.Inspect(entry.Value)));
                 }
                 raise = flag;
             }
@@ -584,8 +584,8 @@ namespace IronRuby.Builtins {
                 return (MutableString)result;
             }
             string className = RubyExceptions.MessageTypeName(context.GetClassName(value));
-            throw RubyExceptions.CreateTypeError("can't convert {0} to String ({0}#to_str gives {1})",
-                className, RubyExceptions.MessageTypeName(context.GetClassName(result)));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to String ({0}#to_str gives {1})",
+                className, RubyExceptions.MessageTypeName(context.GetClassName(result))));
         }
 
         private static bool IsStandardError(RubyContext/*!*/ context, Exception/*!*/ e) {
@@ -618,7 +618,7 @@ namespace IronRuby.Builtins {
             // Only a positive radix is range-checked; a negative one is a hint, and an
             // unusable magnitude just falls back to 10.
             if (radix > 0 && (radix < 2 || radix > 36)) {
-                throw RubyExceptions.CreateArgumentError("invalid radix {0}", radix);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid radix {0}", radix));
             }
 
             object result;
@@ -978,7 +978,7 @@ namespace IronRuby.Builtins {
         public static RubyArray GetStackTrace(RubyContext/*!*/ context, object self,
             [DefaultProtocol]int skipFrames, [DefaultProtocol]int length) {
             if (length < 0) {
-                throw RubyExceptions.CreateArgumentError("negative size ({0})", length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative size ({0})", length));
             }
             return GetStackTrace(context, skipFrames, length);
         }
@@ -1027,7 +1027,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static RubyArray GetStackTrace(RubyContext/*!*/ context, int skipFrames, int length) {
             if (skipFrames < 0) {
-                throw RubyExceptions.CreateArgumentError("negative level ({0})", skipFrames);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative level ({0})", skipFrames));
             }
 
             // caller(n, length) and caller_locations(n, length): the frames past the last one asked for are not made
@@ -1153,7 +1153,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("lambda", RubyMethodAttributes.PublicSingleton)]
         public static Proc/*!*/ CreateLambda(BlockParam/*!*/ block, object self) {
             if (block == null) {
-                throw RubyExceptions.CreateArgumentError("tried to create Proc object without a block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("tried to create Proc object without a block"));
             }
 
             // lambda(&a_lambda) is that lambda
@@ -1163,7 +1163,7 @@ namespace IronRuby.Builtins {
 
             // Since 3.3 a Proc object is not turned into a lambda: lambda(&a_proc) is an error.
             if (!block.IsLiteralBlock) {
-                throw RubyExceptions.CreateArgumentError("the lambda method requires a literal block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("the lambda method requires a literal block"));
             }
 
             return block.Proc.ToLambda(null);
@@ -1173,7 +1173,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("proc", RubyMethodAttributes.PublicSingleton)]
         public static Proc/*!*/ CreateProc(BlockParam/*!*/ block, object self) {
             if (block == null) {
-                throw RubyExceptions.CreateArgumentError("tried to create Proc object without a block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("tried to create Proc object without a block"));
             }
 
             return block.Proc;
@@ -1331,11 +1331,11 @@ namespace IronRuby.Builtins {
             bool hasCause = TryTakeCauseKeyword(ref args, out cause);
 
             if (args.Length > 3) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..3)", args.Length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..3)", args.Length));
             }
 
             if (args.Length == 0 && hasCause) {
-                throw RubyExceptions.CreateArgumentError("only cause is given with no arguments");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("only cause is given with no arguments"));
             }
 
             Exception exception;
@@ -1354,7 +1354,7 @@ namespace IronRuby.Builtins {
 
                 if (args.Length >= 3 && args[2] != null) {
                     if (!(args[2] is MutableString || args[2] is RubyArray)) {
-                        throw RubyExceptions.CreateTypeError("backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("backtrace must be an Array of String or an Array of Thread::Backtrace::Location"));
                     }
                     var site = setBackTraceStorage.GetCallSite("set_backtrace", 1);
                     site.Target(site, exception, args[2]);
@@ -1394,7 +1394,7 @@ namespace IronRuby.Builtins {
             // what this check cost
             var respondTo = respondToStorage.GetCallSite();
             if (!RubyOps.IsTrue(respondTo.Target(respondTo, obj, respondToStorage.Context.StringifyIdentifier("exception")))) {
-                throw RubyExceptions.CreateTypeError("exception class/object expected");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("exception class/object expected"));
             }
 
             object result;
@@ -1410,7 +1410,7 @@ namespace IronRuby.Builtins {
             if (exception == null) {
                 // MRI distinguishes "you passed something that isn't raisable at all" from
                 // "#exception answered something that isn't an exception".
-                throw RubyExceptions.CreateTypeError("exception object expected");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("exception object expected"));
             }
             return exception;
         }
@@ -1479,7 +1479,7 @@ namespace IronRuby.Builtins {
                 } else {
                     causeException = cause as Exception;
                     if (causeException == null) {
-                        throw RubyExceptions.CreateTypeError("exception object expected");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("exception object expected"));
                     }
                 }
             } else {
@@ -1499,7 +1499,7 @@ namespace IronRuby.Builtins {
             if (causeException != exception) {
                 for (Exception c = causeException; c != null; c = RubyExceptionData.GetInstance(c).Cause) {
                     if (c == exception) {
-                        throw RubyExceptions.CreateArgumentError("circular causes");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("circular causes"));
                     }
                 }
             }
@@ -1656,7 +1656,7 @@ namespace IronRuby.Builtins {
             if (options != Missing.Value) {
                 var keywords = options as Hash;
                 if (keywords == null || !keywords.IsKeywordArguments) {
-                    throw RubyExceptions.CreateArgumentError("wrong number of arguments (given 1, expected 0)");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given 1, expected 0)"));
                 }
                 var context = allocateStorage.Context;
                 object freeze = null;
@@ -1670,12 +1670,12 @@ namespace IronRuby.Builtins {
                     }
                 }
                 if (unknown != null) {
-                    throw RubyExceptions.CreateArgumentError("unknown keyword{0}: {1}", unknown.Count > 1 ? "s" : "", String.Join(", ", unknown));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword{0}: {1}", unknown.Count > 1 ? "s" : "", String.Join(", ", unknown)));
                 }
                 if (freeze != null) {
                     if (!(freeze is bool)) {
-                        throw RubyExceptions.CreateArgumentError("unexpected value for freeze: {0}",
-                            RubyExceptions.MessageTypeName(context.GetClassMessageName(freeze)));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unexpected value for freeze: {0}",
+                            RubyExceptions.MessageTypeName(context.GetClassMessageName(freeze))));
                     }
                     return CloneWithFreeze(initializeCloneStorage, allocateStorage, self, (bool)freeze);
                 }
@@ -1860,8 +1860,8 @@ namespace IronRuby.Builtins {
             }
             // MRI's conversion_mismatch names the class of what #to_s gave, nil's included ("gives NilClass")
             string className = context.GetClassMessageName(obj);
-            throw RubyExceptions.CreateTypeError("can't convert {0} to String ({0}#to_s gives {1})", className,
-                context.GetClassMessageName(converted));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to String ({0}#to_s gives {1})", className,
+                context.GetClassMessageName(converted)));
         }
 
         private static bool IsPlainToSClass(RubyContext/*!*/ context, RubyClass/*!*/ cls) {
@@ -2006,7 +2006,7 @@ namespace IronRuby.Builtins {
                 if (typeGroup != null) {
                     return RubyOps.ConvertTypeGroupToModule(context, typeGroup);
                 }
-                throw RubyExceptions.CreateTypeError("class or module required");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("class or module required"));
             }
             return module;
         }
@@ -2022,10 +2022,10 @@ namespace IronRuby.Builtins {
             // a class is a Module, but not one that can be mixed in
             foreach (var mixin in new[] { module }.Concat(modules)) {
                 if (mixin is RubyClass) {
-                    throw RubyExceptions.CreateTypeError("wrong argument type Class (expected Module)");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type Class (expected Module)"));
                 }
                 if (mixin.IsRefinement) {
-                    throw RubyExceptions.CreateTypeError("Cannot extend object with refinement");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("Cannot extend object with refinement"));
                 }
             }
 
@@ -2109,7 +2109,7 @@ namespace IronRuby.Builtins {
         public static object Evaluate(RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]MutableString/*!*/ code,
             [NotNull]Proc/*!*/ procBinding, [Optional, NotNull]MutableString file, [DefaultParameterValue(1)]int line) {
 
-            throw RubyExceptions.CreateTypeError("wrong argument type proc (expected binding)");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type proc (expected binding)"));
         }
 
         #endregion
@@ -2417,7 +2417,7 @@ namespace IronRuby.Builtins {
             string key = name.StartsWith("$", StringComparison.Ordinal) ? name.Substring(1) : name;
             object value;
             if (mustExist && !context.TryGetGlobalVariable(null, key, out value)) {
-                throw RubyExceptions.CreateNameError(String.Format("undefined global variable ${0}", key));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("undefined global variable ${0}", key)));
             }
             return key;
         }
@@ -2446,7 +2446,7 @@ namespace IronRuby.Builtins {
             } else if (block != null) {
                 handler = block.Proc;
             } else {
-                throw RubyExceptions.CreateArgumentError("tried to create Proc object without a block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("tried to create Proc object without a block"));
             }
 
             scope.RubyContext.AddGlobalVariableTrace(GlobalVariableName(scope.RubyContext, name, false), handler);
@@ -2617,7 +2617,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         public static object SendMessage(RubyScope/*!*/ scope, object self) {
-            throw RubyExceptions.CreateArgumentError("no method name given");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no method name given"));
         }
 
         // Its own method rather than a second name on the one above, so that the frame in the
@@ -2625,7 +2625,7 @@ namespace IronRuby.Builtins {
         // method carries, and ruby/spec looks for that name.
         [RubyMethod("public_send")]
         public static object PublicSendMessage(RubyScope/*!*/ scope, object self) {
-            throw RubyExceptions.CreateArgumentError("no method name given");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no method name given"));
         }
 
         // public_send differs from send only in visibility: the site sees Ruby-public members
@@ -2855,7 +2855,7 @@ namespace IronRuby.Builtins {
             RubyClass cls = context.GetClassOf(self);
             Type type = (asType != null) ? Protocols.ToType(context, asType) : null;
             if (!cls.TryGetClrMember(name, type, out info)) {
-                throw RubyExceptions.CreateNameError("undefined CLR method '{0}' for class '{1}'", name, cls.Name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("undefined CLR method '{0}' for class '{1}'", name, cls.Name));
             }
 
             return new RubyMethod(self, info, name);
@@ -2888,7 +2888,7 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            throw RubyExceptions.CreateUndefinedMethodError(context.GetClassOf(self), name);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(context.GetClassOf(self), name));
         }
 
         /// <summary>
@@ -2909,9 +2909,9 @@ namespace IronRuby.Builtins {
                 if (info.Visibility == RubyMethodVisibility.Public) {
                     return new RubyMethod(self, info, name);
                 }
-                throw RubyExceptions.CreateNameError("method '{0}' for class '{1}' is {2}",
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("method '{0}' for class '{1}' is {2}",
                     name, context.GetClassDisplayName(self),
-                    info.Visibility == RubyMethodVisibility.Private ? "private" : "protected");
+                    info.Visibility == RubyMethodVisibility.Private ? "private" : "protected"));
             }
 
             // Nothing of that name is defined, so only a public #respond_to_missing? can still
@@ -2926,7 +2926,7 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            throw RubyExceptions.CreateUndefinedMethodError(context.GetClassOf(self), name);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(context.GetClassOf(self), name));
         }
 
         /// <summary>
@@ -3127,7 +3127,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("fork", RubyMethodAttributes.PublicSingleton)]
         [RubyNotImplemented]
         public static object Fork(BlockParam block, object self) {
-            throw RubyExceptions.CreateNotImplementedError("fork() function is unimplemented on this machine");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNotImplementedError("fork() function is unimplemented on this machine"));
         }
 
         #endregion
@@ -3153,7 +3153,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("sleep", RubyMethodAttributes.PublicSingleton)]
         public static int Sleep(object self, int seconds) {
             if (seconds < 0) {
-                throw RubyExceptions.CreateArgumentError("time interval must not be negative");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("time interval must not be negative"));
             }
 
             long ms = seconds * 1000L;
@@ -3165,10 +3165,10 @@ namespace IronRuby.Builtins {
         public static int Sleep(object self, double seconds) {
             // MRI's rb_time_interval
             if (Double.IsNaN(seconds)) {
-                throw RubyExceptions.CreateRangeError("NaN out of Time range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("NaN out of Time range"));
             }
             if (seconds < 0) {
-                throw RubyExceptions.CreateArgumentError("time interval must not be negative");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("time interval must not be negative"));
             }
 
             double ms = seconds * 1000;
@@ -3184,10 +3184,10 @@ namespace IronRuby.Builtins {
                     ThreadOps.DoSleep();
                     return 0;
                 case BigInteger:
-                    throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
                 default:
                     // Numerics that answer #divmod (Rational) are split up by the prelude's Kernel#sleep.
-                    throw RubyExceptions.CreateTypeError("can't convert {0} into time interval", context.GetClassDisplayName(seconds));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} into time interval", context.GetClassDisplayName(seconds)));
             }
         }
 
@@ -3198,7 +3198,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("test", RubyMethodAttributes.PublicSingleton)]
         public static object Test(ConversionStorage<MutableString>/*!*/ toPath, object self, [NotNull]MutableString/*!*/ cmd, object path) {
             if (cmd.IsEmpty) {
-                throw RubyExceptions.CreateTypeConversionError("String", "Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeConversionError("String", "Integer"));
             }
             return Test(toPath, self, cmd.GetChar(0), path);
         }
@@ -3247,7 +3247,7 @@ namespace IronRuby.Builtins {
                 case 'M': return RubyFileOps.RubyStatOps.ModifiedTime(RubyFileOps.RubyStatOps.Create(context, pathStr));
 
                 default:
-                    throw RubyExceptions.CreateArgumentError("unknown command '{0}'", (char)cmd);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown command '{0}'", (char)cmd));
             }
         }
 
@@ -3257,7 +3257,7 @@ namespace IronRuby.Builtins {
             object path1, object path2) {
 
             if (cmd.IsEmpty) {
-                throw RubyExceptions.CreateTypeConversionError("String", "Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeConversionError("String", "Integer"));
             }
             return Test(toPath, self, cmd.GetChar(0), path1, path2);
         }
@@ -3270,7 +3270,7 @@ namespace IronRuby.Builtins {
             RubyContext context = toPath.Context;
             cmd &= 0xFF;
             if (cmd != '-' && cmd != '=' && cmd != '<' && cmd != '>') {
-                throw RubyExceptions.CreateArgumentError("unknown command '{0}'", (char)cmd);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown command '{0}'", (char)cmd));
             }
 
             FileSystemInfo first = TryStat(context, Protocols.CastToPath(toPath, path1), true);
@@ -3309,7 +3309,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("syscall", RubyMethodAttributes.PrivateInstance)]
         [RubyMethod("syscall", RubyMethodAttributes.PublicSingleton)]
         public static object Syscall(object self, params object[]/*!*/ args) {
-            throw RubyExceptions.CreateNotImplementedError("syscall() function is unimplemented on this machine");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNotImplementedError("syscall() function is unimplemented on this machine"));
         }
 
         [RubyMethod("trap", RubyMethodAttributes.PrivateInstance)]
@@ -3395,7 +3395,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("at_exit", RubyMethodAttributes.PublicSingleton)]
         public static Proc/*!*/ AtExit(BlockParam/*!*/ block, object self) {
             if (block == null) {
-                throw RubyExceptions.CreateArgumentError("called without a block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("called without a block"));
             }
 
             block.RubyContext.RegisterShutdownHandler(block.Proc);
@@ -3469,10 +3469,10 @@ namespace IronRuby.Builtins {
             if (namespaceModule == null) {
                 ns = "";
             } else if (namespaceModule.NamespaceTracker == null) {
-                throw RubyExceptions.CreateNotClrNamespaceError(namespaceModule);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNotClrNamespaceError(namespaceModule));
             } else if (context != namespaceModule.Context) {
-                throw RubyExceptions.CreateTypeError("Cannot use namespace '{0}' defined in a foreign runtime #{1}",
-                    namespaceModule.NamespaceTracker.Name, namespaceModule.Context.RuntimeId);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("Cannot use namespace '{0}' defined in a foreign runtime #{1}",
+                    namespaceModule.NamespaceTracker.Name, namespaceModule.Context.RuntimeId));
             } else {
                 ns = namespaceModule.NamespaceTracker.Name;
             }
@@ -3818,7 +3818,7 @@ namespace IronRuby.Builtins {
             MutableString separator, [Keywords, NotNull]Hash/*!*/ options) {
 
             if (!options.IsKeywordArguments) {
-                throw RubyExceptions.CreateImplicitConversionError("Hash", "Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("Hash", "Integer"));
             }
             object chomp;
             bool doChomp = options.TryGetValue(storage.Context.CreateAsciiSymbol("chomp"), out chomp) && RubyOps.IsTrue(chomp);
@@ -3861,27 +3861,27 @@ namespace IronRuby.Builtins {
         [MethodImpl(MethodImplOptions.NoInlining)]
         [SameRubyMethod("Sprintf")]
         public static MutableString/*!*/ Format(object self) {
-            throw RubyExceptions.CreateArgumentError("too few arguments");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("too few arguments"));
         }
 
         [RubyMethod("sprintf", RubyMethodAttributes.PrivateInstance)]
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static MutableString/*!*/ Sprintf(object self) {
-            throw RubyExceptions.CreateArgumentError("too few arguments");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("too few arguments"));
         }
 
         [RubyMethod("format", RubyMethodAttributes.PublicSingleton)]
         [MethodImpl(MethodImplOptions.NoInlining)]
         [SameRubyMethod("Sprintf")]
         public static MutableString/*!*/ SingletonFormat(object self) {
-            throw RubyExceptions.CreateArgumentError("too few arguments");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("too few arguments"));
         }
 
         [RubyMethod("sprintf", RubyMethodAttributes.PublicSingleton)]
         [MethodImpl(MethodImplOptions.NoInlining)]
         [SameRubyMethod("Sprintf")]
         public static MutableString/*!*/ SingletonSprintf(object self) {
-            throw RubyExceptions.CreateArgumentError("too few arguments");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("too few arguments"));
         }
 
         [RubyMethod("format", RubyMethodAttributes.PrivateInstance)]
@@ -3931,7 +3931,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__ir_urandom__", RubyMethodAttributes.PrivateSingleton)]
         public static MutableString/*!*/ Urandom(RubyModule/*!*/ self, [DefaultProtocol]int count) {
             if (count < 0) {
-                throw RubyExceptions.CreateArgumentError("negative string size (or size too big)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative string size (or size too big)"));
             }
             byte[] bytes = new byte[count];
             RandomNumberGenerator.Fill(bytes);
@@ -4029,7 +4029,7 @@ namespace IronRuby.Builtins {
         internal static Proc CastTraceFunc(object traceFunc) {
             var proc = traceFunc as Proc;
             if (traceFunc != null && proc == null) {
-                throw RubyExceptions.CreateTypeError("trace_func needs to be Proc");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("trace_func needs to be Proc"));
             }
             return proc;
         }

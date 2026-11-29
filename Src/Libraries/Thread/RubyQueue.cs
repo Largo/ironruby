@@ -136,7 +136,7 @@ namespace IronRuby.StandardLibrary.Threading {
             } else {
                 // The class has to be spelled the way Ruby spells it, not the way the CLR does:
                 // MutableString is String, and true/false are spelled by value.
-                throw RubyExceptions.CreateImplicitConversionError(context.GetClassDisplayName(timeout), "Float");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError(context.GetClassDisplayName(timeout), "Float"));
             }
             double ms = seconds * 1000;
             return ms > Int32.MaxValue ? Timeout.Infinite : (ms < 0 ? 0 : (int)ms);
@@ -180,7 +180,7 @@ namespace IronRuby.StandardLibrary.Threading {
             if (list == null) {
                 list = Protocols.TryConvertToArray(toA, items);
                 if (list == null) {
-                    throw RubyExceptions.CreateTypeConversionError(context.GetClassDisplayName(items), "Array");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeConversionError(context.GetClassDisplayName(items), "Array"));
                 }
             }
             lock (queue._queue) {
@@ -231,7 +231,7 @@ namespace IronRuby.StandardLibrary.Threading {
         [RubyMethod("shift")]
         public static object Dequeue(RubyContext/*!*/ context, RubyQueue/*!*/ self, bool nonBlocking, [Keywords, NotNull]Hash/*!*/ options) {
             if (nonBlocking && options.Count > 0) {
-                throw RubyExceptions.CreateArgumentError("can't set a timeout if non_block is enabled");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can't set a timeout if non_block is enabled"));
             }
             return Dequeue(context, self, options);
         }
@@ -241,7 +241,7 @@ namespace IronRuby.StandardLibrary.Threading {
         [RubyMethod("pop")]
         [RubyMethod("shift")]
         public static object Dequeue(RubyQueue/*!*/ self, object nonBlocking, object other) {
-            throw RubyExceptions.CreateArgumentError("wrong number of arguments (given 2, expected 0..1)");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given 2, expected 0..1)"));
         }
 
         internal static object GetTimeoutOption(RubyContext/*!*/ context, Hash/*!*/ options) {
@@ -300,14 +300,14 @@ namespace IronRuby.StandardLibrary.Threading {
 
         [RubyMethod("freeze")]
         public static object Freeze(RubyContext/*!*/ context, RubyQueue/*!*/ self) {
-            throw RubyExceptions.CreateTypeError("cannot freeze {0}",
-                context.Inspect(self).ToString());
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("cannot freeze {0}",
+                context.Inspect(self).ToString()));
         }
 
         /// <summary>MRI's Queue (and so SizedQueue) refuses Marshal by name.</summary>
         [RubyMethod("marshal_dump")]
         public static object MarshalDump(RubyContext/*!*/ context, RubyQueue/*!*/ self) {
-            throw RubyExceptions.CreateTypeError("can't dump {0}", context.GetClassDisplayName(self));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't dump {0}", context.GetClassDisplayName(self)));
         }
     }
 }

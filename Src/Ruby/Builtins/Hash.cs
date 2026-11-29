@@ -83,7 +83,7 @@ namespace IronRuby.Builtins {
                 return this;
             }
             if (IsIterating) {
-                throw RubyExceptions.CreateRuntimeError("compare_by_identity during iteration");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("compare_by_identity during iteration"));
             }
             IEqualityComparer<object> comparer = value ? IdentityComparer.Instance : defaultComparer;
             if (comparer == null) {

@@ -390,6 +390,59 @@ p((+""q"") << S.new(""r""))
         }
 
         /// <summary>
+        /// A chilled literal warns at the first method that checks it can be changed, as MRI's str_modifiable does, even where the
+        /// method then changes nothing (force_encoding to its own encoding, upcase! of an upper-case string, sub! with no match); a
+        /// frozen string is refused before the argument is converted. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void String_ChilledNoOpBang1() {
+            TestOutput(@"
+require 'ruby4'
+Warning[:deprecated] = true
+module Warning
+  def self.warn(message, category: nil)
+    print message.sub(/\A.*?warning: /, ""warning: "").sub(/ \(run with.*/, """")
+  end
+end
+def t(name)
+  puts name
+  yield
+end
+t(:force_encoding_same) { ""abc"".force_encoding(""UTF-8"") }
+t(:upcase_unchanged) { ""ABC"".upcase! }
+t(:strip_unchanged) { ""abc"".strip! }
+t(:sub_no_match) { ""abc"".sub!(/z/, """") }
+t(:tr_no_match) { ""abc"".tr!(""z"", ""y"") }
+t(:replace_self) { s = ""abc""; s.replace(s) }
+t(:delete_prefix_none) { ""abc"".delete_prefix!(""z"") }
+t(:encode_same) { ""abc"".encode!(""UTF-8"") }
+t(:scrub_nothing) { ""abc"".scrub! }
+t(:freeze) { ""abc"".freeze }
+t(:frozen_first) { p((""a"".freeze.delete_prefix!(1) rescue $!.class)) }
+", @"
+force_encoding_same
+warning: literal string will be frozen in the future
+upcase_unchanged
+warning: literal string will be frozen in the future
+strip_unchanged
+warning: literal string will be frozen in the future
+sub_no_match
+warning: literal string will be frozen in the future
+tr_no_match
+warning: literal string will be frozen in the future
+replace_self
+warning: literal string will be frozen in the future
+delete_prefix_none
+warning: literal string will be frozen in the future
+encode_same
+warning: literal string will be frozen in the future
+scrub_nothing
+freeze
+frozen_first
+FrozenError
+");
+        }
+
+        /// <summary>
         /// #count, #delete and #squeeze answer an ASCII character from a bitmask CharacterSelector
         /// computes when it is parsed, negation and intersection included; anything else goes
         /// through the selector's sets and ranges as before.
