@@ -1067,6 +1067,7 @@ namespace IronRuby.Tests {
                 Argf_NonStringArgv1,
                 Compiler_ShareableConstantValue1,
                 Compiler_ShareableConstantValue2,
+                Library_NestedDefinitionConflict1,
                 IoConsole_WinsizeOffTerminal1,
                 Ripper_Filter1,
                 Require_ExtensionByLibraryName1,

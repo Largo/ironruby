@@ -10878,5 +10878,31 @@ Ractor::Error
 ""#freeze does not freeze object correctly""
 ");
         }
+
+        /// <summary>
+        /// A library's class or module nested in another meets what the program already put under its name as MRI's
+        /// rb_define_class_id_under does: a constant that is no class is a TypeError, and so is a class with another superclass
+        /// (CRuby's TestRequire#test_define_class_under).
+        /// </summary>
+        public void Library_NestedDefinitionConflict1() {
+            TestOutput(@"
+module Zlib; end
+Zlib::Error = 1
+begin
+  require ""zlib""
+rescue TypeError => e
+  p e
+end
+module Digest; class Base; end; end
+begin
+  require ""digest""
+rescue TypeError => e
+  p e
+end
+", @"
+#<TypeError: Zlib::Error is not a class (Integer)>
+#<TypeError: superclass mismatch for class Digest::Base (Object is given but was Digest::Class)>
+");
+        }
     }
 }
