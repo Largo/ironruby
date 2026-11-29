@@ -1267,6 +1267,92 @@ namespace IronRuby.Runtime.Jit {
         // An instance variable used as a numeric operand of an outlined loop (JitCompiler.NumericIVar):
         // unboxed while it holds the type it held when the loop was compiled, a deopt once it does not.
 
+        /// <summary>
+        /// A class variable access in a typed body (JitCompiler.EmitClassVariableRead and EmitClassVariableWrite): the method's
+        /// innermost lexical module the lookup starts from, the name, and the module the lookup last found the variable in, kept
+        /// with the RubyContext.ClassVariableVersion it was found under. While the version stays, the variable is still there
+        /// and nothing above it has one of the name (no variable added or removed, no mixin), so an access goes straight to that
+        /// module's table; the value is never kept. Several threads share a site: the pair is one object, replaced whole.
+        /// </summary>
+        public sealed class ClassVariableSite {
+            public readonly RubyModule/*!*/ Owner;
+            public readonly string/*!*/ Name;
+            private Resolution _resolved;
+
+            private sealed class Resolution {
+                public readonly RubyModule/*!*/ Target;
+                public readonly int Version;
+                public Resolution(RubyModule/*!*/ target, int version) { Target = target; Version = version; }
+            }
+
+            public ClassVariableSite(RubyModule/*!*/ owner, string/*!*/ name) {
+                Owner = owner;
+                Name = name;
+            }
+
+            /// <summary>The module the variable was found in, if nothing has moved the version since; else null.</summary>
+            internal RubyModule Cached(int version) {
+                if (!ClassVariableCache) { return null; }
+                var resolved = System.Threading.Volatile.Read(ref _resolved);
+                return (resolved != null && resolved.Version == version) ? resolved.Target : null;
+            }
+
+            /// <summary><paramref name="version"/> is the one read before the lookup: a change during it leaves the entry stale.</summary>
+            internal void Remember(RubyModule/*!*/ target, int version) {
+                System.Threading.Volatile.Write(ref _resolved, new Resolution(target, version));
+            }
+        }
+
+        // IR_JIT_CVAR_CACHE=0: every class variable access in a typed body looks the variable up (ClassVariableSite.Cached)
+        internal static readonly bool ClassVariableCache = Environment.GetEnvironmentVariable("IR_JIT_CVAR_CACHE") != "0";
+
+        /// <summary>
+        /// `@@x' (JitCompiler.EmitClassVariableRead): the variable as RubyOps.GetClassVariable finds it from the site's owner,
+        /// the method's innermost lexical module (its singleton classes passed over), or from the module the site found it in
+        /// (ClassVariableSite). One that is not defined, one "overtaken" (defined below the module that has it, which CRuby
+        /// raises for) and one read while Ractors run deopt: the generic body raises the NameError or RuntimeError, or checks
+        /// the Ractor.
+        /// </summary>
+        public static object ClassVariableRead(ClassVariableSite/*!*/ site) {
+            var owner = site.Owner;
+            var context = owner.Context;
+            if (context.RactorsStarted) { throw Deopt(); }
+            int version = System.Threading.Volatile.Read(ref context.ClassVariableVersion);
+            object value;
+            var cached = site.Cached(version);
+            if (cached != null && cached.TryGetClassVariable(site.Name, out value)) { return value; }
+            RubyModule front;
+            RubyModule target = owner.TryResolveClassVariableNoRaise(site.Name, out value, out front);
+            if (target == null || front != target) { throw Deopt(); }
+            site.Remember(target, version);
+            return value;
+        }
+
+        /// <summary>
+        /// `@@x = v' (JitCompiler.EmitClassVariableWrite): stored where RubyOps.SetClassVariable stores it - in the module that
+        /// already has the variable (the one the site found it in, while that holds), or in the site's owner. An overtaken
+        /// variable, a frozen module and a running Ractor deopt before anything is stored.
+        /// </summary>
+        public static object ClassVariableWrite(ClassVariableSite/*!*/ site, object value) {
+            var owner = site.Owner;
+            var context = owner.Context;
+            if (context.RactorsStarted) { throw Deopt(); }
+            int version = System.Threading.Volatile.Read(ref context.ClassVariableVersion);
+            var into = site.Cached(version);
+            if (into == null) {
+                object oldValue;
+                RubyModule front;
+                RubyModule target = owner.TryResolveClassVariableNoRaise(site.Name, out oldValue, out front);
+                if (front != target) { throw Deopt(); }
+                // a variable new here is added below, which moves the version: nothing to keep
+                if (target != null) { site.Remember(target, version); }
+                into = target ?? owner;
+            }
+            if (into.IsFrozen || into.IsDummySingletonClass) { throw Deopt(); }
+            into.SetClassVariable(site.Name, value);
+            return value;
+        }
+
         /// <summary>The Array an Array literal with a splat is built in (JitCompiler.EmitSplattingArrayLiteral).</summary>
         public static RubyArray/*!*/ NewArrayOfCapacity(int capacity) {
             return new RubyArray(capacity);

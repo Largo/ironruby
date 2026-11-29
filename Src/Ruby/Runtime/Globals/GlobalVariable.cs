@@ -50,7 +50,7 @@ namespace IronRuby.Runtime {
 
         internal T RequireType<T>(object value, string/*!*/ variableName, string/*!*/ typeName) {
             if (!(value is T)) {
-                throw RubyExceptions.CreateTypeError(String.Format("value of ${0} must be {1}", variableName, typeName));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("value of ${0} must be {1}", variableName, typeName)));
             }
             return (T)value;
         }

@@ -56,7 +56,7 @@ namespace IronRuby.Builtins {
                 }
             }
             if (stream == null) {
-                throw RubyExceptions.CreateEBADF();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
             }
             return stream;
         }
@@ -96,7 +96,8 @@ namespace IronRuby.Builtins {
                         io, isRead ? "EAGAINWaitReadable" : "EAGAINWaitWritable", operation
                     );
                     if (error != null) {
-                        return error;
+                        // made by the classes' #new, IronRuby's own, and thrown by the caller at once (perf/unkept3)
+                        return RubyExceptionData.Unkept(error);
                     }
                 }
             }
@@ -107,7 +108,7 @@ namespace IronRuby.Builtins {
             if (context.TryGetModule(isRead ? typeof(WaitReadable) : typeof(WaitWritable), out waitModule)) {
                 ModuleOps.ExtendObject(waitModule, fallback);
             }
-            return fallback;
+            return RubyExceptionData.Unkept(fallback);
         }
 
         #endregion
@@ -147,7 +148,7 @@ namespace IronRuby.Builtins {
                 var toHashSite = toHash.GetSite(TryConvertToHashAction.Make(context));
                 options = (optionsArgument != null) ? toHashSite.Target(toHashSite, optionsArgument) : null;
                 if (options == null) {
-                    throw RubyExceptions.CreateArgumentError("wrong number of arguments (given 3, expected 1..2)");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given 3, expected 1..2)"));
                 }
             }
 
@@ -169,7 +170,7 @@ namespace IronRuby.Builtins {
 
             int? desc = toIntSite.Target(toIntSite, descriptor);
             if (!desc.HasValue) {
-                throw RubyExceptions.CreateImplicitConversionError(context.GetClassDisplayName(descriptor), "Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError(context.GetClassDisplayName(descriptor), "Integer"));
             }
             info.RequireBinmodeForAsciiIncompatible(context);
             Reinitialize(self, desc.Value, info);
@@ -221,7 +222,7 @@ namespace IronRuby.Builtins {
             // an adopted one has just told us its mode and cannot disagree with itself.
             if (info.HasMode && known) {
                 if ((mode.CanRead() && !stream.CanRead) || (mode.CanWrite() && !stream.CanWrite)) {
-                    throw RubyExceptions.CreateEINVAL();
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL());
                 }
             }
 
@@ -352,8 +353,8 @@ namespace IronRuby.Builtins {
             object converted = site.Target(site, obj);
             io = converted as RubyIO;
             if (io == null && strict) {
-                throw RubyExceptions.CreateTypeError("can't convert {0} to IO ({0}#to_io gives {1})",
-                    context.GetClassDisplayName(obj), context.GetClassDisplayName(converted));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to IO ({0}#to_io gives {1})",
+                    context.GetClassDisplayName(obj), context.GetClassDisplayName(converted)));
             }
             return io;
         }
@@ -362,7 +363,7 @@ namespace IronRuby.Builtins {
         public static RubyIO/*!*/ Reopen(RubyIO/*!*/ self, [NotNull]RubyIO/*!*/ source) {
             // Neither end of a dup2 can be a stream that is already gone.
             if (self.Closed || source.Closed) {
-                throw RubyExceptions.CreateIOError("closed stream");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("closed stream"));
             }
             // MRI's io_reopen gives the read-ahead back first, and what #ungetc left goes with it
             // when there is some; with nothing read the text stays, as it does when a path is
@@ -608,7 +609,7 @@ namespace IronRuby.Builtins {
             if (perm != Missing.Value && perm != null) {
                 int? p = toIntSite.Target(toIntSite, perm);
                 if (!p.HasValue) {
-                    throw RubyExceptions.CreateImplicitConversionError(context.GetClassName(perm), "Integer");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError(context.GetClassName(perm), "Integer"));
                 }
                 permissions = p.Value;
             }
@@ -882,15 +883,15 @@ namespace IronRuby.Builtins {
             } else if (timeout is BigInteger) {
                 seconds = (double)(BigInteger)timeout;
             } else {
-                throw RubyExceptions.CreateTypeError("can't convert {0} into time interval",
-                    context.GetClassDisplayName(timeout));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} into time interval",
+                    context.GetClassDisplayName(timeout)));
             }
 
             if (Double.IsNaN(seconds)) {
-                throw RubyExceptions.CreateRangeError("NaN out of Time range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("NaN out of Time range"));
             }
             if (seconds < 0) {
-                throw RubyExceptions.CreateArgumentError("time interval must not be negative");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("time interval must not be negative"));
             }
             if (Double.IsPositiveInfinity(seconds)) {
                 return Timeout.Infinite;
@@ -919,8 +920,8 @@ namespace IronRuby.Builtins {
 
             var array = set as RubyArray;
             if (array == null) {
-                throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected Array)",
-                    context.GetClassDisplayName(set));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected Array)",
+                    context.GetClassDisplayName(set)));
             }
 
             var result = new SelectEntry[array.Count];
@@ -939,7 +940,7 @@ namespace IronRuby.Builtins {
             CallSiteStorage<Func<CallSite, object, object>>/*!*/ toIoStorage, RubyContext/*!*/ context, object obj) {
 
             return TryToIO(respondToStorage, toIoStorage, context, obj, true) ??
-                throw RubyExceptions.CreateImplicitConversionError(context.GetClassDisplayName(obj), "IO");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError(context.GetClassDisplayName(obj), "IO"));
         }
 
         private static RubyArray SelectInternal(RespondToStorage/*!*/ respondToStorage,
@@ -1073,7 +1074,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static bool IsReady(RubyIO/*!*/ io, Readiness kind, bool ignoreBuffer) {
             if (io.Closed) {
-                throw RubyExceptions.CreateIOError("closed stream");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("closed stream"));
             }
 
             var stream = io.GetStream();
@@ -1223,7 +1224,7 @@ namespace IronRuby.Builtins {
             if (args.Length == 2 && !(args[0] is RubySymbol) && !(args[1] is RubySymbol)) {
                 events = Protocols.CastToFixnum(fixnumCast, args[0]);
                 if (events <= 0) {
-                    throw RubyExceptions.CreateArgumentError("Events must be positive integer!");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("Events must be positive integer!"));
                 }
                 timeout = args[1];
                 answerSelf = false;
@@ -1243,7 +1244,7 @@ namespace IronRuby.Builtins {
                     ToTimeInterval(context, arg);
                     timeout = arg;
                 } else {
-                    throw RubyExceptions.CreateArgumentError("timeout given more than once");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("timeout given more than once"));
                 }
             }
 
@@ -1261,7 +1262,7 @@ namespace IronRuby.Builtins {
                 case "rw": case "read_write": case "readable_writable":
                     return Readable | Writable;
                 default:
-                    throw RubyExceptions.CreateArgumentError("unsupported mode: {0}", mode.ToString());
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unsupported mode: {0}", mode.ToString()));
             }
         }
 
@@ -1306,7 +1307,7 @@ namespace IronRuby.Builtins {
             // Nothing asked of the IO leaves the closed check undone, and a closed IO has to be an
             // IOError however the events were spelled.
             if (events == 0 && io.Closed) {
-                throw RubyExceptions.CreateIOError("closed stream");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("closed stream"));
             }
             return ready;
         }
@@ -1494,7 +1495,7 @@ namespace IronRuby.Builtins {
             } else if (arg is BigInteger) {
                 value = (long)(BigInteger)arg;
             } else {
-                throw RubyExceptions.CreateImplicitConversionError(self.Context.GetClassDisplayName(arg), "Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError(self.Context.GetClassDisplayName(arg), "Integer"));
             }
 
             int errno;
@@ -1752,7 +1753,7 @@ namespace IronRuby.Builtins {
                 if (external == null) {
                     // set_encoding(nil, <something>) goes down MRI's "the second argument names
                     // the internal encoding of a pair" path and tries to coerce nil to a String.
-                    throw RubyExceptions.CreateTypeConversionError("nil", "String");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeConversionError("nil", "String"));
                 }
                 internalEncoding = ToEncodingOrWarn(toStr, @internal);
             }
@@ -1767,7 +1768,7 @@ namespace IronRuby.Builtins {
             }
             string name = Protocols.CastToString(toStr, value).ToString();
             if (name.IndexOf('\0') >= 0) {
-                throw RubyExceptions.CreateArgumentError("string contains null byte");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string contains null byte"));
             }
             return IOInfo.TryParseEncoding(toStr.Context, name);
         }
@@ -1816,7 +1817,7 @@ namespace IronRuby.Builtins {
             RubyIO/*!*/ self, [DefaultProtocol]IntegerValue pos, [DefaultProtocol, DefaultParameterValue(SEEK_SET)]int seekOrigin) {
             var stream = self.GetStream();
             if (stream.DataBuffered || self.HasPendingChars) {
-                throw RubyExceptions.CreateIOError("sysseek for buffered IO");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("sysseek for buffered IO"));
             }
             if (self.IsConsoleOutput ? self.HasBufferedOutput : stream.WritePending) {
                 PrintOps.ReportWarning(writeStorage, tosConversion, MutableString.CreateAscii("sysseek for buffered IO"));
@@ -2153,7 +2154,7 @@ namespace IronRuby.Builtins {
         private static MutableString Read(RubyIO/*!*/ self, int bytes, MutableString buffer, bool fully) {
             self.RequireReadable();
             if (bytes < 0) {
-                throw RubyExceptions.CreateArgumentError("negative length {0} given", bytes);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative length {0} given", bytes));
             }
             self.RequireByteReadable();
 
@@ -2171,7 +2172,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("sysread")]
         public static MutableString/*!*/ SystemRead(RubyIO/*!*/ self, [DefaultProtocol]int bytes, [DefaultProtocol, Optional]MutableString buffer) {
             if (bytes < 0) {
-                throw RubyExceptions.CreateArgumentError("negative string size (or size too big)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative string size (or size too big)"));
             }
             if (bytes == 0) {
                 // MRI answers a zero-length read before it looks at the stream or the buffer.
@@ -2181,7 +2182,7 @@ namespace IronRuby.Builtins {
             self.RequireByteReadable();
             var stream = self.GetReadableStream();
             if (stream.DataBuffered) {
-                throw RubyExceptions.CreateIOError("sysread for buffered IO");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("sysread for buffered IO"));
             }
 
             // We use Flush to simulate non-buffered IO. 
@@ -2207,7 +2208,7 @@ namespace IronRuby.Builtins {
         public static MutableString ReadAvailable(RubyIO/*!*/ self, [DefaultProtocol]int bytes) {
             self.RequireReadable();
             if (bytes < 0) {
-                throw RubyExceptions.CreateArgumentError("negative length " + bytes + " given");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative length " + bytes + " given"));
             }
             self.RequireByteReadable();
             var buffer = MutableString.CreateBinary();
@@ -2251,12 +2252,27 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static MutableString ReadOnceWithoutWaiting(RubyIO/*!*/ io, int count, MutableString buffer) {
             if (count < 0) {
-                throw RubyExceptions.CreateArgumentError("negative length " + count + " given");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative length " + count + " given"));
             }
 
             var stream = io.GetReadableStream();
-            buffer = PrepareReadBuffer(io, buffer);
+            // MRI's io_getpartial makes the buffer modifiable first and sets its length only once read(2) has answered, so a read
+            // that would block leaves it as it was ("keep" stays "keep"); the end of the stream empties it, as data replaces it.
+            // Empty() is called before anything is put in it, or at the end.
+            bool empty = buffer == null;
+            if (empty) {
+                buffer = MutableString.CreateBinary();
+            } else {
+                buffer.RequireNotFrozen();
+            }
+            void Empty() {
+                if (!empty) {
+                    buffer.Clear();
+                    empty = true;
+                }
+            }
             if (count == 0) {
+                Empty();
                 return buffer;
             }
 
@@ -2265,6 +2281,7 @@ namespace IronRuby.Builtins {
             // for the rest.
             int buffered = 0;
             if (stream.DataBuffered) {
+                Empty();
                 buffered = io.AppendAvailableBytes(buffer, count);
                 count -= buffered;
                 if (count == 0) {
@@ -2283,6 +2300,7 @@ namespace IronRuby.Builtins {
                     }
                     throw NonBlockingError(io.Context, true, "read would block");
                 }
+                Empty();
                 int queued = io.AppendAvailableBytes(buffer, count);
                 return (queued == 0 && buffered == 0) ? null : buffer;
             }
@@ -2315,6 +2333,7 @@ namespace IronRuby.Builtins {
                 if (buffered == 0 && IoReadiness.IsQuietDescriptor(io, stream.BaseStream)) {
                     throw NonBlockingError(io.Context, true, "read would block");
                 }
+                Empty();
                 int more = io.AppendBytes(buffer, count);
                 return (more == 0 && buffered == 0) ? null : buffer;
             }
@@ -2329,6 +2348,7 @@ namespace IronRuby.Builtins {
                 }
                 throw NonBlockingError(io.Context, true, "read would block");
             }
+            Empty();
             if (read == 0) {
                 return (buffered > 0) ? buffer : null;
             }
@@ -2354,11 +2374,11 @@ namespace IronRuby.Builtins {
             int offset = (optionsOrOffset != Missing.Value && optionsOrOffset != null) ? site.Target(site, optionsOrOffset) : 0;
 
             if (offset < 0) {
-                throw RubyExceptions.CreateEINVAL();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL());
             }
 
             if (length < 0) {
-                throw RubyExceptions.CreateArgumentError("negative length {0} given", length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative length {0} given", length));
             }
 
             // TODO: options
@@ -2493,7 +2513,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static void CheckLineLimit(int limit, string/*!*/ methodName) {
             if (limit == 0) {
-                throw RubyExceptions.CreateArgumentError("invalid limit: 0 for {0}", methodName);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid limit: 0 for {0}", methodName));
             }
         }
 
@@ -2675,8 +2695,8 @@ namespace IronRuby.Builtins {
             bool ascii = separator.IsAscii();
             if (separator.Encoding != readEncoding && (!ascii || !readEncoding.IsAsciiIdentity) &&
                 !ReferenceEquals(separator, self.Context.InputSeparator)) {
-                throw RubyExceptions.CreateArgumentError("encoding mismatch: {0} IO with {1} RS",
-                    readEncoding.Name, separator.Encoding.Name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("encoding mismatch: {0} IO with {1} RS",
+                    readEncoding.Name, separator.Encoding.Name));
             }
             if (ascii && self.Enc2 == null && !readEncoding.IsAsciiIdentity && !readEncoding.IsDummy && separator.Encoding != readEncoding) {
                 // The default separator, in a wide encoding read as it is (prepare_getline_args
@@ -2875,7 +2895,7 @@ namespace IronRuby.Builtins {
                 && separator.GetByte(0) == (byte)'\n') {
                 return;
             }
-            throw RubyExceptions.CreateArgumentError("encoding mismatch: {0} IO with {1} RS", io.Name, rs.Name);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("encoding mismatch: {0} IO with {1} RS", io.Name, rs.Name));
         }
 
         private static RubyEncoding/*!*/ ReadEncoding(RubyIO/*!*/ self) {
@@ -3229,7 +3249,7 @@ namespace IronRuby.Builtins {
             }
 
             if (count > 2) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..2)", count);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..2)", count));
             }
 
             separator = context.InputSeparator;
@@ -3268,8 +3288,8 @@ namespace IronRuby.Builtins {
                     }
                 }
                 if (unknown != null) {
-                    throw RubyExceptions.CreateArgumentError(
-                        (unknown.Count == 1 ? "unknown keyword: " : "unknown keywords: ") + String.Join(", ", unknown));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
+                        (unknown.Count == 1 ? "unknown keyword: " : "unknown keywords: ") + String.Join(", ", unknown)));
                 }
             }
         }
@@ -3449,7 +3469,7 @@ namespace IronRuby.Builtins {
                 count--;
             }
             if (count == 0) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given 0, expected 1..3)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given 0, expected 1..3)"));
             }
 
             var rest = new RubyArray();
@@ -3596,11 +3616,11 @@ namespace IronRuby.Builtins {
             int src_offset = (srcOffset != null) ? Protocols.CastToFixnum(toInt, srcOffset) : -1;
 
             if (count < -1) {
-                throw RubyExceptions.CreateArgumentError("count should be >= -1");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("count should be >= -1"));
             }
 
             if (src_offset < -1) {
-                throw RubyExceptions.CreateArgumentError("src_offset should be >= -1");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("src_offset should be >= -1"));
             }
 
             var context = toPath.Context;
@@ -3661,7 +3681,7 @@ namespace IronRuby.Builtins {
 
                 if (src_offset != -1) {
                     if (srcStream == null) {
-                        throw RubyExceptions.CreateArgumentError("cannot specify src_offset for non-IO");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("cannot specify src_offset for non-IO"));
                     }
                     if (!srcStream.CanSeek) {
                         throw new Errno.InvalidSeekError("pread");

@@ -362,7 +362,7 @@ namespace IronRuby.Builtins {
 
         private static void CheckAddable(string/*!*/ name) {
             if (_codePagesByName.ContainsKey(name)) {
-                throw RubyExceptions.CreateArgumentError(String.Format("encoding {0} is already registered", name));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("encoding {0} is already registered", name)));
             }
         }
 

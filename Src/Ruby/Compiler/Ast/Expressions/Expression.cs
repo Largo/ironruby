@@ -147,7 +147,9 @@ namespace IronRuby.Compiler.Ast {
 
         internal virtual MSA.Expression/*!*/ TransformIsDefined(AstGenerator/*!*/ gen) {
             MSA.Expression condition = TransformDefinedCondition(gen);
-            MSA.Expression result = Methods.CreateMutableStringL.OpCall(AstUtils.Constant(GetNodeName(gen)), Ast.Constant(RubyEncoding.Binary));
+            // CRuby answers with the deduplicated frozen US-ASCII String (rb_iseq_defined_string), the same object every time,
+            // and calls no #freeze to make it so.
+            MSA.Expression result = StringLiteral.TransformFrozen(GetNodeName(gen), RubyEncoding.Ascii, null);
             return (condition != null) ? Ast.Condition(condition, result, AstFactory.NullOfMutableString) : result;
         }
 

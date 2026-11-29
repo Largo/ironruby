@@ -119,12 +119,12 @@ namespace IronRuby.StandardLibrary.Digest {
                     owner = owner.SuperClass;
                 }
                 if (owner == null) {
-                    throw RubyExceptions.CreateRuntimeError("Digest::Base cannot be directly inherited in Ruby");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("Digest::Base cannot be directly inherited in Ruby"));
                 }
                 _native = NativeDigest.TryCreate(metadata);
                 if (_native == null) {
-                    throw RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected digest/metadata)",
-                        cls.Context.GetClassDisplayName(metadata)));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected digest/metadata)",
+                        cls.Context.GetClassDisplayName(metadata))));
                 }
                 _digestLength = _native.DigestLength;
                 _blockLength = _native.BlockLength;
@@ -209,7 +209,7 @@ namespace IronRuby.StandardLibrary.Digest {
             public static Base/*!*/ InitializeCopy(Base/*!*/ self, [NotNull]Base/*!*/ other) {
                 if (self._native != null || other._native != null) {
                     if (self._native == null || other._native == null) {
-                        throw RubyExceptions.CreateTypeError("different algorithms");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("different algorithms"));
                     }
                     self._native.CopyFrom(other._native);
                     return self;
@@ -306,7 +306,7 @@ namespace IronRuby.StandardLibrary.Digest {
 
             [RubyMethod("digest", RubyMethodAttributes.PublicSingleton)]
             public static MutableString Digest(RubyClass/*!*/ self) {
-                throw RubyExceptions.CreateArgumentError("no data given");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no data given"));
             }
 
             [RubyMethod("hexdigest", RubyMethodAttributes.PublicSingleton)]
@@ -323,7 +323,7 @@ namespace IronRuby.StandardLibrary.Digest {
 
             [RubyMethod("hexdigest", RubyMethodAttributes.PublicSingleton)]
             public static MutableString HexDigest(RubyClass/*!*/ self) {
-                throw RubyExceptions.CreateArgumentError("no data given");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no data given"));
             }
 
             #region Helpers
@@ -361,7 +361,7 @@ namespace IronRuby.StandardLibrary.Digest {
 
                 object clone;
                 if (!RubyUtils.TryDuplicateObject(initializeCopyStorage, allocateStorage, self, true, out clone)) {
-                    throw RubyExceptions.CreateArgumentError("unable to copy object");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unable to copy object"));
                 }
 
                 var finish = finishStorage.GetCallSite("finish", 0);

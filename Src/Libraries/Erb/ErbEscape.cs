@@ -97,7 +97,7 @@ namespace IronRuby.StandardLibrary.Erb {
                 var context = storage.Context;
                 object cgi;
                 if (!context.ObjectClass.TryGetConstant(null, "CGI", out cgi)) {
-                    throw RubyExceptions.CreateNameError("uninitialized constant CGI");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("uninitialized constant CGI"));
                 }
                 var site = storage.GetCallSite("escapeHTML", 1);
                 return (MutableString)site.Target(site, cgi, str);
@@ -174,8 +174,8 @@ namespace IronRuby.StandardLibrary.Erb {
                     return str;
                 }
                 string className = RubyExceptions.MessageTypeName(context.GetClassName(value));
-                throw RubyExceptions.CreateTypeError("can't convert {0} to String ({0}#to_s gives {1})",
-                    className, RubyExceptions.MessageTypeName(context.GetClassName(result)));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to String ({0}#to_s gives {1})",
+                    className, RubyExceptions.MessageTypeName(context.GetClassName(result))));
             }
 
             private static Exception/*!*/ CannotConvert(RubyContext/*!*/ context, object value) {

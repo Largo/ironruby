@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using IronRuby.Builtins;
 using IronRuby.Compiler;
@@ -521,38 +522,7 @@ namespace IronRuby.Prism {
 
         // regex literals become $_ matches, ranges become flip-flops, etc.
         private Expression/*!*/ Condition(Pm.PmNode/*!*/ predicate) {
-            return UnfrozenDefined(Expr(predicate)).ToCondition(CurrentScope);
-        }
-
-        /// <summary>
-        /// `if defined?(x)', `while defined?(x) && ...': in a condition only whether the answer is nil counts, so the string
-        /// need not be frozen by a call to #freeze (see Freeze) - which CRuby's defined? does not make at all, and which, being a
-        /// call, made the method it is in need its scope (`return ... unless defined?(yield)', MethodDefinition.IsBlockGuard).
-        /// The operands of &amp;&amp;, || and ! in a condition are conditions too: what one of them gives back is only tested.
-        /// </summary>
-        private static Expression/*!*/ UnfrozenDefined(Expression/*!*/ condition) {
-            switch (condition) {
-                case MethodCall call when call.MethodName == "freeze" && call.Target is IsDefinedExpression &&
-                    call.Arguments == null && call.Block == null:
-                    return call.Target;
-
-                case AndExpression and: {
-                    var left = UnfrozenDefined(and.Left);
-                    var right = UnfrozenDefined(and.Right);
-                    return (left == and.Left && right == and.Right) ? condition : new AndExpression(left, right, and.Location);
-                }
-                case OrExpression or: {
-                    var left = UnfrozenDefined(or.Left);
-                    var right = UnfrozenDefined(or.Right);
-                    return (left == or.Left && right == or.Right) ? condition : new OrExpression(left, right, or.Location);
-                }
-                case NotExpression not: {
-                    var operand = UnfrozenDefined(not.Expression);
-                    return (operand == not.Expression) ? condition : new NotExpression(operand, not.Location);
-                }
-                default:
-                    return condition;
-            }
+            return Expr(predicate).ToCondition(CurrentScope);
         }
 
         // ---- program / statements ----
@@ -742,7 +712,7 @@ namespace IronRuby.Prism {
                 case Pm.ImplicitNode implicitNode:
                     return Expr(implicitNode.Value); // hash shorthand {x:} / omitted values
                 case Pm.ShareableConstantNode shareable:
-                    return Expr(shareable.Write);
+                    return ShareableConstantWrite(shareable, span);
 
                 case Pm.ArrayNode array: {
                     var items = new List<Expression>();
@@ -1506,7 +1476,6 @@ namespace IronRuby.Prism {
             }
         }
 
-        // defined? answers with a frozen String in CRuby; IsDefinedExpression builds a mutable one.
         /// <summary>
         /// prism flags a literal Frozen where frozen_string_literal is on and Mutable where it was
         /// explicitly turned off. Neither flag means the file said nothing, which since Ruby 3.4
@@ -1562,12 +1531,10 @@ namespace IronRuby.Prism {
                 ? StringLiteralMutability.Mutable : StringLiteralMutability.Chilled;
         }
 
-        private Expression/*!*/ Freeze(Expression/*!*/ value, SourceSpan span) {
-            return new MethodCall(value, "freeze", null, span);
-        }
-
+        // defined? answers with the deduplicated frozen US-ASCII String, made without a call of #freeze (a redefined
+        // String#freeze is not called), as IsDefinedExpression makes it (Expression.TransformIsDefined).
         private Expression/*!*/ FrozenString(string/*!*/ text, SourceSpan span) {
-            return Freeze(new StringLiteral(text, RubyEncoding.Binary, span), span);
+            return new StringLiteral(text, RubyEncoding.Ascii, StringLiteralMutability.Frozen, span);
         }
 
         // <test> ? "<category>".freeze : nil -- used where IsDefinedExpression would report
@@ -1640,7 +1607,7 @@ namespace IronRuby.Prism {
                         && !HasFlag(argumentsCall, Pm.CallNodeFlags.AttributeWrite):
                     var callDefined = argumentsCall.Receiver != null
                         ? GuardedDefined(argumentsCall.Receiver, new IsDefinedExpression(Expr(node), span), span)
-                        : Freeze(new IsDefinedExpression(Expr(node), span), span);
+                        : new IsDefinedExpression(Expr(node), span);
                     return new ConditionalExpression(ElementsDefined(((Pm.ArgumentsNode)argumentsCall.Arguments).Arguments, span),
                         callDefined, Literal.Nil(span), span);
 
@@ -1662,7 +1629,7 @@ namespace IronRuby.Prism {
                     return GuardedDefined(path.Parent, new IsDefinedExpression(Expr(node), span), span);
 
                 default:
-                    return Freeze(new IsDefinedExpression(Expr(node), span), span);
+                    return new IsDefinedExpression(Expr(node), span);
             }
         }
 
@@ -1670,9 +1637,8 @@ namespace IronRuby.Prism {
         // defined before it evaluates it, so `!$never_assigned` is nil rather than "method".
         // MethodCall/ConstantVariable only guard against the receiver *raising*.
         private Expression/*!*/ GuardedDefined(Pm.PmNode/*!*/ receiver, Expression/*!*/ defined, SourceSpan span) {
-            var result = Freeze(defined, span);
             var guard = DefinednessGuard(receiver, span);
-            return guard == null ? result : new ConditionalExpression(guard, result, Literal.Nil(span), span);
+            return guard == null ? defined : new ConditionalExpression(guard, defined, Literal.Nil(span), span);
         }
 
         // A test for "reading this receiver is defined", or null when reading it either always
@@ -3282,6 +3248,129 @@ namespace IronRuby.Prism {
         /// `ArgumentError` a constant of that name in the lexical scope.
         /// The method called on it is Kernel.__ir_raise__, Kernel.raise under a name a program does not redefine.
         /// </summary>
+        /// <summary>
+        /// A constant written under a `# shareable_constant_value:` magic comment (prism wraps the write
+        /// in a ShareableConstantNode that carries the mode). The write is the plain one; only the value
+        /// differs, as MRI's pm_compile_shareable_constant_value builds it.
+        /// </summary>
+        private Expression/*!*/ ShareableConstantWrite(Pm.ShareableConstantNode/*!*/ node, SourceSpan span) {
+            uint flags = node.Flags & (Pm.ShareableConstantNodeFlags.Literal | Pm.ShareableConstantNodeFlags.ExperimentalEverything |
+                Pm.ShareableConstantNodeFlags.ExperimentalCopy);
+            LeftValue target;
+            Pm.PmNode value;
+            string operation;
+            string path;
+            switch (node.Write) {
+                case Pm.ConstantWriteNode w:
+                    target = new ConstantVariable(IdentifierText(w.Name), span); value = w.Value; operation = null; path = IdentifierText(w.Name);
+                    break;
+                case Pm.ConstantOperatorWriteNode w:
+                    target = new ConstantVariable(IdentifierText(w.Name), span); value = w.Value; operation = w.BinaryOperator; path = IdentifierText(w.Name);
+                    break;
+                case Pm.ConstantOrWriteNode w:
+                    target = new ConstantVariable(IdentifierText(w.Name), span); value = w.Value; operation = "||"; path = IdentifierText(w.Name);
+                    break;
+                case Pm.ConstantAndWriteNode w:
+                    target = new ConstantVariable(IdentifierText(w.Name), span); value = w.Value; operation = "&&"; path = IdentifierText(w.Name);
+                    break;
+                case Pm.ConstantPathWriteNode w:
+                    target = ConstantPath(w.Target, Span(w.Target)); value = w.Value; operation = null; path = ShareableConstantPath(w.Target);
+                    break;
+                case Pm.ConstantPathOrWriteNode w:
+                    target = ConstantPath(w.Target, Span(w.Target)); value = w.Value; operation = "||"; path = ShareableConstantPath(w.Target);
+                    break;
+                case Pm.ConstantPathAndWriteNode w:
+                    target = ConstantPath(w.Target, Span(w.Target)); value = w.Value; operation = "&&"; path = ShareableConstantPath(w.Target);
+                    break;
+                case Pm.ConstantPathOperatorWriteNode w:
+                    target = ConstantPath(w.Target, Span(w.Target)); value = w.Value; operation = w.BinaryOperator; path = ShareableConstantPath(w.Target);
+                    break;
+                default:
+                    return Expr(node.Write);
+            }
+            return new SimpleAssignmentExpression(target, ShareableConstantValue(value, flags, path, true), operation, span);
+        }
+
+        // MRI's pm_constant_path_path: the names of the path, "" for a path from the top (::C) and "..."
+        // for one whose parent is no constant (expr::C)
+        private string/*!*/ ShareableConstantPath(Pm.PmNode/*!*/ target) {
+            var node = (Pm.ConstantPathNode)target;
+            var parts = new List<string> { IdentifierText(node.Name) };
+            Pm.PmNode current = node.Parent;
+            while (current is Pm.ConstantPathNode parent) {
+                parts.Insert(0, IdentifierText(parent.Name));
+                current = parent.Parent;
+            }
+            if (current == null) {
+                parts.Insert(0, "");
+            } else if (current is Pm.ConstantReadNode read) {
+                parts.Insert(0, IdentifierText(read.Name));
+            } else {
+                parts.Insert(0, "...");
+            }
+            return String.Join("::", parts);
+        }
+
+        /// <summary>
+        /// MRI's pm_compile_shareable_constant_value. A literal - scalars, strings, and arrays and hashes of
+        /// literals - is made shareable (deep-frozen) whatever the mode. Otherwise an array or a hash is built
+        /// from its elements, each treated the same way, and the whole made shareable; any other value is
+        /// made shareable (copied first, for experimental_copy) when it is the whole value, and under
+        /// literal must be shareable already (ensure_shareable), wherever it is.
+        /// </summary>
+        private Expression/*!*/ ShareableConstantValue(Pm.PmNode/*!*/ node, uint flags, string/*!*/ path, bool top) {
+            var span = Span(node);
+            bool copy = (flags & Pm.ShareableConstantNodeFlags.ExperimentalCopy) != 0;
+            if (IsShareableConstantLiteral(node)) {
+                return top ? MakeShareable(Expr(node), false, span) : Expr(node);
+            }
+            switch (node) {
+                case Pm.ArrayNode array when array.Elements.All(e => !(e is Pm.SplatNode || e is Pm.KeywordHashNode)): {
+                    var items = array.Elements.Select(e => ShareableConstantValue(e, flags, path, false)).ToArray();
+                    Expression result = new ArrayConstructor(new Arguments(items), span);
+                    return top ? MakeShareable(result, copy, span) : result;
+                }
+                case Pm.HashNode hash when hash.Elements.All(e => e is Pm.AssocNode): {
+                    var maplets = hash.Elements.Cast<Pm.AssocNode>().Select(assoc => new Maplet(
+                        ShareableConstantValue(assoc.Key, flags, path, false), ShareableConstantValue(assoc.Value, flags, path, false), Span(assoc)
+                    )).ToArray();
+                    Expression result = new HashConstructor(maplets, span);
+                    return top ? MakeShareable(result, copy, span) : result;
+                }
+            }
+            Expression value = Expr(node);
+            if (node is Pm.InterpolatedStringNode) {
+                value = new MethodCall(value, "-@", null, span);
+            }
+            if ((flags & Pm.ShareableConstantNodeFlags.Literal) != 0) {
+                return new MethodCall(KernelModule(span), "__ir_ensure_shareable__",
+                    new Arguments(new Expression[] { value, new SymbolLiteral(path, RubyEncoding.UTF8, span) }), span);
+            }
+            return top ? MakeShareable(value, copy, span) : value;
+        }
+
+        private static Expression/*!*/ MakeShareable(Expression/*!*/ value, bool copy, SourceSpan span) {
+            return new MethodCall(KernelModule(span), "__ir_make_shareable__",
+                new Arguments(new Expression[] { value, copy ? Literal.True(span) : Literal.False(span) }), span);
+        }
+
+        // MRI's pm_compile_shareable_constant_literal: what it can build, deep-frozen, while it compiles
+        private static bool IsShareableConstantLiteral(Pm.PmNode/*!*/ node) {
+            switch (node) {
+                case Pm.TrueNode _: case Pm.FalseNode _: case Pm.NilNode _: case Pm.SymbolNode _:
+                case Pm.RegularExpressionNode _: case Pm.SourceLineNode _: case Pm.IntegerNode _: case Pm.FloatNode _:
+                case Pm.RationalNode _: case Pm.ImaginaryNode _: case Pm.SourceEncodingNode _:
+                case Pm.StringNode _: case Pm.SourceFileNode _:
+                    return true;
+                case Pm.ArrayNode array:
+                    return array.Elements.All(IsShareableConstantLiteral);
+                case Pm.HashNode hash:
+                    return hash.Elements.All(e => e is Pm.AssocNode assoc && IsShareableConstantLiteral(assoc.Key) && IsShareableConstantLiteral(assoc.Value));
+                default:
+                    return false;
+            }
+        }
+
         private static Expression/*!*/ KernelModule(SourceSpan span) {
             return new ConstantVariable(null, "Kernel", span);
         }

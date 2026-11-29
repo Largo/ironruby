@@ -117,7 +117,7 @@ namespace IronRuby.Builtins {
             if (!TryGetStatus(status, out value)) {
                 // MRI only has room for a message after a status, so anything else in front of
                 // one leaves it with an argument it cannot place.
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given 2, expected 0..1)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given 2, expected 0..1)"));
             }
             return Make(self, value, message);
         }
@@ -138,8 +138,8 @@ namespace IronRuby.Builtins {
                 }
             } else if (args.Length >= 2) {
                 if (args.Length > 2 || !TryGetStatus(args[0], out status)) {
-                    throw RubyExceptions.CreateArgumentError(
-                        "wrong number of arguments (given {0}, expected 0..1)", args.Length);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
+                        "wrong number of arguments (given {0}, expected 0..1)", args.Length));
                 }
                 message = args[1];
             }
@@ -283,7 +283,7 @@ namespace IronRuby.Builtins {
             object receiver;
             bool hasReceiver = TryTakeReceiverKeyword(ref args, out receiver);
             if (args.Length > 2) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..2)", args.Length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..2)", args.Length));
             }
 
             object message = args.Length > 0 ? args[0] : null;
@@ -308,7 +308,7 @@ namespace IronRuby.Builtins {
         public static object GetReceiver(Exception/*!*/ self) {
             var data = RubyExceptionData.GetInstance(self);
             if (!data.HasReceiver) {
-                throw RubyExceptions.CreateArgumentError("no receiver is available");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no receiver is available"));
             }
             return data.Receiver;
         }
@@ -365,7 +365,7 @@ namespace IronRuby.Builtins {
             object receiver;
             bool hasReceiver = NameErrorOps.TryTakeReceiverKeyword(ref allArgs, out receiver);
             if (allArgs.Length > 4) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..4)", allArgs.Length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..4)", allArgs.Length));
             }
 
             object message = allArgs.Length > 0 ? allArgs[0] : null;
@@ -436,11 +436,11 @@ namespace IronRuby.Builtins {
         [RubyConstructor]
         public static UncaughtThrowError/*!*/ Create(RubyClass/*!*/ self, object tag, object value, params object[]/*!*/ rest) {
             if (rest.Length > 1) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..1)", rest.Length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..1)", rest.Length));
             }
             object message = rest.Length == 1 ? rest[0] : null;
             if (message != null && !(message is MutableString)) {
-                throw RubyExceptions.CreateImplicitConversionError(self.Context.GetClassDisplayName(message), "String");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError(self.Context.GetClassDisplayName(message), "String"));
             }
             var result = new UncaughtThrowError(message != null ? ((MutableString)message).ConvertToString() : null, tag, value);
             result.FormatsTag = true;
@@ -481,7 +481,7 @@ namespace IronRuby.Builtins {
             object receiver;
             bool hasReceiver = NameErrorOps.TryTakeReceiverKeyword(ref args, out receiver);
             if (args.Length > 1) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..1)", args.Length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..1)", args.Length));
             }
 
             object message = args.Length > 0 ? args[0] : null;
@@ -496,7 +496,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("receiver")]
         public static object Receiver(FrozenError/*!*/ self) {
             if (!self.HasReceiver) {
-                throw RubyExceptions.CreateArgumentError("no receiver is available");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no receiver is available"));
             }
             return self.Receiver;
         }

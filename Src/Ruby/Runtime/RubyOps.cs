@@ -174,7 +174,7 @@ namespace IronRuby.Runtime {
             RubyScope/*!*/ parent, RubyModule/*!*/ module) {
 
             if (parent.RubyContext != module.Context) {
-                throw RubyExceptions.CreateTypeError("Cannot open a module '{0}' defined in a foreign runtime #{1}", module.Name, module.Context.RuntimeId);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("Cannot open a module '{0}' defined in a foreign runtime #{1}", module.Name, module.Context.RuntimeId));
             }
 
             RubyModuleScope scope = new RubyModuleScope(parent, module);
@@ -1334,7 +1334,7 @@ namespace IronRuby.Runtime {
                         keywords = null;
                     }
                     if (keywords != null && keywords.Count > 0 && signature.RefusesKeywords) {
-                        throw RubyExceptions.CreateArgumentError("no keywords accepted");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no keywords accepted"));
                     }
                 }
                 if (proc.Kind != ProcKind.Lambda) {
@@ -1611,7 +1611,7 @@ namespace IronRuby.Runtime {
 
             if (body.HasTarget) {
                 if (!RubyUtils.CanDefineSingletonMethod(target)) {
-                    throw RubyExceptions.CreateTypeError("can't define singleton");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't define singleton"));
                 }
 
                 instanceOwner = null;
@@ -1640,7 +1640,7 @@ namespace IronRuby.Runtime {
                     // Integer takes no methods, module function or not
                     var dummy = instanceOwner as RubyClass;
                     if (dummy != null && dummy.IsDummySingletonClass) {
-                        throw RubyExceptions.CreateTypeError("can't define singleton");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't define singleton"));
                     }
 
                     instanceFlags = RubyMemberFlags.Private;
@@ -1660,7 +1660,7 @@ namespace IronRuby.Runtime {
                         if (singleton.IsDummySingletonClass) {
                             // `1.instance_eval { def f; end }' - the dummy stands in for a
                             // singleton class the receiver can never have
-                            throw RubyExceptions.CreateTypeError("can't define singleton");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't define singleton"));
                         }
                         RubyUtils.RequireDefinableSingleton(singleton.SingletonClassOf);
                     }
@@ -1867,7 +1867,7 @@ namespace IronRuby.Runtime {
             owner.WarnIfUndefiningCoreMethod(name);
             bool inMirror = mirror != null && mirror.ResolveMethod(name, VisibilityContext.AllVisible).Found;
             if (!inMirror && !owner.ResolveMethod(name, VisibilityContext.AllVisible).Found) {
-                throw RubyExceptions.CreateUndefinedMethodError(mirror ?? owner, name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(mirror ?? owner, name));
             }
             if (inMirror) {
                 mirror.UndefineMethod(name);
@@ -1935,7 +1935,7 @@ namespace IronRuby.Runtime {
             if (owner.TryGetConstant(scope.GlobalScope, name, out existing)) {
                 RubyModule module = existing.Value as RubyModule;
                 if (module == null || module.IsClass) {
-                    throw RubyExceptions.CreateTypeError(DescribePreviousDefinition(owner, name, "{0} is not a module"));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(DescribePreviousDefinition(owner, name, "{0} is not a module")));
                 }
                 return module;
             } else {
@@ -1997,11 +1997,11 @@ namespace IronRuby.Runtime {
 
                 RubyClass cls = existing.Value as RubyClass;
                 if (cls == null || !cls.IsClass) {
-                    throw RubyExceptions.CreateTypeError(DescribePreviousDefinition(owner, name, "{0} is not a class"));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(DescribePreviousDefinition(owner, name, "{0} is not a class")));
                 }
 
                 if (superClassObject != null && !ReferenceEquals(cls.SuperClass, superClass)) {
-                    throw RubyExceptions.CreateTypeError("superclass mismatch for class {0}", name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("superclass mismatch for class {0}", name));
                 }
                 return cls;
             } else {
@@ -2589,7 +2589,7 @@ namespace IronRuby.Runtime {
         [Emitted]
         public static object/*!*/ MergeKeywordHash(RubyScope/*!*/ scope, object keywords, object splatted) {
             if (!(splatted is Hash)) {
-                throw RubyExceptions.CreateUnexpectedTypeError(scope.RubyContext, splatted, "Hash");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUnexpectedTypeError(scope.RubyContext, splatted, "Hash"));
             }
             return MergeKeywordSplat(scope, keywords, splatted);
         }
@@ -2630,7 +2630,7 @@ namespace IronRuby.Runtime {
 
             var dict = hash as IDictionary<object, object>;
             if (dict == null) {
-                throw RubyExceptions.CreateImplicitConversionError(scope.RubyContext.GetClassDisplayName(hash), "Hash");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError(scope.RubyContext.GetClassDisplayName(hash), "Hash"));
             }
 
             if (dict.Count == 0) {
@@ -3312,7 +3312,7 @@ namespace IronRuby.Runtime {
 
         private static TElement[]/*!*/ CreateVectorInternal<TElement>(int size) {
             if (size < 0) {
-                throw RubyExceptions.CreateArgumentError("negative array size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative array size"));
             }
 
             return new TElement[size];
@@ -3829,12 +3829,12 @@ namespace IronRuby.Runtime {
                     string error = RubyRegex.Preprocess(fragment.ToByteArray(), sourceEncoding, extended, out pinned, out nonAsciiEscape,
                         out encoding);
                     if (error != null) {
-                        throw RubyExceptions.CreateArgumentError(error);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(error));
                     }
                 } else {
                     // rb_reg_preprocess: an ASCII incompatible fragment fixes its encoding
                     if (fragment.ContainsInvalidCharacters()) {
-                        throw RubyExceptions.CreateArgumentError("invalid multibyte character");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid multibyte character"));
                     }
                     encoding = sourceEncoding;
                 }
@@ -4600,7 +4600,7 @@ namespace IronRuby.Runtime {
         public static bool CompareException(BinaryOpStorage/*!*/ comparisonStorage, RubyScope/*!*/ scope, object classObject) {            
             var context = scope.RubyContext;
             if (!(classObject is RubyModule)) {
-                throw RubyExceptions.CreateTypeError("class or module required for rescue clause");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("class or module required for rescue clause"));
             }
 
             // A refinement of `===' active where the rescue clause is written is what MRI's rescue calls (check_match calls
@@ -5010,8 +5010,8 @@ namespace IronRuby.Runtime {
             }
             var context = methodScope.RubyContext;
             if (!context.IsKindOf(currentSelf, declaringModule)) {
-                throw RubyExceptions.CreateTypeError(String.Format("self has wrong type to call super in this context: {0} (expected {1})",
-                    context.GetClassDisplayName(currentSelf), context.GetModuleMessageName(declaringModule)));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("self has wrong type to call super in this context: {0} (expected {1})",
+                    context.GetClassDisplayName(currentSelf), context.GetModuleMessageName(declaringModule))));
             }
         }
 
@@ -5042,7 +5042,7 @@ namespace IronRuby.Runtime {
         public static Proc/*!*/ ToProcValidator(string/*!*/ className, object obj) {
             Proc result = obj as Proc;
             if (result == null) {
-                throw RubyExceptions.CreateReturnTypeError(className, "to_proc", "Proc", obj);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_proc", "Proc", obj));
             }
             return result;
         }
@@ -5069,7 +5069,7 @@ namespace IronRuby.Runtime {
         public static MutableString/*!*/ ToStringValidator(string/*!*/ className, object obj) {
             MutableString result = obj as MutableString;
             if (result == null) {
-                throw RubyExceptions.CreateReturnTypeError(className, "to_str", "String", obj);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_str", "String", obj));
             }
             return result;
         }
@@ -5078,7 +5078,7 @@ namespace IronRuby.Runtime {
         public static string/*!*/ ToSymbolValidator(string/*!*/ className, object obj) {
             var str = obj as MutableString;
             if (str == null) {
-                throw RubyExceptions.CreateReturnTypeError(className, "to_str", "String", obj); 
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_str", "String", obj)); 
             }
             return str.ConvertToString();
         }
@@ -5127,7 +5127,7 @@ namespace IronRuby.Runtime {
         public static IList/*!*/ ToArrayValidator(string/*!*/ className, object obj) {
             var result = obj as IList;
             if (result == null) {
-                throw RubyExceptions.CreateReturnTypeError(className, "to_ary", "Array", obj);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_ary", "Array", obj));
             }
             return result;
         }
@@ -5136,7 +5136,7 @@ namespace IronRuby.Runtime {
         public static IList/*!*/ ToAValidator(string/*!*/ className, object obj) {
             var result = obj as IList;
             if (result == null) {
-                throw RubyExceptions.CreateReturnTypeError(className, "to_a", "Array", obj);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_a", "Array", obj));
             }
             return result;
         }
@@ -5155,7 +5155,7 @@ namespace IronRuby.Runtime {
             }
             var result = obj as IList;
             if (result == null) {
-                throw RubyExceptions.CreateReturnTypeError(className, "to_a", "Array", obj);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_a", "Array", obj));
             }
             return result;
         }
@@ -5170,7 +5170,7 @@ namespace IronRuby.Runtime {
             }
             var result = obj as IList;
             if (result == null) {
-                throw RubyExceptions.CreateReturnTypeError(className, "to_ary", "Array", obj);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_ary", "Array", obj));
             }
             return result;
         }
@@ -5179,7 +5179,7 @@ namespace IronRuby.Runtime {
         public static IDictionary<object, object>/*!*/ ToHashValidator(string/*!*/ className, object obj) {
             var result = obj as IDictionary<object, object>;
             if (result == null) {
-                throw RubyExceptions.CreateReturnTypeError(className, "to_hash", "Hash", obj);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_hash", "Hash", obj));
             }
             return result;
         }
@@ -5193,7 +5193,7 @@ namespace IronRuby.Runtime {
                 if (wide >= Int32.MinValue && wide <= Int32.MaxValue) {
                     return (int)wide;
                 }
-                throw RubyExceptions.CreateRangeError("bignum too big to convert into {0}", targetType);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into {0}", targetType));
             }
 
             if (obj is BigInteger bignum) {
@@ -5201,10 +5201,10 @@ namespace IronRuby.Runtime {
                 if (bignum.AsInt32(out fixnum)) {
                     return fixnum;
                 }
-                throw RubyExceptions.CreateRangeError("bignum too big to convert into {0}", targetType);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into {0}", targetType));
             }
 
-            throw RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj));
         }
 
         [Emitted] // ProtocolConversionAction
@@ -5246,7 +5246,7 @@ namespace IronRuby.Runtime {
                 return Converter.ToUInt32(bignum);
             }
 
-            throw RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj));
         }
 
         [Emitted] // ProtocolConversionAction
@@ -5263,7 +5263,7 @@ namespace IronRuby.Runtime {
                 return Converter.ToInt64(bignum);
             }
 
-            throw RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj));
         }
 
         [Emitted] // ProtocolConversionAction
@@ -5280,7 +5280,7 @@ namespace IronRuby.Runtime {
                 return Converter.ToUInt64(bignum);
             }
 
-            throw RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj));
         }
 
         [Emitted] // ProtocolConversionAction
@@ -5297,7 +5297,7 @@ namespace IronRuby.Runtime {
                 return bignum;
             }
 
-            throw RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj));
         }
 
         [Emitted] // ProtocolConversionAction
@@ -5315,7 +5315,7 @@ namespace IronRuby.Runtime {
                 int fixnum => new IntegerValue(fixnum),
                 long wide => new IntegerValue((BigInteger)wide),
                 BigInteger bignum => new IntegerValue(bignum),
-                _ => throw RubyExceptions.CreateReturnTypeError(className, methodName, "Integer", obj)
+                _ => throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, methodName, "Integer", obj))
             };
         }
 
@@ -5329,7 +5329,7 @@ namespace IronRuby.Runtime {
                 return (double)(float)obj;
             }
 
-            throw RubyExceptions.CreateReturnTypeError(className, "to_f", "Float", obj);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_f", "Float", obj));
         }
 
         [Emitted] // ProtocolConversionAction
@@ -5342,7 +5342,7 @@ namespace IronRuby.Runtime {
                 return (float)obj;
             }
 
-            throw RubyExceptions.CreateReturnTypeError(className, "to_f", "System::Single", obj);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_f", "System::Single", obj));
         }
 
         [Emitted]
@@ -5877,7 +5877,7 @@ namespace IronRuby.Runtime {
             if (bignum.AsInt32(out fixnum)) {
                 return fixnum;
             }
-            throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
         }
 
         [Emitted] // Converter.ExplicitConvert
@@ -5887,7 +5887,7 @@ namespace IronRuby.Runtime {
             }
             // Same wording as the BigInteger case: which of the two CLR types happens to carry
             // the value is an implementation detail Ruby code must not be able to see.
-            throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
         }
 
         [Emitted] // ConvertDoubleToFixnum
@@ -5895,7 +5895,7 @@ namespace IronRuby.Runtime {
             try {
                 return checked((int)value);
             } catch (OverflowException) {
-                throw RubyExceptions.CreateRangeError(String.Format("float {0} out of range of integer", RubyUtils.FormatFloatG10(value)));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("float {0} out of range of integer", RubyUtils.FormatFloatG10(value))));
             }
         }
 
@@ -6541,8 +6541,8 @@ namespace IronRuby.Runtime {
         public static RubyModule/*!*/ ConvertTypeGroupToModule(RubyContext/*!*/ context, Microsoft.Scripting.Actions.TypeGroup/*!*/ typeGroup) {
             Type type;
             if (!typeGroup.TryGetNonGenericType(out type)) {
-                throw RubyExceptions.CreateTypeError(String.Format("{0} has no non-generic type to stand for a module; use {0}[...] or {0}.of(...)",
-                    typeGroup.Name));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("{0} has no non-generic type to stand for a module; use {0}[...] or {0}.of(...)",
+                    typeGroup.Name)));
             }
             return context.GetModule(type);
         }
@@ -6578,8 +6578,8 @@ namespace IronRuby.Runtime {
             if (value is int) {
                 return (int)value;
             }
-            throw RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into System::Range (Integer endpoints expected)",
-                value == null ? "nil" : value.GetType().Name));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into System::Range (Integer endpoints expected)",
+                value == null ? "nil" : value.GetType().Name)));
         }
 
         #region Constructing instances of Ruby classes derived from CLR classes
@@ -6608,9 +6608,9 @@ namespace IronRuby.Runtime {
             object unused;
             if (result != null && _unconstructedInstances.TryGetValue(result, out unused)) {
                 _unconstructedInstances.Remove(result);
-                throw RubyExceptions.CreateTypeError(String.Format(
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format(
                     "{0}.new: initialize did not call super, and {1} has no parameterless constructor to construct the instance with",
-                    ((IRubyObject)result).ImmediateClass.NominalClass.Name, baseType.Name));
+                    ((IRubyObject)result).ImmediateClass.NominalClass.Name, baseType.Name)));
             }
             return result;
         }

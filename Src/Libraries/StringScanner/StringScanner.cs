@@ -379,7 +379,7 @@ namespace IronRuby.StandardLibrary.StringScanner {
             // still accepts one - a 1.8-ism that survives in ConvertToStrAction - so the
             // pattern has to be rejected here rather than by the conversion.
             if (pattern is RubySymbol) {
-                throw RubyExceptions.CreateTypeError("no implicit conversion of Symbol into String");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of Symbol into String"));
             }
             return Protocols.CastToString(stringCast, pattern);
         }
@@ -663,7 +663,7 @@ namespace IronRuby.StandardLibrary.StringScanner {
                 // A match with no pattern behind it has no named groups at all, so every name
                 // is undefined rather than merely unmatched.
                 if (self.CurrentMatch == null || !self.CurrentMatch.HasNamedGroup(name)) {
-                    throw RubyExceptions.CreateIndexError("undefined group name reference: {0}", name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("undefined group name reference: {0}", name));
                 }
                 int[] named = self.CurrentMatch.GetGroupOffsets(name, true);
                 return (named == null) ? null : self.ByteSlice(self._matchBase + named[0], named[1] - named[0]);
@@ -890,7 +890,7 @@ namespace IronRuby.StandardLibrary.StringScanner {
         [RubyMethod("peek")]
         public static MutableString/*!*/ Peek(StringScanner/*!*/ self, [DefaultProtocol]int len) {
             if (len < 0) {
-                throw RubyExceptions.CreateArgumentError("negative string size (or size too big)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative string size (or size too big)"));
             }
             int available = self.ByteLength - self._position;
             return self.ByteSlice(self._position, Math.Min(len, available));
@@ -921,7 +921,7 @@ namespace IronRuby.StandardLibrary.StringScanner {
                 position += self.ByteLength;
             }
             if (position < 0 || position > self.ByteLength) {
-                throw RubyExceptions.CreateRangeError("index out of range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("index out of range"));
             }
             self._position = position;
             return newPosition;
@@ -1033,7 +1033,7 @@ namespace IronRuby.StandardLibrary.StringScanner {
                 }
             }
             if (numericBase != 10 && numericBase != 16) {
-                throw RubyExceptions.CreateArgumentError("Unsupported integer base: {0}, expected 10 or 16", numericBase);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("Unsupported integer base: {0}, expected 10 or 16", numericBase));
             }
             if (!self._scanString.Encoding.IsAsciiIdentity) {
                 throw new EncodingCompatibilityError(

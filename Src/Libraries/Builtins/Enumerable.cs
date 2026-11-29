@@ -975,7 +975,7 @@ namespace IronRuby.Builtins {
                 }
 
                 if (blockResult == null) {
-                    throw RubyExceptions.MakeComparisonError(comparisonStorage.Context, left, right);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.MakeComparisonError(comparisonStorage.Context, left, right));
                 }
 
                 return Protocols.ConvertCompareResult(comparisonStorage, blockResult);
@@ -1265,13 +1265,13 @@ namespace IronRuby.Builtins {
         [RubyMethod("take")]
         public static RubyArray/*!*/ Take(CallSiteStorage<EachSite>/*!*/ each, object self, [DefaultProtocol]int count) {
             if (count < 0) {
-                throw RubyExceptions.CreateArgumentError("attempt to take negative size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("attempt to take negative size"));
             }
             // MRI allocates the result up front (rb_ary_new_capa) and so refuses a count no array
             // can hold (here, past the CLR's longest array); a large count that can be held is not worth reserving before #each says
             // how many elements there are.
             if (count > Array.MaxLength) {
-                throw RubyExceptions.CreateArgumentError("array size too big");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("array size too big"));
             }
 
             var result = new RubyArray(Math.Min(count, 1024));
@@ -1322,7 +1322,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("drop")]
         public static RubyArray/*!*/ Drop(CallSiteStorage<EachSite>/*!*/ each, object self, [DefaultProtocol]int count) {
             if (count < 0) {
-                throw RubyExceptions.CreateArgumentError("attempt to drop negative size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("attempt to drop negative size"));
             } 
             
             var result = new RubyArray();
@@ -1440,6 +1440,102 @@ namespace IronRuby.Builtins {
 
         #endregion
 
+        #region sum
+
+        // Enumerable#sum and Array#sum in the prelude add numbers with these and not with #+, as MRI's
+        // enum_sum and rb_ary_sum do: they call no Integer#+, Float#+ or Rational#+ a program has
+        // redefined (nor Float#nan?, #infinite?, #abs or #to_f), only the #+ of a value that is not a
+        // number, or of a sum that is not one.
+
+        /// <summary>
+        /// a + b, both Integers or Rationals, exactly (rb_fix_plus, rb_big_plus, rb_rational_plus).
+        /// </summary>
+        [RubyMethod("__exact_add__", RubyMethodAttributes.PrivateInstance)]
+        public static object ExactAdd(object self, object a, object b) {
+            return ArrayOps.ExactAdd(a, b);
+        }
+
+        /// <summary>
+        /// Whether Integer#+ and Rational#+ are the built-in ones, so that #+ adds Integers and Rationals
+        /// as __exact_add__ does.
+        /// </summary>
+        [RubyMethod("__builtin_exact_plus__?", RubyMethodAttributes.PrivateInstance)]
+        public static bool IsBuiltinExactPlus(RubyContext/*!*/ context, object self) {
+            int version = RubyModule.GlobalMethodVersion;
+            if (context.BuiltinExactPlusVersion == version) {
+                return true;
+            }
+            if (IListOps.IsBuiltinMethod(context.IntegerClass, "+") && IListOps.IsBuiltinMethod(context.GetClass(typeof(RubyRational)), "+")) {
+                context.BuiltinExactPlusVersion = version;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// The state of a Kahan-Babuska compensated summation (MRI's enum_sum_memo f and c).
+        /// </summary>
+        public sealed class KahanBabuskaSum {
+            internal double Sum;
+            internal double Compensation;
+        }
+
+        /// <summary>
+        /// A compensated summation from a sum so far, an Integer, a Float or a Rational, with no
+        /// compensation yet.
+        /// </summary>
+        [RubyMethod("__kahan_begin__", RubyMethodAttributes.PrivateInstance)]
+        public static KahanBabuskaSum/*!*/ KahanBegin(object self, object sum) {
+            return new KahanBabuskaSum { Sum = SumToDouble(sum) };
+        }
+
+        /// <summary>
+        /// Adds x if it is an Integer, a Float or a Rational (sum_iter_Kahan_Babuska) and answers true;
+        /// answers false, having added nothing, for anything else, which the caller then adds to the
+        /// plain sum (__kahan_sum__) with #+, leaving out the compensation, as MRI does.
+        /// </summary>
+        [RubyMethod("__kahan_add__", RubyMethodAttributes.PrivateInstance)]
+        public static bool KahanAdd(object self, [NotNull]KahanBabuskaSum/*!*/ state, object x) {
+            if (!(x is int || x is double || x is long || x is System.Numerics.BigInteger || x is RubyRational)) {
+                return false;
+            }
+            ArrayOps.KahanBabuskaAdd(ref state.Sum, ref state.Compensation, SumToDouble(x));
+            return true;
+        }
+
+        /// <summary>
+        /// The plain sum so far, without the compensation.
+        /// </summary>
+        [RubyMethod("__kahan_sum__", RubyMethodAttributes.PrivateInstance)]
+        public static double KahanSum(object self, [NotNull]KahanBabuskaSum/*!*/ state) {
+            return state.Sum;
+        }
+
+        /// <summary>
+        /// The compensated sum: the answer.
+        /// </summary>
+        [RubyMethod("__kahan_result__", RubyMethodAttributes.PrivateInstance)]
+        public static double KahanResult(object self, [NotNull]KahanBabuskaSum/*!*/ state) {
+            return state.Sum + state.Compensation;
+        }
+
+        /// <summary>
+        /// A Float initial value added to the exact sum of the Integers and Rationals that were all the
+        /// values (MRI's finish_exact_sum: rb_fix_plus, rb_big_plus or rb_rational_plus of the sum and
+        /// the Float), with no compensation.
+        /// </summary>
+        [RubyMethod("__float_init_add__", RubyMethodAttributes.PrivateInstance)]
+        public static double FloatInitAdd(object self, double init, object exact) {
+            return SumToDouble(exact) + init;
+        }
+
+        private static double SumToDouble(object x) {
+            var rational = x as RubyRational;
+            return (rational != null) ? RubyRational.ToFloat(rational) : ArrayOps.SummandToDouble(x);
+        }
+
+        #endregion
+
         #region each_cons, each_slice
 
         [RubyMethod("each_cons")]
@@ -1472,7 +1568,7 @@ namespace IronRuby.Builtins {
             bool includeIncomplete, Func<RubyArray/*!*/, RubyArray>/*!*/ newSliceFactory) {
 
             if (sliceSize <= 0) {
-                throw RubyExceptions.CreateArgumentError("invalid slice size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid slice size"));
             }
 
             RubyArray slice = null;

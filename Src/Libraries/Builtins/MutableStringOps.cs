@@ -67,7 +67,7 @@ namespace IronRuby.Builtins {
                         result.ForceEncoding(Protocols.ConvertToEncoding(toStr, entry.Value));
                     }
                 } else if (name != "capacity") {
-                    throw RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key).ToString());
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key).ToString()));
                 }
             }
             return result;
@@ -219,7 +219,7 @@ namespace IronRuby.Builtins {
                             int digit2 = Tokenizer.ToDigit(GetChar());
 
                             if (digit1 >= 16) {
-                                throw RubyExceptions.CreateArgumentError("Invalid escape character syntax");
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("Invalid escape character syntax"));
                             }
 
                             if (digit2 >= 16) {
@@ -446,11 +446,11 @@ namespace IronRuby.Builtins {
                         int last = CodepointAt(selector, ref position);
                         if (first > last) {
                             if (first < 0x80 && last < 0x80) {
-                                throw RubyExceptions.CreateArgumentError(
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
                                     String.Format("invalid range \"{0}-{1}\" in string transliteration", (char)first, (char)last)
-                                );
+                                ));
                             }
-                            throw RubyExceptions.CreateArgumentError("invalid range in string transliteration");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid range in string transliteration"));
                         }
                         result._rangeBounds.Add(first);
                         result._rangeBounds.Add(last);
@@ -767,7 +767,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("*")]
         public static MutableString/*!*/ Repeat(MutableString/*!*/ self, [DefaultProtocol]int times) {
             if (times < 0) {
-                throw RubyExceptions.CreateArgumentError("negative argument");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative argument"));
             }
 
             // Ruby 3.0 dropped subclass preservation here: "MyString.new("x") * 2".class is String.
@@ -777,7 +777,7 @@ namespace IronRuby.Builtins {
                 return result;
             }
             if ((long)self.GetByteCount() * times > Int32.MaxValue) {
-                throw RubyExceptions.CreateArgumentError("argument too big");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("argument too big"));
             }
             return result.AppendMultiple(self, times);
         }
@@ -790,10 +790,10 @@ namespace IronRuby.Builtins {
         [RubyMethod("*")]
         public static MutableString/*!*/ Repeat(MutableString/*!*/ self, [NotNull]BigInteger/*!*/ times) {
             if (times.Sign < 0) {
-                throw RubyExceptions.CreateArgumentError("negative argument");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative argument"));
             }
             if (times > Int64.MaxValue) {
-                throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
             }
 
             // Ruby 3.0 dropped subclass preservation here: "MyString.new("x") * 2".class is String.
@@ -801,7 +801,7 @@ namespace IronRuby.Builtins {
             if (self.IsEmpty) {
                 return result;
             }
-            throw RubyExceptions.CreateArgumentError("argument too big");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("argument too big"));
         }
 
         // encoding aware
@@ -819,13 +819,37 @@ namespace IronRuby.Builtins {
 
         // encoding aware
         [RubyMethod("<<")]
-        [RubyMethod("concat")]
+        [RubyStackTraceOperator]
         public static MutableString/*!*/ Append(MutableString/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ other) {
+            // the encodings are resolved after the chilled warning, whose Warning.warn may change the
+            // receiver - and the argument, when it is the receiver (rb_str_buf_append)
+            self.ReportChilledMutation();
             return self.Append(other);
         }
 
-        [RubyMethod("<<")]
+        // #concat of one value: #<<'s, in a frame of its own, as MRI's String#concat has one where String#<< has none
+        // (RubyStackTraceOperatorAttribute). Not inlined, which would leave the frame of #<< in its place.
+
         [RubyMethod("concat")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static MutableString/*!*/ Concat(MutableString/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ other) {
+            return Append(self, other);
+        }
+
+        [RubyMethod("concat")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static MutableString/*!*/ Concat(MutableString/*!*/ self, int c) {
+            return Append(self, c);
+        }
+
+        [RubyMethod("concat")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static MutableString/*!*/ Concat(MutableString/*!*/ self, [NotNull]BigInteger/*!*/ c) {
+            return Append(self, c);
+        }
+
+        [RubyMethod("<<")]
+        [RubyStackTraceOperator]
         public static MutableString/*!*/ Append(MutableString/*!*/ self, int c) {
             if (c < 0) {
                 // MRI's rb_str_concat checks the receiver first: a frozen string raises FrozenError whatever it is given
@@ -864,7 +888,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("<<")]
-        [RubyMethod("concat")]
+        [RubyStackTraceOperator]
         public static MutableString/*!*/ Append(MutableString/*!*/ self, [NotNull]BigInteger/*!*/ c) {
             self.RequireNotFrozen();
 
@@ -887,6 +911,7 @@ namespace IronRuby.Builtins {
         /// where the binder's conversion of a [DefaultProtocol] parameter would raise the TypeError first.
         /// </summary>
         [RubyMethod("<<")]
+        [RubyStackTraceOperator]
         public static MutableString/*!*/ Append(ConversionStorage<MutableString>/*!*/ stringCast, MutableString/*!*/ self, object other) {
             self.RequireNotFrozen();
             return self.Append(Protocols.CastToString(stringCast, other));
@@ -1264,7 +1289,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static int NarrowIndex(BigInteger value) {
             if (value > Int64.MaxValue || value < Int64.MinValue) {
-                throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
             }
             if (value > Int32.MaxValue) {
                 return Int32.MaxValue;
@@ -1361,7 +1386,7 @@ namespace IronRuby.Builtins {
             }
 
             if (!match.HasNamedGroup(groupName)) {
-                throw RubyExceptions.CreateIndexError("undefined group name reference: {0}", groupName);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("undefined group name reference: {0}", groupName));
             }
 
             return match.GetNamedGroupValue(groupName);
@@ -1387,7 +1412,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("ord")]
         public static object Ord(MutableString/*!*/ str) {
             if (str.IsEmpty) {
-                throw RubyExceptions.CreateArgumentError("empty string");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("empty string"));
             }
 
             // The first character, as the string's characters are walked: taking the first char
@@ -1418,7 +1443,7 @@ namespace IronRuby.Builtins {
                 return ScriptingRuntimeHelpers.Int32ToObject(first.Invalid[0]);
             }
 
-            throw RubyExceptions.CreateArgumentError("invalid byte sequence in {0}", str.Encoding);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid byte sequence in {0}", str.Encoding));
         }
 
         // In an encoding that is not Unicode the ordinal is the character's own code, the bytes
@@ -1462,7 +1487,9 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("setbyte")]
         public static object SetByte(MutableString/*!*/ self, [DefaultProtocol]int index, [DefaultProtocol]int value) {
+            // the length is read after the chilled warning, whose Warning.warn may change it (rb_str_setbyte)
             self.RequireNotFrozen();
+            self.ReportChilledMutation();
             int count = self.GetByteCount();
             int at = index < 0 ? index + count : index;
             if (at < 0 || at >= count) {
@@ -1479,7 +1506,7 @@ namespace IronRuby.Builtins {
         public static MutableString/*!*/ ReplaceCharacter(MutableString/*!*/ self,
             [NotNull]BigInteger/*!*/ index, [DefaultProtocol, NotNull]MutableString/*!*/ value) {
             if (index < Int64.MinValue || index > Int64.MaxValue) {
-                throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
             }
             self.RequireNotFrozen();
             throw RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("index {0} out of string", index));
@@ -1511,7 +1538,7 @@ namespace IronRuby.Builtins {
                     if (range.Begin is int) {
                         int begin = (int)range.Begin < 0 ? (int)range.Begin + length : (int)range.Begin;
                         if (begin < 0 || begin > length) {
-                            throw RubyExceptions.CreateRangeError("{0} out of range", (object)rangeValues.Context.Inspect(index).ToString());
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0} out of range", (object)rangeValues.Context.Inspect(index).ToString()));
                         }
                     }
                     int start, count;
@@ -1559,7 +1586,7 @@ namespace IronRuby.Builtins {
             [DefaultProtocol]int start, [DefaultProtocol]int charsToOverwrite, [DefaultProtocol, NotNull]MutableString/*!*/ value) {
             
             if (charsToOverwrite < 0) {
-                throw RubyExceptions.CreateIndexError("negative length {0}", charsToOverwrite);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("negative length {0}", charsToOverwrite));
             }
             self.RequireCompatibleEncoding(value);
 
@@ -1614,8 +1641,8 @@ namespace IronRuby.Builtins {
             if (normalizedBegin < 0 || normalizedBegin > length) {
                 // MRI quotes the range as it was written, not as it was normalized - and an
                 // endless one without its missing end.
-                throw RubyExceptions.CreateRangeError("{0}{1}{2} out of range", begin,
-                    range.ExcludeEnd ? "..." : "..", range.End ?? "");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0}{1}{2} out of range", begin,
+                    range.ExcludeEnd ? "..." : "..", range.End ?? ""));
             }
 
             end = end < 0 ? end + length : end;
@@ -1638,7 +1665,7 @@ namespace IronRuby.Builtins {
             substring.PrepareForCharacterRead();
             int index = IsBrokenNeedle(substring) ? -1 : self.IndexOf(substring);
             if (index == -1) {
-                throw RubyExceptions.CreateIndexError("string not matched");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("string not matched"));
             }
 
             return ReplaceClrRange(self, index, substring.Length, value);
@@ -1677,10 +1704,10 @@ namespace IronRuby.Builtins {
 
             MatchData match = MatchForReplacement(scope, regex, self);
             if (!match.HasNamedGroup(groupName)) {
-                throw RubyExceptions.CreateIndexError("undefined group name reference: {0}", groupName);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("undefined group name reference: {0}", groupName));
             }
             if (!match.NamedGroupSuccess(groupName)) {
-                throw RubyExceptions.CreateIndexError("regexp group {0} not matched", groupName);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("regexp group {0} not matched", groupName));
             }
 
             var replacement = value as MutableString ?? Protocols.CastToString(stringCast, value);
@@ -1692,7 +1719,7 @@ namespace IronRuby.Builtins {
             MatchData match = RegexpOps.Match(scope, regex, self);
             scope.GetInnerMostClosureScope().CurrentMatch = match;
             if (match == null) {
-                throw RubyExceptions.CreateIndexError("regexp not matched");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("regexp not matched"));
             }
             return match;
         }
@@ -1706,7 +1733,7 @@ namespace IronRuby.Builtins {
             MatchData match = MatchForReplacement(scope, regex, self);
 
             if (groupIndex <= -match.GroupCount || groupIndex >= match.GroupCount) {
-                throw RubyExceptions.CreateIndexError("index {0} out of regexp", groupIndex);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("index {0} out of regexp", groupIndex));
             }
 
             if (groupIndex < 0) {
@@ -1714,7 +1741,7 @@ namespace IronRuby.Builtins {
             }
 
             if (!match.GroupSuccess(groupIndex)) {
-                throw RubyExceptions.CreateIndexError("regexp group {0} not matched", groupIndex);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("regexp group {0} not matched", groupIndex));
             }
 
             var replacement = value as MutableString ?? Protocols.CastToString(stringCast, value);
@@ -1741,7 +1768,7 @@ namespace IronRuby.Builtins {
                 return CaseMappingOptions.None;
             }
             if (options.Length > 2) {
-                throw RubyExceptions.CreateArgumentError("too many options");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("too many options"));
             }
 
             CaseMappingOptions first, partner;
@@ -1751,23 +1778,23 @@ namespace IronRuby.Builtins {
                 case "lithuanian": first = CaseMappingOptions.Lithuanian; partner = CaseMappingOptions.Turkic; break;
                 case "fold":
                     if (!foldingAllowed) {
-                        throw RubyExceptions.CreateArgumentError("option :fold only allowed for downcasing");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("option :fold only allowed for downcasing"));
                     }
                     first = CaseMappingOptions.Fold;
                     partner = CaseMappingOptions.None;
                     break;
                 default:
-                    throw RubyExceptions.CreateArgumentError("invalid option");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid option"));
             }
 
             if (options.Length == 1) {
                 return first;
             }
             if (partner == CaseMappingOptions.None) {
-                throw RubyExceptions.CreateArgumentError("too many options");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("too many options"));
             }
             if (OptionName(options[1]) != (partner == CaseMappingOptions.Turkic ? "turkic" : "lithuanian")) {
-                throw RubyExceptions.CreateArgumentError("invalid second option");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid second option"));
             }
             return first | partner;
         }
@@ -1828,7 +1855,7 @@ namespace IronRuby.Builtins {
             }
             if ((flags & CaseMappingOptions.Ascii) == 0 && !ReferenceEquals(self.Encoding, RubyEncoding.Binary)
                 && self.ContainsInvalidCharacters()) {
-                throw RubyExceptions.CreateArgumentError("input string invalid");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("input string invalid"));
             }
         }
 
@@ -1915,6 +1942,15 @@ namespace IronRuby.Builtins {
         [RubyMethod("+@")]
         public static MutableString/*!*/ Unchill(MutableString/*!*/ self) {
             return (self.IsFrozen || self.IsChilled) ? self.Clone() : self;
+        }
+
+        /// <summary>
+        /// MRI's str_modifiable, for the prelude's String methods (#prepend, #delete_prefix!, #delete_suffix!): a frozen
+        /// String refuses, and a chilled one warns, before the method looks at its arguments.
+        /// </summary>
+        [RubyMethod("__ir_require_unfrozen__", RubyMethodAttributes.PrivateInstance)]
+        public static void RequireUnfrozen(MutableString/*!*/ self) {
+            self.RequireNotFrozen();
         }
 
         // String#-@ (ruby4.rb) interns a bare String here: MRI's fstring table is the one that
@@ -2039,7 +2075,7 @@ namespace IronRuby.Builtins {
             }
             // MRI folds both with String#downcase(:fold), which refuses a broken string
             if (self.ContainsInvalidCharacters() || str.ContainsInvalidCharacters()) {
-                throw RubyExceptions.CreateArgumentError("input string invalid");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("input string invalid"));
             }
             return ScriptingRuntimeHelpers.BooleanToObject(FoldForComparison(self) == FoldForComparison(str));
         }
@@ -2128,7 +2164,7 @@ namespace IronRuby.Builtins {
             if (padding != _DefaultPadding) {
                 self.RequireCompatibleEncoding(padding);
                 if (padding.IsEmpty) {
-                    throw RubyExceptions.CreateArgumentError("zero width padding");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("zero width padding"));
                 }
             }
             return width - GetCharacterLength(self);
@@ -2801,7 +2837,7 @@ namespace IronRuby.Builtins {
             var enumerator = self.GetCharacters();
             while (enumerator.MoveNext()) {
                 if (!enumerator.Current.IsValid) {
-                    throw RubyExceptions.CreateArgumentError("invalid byte sequence in {0}", self.Encoding.Name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid byte sequence in {0}", self.Encoding.Name));
                 }
                 result.Add(CodeToObject(NativeCode(self.Encoding, enumerator.Current)));
             }
@@ -2823,7 +2859,7 @@ namespace IronRuby.Builtins {
             var enumerator = self.GetCharacters();
             while (enumerator.MoveNext()) {
                 if (!enumerator.Current.IsValid) {
-                    throw RubyExceptions.CreateArgumentError("invalid byte sequence in {0}", encoding.Name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid byte sequence in {0}", encoding.Name));
                 }
 
                 object result;
@@ -2879,6 +2915,12 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("__ir_lines__", RubyMethodAttributes.PrivateInstance)]
         public static RubyArray/*!*/ GetLines(MutableString/*!*/ self, [NotNull]MutableString/*!*/ separator, bool chompNewline) {
+            int codePage = self.Encoding.CodePage;
+            if (!separator.IsEmpty && (codePage == RubyEncoding.CodePageUTF16LE || codePage == RubyEncoding.CodePageUTF16BE ||
+                codePage == RubyEncoding.CodePageUTF32LE || codePage == RubyEncoding.CodePageUTF32BE)) {
+                return GetWideLines(self, separator, codePage);
+            }
+
             var result = new RubyArray();
             int start = 0;
             // Length counts in the representation the receiver is held in, and the search switches a
@@ -2899,6 +2941,108 @@ namespace IronRuby.Builtins {
                 start = end;
             }
             return result;
+        }
+
+        /// <summary>
+        /// The lines of a UTF-16 or UTF-32 string, split the way MRI's rb_str_enumerate_lines splits them, in
+        /// bytes: rb_memsearch looks for the separator a character's width at a time from the start of the
+        /// line (a one-byte separator at any byte), and a hit that is not at a character's head moves the
+        /// start of the line to the next head (rb_enc_right_char_head) - past the end of the string for a
+        /// broken UTF-32 tail, which leaves nothing more. A separator that is itself a broken character
+        /// ("B" in UTF-32LE) finds such hits; any other one finds the same lines a character search does.
+        /// </summary>
+        private static RubyArray/*!*/ GetWideLines(MutableString/*!*/ self, MutableString/*!*/ separator, int codePage) {
+            byte[] bytes = self.ToByteArray();
+            byte[] sep = separator.ToByteArray();
+            int unit = (codePage == RubyEncoding.CodePageUTF32LE || codePage == RubyEncoding.CodePageUTF32BE) ? 4 : 2;
+            var result = new RubyArray();
+            int start = 0;
+            while (start < bytes.Length) {
+                int hit = WideMemsearch(bytes, start, sep, unit);
+                if (hit < 0) {
+                    break;
+                }
+                int adjusted = WideRightCharHead(bytes, start, hit, codePage);
+                if (adjusted != hit) {
+                    start = adjusted;
+                    continue;
+                }
+                int end = hit + sep.Length;
+                result.Add(self.CreateDerived(bytes.AsSpan(start, end - start).ToArray(), end - start));
+                start = end;
+            }
+            if (start < bytes.Length) {
+                result.Add(self.CreateDerived(bytes.AsSpan(start).ToArray(), bytes.Length - start));
+            }
+            return result;
+        }
+
+        // rb_memsearch for an encoding whose characters are at least 2 or 4 bytes long
+        private static int WideMemsearch(byte[]/*!*/ y, int start, byte[]/*!*/ x, int unit) {
+            int n = y.Length - start, m = x.Length;
+            if (m > n) {
+                return -1;
+            }
+            if (m == n) {
+                return y.AsSpan(start).SequenceEqual(x) ? start : -1;
+            }
+            if (m == 1) {
+                return Array.IndexOf(y, x[0], start);
+            }
+            for (int p = start; p + m <= y.Length; p += unit) {
+                if (y.AsSpan(p, m).SequenceEqual(x)) {
+                    return p;
+                }
+            }
+            return -1;
+        }
+
+        // onigenc_get_right_adjust_char_head with UTF-16's and UTF-32's left_adjust_char_head and enclen
+        private static int WideRightCharHead(byte[]/*!*/ s, int start, int p, int codePage) {
+            if (p <= start) {
+                return p;
+            }
+            int end = s.Length;
+            int q = p;
+            if (codePage == RubyEncoding.CodePageUTF32LE || codePage == RubyEncoding.CodePageUTF32BE) {
+                q -= (q - start) % 4;
+                // a fixed-width encoding's enclen is the width, whatever is left
+                return (q < p) ? q + 4 : q;
+            }
+            bool le = codePage == RubyEncoding.CodePageUTF16LE;
+            if ((q - start) % 2 == 1) {
+                q--;
+            }
+            int low = le ? q + 1 : q;
+            if (low < end && (s[low] & 0xfc) == 0xdc && q > start + 1) {
+                q -= 2;
+            }
+            if (q < p) {
+                q += Utf16CharLength(s, q, end, le);
+            }
+            return q;
+        }
+
+        // onigenc_mbclen for UTF-16: a character's length, what is left of a character cut short, or 1
+        private static int Utf16CharLength(byte[]/*!*/ s, int p, int end, bool le) {
+            int len = end - p;
+            if (len < 2) {
+                return len;
+            }
+            int high = le ? s[p + 1] : s[p];
+            if ((high & 0xf8) != 0xd8) {
+                return 2;
+            }
+            if ((high & 0xfc) == 0xd8) {
+                if (len < 4) {
+                    // UTF-16BE looks at a third byte when it has one
+                    return (le || len == 2 || (s[p + 2] & 0xfc) == 0xdc) ? len : 1;
+                }
+                if ((s[le ? p + 3 : p + 2] & 0xfc) == 0xdc) {
+                    return 4;
+                }
+            }
+            return 1;
         }
 
         /// <summary>
@@ -3260,8 +3404,8 @@ namespace IronRuby.Builtins {
                             // MRI's rb_econv_prepare_options refuses a broken replacement up
                             // front, whether or not anything will need replacing
                             if (result.Replacement != null && result.Replacement.ContainsInvalidCharacters()) {
-                                throw RubyExceptions.CreateArgumentError("replacement string is broken: {0} as {1}",
-                                    context.Inspect(result.Replacement).ToString(), result.Replacement.Encoding.Name);
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("replacement string is broken: {0} as {1}",
+                                    context.Inspect(result.Replacement).ToString(), result.Replacement.Encoding.Name));
                             }
                             break;
 
@@ -3276,8 +3420,8 @@ namespace IronRuby.Builtins {
                             } else if (xml != null && xml.ToString() == "attr") {
                                 result.XmlMode = 'a';
                             } else {
-                                throw RubyExceptions.CreateArgumentError("unexpected value for xml option: {0}",
-                                    xml != null ? (object)xml.ToString() : context.Inspect(entry.Value));
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unexpected value for xml option: {0}",
+                                    xml != null ? (object)xml.ToString() : context.Inspect(entry.Value)));
                             }
                             // :xml implies escaping anything the target cannot hold.
                             result.ReplaceUndefined = true;
@@ -3295,8 +3439,8 @@ namespace IronRuby.Builtins {
                             } else if (nlName == "lf") {
                                 result.Newline = 'l';
                             } else {
-                                throw RubyExceptions.CreateArgumentError("unexpected value for newline option: {0}",
-                                    (object)nlName ?? context.Inspect(entry.Value));
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unexpected value for newline option: {0}",
+                                    (object)nlName ?? context.Inspect(entry.Value)));
                             }
                             break;
 
@@ -3334,7 +3478,7 @@ namespace IronRuby.Builtins {
                 if (symbol != null && symbol.ToString() == "replace") {
                     return true;
                 }
-                throw RubyExceptions.CreateArgumentError("unknown value for {0} character option", name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown value for {0} character option", name));
             }
         }
 
@@ -3455,7 +3599,7 @@ namespace IronRuby.Builtins {
                     string replacementText = substitute.ConvertToString();
                     // The substitute has to fit in the target encoding too.
                     if (!CanEncode(encoder, replacementText.ToCharArray(), replacementText.Length)) {
-                        throw RubyExceptions.CreateArgumentError("too big fallback string");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("too big fallback string"));
                     }
                     result.Append(replacementText);
                     continue;
@@ -3564,7 +3708,7 @@ namespace IronRuby.Builtins {
                         byte[] errorBytes = (e.BytesUnknown != null && e.BytesUnknown.Length > 0)
                             ? e.BytesUnknown
                             : new byte[] { bytes[Math.Min(Math.Max(e.Index, 0), bytes.Length - 1)] };
-                        throw RubyExceptions.CreateInvalidByteSequenceError(from, FirstLegDestination(from, to), errorBytes, null, false);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateInvalidByteSequenceError(from, FirstLegDestination(from, to), errorBytes, null, false));
                     }
                 }
             }
@@ -3602,8 +3746,8 @@ namespace IronRuby.Builtins {
                         pending = 0;
                         decoder = strict.GetDecoder();
                         if (!settings.ReplaceUndefined) {
-                            throw RubyExceptions.CreateUndefinedConversionError(
-                                RubyExceptions.InspectTranscodingBytes(character), character, RubyExceptions.ConversionPath(from, to), 0);
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedConversionError(
+                                RubyExceptions.InspectTranscodingBytes(character), character, RubyExceptions.ConversionPath(from, to), 0));
                         }
                         result.Append(settings.GetReplacement(from, to).ConvertToString());
                         continue;
@@ -3626,7 +3770,7 @@ namespace IronRuby.Builtins {
 
 
                     if (replacement == null) {
-                        throw RubyExceptions.CreateInvalidByteSequenceError(from, FirstLegDestination(from, to), errorBytes, readAgain, false);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateInvalidByteSequenceError(from, FirstLegDestination(from, to), errorBytes, readAgain, false));
                     }
                     result.Append(replacement);
                     continue;
@@ -3645,7 +3789,7 @@ namespace IronRuby.Builtins {
                 var errorBytes = new byte[pending];
                 Array.Copy(bytes, bytes.Length - pending, errorBytes, 0, pending);
                 if (replacement == null) {
-                    throw RubyExceptions.CreateInvalidByteSequenceError(from, FirstLegDestination(from, to), errorBytes, null, true);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateInvalidByteSequenceError(from, FirstLegDestination(from, to), errorBytes, null, true));
                 }
                 result.Append(replacement);
             }
@@ -3722,7 +3866,7 @@ namespace IronRuby.Builtins {
                 errorBytes = new byte[length];
                 Array.Copy(bytes, i, errorBytes, 0, length);
                 if (replacement == null) {
-                    throw RubyExceptions.CreateInvalidByteSequenceError(from, FirstLegDestination(from, to), errorBytes, readAgain, incomplete);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateInvalidByteSequenceError(from, FirstLegDestination(from, to), errorBytes, readAgain, incomplete));
                 }
                 result.Append(replacement);
                 i += length;
@@ -4088,12 +4232,12 @@ namespace IronRuby.Builtins {
             // rb_reg_regsub: a "\k<" with no closing ">" is a malformed reference, and an empty
             // name is one the pattern does not have
             if (end >= replacement.Length) {
-                throw RubyExceptions.CreateRuntimeError("invalid group name reference format");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("invalid group name reference format"));
             }
 
             string name = replacement.GetSlice(start, end - start).ConvertToString();
             if (!match.HasNamedGroup(name)) {
-                throw RubyExceptions.CreateIndexError("undefined group name reference: {0}", name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("undefined group name reference: {0}", name));
             }
 
             var value = match.GetNamedGroupValue(name);
@@ -4423,7 +4567,7 @@ namespace IronRuby.Builtins {
             }
             MutableString str = Protocols.TryCastToString(stringTryCast, pattern);
             if (str == null) {
-                throw RubyExceptions.CreateUnexpectedTypeError(stringTryCast.Context, pattern, "Regexp");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUnexpectedTypeError(stringTryCast.Context, pattern, "Regexp"));
             }
             return RubyRegex.FromLiteralPattern(str);
         }
@@ -4651,7 +4795,7 @@ namespace IronRuby.Builtins {
                         }
                         clrOffset = chars.Length;
                     } else if (clrOffset < 0) {
-                        throw RubyExceptions.CreateIndexError("offset {0} does not land on character boundary", offset);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("offset {0} does not land on character boundary", offset));
                     }
                 }
                 charOffset = self.ToCharacterIndex(clrOffset);
@@ -4976,7 +5120,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static void RequireValidEncoding(MutableString/*!*/ self) {
             if (self.ContainsInvalidCharacters()) {
-                throw RubyExceptions.CreateArgumentError("invalid byte sequence in {0}", self.Encoding.Name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid byte sequence in {0}", self.Encoding.Name));
             }
         }
 
@@ -4989,7 +5133,7 @@ namespace IronRuby.Builtins {
                 return self.CreateDerived();
             }
             if (strs.Length == 0) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given 0, expected 1+)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given 0, expected 1+)"));
             }
             return InternalDelete(self, strs, false) ?? self.CloneDerived();
         }
@@ -5001,7 +5145,7 @@ namespace IronRuby.Builtins {
                 return null;
             }
             if (strs.Length == 0) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given 0, expected 1+)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given 0, expected 1+)"));
             }
             MutableString result = InternalDelete(self, strs, true);
             if (result == null) {
@@ -5046,7 +5190,7 @@ namespace IronRuby.Builtins {
         public static object Count(RubyContext/*!*/ context, MutableString/*!*/ self, 
             [DefaultProtocol, NotNullItems]params MutableString/*!*/[]/*!*/ strs) {
             if (strs.Length == 0) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given 0, expected 1+)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given 0, expected 1+)"));
             }
             return InternalCount(self, strs);
         }
@@ -5116,8 +5260,8 @@ namespace IronRuby.Builtins {
         [RubyMethod("match?")]
         public static bool IsMatch(RubyContext/*!*/ context, MutableString/*!*/ self, object pattern,
             [DefaultProtocol, DefaultParameterValue(0)]int start) {
-            throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected Regexp)",
-                pattern == null ? "nil" : context.GetClassDisplayName(pattern));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected Regexp)",
+                pattern == null ? "nil" : context.GetClassDisplayName(pattern)));
         }
 
         [RubyMethod("=~")]
@@ -5127,7 +5271,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("=~")]
         public static object Match(MutableString/*!*/ self, [NotNull]MutableString/*!*/ str) {
-            throw RubyExceptions.CreateTypeError("type mismatch: String given");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("type mismatch: String given"));
         }
 
         [RubyMethod("=~")]
@@ -5182,7 +5326,7 @@ namespace IronRuby.Builtins {
             // a Regexp or a String.
             MutableString converted = (pattern is RubySymbol) ? null : Protocols.TryCastToString(stringTryCast, pattern);
             if (converted == null) {
-                throw RubyExceptions.CreateUnexpectedTypeError(scope.RubyContext, pattern, "Regexp");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUnexpectedTypeError(scope.RubyContext, pattern, "Regexp"));
             }
             return RegexpOps.Match(scope, block, new RubyRegex(converted, RubyRegexOptions.NONE), self, start);
         }
@@ -5197,7 +5341,7 @@ namespace IronRuby.Builtins {
             if (regex == null) {
                 MutableString converted = (pattern is RubySymbol) ? null : Protocols.TryCastToString(stringTryCast, pattern);
                 if (converted == null) {
-                    throw RubyExceptions.CreateUnexpectedTypeError(scope.RubyContext, pattern, "Regexp");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUnexpectedTypeError(scope.RubyContext, pattern, "Regexp"));
                 }
                 regex = new RubyRegex(converted, RubyRegexOptions.NONE);
             }
@@ -6014,7 +6158,7 @@ namespace IronRuby.Builtins {
             MutableString strSeparator = null;
             if (separator != null) {
                 strSeparator = separator as MutableString ?? Protocols.TryCastToString(stringTryCast, separator) ??
-                    throw RubyExceptions.CreateUnexpectedTypeError(stringCast.Context, separator, "Regexp");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUnexpectedTypeError(stringCast.Context, separator, "Regexp"));
             }
             return YieldSplit(block, self, Split(stringCast, self, strSeparator, limit));
         }
@@ -6047,7 +6191,7 @@ namespace IronRuby.Builtins {
                     return blockResult;
                 }
                 if (self.GetByteCount() != length) {
-                    throw RubyExceptions.CreateRuntimeError("string modified");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("string modified"));
                 }
             }
 
@@ -6140,7 +6284,7 @@ namespace IronRuby.Builtins {
                 var characters = str.GetCharacters();
                 while (characters.MoveNext()) {
                     if (!characters.Current.IsValid) {
-                        throw RubyExceptions.CreateArgumentError("invalid byte sequence in {0}", str.Encoding.Name);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid byte sequence in {0}", str.Encoding.Name));
                     }
                     int c = characters.Current.Codepoint;
                     if (c >= 0x80 || !IsStrippedCharacter((char)c)) {
@@ -6678,7 +6822,7 @@ namespace IronRuby.Builtins {
                     position++;
                     int last = CodePointAt(spec, ref position);
                     if (first > last) {
-                        throw RubyExceptions.CreateArgumentError("invalid range in string transliteration");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid range in string transliteration"));
                     }
                     result.Add(first);
                     result.Add(last);
@@ -6923,10 +7067,10 @@ namespace IronRuby.Builtins {
                     return true;
                 }
                 if (self.GetByteCount() != length) {
-                    throw RubyExceptions.CreateRuntimeError("string modified");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("string modified"));
                 }
                 if (format.GetByteCount() != formatLength) {
-                    throw RubyExceptions.CreateRuntimeError("format string modified");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("format string modified"));
                 }
                 return false;
             });
@@ -6962,16 +7106,16 @@ namespace IronRuby.Builtins {
             } else foreach (var entry in options) {
                 var key = entry.Key as RubySymbol;
                 if (key == null || key.ToString() != "offset") {
-                    throw RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key)));
                 }
                 offset = Protocols.CastToFixnum(fixnumCast, entry.Value);
             }
 
             if (offset < 0) {
-                throw RubyExceptions.CreateArgumentError("offset can't be negative");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("offset can't be negative"));
             }
             if (offset > self.GetByteCount()) {
-                throw RubyExceptions.CreateArgumentError("offset outside of string");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("offset outside of string"));
             }
             return offset;
         }
@@ -6993,7 +7137,7 @@ namespace IronRuby.Builtins {
 
             byte[] key = self.ToByteArray();
             if (Array.IndexOf(key, (byte)0) >= 0) {
-                throw RubyExceptions.CreateArgumentError("string contains null byte");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string contains null byte"));
             }
 
             byte[] saltBytes = salt.ToByteArray();
@@ -7002,7 +7146,7 @@ namespace IronRuby.Builtins {
                 saltLength = saltBytes.Length;
             }
             if (saltLength < 2) {
-                throw RubyExceptions.CreateArgumentError("salt too short (need >=2 bytes)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("salt too short (need >=2 bytes)"));
             }
 
             var keyArg = new byte[key.Length + 1];
@@ -7013,7 +7157,7 @@ namespace IronRuby.Builtins {
 
             string hashed = Posix.Crypt(keyArg, saltArg);
             if (hashed == null) {
-                throw RubyExceptions.CreateEINVAL();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL());
             }
             var result = MutableString.CreateAscii(hashed);
             result.ForceEncoding(RubyEncoding.Binary);
@@ -7049,7 +7193,7 @@ namespace IronRuby.Builtins {
 
         private static void RequireNoVersionChange(MutableString/*!*/ self, int changeCount) {
             if (self.ChangeCount != changeCount) {
-                throw RubyExceptions.CreateRuntimeError("string modified");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("string modified"));
             }
         }
     }

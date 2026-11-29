@@ -120,10 +120,10 @@ namespace IronRuby.StandardLibrary.Zstd {
                 if (str != null) {
                     return str;
                 }
-                throw RubyExceptions.CreateTypeError("can't convert {0} to String ({0}#to_str gives {1})",
-                    TypeName(context, obj), TypeName(context, converted));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to String ({0}#to_str gives {1})",
+                    TypeName(context, obj), TypeName(context, converted)));
             }
-            throw RubyExceptions.CreateTypeError("no implicit conversion of {0} into String", TypeName(context, obj));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of {0} into String", TypeName(context, obj)));
         }
 
         internal static string/*!*/ Inspect(RubyContext/*!*/ context, object obj) {
@@ -136,20 +136,20 @@ namespace IronRuby.StandardLibrary.Zstd {
                 return (int)obj;
             }
             if (obj == null) {
-                throw RubyExceptions.CreateTypeError("no implicit conversion from nil to integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion from nil to integer"));
             }
             if (obj is double) {
                 double d = (double)obj;
                 if (Double.IsNaN(d) || Double.IsInfinity(d) || d >= 2147483648.0 || d < -2147483648.0) {
-                    throw RubyExceptions.CreateRangeError(String.Format("float {0} out of range of integer", Inspect(context, obj)));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("float {0} out of range of integer", Inspect(context, obj))));
                 }
                 return (int)d;
             }
             if (obj is long || obj is BigInteger) {
                 BigInteger big = obj is long ? new BigInteger((long)obj) : (BigInteger)obj;
                 if (big > Int32.MaxValue || big < Int32.MinValue) {
-                    throw RubyExceptions.CreateRangeError(String.Format("integer {0} too {1} to convert to 'int'",
-                        big.ToString(), big.Sign > 0 ? "big" : "small"));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("integer {0} too {1} to convert to 'int'",
+                        big.ToString(), big.Sign > 0 ? "big" : "small")));
                 }
                 return (int)big;
             }
@@ -158,10 +158,10 @@ namespace IronRuby.StandardLibrary.Zstd {
                 if (converted is int || converted is long || converted is BigInteger) {
                     return ToInt(context, converted);
                 }
-                throw RubyExceptions.CreateTypeError("can't convert {0} to Integer ({0}#to_int gives {1})",
-                    TypeName(context, obj), TypeName(context, converted));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to Integer ({0}#to_int gives {1})",
+                    TypeName(context, obj), TypeName(context, converted)));
             }
-            throw RubyExceptions.CreateTypeError("no implicit conversion of {0} into Integer", TypeName(context, obj));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of {0} into Integer", TypeName(context, obj)));
         }
 
         /// <summary>
@@ -179,9 +179,9 @@ namespace IronRuby.StandardLibrary.Zstd {
                 }
             }
             if (n < required || n > required + optional) {
-                throw RubyExceptions.CreateArgumentError(optional == 0
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(optional == 0
                     ? String.Format("wrong number of arguments (given {0}, expected {1})", n, required)
-                    : String.Format("wrong number of arguments (given {0}, expected {1}..{2})", n, required, required + optional));
+                    : String.Format("wrong number of arguments (given {0}, expected {1}..{2})", n, required, required + optional)));
             }
             positional = new object[required + optional];
             Array.Copy(args, positional, n);
@@ -217,7 +217,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                 foreach (var key in unknown) {
                     names.Add(Inspect(context, key));
                 }
-                throw RubyExceptions.CreateArgumentError("unknown keyword{0}: {1}", unknown.Count > 1 ? "s" : "", String.Join(", ", names));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword{0}: {1}", unknown.Count > 1 ? "s" : "", String.Join(", ", names)));
             }
             return values;
         }
@@ -235,7 +235,7 @@ namespace IronRuby.StandardLibrary.Zstd {
         internal CompressContext() {
             Ptr = Z.ZSTD_createCCtx();
             if (Ptr == null) {
-                throw RubyExceptions.CreateRuntimeError("ZSTD_createCCtx error");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("ZSTD_createCCtx error"));
             }
         }
 
@@ -262,7 +262,7 @@ namespace IronRuby.StandardLibrary.Zstd {
         internal DecompressContext() {
             Ptr = Z.ZSTD_createDCtx();
             if (Ptr == null) {
-                throw RubyExceptions.CreateRuntimeError("ZSTD_createDCtx failed");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("ZSTD_createDCtx failed"));
             }
         }
 
@@ -310,7 +310,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                 if (cdict != null && context.GetClassOf(dict) == CDict.GetClass(context)) {
                     nuint ret = Z.ZSTD_CCtx_refCDict(ctx.Ptr, cdict.Ptr);
                     if (Native.IsError(ret)) {
-                        throw RubyExceptions.CreateRuntimeError("ZSTD_CCtx_refCDict failed");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("ZSTD_CCtx_refCDict failed"));
                     }
                     ctx.KeepAlive = cdict;
                 } else if (dict is MutableString) {
@@ -318,11 +318,11 @@ namespace IronRuby.StandardLibrary.Zstd {
                     fixed (byte* p = bytes) {
                         nuint ret = Z.ZSTD_CCtx_loadDictionary(ctx.Ptr, p, (nuint)bytes.Length);
                         if (Native.IsError(ret)) {
-                            throw RubyExceptions.CreateRuntimeError("ZSTD_CCtx_loadDictionary failed");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("ZSTD_CCtx_loadDictionary failed"));
                         }
                     }
                 } else {
-                    throw RubyExceptions.CreateArgumentError("`dict:` must be a Zstd::CDict or a String");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("`dict:` must be a Zstd::CDict or a String"));
                 }
             }
         }
@@ -336,7 +336,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                 if (ddict != null && context.GetClassOf(dict) == DDict.GetClass(context)) {
                     nuint ret = Z.ZSTD_DCtx_refDDict(dctx.Ptr, ddict.Ptr);
                     if (Native.IsError(ret)) {
-                        throw RubyExceptions.CreateRuntimeError("ZSTD_DCtx_refDDict failed");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("ZSTD_DCtx_refDDict failed"));
                     }
                     dctx.KeepAlive = ddict;
                 } else if (dict is MutableString) {
@@ -345,11 +345,11 @@ namespace IronRuby.StandardLibrary.Zstd {
                         nuint ret = Z.ZSTD_DCtx_loadDictionary(dctx.Ptr, p, (nuint)bytes.Length);
                         if (Native.IsError(ret)) {
                             // sic: upstream names the CCtx function here
-                            throw RubyExceptions.CreateRuntimeError("ZSTD_CCtx_loadDictionary failed");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("ZSTD_CCtx_loadDictionary failed"));
                         }
                     }
                 } else {
-                    throw RubyExceptions.CreateArgumentError("`dict:` must be a Zstd::DDict or a String");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("`dict:` must be a Zstd::DDict or a String"));
                 }
             }
         }
@@ -383,7 +383,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                     ret = Z.ZSTD_compress2(ctx.Ptr, dst, bound, src, (nuint)input.Length);
                 }
                 if (Native.IsError(ret)) {
-                    throw RubyExceptions.CreateRuntimeError("compress error error code: " + Native.ErrorName(ret));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("compress error error code: " + Native.ErrorName(ret)));
                 }
                 return Native.Binary(output, (int)ret);
             }
@@ -394,7 +394,7 @@ namespace IronRuby.StandardLibrary.Zstd {
         public static MutableString/*!*/ CompressUsingDict(RubyContext/*!*/ context, object self, params object[]/*!*/ args) {
             context.ReportWarning("Zstd.compress_using_dict is deprecated; use Zstd.compress with `dict:` instead.");
             if (args.Length < 2 || args.Length > 3) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 2..3)", args.Length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 2..3)", args.Length));
             }
             int level = ConvertLevel(context, args.Length > 2 ? args[2] : null);
             byte[] input = Args.StringValue(context, args[0]).ToByteArray();
@@ -406,7 +406,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                 cdict = Z.ZSTD_createCDict(d, (nuint)dict.Length, level);
             }
             if (cdict == null) {
-                throw RubyExceptions.CreateRuntimeError("ZSTD_createCDict failed");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("ZSTD_createCDict failed"));
             }
             try {
                 using (var ctx = new CompressContext()) {
@@ -417,7 +417,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                         size = Z.ZSTD_compress_usingCDict(ctx.Ptr, dst, bound, src, (nuint)input.Length, cdict);
                     }
                     if (Native.IsError(size)) {
-                        throw RubyExceptions.CreateRuntimeError("compress failed: " + Native.ErrorName(size));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("compress failed: " + Native.ErrorName(size)));
                     }
                     return Native.Binary(output, (int)size);
                 }
@@ -438,7 +438,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                     ZSTD_outBuffer_s outBuf = new ZSTD_outBuffer_s { dst = dst, size = (nuint)outSize, pos = 0 };
                     nuint ret = Z.ZSTD_decompressStream(dctx.Ptr, &outBuf, &inBuf);
                     if (Native.IsError(ret)) {
-                        throw RubyExceptions.CreateRuntimeError("ZSTD_decompressStream failed: " + Native.ErrorName(ret));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("ZSTD_decompressStream failed: " + Native.ErrorName(ret)));
                     }
                     result.Write(buffer, 0, (int)outBuf.pos);
                 }
@@ -469,7 +469,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                     size = Z.ZSTD_getFrameContentSize(src, (nuint)input.Length);
                 }
                 if (size == Native.ContentSizeError) {
-                    throw RubyExceptions.CreateRuntimeError("not compressed by zstd: " + Native.ErrorName(unchecked((nuint)size)));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("not compressed by zstd: " + Native.ErrorName(unchecked((nuint)size))));
                 }
                 if (size == Native.ContentSizeUnknown) {
                     return DecompressBuffered(dctx, input);
@@ -482,7 +482,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                     ret = Z.ZSTD_decompressDCtx(dctx.Ptr, dst, (nuint)size, src, (nuint)input.Length);
                 }
                 if (Native.IsError(ret)) {
-                    throw RubyExceptions.CreateRuntimeError("decompress error: " + Native.ErrorName(ret));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("decompress error: " + Native.ErrorName(ret)));
                 }
                 // sic: the whole buffer, sized from the first frame's header
                 return MutableString.CreateBinary(output, RubyEncoding.Binary);
@@ -494,7 +494,7 @@ namespace IronRuby.StandardLibrary.Zstd {
         public static MutableString/*!*/ DecompressUsingDict(RubyContext/*!*/ context, object self, params object[]/*!*/ args) {
             context.ReportWarning("Zstd.decompress_using_dict is deprecated; use Zstd.decompress with `dict:` instead.");
             if (args.Length != 2) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 2)", args.Length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 2)", args.Length));
             }
             byte[] input = Args.StringValue(context, args[0]).ToByteArray();
             byte[] dict = Args.StringValue(context, args[1]).ToByteArray();
@@ -504,7 +504,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                 ddict = Z.ZSTD_createDDict(d, (nuint)dict.Length);
             }
             if (ddict == null) {
-                throw RubyExceptions.CreateRuntimeError("ZSTD_createDDict failed");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("ZSTD_createDDict failed"));
             }
             try {
                 uint expected = Z.ZSTD_getDictID_fromDDict(ddict);
@@ -514,7 +514,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                     actual = Z.ZSTD_getDictID_fromFrame(src, (nuint)input.Length);
                 }
                 if (expected != actual) {
-                    throw RubyExceptions.CreateRuntimeError("DictID mismatch");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("DictID mismatch"));
                 }
 
                 using (var dctx = new DecompressContext()) {
@@ -522,7 +522,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                         size = Z.ZSTD_getFrameContentSize(src, (nuint)input.Length);
                     }
                     if (size == Native.ContentSizeError) {
-                        throw RubyExceptions.CreateRuntimeError("not compressed by zstd: " + Native.ErrorName(unchecked((nuint)size)));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("not compressed by zstd: " + Native.ErrorName(unchecked((nuint)size))));
                     }
                     if (size == Native.ContentSizeUnknown) {
                         // sic: without the dictionary
@@ -535,7 +535,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                         ret = Z.ZSTD_decompress_usingDDict(dctx.Ptr, dst, (nuint)size, src, (nuint)input.Length, ddict);
                     }
                     if (Native.IsError(ret)) {
-                        throw RubyExceptions.CreateRuntimeError("decompress error: " + Native.ErrorName(ret));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("decompress error: " + Native.ErrorName(ret)));
                     }
                     return MutableString.CreateBinary(output, RubyEncoding.Binary);
                 }
@@ -571,7 +571,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                 size = Z.ZSTD_writeSkippableFrame(dst, (nuint)dstSize, s, (nuint)skip.Length, magicVariant);
             }
             if (Native.IsError(size)) {
-                throw RubyExceptions.CreateRuntimeError("write skippable frame failed: " + Native.ErrorName(size));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("write skippable frame failed: " + Native.ErrorName(size)));
             }
             return Native.Binary(output, (int)size);
         }
@@ -592,7 +592,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                     size = Z.ZSTD_readSkippableFrame(dst, skipLen, &readMagic, src, (nuint)input.Length);
                 }
                 if (Native.IsError(size)) {
-                    throw RubyExceptions.CreateRuntimeError("read skippable frame failed: " + Native.ErrorName(size));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("read skippable frame failed: " + Native.ErrorName(size)));
                 }
                 return Native.Binary(output, (int)size);
             }
@@ -634,7 +634,7 @@ namespace IronRuby.StandardLibrary.Zstd {
             [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
             public static object Initialize(RubyContext/*!*/ context, CDict/*!*/ self, params object[]/*!*/ args) {
                 if (args.Length < 1 || args.Length > 2) {
-                    throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..2)", args.Length);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..2)", args.Length));
                 }
                 int level = ConvertLevel(context, args.Length > 1 ? args[1] : null);
                 byte[] dict = Args.StringValue(context, args[0]).ToByteArray();
@@ -643,7 +643,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                     cdict = Z.ZSTD_createCDict(d, (nuint)dict.Length, level);
                 }
                 if (cdict == null) {
-                    throw RubyExceptions.CreateRuntimeError("ZSTD_createCDict failed");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("ZSTD_createCDict failed"));
                 }
                 // DATA_PTR(self) = cdict: a second #initialize leaks the first, as the C does
                 self.Ptr = cdict;
@@ -652,7 +652,7 @@ namespace IronRuby.StandardLibrary.Zstd {
 
             [RubyMethod("initialize_copy")]
             public static object InitializeCopy(CDict/*!*/ self, object other) {
-                throw RubyExceptions.CreateRuntimeError("CDict cannot be duplicated");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("CDict cannot be duplicated"));
             }
         }
 
@@ -693,7 +693,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                     ddict = Z.ZSTD_createDDict(d, (nuint)dict.Length);
                 }
                 if (ddict == null) {
-                    throw RubyExceptions.CreateRuntimeError("ZSTD_createDDict failed");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("ZSTD_createDDict failed"));
                 }
                 self.Ptr = ddict;
                 return self;
@@ -701,7 +701,7 @@ namespace IronRuby.StandardLibrary.Zstd {
 
             [RubyMethod("initialize_copy")]
             public static object InitializeCopy(DDict/*!*/ self, object other) {
-                throw RubyExceptions.CreateRuntimeError("CDict cannot be duplicated");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("CDict cannot be duplicated"));
             }
         }
 
@@ -731,7 +731,7 @@ namespace IronRuby.StandardLibrary.Zstd {
             private CompressContext/*!*/ Context {
                 get {
                     if (_ctx == null) {
-                        throw RubyExceptions.CreateTypeError("uninitialized Zstd::StreamingCompress");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("uninitialized Zstd::StreamingCompress"));
                     }
                     return _ctx;
                 }
@@ -776,7 +776,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                         ZSTD_outBuffer_s outBuf = new ZSTD_outBuffer_s { dst = d, size = (nuint)buf.Length, pos = 0 };
                         nuint ret = Z.ZSTD_compressStream2(ctx.Ptr, &outBuf, &inBuf, ZSTD_EndDirective.ZSTD_e_continue);
                         if (Native.IsError(ret)) {
-                            throw RubyExceptions.CreateRuntimeError("compress error error code: " + Native.ErrorName(ret));
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("compress error error code: " + Native.ErrorName(ret)));
                         }
                         Append(result, buf, (int)outBuf.pos);
                     }
@@ -806,7 +806,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                             ZSTD_outBuffer_s outBuf = new ZSTD_outBuffer_s { dst = d, size = (nuint)buf.Length, pos = 0 };
                             nuint ret = Z.ZSTD_compressStream2(ctx.Ptr, &outBuf, &inBuf, ZSTD_EndDirective.ZSTD_e_continue);
                             if (Native.IsError(ret)) {
-                                throw RubyExceptions.CreateRuntimeError("compress error error code: " + Native.ErrorName(ret));
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("compress error error code: " + Native.ErrorName(ret)));
                             }
                             total += input.Length;
                         }
@@ -828,7 +828,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                         ZSTD_outBuffer_s outBuf = new ZSTD_outBuffer_s { dst = d, size = (nuint)buf.Length, pos = 0 };
                         ret = Z.ZSTD_compressStream2(ctx.Ptr, &outBuf, &inBuf, endOp);
                         if (Native.IsError(ret)) {
-                            throw RubyExceptions.CreateRuntimeError("flush error error code: " + Native.ErrorName(ret));
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("flush error error code: " + Native.ErrorName(ret)));
                         }
                         Append(result, buf, (int)outBuf.pos);
                     } while (ret > 0);
@@ -898,7 +898,7 @@ namespace IronRuby.StandardLibrary.Zstd {
             public static MutableString/*!*/ Decompress(RubyContext/*!*/ context, StreamingDecompress/*!*/ self, object src) {
                 byte[] input = Args.StringValue(context, src).ToByteArray();
                 if (self._dctx == null) {
-                    throw RubyExceptions.CreateTypeError("uninitialized Zstd::StreamingDecompress");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("uninitialized Zstd::StreamingDecompress"));
                 }
                 var result = new MemoryStream();
                 byte[] buf = self._buf;
@@ -909,7 +909,7 @@ namespace IronRuby.StandardLibrary.Zstd {
                         ZSTD_outBuffer_s outBuf = new ZSTD_outBuffer_s { dst = d, size = (nuint)buf.Length, pos = 0 };
                         nuint ret = Z.ZSTD_decompressStream(self._dctx.Ptr, &outBuf, &inBuf);
                         if (Native.IsError(ret)) {
-                            throw RubyExceptions.CreateRuntimeError("decompress error error code: " + Native.ErrorName(ret));
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("decompress error error code: " + Native.ErrorName(ret)));
                         }
                         Append(result, buf, (int)outBuf.pos);
                     }

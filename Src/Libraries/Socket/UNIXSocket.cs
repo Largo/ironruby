@@ -220,7 +220,7 @@ namespace IronRuby.StandardLibrary.Sockets {
         public static void SendDescriptor(UNIXSocket/*!*/ self, [NotNull]RubyIO/*!*/ io) {
             int descriptor = io.KernelDescriptor;
             if (descriptor < 0) {
-                throw RubyExceptions.CreateIOError("cannot send an IO that has no file descriptor");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("cannot send an IO that has no file descriptor"));
             }
             io.Flush();
             int errno;
@@ -240,7 +240,7 @@ namespace IronRuby.StandardLibrary.Sockets {
             }
             if (descriptor < 0) {
                 // The peer sent data but no descriptor, which is what CRuby reports this way.
-                throw RubyExceptions.CreateIOError("file descriptor was not passed");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("file descriptor was not passed"));
             }
 
             IOMode mode;

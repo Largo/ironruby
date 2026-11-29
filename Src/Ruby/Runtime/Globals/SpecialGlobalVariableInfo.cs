@@ -180,8 +180,8 @@ namespace IronRuby.Runtime {
                     }
 
                     if (value != null && !(value is MatchData)) {
-                        throw RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected MatchData)",
-                            context.GetClassDisplayName(value)));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected MatchData)",
+                            context.GetClassDisplayName(value))));
                     }
                     scope.GetInnerMostClosureScope().CurrentMatch = (MatchData)value;
                     return;
@@ -249,7 +249,7 @@ namespace IronRuby.Runtime {
 
                 case GlobalVariableId.StringSeparator:
                     if (value != null && !(value is MutableString) && !(value is RubyRegex)) {
-                        throw RubyExceptions.CreateTypeError(String.Format("value of ${0} must be String or Regexp", name));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("value of ${0} must be String or Regexp", name)));
                     }
                     context.StringSeparator = value;
                     ReportNonNilDeprecation(context, name, context.StringSeparator);
@@ -277,7 +277,9 @@ namespace IronRuby.Runtime {
                     throw ReadOnlyError(name);
 
                 case GlobalVariableId.CommandLineProgramPath:
-                    context.CommandLineProgramPath = context.CastToString(value);
+                    // MRI's set_arg0 keeps a frozen copy (rb_str_new_frozen): the string itself if it is frozen
+                    MutableString programPath = context.CastToString(value);
+                    context.CommandLineProgramPath = programPath.IsFrozen ? programPath : programPath.Clone().Freeze();
                     SetProcessTitle(context.CommandLineProgramPath.ToByteArray());
                     return;
                 
@@ -341,7 +343,7 @@ namespace IronRuby.Runtime {
 
         private object RequireWriteProtocol(RubyContext/*!*/ context, object value, string/*!*/ variableName) {
             if (!context.RespondTo(value, "write")) {
-                throw RubyExceptions.CreateTypeError(String.Format("${0} must have write method, {1} given", variableName, context.GetClassDisplayName(value)));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("${0} must have write method, {1} given", variableName, context.GetClassDisplayName(value))));
             }
 
             return value;

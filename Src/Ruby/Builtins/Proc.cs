@@ -732,7 +732,7 @@ namespace IronRuby.Builtins {
             var block = new BlockCallTargetUnsplatProcN((blockParam, self, args, unsplat, procArg) => {
                 Debug.Assert(args.Length == 0);
                 if (unsplat.Count == 0) {
-                    throw RubyExceptions.CreateArgumentError("no receiver given");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no receiver given"));
                 }
                 object target = unsplat[0];
                 unsplat.RemoveAt(0);

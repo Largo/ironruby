@@ -102,7 +102,7 @@ namespace IronRuby.Builtins {
             if ((@internal != null && @internal != external) || external.IsAsciiIdentity) {
                 return;
             }
-            throw RubyExceptions.CreateArgumentError("ASCII incompatible encoding needs binmode");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("ASCII incompatible encoding needs binmode"));
         }
 
         public static IOInfo Parse(RubyContext/*!*/ context, MutableString/*!*/ modeAndEncoding) {
@@ -125,7 +125,7 @@ namespace IronRuby.Builtins {
             // MRI refuses a second mode before it reads it: File.open(f, "w", mode: "rw+") is
             // "mode specified twice", not the "invalid access mode" the second one would be.
             if (_mode.HasValue) {
-                throw RubyExceptions.CreateArgumentError("mode specified twice");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("mode specified twice"));
             }
             IOInfo info = Parse(context, modeAndEncoding);
 
@@ -137,7 +137,7 @@ namespace IronRuby.Builtins {
                 return new IOInfo(info.Mode, _externalEncoding, _internalEncoding, info._textOrBinarySpecified);
             }
 
-            throw RubyExceptions.CreateArgumentError("encoding specified twice");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("encoding specified twice"));
         }
 
         public IOInfo AddEncoding(RubyContext/*!*/ context, MutableString/*!*/ encoding) {
@@ -147,7 +147,7 @@ namespace IronRuby.Builtins {
             }
 
             if (HasEncoding) {
-                throw RubyExceptions.CreateArgumentError("encoding specified twice");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("encoding specified twice"));
             }
 
             string[] parts = encoding.ToString().Split(':');
@@ -235,7 +235,7 @@ namespace IronRuby.Builtins {
                 // Encodings that came from the mode argument are a genuine conflict - unlike
                 // :encoding, which MRI merely warns about.
                 if (HasEncoding) {
-                    throw RubyExceptions.CreateArgumentError("encoding specified twice");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("encoding specified twice"));
                 }
 
                 // The mode is carried over as the nullable it is: turning it into a concrete mode
@@ -267,7 +267,7 @@ namespace IronRuby.Builtins {
             // :newline is a text-mode decorator, so it contradicts "b".
             if (options.TryGetValue(context.CreateAsciiSymbol("newline"), out optionValue)
                 && (result.Mode & IOMode.PreserveEndOfLines) != 0) {
-                throw RubyExceptions.CreateArgumentError("newline decorator with binary mode");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("newline decorator with binary mode"));
             }
 
             // :flags is OR'd into whatever the mode argument already said.
@@ -284,13 +284,13 @@ namespace IronRuby.Builtins {
             object value;
             if (options.TryGetValue(context.CreateAsciiSymbol(name), out value) && value != null
                 && !ReferenceEquals(value, context.CreateAsciiSymbol("replace"))) {
-                throw RubyExceptions.CreateArgumentError(message);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(message));
             }
         }
 
         private IOInfo AddMode(RubyContext/*!*/ context, IOMode mode) {
             if (_mode.HasValue) {
-                throw RubyExceptions.CreateArgumentError("mode specified twice");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("mode specified twice"));
             }
             return new IOInfo(mode, _externalEncoding, _internalEncoding, _textOrBinarySpecified);
         }
@@ -313,13 +313,13 @@ namespace IronRuby.Builtins {
                 // the mode string already said: repeating it is "twice", contradicting it is "both"
                 bool modeIsBinary = (Mode & IOMode.PreserveEndOfLines) != 0;
                 if ((hasBin && hasText) || hasBin != modeIsBinary) {
-                    throw RubyExceptions.CreateArgumentError("both textmode and binmode specified");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("both textmode and binmode specified"));
                 }
-                throw RubyExceptions.CreateArgumentError("{0} specified twice", hasBin ? "binmode" : "textmode");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("{0} specified twice", hasBin ? "binmode" : "textmode"));
             }
 
             if (binmode && textmode) {
-                throw RubyExceptions.CreateArgumentError("both textmode and binmode specified");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("both textmode and binmode specified"));
             }
 
             IOMode mode = Mode;
@@ -350,7 +350,7 @@ namespace IronRuby.Builtins {
             }
 
             if (HasEncoding) {
-                throw RubyExceptions.CreateArgumentError("encoding specified twice");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("encoding specified twice"));
             }
             return new IOInfo(_mode, encoding, null, _textOrBinarySpecified);
         }
@@ -487,7 +487,7 @@ namespace IronRuby.Builtins {
                 case IOMode.WriteOnly: return FileAccess.Write;
                 case IOMode.ReadOnly: return FileAccess.Read;
                 case IOMode.ReadWrite: return FileAccess.ReadWrite;
-                default: throw RubyExceptions.CreateEINVAL("invalid access mode {0}", mode);
+                default: throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL("invalid access mode {0}", mode));
             }
         }
 

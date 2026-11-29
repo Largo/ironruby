@@ -8,6 +8,7 @@
 # 'IO::generic_readable#readline' and IronRuby 'StringIO#readline'. Both differences are older than perf/unkept.
 require "stringio"
 A = []; S = "abc"; SIO = StringIO.new(""); FA = [].freeze; FH = {}.freeze
+RP, WP = IO.pipe
 def bt(e)
   lines = e.backtrace.reject { |l| l.include?("#readline'") }
   lines = lines.drop(1) if e.is_a?(FrozenError) && lines.first =~ /in '(String|Array|Hash)#/
@@ -24,7 +25,8 @@ def k_eof = SIO.readline
 def k_farr = FA << 1
 def k_fhash = FH[1] = 2
 def k_range = 300.chr
-KINDS = %i[k_fetch k_arity k_coerce k_frozen k_strset k_zdiv k_zmod k_eof k_farr k_fhash k_range]
+def k_eagain = RP.read_nonblock(1)
+KINDS = %i[k_fetch k_arity k_coerce k_frozen k_strset k_zdiv k_zmod k_eof k_farr k_fhash k_range k_eagain]
 def deep3(m) = deep2(m)
 def deep2(m) = deep1(m)
 def deep1(m) = send(m)

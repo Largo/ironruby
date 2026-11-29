@@ -604,7 +604,7 @@ namespace IronRuby.Builtins {
             }
 
             if ((flags & IsTemporarilyLockedFlag) != 0) {
-                throw RubyExceptions.CreateTemporarilyLockedError();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTemporarilyLockedError());
             }
 
             if (_content.IsOffsetSlice) {
@@ -831,7 +831,7 @@ namespace IronRuby.Builtins {
                 // MRI's rb_str_append checks that the receiver can be modified before the encodings (str_modify_keep_cr in
                 // rb_enc_cr_str_buf_cat): a frozen string raises FrozenError whatever it is given.
                 RequireNotFrozen();
-                throw RubyExceptions.CreateEncodingCompatibilityError(_encoding, other.Encoding);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEncodingCompatibilityError(_encoding, other.Encoding));
             }
 
             // an empty string is ASCII and has no surrogates, whether or not that has been worked out:
@@ -954,7 +954,7 @@ namespace IronRuby.Builtins {
         public RubyEncoding/*!*/ RequireCompatibleEncoding(MutableString/*!*/ other) {
             var result = GetCompatibleEncoding(other);
             if (result == null) {
-                throw RubyExceptions.CreateEncodingCompatibilityError(_encoding, other.Encoding);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEncodingCompatibilityError(_encoding, other.Encoding));
             }
             return result;
         }
@@ -1045,7 +1045,7 @@ namespace IronRuby.Builtins {
                 try {
                     _content.SwitchToBinaryContent(); // published by the switch, if this string still holds what it switched from (PublishSwitch)
                 } catch (EncoderFallbackException e) {
-                    throw RubyExceptions.CreateInvalidByteSequenceError(e, _encoding);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateInvalidByteSequenceError(e, _encoding));
                 }
                 SetEncoding(fromEncoding);
                 switchToChars = true;
@@ -1057,7 +1057,7 @@ namespace IronRuby.Builtins {
                 try {
                     _content.SwitchToStringContent(); // published by the switch, if this string still holds what it switched from (PublishSwitch)
                 } catch (DecoderFallbackException e) {
-                    throw RubyExceptions.CreateInvalidByteSequenceError(e, fromEncoding);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateInvalidByteSequenceError(e, fromEncoding));
                 }
             }
 
@@ -1066,7 +1066,7 @@ namespace IronRuby.Builtins {
             try {
                 _content.CheckEncoding();
             } catch (EncoderFallbackException e) {
-                throw RubyExceptions.CreateTranscodingError(e, fromEncoding, toEncoding);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTranscodingError(e, fromEncoding, toEncoding));
             }
         }
 
@@ -1263,9 +1263,32 @@ namespace IronRuby.Builtins {
             get { return (_flags & IsInternedFlag) != 0; }
         }
 
+        /// <summary>
+        /// Reports a chilled string's first mutation, as the mutation that follows would (with that
+        /// mutation's other checks: frozen, locked, shared), for a caller that reads the string's length
+        /// or encoding first. MRI makes the string modifiable before it reads them (str_make_independent
+        /// in rb_str_setbyte, str_modifiable in rb_str_buf_append), and a Warning.warn override that the
+        /// chilled warning calls can change both.
+        /// </summary>
+        public void ReportChilledMutation() {
+            uint flags = _flags;
+            if ((flags & IsChilledFlag) != 0) {
+                FrozenOrCopyOnWrite(flags);
+            }
+        }
+
+        /// <summary>
+        /// MRI's str_modifiable and rb_check_frozen: a frozen string refuses, and a chilled one is reported (once) as a write to
+        /// it would be - a method that checks before it looks, such as "ABC".upcase! or "abc".force_encoding("UTF-8"), warns
+        /// even where it then changes nothing.
+        /// </summary>
         public void RequireNotFrozen() {
-            if (IsFrozen) {
-                throw RubyExceptionData.Unkept(RubyExceptions.CreateStringFrozenError(this));
+            uint flags = _flags;
+            if ((flags & (IsFrozenFlag | IsChilledFlag)) != 0) {
+                if ((flags & IsFrozenFlag) != 0) {
+                    throw RubyExceptionData.Unkept(RubyExceptions.CreateStringFrozenError(this));
+                }
+                ReportChilledChange(this);
             }
         }
 
@@ -1275,7 +1298,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         public MutableString/*!*/ LockTemporarily() {
             if ((_flags & IsTemporarilyLockedFlag) != 0) {
-                throw RubyExceptions.CreateTemporarilyLockedError();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTemporarilyLockedError());
             }
             RequireNotFrozen();
             _flags |= IsTemporarilyLockedFlag;
@@ -1388,7 +1411,7 @@ namespace IronRuby.Builtins {
             try {
                 _content.SwitchToBinaryContent(); // published by the switch, if this string still holds what it switched from (PublishSwitch)
             } catch (EncoderFallbackException e) {
-                throw RubyExceptions.CreateInvalidByteSequenceError(e, _encoding);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateInvalidByteSequenceError(e, _encoding));
             }
             return this;
         }
@@ -1404,7 +1427,7 @@ namespace IronRuby.Builtins {
             try {
                 _content.SwitchToStringContent(); // published by the switch, if this string still holds what it switched from (PublishSwitch)
             } catch (DecoderFallbackException e) {
-                throw RubyExceptions.CreateInvalidByteSequenceError(e, _encoding);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateInvalidByteSequenceError(e, _encoding));
             }
             return this;
         }
@@ -1474,7 +1497,7 @@ namespace IronRuby.Builtins {
             try {
                 return self.GetChar(0);
             } catch (IndexOutOfRangeException) {
-                throw RubyExceptions.CreateTypeConversionError("String", "System::Char");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeConversionError("String", "System::Char"));
             }
         }
 

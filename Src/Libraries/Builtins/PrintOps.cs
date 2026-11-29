@@ -81,7 +81,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("putc")]
         public static object Putc(ConversionStorage<int>/*!*/ fixnumCast, BinaryOpStorage/*!*/ writeStorage, object self, object c) {
             if (c == null) {
-                throw RubyExceptions.CreateImplicitConversionError("nil", "Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "Integer"));
             }
             int value = Protocols.CastToFixnum(fixnumCast, c);
             MutableString str = MutableString.CreateBinary(1).Append(unchecked((byte)value));

@@ -422,7 +422,7 @@ namespace IronRuby.Builtins {
             }
 
             if (PowerIsTooLarge(self, exponent)) {
-                throw RubyExceptions.CreateArgumentError("exponent is too large");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("exponent is too large"));
             }
 
             // |self| >= 2, so from here on the exponent is below 2**34
@@ -1177,7 +1177,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("inspect")]
         public static MutableString/*!*/ ToString(int self, int radix) {
             if (radix < 2 || radix > 36) {
-                throw RubyExceptions.CreateArgumentError("invalid radix {0}", radix);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid radix {0}", radix));
             }
             return MutableString.CreateAscii(radix == 10 ? self.ToString(CultureInfo.InvariantCulture) : ToRadixString((long)self, radix));
         }
@@ -1190,7 +1190,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("inspect")]
         public static MutableString/*!*/ ToString(BigInteger/*!*/ self, int radix) {
             if (radix < 2 || radix > 36) {
-                throw RubyExceptions.CreateArgumentError("invalid radix {0}", radix);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid radix {0}", radix));
             }
 
             return MutableString.CreateAscii(ToRadixString(self, radix));

@@ -132,7 +132,7 @@ namespace IronRuby.Builtins {
             object signalId) {
 
             if (block == null) {
-                throw RubyExceptions.CreateArgumentError("tried to create Proc object without a block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("tried to create Proc object without a block"));
             }
             return Trap(callStorage, stringCast, context, self, signalId, block.Proc);
         }

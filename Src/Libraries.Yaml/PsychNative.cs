@@ -123,7 +123,7 @@ namespace IronRuby.StandardLibrary.Yaml {
                 engine = new LibyamlParser(MakeScanner(respondTo, yaml, ioEncoding));
             } catch (InvalidCastException) {
                 // An IO whose #read answers something other than a String.
-                throw RubyExceptions.CreateTypeError("wrong argument type (expected String)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type (expected String)"));
             }
             context.SetInstanceVariable(parser, "@__scanner", engine.Scanner);
 
@@ -381,7 +381,7 @@ namespace IronRuby.StandardLibrary.Yaml {
         [RubyMethod("__emitter_emit", RubyMethodAttributes.PublicSingleton)]
         public static MutableString/*!*/ EmitEvent(RubyModule/*!*/ self, [NotNull]LibyamlEmitter/*!*/ emitter, [NotNull]IList/*!*/ ev) {
             if (ev.Count == 0) {
-                throw RubyExceptions.CreateArgumentError("malformed emitter event");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("malformed emitter event"));
             }
             return Emit(emitter, MakeEvent(ev)) ?? MutableString.CreateMutable(RubyEncoding.UTF8);
         }
@@ -400,7 +400,7 @@ namespace IronRuby.StandardLibrary.Yaml {
 
             MutableString str = value as MutableString;
             if (str == null) {
-                throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected String)", self.Context.GetClassDisplayName(value));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected String)", self.Context.GetClassDisplayName(value)));
             }
             var e = new LibyamlEvent();
             e.Kind = EmitterEventKind.Scalar;
@@ -476,7 +476,7 @@ namespace IronRuby.StandardLibrary.Yaml {
             if (obj is double) {
                 return (int)(double)obj;
             }
-            throw RubyExceptions.CreateTypeError("no implicit conversion of {0} into Integer", context.GetClassDisplayName(obj));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of {0} into Integer", context.GetClassDisplayName(obj)));
         }
 
         private static LibyamlEvent/*!*/ MakeEvent(IList/*!*/ ev) {
@@ -541,7 +541,7 @@ namespace IronRuby.StandardLibrary.Yaml {
                     break;
 
                 default:
-                    throw RubyExceptions.CreateArgumentError("unknown emitter event");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown emitter event"));
             }
             return e;
         }

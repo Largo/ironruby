@@ -1362,6 +1362,9 @@ namespace IronRuby.Runtime.Jit {
             var isDefined = node as IsDefinedExpression;
             if (isDefined != null && IsDefinedInstanceVariable(isDefined)) { return EmitDefinedInstanceVariable(isDefined, out type); }
 
+            var cvar = node as ClassVariable;
+            if (cvar != null) { return EmitClassVariableRead(cvar, out type); }
+
             var ivar = node as InstanceVariable;
             if (ivar != null) {
                 if (_loop != null && _ivarProfile == null) { throw Bail("instance variable in a loop entered without self"); }
@@ -1552,6 +1555,68 @@ namespace IronRuby.Runtime.Jit {
             }
             type = JT.Obj;
             return IronRuby.Compiler.Methods.MakeArrayOpCall(values);
+        }
+
+        // IR_JIT_CLASS_VARIABLES=0 turns EmitClassVariableRead and EmitClassVariableWrite off
+        internal static readonly bool ClassVariables = Environment.GetEnvironmentVariable("IR_JIT_CLASS_VARIABLES") != "0";
+
+        /// <summary>
+        /// The module `@@x' starts from: the method's innermost lexical module, singleton classes, refinements and
+        /// instance_eval'd code passed over, as the generic body's scope finds it (RubyScope.GetInnerMostModuleForClassVariableAccess)
+        /// from the scope the method was defined in. Bails at the top level (the generic body raises "class variable access from
+        /// toplevel") and where the method's defining scope is not known.
+        /// </summary>
+        private RubyModule/*!*/ ClassVariableOwner() {
+            if (!ClassVariables) { throw Bail("class variable (IR_JIT_CLASS_VARIABLES=0)"); }
+            if (_loop != null) { throw Bail("class variable in an outlined loop"); }
+            // a define_method body finds @@x from its block's scope, not from a method definition's
+            if (_ast is JitBlockMethod.BlockMethodDefinition) { throw Bail("class variable in a define_method body"); }
+            var owner = (_ast != null && _constantScope != null) ? _constantScope.GetInnerMostModuleForClassVariableAccess() : null;
+            if (owner == null) { throw Bail("class variable with no module to start from"); }
+            return owner;
+        }
+
+        /// <summary>
+        /// `@@x': read where the generic body reads it (JitRuntime.ClassVariableRead), from the module ClassVariableOwner fixes when
+        /// the body is compiled - a body belongs to one definition of the method, in one scope. The variable's place is found as the
+        /// generic body finds it, under the class hierarchy lock, and kept by the site until a class variable or a mixin changes
+        /// anywhere (JitRuntime.ClassVariableSite); one undefined or overtaken deopts.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitClassVariableRead(ClassVariable/*!*/ node, out JT type) {
+            var owner = ClassVariableOwner();
+            _canDeopt = true;
+            type = JT.Obj;
+            return Ast.Call(JitRuntime.M("ClassVariableRead"), Ast.Constant(new JitRuntime.ClassVariableSite(owner, node.Name)));
+        }
+
+        /// <summary>
+        /// `@@x = v': stored where the generic body stores it (JitRuntime.ClassVariableWrite), after v. The store may deopt (overtaken,
+        /// frozen) before it is made, and is an effect on something that is not self.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitClassVariableWrite(ClassVariable/*!*/ node, RExpr/*!*/ right, out JT type) {
+            var owner = ClassVariableOwner();
+            JT vt;
+            var value = Emit(right, out vt);
+            if (vt == JT.None || vt == JT.Never) { throw Bail("class variable assignment of a value that jumps away"); }
+            var temp = Ast.Variable(ClrType(vt), "#cvar");
+            _canDeopt = true;
+            var store = Ast.Call(JitRuntime.M("ClassVariableWrite"), Ast.Constant(new JitRuntime.ClassVariableSite(owner, node.Name)), BoxForStore(temp, vt));
+            _pure = false;
+            _effectNotOnSelf = true;
+            type = vt;
+            return Ast.Block(ClrType(vt), new[] { temp }, Ast.Assign(temp, value), store, temp);
+        }
+
+        // IR_JIT_SYMBOL_EQ=0 turns IsSymbolComparison off
+        internal static readonly bool SymbolComparisons = Environment.GetEnvironmentVariable("IR_JIT_SYMBOL_EQ") != "0";
+
+        /// <summary>`x == :sym', `:sym != x', `x.equal?(:sym)': a comparison with a Symbol literal on one side.</summary>
+        internal static bool IsSymbolComparison(MethodCall/*!*/ node) {
+            if (!SymbolComparisons || node.Target == null || node.Block != null) { return false; }
+            if (node.MethodName != "==" && node.MethodName != "!=" && node.MethodName != "equal?") { return false; }
+            var args = node.Arguments;
+            if (args == null || args.Expressions.Length != 1) { return false; }
+            return node.Target is SymbolLiteral || args.Expressions[0] is SymbolLiteral;
         }
 
         // IR_JIT_SPLAT_LITERAL=0 turns EmitSplattingArrayLiteral off
@@ -1985,6 +2050,12 @@ namespace IronRuby.Runtime.Jit {
             if (gvarTarget != null) {
                 if (op != null) { throw Bail("global variable op-assign"); }
                 return EmitGlobalWrite(gvarTarget, node.Right, out type);
+            }
+
+            var cvarTarget = node.Left as ClassVariable;
+            if (cvarTarget != null) {
+                if (op != null) { throw Bail("class variable op-assign"); }
+                return EmitClassVariableWrite(cvarTarget, node.Right, out type);
             }
 
             var attribute = node.Left as AttributeAccess;
@@ -2878,34 +2949,19 @@ namespace IronRuby.Runtime.Jit {
             return DefinedInstanceVariables && node.Expression is InstanceVariable;
         }
 
-        /// <summary>`defined?(@x)' where its value is used: PrismAstBridge makes it `defined?(@x).freeze', CRuby's frozen String.</summary>
-        internal static bool IsFrozenDefinedInstanceVariable(MethodCall/*!*/ node) {
-            var isDefined = node.Target as IsDefinedExpression;
-            return isDefined != null && node.MethodName == "freeze" && node.Block == null && (node.Arguments == null || node.Arguments.IsEmpty) &&
-                IsDefinedInstanceVariable(isDefined);
-        }
-
         /// <summary>
-        /// `defined?(@x)': whether self has the instance variable (JitRuntime.HasInstanceVariable, which reads what
-        /// RubyOps.IsDefinedInstanceVariable reads), and then the String the generic body makes for it, made as it makes it
-        /// (RubyOps.CreateMutableStringL of "instance-variable", binary), or nil. The variable's value is not read, so nothing
-        /// is converted or deopts. A body that holds a write of the variable back calls a helper the held writes do not
-        /// allow (JitCompiler.Sink.cs), and is compiled storing them where they are. Not in an outlined loop.
+        /// `defined?(@x)' where its value is used: whether self has the instance variable (JitRuntime.HasInstanceVariable,
+        /// which reads what RubyOps.IsDefinedInstanceVariable reads), and then the String the generic body answers, made as it
+        /// makes it (Expression.TransformIsDefined: the deduplicated frozen US-ASCII "instance-variable", with no call of
+        /// #freeze), or nil. The variable's value is not read, so nothing is converted or deopts. A body that holds a write of
+        /// the variable back calls a helper the held writes do not allow (JitCompiler.Sink.cs), and is compiled storing them
+        /// where they are. Not in an outlined loop.
         /// </summary>
         private MSA.Expression/*!*/ EmitDefinedInstanceVariable(IsDefinedExpression/*!*/ node, out JT type) {
-            return EmitDefinedInstanceVariable(node, false, out type);
-        }
-
-        // frozen: the `.freeze' the bridge adds (IsFrozenDefinedInstanceVariable), String#freeze and NilClass#freeze the library's
-        private MSA.Expression/*!*/ EmitDefinedInstanceVariable(IsDefinedExpression/*!*/ node, bool frozen, out JT type) {
             if (_loop != null) { throw Bail("defined?(@x) in an outlined loop"); }
-            if (frozen && (!IsPlainLibraryMethod(KindClass(JitRuntime.KindString), "freeze") || !IsPublicBuiltin(_context.NilClass, "freeze"))) {
-                throw Bail("freeze is not the library's");
-            }
             var name = ((InstanceVariable)node.Expression).Name;
             type = JT.Obj;
-            MSA.Expression str = Ast.Call(typeof(RubyOps).GetMethod("CreateMutableStringL"), Ast.Constant("instance-variable"), Ast.Constant(RubyEncoding.Binary));
-            if (frozen) { str = Ast.Call(str, typeof(MutableString).GetMethod("Freeze", Type.EmptyTypes)); }
+            MSA.Expression str = StringLiteral.TransformFrozen("instance-variable", RubyEncoding.Ascii, null);
             return Ast.Condition(
                 Ast.Call(JitRuntime.M("HasInstanceVariable"), Ast.Constant(_context), _self, Ast.Constant(name)),
                 Ast.Convert(str, typeof(object)),
@@ -3049,9 +3105,6 @@ namespace IronRuby.Runtime.Jit {
 
             // `s[a..b]', `ary[a...b]' (EmitRangeSlice)
             if (IsRangeSlice(node)) { return EmitRangeSlice(node, out type); }
-
-            // `defined?(@x)' as a value (EmitDefinedInstanceVariable)
-            if (IsFrozenDefinedInstanceVariable(node)) { return EmitDefinedInstanceVariable((IsDefinedExpression)node.Target, true, out type); }
 
             // `C === x' (EmitModuleCaseEquality)
             if (IsModuleCaseEquality(node)) { return EmitModuleCaseEquality(node, out type); }
@@ -3336,6 +3389,10 @@ namespace IronRuby.Runtime.Jit {
                     // x = self or a node walked to): IsIdentical checks the receiver's `==' and deopts where it is not
                     // BasicObject's, as for a profiled one.
                     if (observed == null && JitRuntime.InlineUnsampled && IsLocalObject(node.Target)) { observed = typeof(RubyObject); }
+                    // `:on_nl == tk[:kind]', `options[:domain] == :both': a Symbol literal on either side. Symbol#== is
+                    // identity; the other side, when it is the receiver, is taken to be a Symbol as well, which IsIdentical
+                    // checks (its class's `==' BasicObject's or Symbol's), deopting for anything else (IsSymbolComparison).
+                    if (observed == null && IsSymbolComparison(node)) { observed = typeof(RubySymbol); }
                     if (observed == typeof(void) && node.Target is ConstantVariable && node.MethodName != "equal?" && _refinements.IsEmpty) {
                         // `NO_WORK == x' (Richards), NO_WORK a constant whose value is nil, which the constant
                         // version guard keeps: NilClass#== (and BasicObject#!=, which calls it) being the public
@@ -4503,6 +4560,8 @@ namespace IronRuby.Runtime.Jit {
                 return (v is int || v is long || v is double || v is bool || v == null) || No(node);
             }
             if (node is SymbolLiteral) { return true; }
+            // `@@x' (JitCompiler.EmitClassVariableRead)
+            if (node is ClassVariable) { return JitCompiler.ClassVariables || No(node); }
             // `defined?(@x)' (JitCompiler.EmitDefinedInstanceVariable)
             var isDefined = node as IsDefinedExpression;
             if (isDefined != null) { return JitCompiler.IsDefinedInstanceVariable(isDefined) || No(node); }
@@ -4759,6 +4818,11 @@ namespace IronRuby.Runtime.Jit {
                 if (op != null || _inKeywordDefault) { return No(node); }
                 return Walk(assign.Right);
             }
+            // `@@x = v' (JitCompiler.EmitClassVariableWrite)
+            if (assign.Left is ClassVariable) {
+                if (op != null || _inKeywordDefault || !JitCompiler.ClassVariables) { return No(node); }
+                return Walk(assign.Right);
+            }
             var target = assign.Left as LocalVariable;
             if (target == null || target.DefinitionLexicalDepth != _scopeDepth || _inKeywordDefault) { return No(node); }
             _otherUses.Add(target.Name);
@@ -4856,9 +4920,6 @@ namespace IronRuby.Runtime.Jit {
                 return WalkCondition(node.Target);
             }
 
-            // `defined?(@x)' as a value: `defined?(@x).freeze' (JitCompiler.EmitDefinedInstanceVariable)
-            if (JitCompiler.IsFrozenDefinedInstanceVariable(node)) { return true; }
-
             if (JitCompiler.IsModuleCaseEquality(node)) {
                 // `C === x' (JitCompiler.EmitModuleCaseEquality): C a constant, x any object
                 return (WalkConstant((ConstantVariable)node.Target) || No(node)) && Walk(args.Expressions[0]);
@@ -4874,7 +4935,9 @@ namespace IronRuby.Runtime.Jit {
             // which this must not pre-empt (a String literal is no operand Walk takes).
             if (node.Target != null && ((argc == 0 && node.MethodName == "nil?") ||
                 argc == 1 && !JitCompiler.IsStringLiteralComparison(node) && (node.MethodName == "equal?" || node.MethodName == "==" || node.MethodName == "!=") &&
-                !(args.Expressions[0] is SplattedArgument) && !IsElementRead(node.Target) && !IsElementRead(args.Expressions[0]))) {
+                !(args.Expressions[0] is SplattedArgument) &&
+                // an element read beside a number is a number's comparison (EmitBinary); beside a Symbol literal it is an identity
+                (JitCompiler.IsSymbolComparison(node) || !IsElementRead(node.Target) && !IsElementRead(args.Expressions[0])))) {
                 return Walk(node.Target) && (argc == 0 || Walk(args.Expressions[0]));
             }
 

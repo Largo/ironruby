@@ -274,7 +274,7 @@ namespace IronRuby.Builtins {
                     throw new TimeoutException();
                 }
                 if (signaled == ReaderClosedEventIndex) {
-                    throw RubyExceptions.CreateIOError("stream closed in another thread");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("stream closed in another thread"));
                 }
             }
         }
