@@ -1007,6 +1007,7 @@ namespace IronRuby.Tests {
                 PreludeHiddenState1,
                 ExtendMany1,
                 ConstSet_AsciiIncompatibleName1,
+                ClassVariable_SingletonOfClass1,
                 Scenario_MainSingleton,
                 Time_LoadZone1,
                 Time_DumpLoadedZone1,

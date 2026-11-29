@@ -1052,5 +1052,39 @@ true
 ""wrong constant name foo""
 ");
         }
+
+        /// <summary>
+        /// A class variable of a class's singleton class is looked for in the class and its ancestors, not in the modules
+        /// the class was extended with (MRI's cvar_front_klass); an object's singleton class goes up its own ancestors
+        /// (CRuby's TestVariable#test_singleton_class_included_class_variable).
+        /// </summary>
+        public void ClassVariable_SingletonOfClass1() {
+            TestOutput(@"
+module Olympians; @@rule = ""Zeus""; end
+c = Class.new
+c.extend(Olympians)
+sc = c.singleton_class
+p sc.class_variables, (sc.class_variable_get(:@@rule) rescue $!.class), sc.class_variable_defined?(:@@rule)
+c.class_variable_set(:@@foo, 1)
+p sc.class_variables, sc.class_variable_get(:@@foo), sc.class_variable_defined?(:@@foo)
+d = Class.new(c)
+p d.singleton_class.class_variables, d.singleton_class.class_variable_get(:@@foo)
+o = Object.new; o.extend(Olympians)
+p o.singleton_class.class_variables, (o.singleton_class.class_variable_get(:@@rule) rescue $!.class)
+class << c; p class_variable_defined?(:@@foo); end
+", @"
+[]
+NameError
+false
+[:@@foo]
+1
+true
+[:@@foo]
+1
+[:@@rule]
+""Zeus""
+true
+");
+        }
     }
 }
