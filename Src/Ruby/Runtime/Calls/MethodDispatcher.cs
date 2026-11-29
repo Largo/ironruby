@@ -137,14 +137,16 @@ namespace IronRuby.Runtime.Calls {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal bool IsCurrentFor(object self) {
             if (self != null) {
-                Type type = self.GetType();
-                if (type == typeof(RubyObject)) {
+                // each test reads self's GetType() again: RyuJIT folds `x.GetType() == typeof(T)' into a method-table
+                // compare, but a Type kept in a local is a real call to Object.GetType
+                if (self.GetType() == typeof(RubyObject)) {
                     return Unsafe.As<RubyObject>(self).ImmediateClass.Version.Method == Version;
                 }
                 // a class or module receiver - Foo.new, Math.sqrt, any class method:
-                if (type == typeof(RubyClass) || type == typeof(RubyModule)) {
+                if (self.GetType() == typeof(RubyClass) || self.GetType() == typeof(RubyModule)) {
                     return Unsafe.As<RubyModule>(self).ImmediateClass.Version.Method == Version;
                 }
+                Type type = self.GetType();
                 if (type == _clrType) {
                     return _classVersion.Method == Version && (type != typeof(bool) || (bool)self == _boolValue);
                 }
