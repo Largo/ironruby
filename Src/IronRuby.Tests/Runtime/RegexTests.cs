@@ -1114,6 +1114,36 @@ p l(""abc"").scan(/\w/).size
 ");
         }
 
+        /// <summary>
+        /// Under /i a character or class takes the characters Onigmo's case folding takes for it, which .NET's IgnoreCase
+        /// leaves out in part: U+017F folds to s, U+00B5 to mu, U+212A to k, astral letters to their pairs. The ASCII
+        /// ctypes (\w) fold nothing, and a class takes nothing .NET would add (U+212A into \w).
+        /// </summary>
+        public void Regex_CaseFoldGroups1() {
+            TestOutput(@"
+c = [""µ"", ""ſ"", ""K"", ""ͅ"", ""ς"", ""ı"", ""s"", ""k""]
+[/[[:upper:]]/i, /[a-z]/i, /[^[:upper:]]/i, /\w/i, /[s\w]/i, /[a-z&&\w]/i, /s/i, /Μ/i, /\p{Lu}/i, /(?i:s)/, /(?i)(?-i:s)/].each_with_index do |r, i|
+  puts ""#{i}: #{c.map { |x| (x =~ r) ? 1 : 0 }.join}""
+end
+p ""\u{10428}"" =~ /\u{10400}/i, ""\u{10428}"" =~ /[\u{10400}]/i, ""a\u{10428}\u{10400}b"".gsub(/\u{10400}/i, ""-"")
+", @"
+0: 11111011
+1: 01100011
+2: 00000100
+3: 00000011
+4: 01000011
+5: 00000011
+6: 01000010
+7: 10000000
+8: 11111011
+9: 01000010
+10: 00000010
+0
+0
+""a--b""
+");
+        }
+
         public void Regex_BinaryCtype1() {
             TestOutput(@"
 require 'ruby4'
@@ -1161,6 +1191,37 @@ one regexp: [true, false, true, true]
 iso-8859-1: [0, 0]
 utf-8: [0, 0]
 absent /i: [""\xE9"", ""a"", ""\xC9a"", ""\xE9a""]
+");
+        }
+
+        /// <summary>
+        /// MRI keeps a regexp timeout as nanoseconds in a uint64 (double2hrtime) and answers it back in seconds: from
+        /// 2**63 s up it is the largest count, a product of 10**9 too big for a uint64 is 0, and under a nanosecond is no
+        /// timeout (CRuby's TestRegexp#test_s_timeout_corner_cases, #test_timeout_corner_cases).
+        /// </summary>
+        public void Regex_TimeoutNanoseconds1() {
+            TestOutput(@"
+require 'ruby4'
+Regexp.timeout = Float::INFINITY
+p Regexp.timeout
+Regexp.timeout = 1e300
+p Regexp.timeout
+Regexp.timeout = 1.23456789012
+p Regexp.timeout
+Regexp.timeout = 1e-10
+p Regexp.timeout
+Regexp.timeout = 1e11
+p Regexp.timeout
+Regexp.timeout = nil
+p Regexp.new(""a"", timeout: Float::INFINITY).timeout, Regexp.new(""a"", timeout: 2.5).timeout
+", @"
+18446744073.709553
+18446744073.709553
+1.23456789
+nil
+nil
+18446744073.709553
+2.5
 ");
         }
     }

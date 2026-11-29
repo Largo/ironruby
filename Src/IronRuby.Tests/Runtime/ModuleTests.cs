@@ -1022,5 +1022,35 @@ NoMethodError
 NoMethodError
 ");
         }
+
+        /// <summary>
+        /// Module#const_set refuses a name in an ASCII-incompatible encoding, whatever its characters decode to
+        /// (CRuby's TestModule#test_const_set_invalid_name).
+        /// </summary>
+        public void ConstSet_AsciiIncompatibleName1() {
+            TestOutput(@"
+require 'ruby4'
+c = Class.new
+[""utf-16be"", ""utf-16le"", ""utf-32be"", ""utf-32le""].each do |enc|
+  c.const_set(""X\u{3042}"".encode(enc), 1)
+rescue NameError => e
+  p e.class
+end
+p c.const_set(""X\u{3042}"", 2), c.constants == [:""X\u{3042}""]
+begin
+  c.const_set(""foo"", 1)
+rescue NameError => e
+  p e.message
+end
+", @"
+NameError
+NameError
+NameError
+NameError
+2
+true
+""wrong constant name foo""
+");
+        }
     }
 }

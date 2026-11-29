@@ -353,11 +353,43 @@ namespace IronRuby.Builtins {
                     if (InternalMethods.SourceLines.TryGetValue(key, out mriLine)) {
                         line = mriLine;
                     }
+                } else if (rubyInfo.DeclaringModule.Context.Loader.IsIronRubyLibraryFile(file)) {
+                    // A method of a library IronRuby writes in its own Ruby where CRuby writes it in an internal file is
+                    // located where CRuby's is: Pathname's, <internal:pathname_builtin>. One CRuby does not write there
+                    // keeps its own file.
+                    string mriFile;
+                    int mriLine;
+                    string key = MethodReflection.GetInternalMethodKey(rubyInfo.DeclaringModule, rubyInfo.DefinitionName);
+                    if (InternalMethods.SourceFiles.TryGetValue(key, out mriFile) && InternalMethods.SourceLines.TryGetValue(key, out mriLine)) {
+                        file = mriFile;
+                        line = mriLine;
+                    }
                 }
                 return new RubyArray(2) {
                     rubyInfo.DeclaringModule.Context.EncodePath(file),
                     line
                 };
+            }
+
+            // an attribute accessor is located where attr_* was called, but in the prelude or a library file standing in for an
+            // internal one of CRuby's, as a method there is
+            var accessor = info as RubyAttributeAccessorInfo;
+            if (accessor != null && accessor.SourcePath != null && accessor.DeclaringModule != null) {
+                string file = accessor.SourcePath;
+                int line = accessor.SourceLine;
+                bool internalFile = RubyStackTraceBuilder.IsInternalFile(file);
+                if (internalFile || accessor.DeclaringModule.Context.Loader.IsIronRubyLibraryFile(file)) {
+                    string key = MethodReflection.GetInternalMethodKey(accessor.DeclaringModule, name);
+                    string mriFile;
+                    int mriLine;
+                    if (InternalMethods.SourceFiles.TryGetValue(key, out mriFile) && InternalMethods.SourceLines.TryGetValue(key, out mriLine)) {
+                        file = mriFile;
+                        line = mriLine;
+                    } else if (internalFile) {
+                        return null;
+                    }
+                }
+                return new RubyArray(2) { accessor.DeclaringModule.Context.EncodePath(file), line };
             }
 
             // a method define_method made out of a block is located where the block was written

@@ -72,6 +72,10 @@ namespace IronRuby.Builtins {
         // called the wrong group.
         private bool _extended;
 
+        // /i or (?i) is in effect at the point being parsed: a character or class then takes the characters Onigmo's case
+        // folding takes for it that .NET's IgnoreCase does not (see FoldsCase).
+        private bool _ignoreCase;
+
         /// <summary>
         /// A capturing group as a subexpression call or a loop copy needs it: its Ruby body and
         /// the parser state at the start of that body, so that the body can be transformed again
@@ -323,6 +327,7 @@ namespace IronRuby.Builtins {
             _characterClassMode = mode;
             _callDepth = callDepth;
             _extended = parent._extended;
+            _ignoreCase = parent._ignoreCase;
             // a copy is never the top level of the pattern (\K)
             _groupDepth = 1;
         }
@@ -744,6 +749,7 @@ namespace IronRuby.Builtins {
                     var collector = new RegexpTransformer(_rubyPattern);
                     collector._state = _state;
                     collector._extended = (_clrOptions & RegexOptions.IgnorePatternWhitespace) != 0;
+                    collector._ignoreCase = (_clrOptions & RegexOptions.IgnoreCase) != 0;
                     _state.Collecting = true;
                     collector.TransformBody();
                     _state.Collecting = false;
@@ -760,6 +766,7 @@ namespace IronRuby.Builtins {
                 _characterClassMode = CharacterClassMode.Default;
                 _dotAll = (_clrOptions & RegexOptions.Singleline) != 0;
                 _extended = (_clrOptions & RegexOptions.IgnorePatternWhitespace) != 0;
+                _ignoreCase = (_clrOptions & RegexOptions.IgnoreCase) != 0;
                 _groupNameOccurrences.Clear();
                 try {
                     string result = TransformBody();
@@ -939,6 +946,14 @@ namespace IronRuby.Builtins {
                         bool topLevelPosixClass;
                         // Onigmo takes an undecodable byte for a character a class negated at its top ([^l]) matches
                         bool negatedGroup = Peek() == '^';
+                        if (FoldsCase) {
+                            // the class holds what /i folds into its members (ParseCharacterGroupUnion), and nothing else may:
+                            // .NET's IgnoreCase would take U+212A KELVIN SIGN into [\w], which Onigmo does not
+                            _sb.Append("(?-i:");
+                            AppendCharacterSet(ParseCharacterGroup(false, out topLevelPosixClass), true, negatedGroup);
+                            _sb.Append(')');
+                            break;
+                        }
                         AppendCharacterSet(ParseCharacterGroup(false, out topLevelPosixClass), true, negatedGroup);
                         break;
 
@@ -975,6 +990,11 @@ namespace IronRuby.Builtins {
                             // A literal character above U+FFFF is a surrogate pair, and a quantifier
                             // after it applies to the whole of it, not to its trailing half.
                             int low = Read();
+                            int astral = Char.ConvertToUtf32((char)c, (char)low);
+                            if (FoldsCase && CaseFoldGroups.IsSpecial(astral)) {
+                                AppendCharacterSet(CharacterSet.MakeCharacter(astral, null).WithCaseFolds(), true, false);
+                                break;
+                            }
                             bool group = IsQuantifierNext();
                             if (group) {
                                 _sb.Append("(?:");
@@ -990,11 +1010,40 @@ namespace IronRuby.Builtins {
                             AppendUnfoldedLatin1Letter(c);
                             break;
                         }
+                        if (FoldsCase && CaseFoldGroups.IsSpecial(c)) {
+                            AppendCharacterSet(CharacterSet.MakeCharacter(c, Escape(c)).WithCaseFolds(), true, false);
+                            break;
+                        }
                         Append((char)c);
                         break;
                 }
             }
         }
+
+        /// <summary>
+        /// Whether a character or class takes, besides itself, the characters Onigmo's case folding takes for it that .NET's
+        /// IgnoreCase does not (CaseFoldGroups): /s/i matches U+017F LONG S, /[[:upper:]]/i U+00B5 MICRO SIGN, /\u{10400}/i
+        /// U+10428. Unicode subjects only: ASCII-8BIT and ISO-8859-1 fold their own way.
+        /// </summary>
+        private bool FoldsCase {
+            get { return _ignoreCase && !_state.AsciiCtype && !_state.Latin1Ctype; }
+        }
+
+        /// <summary>
+        /// \w \d \s \h and their negations: Onigmo does not fold them under /i, a set of ASCII characters that it is in the
+        /// default mode - /\w/i does not match U+017F LONG S, nor [s\w]/i U+212A KELVIN SIGN, where /[a-z]/i matches both.
+        /// </summary>
+        private static bool IsCtypeEscape(int escape) {
+            switch (escape) {
+                case 'w': case 'W': case 'd': case 'D': case 's': case 'S': case 'h': case 'H':
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        // Whether the member ParseCharacter has just read folds under /i (see ParseCharacterGroupUnion).
+        private bool _memberFolds;
 
         private bool IsQuantifierNext() {
             int next = Peek();
@@ -1417,6 +1466,7 @@ namespace IronRuby.Builtins {
             var savedMode = _characterClassMode;
             var savedDotAll = _dotAll;
             var savedExtended = _extended;
+            var savedIgnoreCase = _ignoreCase;
             int bodyStart = _index;
             GroupDefinition definition = null;
             bool hasLevelGroup = false;
@@ -1446,6 +1496,7 @@ namespace IronRuby.Builtins {
             _characterClassMode = savedMode;
             _dotAll = savedDotAll;
             _extended = savedExtended;
+            _ignoreCase = savedIgnoreCase;
             if (groupNumber >= 0) {
                 CloseGroup("#" + groupNumber);
                 if (groupName != null) {
@@ -1483,6 +1534,7 @@ namespace IronRuby.Builtins {
             var mode = _characterClassMode;
             var dotAll = _dotAll;
             var extended = _extended;
+            var ignoreCase = _ignoreCase;
             bool isScoped = false;
             bool negative = false;
 
@@ -1498,6 +1550,8 @@ namespace IronRuby.Builtins {
                     flags.Append((char)c);
                     if (c == 'x') {
                         extended = !negative;
+                    } else if (c == 'i') {
+                        ignoreCase = !negative;
                     }
                 } else if (c == 'a') {
                     mode = CharacterClassMode.Ascii;
@@ -1528,6 +1582,7 @@ namespace IronRuby.Builtins {
                 _characterClassMode = mode;
                 _dotAll = dotAll;
                 _extended = extended;
+                _ignoreCase = ignoreCase;
                 if (options.Length != 0) {
                     _sb.Append("(?").Append(options).Append(')');
                 }
@@ -1538,15 +1593,18 @@ namespace IronRuby.Builtins {
             var savedMode = _characterClassMode;
             var savedDotAll = _dotAll;
             var savedExtended = _extended;
+            var savedIgnoreCase = _ignoreCase;
             _characterClassMode = mode;
             _dotAll = dotAll;
             _extended = extended;
+            _ignoreCase = ignoreCase;
             _groupDepth++;
             Parse(true);
             _groupDepth--;
             _characterClassMode = savedMode;
             _dotAll = savedDotAll;
             _extended = savedExtended;
+            _ignoreCase = savedIgnoreCase;
             _sb.Append(')');
         }
 
@@ -1778,6 +1836,17 @@ namespace IronRuby.Builtins {
                         // (U+00B2 U+00B3 U+00B9 U+00BC-U+00BE) as word characters.
                         var latin1Word = CharacterSet.MakeSet(_latin1WordQuirk, null);
                         set = (escape == 'w') ? set.Union(latin1Word) : set.Subtract(latin1Word);
+                    }
+                    if (FoldsCase) {
+                        // what /i folds into a character (\x41) or a property (\p{Lu}), and nothing into a ctype (\w, see
+                        // IsCtypeEscape), matched case-sensitively, as a class is
+                        if (!IsCtypeEscape(escape)) {
+                            set = set.WithCaseFolds(true);
+                        }
+                        _sb.Append("(?-i:");
+                        AppendCharacterSet(set, false, escape == 'S' || escape == 'D' || escape == 'W' || escape == 'H');
+                        _sb.Append(')');
+                        break;
                     }
                     // \S \D \W \H match an undecodable byte in Onigmo, as a negated class does
                     AppendCharacterSet(set, false, escape == 'S' || escape == 'D' || escape == 'W' || escape == 'H');
@@ -2506,6 +2575,9 @@ namespace IronRuby.Builtins {
         private void AppendUnicodeCodePoint(StringBuilder/*!*/ builder, int codepoint) {
             if (codepoint >= 0xd800 && codepoint <= 0xdfff || codepoint > 0x10ffff) {
                 throw MakeError("invalid Unicode range");
+            } else if (ReferenceEquals(builder, _sb) && FoldsCase && CaseFoldGroups.IsSpecial(codepoint)) {
+                // /\u039C/i matches U+00B5 too, as the character itself would (see FoldsCase)
+                AppendCharacterSet(MakeCodePointSet(codepoint).WithCaseFolds(), true, false);
             } else if (codepoint < 0x10000) {
                 AppendEscaped(builder, codepoint);
             } else {
@@ -2589,6 +2661,36 @@ namespace IronRuby.Builtins {
             /// <summary>An Onigmo character property (see UnicodeProperties), or its complement.</summary>
             internal static CharacterSet/*!*/ MakeProperty(int table, bool positive) {
                 return new CharacterSet(UnicodeProperties.GetRanges(table), !positive, null, -1, table);
+            }
+
+            /// <summary>
+            /// The set with the characters Onigmo's /i takes for its members: all of them if <paramref name="full"/>, for a set
+            /// emitted case-sensitively, else those .NET's IgnoreCase does not (see FoldsCase).
+            /// </summary>
+            internal CharacterSet/*!*/ WithCaseFolds(bool full = false) {
+                if (_table >= 0) {
+                    // a property (\p{L}, [[:upper:]]): large, so folded and rendered once per table
+                    int key = (_table * 2 + (_negated ? 1 : 0)) * 2 + (full ? 1 : 0);
+                    lock (_foldedProperties) {
+                        CharacterSet cached;
+                        if (_foldedProperties.TryGetValue(key, out cached)) {
+                            return cached;
+                        }
+                    }
+                    var folded = Fold(full);
+                    lock (_foldedProperties) {
+                        _foldedProperties[key] = folded;
+                    }
+                    return folded;
+                }
+                return Fold(full);
+            }
+
+            private static readonly Dictionary<int, CharacterSet> _foldedProperties = new Dictionary<int, CharacterSet>();
+
+            private CharacterSet/*!*/ Fold(bool full) {
+                int[] closed = CaseFoldGroups.Close(_ranges, full);
+                return ReferenceEquals(closed, _ranges) ? this : new CharacterSet(closed, _negated);
             }
 
             /// <summary>The members in U+0000-U+00FF, the characters a BINARY subject is made of.</summary>
@@ -3002,6 +3104,9 @@ namespace IronRuby.Builtins {
         //
         private CharacterSet ParseCharacterGroupUnion() {
             CharacterSet result = CharacterSet.Empty;
+            // Under /i each member takes the characters Onigmo folds into it, as it is added (FoldsCase): an intersection
+            // then works on the folded operands, and a member that does not fold - \w, a nested class, which folded its own
+            // members, a POSIX class of (?a) - takes nothing ([s\w]/i matches U+017F, which folds to s, but not U+212A).
 
             // \u{1 2 3} produces multiple characters, the first and the last might be range bounds:
             IEnumerator<int> codepoints = null;
@@ -3061,12 +3166,16 @@ namespace IronRuby.Builtins {
                         set.Text + "-" + rangeEnd.Text);
                 }
 
+                if (_memberFolds && FoldsCase) {
+                    set = set.WithCaseFolds(true);
+                }
                 result = result.Union(set);
             }
             return result;
         }
 
         private CharacterSet ParseCharacter(ref IEnumerator<int> codepoints, out bool mayStartRange) {
+            _memberFolds = true;
             if (codepoints != null) {
                 mayStartRange = true;
                 int current = codepoints.Current;
@@ -3118,6 +3227,7 @@ namespace IronRuby.Builtins {
                         return MakeCodePointSet(codepoint);
                     } else {
                         mayStartRange = true;
+                        _memberFolds = !IsCtypeEscape(escape);
                         return ParseCharacterEscape(escape);
                     }
 
@@ -3129,6 +3239,8 @@ namespace IronRuby.Builtins {
                     bool posixClass;
                     var group = ParseCharacterGroup(true, out posixClass);
                     mayStartRange = posixClass;
+                    // a POSIX class folds as a property does, but in (?a), where it is ASCII; a nested class folded its own
+                    _memberFolds = posixClass && _characterClassMode != CharacterClassMode.Ascii;
                     return group;
                 }
 

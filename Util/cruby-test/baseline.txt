@@ -14,7 +14,7 @@ test_bignum                         73 tests     1 failures     2 errors    0 sk
 test_box                            65 tests     5 failures    22 errors   31 skips
 test_call                           65 tests     2 failures     0 errors    0 skips
 test_case                            6 tests     0 failures     0 errors    0 skips
-test_class                          62 tests     2 failures     1 errors    0 skips
+test_class                          62 tests     3 failures     1 errors    0 skips
 test_clone                           7 tests     0 failures     0 errors    0 skips
 test_comparable                     11 tests     0 failures     0 errors    0 skips
 test_compile_prism                 182 tests     1 failures   179 errors    0 skips
@@ -74,7 +74,7 @@ test_metaclass                       1 tests     0 failures     0 errors    0 sk
 test_method                         99 tests     5 failures     0 errors    0 skips
 test_method_cache                    4 tests     0 failures     0 errors    0 skips
 test_mixed_unicode_escapes           1 tests     1 failures     0 errors    0 skips
-test_module                        195 tests     6 failures     8 errors    0 skips
+test_module                        195 tests     5 failures     8 errors    0 skips
 test_name_error                     11 tests     0 failures     0 errors    0 skips
 test_nomethod_error                 10 tests     0 failures     0 errors    0 skips
 test_not                             2 tests     0 failures     0 errors    0 skips
@@ -83,13 +83,13 @@ test_object                         67 tests     4 failures     0 errors    0 sk
 test_object_id                     132 tests     0 failures     0 errors    0 skips
 test_objectspace                    37 tests    10 failures     8 errors    0 skips
 test_optimization                   90 tests    47 failures    23 errors    0 skips
-test_pack                           56 tests     2 failures     0 errors    0 skips
+test_pack                           56 tests     1 failures     0 errors    0 skips
 test_parse                         107 tests    16 failures     1 errors    0 skips
 test_path                            6 tests     0 failures     0 errors    0 skips
 test_pattern_matching               30 tests     0 failures     0 errors    0 skips
 test_pipe                           12 tests     0 failures     2 errors    0 skips
 test_primitive                      25 tests     0 failures     0 errors    0 skips
-test_proc                          120 tests     3 failures     1 errors    0 skips
+test_proc                          120 tests     2 failures     1 errors    0 skips
 test_process                       141 tests    25 failures    18 errors    1 skips
 test_ractor                         19 tests    10 failures     0 errors    0 skips
 test_rand                           41 tests     0 failures     0 errors    0 skips
@@ -99,7 +99,7 @@ test_rational                       52 tests     0 failures     0 errors    0 sk
 test_rational2                       1 tests     0 failures     0 errors    0 skips
 test_readpartial                     4 tests     1 failures     0 errors    0 skips
 test_refinement                    122 tests     6 failures     2 errors    0 skips
-test_regexp                        167 tests    32 failures     8 errors    0 skips
+test_regexp                        167 tests    29 failures     8 errors    0 skips
 test_require                        52 tests     9 failures    10 errors    0 skips
 test_require_lib                    39 tests     0 failures     2 errors    0 skips
 test_rubyoptions                    68 tests    51 failures     1 errors    0 skips
@@ -142,4 +142,4 @@ test_yjit_exit_locations             0 tests     0 failures     0 errors    0 sk
 test_zjit                            0 tests     0 failures     0 errors    0 skips
 
 142 files: 66 clean, 75 with failures, 1 without a summary
-10369 tests, 2555808 assertions, 502 failures, 3138 errors, 69 skips; 6660 passing
+10369 tests, 2552101 assertions, 497 failures, 3138 errors, 69 skips; 6665 passing

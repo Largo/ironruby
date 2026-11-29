@@ -4413,6 +4413,26 @@ namespace IronRuby.Runtime {
             return TryGetCurrentSourceLocation(false, out path, out line);
         }
 
+        /// <summary>
+        /// The file and line of the innermost Ruby frame, read from the interpreted frames and the compiled frames' records:
+        /// for a library method, where the Ruby code that called it is - precompiled startup-library code included, which
+        /// RubyUtils.TryGetCallerSourceLocation does not answer for.
+        /// </summary>
+        public bool TryGetCallerSourceLocation(out string path, out int line) {
+            // The core prelude's frames are left out of a backtrace, so while it loads the innermost frame is the require
+            // of it (gem_prelude.rb), which is not where its code is; a library file it loads (pathname_builtin.rb) has
+            // frames of its own, which are.
+            if (Loader.IsLoadingCorePrelude) {
+                if (TryGetCurrentSourceLocation(true, out path, out line) && Loader.IsIronRubyLibraryFile(path)) {
+                    return true;
+                }
+                path = null;
+                line = 0;
+                return false;
+            }
+            return TryGetCurrentSourceLocation(true, out path, out line);
+        }
+
         /// <param name="fromFrameRecords">
         /// Read the frames from the interpreted frames and the compiled frames' records (<see cref="RubyExceptionData.GetRecordedFrames"/>)
         /// instead of a CLR stack walk. They have every Ruby frame that can be the innermost one with a scope - the frame of
