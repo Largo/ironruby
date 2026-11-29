@@ -1368,6 +1368,18 @@ namespace IronRuby.Runtime.Jit {
             return result;
         }
 
+        /// <summary>
+        /// The block of a call whose typed body returned, for a method that never uses its block (JitStub: the body ignored it):
+        /// a literal one is marked as the generic body's light frame would have left it (Proc.MarkIgnored), so that the caller
+        /// may make it again and park its scope with it (perf/ignoredblock). Without this the literal stayed a plain block nothing
+        /// had converted, which StageParkedProc cannot tell from one a callee kept: `nb { }' never parked.
+        /// </summary>
+        public static void IgnoredBlock(Proc block) {
+            if (block != null && block.Kind == ProcKind.Block) {
+                block.MarkIgnored();
+            }
+        }
+
         internal static MethodInfo/*!*/ M(string/*!*/ name) {
             return typeof(JitRuntime).GetMethod(name, BindingFlags.Public | BindingFlags.Static);
         }
