@@ -1058,6 +1058,7 @@ namespace IronRuby.Tests {
                 Process_SpawnRedirectOpenFailure1,
                 Globals_ProgramNameFrozen1,
                 Process_ClockGetresHertz1,
+                Process_StatusMarshal1,
                 IoConsole_WinsizeOffTerminal1,
                 Ripper_Filter1,
                 Require_ExtensionByLibraryName1,

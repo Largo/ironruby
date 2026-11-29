@@ -331,10 +331,31 @@ namespace IronRuby.Builtins {
         [RubyClass("Status")]
         [HideMethod("new", IsStatic = true)]
         public sealed class Status {
-            private readonly int _pid;
-            private readonly int _status;
+            // set once, by the constructor or by Marshal.load (MRI's process_status_load)
+            private int _pid;
+            private int _status;
+
+            /// <summary>
+            /// Process::Status.allocate: pid 0, which MRI's pst_inspect calls uninitialized.
+            /// </summary>
+            public Status() {
+            }
 
             internal Status(int pid, int status) {
+                _pid = pid;
+                _status = status;
+            }
+
+            /// <summary>The raw wait status, as MRI's process_status_dump writes it.</summary>
+            internal int RawStatus {
+                get { return _status; }
+            }
+
+            internal int ProcessId {
+                get { return _pid; }
+            }
+
+            internal void InitializeLoaded(int pid, int status) {
                 _pid = pid;
                 _status = status;
             }
@@ -450,6 +471,10 @@ namespace IronRuby.Builtins {
 
             [RubyMethod("inspect")]
             public static MutableString/*!*/ Inspect(Status/*!*/ self) {
+                if (self._pid == 0) {
+                    // Process::Status.allocate, or a dump of one (pst_inspect)
+                    return MutableString.Create("#<Process::Status: uninitialized>", RubyEncoding.Binary);
+                }
                 // BINARY, as rb_sprintf makes it in MRI's pst_inspect
                 return MutableString.Create(String.Format(CultureInfo.InvariantCulture, "#<Process::Status: pid {0} {1}>",
                     self._pid, Describe(self)), RubyEncoding.Binary);

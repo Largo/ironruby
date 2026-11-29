@@ -10516,5 +10516,47 @@ Float
 #<ArgumentError: unexpected unit: hertz>
 ");
         }
+
+        /// <summary>
+        /// A Process::Status marshals as MRI's rb_marshal_define_compat has it: an 'o' record holding the wait status and the pid
+        /// (process_status_dump), loaded back into an equal Status; one from Process::Status.allocate has neither and inspects as
+        /// uninitialized (CRuby's TestProcess#test_status, #test_status_kill and #test_pst_inspect).
+        /// </summary>
+        public void Process_StatusMarshal1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+system(""exit 3"")
+s = $?
+d = Marshal.dump(s)
+p d.sub(/pidi.*\z/m, ""pid..."")
+t = Marshal.load(d)
+p t == s, t.equal?(s), t.exitstatus, t.pid == s.pid, t.class
+system(""sh"", ""-c"", ""kill -9 $$"")
+k = Marshal.load(Marshal.dump($?))
+p [k.signaled?, k.termsig, k.exited?, k == $?]
+a = Process::Status.allocate
+p a.inspect, a.to_s, a.pid, a.exitstatus
+p Marshal.dump(a), Marshal.load(Marshal.dump(a)).inspect
+p Marshal.load(Marshal.dump([s, s])).then { |x, y| x.equal?(y) }
+", @"
+""\x04\bo:\x14Process::Status\a:\vstatusi\x02\x00\x03:\bpid...""
+true
+false
+3
+true
+Process::Status
+[true, 9, false, true]
+""#<Process::Status: uninitialized>""
+""pid 0 exit 0""
+0
+0
+""\x04\bo:\x14Process::Status\x00""
+""#<Process::Status: uninitialized>""
+true
+");
+        }
     }
 }
