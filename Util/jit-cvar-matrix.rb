@@ -99,6 +99,37 @@ CVOver.class_variable_set(:@@v, :base)
 t("overtaken, read")                     { ov.sub_v }
 t("overtaken, write")                    { ov.set_v(1); ov.sub_v }
 
+# the module a hot site found the variable in, then a change above it (JitRuntime.ClassVariableSite keeps the module)
+module CVIncM; @@w = :mixin; end
+module CVPreM; @@u = :prepended; end
+class CVKeep
+  @@w = :keep
+  @@u = :keep
+  @@z = 0
+  def w = @@w
+  def u = @@u
+  def z = @@z
+  def set_z(x) = @@z = x
+end
+class CVKeepSub < CVKeep
+  def sub_w = @@w
+end
+k = CVKeep.new
+ks = CVKeepSub.new
+t("kept, read and subclass read")        { warm { [k.w, ks.sub_w] } }
+class CVKeepTop; @@w = :top; end
+t("an unrelated class gains it")         { [k.w, ks.sub_w] }
+CVKeep.include(CVIncM)
+t("include brings it above, read")       { k.w }
+t("include brings it above, subclass")   { ks.sub_w }
+t("include brings it above, write")      { CVKeep.class_variable_get(:@@w) rescue $!.class }
+t("kept, before prepend")                { warm { k.u } }
+CVKeep.prepend(CVPreM)
+t("prepend: the class is the front")         { k.u }
+t("written from threads")                { warm { |i| k.set_z(i) }; 4.times.map { |j| Thread.new { 1000.times { |i| k.set_z(j * 1000 + i) } } }.each(&:join); k.z.is_a?(Integer) }
+CVKeep.class_variable_set(:@@z, 99)
+t("class_variable_set, then hot read")   { k.z }
+
 # the walk is MRI's chain: a class or module before the modules prepended to it, so it is the "front" of an overtaken
 # variable (RubyModule.TryResolveClassVariableNoRaise)
 module CVOrdP1; @@a = :p1; end

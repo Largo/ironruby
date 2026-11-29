@@ -290,6 +290,18 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
+        /// Moves when a class variable is added to or removed from any module, a module's table is copied, or a mixin
+        /// changes the ancestors a lookup goes through: what a class variable name resolves to (the module that has it)
+        /// can only change with it. The method JIT's class variable sites keep the module they found under it
+        /// (JitRuntime.ClassVariableSite); the value is read from that module on every access.
+        /// </summary>
+        public int ClassVariableVersion = 1;
+
+        internal void ClassVariablesChanged() {
+            System.Threading.Interlocked.Increment(ref ClassVariableVersion);
+        }
+
+        /// <summary>
         /// An existing constant was assigned again or removed: the one change to constants that a running
         /// compiled loop which folded the constant must see at its next iteration, as CRuby's next read does.
         /// A new constant, a mixin, an autoload starting or ending move ConstantAccessVersion only

@@ -935,6 +935,7 @@ namespace IronRuby.Builtins {
             } else {
                 _classVariables = null;
             }
+            _context.ClassVariablesChanged();
             _mixins = ArrayUtils.Copy(module._mixins);
             _prepends = ArrayUtils.Copy(module._prepends);
             _inheritedLookups = null;
@@ -1824,6 +1825,8 @@ namespace IronRuby.Builtins {
         /// keyed on the lookups' paths, a constant of that name anywhere else (rminor's epoch move fired for those) does not.
         /// </summary>
         private void MixinsChangedConstantsNoLock() {
+            // the ancestors a class variable is looked up through moved as well
+            _context.ClassVariablesChanged();
             if (_foldedConstantNames != null && (BringsFoldedConstantNoLock(_prepends) || BringsFoldedConstantNoLock(_mixins))) {
                 _context.ConstantReassigned();
             } else {
@@ -3840,9 +3843,13 @@ namespace IronRuby.Builtins {
 
             Mutate();
             var table = _classVariables;
+            bool added;
             lock (table) {
+                added = !table.ContainsKey(name);
                 table[name] = value;
             }
+            // after the variable is in: a site that sees the new version finds it
+            if (added) { _context.ClassVariablesChanged(); }
         }
 
         public bool TryGetClassVariable(string/*!*/ name, out object value) {
@@ -3861,9 +3868,12 @@ namespace IronRuby.Builtins {
             if (table == null) {
                 return false;
             }
+            bool removed;
             lock (table) {
-                return table.Remove(name);
+                removed = table.Remove(name);
             }
+            if (removed) { _context.ClassVariablesChanged(); }
+            return removed;
         }
 
         public RubyModule TryResolveClassVariable(string/*!*/ name, out object value) {

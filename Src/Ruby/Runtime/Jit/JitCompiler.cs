@@ -1578,14 +1578,15 @@ namespace IronRuby.Runtime.Jit {
 
         /// <summary>
         /// `@@x': read where the generic body reads it (JitRuntime.ClassVariableRead), from the module ClassVariableOwner fixes when
-        /// the body is compiled - a body belongs to one definition of the method, in one scope. The variable's place is found on
-        /// every read, under the class hierarchy lock, as the generic body's; one undefined or overtaken deopts.
+        /// the body is compiled - a body belongs to one definition of the method, in one scope. The variable's place is found as the
+        /// generic body finds it, under the class hierarchy lock, and kept by the site until a class variable or a mixin changes
+        /// anywhere (JitRuntime.ClassVariableSite); one undefined or overtaken deopts.
         /// </summary>
         private MSA.Expression/*!*/ EmitClassVariableRead(ClassVariable/*!*/ node, out JT type) {
             var owner = ClassVariableOwner();
             _canDeopt = true;
             type = JT.Obj;
-            return Ast.Call(JitRuntime.M("ClassVariableRead"), Ast.Constant(owner, typeof(RubyModule)), Ast.Constant(node.Name));
+            return Ast.Call(JitRuntime.M("ClassVariableRead"), Ast.Constant(new JitRuntime.ClassVariableSite(owner, node.Name)));
         }
 
         /// <summary>
@@ -1599,7 +1600,7 @@ namespace IronRuby.Runtime.Jit {
             if (vt == JT.None || vt == JT.Never) { throw Bail("class variable assignment of a value that jumps away"); }
             var temp = Ast.Variable(ClrType(vt), "#cvar");
             _canDeopt = true;
-            var store = Ast.Call(JitRuntime.M("ClassVariableWrite"), Ast.Constant(owner, typeof(RubyModule)), Ast.Constant(node.Name), BoxForStore(temp, vt));
+            var store = Ast.Call(JitRuntime.M("ClassVariableWrite"), Ast.Constant(new JitRuntime.ClassVariableSite(owner, node.Name)), BoxForStore(temp, vt));
             _pure = false;
             _effectNotOnSelf = true;
             type = vt;

@@ -2043,6 +2043,33 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/jitcvarcache (2026-11-29, timed, not gated) - the method JIT's class variable sites keep the module they found
+  the variable in** (switch `IR_JIT_CVAR_CACHE`). Built on perf/jitcvar f89b479. No census change: it makes the
+  accesses jitcvar compiled cheaper, which the ledger entry below named as the next step.
+  - **What.** `RubyContext.ClassVariableVersion` moves when a class variable is added to or removed from any module, a
+    module's table is copied (initialize_copy), or a mixin changes the ancestors (include, prepend, extend: where
+    `MixinsChangedConstantsNoLock` already runs). `JitRuntime.ClassVariableSite` keeps the module a lookup found, with
+    the version read before the lookup; while the version holds, an access reads or writes that module's table and
+    skips the hierarchy lock and the ancestor walk. The value is never kept. The pair is one object replaced whole, so
+    threads share a site safely. Frozen, dummy-singleton and Ractor checks stay on every access.
+  - **Found on the way, fixed as its own commit:** the lookup walked `#ancestors` order, so a variable in a class and in
+    a module prepended to it said "@@a of P1 is overtaken by A1" where CRuby 4.0 says "@@a of A1 is overtaken by P1".
+    CRuby's CVAR_LOOKUP walks the superclass chain (the class, its prepends' iclasses, its origin skipped, its
+    mixins); `TryResolveClassVariableNoRaise` now does the same, including an included module ahead of its own
+    prepends. The interpreter and class_variable_get/set share it.
+  - **Census:** 0 methods changed. **app-shapes, traced:** unchanged (specialized 131, declined 28).
+  - **Clock** (ab.rb -r 9, `Util/bench/cvar-shapes.rb`, ns, cache off -> on; CRuby about 45): a read 103.2 -> 69.1
+    (0.67), a subclass's read 106.7 -> 68.3 (0.64), a write 134.1 -> 80.7 (0.60). An earlier run gave 0.56/0.57/0.52.
+    What is left is the table's lock and the Ractor and frozen checks.
+  - **Checks.** `Util/jit-cvar-matrix.rb` grows to 40 rows: a hot site, then an unrelated class gaining the name,
+    include and prepend bringing it above (RuntimeError, from the read, the subclass's read and class_variable_get),
+    writes from four threads, class_variable_set then a hot read; and the prepend order (a class's prepend, a
+    superclass's, an included module's, two prepends, only the prepend has it, written where found). It prints CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls,
+    IR_LIGHT_FRAMES=0 and the cache off; f89b479 differs on the five prepend-order rows only. jit, jit-calls,
+    jit-const, jit-defined and hot-shapes in the same five modes: CRuby's output on both builds (30 runs with jit-cvar).
+    ruby/spec language/class_variable, core/module class_variable_get, _set, _defined, class_variables,
+    remove_class_variable, prepend and include: no failures on either build. IronRuby.Tests (Debug), all 1,441: PASSED.
+
 - **perf/jitcvar (2026-11-29, census and timed, not gated) - `@@x` and `@@x = v` in the method JIT's typed body** (the
   census's ClassVariable: 44 methods refused by it alone, 197 rows naming it; switch `IR_JIT_CLASS_VARIABLES`). Built
   on perf/jitsymeq ce6bb18.
