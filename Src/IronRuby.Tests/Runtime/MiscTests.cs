@@ -10164,5 +10164,27 @@ NoMethodError
 ""undefined method 'warn' for module Warning""
 ");
         }
+
+        /// <summary>
+        /// Warning[], Warning[]= and Warning.categories are singleton methods only: #warn is the one instance method,
+        /// for a module that extends Warning to override.
+        /// </summary>
+        public void Warning_InstanceMethods1() {
+            TestOutput(@"
+require 'ruby4'
+p Warning.instance_methods(false), Warning.singleton_methods.sort
+o = Object.new.extend(Warning)
+p o.respond_to?(:warn), o.respond_to?(:categories), o.respond_to?(:[])
+p [true, false].include?(Warning[:deprecated]), Warning.categories.include?(:experimental)
+", @"
+[:warn]
+[:[], :[]=, :categories, :warn]
+true
+false
+false
+true
+true
+");
+        }
     }
 }
