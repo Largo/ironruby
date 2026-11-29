@@ -9560,13 +9560,22 @@ module Process
   end
 
   def self.groups=(list)
-    gids = list.to_ary.map { |gid| __group_id__(gid) }
+    list = list.to_ary
+    # proc_setgroups checks the count before it looks at a single group
+    if list.size > maxgroups
+      ::Kernel.raise(::ArgumentError, "too many groups, #{maxgroups} max")
+    end
+    gids = list.map { |gid| __group_id__(gid) }
     __check__(__setgroups__(gids))
     list
   end
 
   def self.initgroups(user, group)
-    __check__(__initgroups__(user.to_s, __group_id__(group)))
+    # the user name is StringValueCStr's: a String (or #to_str), without a NUL
+    name = ::String.try_convert(user)
+    ::Kernel.raise(::TypeError, "no implicit conversion of #{user.nil? ? "nil" : user.class} into String") unless name
+    ::Kernel.raise(::ArgumentError, "string contains null byte") if name.include?("\0")
+    __check__(__initgroups__(name, __group_id__(group)))
     groups
   end
 

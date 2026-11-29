@@ -10406,5 +10406,31 @@ Float
 Float
 ");
         }
+
+        /// <summary>
+        /// Process.groups= refuses more groups than Process.maxgroups before it looks at one, and Process.initgroups takes the
+        /// user name as StringValueCStr does: a String without a NUL (MRI's proc_setgroups and proc_initgroups; CRuby's
+        /// TestProcess#test_maxgroups and #test_initgroups).
+        /// </summary>
+        public void Process_GroupsArgumentChecks1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+def t; yield; rescue ArgumentError, TypeError => e; p [e.class, e.message]; end
+t { Process.initgroups(""\0"", 0) }
+t { Process.initgroups(:root, 0) }
+t { Process.initgroups(nil, 0) }
+t { Process.groups = [0] * (Process.maxgroups + 1) }
+t { Process.groups = [""no such group""] * (Process.maxgroups + 1) }
+", @"
+[ArgumentError, ""string contains null byte""]
+[TypeError, ""no implicit conversion of Symbol into String""]
+[TypeError, ""no implicit conversion of nil into String""]
+[ArgumentError, ""too many groups, 65536 max""]
+[ArgumentError, ""too many groups, 65536 max""]
+");
+        }
     }
 }
