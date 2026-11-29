@@ -91,25 +91,27 @@ ARGF_CLASS = Class.new do
     self
   end
 
+  # These four work on the current file, opening the first one - or the next, when the current
+  # one has been read to its end - as MRI's next_argv does before each of them.
   def rewind
-    raise ArgumentError, "no stream to rewind" if @__current__.nil? || @__current__.closed?
+    raise ArgumentError, "no stream to rewind" unless prepare_current
     @__lineno__ -= @__current__.lineno
     @__current__.rewind
   end
 
   def pos
-    raise ArgumentError, "no stream to tell" if @__current__.nil? || @__current__.closed?
+    raise ArgumentError, "no stream to tell" unless prepare_current
     @__current__.pos
   end
   alias_method :tell, :pos
 
   def pos=(position)
-    raise ArgumentError, "no stream to tell" if @__current__.nil? || @__current__.closed?
+    raise ArgumentError, "no stream to set position" unless prepare_current
     @__current__.pos = position
   end
 
   def seek(amount, whence = IO::SEEK_SET)
-    raise ArgumentError, "no stream to seek" if @__current__.nil? || @__current__.closed?
+    raise ArgumentError, "no stream to seek" unless prepare_current
     @__current__.seek(amount, whence)
   end
 

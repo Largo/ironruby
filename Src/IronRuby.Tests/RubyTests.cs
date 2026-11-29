@@ -1062,6 +1062,7 @@ namespace IronRuby.Tests {
                 Process_SpawnShellAssignment1,
                 Process_UidGidReExchangeable1,
                 Module_ConstGetPathConstMissing1,
+                Argf_SeekOpensNextFile1,
                 IoConsole_WinsizeOffTerminal1,
                 Ripper_Filter1,
                 Require_ExtensionByLibraryName1,

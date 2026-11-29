@@ -10643,5 +10643,59 @@ true
 #<NameError: uninitialized constant Foo>
 ");
         }
+
+        /// <summary>
+        /// ARGF#seek, #pos, #pos= and #rewind open the first file, or the next one when the current file has been read to its
+        /// end, before they act on it, as MRI's next_argv does, and say there is no stream once every file is read (CRuby's
+        /// TestArgf#test_seek, #test_set_pos, #test_rewind and #test_tell).
+        /// </summary>
+        public void Argf_SeekOpensNextFile1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  files = [%w[1 2], %w[3 4], %w[5 6]].each_with_index.map do |lines, i|
+    File.join(d, ""f#{i}"").tap { |f| File.write(f, lines.map { |l| ""#{l}\n"" }.join) }
+  end
+  a = ARGF.class.new(*files)
+  a.seek(4)
+  p a.gets
+  a.seek(0, IO::SEEK_END)
+  p a.gets
+  a.seek(4)
+  p a.gets
+  begin
+    a.seek(0)
+  rescue ArgumentError => e
+    p e.message
+  end
+  b = ARGF.class.new(*files)
+  b.pos = 4
+  p b.gets, b.tell
+  b.rewind
+  p b.gets
+  c = ARGF.class.new(*files)
+  p c.pos
+  c.read
+  [-> { c.pos }, -> { c.pos = 1 }, -> { c.rewind }].each do |f|
+    f.call
+  rescue ArgumentError => e
+    p e.message
+  end
+end
+", @"
+""3\n""
+""5\n""
+nil
+""no stream to seek""
+""3\n""
+2
+""3\n""
+0
+""no stream to tell""
+""no stream to set position""
+""no stream to rewind""
+");
+        }
     }
 }
