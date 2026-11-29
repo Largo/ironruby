@@ -10200,5 +10200,32 @@ true
 #<Encoding:US-ASCII>
 ");
         }
+
+        /// <summary>
+        /// Marshal.load's proc does not see an object an 'I' record wraps until its instance variables are read (MRI's
+        /// partial_objects): a string whose @v is itself is not frozen by :freeze.to_proc before @v is set
+        /// (CRuby's TestMarshal::TestMarshalFreezeProc#test_string_subclass_cycle).
+        /// </summary>
+        public void Marshal_ProcPartialObject1() {
+            TestOutput(@"
+class MyString < String
+  def initialize(v, *args)
+    super(*args)
+    @v = v
+  end
+end
+str = MyString.new(10, ""b"")
+str.instance_eval { @v = str }
+o = Marshal.load(Marshal.dump(str), :freeze.to_proc)
+p o.frozen?, o.instance_eval { @v }.equal?(o)
+log = []
+Marshal.load(Marshal.dump(str), ->(x) { log << x.class; x })
+p log
+", @"
+true
+true
+[TrueClass, MyString]
+");
+        }
     }
 }

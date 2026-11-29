@@ -2266,7 +2266,14 @@ namespace IronRuby.Builtins {
                         SetIVar(obj, ivar.Key, ivar.Value);
                     }
                 } else {
+                    // MRI's partial_objects: what an 'I' record wraps is not finished until its instance
+                    // variables are read, so a reference to it among them - a string whose @v is itself -
+                    // is not handed to the proc, which would freeze it before they are set.
+                    bool wasFinished = objectRef >= 0 && _finished.Remove(objectRef);
                     ReadIVars(obj);
+                    if (wasFinished) {
+                        _finished.Add(objectRef);
+                    }
                 }
                 return obj;
             }
