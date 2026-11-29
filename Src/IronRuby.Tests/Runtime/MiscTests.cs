@@ -10777,5 +10777,157 @@ end
 ""1\n""
 ");
         }
+
+        /// <summary>
+        /// A constant written under a shareable_constant_value magic comment takes its value as MRI's
+        /// pm_compile_shareable_constant_value builds it: experimental_everything makes it shareable, experimental_copy a shareable
+        /// copy, and literal deep-freezes literals and raises Ractor::IsolationError naming the constant for any other value that is
+        /// not shareable (CRuby's TestParse#test_shareable_constant_value_*).
+        /// </summary>
+        public void Compiler_ShareableConstantValue1() {
+            TestOutput(@"
+require 'ruby4'
+# shareable_constant_value: experimental_everything
+A = [[1]]
+# shareable_constant_value: none
+B = [[2]]
+# shareable_constant_value: literal
+C = [[""shareable"", ""constant#{nil}""]]
+D = A
+p [A, B, C].map { |x| Ractor.shareable?(x) }, Ractor.shareable?(A[0]), A[0], C
+# shareable_constant_value: experimental_copy
+obj = [[""unshareable""]]
+E = obj
+p Ractor.shareable?(E), Ractor.shareable?(obj), E == obj, E.equal?(obj)
+# shareable_constant_value: literal
+foo = 1
+bar = 2
+F = { foo => bar }
+G = [foo, bar]
+p Ractor.shareable?(F), Ractor.shareable?(G), F, G
+H = { 'Object' => Object, 'String' => String }
+p Ractor.shareable?(H)
+def t
+  yield
+rescue Ractor::IsolationError => e
+  p [e.class, e.message]
+end
+t { I = [""Not "" + ""shareable""] }
+t { J = Class.new; J::K = [""Not "" + ""shareable""] }
+t { ::L = [""Not "" + ""shareable""] }
+t { ::J::M ||= [""Not "" + ""shareable""] }
+t { N ||= [""Not "" + ""shareable""] }
+O = true
+t { O &&= [""Not "" + ""shareable""] }
+P = [].freeze
+t { P += [""Not "" + ""shareable""] }
+var = [:shareable].freeze
+Q ||= var
+p Q, Ractor.shareable?(Q)
+def self.expr = J
+t { expr::R ||= [""Not "" + ""shareable""] }
+v2 = [:not_frozen]
+t { S = v2 }
+t { T = begin [] end }
+p U = ""str"", U.frozen?, (V = 1..2).frozen?
+", @"
+[true, false, true]
+true
+[1]
+[[""shareable"", ""constant""]]
+true
+false
+true
+false
+true
+true
+{1 => 2}
+[1, 2]
+true
+[Ractor::IsolationError, ""cannot assign unshareable object to I""]
+[Ractor::IsolationError, ""cannot assign unshareable object to J::K""]
+[Ractor::IsolationError, ""cannot assign unshareable object to ::L""]
+[Ractor::IsolationError, ""cannot assign unshareable object to ::J::M""]
+[Ractor::IsolationError, ""cannot assign unshareable object to N""]
+[Ractor::IsolationError, ""cannot assign unshareable object to O""]
+[Ractor::IsolationError, ""cannot assign unshareable object to P""]
+[:shareable]
+true
+[Ractor::IsolationError, ""cannot assign unshareable object to ...::R""]
+[Ractor::IsolationError, ""cannot assign unshareable object to S""]
+[Ractor::IsolationError, ""cannot assign unshareable object to T""]
+""str""
+true
+true
+");
+        }
+
+        /// <summary>
+        /// The shareable_constant_value magic comment holds for the section of the file it starts, inside a class body too, a
+        /// hash with a keyword splat is made shareable whole, and an object whose #freeze does not freeze it is a Ractor::Error
+        /// (CRuby's TestParse#test_shareable_constant_value_nested, _hash_with_keyword_splat and _unfrozen).
+        /// </summary>
+        public void Compiler_ShareableConstantValue2() {
+            TestOutput(@"
+require 'ruby4'
+# shareable_constant_value: none
+class X
+  # shareable_constant_value: experimental_everything
+  var = [[1]]
+  A = var
+end
+B = []
+p Ractor.shareable?(X::A), Ractor.shareable?(B), X::A[0]
+# shareable_constant_value: experimental_everything
+x = { x: {} }
+y = { y: {} }
+C = { **x }
+D = { x: {}, **y }
+p Ractor.shareable?(C), Ractor.shareable?(D), C, D
+o = Object.new
+def o.freeze; self; end
+begin
+  E = [o]
+rescue Ractor::Error => e
+  p e.class, e.message
+end
+", @"
+true
+false
+[1]
+true
+true
+{x: {}}
+{x: {}, y: {}}
+Ractor::Error
+""#freeze does not freeze object correctly""
+");
+        }
+
+        /// <summary>
+        /// A library's class or module nested in another meets what the program already put under its name as MRI's
+        /// rb_define_class_id_under does: a constant that is no class is a TypeError, and so is a class with another superclass
+        /// (CRuby's TestRequire#test_define_class_under).
+        /// </summary>
+        public void Library_NestedDefinitionConflict1() {
+            TestOutput(@"
+module Zlib; end
+Zlib::Error = 1
+begin
+  require ""zlib""
+rescue TypeError => e
+  p e
+end
+module Digest; class Base; end; end
+begin
+  require ""digest""
+rescue TypeError => e
+  p e
+end
+", @"
+#<TypeError: Zlib::Error is not a class (Integer)>
+#<TypeError: superclass mismatch for class Digest::Base (Object is given but was Digest::Class)>
+");
+        }
     }
 }

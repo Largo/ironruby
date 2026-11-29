@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using IronRuby.Builtins;
 using IronRuby.Compiler;
@@ -711,7 +712,7 @@ namespace IronRuby.Prism {
                 case Pm.ImplicitNode implicitNode:
                     return Expr(implicitNode.Value); // hash shorthand {x:} / omitted values
                 case Pm.ShareableConstantNode shareable:
-                    return Expr(shareable.Write);
+                    return ShareableConstantWrite(shareable, span);
 
                 case Pm.ArrayNode array: {
                     var items = new List<Expression>();
@@ -3247,6 +3248,129 @@ namespace IronRuby.Prism {
         /// `ArgumentError` a constant of that name in the lexical scope.
         /// The method called on it is Kernel.__ir_raise__, Kernel.raise under a name a program does not redefine.
         /// </summary>
+        /// <summary>
+        /// A constant written under a `# shareable_constant_value:` magic comment (prism wraps the write
+        /// in a ShareableConstantNode that carries the mode). The write is the plain one; only the value
+        /// differs, as MRI's pm_compile_shareable_constant_value builds it.
+        /// </summary>
+        private Expression/*!*/ ShareableConstantWrite(Pm.ShareableConstantNode/*!*/ node, SourceSpan span) {
+            uint flags = node.Flags & (Pm.ShareableConstantNodeFlags.Literal | Pm.ShareableConstantNodeFlags.ExperimentalEverything |
+                Pm.ShareableConstantNodeFlags.ExperimentalCopy);
+            LeftValue target;
+            Pm.PmNode value;
+            string operation;
+            string path;
+            switch (node.Write) {
+                case Pm.ConstantWriteNode w:
+                    target = new ConstantVariable(IdentifierText(w.Name), span); value = w.Value; operation = null; path = IdentifierText(w.Name);
+                    break;
+                case Pm.ConstantOperatorWriteNode w:
+                    target = new ConstantVariable(IdentifierText(w.Name), span); value = w.Value; operation = w.BinaryOperator; path = IdentifierText(w.Name);
+                    break;
+                case Pm.ConstantOrWriteNode w:
+                    target = new ConstantVariable(IdentifierText(w.Name), span); value = w.Value; operation = "||"; path = IdentifierText(w.Name);
+                    break;
+                case Pm.ConstantAndWriteNode w:
+                    target = new ConstantVariable(IdentifierText(w.Name), span); value = w.Value; operation = "&&"; path = IdentifierText(w.Name);
+                    break;
+                case Pm.ConstantPathWriteNode w:
+                    target = ConstantPath(w.Target, Span(w.Target)); value = w.Value; operation = null; path = ShareableConstantPath(w.Target);
+                    break;
+                case Pm.ConstantPathOrWriteNode w:
+                    target = ConstantPath(w.Target, Span(w.Target)); value = w.Value; operation = "||"; path = ShareableConstantPath(w.Target);
+                    break;
+                case Pm.ConstantPathAndWriteNode w:
+                    target = ConstantPath(w.Target, Span(w.Target)); value = w.Value; operation = "&&"; path = ShareableConstantPath(w.Target);
+                    break;
+                case Pm.ConstantPathOperatorWriteNode w:
+                    target = ConstantPath(w.Target, Span(w.Target)); value = w.Value; operation = w.BinaryOperator; path = ShareableConstantPath(w.Target);
+                    break;
+                default:
+                    return Expr(node.Write);
+            }
+            return new SimpleAssignmentExpression(target, ShareableConstantValue(value, flags, path, true), operation, span);
+        }
+
+        // MRI's pm_constant_path_path: the names of the path, "" for a path from the top (::C) and "..."
+        // for one whose parent is no constant (expr::C)
+        private string/*!*/ ShareableConstantPath(Pm.PmNode/*!*/ target) {
+            var node = (Pm.ConstantPathNode)target;
+            var parts = new List<string> { IdentifierText(node.Name) };
+            Pm.PmNode current = node.Parent;
+            while (current is Pm.ConstantPathNode parent) {
+                parts.Insert(0, IdentifierText(parent.Name));
+                current = parent.Parent;
+            }
+            if (current == null) {
+                parts.Insert(0, "");
+            } else if (current is Pm.ConstantReadNode read) {
+                parts.Insert(0, IdentifierText(read.Name));
+            } else {
+                parts.Insert(0, "...");
+            }
+            return String.Join("::", parts);
+        }
+
+        /// <summary>
+        /// MRI's pm_compile_shareable_constant_value. A literal - scalars, strings, and arrays and hashes of
+        /// literals - is made shareable (deep-frozen) whatever the mode. Otherwise an array or a hash is built
+        /// from its elements, each treated the same way, and the whole made shareable; any other value is
+        /// made shareable (copied first, for experimental_copy) when it is the whole value, and under
+        /// literal must be shareable already (ensure_shareable), wherever it is.
+        /// </summary>
+        private Expression/*!*/ ShareableConstantValue(Pm.PmNode/*!*/ node, uint flags, string/*!*/ path, bool top) {
+            var span = Span(node);
+            bool copy = (flags & Pm.ShareableConstantNodeFlags.ExperimentalCopy) != 0;
+            if (IsShareableConstantLiteral(node)) {
+                return top ? MakeShareable(Expr(node), false, span) : Expr(node);
+            }
+            switch (node) {
+                case Pm.ArrayNode array when array.Elements.All(e => !(e is Pm.SplatNode || e is Pm.KeywordHashNode)): {
+                    var items = array.Elements.Select(e => ShareableConstantValue(e, flags, path, false)).ToArray();
+                    Expression result = new ArrayConstructor(new Arguments(items), span);
+                    return top ? MakeShareable(result, copy, span) : result;
+                }
+                case Pm.HashNode hash when hash.Elements.All(e => e is Pm.AssocNode): {
+                    var maplets = hash.Elements.Cast<Pm.AssocNode>().Select(assoc => new Maplet(
+                        ShareableConstantValue(assoc.Key, flags, path, false), ShareableConstantValue(assoc.Value, flags, path, false), Span(assoc)
+                    )).ToArray();
+                    Expression result = new HashConstructor(maplets, span);
+                    return top ? MakeShareable(result, copy, span) : result;
+                }
+            }
+            Expression value = Expr(node);
+            if (node is Pm.InterpolatedStringNode) {
+                value = new MethodCall(value, "-@", null, span);
+            }
+            if ((flags & Pm.ShareableConstantNodeFlags.Literal) != 0) {
+                return new MethodCall(KernelModule(span), "__ir_ensure_shareable__",
+                    new Arguments(new Expression[] { value, new SymbolLiteral(path, RubyEncoding.UTF8, span) }), span);
+            }
+            return top ? MakeShareable(value, copy, span) : value;
+        }
+
+        private static Expression/*!*/ MakeShareable(Expression/*!*/ value, bool copy, SourceSpan span) {
+            return new MethodCall(KernelModule(span), "__ir_make_shareable__",
+                new Arguments(new Expression[] { value, copy ? Literal.True(span) : Literal.False(span) }), span);
+        }
+
+        // MRI's pm_compile_shareable_constant_literal: what it can build, deep-frozen, while it compiles
+        private static bool IsShareableConstantLiteral(Pm.PmNode/*!*/ node) {
+            switch (node) {
+                case Pm.TrueNode _: case Pm.FalseNode _: case Pm.NilNode _: case Pm.SymbolNode _:
+                case Pm.RegularExpressionNode _: case Pm.SourceLineNode _: case Pm.IntegerNode _: case Pm.FloatNode _:
+                case Pm.RationalNode _: case Pm.ImaginaryNode _: case Pm.SourceEncodingNode _:
+                case Pm.StringNode _: case Pm.SourceFileNode _:
+                    return true;
+                case Pm.ArrayNode array:
+                    return array.Elements.All(IsShareableConstantLiteral);
+                case Pm.HashNode hash:
+                    return hash.Elements.All(e => e is Pm.AssocNode assoc && IsShareableConstantLiteral(assoc.Key) && IsShareableConstantLiteral(assoc.Value));
+                default:
+                    return false;
+            }
+        }
+
         private static Expression/*!*/ KernelModule(SourceSpan span) {
             return new ConstantVariable(null, "Kernel", span);
         }

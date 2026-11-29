@@ -10,6 +10,7 @@
 #   IR_CONFIG=R2R ./ir.sh Util/aot-tier-matrix.rb > /tmp/ir.txt && diff /tmp/mri.txt /tmp/ir.txt
 #   IR_CONFIG=R2R IR_AOT_TIER_UP=1 ./ir.sh Util/aot-tier-matrix.rb > /tmp/t1.txt && diff /tmp/mri.txt /tmp/t1.txt
 #   IR_CONFIG=R2R IR_AOT_TIER_UP=0 ./ir.sh Util/aot-tier-matrix.rb > /tmp/t0.txt && diff /tmp/mri.txt /tmp/t0.txt
+#   IR_CONFIG=R2R IR_AOT_TIER_UP_LOOPS=1 ./ir.sh Util/aot-tier-matrix.rb > /tmp/l1.txt && diff /tmp/mri.txt /tmp/l1.txt
 #
 # Every row must match, and the last line be `end'. Rows that need a library method to be cold first come before the
 # rows that make it hot.

@@ -1259,11 +1259,11 @@ namespace IronRuby.Aot {
                 Expression.Constant(ps.Unsplat != null ? ((LocalVariable)ps.Unsplat).Name : null, typeof(string)),
                 Expression.Constant(ps.Block?.Name, typeof(string)),
                 SerializeSignature(ps.Signature));
-            // A def with a loop is compiled from its source at run time where OSR is on (RubyMethodBody.Compile): this
-            // compilation has none of the loops' OSR sites, which hold runtime objects. Its compiled body still serves
-            // -X:NoOSR, and a file edited since this compilation, whose defs are not parsed from it.
+            // A def with a loop is compiled from its source at run time, where OSR is on, after fewer calls than another
+            // (PrecompiledTierStub.LoopCalls): this compilation has none of the loops' OSR sites, which hold runtime objects.
+            // Its compiled body still serves the calls before, -X:NoOSR, and a file edited since this compilation.
             bool hasLoops = WhileFinder.HasLoop(ast);
-            if (hasLoops) Count("method bodies with a loop, compiled from source where OSR is on");
+            if (hasLoops) Count("method bodies with a loop, compiled from source sooner where OSR is on");
             return Expression.Call(typeof(PrecompiledCode).GetMethod("CreateMethodBody",
                     new[] { typeof(MethodDefinition), typeof(string), typeof(RubyEncoding), typeof(Func<RubyScope, RubyModule, Delegate>), typeof(string), typeof(string), typeof(bool) }),
                 header, StringExpression(body.Document?.FileName),
