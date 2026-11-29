@@ -344,5 +344,29 @@ super
 
 ");
         }
+
+        /// <summary>
+        /// Parentheses that held more than one statement, all but one of them empty included, are an "expression" to
+        /// defined?; empty ones are "nil" (CRuby's TestDefined#test_defined_paren_void_stmts).
+        /// </summary>
+        public void DefinedOperator_Parens1() {
+            TestOutput(@"
+p defined? (;x)
+p defined? (x;)
+p defined?((;))
+p defined?((x))
+p defined?((;;String))
+p defined?((a = 1; a))
+p a
+", @"
+""expression""
+""expression""
+""nil""
+nil
+""expression""
+""expression""
+nil
+");
+        }
     }
 }

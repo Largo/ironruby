@@ -2053,5 +2053,61 @@ r = nil; 3000.times { r = [c.am, c.am3] }; p r
 [:am, [:dm2, :am3]]
 ");
         }
+
+        /// <summary>
+        /// __method__ in a class body is nil, even in a class opened by an eval in a method or a class << self in a method
+        /// body; a block keeps its method (CRuby's TestMethod#test_callee).
+        /// </summary>
+        public void CurrentMethod_ClassBody1() {
+            TestOutput(@"
+def m1
+  eval(""class TestCallee; __method__; end"")
+end
+def m2
+  class << self; __method__; end
+end
+def m3
+  eval(""class TestCallee; [1].map { __method__ }; end"")
+end
+def m4
+  String.class_eval { __method__ }
+end
+p m1, m2, m3, m4
+", @"
+nil
+nil
+[nil]
+:m4
+");
+        }
+
+        /// <summary>
+        /// The methods attr_reader, attr_writer and attr_accessor make are located where that was called, an alias
+        /// of one too (CRuby's TestProc#test_attr_source_location).
+        /// </summary>
+        public void AttrAccessor_SourceLocation1() {
+            TestOutput(@"
+base = __LINE__
+class Foo
+  attr_reader :r
+  attr_writer :w
+  attr_accessor :a
+end
+p Foo.instance_method(:r).source_location[1] - base, Foo.instance_method(:w=).source_location[1] - base
+p Foo.instance_method(:a).source_location[1] - base, Foo.instance_method(:a=).source_location[1] - base
+p Foo.new.method(:r).source_location[0] == __FILE__
+class Foo
+  alias rr r
+end
+p Foo.instance_method(:rr).source_location[1] - base
+", @"
+2
+3
+4
+4
+true
+2
+");
+        }
     }
 }

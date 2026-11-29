@@ -2043,6 +2043,35 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **Gate of 2026-11-28 for round 10 of round thirty-seven** (perf/crubydiff's eleventh to fifteenth rounds, and
+  perf/towersink, the fix for the Towers lean round 9 left open): the branch `claude/happy-gauss-95wm2j` at
+  3781af6a against master c4719ea, Release net10.0, the composite R2R host on both, four cores: **PASS**, Towers
+  closed.
+  The merge itself: both branches merged without a code conflict; the ledger kept both sides. No switch is new
+  but perf/towersink's change to `IR_LIGHT_MATCH_SINK`'s reach. ReflectionCache.Generated.cs is what
+  ClassInitGenerator writes. No new DLR patch.
+  IronRuby.Tests (`parallel-tests.sh`, Debug): 1,441 tests, every one executed, none failed.
+  `gate-matrices.rb --all` in 7 modes (the six default ones and IR_LIGHT_MATCH_SINK=0): 1,341 same, 108 baseline
+  (119 at round 9: eleven rows fewer differ from CRuby as master does), 14 DIFF, the two known ones:
+  regexp-binary-ctype as at round 8 in every mode; string-race-matrix compared over five runs of each tree (rows
+  not always ok 109 -> 87, lost writes 106 -> 0, no row failing only on the new build). thread-backtrace is the
+  same in every mode now (perf/crubydiff's 419f23e).
+  A probe file for the round - an alias made private keeping its original_name, the redefinition warning as one
+  message and an alias's warning naming its own line, ostruct quiet under `-w`, caller(0) and a raise inside a
+  compiled class or module body, the encodings of 17 core #inspect and #to_s, Rational and Complex strings, an
+  empty message's Exception#inspect, a non-ASCII class name and a module's #inspect/#to_s overrides in
+  Method#inspect, File#path and #inspect of a non-ASCII path - prints CRuby's output under C.UTF-8 and LANG=C,
+  with the JIT on and off. Master differs in 12 and 16 lines.
+  ruby/spec, all five suites (32,285 examples): no failure the known list does not name.
+  Census against round 9: no method changed.
+  AWFY, 8 iterations: all fourteen verify. AWFY 12 in both orders: geomean new/base 0.915 and 0.900; Towers
+  0.967 and 0.950. Towers pinned to two CPUs, ten rounds in each order: 0.969 (base first) and 0.964 (new first)
+  - the lean is gone (perf/towersink: 56.37 -> 53.97M instructions per benchmark, the switch-off count). Alone,
+  five rounds in each order, medians new/base: Havlak 0.884 / 0.892, Json 0.941 / 0.909. micro-table in both
+  orders: no line more than 5% slower in both (getter 0.95 then 1.11).
+  Start-up on the composite R2R host, best of ten alternating, two runs, base -> new ms: `-e 1` 364 -> 336 and
+  350 -> 331, `gem --version` 433 -> 406 and 410 -> 396, `gem list` 791 -> 681 and 758 -> 663, `require "irb"`
+  796 -> 710 and 798 -> 699, irb 1+1 885 -> 769 and 868 -> 754: 0.86-0.97.
 - **Gate of 2026-11-28 for round 9 of round thirty-seven** (master c4719ea with #301 and #302, perf/crubydiff's
   eighth to tenth rounds, perf/ownerpark (rejected), perf/yieldloop, perf/kwjit with perf/kwcall's fix,
   perf/kernelcall, perf/datafilter, perf/namedblock, perf/heldrfc, perf/loopivar2, perf/sharedargs): the branch
@@ -2093,6 +2122,41 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   385 -> 343, `gem --version` 431 -> 437 and 440 -> 448, `gem list` 827 -> 702 and 829 -> 711,
   `require "irb"` 812 -> 734 and 863 -> 765, irb 1+1 915 -> 784 and 926 -> 796: 0.85-0.96, `gem --version`
   level (1.015 and 1.019).
+- **perf/towersink (bisect, 2026-11-28, gated 2026-11-28 (round 10's gate entry)) - only a method with a regex literal is a match sink: AWFY
+  Towers' 2-7% against master since round 7 was perf/lightmatch + perf/sinkcarrier making every light method one**
+  (on 597b8dc9).
+  - **The bisect.** Instructions per Towers#benchmark (Util/perf/callgrind/count.sh, AWFY's towers.rb run in place
+    after 300 warm-up runs; steady to the instruction): master c4719ea 64.40 M, round 6's gate 348fde1 54.21 M, round 7
+    33818f7 56.50 M, round 8 fcbc67b 56.52 M, round 9 597b8dc9 56.37 M. Round 7 moves; within it the step is the merge
+    6251293 (claude/perf-dmethjit: lightmatch, sinkcarrier), 54.13 -> 56.50 M, and `IR_LIGHT_MATCH_SINK=0` on it gives
+    54.18 M back. (Master counts more instructions than every round, yet ran faster by clock before this fix:
+    instruction counts are taken with tiered compilation off, and say which round moved, not how far master is.)
+  - **Why it cost.** MethodDefinition.IsMatchSink made every method whose body reads no $~ a match sink, regex or not.
+    In one, every light call by a name of MatchSinkMethods - `[]', `[]=', `===', `index', `slice' are an Array's, a
+    Hash's and a Range's as much as a String's - took the frame's sink as its scope (RubyOps.TakeMatchSink: a
+    thread-static read, a pool slot taken) and the frame gave it back on return (ReturnMatchSink: `$~' cleared, the
+    slot stored), and the site lost the precompiled light call (RubyCallAction returns null for a HasMatchSink site).
+    Towers' push_disk and pop_disk_from do `@piles[pile]' and `@piles[pile] = ...' on every move: TakeMatchSink 9.6 M,
+    ReturnMatchSink 10.8 M, write barriers 35 M, __tls_get_addr 5.9 M more per section of 30 runs. The sink exists to
+    let a method with a regex literal given to a $~ method be a light frame at all; a method without one was a light
+    frame before it.
+  - **The fix.** IsMatchSink also asks for a regex literal in the body (MatchObserverFinder.HasRegex). The finder now
+    walks the right side of a parallel assignment, which Walker.Walk(ParallelAssignmentExpression) leaves out: without
+    that, `a, b = s.match(/x/).captures' and `x, y = s.scan(/re/).last' lost the sink (four stdlib methods went from
+    light to scope in the census), and a $~ read there would go unseen. Tried first and dropped: choosing the sink by
+    the receiver at run time (String, Symbol or Regexp by exact class, else the plain light site), 57.3 M - the second
+    site costs more than the sink.
+  - **Numbers.** Towers 56.37 -> 53.97 M (the same as IR_LIGHT_MATCH_SINK=0, 0.957); Json 131.20 -> 129.11 M (0.984,
+    the same as the sink off). regex-shapes (count.sh, N=20000), sink-for-all -> regex-literal methods: every shape
+    within 0.4% (space 0.988, uri 0.994, kase 0.994) but split 1.008; the sink's gains over the switch off stay
+    (gsub 0.984, eqt 0.962 of off). Clock, AWFY Towers, 8 rounds pinned to two CPUs, order rotated, medians: master
+    84,416 us, fcbc67b 88,292 (1.046 of master), this 81,341 (0.964); minimums 82,335 / 86,429 / 80,054. Census (AWFY,
+    Src/StdLib, app-shapes, against fcbc67b): 8 methods changed, all round 9's keyword-parameter JIT verdicts; none
+    from this (0 up, 0 down) once the parallel assignment's right side is walked.
+  - **Checks**: gate-matrices light-match-sink, regex-light, global-light, light-entry, shared-rule-light, super-light,
+    literal-block-light, hot-shapes, jit in every mode and with `IR_LIGHT_MATCH_SINK=0`: PASS (base fcbc67b);
+    IronRuby.Tests (Debug) PASSED.
+
 - **perf/yieldloop (2026-11-28) - a `while` loop with a yield in its body runs in its compiled copy (gap 18, stage
   3a of `Docs/jit-resume-deopt.md`)** - gated 2026-11-28 (round 9's gate entry). The OSR copy gave up at the YieldCall (`[osr] emitter: node:
   YieldCall`), so `def each; i = 0; while i < @a.size; yield @a[i]; i += 1; end; end` ran its loop generic: about 22 ns
@@ -4374,7 +4438,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   both.
 
 - **perf/crubydiff (round thirty-seven, 2026-11-26) - differences from CRuby, not speed** - not
-  gated when merged; gated 2026-11-27 (round 5's gate entry), its third and fourth rounds 2026-11-28 (round 6's), its fifth and sixth 2026-11-28 (round 7's), its seventh 2026-11-28 (round 8's), its eighth to tenth 2026-11-28 (round 9's); one commit each, every one with CRuby 4.0's output as a registered IronRuby.Tests case.
+  gated when merged; gated 2026-11-27 (round 5's gate entry), its third and fourth rounds 2026-11-28 (round 6's), its fifth and sixth 2026-11-28 (round 7's), its seventh 2026-11-28 (round 8's), its eighth to tenth 2026-11-28 (round 9's), its eleventh to fifteenth 2026-11-28 (round 10's); one commit each, every one with CRuby 4.0's output as a registered IronRuby.Tests case.
   - `Class#new` handed a library `initialize` (Struct's, Array's) the caller's scope, whose
     refinements then reached it: `Util/struct-matrix.rb`'s `UsingRefine.make` (after 200 calls, when
     the rule was compiled) and an Array subclass from the first call. The inner site now takes no scope

@@ -751,10 +751,13 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            // the methods are located where attr_* was called, as MRI's are (Method#source_location)
+            // the methods are located where attr_* was called, as MRI's are (Method#source_location): where the interpreted frame
+            // or a precompiled call's note says, else where the frame records say - code of the startup library, for which the
+            // first gives up (Pathname#path, in a file of it, is <internal:pathname_builtin>:205)
             string sourcePath;
             int sourceLine;
-            if (!scope.RubyContext.TryGetCallerSourceLocation(out sourcePath, out sourceLine)) {
+            if (scope.IsEmpty || !RubyUtils.TryGetCallerSourceLocation(scope, out sourcePath, out sourceLine) &&
+                !scope.RubyContext.TryGetCallerSourceLocation(out sourcePath, out sourceLine)) {
                 sourcePath = null;
                 sourceLine = 0;
             }
@@ -1409,6 +1412,17 @@ namespace IronRuby.Builtins {
                 lookupObject = false;
             }
             return value;
+        }
+
+        // A name in an encoding that is not ASCII-compatible (UTF-16, UTF-32) is no constant name in MRI
+        // (rb_is_const_name finds no ID for it), though its characters, decoded, would make one.
+        // thread-safe:
+        [RubyMethod("const_set")]
+        public static object SetConstantValue(RubyScope/*!*/ scope, RubyModule/*!*/ self, [NotNull]MutableString/*!*/ constantName, object value) {
+            if (!constantName.Encoding.IsAsciiIdentity) {
+                throw RubyExceptions.CreateNameError(String.Format("wrong constant name {0}", constantName.ToString()));
+            }
+            return SetConstantValue(scope, self, constantName.ConvertToString(), value);
         }
 
         // thread-safe:

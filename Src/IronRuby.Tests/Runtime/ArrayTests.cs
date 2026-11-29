@@ -680,5 +680,37 @@ p [u, [1]].join.encoding
 #<Encoding:UTF-8>
 ");
         }
+
+        /// <summary>
+        /// Array#pack checks on every byte of the format it steps over that a conversion did not resize the format,
+        /// so whitespace or a comment after the last directive notices too (CRuby's TestPack#test_format_string_modified_by_to_str).
+        /// </summary>
+        public void Pack_FormatModifiedTrailing1() {
+            TestOutput(@"
+fmt = +""a  ""
+o = Object.new
+o.define_singleton_method(:to_str) do
+  fmt.clear
+  ""A""
+end
+begin
+  [o].pack(fmt)
+rescue => e
+  p e
+end
+fmt = +""a# comment""
+begin
+  [o].pack(fmt)
+rescue => e
+  p e
+end
+fmt = +""a""
+p [o].pack(fmt)
+", @"
+#<RuntimeError: format string modified>
+#<RuntimeError: format string modified>
+""A""
+");
+        }
     }
 }

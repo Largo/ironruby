@@ -1618,6 +1618,12 @@ namespace IronRuby.Runtime {
             RubyModule lexicalConstantModule, MutableString file, int line) {
             Assert.NotNull(code, targetScope);
 
+            // MRI's parser reads only an ASCII-compatible source (must_be_ascii_compatible): code in
+            // UTF-16 or UTF-32 is refused rather than parsed as the bytes it happens to be.
+            if (!code.Encoding.IsAsciiIdentity) {
+                throw RubyExceptions.CreateArgumentError("invalid source encoding");
+            }
+
             // the code can make a Proc, Binding or method over the scope (a block scope is then not reused)
             targetScope.MarkCaptured();
 
