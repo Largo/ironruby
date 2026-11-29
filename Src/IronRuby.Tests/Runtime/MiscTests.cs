@@ -10186,5 +10186,19 @@ true
 true
 ");
         }
+
+        /// <summary>
+        /// Encoding::UNICODE_VERSION, which the standard library's unicode_normalize checks its tables against
+        /// (CRuby's TestRequireLib for unicode_normalize/normalize and tables).
+        /// </summary>
+        public void Encoding_UnicodeVersion1() {
+            TestOutput(@"
+p Encoding::UNICODE_VERSION, Encoding::UNICODE_VERSION.frozen?, Encoding::UNICODE_VERSION.encoding
+", @"
+""17.0.0""
+true
+#<Encoding:US-ASCII>
+");
+        }
     }
 }

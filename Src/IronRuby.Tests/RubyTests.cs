@@ -1031,6 +1031,7 @@ namespace IronRuby.Tests {
                 String_UndumpUnknownEscapes1,
                 Warning_UndefinedWarn1,
                 Warning_InstanceMethods1,
+                Encoding_UnicodeVersion1,
                 IoConsole_WinsizeOffTerminal1,
                 Ripper_Filter1,
                 Require_ExtensionByLibraryName1,
