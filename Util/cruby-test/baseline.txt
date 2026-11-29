@@ -14,7 +14,7 @@ test_bignum                         73 tests     1 failures     2 errors    0 sk
 test_box                            65 tests     5 failures    22 errors   31 skips
 test_call                           65 tests     2 failures     0 errors    0 skips
 test_case                            6 tests     0 failures     0 errors    0 skips
-test_class                          62 tests     3 failures     1 errors    0 skips
+test_class                          62 tests     2 failures     1 errors    0 skips
 test_clone                           7 tests     0 failures     0 errors    0 skips
 test_comparable                     11 tests     0 failures     0 errors    0 skips
 test_compile_prism                 182 tests     1 failures   179 errors    0 skips
@@ -43,9 +43,9 @@ test_file_exhaustive               125 tests     0 failures     0 errors    1 sk
 test_fixnum                         39 tests     0 failures     0 errors    0 skips
 test_flip                            5 tests     1 failures     0 errors    0 skips
 test_float                          63 tests     0 failures     0 errors    0 skips
-test_fnmatch                        15 tests     3 failures     0 errors    0 skips
+test_fnmatch                        15 tests     1 failures     0 errors    0 skips
 test_frozen                          6 tests     0 failures     0 errors    0 skips
-test_frozen_error                    5 tests     1 failures     0 errors    0 skips
+test_frozen_error                    5 tests     0 failures     0 errors    0 skips
 test_gc                             53 tests    13 failures     7 errors    2 skips
 test_gc_compact                     28 tests     9 failures     4 errors    7 skips
 test_hash                          298 tests     6 failures     0 errors    0 skips
@@ -130,7 +130,7 @@ test_trace                           4 tests     0 failures     0 errors    0 sk
 test_transcode                     101 tests    15 failures     4 errors    0 skips
 test_undef                           3 tests     0 failures     0 errors    0 skips
 test_unicode_escape                  8 tests     0 failures     0 errors    0 skips
-test_variable                       32 tests     1 failures     0 errors    0 skips
+test_variable                       32 tests     0 failures     0 errors    0 skips
 test_vm_dump                         0 tests     0 failures     0 errors    0 skips
 test_warning                         1 tests     0 failures     0 errors    0 skips
 test_weakkeymap                     13 tests     0 failures     0 errors    0 skips
@@ -141,5 +141,5 @@ test_yjit                            0 tests     0 failures     0 errors    0 sk
 test_yjit_exit_locations             0 tests     0 failures     0 errors    0 skips
 test_zjit                            0 tests     0 failures     0 errors    0 skips
 
-142 files: 67 clean, 74 with failures, 1 without a summary
-10369 tests, 2552117 assertions, 497 failures, 3131 errors, 70 skips; 6671 passing
+142 files: 69 clean, 72 with failures, 1 without a summary
+10369 tests, 2552025 assertions, 492 failures, 3131 errors, 70 skips; 6676 passing

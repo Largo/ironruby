@@ -1,7 +1,7 @@
 # Work packages: passing more of CRuby's test/ruby
 
-Baseline (`baseline.txt`, CRuby v4.0.10's tests, net10.0, Linux): 142 files, 67 clean, 74 with
-failures, 1 without a summary (test_iseq); 10,369 tests counted, 6,671 passing. (The first sweep, of v4.0.9:
+Baseline (`baseline.txt`, CRuby v4.0.10's tests, net10.0, Linux): 142 files, 69 clean, 72 with
+failures, 1 without a summary (test_iseq); 10,369 tests counted, 6,676 passing. (The first sweep, of v4.0.9:
 48 clean, 11 without a summary, 6,903 counted, 4,939 passing.) Each package is a set of
 test files one person (or agent) takes, in a build tree of their own.
 
