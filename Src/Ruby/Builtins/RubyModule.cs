@@ -3867,9 +3867,24 @@ namespace IronRuby.Builtins {
         }
 
         public RubyModule TryResolveClassVariable(string/*!*/ name, out object value) {
+            RubyModule front;
+            RubyModule target = TryResolveClassVariableNoRaise(name, out value, out front);
+            if (front != target) {
+                throw new RuntimeError(String.Format("class variable {0} of {1} is overtaken by {2}",
+                    name, Context.GetModuleDisplayName(front), Context.GetModuleDisplayName(target)));
+            }
+            return target;
+        }
+
+        /// <summary>
+        /// TryResolveClassVariable without its "overtaken" error: <paramref name="front"/> is the nearest module defining the
+        /// variable, which differs from the result when that error is due (the method JIT's ClassVariableRead deopts then).
+        /// </summary>
+        internal RubyModule TryResolveClassVariableNoRaise(string/*!*/ name, out object value, out RubyModule front) {
             Assert.NotNull(name);
 
-            RubyModule front = null, target = null;
+            RubyModule target = null;
+            RubyModule nearest = null;
             object targetValue = null;
 
             // MRI's CVAR_LOOKUP: the variable is the one furthest up the ancestors; one defined
@@ -3878,8 +3893,8 @@ namespace IronRuby.Builtins {
                 ForEachAncestor(delegate(RubyModule/*!*/ module) {
                     object moduleValue;
                     if (module.TryGetClassVariable(name, out moduleValue)) {
-                        if (front == null) {
-                            front = module;
+                        if (nearest == null) {
+                            nearest = module;
                         }
                         target = module;
                         targetValue = moduleValue;
@@ -3888,11 +3903,7 @@ namespace IronRuby.Builtins {
                 });
             }
 
-            if (front != target) {
-                throw new RuntimeError(String.Format("class variable {0} of {1} is overtaken by {2}",
-                    name, Context.GetModuleDisplayName(front), Context.GetModuleDisplayName(target)));
-            }
-
+            front = nearest;
             value = targetValue;
             return target;
         }

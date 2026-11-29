@@ -2043,6 +2043,32 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/jitcvar (2026-11-29, census and timed, not gated) - `@@x` and `@@x = v` in the method JIT's typed body** (the
+  census's ClassVariable: 44 methods refused by it alone, 197 rows naming it; switch `IR_JIT_CLASS_VARIABLES`). Built
+  on perf/jitsymeq ce6bb18.
+  - **What.** A read goes through `JitRuntime.ClassVariableRead`, a write through `ClassVariableWrite`, from the
+    module the generic body would start from (`RubyScope.GetInnerMostModuleForClassVariableAccess` on the compile-time
+    scope: singleton classes passed over, as `def self.x` and `class << self` need). Both use the lookup the
+    interpreter uses (`RubyModule.TryResolveClassVariable`, split so the JIT gets a no-raise form) and deopt, before any
+    effect, where the generic body would raise or behave differently: a variable not found (NameError), one overtaken
+    by a superclass's (RuntimeError), a write to a frozen class or a dummy singleton, and anything once Ractors have
+    started (their isolation checks stay in the generic path). A write is an effect not on self. Not taken: a
+    define_method body (its owner is the block's), a loop outlined for OSR, `@@x ||=` and `@@x op= v` (still refused).
+  - **Census** (Src/StdLib, Util/bench, AWFY, against ce6bb18): 57 methods up (56 never -> maybe, 1 never ->
+    compiles), none down. The maybes are the census not having a module to start from (52) - at run time they have
+    one - and calls after the variable.
+  - **app-shapes, traced:** specialized 128 -> 131 (Gem::Specification.default_value), rejected 583 -> 582.
+  - **Clock** (ab.rb -r 9, `Util/bench/cvar-shapes.rb`, ns, off -> new; CRuby about 44): read 133.9 -> 108.0 (0.81),
+    a subclass's read 124.6 -> 115.9 and a write 148.2 -> 139.9 (both within the spread). The lookup is the
+    interpreter's dictionary walk on every access; a per-site cache keyed on a class-variable version is the next step.
+  - **Checks.** `Util/jit-cvar-matrix.rb` (new, 23 rows): own class, inherited, from an included module, `def
+    self.x` and `class << self`, toplevel, frozen class, class_variable_set after hot, not defined then defined,
+    overtaken after hot, define_method, a module_eval'd String, `||=` and `+=`. Read after remove_class_variable has no
+    row: CRuby 4.0.10 segfaults there (its class variable cache keeps the removed entry); IronRuby raises NameError
+    in every mode. It prints CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and
+    the switch off. jit, jit-calls, jit-const, jit-objops, jit-defined and hot-shapes in the same five modes: CRuby's output on both builds (35 runs with jit-cvar). ruby/spec language/class_variable and core/module class_variable_get, _set,
+    _defined, class_variables, remove_class_variable: no failures on either build. IronRuby.Tests (Debug), all 1,441: PASSED.
+
 - **perf/jitsymeq (2026-11-29, census and timed, not gated) - a comparison with a Symbol literal in the method JIT's
   typed body** (the census's SymbolLiteral: 21 methods refused by it alone; switch `IR_JIT_SYMBOL_EQ`). Built on
   perf/jitsplatlit e34abb3.

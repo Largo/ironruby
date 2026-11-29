@@ -1251,6 +1251,38 @@ namespace IronRuby.Runtime.Jit {
         // An instance variable used as a numeric operand of an outlined loop (JitCompiler.NumericIVar):
         // unboxed while it holds the type it held when the loop was compiled, a deopt once it does not.
 
+        /// <summary>
+        /// `@@x' (JitCompiler.EmitClassVariableRead): the variable as RubyOps.GetClassVariable finds it from <paramref name="owner"/>,
+        /// the method's innermost lexical module (its singleton classes passed over). One that is not defined, one "overtaken"
+        /// (defined below the module that has it, which CRuby raises for) and one read while Ractors run deopt: the generic body
+        /// raises the NameError or RuntimeError, or checks the Ractor.
+        /// </summary>
+        public static object ClassVariableRead(RubyModule/*!*/ owner, string/*!*/ name) {
+            if (owner.Context.RactorsStarted) { throw Deopt(); }
+            object value;
+            RubyModule front;
+            RubyModule target = owner.TryResolveClassVariableNoRaise(name, out value, out front);
+            if (target == null || front != target) { throw Deopt(); }
+            return value;
+        }
+
+        /// <summary>
+        /// `@@x = v' (JitCompiler.EmitClassVariableWrite): stored where RubyOps.SetClassVariable stores it - in the module that
+        /// already has the variable, or in <paramref name="owner"/>. An overtaken variable, a frozen module and a running Ractor
+        /// deopt before anything is stored.
+        /// </summary>
+        public static object ClassVariableWrite(RubyModule/*!*/ owner, string/*!*/ name, object value) {
+            if (owner.Context.RactorsStarted) { throw Deopt(); }
+            object oldValue;
+            RubyModule front;
+            RubyModule target = owner.TryResolveClassVariableNoRaise(name, out oldValue, out front);
+            if (front != target) { throw Deopt(); }
+            var into = target ?? owner;
+            if (into.IsFrozen || into.IsDummySingletonClass) { throw Deopt(); }
+            into.SetClassVariable(name, value);
+            return value;
+        }
+
         /// <summary>The Array an Array literal with a splat is built in (JitCompiler.EmitSplattingArrayLiteral).</summary>
         public static RubyArray/*!*/ NewArrayOfCapacity(int capacity) {
             return new RubyArray(capacity);
