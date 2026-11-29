@@ -566,6 +566,7 @@ namespace IronRuby.Tests {
                 Require_PathLoadedDependency6,
                 Require_UnreadableExtensions1,
                 Require_UnreadableExtensions2,
+                Require_EncTransShims1,
                 CaseEquals1,
                 CaseEquals2,
                 CaseEquals3,

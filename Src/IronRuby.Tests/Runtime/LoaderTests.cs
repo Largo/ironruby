@@ -519,5 +519,21 @@ NoMethodError
         }
 
         #endregion
+
+        /// <summary>
+        /// MRI's transcoders are libraries that code may require by name (enc/trans/single_byte); IronRuby's are built
+        /// in, and requiring one loads a shim that has nothing to do (CRuby's TestRequire#prepare_require_path).
+        /// </summary>
+        public void Require_EncTransShims1() {
+            TestOutput(@"
+p require(""enc/trans/single_byte""), require(""enc/trans/single_byte""), require(""enc/trans/japanese"")
+p (+""\xA4\xA2"").force_encoding(""EUC-JP"").encode(""UTF-8"") == ""あ""
+", @"
+true
+false
+true
+true
+");
+        }
     }
 }
