@@ -2043,6 +2043,32 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/aotosr (2026-11-29) - the startup library's defs with a loop are compiled from source where OSR is on (gap 18
+  on the shipped host)** - not gated. The R2R host (what `./ir.sh` picks when it is newest, and the release download)
+  runs the startup library, IronRuby.Startup.dll, which the compiler makes with `SavePath` set: `AstGenerator.
+  CanReplaceLoops` is false there (an OsrLoopSite is a runtime object), so every `while`/`until` in ruby4.rb,
+  rubygems and the rest ran in generic code for good, and stage 3a's copies (sum, take_while, drop_while) never ran on
+  the host users get. Measured first (`ab.rb -r 3`, core-small, four elements, the R2R host with the library / with
+  `IR_STARTUP_DLL=none`): `sum_blk` 1.37, `take_while` 1.16, `drop_while` 1.12, `inject` 1.11, `each_slice` 1.10, the
+  rest within noise. The AOT compiler now marks a def with a loop in its body or in a block in it (`WhileFinder`,
+  `CreateMethodBody(..., hasLoops)`), and `RubyMethodBody.Compile` compiles such a def from its source at its first
+  call where OSR is on, through the path that a mislabelled def already takes (`PrecompiledCode.ParseDefinition`,
+  which checks the file's hash); its compiled body still serves `-X:NoOSR` and an edited file.
+  - Time (`ab.rb -r 4`, R2R, base 8a0f583 / library off / new): `sum_blk` 803.9 / 621.5 / 613.0 (0.76 of base),
+    `take_while` 375.9 / 312.0 / 327.9 (0.87), `drop_while` 405.5 / 335.9 / 331.9 (0.82), `inject` 0.96, `each_slice`
+    0.96 (still 1.09 over the library off); `each`, `times`, `upto`, `sort_by`, `uniq_blk`, `to_h_blk` and eight more
+    within noise. Startup: `ir -e 1` compiles no def from source (`IR_STARTUP_DLL_TRACE=1`), requiring set and json
+    three; `ir -e 1` and requiring set, json and optparse, ten runs alternating, the same within noise (454-526 ms
+    against 468-497).
+  - Census: 0 methods changed, up or down (it parses sources and never sees the library).
+  - Checks: `Util/aot/check-startup.sh` - the library matches its sources, the tree copy and the fixtures pass;
+    startup-checks.rb's thread-backtrace rows differ with the library on base too (base loses `Kernel#loop`,
+    `Set#each`, `mon_synchronize`, `then`; the change gets `Kernel#loop` back, now compiled from source). On the R2R
+    host against CRuby, new and base: yield-loop, array-sum, osr-array, block-loop, jit and parked-iterator matrices
+    identical between the two (array-sum's two Integer#+ rows and block-loop's two `Range#each` frame rows differ from
+    CRuby on base as well). ruby/spec core array, enumerable, hash, range, integer, string, kernel, struct and set on
+    the R2R host: 11,733 examples, the same counts on both. IronRuby.Tests (Debug, the whole suite): PASSED.
+
 - **perf/yieldloop3 (2026-11-29) - Array#sum with a block: its Integer case in a loop of its own that the compiled copy
   runs (gap 18)** - not gated. `__array_sum__`'s loop could not be compiled: its tail has `next`, `return`, calls and a
   nested `while true` with a second yield. The common case, Integers all along, now has a loop of its own in front of it
