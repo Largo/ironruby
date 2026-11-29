@@ -10697,5 +10697,29 @@ nil
 ""no stream to rewind""
 ");
         }
+
+        /// <summary>
+        /// ARGF#read with nothing left in any file answers the buffer it was given, emptied, and nil without one, as MRI's
+        /// argf_read returns its str (CRuby's TestArgf#test_read3).
+        /// </summary>
+        public void Argf_ReadAtEndBuffer1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  f = File.join(d, ""f"")
+  File.write(f, ""1\n2\n"")
+  a = ARGF.class.new(f)
+  nil while a.gets
+  p a.read, a.read(0, +""""), a.read(4, +""x""), a.read(nil, +""y""), a.read(4)
+end
+", @"
+nil
+""""
+""""
+""""
+nil
+");
+        }
     }
 }

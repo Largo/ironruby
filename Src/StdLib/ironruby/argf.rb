@@ -257,7 +257,8 @@ ARGF_CLASS = Class.new do
 
   # read spans files; read(length) counts bytes across all of them and comes
   # back binary, the way IO#read does.  Both answer nil - not "" - once every
-  # file has been read and left behind.
+  # file has been read and left behind, unless they were given a buffer, which
+  # comes back empty.
   def read(length = nil, buffer = nil)
     buffer = clear_buffer(buffer)
 
@@ -272,7 +273,8 @@ ARGF_CLASS = Class.new do
         result = result.nil? ? chunk : (result + chunk)
         leave_current
       end
-      return nil if result.nil?
+      # nothing left at all: the buffer, emptied, when one was given (argf_read returns str)
+      return buffer if result.nil?
       buffer ? buffer.replace(result) : result
     else
       length = Integer(length)
@@ -291,7 +293,8 @@ ARGF_CLASS = Class.new do
         break if length <= 0
         leave_current
       end
-      return nil if result.nil?
+      # nothing left at all: the buffer, emptied, when one was given (argf_read returns str)
+      return buffer if result.nil?
       buffer ? buffer.replace(result) : result
     end
   end
