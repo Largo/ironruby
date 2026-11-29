@@ -1460,6 +1460,10 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     its caller's literal for good, so at fcbc67b Havlak was back at 1.70-1.79 GB. Now a
     method's scope holds the block as a light frame's does (see Landed, perf/heldrfc):
     1.18 GB.
+    perf/ivars (design only, see Landed) took the next lead, the `Object[]`: every object with variables is a
+    `RubyObject`, a `RubyInstanceData` and a slot array, 128 bytes for three variables (CRuby 40).
+    `Docs/embedded-ivars.md` puts the shape and the first slots in the object (sized sealed variants a class's allocator
+    chooses by its capacity hint): 72 bytes and 18-24 ns to make against 40 ns, reads level.
 26. **Start-up: `gem` and `irb` answer in 0.7 to 2.2 s, CRuby in 0.1 to 0.2** (the one
     thing that has to stay fast while the tiers stay on by default, and it is not fast).
     2026-11-18, a7060a27, the ReadyToRun host (`IR_CONFIG=R2R`, what `ir.sh` runs when
@@ -2052,6 +2056,27 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     fixed order. Undecided: a matter of what IronRuby promises under threads, as gap 20 is.
 
 ## Landed
+
+- **perf/ivars (round thirty-seven, 2026-11-29, design only) - instance variables in the object (gap 25)** - no runtime
+  change. `Docs/embedded-ivars.md` and the harness `IronRuby.Tests /ivarcost` (`Src/IronRuby.Tests/Perf/IvarCostHarness.cs`).
+  Today an object's variables are three allocations - the `RubyObject` (32 bytes), its `RubyInstanceData` (40) and the
+  slot array whose element 0 is the shape (56 for three variables): 128 bytes, CRuby's 40. Harness, best of five of
+  10,000,000, making an object with three variables: today 39-43 ns and 128 B; the instance data merged into the object
+  with the array kept 31-32 ns, 96 B; the shape and four slots embedded in one object 23.5-24 ns published by a
+  compare-exchange, 17.4-18 by a release write, 72 B. A cached read 1.4-1.5 ns today, 1.1 embedded. End to end `P3.new`
+  89.6 ns against CRuby's 93.7, `P6.new` 98.5 against 117, an `attr_reader` 7.6 against 23.9: time is not the gap, bytes
+  are (Havlak's `Object[]` is 20% of what it allocates). The design: sealed `RubyObject4`/`RubyObject8` variants with a
+  `_shape` field and an inline slot array, chosen per allocation from the class's existing capacity hint; overflow, removal,
+  "too complex" and raw-Float promotion move the object to today's array with `_shape` left `Moved` for good. The no-GVL
+  protocol (acquire of the shape, add by compare-exchange to Busy, move by compare-exchange to Moved and a process-wide
+  barrier) carries over field for field, including two threads adding the first and the fifth variable. The shape tree is
+  process-wide names only, so several runtimes share nothing new; CLR-subclassed Ruby classes, CLR objects' lookaside data
+  and perf/datafilter's filter keep today's layout; dup/clone copy the variant, Marshal and the reflection methods go through
+  one enumerator over both layouts, ObjectSpace's ids stay rare state. The method JIT reads variables only through
+  `JitRuntime` helpers, so its emitted code does not change; the exact `GetType() == typeof(RubyObject)` tests in
+  `MethodDispatcher`, `DispatchIntrinsics`, `JitIntrinsics` and `RubyTypeDispenser` must accept the variants. A frozen bit in
+  the shape is a later, separate step. Stage 1 (the variants, with `Util/ivar-layout-matrix.rb` written first) is the next
+  round of this gap.
 
 - **perf/errnodefer (round thirty-seven, 2026-11-29) - an Errno that C# throws and a rescue makes again defers its catch-site
   walk too (gap 22)** - time, not gated. `RubyExceptionData.HandleException` replaces an exception whose class's #new or

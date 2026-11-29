@@ -172,6 +172,11 @@ namespace IronRuby.Tests {
                 IronRuby.Tests.Perf.BlockCostHarness.Run(arguments);
                 return;
             }
+            // not a test: the instance-variable layout bound of Docs/embedded-ivars.md (Perf/IvarCostHarness.cs)
+            if (arguments.Length > 0 && arguments[0] == "/ivarcost") {
+                IronRuby.Tests.Perf.IvarCostHarness.Run(arguments);
+                return;
+            }
             string culture = Environment.GetEnvironmentVariable("IR_CULTURE");
             if (!String.IsNullOrEmpty(culture)) {
                 Thread.CurrentThread.CurrentCulture = new CultureInfo(culture, false);
