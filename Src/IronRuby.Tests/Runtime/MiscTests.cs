@@ -10276,5 +10276,24 @@ p Marshal.load(Marshal.dump([u, u])).map { |x| x.instance_variable_get(:@w) }
 [[1, 2], [1, 2]]
 ");
         }
+
+        /// <summary>
+        /// A compile warning in code an eval was told to start at a line below 1 names the eval's file and line, as a
+        /// backtrace does, not the file name with the line offset encoded in it (CRuby's TestBeginEndBlock#test_endblockwarn_in_eval).
+        /// </summary>
+        public void Eval_WarningLineBelowOne1() {
+            TestOutput(@"
+err = Object.new
+def err.write(*s) = (($w ||= +'') << s.join; s.join.bytesize)
+$stderr = err
+eval ""def end2\n  END {}\nend\n"", nil, ""test.rb"", 0
+eval ""def end3\n  END {}\nend\n"", nil, ""other.rb"", -3
+$stderr = STDERR
+print $w
+", @"
+test.rb:1: warning: END in method; use at_exit
+other.rb:-2: warning: END in method; use at_exit
+", 0, 2);
+        }
     }
 }
