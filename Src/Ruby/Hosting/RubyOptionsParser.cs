@@ -16,6 +16,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using IronRuby.Builtins;
 using IronRuby.Runtime;
@@ -224,8 +225,10 @@ namespace IronRuby.Hosting {
                 return;
             }
 
-            object verbosity;
+            object verbosity, backtraceLimit;
             bool verbositySet = LanguageSetup.Options.TryGetValue("Verbosity", out verbosity);
+            // the command line's --backtrace-limit wins over RUBYOPT's, which is read after it
+            bool backtraceLimitSet = LanguageSetup.Options.TryGetValue("BacktraceLimit", out backtraceLimit);
             string external = _externalEncodingName, internalName = _internalEncodingName;
             RubyEncoding sourceEncoding = _defaultEncoding;
             _externalEncodingName = _internalEncodingName = null;
@@ -255,6 +258,9 @@ namespace IronRuby.Hosting {
 
             if (verbositySet) {
                 LanguageSetup.Options["Verbosity"] = verbosity;
+            }
+            if (backtraceLimitSet) {
+                LanguageSetup.Options["BacktraceLimit"] = backtraceLimit;
             }
             if (external != null) _externalEncodingName = external;
             if (internalName != null) _internalEncodingName = internalName;
@@ -416,9 +422,13 @@ namespace IronRuby.Hosting {
             // reads the setting back through Thread::Backtrace.limit.
             if (arg.StartsWith("--backtrace-limit", StringComparison.Ordinal)) {
                 string value = (arg == "--backtrace-limit") ? PopArgumentOf(arg) : arg.Substring("--backtrace-limit".Length).TrimStart('=');
-                int limit;
-                if (!Int32.TryParse(value, out limit)) {
-                    throw new InvalidOptionException(String.Format("invalid argument for --backtrace-limit: {0}", value));
+                // a C long, -1 for no limit (MRI's proc_options)
+                if (value.Length == 0) {
+                    throw new InvalidOptionException("ruby: missing argument for --backtrace-limit (RuntimeError)");
+                }
+                long limit;
+                if (!Int64.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out limit) || limit < -1) {
+                    throw new InvalidOptionException("ruby: wrong limit for backtrace length (RuntimeError)");
                 }
                 LanguageSetup.Options["BacktraceLimit"] = limit;
                 return;

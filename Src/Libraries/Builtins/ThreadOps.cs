@@ -2045,8 +2045,8 @@ namespace IronRuby.Builtins {
 
         /// <summary>Backs Thread::Backtrace.limit, which is written in Ruby.</summary>
         [RubyMethod("__backtrace_limit__", RubyMethodAttributes.PrivateSingleton)]
-        public static int GetBacktraceLimit(RubyContext/*!*/ context, object self) {
-            return context.RubyOptions.BacktraceLimit;
+        public static object GetBacktraceLimit(RubyContext/*!*/ context, object self) {
+            return Protocols.Normalize(context.RubyOptions.BacktraceLimit);
         }
 
         #region ignore_deadlock

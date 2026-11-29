@@ -639,6 +639,39 @@ end
             }
         }
 
+        /// <summary>
+        /// --backtrace-limit takes a C long, -1 for no limit, as MRI's proc_options does: an empty value is a missing
+        /// argument, and one that is no number or is below -1 "wrong limit for backtrace length" (CRuby's
+        /// TestRubyOptions#test_backtrace_limit).
+        /// </summary>
+        public void HostingBacktraceLimitOption1() {
+            foreach (var pair in new[] {
+                new[] { "--backtrace-limit=", "ruby: missing argument for --backtrace-limit (RuntimeError)" },
+                new[] { "--backtrace-limit=x", "ruby: wrong limit for backtrace length (RuntimeError)" },
+                new[] { "--backtrace-limit=-2", "ruby: wrong limit for backtrace length (RuntimeError)" },
+            }) {
+                string message = null;
+                try {
+                    ParseRubyOptions(pair[0], "-e", "1");
+                } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                    message = e.Message;
+                }
+                Assert(message == pair[1]);
+            }
+            Assert((long)ParseRubyOptions("--backtrace-limit=9223372036854775807", "-e", "1").Options["BacktraceLimit"] == Int64.MaxValue);
+            Assert((long)ParseRubyOptions("--backtrace-limit=-1", "-e", "1").Options["BacktraceLimit"] == -1);
+
+            // RUBYOPT's limit gives way to the command line's, as MRI reads RUBYOPT first
+            string rubyopt = Environment.GetEnvironmentVariable("RUBYOPT");
+            Environment.SetEnvironmentVariable("RUBYOPT", "--backtrace-limit=5");
+            try {
+                Assert((long)ParseRubyOptions("--backtrace-limit=1", "-e", "1").Options["BacktraceLimit"] == 1);
+                Assert((long)ParseRubyOptions("-e", "1").Options["BacktraceLimit"] == 5);
+            } finally {
+                Environment.SetEnvironmentVariable("RUBYOPT", rubyopt);
+            }
+        }
+
         public void Interactive1() {
             ScriptScope scope = Runtime.CreateScope();
             AssertOutput(() => Engine.CreateScriptSourceFromString("", SourceCodeKind.InteractiveCode).Execute(scope), "");
