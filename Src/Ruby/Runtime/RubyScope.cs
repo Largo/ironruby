@@ -1044,6 +1044,9 @@ namespace IronRuby.Runtime {
                         var proc = ((RubyBlockScope)scope).BlockFlowControl.Proc;
                         return (callee ? proc.CalleeName : null) ?? proc.Method.DefinitionName;
 
+                    // A class or module body is outside any method, even one opened in a method's
+                    // eval or a `class << self` in a method body: CRuby's frame there has no method.
+                    case ScopeKind.Module:
                     case ScopeKind.TopLevel:
                         return null;
                 }

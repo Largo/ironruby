@@ -229,5 +229,26 @@ true
 #<TypeError: initialize_copy should take same class object>
 ");
         }
+
+        /// <summary>
+        /// MatchData#initialize_copy refuses a frozen receiver (match_init_copy's rb_check_frozen; CRuby's
+        /// TestObject#test_bad_initialize_copy).
+        /// </summary>
+        public void MatchDataInitializeCopyFrozen1() {
+            TestOutput(@"
+m = /.*/.match(""foo"")
+c = m.dup.freeze
+begin
+  c.instance_eval { initialize_copy(m) }
+rescue => e
+  p e.class
+end
+d = m.dup
+p d.instance_eval { initialize_copy(/o+/.match(""xoo"")) }[0]
+", @"
+FrozenError
+""oo""
+");
+        }
     }
 }
