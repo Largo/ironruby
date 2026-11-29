@@ -3434,6 +3434,20 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
+        /// `$~' read in a match sink's light frame (MethodDefinition.LightMatchReadEnabled, LightFrameRewriter.VisitGlobalVariableCall):
+        /// whether the global the site names is still the frame's $~ - not rebound by `alias $~ $x', which CRuby allows - so that the
+        /// frame reads it from where it keeps its $~. Not in a non-main Ractor, whose isolation the ordinary read checks. The frame
+        /// otherwise makes its scope and reads the global with it.
+        /// </summary>
+        public static bool IsLightMatchGlobal(RubyScope/*!*/ declaringScope, GlobalVariableSite/*!*/ site) {
+            var context = declaringScope.RubyContext;
+            if (context.RactorsStarted && !site.IsCoreLibrary && RactorIsolation.IsNonMain(context)) {
+                return false;
+            }
+            return site.GetVariable(context) == GlobalVariables.MatchData;
+        }
+
+        /// <summary>
         /// ReadCachedGlobalVariable in a light frame (MethodDefinition.LightFrameRewriter.VisitGlobalVariableCall), given the
         /// declaring scope, which has the frame's runtime and nothing else of the frame's. LightScopeRequired, having read nothing,
         /// when the variable would read more of its scope than the runtime - `$~' or `$_' under another name, an alias such as

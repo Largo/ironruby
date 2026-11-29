@@ -671,10 +671,11 @@ namespace IronRuby.Compiler.Ast {
         internal static readonly bool LightMatchSinkEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_MATCH_SINK") != "0";
 
         /// <summary>
-        /// IR_LIGHT_MATCH_READ=1 lets a method that reads its own $~ through `$1'..`$9', `$&', `$`', `$'', `$+' (or defined? of
-        /// one; not `$~' itself, a global variable an alias can rebind) be a match sink, and so a light frame; off by default,
-        /// since it measured 0.94 of the time and 0.66 of the allocation per call where 0.85 of the time is the bar
-        /// (Util/perf/LEDGER.md, perf/lightmread). With it on, such a read in a match sink's light
+        /// IR_LIGHT_MATCH_READ=1 lets a method that reads its own $~ - `$1'..`$9', `$&', `$`', `$'', `$+', defined? of one, and
+        /// `$~' while the global is still $~ (an alias can rebind it: RubyOps.IsLightMatchGlobal) - be a match sink, and so a light
+        /// frame; not one that assigns `$~'. Off by default: 0.92 and 0.86 of the time on its pairs, 0.66 and 0.57 of the
+        /// allocation, nothing measurable end to end, where 0.85 of the time is the bar (Util/perf/LEDGER.md, perf/lightmread).
+        /// With it on, such a read in a match sink's light
         /// frame reads the frame's $~ where it is: in the scope if the frame has made one (it starts with the sink's $~, and
         /// the sink sites then make the ordinary call, which stores $~ there), else in the sink (taken at the frame's first
         /// sink call), else nil - a frame's $~ before its first match (LightFrameRewriter.VisitMatchRead).
@@ -743,6 +744,7 @@ namespace IronRuby.Compiler.Ast {
             // the right side too, which Walker.Walk(ParallelAssignmentExpression) leaves out: `a, b = s.match(/x/)...' has a regex
             // literal there, and a read of $~ may be there as well
             public override bool Enter(ParallelAssignmentExpression/*!*/ node) {
+                Found |= IsMatchGlobal(node.Left);
                 foreach (var value in node.Right) {
                     if (Found) { break; }
                     value.Walk(this);
@@ -752,7 +754,35 @@ namespace IronRuby.Compiler.Ast {
 
             // a read of the frame's own $~, which the light frame reads from its sink or its scope (IR_LIGHT_MATCH_READ)
             public override bool Enter(RegexMatchReference/*!*/ node) { Found |= !LightMatchReadEnabled; return false; }
-            public override bool Enter(GlobalVariable/*!*/ node) { Found |= !MatchSinkGlobals.Contains(node.Name); return !Found; }
+            // `$~' read (IR_LIGHT_MATCH_READ): the frame's own, read where the frame keeps it while the global is still $~
+            // (RubyOps.IsLightMatchGlobal); an assignment to it is looked for below
+            public override bool Enter(GlobalVariable/*!*/ node) {
+                Found |= !MatchSinkGlobals.Contains(node.Name) && !(LightMatchReadEnabled && node.Name == RegexMatchReference.MatchDataName);
+                return !Found;
+            }
+            public override bool Enter(SimpleAssignmentExpression/*!*/ node) {
+                Found |= IsMatchGlobal(node.Left);
+                return !Found;
+            }
+            public override bool Enter(RescueClause/*!*/ node) {
+                Found |= node.Target != null && IsMatchGlobal(node.Target);
+                return !Found;
+            }
+            // `$~' as a target, nested in `(a, $~), b =' or splatted in `a, *$~ =' as well
+            private static bool IsMatchGlobal(Expression target) {
+                var global = target as GlobalVariable;
+                if (global != null) {
+                    return global.Name == RegexMatchReference.MatchDataName;
+                }
+                var compound = target as CompoundLeftValue;
+                if (compound != null) {
+                    foreach (var item in compound.LeftValues) {
+                        if (IsMatchGlobal(item)) { return true; }
+                    }
+                    return compound.HasUnsplattedValue && IsMatchGlobal(compound.UnsplattedValue);
+                }
+                return false;
+            }
             public override bool Enter(BlockDefinition/*!*/ node) { Found = true; return false; }
             public override bool Enter(LambdaDefinition/*!*/ node) { Found = true; return false; }
             public override bool Enter(MethodDefinition/*!*/ node) { return false; }
@@ -1476,6 +1506,11 @@ namespace IronRuby.Compiler.Ast {
             // RubyOps.IsDefinedGlobalVariable reads only the runtime from its scope, for any name
             var global = node as GlobalVariable;
             if (global != null) {
+                // `$~' read in a match sink (IR_LIGHT_MATCH_READ): the frame's own, read where the frame keeps it while the global
+                // is still $~ (LightFrameRewriter.VisitGlobalVariableCall)
+                if (t_matchSink && LightMatchReadEnabled && LightGlobalsEnabled && global.Name == RegexMatchReference.MatchDataName) {
+                    return true;
+                }
                 return IsLightGlobal(global) || why != null && Refuse(why, LightGlobalsEnabled ?
                     "GlobalVariable " + global.FullName + " (the frame's own)" : "GlobalVariable (IR_LIGHT_GLOBALS=0)");
             }
@@ -2343,6 +2378,17 @@ namespace IronRuby.Compiler.Ast {
                 // A name that denotes `$~' or `$_' now, an alias made before the method's first call, would make the scope on demand
                 // at every read or write: the frame makes it at its entry instead, as it did before.
                 var globalSite = ((MSA.ConstantExpression)node.Arguments[scopeIndex + 1]).Value as GlobalVariableSite;
+                if (scopeIndex == 0 && globalSite != null && MatchSlot != null && LightMatchReadEnabled && globalSite.Name == RegexMatchReference.MatchDataName) {
+                    // `$~' read in a match sink: the frame's $~ (FrameMatchRead) while the global is still $~ (RubyOps.IsLightMatchGlobal);
+                    // rebound by an alias, or in a non-main Ractor, the frame makes its scope and reads the global with it
+                    MakesCalls = true;
+                    var matchSite = node.Arguments[1];
+                    return Ast.Condition(
+                        Ast.Call(_IsLightMatchGlobal, AstUtils.Convert(_declaringScope, typeof(RubyScope)), matchSite),
+                        AstUtils.Convert(FrameMatchRead(Methods.GetCurrentMatchData, new MSA.Expression[0]), typeof(object)),
+                        Ast.Call(node.Method, AstUtils.Convert(_lazyScope, typeof(RubyScope)), matchSite)
+                    );
+                }
                 IronRuby.Runtime.GlobalVariable current;
                 if (globalSite == null || Context != null && Context.TryGetGlobalVariable(globalSite.Name, out current) && current.ReadsScope) {
                     NeedsScope = true;
@@ -2387,11 +2433,16 @@ namespace IronRuby.Compiler.Ast {
                 for (int i = 0; i < rest.Length; i++) {
                     rest[i] = Visit(node.Arguments[i + 1]);
                 }
+                return FrameMatchRead(node.Method, rest);
+            }
+
+            // `helper(where the frame's $~ is, rest...)': the scope if made, else the sink, else nil (VisitMatchRead)
+            private MSA.Expression/*!*/ FrameMatchRead(MethodInfo/*!*/ helper, MSA.Expression/*!*/[]/*!*/ rest) {
                 Func<MSA.Expression, MSA.Expression> read = scope => {
-                    var arguments = new MSA.Expression[node.Arguments.Count];
+                    var arguments = new MSA.Expression[rest.Length + 1];
                     arguments[0] = AstUtils.Convert(scope, typeof(RubyScope));
                     Array.Copy(rest, 0, arguments, 1, rest.Length);
-                    return Ast.Call(node.Method, arguments);
+                    return Ast.Call(helper, arguments);
                 };
                 return Ast.Condition(
                     Ast.NotEqual(_scope, AstUtils.Constant(null, _scope.Type)),
@@ -2399,10 +2450,12 @@ namespace IronRuby.Compiler.Ast {
                     Ast.Condition(
                         Ast.NotEqual(MatchSlot, AstUtils.Constant(null, MatchSlot.Type)),
                         read(MatchSlot),
-                        AstUtils.Constant(null, node.Type)
+                        AstUtils.Constant(null, helper.ReturnType)
                     )
                 );
             }
+
+            private static readonly MethodInfo/*!*/ _IsLightMatchGlobal = typeof(RubyOps).GetMethod("IsLightMatchGlobal");
 
             protected override MSA.Expression/*!*/ VisitMethodCall(MSA.MethodCallExpression/*!*/ node) {
                 if (Handling) {

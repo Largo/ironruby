@@ -1237,7 +1237,8 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     what is left.
     **perf/lightmread** lets a match sink read its own `$~` through `$1`..`$9`, `$&`, `` $` ``, `$'`, `$+` (from the
     scope if made, else the sink, else nil): +112 light frames, 0.66 of the allocation per call, 0.94 of the time on
-    its pair; off by default (`IR_LIGHT_MATCH_READ=1`). Left: `$~` itself (a global an alias can rebind) and blocks.
+    its pair; its second round adds `$~` under a guard on the global (+124 in all, 0.86 on its pair, nothing end to
+    end on app-shapes); both off by default (`IR_LIGHT_MATCH_READ=1`). Left: blocks.
 17. **The prelude calls its C# helpers as methods**: about 230 private `__x__` methods,
     called 1,928 times in `ruby4.rb` through call sites (8-12 ns each, a rule to bind per
     site at start-up, 0.2-0.4 ms). TruffleRuby's `Primitive.x` is replaced at parse time.
@@ -2045,6 +2046,31 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     fixed order. Undecided: a matter of what IronRuby promises under threads, as gap 20 is.
 
 ## Landed
+
+- **perf/lightmread, second round (2026-11-29, measured, not gated) - `$~` itself, guarded on the global: both
+  still off (`IR_LIGHT_MATCH_READ=1`)** (gap 16). Asked of the parent: add `$~`, then flip both on only if the two
+  together meet perf-frame's bar or show an end-to-end gain on app-shapes.
+  - **What.** A read of `$~` in a match sink reads the frame's `$~` as the `$1` family does, while
+    `RubyOps.IsLightMatchGlobal` says the site's global is still `GlobalVariables.MatchData` (CRuby allows `alias $~ $x`,
+    after which `$~` reads `$x`; then, and in a non-main Ractor, the frame makes its scope and reads the global). One
+    compare on the site's cached variable. A method that assigns `$~` (`$~ =`, `a, $~ =`, nested or splatted,
+    `rescue => $~`) is not a match sink.
+  - **Census** (switch off -> on, both): 124 methods become light frames (112 for the `$1` family alone), none down.
+  - **Clock** (ab.rb -r 15, prelude-cost, ns, off -> on): r_group 317.9 -> 293.5 (0.92), r_tilde (`$~`) 269.8 -> 232.4
+    (0.86; 0.85 in a 9-round run), the light controls r_group_md and r_tilde_none level. **Allocation** per call:
+    grp 559 -> 367 B, tilde 451 -> 259 B. **app-shapes** (ab.rb -r 15), the sections whose methods change (`time`:
+    Date's `_parse_*`, Time#xmlschema, Time.zone_offset; `gem_spec`: Gem::Platform#initialize): time 1.01, gem_spec
+    1.00, both inside the spread; gem_version, uri, shellwords, render level in a 9-round run.
+  - **So** neither condition holds: the `$1` pair is short of 0.85 and the `$~` pair at it only once in two runs, and
+    nothing moves end to end. Both stay off. The win is allocation (a third to two fifths of these methods' bytes);
+    what would show it is a GC-bound workload, not these shapes.
+  - **Checks.** `Util/light-match-read-matrix.rb` grows to 46 rows (`$~` before and after a match, from match, `$~ =`,
+    `a, $~ =`, `rescue => $~`, defined?, and `alias $~ $x` after the sites are hot, last): CRuby's output with the
+    switch off and on, the JIT on, -X:NoJIT -X:NoOSR and -X:NoJITCalls, and on with IR_LIGHT_FRAMES=0 in each.
+    light-match-sink, regex-light and jit with the switch on: CRuby's output. ruby/spec language/predefined and regexp,
+    core/matchdata, Regexp.last_match with it on: no failures. IronRuby.Tests (Debug) with it on, 1,478: one failure,
+    `Fiber_ThreadRaiseInSwitchBookkeeping1`, the known flaky one (Thread#raise around fiber switches, no regex); alone,
+    three runs on and one off, it passes.
 
 - **perf/lightmread (2026-11-29, measured, not gated) - a match sink reads its own `$~` through `$1`..`$9`, `$&`,
   `` $` ``, `$'`, `$+`: off by default, `IR_LIGHT_MATCH_READ=1`** (gap 16, the `$~` family). Built on perf/jitcvarcache

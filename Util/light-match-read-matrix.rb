@@ -1,4 +1,4 @@
-# Differential matrix for a method that runs in a light frame with a match sink and reads its own $~ ($1..$9, $&,
+# Differential matrix for a method that runs in a light frame with a match sink and reads its own $~ ($~, $1..$9, $&,
 # $`, $', $+, defined?($1)): MethodDefinition.IsMatchSink with IR_LIGHT_MATCH_READ, LightFrameRewriter's reads of
 # the frame's $~ (from its scope if it has made one, else from its sink, else nil). CRuby's rules, which each row checks:
 #
@@ -6,7 +6,8 @@
 #   the method's match leaves its caller's $~ as it was;
 # - a call in between (a method of the receiver's own =~, a recursive call, a method that matches) does not change it;
 # - a call that needs the frame's scope (local_variables, a refined =~) makes it, and the reads after it see the same $~;
-# - a TracePoint's binding reads the frame's $~; per thread too.
+# - a TracePoint's binding reads the frame's $~; per thread too;
+# - `$~' is a global variable that `alias $~ $x' rebinds (RubyOps.IsLightMatchGlobal): the last rows, since it stays so.
 #
 # Every method is called hot (N times) so that its sites are bound and compiled, then once more for the row.
 #
@@ -140,6 +141,40 @@ class Reads
     Fiber.yield
     $1
   end
+  def tilde(s) = (s =~ /(b+)/ ? [$~.class, $~.pre_match, $~[1]] : $~)
+  def tilde_before(s)
+    early = $~
+    s =~ /b/
+    [early, $~ && $~[0]]
+  end
+  def tilde_md(s)
+    s.match(/(b+)/)
+    $~
+  end
+  def tilde_write(s)
+    s =~ /(b+)/
+    $~ = nil
+    [$~, $1]
+  end
+  def tilde_masgn(s)
+    s =~ /(b+)/
+    a, $~ = 1, nil
+    [a, $~]
+  end
+  def tilde_rescue(s)
+    s =~ /(b+)/
+    begin
+      raise "x"
+    rescue => $~
+      :unreached
+    end
+  rescue TypeError => e
+    e.class
+  end
+  def tilde_defined(s)
+    s =~ /b/
+    [defined?($~), $~.nil?]
+  end
   def mutated(s)
     s =~ /(b+)/
     s.replace("zzz")
@@ -214,5 +249,16 @@ f1.resume
 f2.resume
 row "34 fibers", [f1.resume, f2.resume]
 
+row "36 $~", [hot { o.tilde("abbc") }, o.tilde("x")]
+"zz" =~ /(z)/
+row "37 $~ starts nil, caller kept", [hot { o.tilde_before("ab") }, $~[0]]
+row "38 $~ after match", [hot { o.tilde_md("abb") }, o.tilde_md("x")]
+row "39 $~ = nil", hot { o.tilde_write("abb") }
+row "40 a, $~ =", hot { o.tilde_masgn("abb") }
+row "41 rescue => $~", hot { o.tilde_rescue("abb") }
+row "42 defined?($~)", [hot { o.tilde_defined("ab") }, o.tilde_defined("x")]
+$aliased = :aliased
+eval("alias $~ $aliased")
+row "43 alias $~ $x, after hot", [(o.tilde("abbc") rescue $!.class), o.tilde_before("ab"), o.tilde_md("abb"), o.group("abb")]
 row "35 after all, the caller's", $~ && $~[0]
 puts "end"
