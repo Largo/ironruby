@@ -2051,6 +2051,32 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/aotosr, sixth round (2026-11-29) - a precompiled def with a loop tiers up after 100 calls, not at its first
+  call** (`PrecompiledTierStub.LoopCalls`, `IR_AOT_TIER_UP_LOOPS`) - not gated. Round 14's gate found that the first
+  round's first-call compile of every library def with a loop cost start-up: `gem list` compiled nine defs from source
+  (Gem::Version#<=>, #release, add_extra_args, parse_in_order; ruby4.rb's __array_select_bang__, each_line, rstrip,
+  to_h, uniq), 0.98-1.02 of master's time against 0.86 with -X:NoOSR (about 50 ms; round 13 had 0.87-0.90). Such a def
+  now runs behind the tier-up stub like any other, with its own count (default 100; 1000 for the others; 0 keeps them
+  precompiled). Defs compiled from source at start-up by the threshold for loops (`IR_STARTUP_DLL_TRACE=1`, all
+  reasons): 1 - `gem list` 11, `require "irb"` 5; 10 - 5, 5; 30 - 4, 4; 100 - 2, 2; 300 - 2, 2; `ir -e 1` none at any.
+  The cost: a def called a few times that loops long stays in its precompiled body (no loop count is kept there: saved
+  code has no OSR counters).
+  - Start-up on the R2R host against master c4719ea, 15 rounds alternating, median (least): `ir -e 1` 411 -> 364
+    (0.89; 362 -> 334), `gem list` 883 -> 813 (0.92; 831 -> 765), `require "irb"` 923 -> 853 (0.92; 853 -> 773); the
+    first-call behaviour (`IR_AOT_TIER_UP_LOOPS=1`) 374, 842, 830. `gem list` alone, 12 rounds: master 918 (862), new 841
+    (731), new with -X:NoOSR 802 (738).
+  - Time (`ab.rb -r 4`, core-small, R2R; master / first call / library off / new): `sum_blk` 679.2 / 552.2 / 550.4 /
+    561.7, `take_while` 355.9 / 307.6 / 313.9 / 310.7, `drop_while` 355.9 / 308.5 / 319.5 / 313.4, `each_slice`,
+    `inject`, `tap`, `filter_map` the same as the first-call behaviour and the library off (0.97-1.03, overlapping).
+  - Census: not affected (no compile-path change outside the library).
+  - Checks: aot-tier, array-sum, yield-loop, osr-array and parked-iterator matrices on the R2R host with the default,
+    `IR_AOT_TIER_UP_LOOPS=1` and `=0`, `IR_AOT_TIER_UP=0` and without the library: CRuby's output (array-sum's two
+    Integer#+ rows as before). check-startup.sh: the library matches its sources, the tree copy and the fixtures pass;
+    startup-checks.rb differs in the rows it differs in on master c4719ea (a `Time.make_time` backtrace line one off with
+    the library, and the thread-backtrace rows: Kernel#loop, Set#each, mon_synchronize, then): the first-call compile had
+    hidden the first two (both defs have a loop), which are the library's own bugs, still open. IronRuby.Tests (Debug,
+    whole suite): PASSED.
+
 - **perf/aotosr, fifth round (2026-11-29) - a block parameter tested for truth still counts as only passed on**
   (`IR_PASSED_BLOCK_TESTS=0` takes it out; `Docs/block-parameter-calls.md`, `Util/perf/block-param-uses.rb`) - not
   gated. The parent's lead was a block-parameter proxy for `b.call`, to be designed first. Counted before designing
