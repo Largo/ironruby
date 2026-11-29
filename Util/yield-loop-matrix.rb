@@ -213,3 +213,59 @@ rows("int overflow hot") {
   e = ov.each(17179869184, 1048576) { |x| n += 1; s += x }
   [n, s, e]
 }
+
+# The yield's value in its own statement (WhileLoopExpression.YieldStatementKind): `break unless yield(e)',
+# `break if yield(e)', `v = yield(e)' - the prelude's take_while and drop_while are the first - each warmed up so that
+# its rows run in the copy, the rest of the statement made by the generic loop on the yield's value when the copy
+# hands an iteration back
+class L2
+  def initialize(a) = (@a = a)
+  def tw
+    i = 0
+    while i < @a.size
+      break unless yield(@a[i])
+      i += 1
+    end
+    i
+  end
+  def tw_if
+    i = 0
+    while i < @a.size
+      break if yield(@a[i])
+      i += 1
+    end
+    i
+  end
+  def mapv
+    i = 0
+    s = 0
+    while i < @a.size
+      v = yield(@a[i])
+      s += v
+      i += 1
+    end
+    s
+  end
+end
+l2 = L2.new(A100.dup)
+400.times { l2.tw { true }; l2.tw_if { false }; l2.mapv { |x| x } }
+rows("forms") { [l2.tw { |x| x < 40 }, l2.tw_if { |x| x > 60 }, l2.mapv { |x| x * 2 }] }
+rows("forms truth") { [l2.tw { |x| x < 5 ? 0 : nil }, l2.tw { |x| x < 7 ? "" : false }, l2.tw_if { |x| x == 3 ? [] : nil }] }
+rows("forms break") { [l2.tw { |x| break [:b, x] if x == 50; true }, l2.mapv { |x| break x if x == 30; x }] }
+rows("forms raise") { [(l2.tw { |x| raise "tw #{x}" if x == 33; true } rescue $!.message), (l2.mapv { |x| raise IndexError if x == 9; x } rescue $!.class)] }
+rows("forms float") { l2.mapv { |x| x == 50 ? 0.5 : x } }
+rows("forms redefine +") {
+  calls = 0
+  r = l2.mapv { |x|
+    if x == 20
+      Integer.class_eval { alias_method :__ylm2_plus, :+; define_method(:+) { |o| calls += 1 if o.is_a?(Integer) && o > 1000; __ylm2_plus(o) } }
+    elsif x == 22
+      Integer.class_eval { alias_method :+, :__ylm2_plus; remove_method :__ylm2_plus }
+    end
+    x * 1000
+  }
+  [r, calls]
+}
+400.times { A100.take_while { true }; A100.drop_while { true } }
+rows("take_while") { [A100.take_while { |x| x < 40 }.size, A100.drop_while { |x| x < 95 }, A100.take_while { |x| x < 5 ? 0 : nil }] }
+rows("take_while break") { [A100.take_while { |x| break [:tw, x] if x == 64; true }, (A100.drop_while { |x| raise "dw #{x}" if x == 12; true } rescue $!.message)] }

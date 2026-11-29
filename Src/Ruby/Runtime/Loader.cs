@@ -169,7 +169,7 @@ namespace IronRuby.Runtime {
         /// packager adds).  Code there stands in for MRI's C code, so what it redefines is not
         /// the user's doing.
         /// </summary>
-        internal bool IsIronRubyLibraryFile(string file) {
+        public bool IsIronRubyLibraryFile(string file) {
             if (file == null) {
                 return false;
             }

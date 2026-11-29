@@ -1114,6 +1114,36 @@ p l(""abc"").scan(/\w/).size
 ");
         }
 
+        /// <summary>
+        /// Under /i a character or class takes the characters Onigmo's case folding takes for it, which .NET's IgnoreCase
+        /// leaves out in part: U+017F folds to s, U+00B5 to mu, U+212A to k, astral letters to their pairs. The ASCII
+        /// ctypes (\w) fold nothing, and a class takes nothing .NET would add (U+212A into \w).
+        /// </summary>
+        public void Regex_CaseFoldGroups1() {
+            TestOutput(@"
+c = [""µ"", ""ſ"", ""K"", ""ͅ"", ""ς"", ""ı"", ""s"", ""k""]
+[/[[:upper:]]/i, /[a-z]/i, /[^[:upper:]]/i, /\w/i, /[s\w]/i, /[a-z&&\w]/i, /s/i, /Μ/i, /\p{Lu}/i, /(?i:s)/, /(?i)(?-i:s)/].each_with_index do |r, i|
+  puts ""#{i}: #{c.map { |x| (x =~ r) ? 1 : 0 }.join}""
+end
+p ""\u{10428}"" =~ /\u{10400}/i, ""\u{10428}"" =~ /[\u{10400}]/i, ""a\u{10428}\u{10400}b"".gsub(/\u{10400}/i, ""-"")
+", @"
+0: 11111011
+1: 01100011
+2: 00000100
+3: 00000011
+4: 01000011
+5: 00000011
+6: 01000010
+7: 10000000
+8: 11111011
+9: 01000010
+10: 00000010
+0
+0
+""a--b""
+");
+        }
+
         public void Regex_BinaryCtype1() {
             TestOutput(@"
 require 'ruby4'

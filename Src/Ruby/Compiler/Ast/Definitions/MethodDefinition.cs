@@ -317,7 +317,9 @@ namespace IronRuby.Compiler.Ast {
                 string why = !(allowLightFrame && LightFramesEnabled) ? "not allowed" :
                     definitionRefinements != null ? "refinements" : gen.Profiler != null ? "profiler" : gen.TraceEnabled ? "trace" :
                     gen.CompilerOptions.IsEval ? "eval" : scope.HasClosures ? "defines a closure (block literal)" :
-                    WhyNotLightFrameCandidate() ?? "body needs its scope after the rewrite";
+                    WhyNotLightFrameCandidate() ??
+                    (LightStraightLiteralEnabled && EvaluatesLiteralOnEveryCall() ? "literal evaluated on every call" :
+                    "body needs its scope after the rewrite");
                 if (LightFramesWhy) {
                     Console.Error.WriteLine("[light] why not: {0} ({1}:{2}): {3}", _name, gen.SourcePath, Location.Start.Line, why);
                 }

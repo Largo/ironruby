@@ -751,10 +751,13 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            // the methods' source_location is where attr_* was called
+            // the methods are located where attr_* was called, as MRI's are (Method#source_location): where the interpreted frame
+            // or a precompiled call's note says, else where the frame records say - code of the startup library, for which the
+            // first gives up (Pathname#path, in a file of it, is <internal:pathname_builtin>:205)
             string sourcePath;
             int sourceLine;
-            if (scope.IsEmpty || !RubyUtils.TryGetCallerSourceLocation(scope, out sourcePath, out sourceLine)) {
+            if (scope.IsEmpty || !RubyUtils.TryGetCallerSourceLocation(scope, out sourcePath, out sourceLine) &&
+                !scope.RubyContext.TryGetCallerSourceLocation(out sourcePath, out sourceLine)) {
                 sourcePath = null;
                 sourceLine = 0;
             }
@@ -762,16 +765,12 @@ namespace IronRuby.Builtins {
             if (readable) {
                 var flags = (RubyMemberFlags)RubyUtils.GetSpecialMethodVisibility(visibility, name);
                 self.WarnMethodRedefinition(name);
-                self.AddMethod(scope.RubyContext, name, new RubyAttributeReaderInfo(flags, self, varName) {
-                    SourcePath = sourcePath, SourceLine = sourceLine
-                });
+                self.AddMethod(scope.RubyContext, name, new RubyAttributeReaderInfo(flags, self, varName) { SourcePath = sourcePath, SourceLine = sourceLine });
             }
             
             if (writable) {
                 self.WarnMethodRedefinition(name + "=");
-                self.AddMethod(scope.RubyContext, name + "=", new RubyAttributeWriterInfo((RubyMemberFlags)visibility, self, varName) {
-                    SourcePath = sourcePath, SourceLine = sourceLine
-                });
+                self.AddMethod(scope.RubyContext, name + "=", new RubyAttributeWriterInfo((RubyMemberFlags)visibility, self, varName) { SourcePath = sourcePath, SourceLine = sourceLine });
             }
         }
 

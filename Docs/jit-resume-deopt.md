@@ -559,9 +559,15 @@ eval's). What changed in the building:
 - Way 4: the copy's body runs in a fault handler that writes its locals home.
 
 `Util/yield-loop-matrix.rb` warms every iterator up so that its rows run in the copies, and has two rows more (`big
-counter hot`, `int overflow hot`). `IR_OSR_VERBOSE=1` prints `yield-jumps` and `yield-tails`. The prelude's `while ...
-yield` methods (`take_while`, `sum`, `uniq`, `to_h`) are not reached: their yields are not statements
-(`break unless yield(x)`) and their loops stop earlier, at `__ary_size__`.
+counter hot`, `int overflow hot`). `IR_OSR_VERBOSE=1` prints `yield-jumps` and `yield-tails`.
+
+Second round (perf/yieldloop2): the yield's value may be its statement's - `break unless yield(e)`, `break if
+yield(e)`, `v = yield(e)` (`WhileLoopExpression.YieldStatementKind`): the copy makes the rest (the test and the loop's
+break, the store to an object slot) itself, and the generic loop makes it on the outcome's value when it finishes the
+iteration. With `__ary_size__`, `__ary_at__(i)` (on a plain Array self) and `i.succ` in the copy, the prelude's
+`take_while` and `drop_while` run in their copies. Not `uniq` (calls in its tail) or `to_h` (`element = yield(element)
+if given`, and calls). Third round (perf/yieldloop3): `sum` with a block got an Integer loop of its own in front of its
+general one, which the copy runs with `C === x` (a constant module) and a bare `break` in the tail.
 
 Status: design, with its matrix (`Util/yield-loop-matrix.rb`, which CRuby and the unchanged build print
 alike). Written in round thirty-seven (perf/yieldresume) after perf/yieldloop measured the gap:
