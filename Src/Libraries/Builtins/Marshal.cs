@@ -1822,6 +1822,15 @@ namespace IronRuby.Builtins {
                     }
                 }
 
+                // MRI's r_symreal: the bytes have to be valid in the encoding the record names
+                if (encoding != RubyEncoding.Binary) {
+                    var text = MutableString.CreateBinary(data, encoding);
+                    if (text.ContainsInvalidCharacters()) {
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
+                            "invalid byte sequence in {0}: {1}", encoding.Name, Context.Inspect(text)));
+                    }
+                }
+
                 Symbol result;
                 if (symbol) {
                     result = new Symbol(null, Context.CreateSymbol(data, encoding));

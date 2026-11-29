@@ -11077,5 +11077,32 @@ p x, x.class
 M
 ");
         }
+
+        /// <summary>
+        /// A dumped Symbol whose bytes are not valid in the encoding its record names is an ArgumentError naming them, as
+        /// MRI's r_symreal raises it ("invalid byte sequence in UTF-16LE: "\x4B""), though String#to_sym would make one
+        /// (CRuby's TestMarshal#test_invalid_byte_sequence_symbol).
+        /// </summary>
+        public void Marshal_SymbolInvalidEncoding1() {
+            TestOutput(@"
+def t(enc, bytes)
+  data = Marshal.dump(:K).sub(/:\x06K/n, ""I:"".b + [bytes.bytesize + 5].pack(""C"") + bytes + ""\x06:\x0dencoding\"""".b + [enc.bytesize + 5].pack(""C"") + enc)
+  p Marshal.load(data)
+rescue => e
+  p e
+end
+t(""UTF-16LE"", ""K"")
+t(""UTF-16LE"", ""KL"")
+t(""UTF-8"", ""\xC3\xC3"".b)
+t(""Shift_JIS"", ""\x81"".b)
+p((""K"".dup.force_encoding(""UTF-16LE"").to_sym rescue $!))
+", @"
+#<ArgumentError: invalid byte sequence in UTF-16LE: ""\x4B"">
+:""\u4C4B""
+#<ArgumentError: invalid byte sequence in UTF-8: ""\xC3\xC3"">
+#<ArgumentError: invalid byte sequence in Shift_JIS: ""\x81"">
+:""\x4B""
+");
+        }
     }
 }
