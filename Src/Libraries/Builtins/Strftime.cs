@@ -367,6 +367,16 @@ namespace IronRuby.Builtins {
             return (value % divisor != 0 && (value < 0) != (divisor < 0)) ? q - 1 : q;
         }
 
+        private static long FloorDiv(long value, long divisor) {
+            long q = value / divisor;
+            return (value % divisor != 0 && (value < 0) != (divisor < 0)) ? q - 1 : q;
+        }
+
+        private static long Mod(long value, long divisor) {
+            long r = value % divisor;
+            return (r < 0) ? r + divisor : r;
+        }
+
         private static int Mod(int value, int divisor) {
             int r = value % divisor;
             return (r < 0) ? r + divisor : r;

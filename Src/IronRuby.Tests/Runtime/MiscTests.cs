@@ -11178,5 +11178,42 @@ numbered backref/call is not allowed. (use name): /(?<n>a)\1/
 ok ""(a)(?:\\1)+"" 0
 ");
         }
+
+        /// <summary>
+        /// A Time takes a year past the range of an int - MRI keeps any Integer, and the instant here is seconds in a long - and
+        /// gives it back from #year, #to_a, #strftime, #deconstruct_keys and a Marshal round trip (CRuby's TestTime#test_utc_or_local,
+        /// #test_marshal_distant_past and #test_marshal_distant_future).
+        /// </summary>
+        public void Time_YearBeyondInt1() {
+            TestOutput(@"
+require 'ruby4'
+[-4427700000, 5670000000].each do |y|
+  t = Time.utc(y, 12, 31, 23, 59, 59)
+  p t, t.year, t.to_i, t.yday, t.wday, t.strftime(""%Y %C %y %F""), t.to_a[5], t.deconstruct_keys([:year])
+  p Marshal.load(Marshal.dump(t)) == t
+end
+p Time.new(-4427700000, 1, 1, 0, 0, 0, ""+00:00"").year
+", @"
+-4427700000-12-31 23:59:59 UTC
+-4427700000
+-139724778505996801
+366
+0
+""-4427700000 -44277000 00 -4427700000-12-31""
+-4427700000
+{year: -4427700000}
+true
+5670000000-12-31 23:59:59 UTC
+5670000000
+178927855704403199
+366
+0
+""5670000000 56700000 00 5670000000-12-31""
+5670000000
+{year: 5670000000}
+true
+-4427700000
+");
+        }
     }
 }

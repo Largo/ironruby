@@ -359,7 +359,9 @@ namespace IronRuby.Builtins {
         /// which cannot represent year 0 (Time.new(0).year == 0 in Ruby) or years past 9999.
         /// </summary>
         public struct Fields {
-            public int Year, Month, Day, Hour, Minute, Second, DayOfYear, DayOfWeek;
+            // a long, as the seconds are: Time.utc(-4427700000) is a time
+            public long Year;
+            public int Month, Day, Hour, Minute, Second, DayOfYear, DayOfWeek;
         }
 
         /// <summary>Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's algorithm).</summary>
@@ -398,7 +400,7 @@ namespace IronRuby.Builtins {
             CivilFromDays(days, out year, out month, out day);
 
             Fields result;
-            result.Year = (year > Int32.MaxValue) ? Int32.MaxValue : (year < Int32.MinValue ? Int32.MinValue : (int)year);
+            result.Year = year;
             result.Month = month;
             result.Day = day;
             result.Hour = secondOfDay / 3600;
