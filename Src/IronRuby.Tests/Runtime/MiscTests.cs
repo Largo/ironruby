@@ -10558,5 +10558,33 @@ Process::Status
 true
 ");
         }
+
+        /// <summary>
+        /// A one-string command whose first word assigns a variable - an "=" ahead of any "/" - goes to the shell, as MRI's
+        /// rb_exec_fillarg sends it (CRuby's TestProcess#test_sh_env).
+        /// </summary>
+        public void Process_SpawnShellAssignment1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+p IO.popen(""foofoo=barbar env"") { |f| f.readlines.grep(/\Afoofoo=/) }
+p IO.popen(""  A1=x B2=y env"") { |f| f.readlines.grep(/\A[AB][12]=/).sort }
+p system(""ZZ=1 test 1 = 1"")
+begin
+  system(""./no/such=thing"", exception: true)
+rescue Errno::ENOENT => e
+  p e.message
+end
+p `echo a=b`
+", @"
+[""foofoo=barbar\n""]
+[""A1=x\n"", ""B2=y\n""]
+true
+""No such file or directory - ./no/such=thing""
+""a=b\n""
+");
+        }
     }
 }

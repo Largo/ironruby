@@ -9291,6 +9291,14 @@ module Process
       if (command.valid_encoding? ? command : command.b) =~ SPAWN_SHELL_META
         return __spawn_shell__(command)
       end
+      # so does an assignment before the command name - an "=" in the first word, ahead of
+      # any "/" (rb_exec_fillarg)
+      unless SPAWN_WINDOWS
+        first_word = command.b[/\A[ \t]*[^ \t]*/]
+        assign = first_word.index("=")
+        slash = first_word.index("/")
+        return __spawn_shell__(command) if assign && (slash.nil? || assign < slash)
+      end
       words = command.split(" ")
       raise Errno::ENOENT, command if words.empty?
       builtins = SPAWN_WINDOWS ? SPAWN_CMD_BUILTINS : SPAWN_SHELL_BUILTINS
