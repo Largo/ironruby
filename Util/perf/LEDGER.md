@@ -2257,8 +2257,6 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   redefined to keep its block (each call's Proc its own), back, and a deopt: CRuby's output with the JIT on and off. ruby/spec
   language in full: 2935 examples, the one known error (send_spec's `into`/`to`). IronRuby.Tests in full on Debug: PASSED.
 
-- **perf/jitdefined (2026-11-29, census and timed, gated 2026-11-29 (round 12's gate entry)) - `defined?(@x)` in the method JIT's typed body** (the
-
 - **perf/jitsplatlit (2026-11-29, census and timed, not gated) - `[*a, x]` Array literals in the method JIT's typed
   body** (the census's SplattedArgument: 42 methods refused by it alone; switch `IR_JIT_SPLAT_LITERAL`). Built on
   perf/jitslice 7e258de.
@@ -2348,7 +2346,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     jit-defined in the same five modes: CRuby's output on both builds (35 runs with jit-masgn). ruby/spec
     language/variables: 119 examples, no failures on either build. IronRuby.Tests (Debug), all 1,441: PASSED.
 
-- **perf/jitdefined (2026-11-29, census and timed, not gated) - `defined?(@x)` in the method JIT's typed body** (the
+- **perf/jitdefined (2026-11-29, census and timed, gated 2026-11-29 (round 12's gate entry)) - `defined?(@x)` in the method JIT's typed body** (the
   census's `IsDefinedExpression`: 118 methods refused, 36 by it alone, nearly all `defined?(@ivar)`; switch
   `IR_JIT_DEFINED_IVAR`). Built on perf/jitcaseeq da02d10 (happy-gauss 50b2427 merged).
   - **First, the screen refusals passed over.** `@x ||= v` (296 first refusals, 44 alone) is already compiled. The
