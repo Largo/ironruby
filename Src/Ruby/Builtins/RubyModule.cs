@@ -2982,8 +2982,10 @@ namespace IronRuby.Builtins {
                     if ((options & MethodLookup.ReturnForwarder) != 0) {
                         result = new MethodResolutionResult(info, owner, true);
                     } else {
-                        // start again with owner's super ancestor and ignore its visibility: the forwarder's is the call's
-                        result = owner.ResolveSuperMethodNoLock(((SuperForwarderInfo)info).SuperName, owner).WithVisibility(info.Visibility);
+                        // start again with owner's super ancestor and ignore its visibility: the forwarder's is the call's;
+                        // a refinement's forwarder (`refine(C) { public :m }`) goes on in the receiver's class, where the
+                        // refined class is, not in the refinement's own ancestors
+                        result = (owner.IsRefinement ? this : owner).ResolveSuperMethodNoLock(((SuperForwarderInfo)info).SuperName, owner).WithVisibility(info.Visibility);
                     }
                 } else {
                     result = new MethodResolutionResult(info, owner, true);

@@ -10986,5 +10986,45 @@ p r
 true
 ");
         }
+
+        /// <summary>
+        /// public in a refine block finds the method in the refined class or its superclass, as MRI's rb_export_method searches
+        /// on from the refinement into the class it refines, and makes the refinement a public forwarder to it, seen only where the
+        /// refinement is used (CRuby's TestRefinement#test_public_in_refine and #test_public_in_refine_for_method_in_superclass).
+        /// </summary>
+        public void Refinement_PublicRefinedMethod1() {
+            TestOutput(@"
+class CowSuper
+  private
+  def moo = ""Moo super""
+end
+class Cow < CowSuper
+  private
+  def baa = ""Baa""
+end
+module PublicCows
+  refine(Cow) do
+    public :moo, :baa
+  end
+end
+module Outside
+  def self.call = [(Cow.new.moo rescue $!.class), (Cow.new.baa rescue $!.class)]
+end
+using PublicCows
+p Cow.new.moo, Cow.new.baa, Outside.call
+p Cow.private_instance_methods(false)
+begin
+  Module.new { refine(Cow) { public :nonexistent_xyz } }
+rescue NameError => e
+  p e.message[/undefined method '\w+'/]
+end
+", @"
+""Moo super""
+""Baa""
+[NoMethodError, NoMethodError]
+[:baa]
+""undefined method 'nonexistent_xyz'""
+");
+        }
     }
 }

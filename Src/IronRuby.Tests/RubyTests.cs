@@ -1071,6 +1071,7 @@ namespace IronRuby.Tests {
                 Ractor_ExperimentalWarningOnce1,
                 Range_MinMaxBlockSuper1,
                 Pattern_Parenthesized1,
+                Refinement_PublicRefinedMethod1,
                 IoConsole_WinsizeOffTerminal1,
                 Ripper_Filter1,
                 Require_ExtensionByLibraryName1,
