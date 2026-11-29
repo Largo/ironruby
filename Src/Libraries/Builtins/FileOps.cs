@@ -2331,7 +2331,7 @@ namespace IronRuby.Builtins {
                     return self;
                 }
                 if (context.IsObjectFrozen(self)) {
-                    throw RubyExceptions.CreateObjectFrozenError(context, self);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(context, self));
                 }
                 var source = other as StatInfo;
                 if (source == null || context.GetClassOf(other) != context.GetClassOf(self)) {

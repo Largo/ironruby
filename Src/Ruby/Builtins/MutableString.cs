@@ -600,7 +600,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         private uint FrozenOrCopyOnWrite(uint flags, int appendCount = 0) {
             if ((flags & IsFrozenFlag) != 0) {
-                throw RubyExceptions.CreateStringFrozenError(this);
+                throw RubyExceptionData.Unkept(RubyExceptions.CreateStringFrozenError(this));
             }
 
             if ((flags & IsTemporarilyLockedFlag) != 0) {
@@ -1279,7 +1279,7 @@ namespace IronRuby.Builtins {
 
         public void RequireNotFrozen() {
             if (IsFrozen) {
-                throw RubyExceptions.CreateStringFrozenError(this);
+                throw RubyExceptionData.Unkept(RubyExceptions.CreateStringFrozenError(this));
             }
         }
 

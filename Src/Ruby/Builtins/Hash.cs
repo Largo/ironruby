@@ -290,7 +290,7 @@ namespace IronRuby.Builtins {
         public void RequireNotFrozen() {
             if ((_flags & IsFrozenFlag) != 0) {
                 // MRI: "can't modify frozen Hash: {a: 1}", with the hash as FrozenError#receiver.
-                throw RubyExceptions.CreateObjectFrozenErrorFor(this, "Hash");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenErrorFor(this, "Hash"));
             }
         }
 

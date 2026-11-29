@@ -106,7 +106,7 @@ namespace IronRuby.Builtins {
             // MRI's rb_struct_modify comes first: re-initializing a frozen struct is a FrozenError
             // before any of the arguments is looked at. A struct being constructed is never frozen.
             if (self.IsFrozen) {
-                throw RubyExceptions.CreateObjectFrozenErrorFor(self, "Struct");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenErrorFor(self, "Struct"));
             }
 
             int count = self.ItemCount;
@@ -187,7 +187,7 @@ namespace IronRuby.Builtins {
         public static void Reinitialize(RubyStruct/*!*/ self, params object[]/*!*/ items) {
             // re-initializing a frozen struct is a FrozenError, as in MRI
             if (self.IsFrozen) {
-                throw RubyExceptions.CreateObjectFrozenErrorFor(self, "Struct");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenErrorFor(self, "Struct"));
             }
             self.SetValues(items);
         }
@@ -199,7 +199,7 @@ namespace IronRuby.Builtins {
                 return self;
             }
             if (self.IsFrozen) {
-                throw RubyExceptions.CreateObjectFrozenErrorFor(self, "Struct");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenErrorFor(self, "Struct"));
             }
             // MRI: anything but an instance of this very struct class is rejected with this message
             var other = source as RubyStruct;

@@ -58,7 +58,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         public void InitializeCopy(RubyContext/*!*/ context, Range/*!*/ other) {
             if (_initialized) {
-                throw RubyExceptions.CreateObjectFrozenError(context, this);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(context, this));
             }
             _begin = other._begin;
             _end = other._end;
@@ -140,7 +140,7 @@ namespace IronRuby.Builtins {
                 // A range is frozen the moment it is initialized, so a second call is
                 // a modification of a frozen object rather than a naming problem; so is
                 // a call on Range.allocate.freeze (range_modify's rb_check_frozen).
-                throw RubyExceptions.CreateObjectFrozenError(context, this);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(context, this));
             }
 
             // Range tests whether the items can be compared, and uses that to determine if the range is valid

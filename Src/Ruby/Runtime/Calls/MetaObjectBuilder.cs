@@ -115,7 +115,13 @@ namespace IronRuby.Runtime.Calls {
             Debug.Assert(ControlFlowBuilder == null, "Control flow required but not built");
 
             var restrictions = _restrictions;
-            var expr = _error ? Ast.Throw(_result, returnType) : AstUtils.Convert(_result, returnType);
+            // A rule's error is made by its factory and thrown at once, so nothing can have kept it: its catch-site walk may wait for it
+            // to be exposed (RubyExceptionData.MarkUnkept; perf/unkept: a rescued arity error was 26 us, a raise in Ruby 5)
+            var expr = _error
+                ? Ast.Throw(RubyExceptionData.UnkeptLibraryErrors
+                    ? Ast.Call(typeof(RubyExceptionData).GetMethod("MarkUnkept"), AstUtils.Convert(_result, typeof(Exception)))
+                    : _result, returnType)
+                : AstUtils.Convert(_result, returnType);
 
             if (_condition != null) {
                 var deferral = binder.GetUpdateExpression(returnType);

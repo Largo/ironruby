@@ -1516,8 +1516,8 @@ namespace IronRuby.Builtins {
 
             if (defaultValue == Missing.Value) {
                 // MRI: [1].fetch(5) => "index 5 outside of array bounds: -1...1"
-                throw RubyExceptions.CreateIndexError("index {0} outside of array bounds: {1}...{2}",
-                    originalIndex, -list.Count, list.Count);
+                throw RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("index {0} outside of array bounds: {1}...{2}",
+                    originalIndex, -list.Count, list.Count));
             }
             return defaultValue;
         }

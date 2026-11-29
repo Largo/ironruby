@@ -248,8 +248,19 @@ namespace IronRuby.Runtime.Precompiled {
         /// </summary>
         public static RubyMethodBody/*!*/ CreateMethodBody(MethodDefinition/*!*/ header, string documentPath, RubyEncoding/*!*/ encoding,
             Func<RubyScope, RubyModule, Delegate>/*!*/ factory, string jitSource, string label) {
+            return CreateMethodBody(header, documentPath, encoding, factory, jitSource, label, false);
+        }
+
+        /// <summary>
+        /// <paramref name="hasLoops"/>: the def has a `while' or `until' loop, which the library's code runs without OSR (the
+        /// compiler outlines no loop into code saved to disk: an OsrLoopSite is a runtime object). Where OSR is on, the def is
+        /// compiled from its source at its first call instead (RubyMethodBody.Compile), so that its loops get their compiled
+        /// copies as without the library.
+        /// </summary>
+        public static RubyMethodBody/*!*/ CreateMethodBody(MethodDefinition/*!*/ header, string documentPath, RubyEncoding/*!*/ encoding,
+            Func<RubyScope, RubyModule, Delegate>/*!*/ factory, string jitSource, string label, bool hasLoops) {
             var document = documentPath != null ? MSA.Expression.SymbolDocument(documentPath) : null;
-            return new RubyMethodBody(header, document, encoding, factory, jitSource, label);
+            return new RubyMethodBody(header, document, encoding, factory, jitSource, label, hasLoops);
         }
 
         /// <summary>
@@ -343,7 +354,7 @@ namespace IronRuby.Runtime.Precompiled {
         /// UTF-8 source, whose bytes the def's location indexes. Null if not.
         /// </summary>
         internal static MethodDefinition ParseDefinition(RubyContext/*!*/ context, MethodDefinition/*!*/ header, RubyEncoding/*!*/ encoding,
-            string path) {
+            string path, string why) {
             string hash;
             if (path == null || encoding != RubyEncoding.UTF8 || _fileHashes == null || !_fileHashes.TryGetValue(path, out hash)) {
                 return null;
@@ -379,7 +390,7 @@ namespace IronRuby.Runtime.Precompiled {
             }
             if (Trace) {
                 Console.Error.WriteLine("IronRuby.Startup: compiles `def " + header.Name + "' (" + path + ":" + header.Location.Start.Line +
-                    ") from source: it runs for another module than its compiled frame label says");
+                    ") from source: " + why);
             }
             return ParseMethod(context, magicComments, text, header, path);
         }
