@@ -1267,6 +1267,16 @@ namespace IronRuby.Runtime.Jit {
         // An instance variable used as a numeric operand of an outlined loop (JitCompiler.NumericIVar):
         // unboxed while it holds the type it held when the loop was compiled, a deopt once it does not.
 
+        /// <summary>
+        /// `defined?(@x)' (JitCompiler.EmitDefinedInstanceVariable): whether self has the variable, read as
+        /// RubyOps.IsDefinedInstanceVariable reads it.
+        /// </summary>
+        public static bool HasInstanceVariable(RubyContext/*!*/ context, object self, string/*!*/ name) {
+            RubyInstanceData data = context.TryGetInstanceData(self);
+            object value;
+            return data != null && data.TryGetInstanceVariable(name, out value);
+        }
+
         /// <summary>`!x' of an x speculated to be true, false or nil (JitCompiler.EmitNot).</summary>
         public static bool NotBoolean(object value) {
             if (value == null) { return true; }

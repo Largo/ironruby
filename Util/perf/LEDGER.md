@@ -2147,6 +2147,70 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   redefined to keep its block (each call's Proc its own), back, and a deopt: CRuby's output with the JIT on and off. ruby/spec
   language in full: 2935 examples, the one known error (send_spec's `into`/`to`). IronRuby.Tests in full on Debug: PASSED.
 
+- **perf/jitdefined (2026-11-29, census and timed, not gated) - `defined?(@x)` in the method JIT's typed body** (the
+  census's `IsDefinedExpression`: 118 methods refused, 36 by it alone, nearly all `defined?(@ivar)`; switch
+  `IR_JIT_DEFINED_IVAR`). Built on perf/jitcaseeq da02d10 (happy-gauss 50b2427 merged).
+  - **First, the screen refusals passed over.** `@x ||= v` (296 first refusals, 44 alone) is already compiled. The
+    screen refuses it only where v is a call, on purpose: the 44 are memos of real work (`compute_*`, `find_*`,
+    `new`), which would be wrapped to be declined. String-literal arguments and regexps (they set $~) are
+    deliberate refusals too.
+  - **What.** As a condition (`if defined?(@x)`, `return @m if defined?(@m)`, `!defined?(@x)`), it is
+    `JitRuntime.HasInstanceVariable`: whether self has the variable, read as `RubyOps.IsDefinedInstanceVariable`
+    reads it, with no String made (the generic body's TransformReadBoolean). As a value, which PrismAstBridge
+    writes `defined?(@x).freeze`, it is the String the generic body makes (`RubyOps.CreateMutableStringL` of
+    "instance-variable", binary, frozen) or nil, while String#freeze and NilClass#freeze are the library's. The
+    variable's value is not read, so nothing converts or deopts. A body holding a write back calls a helper the
+    held writes do not allow, and is compiled storing them where they are. Not in an outlined loop.
+  - **Caught by the clock.** The first version made the String in a condition too, then tested it. With the
+    variable set, that was slower than the generic body (cond 62.7 -> 75.7 ns, memo 60.1 -> 81.5). EmitCondition
+    now takes the test alone.
+  - **Census** (Src/StdLib, Util/bench, AWFY, against da02d10): 44 methods up (31 never -> compiles, 13 never ->
+    maybe), none down. `IsDefinedExpression` as the first refusal: 118 -> 43.
+  - **app-shapes, traced:** specialized 123 -> 124 (URI::Generic#parser), declined 29 -> 29.
+  - **Clock** (ab.rb -r 5, `Util/bench/defined-shapes.rb`, ns, off -> new, CRuby): a set variable as a condition
+    64.4 -> 48.6 (28.9), an unset one 65.1 -> 49.7 (27.7), the memo idiom 59.6 -> 54.2 (28.9).
+  - **A difference found on the way (all builds, not this change's).** PrismAstBridge's `.freeze` dispatches, so
+    with String#freeze redefined `defined?(@x)` answers its value; CRuby's frozen String calls nothing. The String
+    is BINARY and a new one each time; CRuby's is US-ASCII and always the same object. Left as it is; the matrix
+    leaves those three out.
+  - **Checks.** `Util/jit-defined-matrix.rb` (new, 18 rows): unset, nil, false and set variables;
+    remove_instance_variable and instance_variable_set after hot; the memo idiom; a write and then defined? of it
+    or of another (held writes); a frozen self; an outlined loop; define_method; self an Integer and a String
+    subclass; the value form. It prints CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls,
+    IR_LIGHT_FRAMES=0 and the switch off. jit, jit-calls, jit-const, jit-objops, jit-caseeq, hot-shapes, loop-ivar
+    and unsampled in the same five modes: CRuby's output on both builds. jit-defined, jit, loop-ivar and
+    jit-objops again after the condition fix. ruby/spec language/defined: 258 examples, no failures on either
+    build. IronRuby.Tests (Debug), all 1,441: PASSED, before and after the condition fix.
+
+- **perf/jitcaseeq (2026-11-28, checks finished 2026-11-29, census and timed, not gated) - `C === x` with
+  C a class or module constant in the method JIT's typed body** (the census's `MethodCall ===`: 304 methods refused,
+  170 by it alone; switch `IR_JIT_CASE_EQ`). Built on happy-gauss fcbc67b.
+  - **What.** `C === x`, with C a constant whose name has a lower-case letter (`Integer`, `Foo::Bar`; not `PATTERN`,
+    which holds a value whose === is its own, a Regexp's sets $~), compiles to `JitRuntime.ModuleCaseEquals`. That
+    is Module#=== (`module.Context.IsKindOf(x, module)`): x's immediate class has C among its ancestors, without
+    asking x anything (x's own is_a?, a BasicObject, method_missing). C is the folded constant under the entry's
+    constant version guard, and a C that is no module bails at compile time. A `KernelMethodSite` checks that C's
+    own class (its singleton class) resolves === to Module's library method under the global method version; a
+    `def C.===`, a reopened singleton class or Module#=== redefined deopts. Not compiled where a refinement is
+    active. Added to the sinking allow-list.
+  - **Census** (Src/StdLib, Util/bench, AWFY, against fcbc67b): 39 methods up (never -> maybe), none down.
+    Compiles 3,631 -> 3,631, maybe 3,495 -> 3,534, never 22,406 -> 22,367.
+  - **app-shapes, traced:** specialized 123 -> 123, declined 29 -> 29 (nothing hot there writes `C === x`). AWFY
+    writes none.
+  - **Clock** (ab.rb -r 5, `Util/bench/isa-shapes.rb`, ns, off -> new, CRuby): `IBase === x` over four receiver
+    kinds 104.0 -> 73.8 (51.9), an Integer/Float/else chain of `===` 119.9 -> 81.2 (62.6). The is_a? row (num)
+    overlaps, as it should.
+  - **Checks done.** `Util/jit-caseeq-matrix.rb` (new, 24 rows): Integer, String, Numeric, Comparable, Module,
+    Class, BasicObject and user classes; a liar is_a? and a BasicObject x; include and extend after hot; `def
+    Odd.===` added and removed; Module#=== redefined and restored; refined; the constant swapped to another class
+    and to a Regexp; a SCREAMING_CASE Regexp constant setting $~. It prints CRuby's output with the JIT on,
+    -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off. ruby/spec core/module/case_compare and
+    language/case: the same as the base, no failures.
+  - **Checks finished after the pause** (on happy-gauss 50b2427 merged): jit-caseeq, jit-isa, jit-objops, jit,
+    jit-calls, jit-const, unsampled, hot-shapes and case-string, each with the JIT on, -X:NoJIT -X:NoOSR,
+    -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off: CRuby's output on both builds, all 45 runs.
+    IronRuby.Tests (Debug), all 1,441: PASSED.
+
 - **Gate of 2026-11-28 for round 10 of round thirty-seven** (perf/crubydiff's eleventh to fifteenth rounds, and
   perf/towersink, the fix for the Towers lean round 9 left open): the branch `claude/happy-gauss-95wm2j` at
   3781af6a against master c4719ea, Release net10.0, the composite R2R host on both, four cores: **PASS**, Towers
@@ -2577,6 +2641,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   Start-up on the R2R host, best of ten alternating, two runs, base -> new ms: `-e 1` 583 -> 508 and
   596 -> 560, `gem --version` 630 -> 639 and 627 -> 619, `gem list` 1191 -> 975 and 1161 -> 1010,
   `require "irb"` 1141 -> 982 and 1097 -> 969, irb 1+1 1261 -> 1155 and 1288 -> 1182: 0.82-1.01.
+
 - **Gate of 2026-11-28 for round 7 of round thirty-seven** (perf/crubydiff's fifth and sixth rounds,
   perf/literalsite, perf/endpark, perf/stage0 and perf/stagea with the block-cost harness and the procscope
   design, perf/primitive (rejected), perf/clrlookup, perf/bootparse, perf/permute, perf/parkedtuple
