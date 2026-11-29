@@ -1318,6 +1318,40 @@ false
         }
 
         /// <summary>
+        /// Unix: Dir.exist? is File.directory? (rb_file_directory_p): stat(2) of the path as written, so `sub/..' with no sub is
+        /// false and `link/..' is the link target's parent, or fstat(2) of an IO. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Dir_ExistParentComponents1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+dir = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_direxist_#{$$}"")
+Dir.mkdir(dir)
+begin
+  Dir.chdir(dir) do
+    File.open(""here"", ""w"") { |f| f.write(""hi"") }
+    Dir.mkdir(""real"")
+    Dir.mkdir(""real/inner"")
+    File.open(""real/x"", ""w"") { |f| f.write(""deep"") }
+    File.symlink(""real/inner"", ""link"")
+    p Dir.exist?(""sub/..""), Dir.exist?(""link/..""), Dir.exist?(""here"")
+    File.open(""real"") { |d| p Dir.exist?(d) }
+  end
+ensure
+  Dir.glob(""#{dir}/**/*"").sort.reverse.each { |f| File.symlink?(f) || File.file?(f) ? File.delete(f) : Dir.rmdir(f) }
+  Dir.rmdir(dir)
+end
+", @"
+false
+true
+false
+true
+");
+        }
+
+        /// <summary>
         /// An escaped character in a bracket expression is that character: "[a\-c]" is 'a', '-' and 'c', not the range
         /// a-c, and an escaped '!' does not negate (CRuby's TestFnmatch#test_escape).
         /// </summary>
