@@ -1939,7 +1939,12 @@ namespace IronRuby.Builtins {
         public MutableString GetAutoloadedConstantPath(string/*!*/ name, bool inherit) {
             using (Context.ClassHierarchyLocker()) {
                 MutableString result = null;
-                ForEachConstantAncestor(inherit, (module) => {
+                // autoload?(name, false) is this module's own table and nothing else (rb_autoload_at_p
+                // with inherit false), not the modules it includes, which ForEachAncestor(false) visits.
+                Func<Func<RubyModule/*!*/, bool>, bool> walk = inherit
+                    ? (Func<Func<RubyModule/*!*/, bool>, bool>)(action => ForEachConstantAncestor(true, action))
+                    : (action => action(this));
+                walk((module) => {
                     ConstantStorage storage;
                     AutoloadedConstant autoloaded;
                     if (module.TryGetConstantNoAutoloadCheck(name, out storage)) {

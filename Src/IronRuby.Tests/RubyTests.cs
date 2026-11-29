@@ -569,6 +569,7 @@ namespace IronRuby.Tests {
                 Require_EncTransShims1,
                 Require_NonAsciiFeatureBytes1,
                 Load_WrappedMainVisibility1,
+                Autoload_QueryNotInherited1,
                 CaseEquals1,
                 CaseEquals2,
                 CaseEquals3,
