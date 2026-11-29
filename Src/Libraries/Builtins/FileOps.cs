@@ -1195,6 +1195,10 @@ namespace IronRuby.Builtins {
         public static bool FnMatch(ConversionStorage<MutableString>/*!*/ toPath, object/*!*/ self,
             [DefaultProtocol, NotNull]MutableString/*!*/ pattern, object path, [DefaultProtocol, Optional]int flags) {
 
+            // MRI reads the pattern with StringValueCStr, before it looks at the path
+            if (pattern.IndexOf('\0') >= 0) {
+                throw RubyExceptions.CreateArgumentError("string contains null byte");
+            }
             return Glob.FnMatch(pattern.ConvertToString(), Protocols.CastToPath(toPath, path).ConvertToString(), flags);
         }
 

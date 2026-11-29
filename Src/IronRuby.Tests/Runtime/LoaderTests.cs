@@ -519,5 +519,71 @@ NoMethodError
         }
 
         #endregion
+
+        /// <summary>
+        /// MRI's transcoders are libraries that code may require by name (enc/trans/single_byte); IronRuby's are built
+        /// in, and requiring one loads a shim that has nothing to do (CRuby's TestRequire#prepare_require_path).
+        /// </summary>
+        public void Require_EncTransShims1() {
+            TestOutput(@"
+p require(""enc/trans/single_byte""), require(""enc/trans/single_byte""), require(""enc/trans/japanese"")
+p (+""\xA4\xA2"").force_encoding(""EUC-JP"").encode(""UTF-8"") == ""あ""
+", @"
+true
+false
+true
+true
+");
+        }
+
+        /// <summary>
+        /// A feature is loaded once, whatever the encoding of the path it was required by: MRI compares the bytes, and a
+        /// non-ASCII path in $" (UTF-8) and the one tested (the filesystem encoding, US-ASCII under LANG=C) did not compare
+        /// equal as Strings (CRuby's TestRequire#test_require_nonascii_path_utf8).
+        /// </summary>
+        public void Require_NonAsciiFeatureBytes1() {
+            TestOutput(@"
+require 'ruby4'
+require ""tmpdir""
+$feature_loads = 0
+Dir.mktmpdir do |tmp|
+  dir = File.join(tmp, ""あい"")
+  Dir.mkdir(dir)
+  path = File.join(dir, ""feature.rb"")
+  File.write(path, ""$feature_loads += 1\n"")
+  p require(path), require(path.encode(""UTF-8"").b.force_encoding(""US-ASCII"")), require(path), $feature_loads
+end
+", @"
+true
+false
+false
+1
+");
+        }
+
+        /// <summary>
+        /// main.public and main.private in a wrapped load work on the wrapper module, where the file's methods went, as
+        /// MRI's rb_top_main_class has it, rather than on Object (CRuby's TestRequire#test_private_in_wrapped_load).
+        /// </summary>
+        public void Load_WrappedMainVisibility1() {
+            TestOutput(@"
+require 'ruby4'
+require ""tempfile""
+Tempfile.create([""wrapped"", "".rb""]) do |t|
+  t.puts ""def foo_in_wrap; end"", ""private :foo_in_wrap"", ""public :foo_in_wrap"", ""$wrap_main = self""
+  t.close
+  verbose, $VERBOSE = $VERBOSE, false
+  p load(t.path, true)
+  $VERBOSE = verbose
+  p Object.method_defined?(:foo_in_wrap), Object.private_method_defined?(:foo_in_wrap)
+  p $wrap_main.singleton_class.method_defined?(:foo_in_wrap)
+end
+", @"
+true
+false
+false
+true
+");
+        }
     }
 }
