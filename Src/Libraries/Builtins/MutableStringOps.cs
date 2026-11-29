@@ -819,13 +819,34 @@ namespace IronRuby.Builtins {
 
         // encoding aware
         [RubyMethod("<<")]
-        [RubyMethod("concat")]
+        [RubyStackTraceOperator]
         public static MutableString/*!*/ Append(MutableString/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ other) {
             return self.Append(other);
         }
 
-        [RubyMethod("<<")]
+        // #concat of one value: #<<'s, in a frame of its own, as MRI's String#concat has one where String#<< has none
+        // (RubyStackTraceOperatorAttribute). Not inlined, which would leave the frame of #<< in its place.
+
         [RubyMethod("concat")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static MutableString/*!*/ Concat(MutableString/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ other) {
+            return Append(self, other);
+        }
+
+        [RubyMethod("concat")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static MutableString/*!*/ Concat(MutableString/*!*/ self, int c) {
+            return Append(self, c);
+        }
+
+        [RubyMethod("concat")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static MutableString/*!*/ Concat(MutableString/*!*/ self, [NotNull]BigInteger/*!*/ c) {
+            return Append(self, c);
+        }
+
+        [RubyMethod("<<")]
+        [RubyStackTraceOperator]
         public static MutableString/*!*/ Append(MutableString/*!*/ self, int c) {
             if (c < 0) {
                 // MRI's rb_str_concat checks the receiver first: a frozen string raises FrozenError whatever it is given
@@ -864,7 +885,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("<<")]
-        [RubyMethod("concat")]
+        [RubyStackTraceOperator]
         public static MutableString/*!*/ Append(MutableString/*!*/ self, [NotNull]BigInteger/*!*/ c) {
             self.RequireNotFrozen();
 
@@ -887,6 +908,7 @@ namespace IronRuby.Builtins {
         /// where the binder's conversion of a [DefaultProtocol] parameter would raise the TypeError first.
         /// </summary>
         [RubyMethod("<<")]
+        [RubyStackTraceOperator]
         public static MutableString/*!*/ Append(ConversionStorage<MutableString>/*!*/ stringCast, MutableString/*!*/ self, object other) {
             self.RequireNotFrozen();
             return self.Append(Protocols.CastToString(stringCast, other));

@@ -265,6 +265,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("[]")]
+        [RubyStackTraceOperator]
         public static object GetElement(BinaryOpStorage/*!*/ storage, IDictionary<object, object>/*!*/ self, object key) {
             object result;
             if (!self.TryGetValue(CustomStringDictionary.NullToObj(key), out result)) {

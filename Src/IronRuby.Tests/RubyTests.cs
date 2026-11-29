@@ -1437,6 +1437,7 @@ namespace IronRuby.Tests {
                 Backtrace_AsciiLocalePaths1,
                 Backtrace_LibraryErrors1,
                 Backtrace_PreludeCallerSkip1,
+                Backtrace_OperatorFrames1,
 
                 Dlr_RubySnippet,
                 Dlr_ClrSubtype,

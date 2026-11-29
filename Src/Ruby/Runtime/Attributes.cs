@@ -343,6 +343,16 @@ namespace IronRuby.Runtime {
     }
 
     /// <summary>
+    /// A library method that MRI runs inside its caller's frame when Ruby code calls it as an operator: opt_ltlt, opt_aref and
+    /// opt_aset do the work of String#&lt;&lt;, Array#&lt;&lt;, Array#[], Array#[]=, Hash#[] and Hash#[]= themselves, so an
+    /// exception raised there, or a backtrace taken in a Hash's default proc, has no frame for the method. Called any other
+    /// way - by send, or by another library method - it has one, as here (RubyStackTraceBuilder).
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
+    public sealed class RubyStackTraceOperatorAttribute : Attribute {
+    }
+
+    /// <summary>
     /// Marks a library method that needs a Ruby caller's frame and that MRI refuses to run for a
     /// caller that is not Ruby code: Kernel#binding called through a Method object
     /// (Method#call, UnboundMethod#bind_call, Method#to_proc) raises RuntimeError "Cannot create

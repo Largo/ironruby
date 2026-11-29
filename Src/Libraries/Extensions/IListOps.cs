@@ -618,8 +618,11 @@ namespace IronRuby.Builtins {
 
         #region slice, [], at
 
+        // #slice of one value: #[]'s, in a frame of its own, as MRI's Array#slice has one where Array#[] with one argument has
+        // none (RubyStackTraceOperatorAttribute). Not inlined, which would leave the frame of #[] in its place.
+
         [RubyMethod("[]")]
-        [RubyMethod("slice")]
+        [RubyStackTraceOperator]
         public static object GetElement(ConversionStorage<IntegerValue>/*!*/ integerConversion, RangeValuesStorage/*!*/ rangeValues,
             ConversionStorage<int>/*!*/ fixnumCast, UnaryOpStorage/*!*/ allocateStorage, IList/*!*/ self, object index) {
             if (index is int) {
@@ -644,6 +647,14 @@ namespace IronRuby.Builtins {
                 return count < 0 ? CreateResultArray(allocateStorage, self) : GetElements(allocateStorage, self, start, count);
             }
             return GetElement(self, Protocols.CastToInteger(integerConversion, index));
+        }
+
+        [RubyMethod("slice")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("GetElement")]
+        public static object Slice(ConversionStorage<IntegerValue>/*!*/ integerConversion, RangeValuesStorage/*!*/ rangeValues,
+            ConversionStorage<int>/*!*/ fixnumCast, UnaryOpStorage/*!*/ allocateStorage, IList/*!*/ self, object index) {
+            return GetElement(integerConversion, rangeValues, fixnumCast, allocateStorage, self, index);
         }
 
         private static object GetElement(IList/*!*/ self, IntegerValue index) {
@@ -690,7 +701,7 @@ namespace IronRuby.Builtins {
         /// thing it cannot do.
         /// </summary>
         [RubyMethod("[]")]
-        [RubyMethod("slice")]
+        [RubyStackTraceOperator]
         public static object GetElements(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slice,
             IList/*!*/ self, [NotNull]Enumerator/*!*/ sequence) {
 
@@ -698,8 +709,16 @@ namespace IronRuby.Builtins {
             return site.Target(site, self, sequence);
         }
 
-        [RubyMethod("[]")]
         [RubyMethod("slice")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("GetElements")]
+        public static object Slice(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slice,
+            IList/*!*/ self, [NotNull]Enumerator/*!*/ sequence) {
+            return GetElements(slice, self, sequence);
+        }
+
+        [RubyMethod("[]")]
+        [RubyStackTraceOperator]
         public static IList GetElements(ConversionStorage<int>/*!*/ fixnumCast, UnaryOpStorage/*!*/ allocateStorage, 
             IList/*!*/ self, [NotNull]Range/*!*/ range) {
 
@@ -709,6 +728,14 @@ namespace IronRuby.Builtins {
             }
 
             return count < 0 ? CreateResultArray(allocateStorage, self) : GetElements(allocateStorage, self, start, count);
+        }
+
+        [RubyMethod("slice")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("GetElements")]
+        public static IList Slice(ConversionStorage<int>/*!*/ fixnumCast, UnaryOpStorage/*!*/ allocateStorage,
+            IList/*!*/ self, [NotNull]Range/*!*/ range) {
+            return GetElements(fixnumCast, allocateStorage, self, range);
         }
 
         [RubyMethod("at")]
@@ -764,7 +791,10 @@ namespace IronRuby.Builtins {
             return index is int ? (int)index : Protocols.CastToFixnum(fixnumCast, index);
         }
 
+        // (MRI's opt_aset takes an Integer index only: a[:x] = 1, which this overload converts, has a frame there and none here.
+        // a[1..2] = [] and a[0, 1] = [], the other overloads, have one in both.)
         [RubyMethod("[]=")]
+        [RubyStackTraceOperator]
         public static object SetElement(ConversionStorage<IList>/*!*/ arrayTryCast, ConversionStorage<int>/*!*/ fixnumCast,
             RangeValuesStorage/*!*/ rangeValues, IList/*!*/ self, object index, object value) {
             RequireNotFrozen(self);
@@ -2621,6 +2651,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("<<")]
+        [RubyStackTraceOperator]
         public static IList/*!*/ Append(IList/*!*/ self, object value) {
             self.Add(value);
             return self;

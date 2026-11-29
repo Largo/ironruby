@@ -170,7 +170,8 @@ namespace IronRuby.Runtime.Calls {
             }
 
             var symbol = args.GetSimpleArgument(0) as RubySymbol;
-            if (symbol == null || Interlocked.Increment(ref _folds.GetOrCreateValue(args.TargetClass).Send) > MaxFoldsPerClass) {
+            if (symbol == null || IsOperatorFrameName(symbol) ||
+                Interlocked.Increment(ref _folds.GetOrCreateValue(args.TargetClass).Send) > MaxFoldsPerClass) {
                 return false;
             }
 
@@ -178,6 +179,14 @@ namespace IronRuby.Runtime.Calls {
             args.RemoveSendMethodName();
             sentName = symbol.ToString();
             return true;
+        }
+
+        // A method a backtrace has no frame for when Ruby code calls it as an operator, and has one for when it is sent
+        // (RubyStackTraceOperatorAttribute): folded, a send would leave nothing in the stack to tell the two apart. Unfolded,
+        // the hidden frame of Kernel#send does.
+        private static bool IsOperatorFrameName(RubySymbol/*!*/ symbol) {
+            string name = symbol.ToString();
+            return name == "<<" || name == "[]" || name == "[]=";
         }
 
         // Whether every overload of a library method is one of the given CLR methods (an alias of another method, or the method
