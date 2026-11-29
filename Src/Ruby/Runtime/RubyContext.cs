@@ -4413,6 +4413,14 @@ namespace IronRuby.Runtime {
             return TryGetCurrentSourceLocation(false, out path, out line);
         }
 
+        /// <summary>
+        /// The file and line of the innermost Ruby frame, read from the interpreted frames and the compiled frames' records:
+        /// for a library method, where the Ruby code that called it is.
+        /// </summary>
+        public bool TryGetCallerSourceLocation(out string path, out int line) {
+            return TryGetCurrentSourceLocation(true, out path, out line);
+        }
+
         /// <param name="fromFrameRecords">
         /// Read the frames from the interpreted frames and the compiled frames' records (<see cref="RubyExceptionData.GetRecordedFrames"/>)
         /// instead of a CLR stack walk. They have every Ruby frame that can be the innermost one with a scope - the frame of

@@ -1296,6 +1296,7 @@ namespace IronRuby.Tests {
                 MethodInspect_Encoding1,
                 MethodInspect_Modules1,
                 Method_SourceLocationInLibraryFile1,
+                Method_SourceLocationOfAttributes1,
                 Methods_OwnedByClass1,
                 MethodArity_CoreMethods1,
                 MethodArity_LibraryArguments1,

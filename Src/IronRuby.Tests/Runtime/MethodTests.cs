@@ -1788,6 +1788,28 @@ p Pathname.instance_method(:+).source_location, Pathname.instance_method(:childr
         }
 
         /// <summary>
+        /// An attribute accessor is located where attr_reader, attr_writer or attr_accessor was called, as in MRI (a Struct
+        /// member's reader has no location), and in a library file standing in for an internal one of CRuby's, there.
+        /// </summary>
+        public void Method_SourceLocationOfAttributes1() {
+            TestOutput(@"
+require 'ruby4'; class A
+  attr_reader :x
+  attr_accessor :y
+end
+p A.instance_method(:x).source_location[1], A.instance_method(:y=).source_location[1], A.instance_method(:y).source_location[1], Struct.new(:a).instance_method(:a).source_location
+require 'pathname'
+p Pathname.instance_method(:path).source_location
+", @"
+3
+4
+4
+nil
+[""<internal:pathname_builtin>"", 205]
+");
+        }
+
+        /// <summary>
         /// Method#inspect shows the parameter list for library methods and attribute accessors
         /// too, as MRI does ("_" for a required parameter with no name); a rule-generator method
         /// such as Class#new takes any arguments and says so in its arity.
