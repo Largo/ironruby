@@ -1235,6 +1235,9 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     (`IR_LIGHT_MATCH_SINK=1`). **perf/sinkcarrier** made the frame's own sink the site's scope argument (0.955-0.982
     of the instructions, 0.89-0.90 of the time) and turned it on. The methods that read their `$~` or have blocks are
     what is left.
+    **perf/lightmread** lets a match sink read its own `$~` through `$1`..`$9`, `$&`, `` $` ``, `$'`, `$+` (from the
+    scope if made, else the sink, else nil): +112 light frames, 0.66 of the allocation per call, 0.94 of the time on
+    its pair; off by default (`IR_LIGHT_MATCH_READ=1`). Left: `$~` itself (a global an alias can rebind) and blocks.
 17. **The prelude calls its C# helpers as methods**: about 230 private `__x__` methods,
     called 1,928 times in `ruby4.rb` through call sites (8-12 ns each, a rule to bind per
     site at start-up, 0.2-0.4 ms). TruffleRuby's `Primitive.x` is replaced at parse time.
@@ -2042,6 +2045,41 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     fixed order. Undecided: a matter of what IronRuby promises under threads, as gap 20 is.
 
 ## Landed
+
+- **perf/lightmread (2026-11-29, measured, not gated) - a match sink reads its own `$~` through `$1`..`$9`, `$&`,
+  `` $` ``, `$'`, `$+`: off by default, `IR_LIGHT_MATCH_READ=1`** (gap 16, the `$~` family). Built on perf/jitcvarcache
+  with happy-gauss round 12 merged (4ff6769b).
+  - **Choosing it.** The parent's pick was "body needs its scope after the rewrite" (154 of app-shapes' methods at
+    bc0d5ac). Recounted on the round-12 tree, where literalcode's methods carry their own reason: 152 of those are
+    "literal evaluated on every call", 2 are rewriter refusals. The light frames' largest open refusal is then the
+    regex family: `=~` 143, gsub 89, `when` 45, RegexMatchReference 41, scan, split, sub, match about 30 each
+    (census, first refusals). A method whose `$~` nothing reads is already a match sink (perf/sinkcarrier); one that
+    reads it with `$1`... was not.
+  - **What.** `MethodDefinition.IsMatchSink` takes a RegexMatchReference as no observer; `IsScopeFree` takes one in a
+    match sink; `LightFrameRewriter.VisitMatchRead` turns the read's helper (GetCurrentMatchGroup, ...Data,
+    ...LastGroup, ...PreMatch, ...PostMatch) into: the frame's scope if it has made one (made from the sink, it has
+    the sink's `$~`, and every sink site makes its ordinary call after that), else the sink (taken at the first sink
+    call), else nil (no sink site has run, so the frame has matched nothing, and a frame's `$~` starts nil). Not
+    `$~` itself, a global variable that an alias can rebind (it would need a guard on the global's identity).
+  - **Census** (Src/StdLib, Util/bench, AWFY, switch off -> on): 112 methods become light frames (Date's `_parse_*`,
+    rdoc's parser and markup, REXML's parsers, RubyGems), none down; the JIT's counts unchanged.
+  - **Clock** (ab.rb -r 9, `prelude-cost.rb` r_group/r_group_md/r_tilde/r_tilde_none, ns, off -> on): r_group 305.1 ->
+    285.9 (0.94); r_group_md, the same method taking its group from the MatchData (light already), 275.7 -> 273.7;
+    r_tilde (`$~` itself, not taken) and r_tilde_none overlap. **Allocation** per call (GetAllocatedBytesForCurrentThread):
+    grp 559 -> 367 B, the same as grp_md. The construct cost 10% of the pair to start with, the regex being most of
+    the method, so perf-frame's 15% bar cannot be met on any regex method; kept off by default by that rule, with the
+    allocation as the case for turning it on.
+  - **Checks.** `Util/light-match-read-matrix.rb` (new, 36 rows): every special read, before any match (nil, the
+    caller's kept), two matches, a failed one, defined?; `=~`, `===`, `when`, match, gsub (and with a Hash), sub,
+    scan, split, index, `[]`, start_with?, partition, a Symbol, a Regexp; receivers nil, a Symbol, an object with its
+    own `=~`; recursion, a callee that matches, local_variables (the scope made, then a match or a read), a loop,
+    interpolation, raise, `$~ = nil`, the receiver mutated, a refined `=~`, TracePoint :return and :line bindings,
+    four threads, two Fibers. With light-match-sink, regex-light, jit, jit-calls, block-given and light-rest: CRuby's
+    output with the switch off (the default), and on with the JIT, -X:NoJIT -X:NoOSR, IR_LIGHT_FRAMES=0 and
+    -X:NoJITCalls (35 runs). Not run: the R2R host. ruby/spec language/predefined and language/regexp, core/regexp
+    last_match, core/matchdata, core/string match, gsub, sub, scan, slice, index, partition, library/date parse,
+    strptime, iso8601, rfc3339, library/time rfc2822, iso8601, httpdate: no failures, switch off and on.
+    IronRuby.Tests (Debug) with `IR_LIGHT_MATCH_READ=1`, all 1,478: PASSED.
 
 - **perf/jitcvarcache (2026-11-29, timed, not gated) - the method JIT's class variable sites keep the module they found
   the variable in** (switch `IR_JIT_CVAR_CACHE`). Built on perf/jitcvar f89b479. No census change: it makes the

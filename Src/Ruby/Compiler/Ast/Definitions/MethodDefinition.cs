@@ -670,6 +670,17 @@ namespace IronRuby.Compiler.Ast {
         /// </summary>
         internal static readonly bool LightMatchSinkEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_MATCH_SINK") != "0";
 
+        /// <summary>
+        /// IR_LIGHT_MATCH_READ=1 lets a method that reads its own $~ through `$1'..`$9', `$&', `$`', `$'', `$+' (or defined? of
+        /// one; not `$~' itself, a global variable an alias can rebind) be a match sink, and so a light frame; off by default,
+        /// since it measured 0.94 of the time and 0.66 of the allocation per call where 0.85 of the time is the bar
+        /// (Util/perf/LEDGER.md, perf/lightmread). With it on, such a read in a match sink's light
+        /// frame reads the frame's $~ where it is: in the scope if the frame has made one (it starts with the sink's $~, and
+        /// the sink sites then make the ordinary call, which stores $~ there), else in the sink (taken at the frame's first
+        /// sink call), else nil - a frame's $~ before its first match (LightFrameRewriter.VisitMatchRead).
+        /// </summary>
+        internal static readonly bool LightMatchReadEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_MATCH_READ") == "1";
+
         // The names of RegexScopeMethods that String, Symbol and Regexp define (RubyCallAction.IsMatchSinkMethod): a light site
         // of one in a method that is a match sink stores $~ in the frame's sink (RubyCallFlags.HasMatchSink).
         private static readonly HashSet<string>/*!*/ MatchSinkMethods = new HashSet<string> {
@@ -739,7 +750,8 @@ namespace IronRuby.Compiler.Ast {
                 return !Found;
             }
 
-            public override bool Enter(RegexMatchReference/*!*/ node) { Found = true; return false; }
+            // a read of the frame's own $~, which the light frame reads from its sink or its scope (IR_LIGHT_MATCH_READ)
+            public override bool Enter(RegexMatchReference/*!*/ node) { Found |= !LightMatchReadEnabled; return false; }
             public override bool Enter(GlobalVariable/*!*/ node) { Found |= !MatchSinkGlobals.Contains(node.Name); return !Found; }
             public override bool Enter(BlockDefinition/*!*/ node) { Found = true; return false; }
             public override bool Enter(LambdaDefinition/*!*/ node) { Found = true; return false; }
@@ -1447,6 +1459,11 @@ namespace IronRuby.Compiler.Ast {
                 return Refuse(why, "nested too deep");
             }
             if (node is LocalVariable || node is Literal || node is SelfReference || node is InstanceVariable) {
+                return true;
+            }
+            // `$1', `$~', `$&'... in a match sink (IR_LIGHT_MATCH_READ): the frame's $~, read from its scope, its sink or nil
+            // (LightFrameRewriter.VisitMatchRead)
+            if (node is RegexMatchReference && t_matchSink && LightMatchReadEnabled) {
                 return true;
             }
             // `defined?(@x)' (SimpleDelegator#__getobj__): RubyOps.IsDefinedInstanceVariable reads only the runtime from the
@@ -2350,6 +2367,43 @@ namespace IronRuby.Compiler.Ast {
                 );
             }
 
+            /// <summary>
+            /// A read of the frame's $~ (RegexMatchReference) in a match sink (IR_LIGHT_MATCH_READ): from the scope if the frame
+            /// has made one - made from the sink, it has the sink's $~, and every sink site has made its ordinary call since,
+            /// which stored $~ there - else from the sink, which the frame's sink sites have stored $~ in since its first one
+            /// took it, else nil: no sink site has run, so the frame has matched nothing, and a frame's $~ starts nil. The
+            /// helper is the one the body was compiled with, given that scope. Null for any other call.
+            /// </summary>
+            private MSA.Expression VisitMatchRead(MSA.MethodCallExpression/*!*/ node) {
+                if (node.Object != null || node.Arguments.Count == 0 || node.Arguments[0] != _scope) {
+                    return null;
+                }
+                if (node.Method != Methods.GetCurrentMatchData && node.Method != Methods.GetCurrentMatchGroup &&
+                    node.Method != Methods.GetCurrentMatchLastGroup && node.Method != Methods.GetCurrentPreMatch &&
+                    node.Method != Methods.GetCurrentPostMatch) {
+                    return null;
+                }
+                var rest = new MSA.Expression[node.Arguments.Count - 1];
+                for (int i = 0; i < rest.Length; i++) {
+                    rest[i] = Visit(node.Arguments[i + 1]);
+                }
+                Func<MSA.Expression, MSA.Expression> read = scope => {
+                    var arguments = new MSA.Expression[node.Arguments.Count];
+                    arguments[0] = AstUtils.Convert(scope, typeof(RubyScope));
+                    Array.Copy(rest, 0, arguments, 1, rest.Length);
+                    return Ast.Call(node.Method, arguments);
+                };
+                return Ast.Condition(
+                    Ast.NotEqual(_scope, AstUtils.Constant(null, _scope.Type)),
+                    read(_scope),
+                    Ast.Condition(
+                        Ast.NotEqual(MatchSlot, AstUtils.Constant(null, MatchSlot.Type)),
+                        read(MatchSlot),
+                        AstUtils.Constant(null, node.Type)
+                    )
+                );
+            }
+
             protected override MSA.Expression/*!*/ VisitMethodCall(MSA.MethodCallExpression/*!*/ node) {
                 if (Handling) {
                     var handling = VisitHandlingCall(node);
@@ -2428,6 +2482,12 @@ namespace IronRuby.Compiler.Ast {
                         } finally {
                             _inTraceHook--;
                         }
+                    }
+                }
+                if (MatchSlot != null && LightMatchReadEnabled) {
+                    var read = VisitMatchRead(node);
+                    if (read != null) {
+                        return read;
                     }
                 }
                 int index = ScopeOperandIndex(node.Method);
