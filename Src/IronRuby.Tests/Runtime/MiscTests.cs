@@ -10614,5 +10614,34 @@ true
 #<TypeError: no implicit conversion of Symbol into Integer>
 ");
         }
+
+        /// <summary>
+        /// Module#const_get calls the module's own const_missing for every segment of a path it cannot find, inherited or not,
+        /// as MRI's rb_const_get_0 does with rb_funcall (CRuby's TestModule#test_nested_get_const_missing and
+        /// #test_const_get_evaled).
+        /// </summary>
+        public void Module_ConstGetPathConstMissing1() {
+            TestOutput(@"
+classes = []
+klass = Class.new {
+  define_singleton_method(:const_missing) { |name| classes << name; klass }
+}
+p klass.const_get(""Foo::Bar::Baz"") == klass, classes
+c1 = Class.new
+c2 = Class.new(c1)
+c1.instance_eval { def const_missing(x) = x }
+p c2.const_get(""Bar""), c2.const_get(""Bar"", false), c2.const_get(:Bar, false)
+p c2.const_get(""Bar11"", false)
+p((Object.const_get(""Foo::Bar"") rescue $!))
+", @"
+true
+[:Foo, :Bar, :Baz]
+:Bar
+:Bar
+:Bar
+:Bar11
+#<NameError: uninitialized constant Foo>
+");
+        }
     }
 }

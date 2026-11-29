@@ -1393,13 +1393,15 @@ namespace IronRuby.Builtins {
             // MRI searches Object for the first segment only (rb_const_get vs rb_const_get_from).
             bool lookupObject = inherit && !path.IsTopLevel;
 
+            // a segment that is not there goes to the module's const_missing, which a program may have
+            // defined (rb_const_get_0 calls it with rb_funcall), for every segment of a path
             object value = null;
             for (int i = 0; i < path.Count; i++) {
                 owner = path.Enter(i, owner, value);
                 string name = path[i];
 
                 if (IsHiddenConstant(owner, name, inherit)) {
-                    value = ConstantMissing(owner, name);
+                    value = owner.ConstantMissing(name);
                 } else if (inherit && (i == 0 || IsVisibleFromScope(owner, name))) {
                     value = RubyUtils.GetConstant(scope.GlobalScope, owner, name, lookupObject);
                 } else if (!inherit && owner.TryGetConstant(scope.GlobalScope, name, out value)) {
@@ -1407,7 +1409,7 @@ namespace IronRuby.Builtins {
                         context.ReportConstantDeprecation(owner, name);
                     }
                 } else {
-                    value = ConstantMissing(owner, name);
+                    value = owner.ConstantMissing(name);
                 }
                 lookupObject = false;
             }
