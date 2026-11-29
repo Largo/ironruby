@@ -31,6 +31,13 @@ namespace IronRuby.Compiler.Ast {
     /// target.method_id(args)
     /// </summary>
     public partial class MethodCall : CallExpression {
+        /// <summary>
+        /// IR_SPLAT_BY_REFERENCE=0: a call with a block argument copies its trailing splat before the block argument is evaluated,
+        /// as it used to (see TransformRead). CRuby 4.0 passes the list itself when the block argument is a variable, a constant
+        /// or a literal (IsSideEffectFree).
+        /// </summary>
+        internal static readonly bool SplatByReference = System.Environment.GetEnvironmentVariable("IR_SPLAT_BY_REFERENCE") != "0";
+
         private string/*!*/ _methodName;
         private readonly Expression _target;
 
@@ -60,6 +67,21 @@ namespace IronRuby.Compiler.Ast {
         }
 
         internal override MSA.Expression/*!*/ TransformReadCore(AstGenerator/*!*/ gen) {
+            // MRI reports a call at its own line (that of its name): one on a line the frame is not at - a later line
+            // of a statement that spans lines - marks its line, and the frame's back after it (AstGenerator.AddCallLine).
+            // A line the frame may or may not be at (-1, after a nested statement) is left as it is.
+            int outer = gen.CurrentLine;
+            int line = CallLine;
+            if (!AstGenerator.CallLines || outer <= 0 || line == outer || !Location.IsValid) {
+                return TransformReadCall(gen);
+            }
+            gen.CurrentLine = line;
+            var call = TransformReadCall(gen);
+            gen.CurrentLine = outer;
+            return gen.AddCallLine(call, line, outer);
+        }
+
+        private MSA.Expression/*!*/ TransformReadCall(AstGenerator/*!*/ gen) {
             var literal = _target as StringLiteral;
             if (literal != null && _methodName == "freeze" && (Arguments == null || Arguments.IsEmpty) && Block == null) {
                 return literal.TransformReadFrozen(gen);
@@ -156,6 +178,12 @@ namespace IronRuby.Compiler.Ast {
                 blockArgVariable = transformedBlock = null;
             }
 
+            // `&b' of a method that only passes its block b on: held for the call (RubyOps.HoldPassedBlock, Proc.PassHeldFlag)
+            bool passesBlock = block != null && !block.IsDefinition && IsPassedBlock(gen, ((BlockReference)block).Expression);
+            if (passesBlock) {
+                transformedBlock = Ast.Call(_HoldPassedBlock, AstUtils.Convert(transformedBlock, typeof(Proc)));
+            }
+
             var siteBuilder = new CallSiteBuilder(gen, transformedTarget, blockArgVariable);
 
             // `recv.m(args, &blk)': MRI evaluates the receiver and the arguments - expanding a
@@ -173,6 +201,7 @@ namespace IronRuby.Compiler.Ast {
                 assignments.Add(Ast.Assign(targetTemp, AstUtils.Box(transformedTarget)));
 
                 var ordered = new CallSiteBuilder(gen, targetTemp, blockArgVariable);
+                ordered.HasExplicitKeywords = scratch.HasExplicitKeywords;
                 int index = 0;
                 foreach (var argument in scratch) {
                     // skip the scope, the instance and the block
@@ -183,13 +212,34 @@ namespace IronRuby.Compiler.Ast {
                     assignments.Add(Ast.Assign(temp, argument));
                     ordered.Add(temp);
                 }
-                if (scratch.SplattedArgument != null) {
+                if (scratch.SplattedArgument != null && !scratch.SplattedArgumentIsFresh && SplatByReference &&
+                    IsSideEffectFree(((BlockReference)block).Expression)) {
+                    // A trailing splat of a list the arguments did not make (`f(*a, &b)', `f(x, *a, &b)', and `...'), with a block
+                    // argument that cannot run code before its #to_proc (a variable, a constant, a literal: IsSideEffectFree): CRuby 4.0
+                    // passes the list itself there (`splatarray false', prism_compile.c's pm_setup_args_dup_rest_p), which the call
+                    // expands once the block argument has been converted - a #to_proc that changes `a' shows in the arguments
+                    // (`f(*a, &o)' with `o.to_proc' appending to `a': the callee gets the item). Any other block argument
+                    // (`f(*a, &G.new(a))', `&method(:m)') gets the copy below, as in CRuby, where neither it nor its #to_proc sees `a' change.
+                    // So the list (after its #to_a, which comes before the block argument's #to_proc) is kept here, not copied, and
+                    // is not fresh: a rest parameter of the callee copies it as for any splat. IR_SPLAT_BY_REFERENCE=0 copies it.
+                    var temp = gen.CurrentScope.DefineHiddenVariable("#splat", typeof(System.Collections.IList));
+                    assignments.Add(Ast.Assign(temp, AstUtils.Convert(scratch.SplattedArgument, typeof(System.Collections.IList))));
+                    ordered.SplattedArgument = temp;
+                    ordered.SplattedArgumentIsFresh = false;
+                } else if (scratch.SplattedArgument != null) {
+                    // The splat is expanded into an array here, before the block argument is evaluated: a copy, which nothing else
+                    // refers to, and so fresh for the call (RubyCallFlags.HasFreshSplat): a rest parameter of the callee takes it
+                    // rather than copying it again. A splat that is fresh already - an array the arguments made, or a rest parameter
+                    // passed on where nothing can see it again (ForwardedRest) - is that array, not copied: the block argument cannot
+                    // name it either.
                     var temp = gen.CurrentScope.DefineHiddenVariable("#splat", typeof(RubyArray));
-                    assignments.Add(Ast.Assign(temp,
-                        Ast.New(typeof(RubyArray).GetConstructor(new[] { typeof(System.Collections.IList) }),
-                            AstUtils.Convert(scratch.SplattedArgument, typeof(System.Collections.IList)))
+                    var list = AstUtils.Convert(scratch.SplattedArgument, typeof(System.Collections.IList));
+                    assignments.Add(Ast.Assign(temp, scratch.SplattedArgumentIsFresh ?
+                        (MSA.Expression)Methods.TakeFreshSplat.OpCall(list) :
+                        Ast.New(typeof(RubyArray).GetConstructor(new[] { typeof(System.Collections.IList) }), list)
                     ));
                     ordered.SplattedArgument = temp;
+                    ordered.SplattedArgumentIsFresh = true;
                 }
                 hoisted = assignments;
                 arguments = null;
@@ -218,11 +268,53 @@ namespace IronRuby.Compiler.Ast {
                     "#RB: method call with a block ('" + methodName + "')");
             }
 
+            if (passesBlock) {
+                // the receiver took the block and the call returned: unless the receiver confirmed it, the block is not reusable
+                var passResult = gen.CurrentScope.DefineHiddenVariable("#pass-result", typeof(object));
+                result = Ast.Block(
+                    Ast.Assign(passResult, AstUtils.Convert(result, typeof(object))),
+                    Ast.Call(_EndPassedBlock, AstUtils.Convert(blockArgVariable, typeof(Proc))),
+                    passResult
+                );
+            }
+
             if (assignmentRhsArgument != null) {
                 result = Ast.Block(result, rhsVariable);
             }
 
             return result;
+        }
+
+        private static readonly System.Reflection.MethodInfo/*!*/ _HoldPassedBlock = typeof(RubyOps).GetMethod("HoldPassedBlock");
+        private static readonly System.Reflection.MethodInfo/*!*/ _EndPassedBlock = typeof(RubyOps).GetMethod("EndPassedBlock");
+
+        // `&b' where b is the block parameter of a method that only passes it on (AstGenerator.MethodScope.PassedBlock)
+        private static bool IsPassedBlock(AstGenerator/*!*/ gen, Expression/*!*/ expression) {
+            var passed = gen.CurrentMethod.PassedBlock;
+            var local = expression as LocalVariable;
+            return passed != null && local != null && local.Name == passed.Name && local.DefinitionLexicalDepth == passed.DefinitionLexicalDepth;
+        }
+
+        /// <summary>
+        /// A block argument whose evaluation runs no Ruby code, so that a splatted list cannot change before its #to_proc:
+        /// CRuby 4.0 passes such a call's trailing splat uncopied (prism_compile.c, pm_setup_args_dup_rest_p, which also counts
+        /// a few more shapes, such as `[]', that no #to_proc could tell apart).
+        /// </summary>
+        internal static bool IsSideEffectFree(Expression/*!*/ expression) {
+            switch (expression) {
+                case LocalVariable _:
+                case InstanceVariable _:
+                case GlobalVariable _:
+                case ClassVariable _:
+                case SelfReference _:
+                case Literal _:
+                case SymbolLiteral _:
+                    return true;
+                case ConstantVariable constant:
+                    return constant.Qualifier == null || IsSideEffectFree(constant.Qualifier);
+                default:
+                    return false;
+            }
         }
 
         internal static MSA.Expression/*!*/ MakeCallWithBlockRetryable(AstGenerator/*!*/ gen, MSA.Expression/*!*/ invoke,

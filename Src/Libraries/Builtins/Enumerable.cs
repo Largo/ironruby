@@ -57,6 +57,40 @@ namespace IronRuby.Builtins {
             return own.Found && builtin.Found && ReferenceEquals(own.Info, builtin.Info);
         }
 
+        // IR_HASH_WALK=0 keeps a Hash on the generic walk (__plain_each__? answers for Arrays only).
+        private static readonly bool _hashWalk = Environment.GetEnvironmentVariable("IR_HASH_WALK") != "0";
+
+        /// <summary>
+        /// True for an Array as <see cref="IsPlainList"/> says, and for a Hash whose #each is the
+        /// built-in Hash#each: that one yields each entry once, as one [key, value] Array to a block
+        /// that takes one parameter or a rest (IDictionaryOps.Each splits the pair only for a block
+        /// that takes two or more). The prelude's Enumerable methods written in Ruby then walk it
+        /// with a one-value block, `each { |item| }`, and get the same item that a `|*values|` block
+        /// and __enum_item__ make, without the Array and the call per entry. MRI's Enumerable
+        /// methods call #each with no refinements in scope, and so does the prelude: a refined
+        /// Hash#each is not seen by either.
+        /// </summary>
+        [RubyMethod("__plain_each__?", RubyMethodAttributes.PrivateInstance)]
+        public static bool IsPlainEach(RubyContext/*!*/ context, object self) {
+            if (!(self is Hash)) {
+                return IsPlainList(context, self);
+            }
+            if (!_hashWalk) {
+                return false;
+            }
+            RubyClass hashClass = context.GetClass(typeof(Hash));
+            if (!IListOps.IsBuiltinMethod(hashClass, "each")) {
+                return false;
+            }
+            RubyClass cls = context.GetImmediateClassOf(self);
+            if (ReferenceEquals(cls, hashClass)) {
+                return true;
+            }
+            var own = cls.ResolveMethod("each", VisibilityContext.AllVisible);
+            var builtin = hashClass.ResolveMethod("each", VisibilityContext.AllVisible);
+            return own.Found && builtin.Found && ReferenceEquals(own.Info, builtin.Info);
+        }
+
         // Enumerable#group_by over a plain list (see IsPlainList): the prelude's loop with the
         // result Hash filled in directly, as MRI's group_by_i does. Array#each yields one value
         // per element, so enum_yield yields it plainly: a lambda is not forced to take an Array
@@ -194,17 +228,23 @@ namespace IronRuby.Builtins {
 
         #region all?, any?, none?
 
+        // Not inlined: a backtrace taken in the block names the frame by this method ('Enumerable#all?'), and
+        // ReadyToRun folds a forwarder this small into its caller (see IListOps' Array#all? and friends).
+
         [RubyMethod("all?")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object TrueForAll(CallSiteStorage<EachSite>/*!*/ each, BlockParam predicate, object self) {
             return TrueForItems(each, predicate, self, false, false);
         }
 
         [RubyMethod("none?")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object TrueForNone(CallSiteStorage<EachSite>/*!*/ each, BlockParam predicate, object self) {
             return TrueForItems(each, predicate, self, true, false);
         }
 
         [RubyMethod("any?")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object TrueForAny(CallSiteStorage<EachSite>/*!*/ each, BlockParam predicate, object self) {
             return TrueForItems(each, predicate, self, true, true);
         }
@@ -214,16 +254,19 @@ namespace IronRuby.Builtins {
         // and &block made every [x].any? { } pay for a splat, a Proc and two more calls: 400 ns where MRI
         // takes 70.
         [RubyMethod("all?")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object TrueForAll(CallSiteStorage<EachSite>/*!*/ each, BinaryOpStorage/*!*/ caseEquals, BlockParam predicate, object self, object pattern) {
             return PatternForItems(each, caseEquals, predicate, self, pattern, false, false);
         }
 
         [RubyMethod("none?")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object TrueForNone(CallSiteStorage<EachSite>/*!*/ each, BinaryOpStorage/*!*/ caseEquals, BlockParam predicate, object self, object pattern) {
             return PatternForItems(each, caseEquals, predicate, self, pattern, true, false);
         }
 
         [RubyMethod("any?")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object TrueForAny(CallSiteStorage<EachSite>/*!*/ each, BinaryOpStorage/*!*/ caseEquals, BlockParam predicate, object self, object pattern) {
             return PatternForItems(each, caseEquals, predicate, self, pattern, true, true);
         }
@@ -239,12 +282,7 @@ namespace IronRuby.Builtins {
             // An Array walks itself, as rb_ary_any_p and friends do, and does not call #each.
             var array = self as RubyArray;
             if (array != null) {
-                for (int i = 0; i < array.Count; i++) {
-                    if (Protocols.IsTrue(site.Target(site, pattern, array[i])) == stop) {
-                        return ScriptingRuntimeHelpers.BooleanToObject(positiveResult);
-                    }
-                }
-                return ScriptingRuntimeHelpers.BooleanToObject(!positiveResult);
+                return PatternForList(site, array, pattern, stop, positiveResult);
             }
 
             object result = ScriptingRuntimeHelpers.BooleanToObject(!positiveResult);
@@ -258,40 +296,63 @@ namespace IronRuby.Builtins {
             return result;
         }
 
+        /// <summary>
+        /// The pattern form of Array#all?, #any? and #none? (rb_ary_all_p etc. with an argument): pattern === element for each
+        /// element, the list's length read again each time.
+        /// </summary>
+        internal static object PatternForList(CallSite<Func<CallSite, object, object, object>>/*!*/ site, IList/*!*/ list, object pattern,
+            bool stop, bool positiveResult) {
+            for (int i = 0; i < list.Count; i++) {
+                if (Protocols.IsTrue(site.Target(site, pattern, list[i])) == stop) {
+                    return ScriptingRuntimeHelpers.BooleanToObject(positiveResult);
+                }
+            }
+            return ScriptingRuntimeHelpers.BooleanToObject(!positiveResult);
+        }
+
+        /// <summary>
+        /// Array#all?, #any? and #none? (rb_ary_all_p etc.), with a block or without: they walk the list and yield each element
+        /// once, rather than going through #each and a block of ours.
+        /// </summary>
+        internal static object TrueForList(BlockParam predicate, IList/*!*/ list, bool stop, bool positiveResult) {
+            var array = list as RubyArray;
+            // -X:OSR: once the block is hot, the rest of a plain Array's search runs in a typed copy of
+            // the loop this and the block make together (BlockLoopSite)
+            var loop = (predicate != null && array != null && array.Count >= BlockLoopSite.MinCollectRun && array.GetType() == typeof(RubyArray))
+                ? BlockLoopSite.For(predicate, stop ? BlockLoopKind.FindTruthy : BlockLoopKind.FindFalsy) : null;
+            long countdown = (loop != null) ? loop.Countdown : Int64.MaxValue;
+            for (int i = 0; i < list.Count; i++) {
+                if (--countdown <= 0 && array.Count - i >= BlockLoopSite.MinCollectRun) {
+                    bool found;
+                    i = loop.Run(predicate, array, i, ref countdown, out found);
+                    if (found) { return ScriptingRuntimeHelpers.BooleanToObject(positiveResult); }
+                    if (i >= array.Count) { break; }
+                }
+                object item = list[i];
+                if (predicate != null) {
+                    // rb_ary_all_p and friends yield the element with a plain
+                    // rb_yield: a lambda takes an Array element whole
+                    object blockResult;
+                    if (predicate.Yield(item, out blockResult)) {
+                        return blockResult;
+                    }
+                    item = blockResult;
+                }
+                if (Protocols.IsTrue(item) == stop) {
+                    if (loop != null) { loop.Leave(countdown); }
+                    return ScriptingRuntimeHelpers.BooleanToObject(positiveResult);
+                }
+            }
+            if (loop != null) { loop.Leave(countdown); }
+            return ScriptingRuntimeHelpers.BooleanToObject(!positiveResult);
+        }
+
         private static object TrueForItems(CallSiteStorage<EachSite>/*!*/ each, BlockParam predicate, object self, bool stop, bool positiveResult) {
-            // An Array's #all?, #any? and #none? are its own in MRI (rb_ary_all_p etc.): they walk the
-            // array and yield each element once rather than going through #each and a block of ours.
+            // An Array's #all?, #any? and #none? are its own (IListOps.TrueForAll etc.); Enumerable's, reached on an Array
+            // all the same (bind_call), walks it as they do, as it did when they were these.
             var array = self as RubyArray;
             if (array != null) {
-                // -X:OSR: once the block is hot, the rest of a plain Array's search runs in a typed copy of
-                // the loop this and the block make together (BlockLoopSite)
-                var loop = (predicate != null && array.Count >= BlockLoopSite.MinCollectRun && array.GetType() == typeof(RubyArray))
-                    ? BlockLoopSite.For(predicate, stop ? BlockLoopKind.FindTruthy : BlockLoopKind.FindFalsy) : null;
-                long countdown = (loop != null) ? loop.Countdown : Int64.MaxValue;
-                for (int i = 0; i < array.Count; i++) {
-                    if (--countdown <= 0 && array.Count - i >= BlockLoopSite.MinCollectRun) {
-                        bool found;
-                        i = loop.Run(predicate, array, i, ref countdown, out found);
-                        if (found) { return ScriptingRuntimeHelpers.BooleanToObject(positiveResult); }
-                        if (i >= array.Count) { break; }
-                    }
-                    object item = array[i];
-                    if (predicate != null) {
-                        // rb_ary_all_p and friends yield the element with a plain rb_yield: a
-                        // lambda takes an Array element whole
-                        object blockResult;
-                        if (predicate.Yield(item, out blockResult)) {
-                            return blockResult;
-                        }
-                        item = blockResult;
-                    }
-                    if (Protocols.IsTrue(item) == stop) {
-                        if (loop != null) { loop.Leave(countdown); }
-                        return ScriptingRuntimeHelpers.BooleanToObject(positiveResult);
-                    }
-                }
-                if (loop != null) { loop.Leave(countdown); }
-                return ScriptingRuntimeHelpers.BooleanToObject(!positiveResult);
+                return TrueForList(predicate, array, stop, positiveResult);
             }
 
             object result = ScriptingRuntimeHelpers.BooleanToObject(!positiveResult);
@@ -914,7 +975,7 @@ namespace IronRuby.Builtins {
                 }
 
                 if (blockResult == null) {
-                    throw RubyExceptions.MakeComparisonError(comparisonStorage.Context, left, right);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.MakeComparisonError(comparisonStorage.Context, left, right));
                 }
 
                 return Protocols.ConvertCompareResult(comparisonStorage, blockResult);
@@ -1204,13 +1265,13 @@ namespace IronRuby.Builtins {
         [RubyMethod("take")]
         public static RubyArray/*!*/ Take(CallSiteStorage<EachSite>/*!*/ each, object self, [DefaultProtocol]int count) {
             if (count < 0) {
-                throw RubyExceptions.CreateArgumentError("attempt to take negative size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("attempt to take negative size"));
             }
             // MRI allocates the result up front (rb_ary_new_capa) and so refuses a count no array
             // can hold (here, past the CLR's longest array); a large count that can be held is not worth reserving before #each says
             // how many elements there are.
             if (count > Array.MaxLength) {
-                throw RubyExceptions.CreateArgumentError("array size too big");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("array size too big"));
             }
 
             var result = new RubyArray(Math.Min(count, 1024));
@@ -1261,7 +1322,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("drop")]
         public static RubyArray/*!*/ Drop(CallSiteStorage<EachSite>/*!*/ each, object self, [DefaultProtocol]int count) {
             if (count < 0) {
-                throw RubyExceptions.CreateArgumentError("attempt to drop negative size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("attempt to drop negative size"));
             } 
             
             var result = new RubyArray();
@@ -1379,6 +1440,102 @@ namespace IronRuby.Builtins {
 
         #endregion
 
+        #region sum
+
+        // Enumerable#sum and Array#sum in the prelude add numbers with these and not with #+, as MRI's
+        // enum_sum and rb_ary_sum do: they call no Integer#+, Float#+ or Rational#+ a program has
+        // redefined (nor Float#nan?, #infinite?, #abs or #to_f), only the #+ of a value that is not a
+        // number, or of a sum that is not one.
+
+        /// <summary>
+        /// a + b, both Integers or Rationals, exactly (rb_fix_plus, rb_big_plus, rb_rational_plus).
+        /// </summary>
+        [RubyMethod("__exact_add__", RubyMethodAttributes.PrivateInstance)]
+        public static object ExactAdd(object self, object a, object b) {
+            return ArrayOps.ExactAdd(a, b);
+        }
+
+        /// <summary>
+        /// Whether Integer#+ and Rational#+ are the built-in ones, so that #+ adds Integers and Rationals
+        /// as __exact_add__ does.
+        /// </summary>
+        [RubyMethod("__builtin_exact_plus__?", RubyMethodAttributes.PrivateInstance)]
+        public static bool IsBuiltinExactPlus(RubyContext/*!*/ context, object self) {
+            int version = RubyModule.GlobalMethodVersion;
+            if (context.BuiltinExactPlusVersion == version) {
+                return true;
+            }
+            if (IListOps.IsBuiltinMethod(context.IntegerClass, "+") && IListOps.IsBuiltinMethod(context.GetClass(typeof(RubyRational)), "+")) {
+                context.BuiltinExactPlusVersion = version;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// The state of a Kahan-Babuska compensated summation (MRI's enum_sum_memo f and c).
+        /// </summary>
+        public sealed class KahanBabuskaSum {
+            internal double Sum;
+            internal double Compensation;
+        }
+
+        /// <summary>
+        /// A compensated summation from a sum so far, an Integer, a Float or a Rational, with no
+        /// compensation yet.
+        /// </summary>
+        [RubyMethod("__kahan_begin__", RubyMethodAttributes.PrivateInstance)]
+        public static KahanBabuskaSum/*!*/ KahanBegin(object self, object sum) {
+            return new KahanBabuskaSum { Sum = SumToDouble(sum) };
+        }
+
+        /// <summary>
+        /// Adds x if it is an Integer, a Float or a Rational (sum_iter_Kahan_Babuska) and answers true;
+        /// answers false, having added nothing, for anything else, which the caller then adds to the
+        /// plain sum (__kahan_sum__) with #+, leaving out the compensation, as MRI does.
+        /// </summary>
+        [RubyMethod("__kahan_add__", RubyMethodAttributes.PrivateInstance)]
+        public static bool KahanAdd(object self, [NotNull]KahanBabuskaSum/*!*/ state, object x) {
+            if (!(x is int || x is double || x is long || x is System.Numerics.BigInteger || x is RubyRational)) {
+                return false;
+            }
+            ArrayOps.KahanBabuskaAdd(ref state.Sum, ref state.Compensation, SumToDouble(x));
+            return true;
+        }
+
+        /// <summary>
+        /// The plain sum so far, without the compensation.
+        /// </summary>
+        [RubyMethod("__kahan_sum__", RubyMethodAttributes.PrivateInstance)]
+        public static double KahanSum(object self, [NotNull]KahanBabuskaSum/*!*/ state) {
+            return state.Sum;
+        }
+
+        /// <summary>
+        /// The compensated sum: the answer.
+        /// </summary>
+        [RubyMethod("__kahan_result__", RubyMethodAttributes.PrivateInstance)]
+        public static double KahanResult(object self, [NotNull]KahanBabuskaSum/*!*/ state) {
+            return state.Sum + state.Compensation;
+        }
+
+        /// <summary>
+        /// A Float initial value added to the exact sum of the Integers and Rationals that were all the
+        /// values (MRI's finish_exact_sum: rb_fix_plus, rb_big_plus or rb_rational_plus of the sum and
+        /// the Float), with no compensation.
+        /// </summary>
+        [RubyMethod("__float_init_add__", RubyMethodAttributes.PrivateInstance)]
+        public static double FloatInitAdd(object self, double init, object exact) {
+            return SumToDouble(exact) + init;
+        }
+
+        private static double SumToDouble(object x) {
+            var rational = x as RubyRational;
+            return (rational != null) ? RubyRational.ToFloat(rational) : ArrayOps.SummandToDouble(x);
+        }
+
+        #endregion
+
         #region each_cons, each_slice
 
         [RubyMethod("each_cons")]
@@ -1411,7 +1568,7 @@ namespace IronRuby.Builtins {
             bool includeIncomplete, Func<RubyArray/*!*/, RubyArray>/*!*/ newSliceFactory) {
 
             if (sliceSize <= 0) {
-                throw RubyExceptions.CreateArgumentError("invalid slice size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid slice size"));
             }
 
             RubyArray slice = null;

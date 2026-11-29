@@ -65,6 +65,98 @@ true
         }
 
         /// <summary>
+        /// The default descriptions (rb_any_to_s, rb_obj_inspect, and the core #inspect methods that
+        /// start with #&lt;Foo:0x...) are BINARY strings in MRI; a class name, an instance variable name
+        /// or a part that is not ASCII takes them over to UTF-8.
+        /// </summary>
+        public void Scenario_DescriptionEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+class Foo; def initialize(v); @v = v; end; end
+class Café; end
+o = Object.new
+o.instance_variable_set(:@é, 1)
+p Object.new.to_s.encoding, Object.new.inspect.encoding, Foo.new(1).inspect.encoding
+p Café.new.to_s.encoding, Café.new.inspect.encoding, o.inspect.encoding
+p proc {}.inspect.encoding, Thread::Mutex.new.inspect.encoding, binding.inspect.encoding
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+");
+        }
+
+        /// <summary>
+        /// Dir, File, File::Stat, MatchData and Exception#inspect are BINARY in MRI while they are ASCII; an
+        /// exception with a message that is not gives UTF-8, and one with an empty message gives its class's
+        /// name, US-ASCII.
+        /// </summary>
+        public void Scenario_DescriptionEncoding2() {
+            TestOutput(@"
+p Dir.new(""."").inspect.encoding, File.open(IO::NULL).inspect.encoding, File::Stat.new(""."").inspect.encoding
+p(/(.)/.match(""a"").inspect.encoding)
+p RuntimeError.new(""x"").inspect.encoding, RuntimeError.new(""é"").inspect.encoding, RuntimeError.new("""").inspect.encoding
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+");
+        }
+
+        /// <summary>
+        /// The descriptions the prelude builds - Enumerator and its kinds, Data, Set, Fiber - are BINARY while
+        /// they are ASCII, as MRI's; a refinement's is US-ASCII, as a module name is.
+        /// </summary>
+        public void Scenario_DescriptionEncoding3() {
+            TestOutput(@"
+require 'ruby4'
+p [1].each.inspect.encoding, [1].lazy.map { }.inspect.encoding, ([1].each + [2]).inspect.encoding, 1.step(10, 2).inspect.encoding
+p Data.define(:a).new(a: 1).inspect.encoding, Set[1].inspect.encoding, Fiber.new { }.inspect.encoding
+p Module.new { refine(String) { } }.refinements.first.inspect.encoding, TracePoint.new(:line) { }.inspect.encoding
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+");
+        }
+
+        /// <summary>
+        /// IO, File, File::Stat and TracePoint#to_s are Kernel's, rb_any_to_s's BINARY #&lt;Class:0x...&gt;, as in MRI:
+        /// not the CLR's ToString ("." for a File::Stat), nor a UTF-8 string.
+        /// </summary>
+        public void Scenario_DescriptionEncoding4() {
+            TestOutput(@"
+p File.open(IO::NULL).to_s.encoding, File::Stat.new(""."").to_s.encoding, TracePoint.new(:line) { }.to_s.encoding
+p File::Stat.new(""."").to_s.match?(/\A#<File::Stat:0x\h+>\z/), TracePoint.new(:line) { }.to_s.match?(/\A#<TracePoint:0x\h+>\z/)
+p File.instance_method(:to_s).owner, File::Stat.instance_method(:to_s).owner
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+true
+Kernel
+Kernel
+");
+        }
+
+        /// <summary>
         /// Kernel#inspect of an object met again inside its own inspect: MRI's "#&lt;Foo:0x... ...&gt;".
         /// </summary>
         public void Scenario_InspectRecursive1() {
@@ -846,6 +938,67 @@ y.foo
 ");
         }
 
+        /// <summary>
+        /// defined?(@@x) and Module#class_variable_defined? answer true for a class variable an ancestor has overtaken,
+        /// as MRI's rb_cvar_defined does; reading it still raises.
+        /// </summary>
+        public void ClassVariables_DefinedOvertaken1() {
+            TestOutput(@"
+class OB; end
+class OS < OB
+  @@ov = :sub
+  def d = defined?(@@ov)
+  def r = @@ov
+end
+p OS.new.d, OS.class_variable_defined?(:@@ov)
+OB.class_variable_set(:@@ov, :base)
+p OS.new.d, OS.class_variable_defined?(:@@ov), OB.class_variable_defined?(:@@ov)
+begin; OS.new.r; rescue RuntimeError => e; p e.message; end
+begin; OS.class_variable_get(:@@ov); rescue RuntimeError => e; p e.message; end
+p OS.class_variable_defined?(:@@none), defined?(OS)
+", @"
+""class variable""
+true
+""class variable""
+true
+true
+""class variable @@ov of OS is overtaken by OB""
+""class variable @@ov of OS is overtaken by OB""
+false
+""constant""
+");
+        }
+
+        /// <summary>
+        /// A method defined in a `refine' block reads and writes the class variables of the module around the `refine',
+        /// as MRI's vm_get_cvar_base, which passes over the refinement's cref, does.
+        /// </summary>
+        public void ClassVariables_Refinement1() {
+            TestOutput(@"
+module RM
+  @@r = :outer
+  refine String do
+    p @@r
+    def cv_r = @@r
+    def cv_d = defined?(@@r)
+    def cv_w(v) = (@@r = v)
+    def cv_missing = defined?(@@nowhere)
+  end
+end
+using RM
+p ""s"".cv_r, ""s"".cv_d, ""s"".cv_missing
+""s"".cv_w(:written)
+p RM.class_variable_get(:@@r), ""s"".cv_r
+", @"
+:outer
+:outer
+""class variable""
+nil
+:written
+:written
+");
+        }
+
         public void Scenario_RubyThreads1() { 
             AssertOutput(delegate() {
                 CompilerTest(@"
@@ -885,6 +1038,141 @@ include System::Collections
 puts ArrayList
 ");
             }, @"System::Collections::ArrayList");
+        }
+
+        /// <summary>
+        /// Colons go only with z, and E and O only with the conversions they modify: otherwise MRI's
+        /// strftime makes the directive unknown at the colon (or the E or O), copies it through and
+        /// reads the rest afresh, so "%:%Y" is "%:2020" and "%:%" ends in a lone %. That error names
+        /// the whole format.
+        /// </summary>
+        public void Time_StrftimeColon1() {
+            TestOutput(@"
+t = Time.utc(2020, 1, 2, 3, 4, 5)
+%w[%:%Y %::y %:: %::::z %:::z %E%Y %O%d %E: %-:%m %10:%Y].each { |f| p t.strftime(f) }
+%w[%:% %::3% %E% x%].each { |f| begin; t.strftime(f); rescue ArgumentError => e; puts e.message; end }
+", @"
+""%:2020""
+""%::y""
+""%::""
+""%::::z""
+""+00""
+""%E2020""
+""%O02""
+""%E:""
+""%-:01""
+""%10:2020""
+invalid format: %:%
+invalid format: %::3%
+invalid format: %E%
+invalid format: x%
+");
+        }
+
+        /// <summary>
+        /// A time with a fixed offset has no zone name, and MRI's %Z then writes nothing at all, not
+        /// even the padding of a width (nor does a huge width raise ERANGE).
+        /// </summary>
+        public void Time_StrftimeNoZone1() {
+            TestOutput(@"
+t = Time.new(2012, 1, 1, 0, 0, 0, 3660)
+%w[%10Z %-10Z %010Z %^5Z %Z| %2000000000Z].each { |f| p t.strftime(f) }
+u = Time.utc(2020)
+p u.strftime(""%6Z|""), u.localtime(""+01:00"").strftime(""%_5Z|"")
+", @"
+""""
+""""
+""""
+""""
+""|""
+""""
+""   UTC|""
+""|""
+");
+        }
+
+        /// <summary>
+        /// MRI's date_zone_to_diff strips only "gmt" or "utc" before a zone's sign, so "UT-3" has no
+        /// offset, though "ut" on its own is UTC.
+        /// </summary>
+        public void Date_ZoneToDiffUt1() {
+            TestOutput(@"
+require 'ruby4'
+require 'date'
+[""UT-3"", ""UT+0930"", ""UTC-3"", ""GMT+3"", ""+3"", ""ut"", ""Ut-03:00"", ""utc+9"", ""gmt-3.5""].each { |z| p [z, Date._strptime(z, ""%Z"")] }
+p Date._parse(""2026-01-02 10:00 UT-3"")
+p DateTime.strptime(""2026 UTC-3"", ""%Y %Z"").offset
+", @"
+[""UT-3"", {zone: ""UT-3"", offset: nil}]
+[""UT+0930"", {zone: ""UT+0930"", offset: nil}]
+[""UTC-3"", {zone: ""UTC-3"", offset: -10800}]
+[""GMT+3"", {zone: ""GMT+3"", offset: 10800}]
+[""+3"", {zone: ""+3"", offset: 10800}]
+[""ut"", {zone: ""ut"", offset: 0}]
+[""Ut-03:00"", {zone: ""Ut-03:00"", offset: nil}]
+[""utc+9"", {zone: ""utc+9"", offset: 32400}]
+[""gmt-3.5"", {zone: ""gmt-3.5"", offset: -12600}]
+{zone: ""UT-3"", hour: 10, min: 0, year: 2026, mon: 1, mday: 2, offset: nil}
+(-1/8)
+");
+        }
+
+        /// <summary>
+        /// Date._strptime and Date._parse refuse a string (or format) whose encoding is not ASCII-compatible
+        /// with MRI's ArgumentError, before any regexp sees it.
+        /// </summary>
+        public void Date_StrptimeEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+require 'date'
+u = ""2026"".encode(""UTF-16LE"")
+p((Date._strptime(u, ""%Y"") rescue $!))
+p((Date._strptime(""2026"", ""%Y"".encode(""UTF-16LE"")) rescue $!))
+p((Date._parse(u) rescue $!))
+p((Date.strptime(u, ""%Y"") rescue $!))
+p((DateTime._strptime(u, ""%Y"") rescue $!))
+", @"
+#<ArgumentError: string should have ASCII compatible encoding>
+#<ArgumentError: format should have ASCII compatible encoding>
+#<ArgumentError: string should have ASCII compatible encoding>
+#<ArgumentError: string should have ASCII compatible encoding>
+#<ArgumentError: string should have ASCII compatible encoding>
+");
+        }
+
+        /// <summary>
+        /// Date._strptime's leftover is a plain String even when the string passed in is a subclass's,
+        /// as MRI's is.
+        /// </summary>
+        public void Date_StrptimeSubclass1() {
+            TestOutput(@"
+require 'ruby4'
+require 'date'
+class S < String; end
+h = Date._strptime(S.new(""2026 x""), ""%Y""); p [h, h[:leftover].class]
+h = Date._strptime(S.new(""2026 \xC3\xA9""), ""%Y""); p [h[:leftover].bytes, h[:leftover].class]
+", @"
+[{year: 2026, leftover: "" x""}, String]
+[[32, 195, 169], String]
+");
+        }
+
+        /// <summary>
+        /// date__parse takes the day name out before the time, so the time's zone cannot read a day name
+        /// after the time as a zone, and :wday leads the hash.
+        /// </summary>
+        public void Date_ParseDayFirst1() {
+            TestOutput(@"
+require 'ruby4'
+require 'date'
+[""Sat Aug 28 02:55:50 2021"", ""10:00 sat"", ""Sat, 28 Aug 2021 02:55:50 GMT"", ""monday 3pm"", ""2021-08-28 sun""].each { |s| p Date._parse(s) }
+", @"
+{wday: 6, hour: 2, min: 55, sec: 50, year: 2021, mon: 8, mday: 28}
+{wday: 6, hour: 10, min: 0}
+{wday: 6, zone: ""GMT"", hour: 2, min: 55, sec: 50, year: 2021, mon: 8, mday: 28, offset: 0}
+{wday: 1, hour: 15}
+{wday: 0, year: 2021, mon: 8, mday: 28}
+");
         }
 
         /// <summary>
@@ -1971,7 +2259,7 @@ ArgumentError: invalid character
 GB18030 [1, 0, 0] true
 Emacs-Mule [16, 255] false
 ISO-8859-1 [255] true
-RangeError: 256 out of char range
+ArgumentError: invalid character
 ASCII-8BIT [128] true
 RangeError: 256 out of char range
 UTF-8 [227, 129, 130] true
@@ -1990,6 +2278,46 @@ UTF-8 [65] true
 TypeError: no implicit conversion of true into Integer
 TypeError: no implicit conversion of false into Integer
 UTF-8 [65] true
+");
+        }
+
+        /// <summary>
+        /// %c of a code above 0xFF in a single byte encoding: CRuby 4.0's codelen has no length for it, so format raises
+        /// "invalid character", but for BINARY and US-ASCII, which put a byte ("256 out of char range"). Util/format-c-matrix.rb.
+        /// </summary>
+        public void Sprintf_CharacterSingleByte1() {
+            TestOutput(@"
+%w[ISO-8859-1 Windows-1252 IBM437 KOI8-R US-ASCII BINARY].each do |e|
+  [0x41, 0xe9, 0x100, 0x3042].each do |c|
+    r = begin; s = ""%c"".encode(e) % c; [s.encoding.name, s.bytes]; rescue => x; ""#{x.class}: #{x.message}""; end
+    puts ""#{e} #{c.to_s(16)}: #{r.inspect}""
+  end
+end
+", @"
+ISO-8859-1 41: [""ISO-8859-1"", [65]]
+ISO-8859-1 e9: [""ISO-8859-1"", [233]]
+ISO-8859-1 100: ""ArgumentError: invalid character""
+ISO-8859-1 3042: ""ArgumentError: invalid character""
+Windows-1252 41: [""Windows-1252"", [65]]
+Windows-1252 e9: [""Windows-1252"", [233]]
+Windows-1252 100: ""ArgumentError: invalid character""
+Windows-1252 3042: ""ArgumentError: invalid character""
+IBM437 41: [""IBM437"", [65]]
+IBM437 e9: [""IBM437"", [233]]
+IBM437 100: ""ArgumentError: invalid character""
+IBM437 3042: ""ArgumentError: invalid character""
+KOI8-R 41: [""KOI8-R"", [65]]
+KOI8-R e9: [""KOI8-R"", [233]]
+KOI8-R 100: ""ArgumentError: invalid character""
+KOI8-R 3042: ""ArgumentError: invalid character""
+US-ASCII 41: [""US-ASCII"", [65]]
+US-ASCII e9: [""ASCII-8BIT"", [233]]
+US-ASCII 100: ""RangeError: 256 out of char range""
+US-ASCII 3042: ""RangeError: 12354 out of char range""
+BINARY 41: [""ASCII-8BIT"", [65]]
+BINARY e9: [""ASCII-8BIT"", [233]]
+BINARY 100: ""RangeError: 256 out of char range""
+BINARY 3042: ""RangeError: 12354 out of char range""
 ");
         }
 
@@ -2058,6 +2386,53 @@ p Math.cbrt(-27.0), Math.cbrt(27.0), Math.gamma(3.0), Math.gamma(23.0), Math.erf
 1.1240007277776077e+21
 0.0
 1.0
+");
+        }
+
+        /// <summary>
+        /// Math.log of two arguments as MRI's rb_math_log: both converted and checked, the pole first (a zero x is -Infinity,
+        /// NaN for a zero base; a zero base -0.0), then log2(x) / log2(base) plus the shifted-out bits over log2(base) - so a base
+        /// of 1 is NaN, and the bits are a size_t. atan2 converts its second argument first, and so does hypot (gcc's order of
+        /// its arguments). Math.sqrt of a Complex is its principal root. Util/math-matrix.rb.
+        /// </summary>
+        public void Math_LogBaseAndOrder1() {
+            TestOutput(@"
+require 'ruby4'
+def t(l) = (puts ""#{l}: #{(yield rescue ""#{$!.class}: #{$!.message}"").inspect}"")
+[[0, Float::NAN], [0, 2], [0, 0], [2, 1], [0.5, 0], [0.5, Float::INFINITY], [10.0, 2.0], [1.0e-16, 2.0],
+ [Float::INFINITY, 0], [Float::NAN, 0], [Float::NAN, -1], [Float::NAN, ""1""], [2**2000, 2], [2, 2**2000], [8, 2]].each do |x, b|
+  t(""log(#{x.inspect[0, 12]}, #{b.inspect[0, 12]})"") { Math.log(x, b) }
+end
+t(""atan2('1', nil)"") { Math.atan2(""1"", nil) }
+t(""atan2(nil, '1')"") { Math.atan2(nil, ""1"") }
+t(""hypot('1', nil)"") { Math.hypot(""1"", nil) }
+t(""hypot(:s, '1')"") { Math.hypot(:s, ""1"") }
+[Complex(1, 0), Complex(1, 1), Complex(-4, 0), Complex(-4, -0.0), Complex(3, 4)].each { |c| t(""sqrt(#{c})"") { Math.sqrt(c) } }
+", @"
+log(0, NaN): -Infinity
+log(0, 2): -Infinity
+log(0, 0): NaN
+log(2, 1): NaN
+log(0.5, 0): -0.0
+log(0.5, Infinity): 0.0
+log(10.0, 2.0): 3.321928094887362
+log(1.0e-16, 2.0): -53.150849518197795
+log(Infinity, 0): -0.0
+log(NaN, 0): -0.0
+log(NaN, -1): ""Math::DomainError: Numerical argument is out of domain - log""
+log(NaN, ""1""): ""TypeError: can't convert String into Float""
+log(114813069527, 2): 2000.0
+log(2, 114813069527): 3.5474507834056826e+17
+log(8, 2): 3.0
+atan2('1', nil): ""TypeError: can't convert nil into Float""
+atan2(nil, '1'): ""TypeError: can't convert String into Float""
+hypot('1', nil): ""TypeError: can't convert nil into Float""
+hypot(:s, '1'): ""TypeError: can't convert String into Float""
+sqrt(1+0i): (1.0+0.0i)
+sqrt(1+1i): (1.09868411346781+0.4550898605622274i)
+sqrt(-4+0i): (0.0+2.0i)
+sqrt(-4-0.0i): (0.0-2.0i)
+sqrt(3+4i): (2.0+1.0i)
 ");
         }
     
@@ -2992,6 +3367,82 @@ t { ""\xe0"".force_encoding(""macThai"").ord }
 ");
         }
 
+        /// <summary>
+        /// MRI builds the transcoders' error messages with rb_sprintf, so an UndefinedConversionError,
+        /// InvalidByteSequenceError or ConverterNotFoundError raised by a conversion has a binary message;
+        /// one made with a message of its own keeps that string.
+        /// </summary>
+        public void Encoding_ErrorMessageBinary1() {
+            TestOutput(@"
+ec = Encoding::Converter.new(""UTF-8"", ""US-ASCII"")
+ec.primitive_convert(""\xE6\x97\xA5"".dup.force_encoding(""UTF-8""), """".b)
+p ec.last_error.message.encoding
+[""\xE6\x97\xA5"", ""\xFF""].each { |s| begin; s.dup.force_encoding(""UTF-8"").encode(""US-ASCII""); rescue => x; p [x.class, x.message, x.message.encoding]; end }
+begin; ""\xFF"".b.encode(""UTF-8""); rescue => x; p [x.message, x.message.encoding]; end
+begin; Encoding::Converter.new(""x"", ""y""); rescue => x; p [x.message, x.message.encoding]; end
+p Encoding::UndefinedConversionError.new(""m"").message.encoding
+p Encoding::UndefinedConversionError.new.message
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+[Encoding::UndefinedConversionError, ""U+65E5 from UTF-8 to US-ASCII"", #<Encoding:BINARY (ASCII-8BIT)>]
+[Encoding::InvalidByteSequenceError, ""\""\\xFF\"" on UTF-8"", #<Encoding:BINARY (ASCII-8BIT)>]
+[""\""\\xFF\"" from ASCII-8BIT to UTF-8"", #<Encoding:BINARY (ASCII-8BIT)>]
+[""code converter not found (x to y)"", #<Encoding:BINARY (ASCII-8BIT)>]
+#<Encoding:UTF-8>
+""Encoding::UndefinedConversionError""
+");
+        }
+
+        /// <summary>
+        /// A decorator's name in Encoding::Converter#convpath (and search_convpath) is a binary string,
+        /// as MRI's transcoder table holds it.
+        /// </summary>
+        public void Encoding_ConvPathDecoratorBinary1() {
+            TestOutput(@"
+p Encoding::Converter.new("""", """", universal_newline: true).convpath.map(&:encoding)
+p Encoding::Converter.new("""", ""universal_newline"").convpath.map(&:encoding)
+p Encoding::Converter.new([[""UTF-8"", ""EUC-JP""], ""crlf_newline""]).convpath.last.encoding
+p Encoding::Converter.search_convpath(""UTF-8"", ""EUC-JP"", crlf_newline: true).last.encoding
+p Encoding::Converter.new(""UTF-8"", ""UTF-16BE"", xml: :text).convpath[0].encoding
+", @"
+[#<Encoding:BINARY (ASCII-8BIT)>]
+[#<Encoding:BINARY (ASCII-8BIT)>]
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+");
+        }
+
+        /// <summary>
+        /// A module's name is a symbol's string in MRI, US-ASCII when it is ASCII, and so is the
+        /// description of a singleton class; an anonymous module's "#<Class:0x...>" is a binary string.
+        /// A temporary name keeps its own encoding.
+        /// </summary>
+        public void Module_NameEncoding1() {
+            TestOutput(@"
+module M; class K; end; end
+p Object.name.encoding, Object.to_s.encoding, M::K.name.encoding, M::K.inspect.encoding
+p Object.singleton_class.to_s.encoding, Object.new.singleton_class.to_s.encoding
+p Class.new.to_s.encoding, Module.new.inspect.encoding
+p [Object.name, ""a""].join.encoding, ""#{Object}"".encoding
+c = Class.new
+c.set_temporary_name(""fake<x>"")
+p c.name.encoding
+", @"
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+");
+        }
+
         public void Encoding_Converter1() {
             TestOutput(@"
 def t
@@ -3642,6 +4093,38 @@ true
         }
 
         /// <summary>
+        /// MRI keeps the backtrace of a raise in "bt_locations" and Marshal writes it: as a link to "bt"
+        /// while that is still the raise's, as the raise's strings once #set_backtrace replaced it, and not
+        /// at all for an exception never raised or raised with a backtrace of #raise's argument. It and the
+        /// cause come after the instance variables set before the raise.
+        /// </summary>
+        public void Marshal_ExceptionBtLocations1() {
+            TestOutput(@"
+require 'ruby4'
+def ivars(e) = Marshal.dump(e).scan(/:[\x06-\x16]([a-z_@?]+)(.)/).map(&:join)
+e = RuntimeError.new(""x""); p ivars(e)
+e.set_backtrace([""a""]); p ivars(e)
+begin; raise ""y""; rescue => f; end
+p ivars(f)
+f.set_backtrace([""b""]); p ivars(f)
+p Marshal.load(Marshal.dump(f)).backtrace == [""b""]
+begin; raise RuntimeError, ""z"", [""s1""]; rescue => g; end
+p ivars(g), ivars(Marshal.load(Marshal.dump(g)))
+begin; begin; raise ""in""; rescue; e2 = KeyError.new(""o"", receiver: 1, key: 2); e2.instance_variable_set(:@u, 1); raise e2; end; rescue => c; end
+p ivars(c)
+", @"
+[""mesgI"", ""bt0""]
+[""mesgI"", ""bt[""]
+[""mesgI"", ""bt["", ""bt_locations@\a""]
+[""mesgI"", ""bt["", ""bt_locations[""]
+true
+[""mesgI"", ""bt[""]
+[""mesgI"", ""bt[""]
+[""mesgI"", ""bt["", ""receiveri\x06"", ""keyi\a"", ""@ui\x06"", ""causeo:"", ""bt_locations@\v""]
+");
+        }
+
+        /// <summary>
         /// An exception MRI dumped loads as MRI loads it: "bt_locations" is not an instance variable of the result, which
         /// has no Locations; a NoMethodError's message dumped as a NameError::message is its string, and NameError's name,
         /// NoMethodError's args and private_call? are the error's own again - and IronRuby writes them as MRI does. The
@@ -3752,6 +4235,36 @@ E = Data.define(:a, :b)
 #<ArgumentError: invalid struct member: b=>
 #<ArgumentError: duplicate member: a>
 [:[]=, :a?]
+");
+        }
+
+        /// <summary>
+        /// Data and Enumerator::ArithmeticSequence have no allocator (MRI's rb_undef_alloc_func), which the prelude says with
+        /// Class#__ir_undef_alloc__ rather than a singleton method allocate that singleton_methods would list. A class
+        /// Data.define makes, and a subclass of one, still allocates, through Class#allocate.
+        /// </summary>
+        public void Prelude_DataUndefinedAllocator1() {
+            TestOutput(@"
+require 'ruby4'
+D = Data.define(:a)
+# (a test's require of ruby4 lists the prelude's __helpers__, which the prelude proper does not)
+p Data.singleton_methods.sort, D.singleton_methods.sort, Enumerator::ArithmeticSequence.singleton_methods.grep_v(/\A__/).sort
+p((Data.allocate rescue $!), D.allocate, (Enumerator::ArithmeticSequence.allocate rescue $!))
+p D.method(:allocate).owner, Data.respond_to?(:allocate), 1.step(10, 4).to_a, (1..2).step(1).class
+E = Class.new(D); p E.allocate, E.new(5)
+", @"
+[:define]
+[:[], :inspect, :members, :new]
+[:produce, :product]
+#<TypeError: allocator undefined for Data>
+#<data D a=nil>
+#<TypeError: allocator undefined for Enumerator::ArithmeticSequence>
+Class
+true
+[1, 5, 9]
+Enumerator::ArithmeticSequence
+#<data E a=nil>
+#<data E a=5>
 ");
         }
 
@@ -4043,6 +4556,43 @@ Integer
 #<TypeError: can't convert Object to String (Object#to_s gives Integer)>
 #<TypeError: can't convert Object to Complex (Object#to_c gives Integer)>
 #<TypeError: can't convert Object to Rational (Object#to_r gives Integer)>
+");
+        }
+
+        /// <summary>
+        /// Kernel#String asks for #to_str as MRI's rb_check_funcall does: a private or protected #to_str is called, a
+        /// #method_missing of the object's own is tried when there is none, and any NoMethodError from it means "no
+        /// conversion" (check_funcall_failed); a private #respond_to? of the object's own is asked too.
+        /// </summary>
+        public void Kernel_StringCheckFuncall1() {
+            TestOutput(@"
+require 'ruby4'
+class PrivToStr; private def to_str = ""private to_str""; end
+class ProtToStr; protected def to_str = ""protected to_str""; end
+class MmOnly; def method_missing(m, *a) = m == :to_str ? ""mm to_str"" : super; end
+class MmNil; def method_missing(m, *a) = m == :to_str ? nil : super; def to_s = ""to_s after nil""; end
+class MmInt; def method_missing(m, *a) = m == :to_str ? 3 : super; end
+class MmNoMethod; def method_missing(m, *a) = m == :to_str ? raise(NoMethodError.new(""x"", :other)) : super; def to_s = ""to_s after NoMethodError""; end
+class MmArg; def method_missing(m, *a) = m == :to_str ? raise(ArgumentError, ""from method_missing"") : super; end
+class PrivRespond; private def respond_to?(m, priv = false) = m == :to_str; def method_missing(m, *a) = m == :to_str ? ""asked privately"" : super; end
+class NoToS; undef_method :to_s; def method_missing(m, *a) = m == :to_s ? raise(NoMethodError.new(""y"", :other)) : super; end
+[PrivToStr, ProtToStr, MmOnly, MmNil, MmInt, MmNoMethod, MmArg, PrivRespond, NoToS].each do |c|
+  begin
+    puts String(c.new)
+  rescue => e
+    puts ""#{e.class}: #{e.message}""
+  end
+end
+", @"
+private to_str
+protected to_str
+mm to_str
+to_s after nil
+TypeError: can't convert MmInt to String (MmInt#to_str gives Integer)
+to_s after NoMethodError
+ArgumentError: from method_missing
+asked privately
+TypeError: can't convert NoToS into String
 ");
         }
 
@@ -5727,6 +6277,25 @@ step kw: [[1, 3, 5], [1, 3, 5]]
         }
 
         /// <summary>
+        /// Rational#to_s/inspect and Complex#to_s/inspect are US-ASCII, as MRI makes them (rb_usascii_str_new):
+        /// rational.rb and complex.rb are US-ASCII sources.
+        /// </summary>
+        public void Rational_StringEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+p Rational(1, 2).to_s.encoding, Rational(-1, 2).inspect.encoding, Complex(1, 2).to_s.encoding, Complex(1.5, -2r).inspect.encoding
+p Rational(1, 3), Complex(1.5, -2r)
+", @"
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+(1/3)
+(1.5-(2/1)*i)
+");
+        }
+
+        /// <summary>
         /// Rational as a C# type (RubyRational) with its arithmetic, comparison, #to_f and #hash in C#, and
         /// Kernel#Rational: Integer, Float, Rational and big operands, coercion, division by zero, NaN,
         /// Marshal, hash keys, the conversions and errors left to rational.rb. The expected output is CRuby's.
@@ -6005,6 +6574,173 @@ include beginless str: [TypeError, ""cannot determine inclusion in beginless/end
 case: :b
 sub: :mine
 respond: [false, true, -1, 1]
+");
+        }
+
+        /// <summary>
+        /// Kernel#binding called through a Method object (Method#call, bind, bind_call, to_proc) has no
+        /// Ruby caller to bind, and MRI raises RuntimeError; send and an alias still bind the caller.
+        /// </summary>
+        public void Method_BindingNonRubyCaller1() {
+            TestOutput(@"
+require 'ruby4'
+def t(l)
+  r = yield
+  p [l, r.class, (r.local_variable_get(:x) rescue $!.class)]
+rescue => e
+  p [l, e.class, e.message]
+end
+x = 1
+p x
+t(:send) { send(:binding) }
+t(:__send__) { __send__(:binding) }
+t(:public_send) { public_send(:binding) }
+t(:method_call) { method(:binding).call }
+t(:bind_call) { Kernel.instance_method(:binding).bind_call(self) }
+t(:to_proc) { method(:binding).to_proc.call }
+t(:unbound_bind) { Kernel.instance_method(:binding).bind(self).call }
+t(:instance_eval) { instance_eval { binding } }
+t(:tap) { [1].map(&method(:binding)) rescue $! }
+class Object; alias bnd binding; end
+t(:alias) { bnd }
+t(:alias_method) { method(:bnd).call }
+t(:singleton) { Kernel.method(:binding).call }
+t(:caught) { begin; method(:binding).call; rescue RuntimeError => e; e.class.ancestors.include?(StandardError); end }
+", @"
+1
+[:send, Binding, 1]
+[:__send__, Binding, 1]
+[:public_send, NoMethodError, ""private method 'binding' called for main""]
+[:method_call, RuntimeError, ""Cannot create Binding object for non-Ruby caller""]
+[:bind_call, RuntimeError, ""Cannot create Binding object for non-Ruby caller""]
+[:to_proc, RuntimeError, ""Cannot create Binding object for non-Ruby caller""]
+[:unbound_bind, RuntimeError, ""Cannot create Binding object for non-Ruby caller""]
+[:instance_eval, Binding, 1]
+[:tap, ArgumentError, NoMethodError]
+[:alias, Binding, 1]
+[:alias_method, RuntimeError, ""Cannot create Binding object for non-Ruby caller""]
+[:singleton, RuntimeError, ""Cannot create Binding object for non-Ruby caller""]
+[:caught, TrueClass, NoMethodError]
+");
+        }
+
+        /// <summary>
+        /// A Method made of a `public :m' (or `private :m') entry has that module as #owner, but MRI's #unbind resolves
+        /// the entry to the inherited body: the UnboundMethod's owner is the body's. An alias keeps its own owner.
+        /// </summary>
+        public void Method_UnbindForwarder1() {
+            TestOutput(@"
+class OwnerBase; def privm = 1; def pubm = 2; private :privm; end
+class OwnerSub < OwnerBase; public :privm; private :pubm; alias_method :al, :privm; end
+o = OwnerSub.new
+[:privm, :al].each do |n|
+  m = o.method(n); u = m.unbind
+  p [n, m.owner, m.name, m.original_name, u.owner, u.name, u.original_name, u.bind(o).call]
+end
+p OwnerSub.instance_method(:pubm).owner, OwnerSub.instance_method(:pubm).bind_call(o), OwnerSub.new.public_method(:privm).unbind.owner
+p OwnerSub.private_instance_methods(false), OwnerSub.public_instance_methods(false).sort
+", @"
+[:privm, OwnerSub, :privm, :privm, OwnerBase, :privm, :privm, 1]
+[:al, OwnerSub, :al, :privm, OwnerSub, :al, :privm, 1]
+OwnerSub
+2
+OwnerBase
+[:pubm]
+[:al, :privm]
+");
+        }
+
+        /// <summary>
+        /// Method#to_proc's lambda is located where Method#source_location says the method is: nowhere for a core
+        /// method that is C in MRI, though the prelude writes it in Ruby.
+        /// </summary>
+        public void Method_ToProcSourceLocation1() {
+            TestOutput(@"
+require 'ruby4'
+def mine = 1
+define_method(:dm) { 2 }
+p method(:puts).to_proc.source_location, method(:then).to_proc.source_location == method(:then).source_location
+p method(:mine).to_proc.source_location == method(:mine).source_location, method(:dm).to_proc.source_location == method(:dm).source_location
+p [1].method(:each_slice).to_proc.source_location, 1.method(:+).to_proc.source_location, :upcase.to_proc.source_location
+", @"
+nil
+true
+true
+true
+nil
+nil
+nil
+");
+        }
+
+        /// <summary>
+        /// A core method CRuby writes in Ruby is located where CRuby's is, file and line, whether IronRuby writes it in
+        /// its prelude (Kernel#then) or in C# (Integer#times).
+        /// </summary>
+        public void Method_InternalSourceLine1() {
+            TestOutput(@"
+require 'ruby4'
+p method(:then).source_location, method(:tap).source_location, 3.method(:times).source_location, Kernel.instance_method(:frozen?).source_location
+p method(:then).to_proc.source_location, Integer.instance_method(:times).source_location, [].method(:each).source_location
+p 3.method(:times).inspect, Kernel.instance_method(:then).inspect
+", @"
+[""<internal:kernel>"", 121]
+[""<internal:kernel>"", 89]
+[""<internal:numeric>"", 255]
+[""<internal:kernel>"", 67]
+[""<internal:kernel>"", 121]
+[""<internal:numeric>"", 255]
+nil
+""#<Method: Integer#times() <internal:numeric>:255>""
+""#<UnboundMethod: Kernel#then() <internal:kernel>:121>""
+");
+        }
+
+        /// <summary>
+        /// A string instance_eval or class_eval sees and sets its caller's $~ and $_ (and so $1, $`), as MRI's do: they are
+        /// the frame's, not the eval's.
+        /// </summary>
+        public void Eval_InstanceEvalSpecialVariables1() {
+            TestOutput(@"
+require 'ruby4'
+def m1
+  ""ab"" =~ /(b)/
+  [instance_eval(""$~&.to_a""), instance_eval(""$1""), binding.eval(""$~&.to_a""), eval(""$1""), instance_eval { $1 }, binding.eval(""$`"")]
+end
+p m1
+def m2
+  $_ = ""line""
+  [instance_eval(""$_""), binding.eval(""$_""), eval(""$_""), instance_exec { $_ }]
+end
+p m2
+def m3
+  ""xy"" =~ /y/
+  o = Object.new
+  [o.instance_eval(""$~&.to_s""), Object.class_eval(""$~&.to_s""), o.instance_exec { $~&.to_s }]
+end
+p m3
+""zz"" =~ /z/
+p instance_eval(""$~&.to_s""), binding.eval(""$~&.to_s"")
+def m4 = (instance_eval(""'q' =~ /q/""); $~&.to_s)
+p m4
+def h1(s) = (s =~ /(\w)/; instance_eval(""$1""))
+def h2(s) = (s =~ /(\w)/; Object.class_eval(""$~&.[](1)""))
+def h3(s)
+  $_ = s
+  instance_eval(""$_"")
+end
+def h4(s) = (instance_eval(""s =~ /(\\w)/""); $1)
+r = nil
+3000.times { |i| r = [h1(""a#{i % 3}""), h2(""b""), h3(""c#{i % 2}""), h4(""d"")] }
+p r
+", @"
+[[""b"", ""b""], ""b"", [""b"", ""b""], ""b"", ""b"", ""a""]
+[""line"", ""line"", ""line"", ""line""]
+[""y"", ""y"", ""y""]
+""z""
+""z""
+""q""
+[""a"", ""b"", ""c1"", ""d""]
 ");
         }
 
@@ -7311,6 +8047,31 @@ p r, $c
         }
 
         /// <summary>
+        /// `defined?' answers with the deduplicated frozen US-ASCII String, the same object every time, made without a call of
+        /// #freeze (rb_iseq_defined_string). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Defined_FrozenUsAsciiString1() {
+            TestOutput(@"
+$c = 0
+module CountFreeze; def freeze; $c += 1; super; end; end
+String.prepend(CountFreeze)
+@a = 1
+x = 1
+r = [defined?(@a), defined?(x), defined?(String), defined?(x.succ), defined?(x ||= 2), defined?([x]), defined?(String.new(""""))]
+p r
+p r.map { |s| [s.encoding.to_s, s.frozen?] }.uniq
+p defined?(@a).equal?(defined?(@a)), defined?(x.succ).equal?(defined?(x.pred))
+p $c
+", @"
+[""instance-variable"", ""local-variable"", ""constant"", ""method"", ""assignment"", ""expression"", ""method""]
+[[""US-ASCII"", true]]
+true
+true
+0
+");
+        }
+
+        /// <summary>
         /// A method whose first statement is `return ... unless defined?(yield)' - Kernel#then, written as CRuby writes it - is
         /// still a light frame (MethodDefinition.IsBlockGuard): given a block it makes no scope, and without one the guard makes
         /// the scope on demand for the enumerator it returns. Expected output is CRuby 4.0's.
@@ -7706,6 +8467,681 @@ false
 ""wrong number of arguments (given 0, expected 1+)""
 ""boom 2""
 ""in 'Object#boom'""
+");
+        }
+
+        /// <summary>
+        /// IR_LIGHT_MATCH_SINK: a light frame whose regex literals go to String and Regexp methods that store $~, in a method
+        /// that reads no $~ of its own (MethodDefinition.IsMatchSink): the caller's $~ is left as it was, in its thread too; a
+        /// method that reads its $~ ($~, Regexp.last_match, binding) sees its match.
+        /// </summary>
+        public void Method_LightFrameMatchSink1() {
+            TestOutput(@"
+require 'ruby4'
+def g(s) = s.gsub(/b/, ""x"")
+def sp(s) = s.split(/,/)
+def k(s)
+  case s
+  when /z/ then 1
+  when /b/ then 2
+  end
+end
+def e(s) = (s =~ /c/) || -1
+def t(s); s =~ /b+/; $~[0]; end
+def l(s); s.sub(/a/, """"); Regexp.last_match(0); end
+def b(s); s.index(/c/); binding.eval(""$~[0]""); end
+def caller_sees(s)
+  ""zz"" =~ /z/
+  r = [g(s), sp(s), k(s), e(s)]
+  [r, $~[0]]
+end
+p caller_sees(""abc,b""), 40.times.map { caller_sees(""ab"") }.uniq
+p t(""abbc""), l(""abc""), b(""abc"")
+$~ = nil
+p [g(""b""), e(""c""), $~]
+th = Thread.new { ""q"" =~ /q/; 30.times { g(""bb""); k(""b"") }; $~[0] }
+p th.value
+", @"
+[[""axc,x"", [""abc"", ""b""], 2, 2], ""z""]
+[[[""ax"", [""ab""], 2, -1], ""z""]]
+""bb""
+""a""
+""c""
+[""x"", 0, nil]
+""q""
+");
+        }
+
+        /// <summary>
+        /// IR_LIGHT_MATCH_SINK: the match a light frame's String call stores is the frame's alone (RubyOps.TakeMatchSink): once
+        /// the frame has returned nothing keeps it, or the String it matched in - its sink is cleared as it is given back.
+        /// </summary>
+        public void Method_LightFrameMatchSinkRetention1() {
+            TestOutput(@"
+def sink(s) = s.gsub(/b/, ""x"").size + (s =~ /b+/)
+def make
+  Array.new(8) do
+    s = ""b"" * 1000
+    sink(s)
+    System::WeakReference.new(s)
+  end
+end
+refs = make
+3.times { System::GC.Collect; System::GC.WaitForPendingFinalizers }
+puts refs.count { |r| r.IsAlive }
+", @"
+0
+");
+        }
+
+        /// <summary>
+        /// IR_LIGHT_LAMBDA: a method whose lambda literals are in a branch runs in a light frame, which makes its scope when the
+        /// literal runs (MethodDefinition.HasUnconditionalLambda): the lambda's `return' is its own, it keeps the method's locals
+        /// past its return, and it checks its arity.
+        /// </summary>
+        public void Method_LightFrameLambda1() {
+            TestOutput(@"
+def pick(x) = x > 0 ? ->(y) { return y * x if y; :never } : x
+def counter(x)
+  if x
+    n = x
+    [-> { n += 1 }, -> { n }]
+  end
+end
+def arity(x) = x ? (l = ->(a, b) { a + b }; begin; l.(1); rescue ArgumentError => e; e.message; end) : nil
+p 30.times.map { |i| pick(i - 2) }.uniq.size, pick(3).(4), pick(-1)
+inc, get = counter(5)
+inc.(); inc.()
+p get.(), counter(nil), arity(1)
+p 40.times.map { |i| [pick(i + 1).(2), counter(i)[1].()] }.last
+", @"
+30
+12
+-1
+7
+nil
+""wrong number of arguments (given 1, expected 2)""
+[80, 39]
+");
+        }
+
+        /// <summary>
+        /// `recv.m op= v' in a light frame (IR_LIGHT_MEMBER_OPASSIGN): the read of m, the operator and the write of m= are calls of
+        /// the frame's light sites; the value is the right-hand side whatever m= returns; a private accessor on self; `&.'; binding.
+        /// </summary>
+        public void Method_LightFrameMemberOpAssign1() {
+            TestOutput(@"
+require 'ruby4'
+class Box; attr_accessor :x, :y; def initialize(x = 0) = (@x = x); end
+class Odd; def x = 5; def x=(v); @s = v; :ignored; end; attr_reader :s; end
+class Priv; def initialize = (@x = 1); def bump = (self.x += 1); private; attr_accessor :x; end
+def plus(o) = (o.x += 1)
+def ored(o, v) = (o.y ||= v)
+def anded(o, v) = (o.y &&= v)
+def safe(o) = (o&.x += 1)
+def seen(o) = (o.x += 1; _w = 3; binding.local_variable_get(:_w) + o.x)
+def boom(o)
+  o.x += 1
+  raise ""boom""
+end
+p plus(Box.new), ored(Box.new, 2), anded(Box.new, 2), safe(nil), safe(Box.new(4)), seen(Box.new)
+o = Odd.new
+p plus(o), o.s, Priv.new.bump
+p 40.times.map { |i| plus(Box.new(i % 3)) }.uniq, 40.times.map { |i| ored(Box.new, i) }.sum
+begin; plus(Object.new); rescue NoMethodError => e; p e.message; end
+begin; boom(Box.new); rescue => e; p e.backtrace[0][/in .*/]; end
+", @"
+1
+2
+nil
+nil
+5
+4
+6
+6
+2
+[1, 2, 3]
+780
+""undefined method 'x' for an instance of Object""
+""in 'Object#boom'""
+");
+        }
+
+        /// <summary>
+        /// IR_LIGHT_KEYWORD_REST and IR_LIGHT_KEYWORD_SPLAT: keywords beside a rest or post parameter, bound out of one splat
+        /// (PrismAstBridge.LowerGeneralParameters), and a hash passed on as keywords, in a light frame
+        /// (Util/keyword-rest-light-matrix.rb).
+        /// </summary>
+        public void Method_LightFrameKeywordRest1() {
+            TestOutput(@"
+def rk(*a, k: 1); [a, k]; end
+def post(x, *r, z, k: 0); [x, r, z, k]; end
+def opt(x, y = x + 1, *r, k: y); [x, y, r, k]; end
+def inner(*a, **o); o[:seen] = true unless o.empty?; [a, o]; end
+def pass(*a, **o); inner(*a, **o); end
+class B; def m(a, **o) = [:b, a, o]; end
+class S < B; def m(a, **o); [:s, super]; end; end
+arr = [1, 2, 3]
+h = {k: 5}
+p rk, rk(1, k: 2), rk({k: 3}), post(1, 2), post(*arr, k: 4), arr, opt(1), opt(1, 5, 6, k: 7)
+p pass(1, **h), h, pass(**nil), pass(1, **{}), S.new.m(1, j: 2), S.new.m(1)
+p 40.times.map { |i| rk(*[i] * (i % 3), k: i % 2).flatten.size }.uniq
+begin; post(1); rescue ArgumentError => e; p e.message; end
+begin; rk(j: 1); rescue ArgumentError => e; p e.message; end
+begin; pass(1, **1); rescue TypeError => e; p e.message; end
+", @"
+[[], 1]
+[[1], 2]
+[[{k: 3}], 1]
+[1, [], 2, 0]
+[1, [2], 3, 4]
+[1, 2, 3]
+[1, 2, [], 2]
+[1, 5, [6], 7]
+[[1], {k: 5, seen: true}]
+{k: 5}
+[[], {}]
+[[1], {}]
+[:s, [:b, 1, {j: 2}]]
+[:s, [:b, 1, {}]]
+[1, 2, 3]
+""wrong number of arguments (given 1, expected 2+)""
+""unknown keyword: :j""
+""no implicit conversion of Integer into Hash""
+");
+        }
+
+        /// <summary>
+        /// IR_KWREST_IN_PLACE: a rest parameter that takes a call's keyword hash unmarks the call's own hash instead of
+        /// storing a copy (RubyOps.NormalizeRestArgument); it stays positional when passed on or kept, the caller's hash
+        /// is never the one, and a ruby2_keywords method still gets a marked copy (Util/kwrest-call-matrix.rb).
+        /// </summary>
+        public void Method_KeywordHashIntoRest1() {
+            TestOutput(@"
+require 'ruby4'
+def takes_kw(*a, **kw) = [a, kw]
+def rest(*a) = a
+def pass_on(*a) = takes_kw(*a)
+def keep(*a) = a.last
+ruby2_keywords def r2k(*a) = takes_kw(*a)
+ruby2_keywords def r2k_last(*a) = a.last
+h = {k: 1}
+p rest(1, k: 2), pass_on(1, k: 2), takes_kw(*rest(k: 3))
+kept = keep(k: 4)
+p takes_kw(kept), takes_kw(*[kept]), kept.frozen?
+r = keep(**h)
+r[:x] = 1
+p r, h, keep(h).equal?(h), pass_on(h)
+p r2k(1, k: 2), r2k(1, {k: 2}), Hash.ruby2_keywords_hash?(r2k_last(k: 1)), Hash.ruby2_keywords_hash?(keep(k: 1))
+p 40.times.map { |i| pass_on(i % 2, k: i % 3) }.uniq.size, rest(1, **{}), rest(**nil)
+", @"
+[1, {k: 2}]
+[[1, {k: 2}], {}]
+[[{k: 3}], {}]
+[[{k: 4}], {}]
+[[{k: 4}], {}]
+false
+{k: 1, x: 1}
+{k: 1}
+true
+[[{k: 1}], {}]
+[[1], {k: 2}]
+[[1, {k: 2}], {}]
+true
+false
+6
+[1]
+[]
+");
+        }
+
+        /// <summary>
+        /// A call with an explicit `**' - even one that passes nothing - leaves a ruby2_keywords hash ending its splatted list
+        /// positional, the same object with its mark (RubyCallFlags.HasRuby2KeywordsSplat), and so does a library method
+        /// passing its arguments on, where `yield(*args)' makes it keywords as `f(*args)' does; and `**h' alone gives the callee a dup of h, its default, default proc and
+        /// compare_by_identity with it (RubyOps.KeywordSplatArgument). Expected output from CRuby 4.0.
+        /// </summary>
+        public void Method_Ruby2KeywordsExplicitSplat1() {
+            TestOutput(@"
+require 'ruby4'
+def g(*a, **k) = [a, k]
+def g2(a, k: 0) = [a, k]
+def rest(*a) = a
+h = Hash.ruby2_keywords_hash({k: 1})
+a = [1, h]
+e = {}
+p g(*a), g(*a, **e), g(*a, **nil), g(*a, **{z: 2})
+r = rest(*a, **e)
+p r.last.equal?(h), Hash.ruby2_keywords_hash?(r.last)
+p((g2(*a, **e) rescue $!.class), g2(*a))
+p send(:g, *a, **e), method(:g).call(*a, **e), method(:g).to_proc.call(*a, **e)
+p proc { |*x, **kk| [x, kk] }.call(*a, **e)
+ruby2_keywords def fwd(*r) = g(*r, **{})
+p fwd(1, k: 2)
+class P; def m(*x, **kk) = [x, kk]; end
+class C < P; def m(*x) = super(*x, **{}); end
+p C.new.m(1, h)
+dp = Hash.new { :dp }; dp[:z] = 1
+dv = Hash.new(5); dv[:z] = 1
+ci = {}.compare_by_identity; ci[:z] = 1
+def kr(**r) = [r[:missing], r.default, r.compare_by_identity?]
+def kn(k: 1, **r) = [k, r.default, r.compare_by_identity?]
+def pos(x) = [x.default, x.compare_by_identity?]
+p kr(**dp), kr(**dv), kr(**ci), kn(**dv), kn(**ci), pos(**dv)
+p kr(a: 1, **dv), kr(**dv, **{})
+def y(args) = yield(*args)
+def yk(args) = yield(*args, **{})
+p y([h]) { |*x, **kk| [x, kk] }, y([h], &-> *x, **kk { [x, kk] }), yk([h]) { |*x, **kk| [x, kk] }
+", @"
+[[1], {k: 1}]
+[[1, {k: 1}], {}]
+[[1, {k: 1}], {}]
+[[1, {k: 1}], {z: 2}]
+true
+true
+ArgumentError
+[1, 1]
+[[1, {k: 1}], {}]
+[[1, {k: 1}], {}]
+[[1, {k: 1}], {}]
+[[1, {k: 1}], {}]
+[[1, {k: 2}], {}]
+[[1, {k: 1}], {}]
+[:dp, nil, false]
+[5, 5, false]
+[nil, nil, true]
+[1, 5, false]
+[1, nil, true]
+[5, false]
+[nil, nil, false]
+[nil, nil, false]
+[[], {k: 1}]
+[[], {k: 1}]
+[[{k: 1}], {}]
+");
+        }
+
+        /// <summary>
+        /// A Struct stores a ruby2_keywords Hash given as a member value as it came, as MRI's C rb_struct_initialize_m does: the
+        /// prelude's slow path splats the values with `**nil' (RubyCallFlags.HasRuby2KeywordsSplat). Expected output from CRuby 4.0.
+        /// </summary>
+        public void Struct_Ruby2KeywordsHash1() {
+            TestOutput(@"
+require 'ruby4'
+h = Hash.ruby2_keywords_hash({k: 1})
+S = Struct.new(:x, :y)
+s = S.new(1, h)
+p s.y.equal?(h), Hash.ruby2_keywords_hash?(s.y)
+s = S.new(*[1, h], **{})
+p s.y.equal?(h), s.to_a
+S3 = Struct.new(:x, :y, :z)
+s = S3.new(1, h)
+p s.y.equal?(h), s.to_a
+K = Struct.new(:x, :y, keyword_init: true)
+p K.new(x: 1, y: h).y.equal?(h)
+s = S.new(1, 2); s.send(:initialize, 3, h)
+p s.y.equal?(h)
+p S.new(x: 1, y: 2).to_a, S.new({x: 1}).to_a
+", @"
+true
+true
+true
+[1, {k: 1}]
+true
+[1, {k: 1}, nil]
+true
+true
+[1, 2]
+[{x: 1}, nil]
+");
+        }
+
+        /// <summary>
+        /// A **rest parameter is the keyword hash the call made for itself, the declared keywords taken out in place
+        /// (RubyOps.MakeKeywordRest, IR_KWREST_TAKE): never a hash the caller holds - `**h' passes a copy - nor one another call
+        /// gets; its default and comparer as the copy had them. Expected output from CRuby 4.0.
+        /// </summary>
+        public void Method_KeywordRestTakeover1() {
+            TestOutput(@"
+def kt_mut(k: 0, **o) = (o[:added] = k; o.delete(:z); o)
+def kt_keep(**o) = o
+class KtP; def m(k: 0, **o) = [k, o]; end
+class KtZ < KtP; def m(k: 0, **o) = (o[:local] = 1; super); end
+class KtE < KtP; def m(k: 0, **o) = (o[:local] = 1; eval('super')); end
+h = {k: 1, z: 2}
+p kt_mut(**h), h
+p kt_mut(k: 3, z: 4, y: 5)
+a = kt_keep(a: 1); b = kt_keep(a: 1); a[:x] = 1
+p a, b, a.equal?(b)
+p send(:kt_mut, k: 1, z: 2, y: 3), method(:kt_mut).call(k: 1, y: 2)
+p proc { |k: 0, **o| o[:p] = 1; o }.call(k: 1, y: 2)
+p KtZ.new.m(k: 1, y: 2), KtE.new.m(k: 1, y: 2)
+d = Hash.new(5).compare_by_identity; d[:y] = 1
+o = kt_keep(**d)
+p o.default, o.compare_by_identity?, o.equal?(d)
+f = {k: 1, y: 2}.freeze
+p kt_mut(**f), f.frozen?
+p kt_mut, kt_keep
+p kt_mut(**{""s"" => 1, k: 2})
+", @"
+{added: 1}
+{k: 1, z: 2}
+{y: 5, added: 3}
+{a: 1, x: 1}
+{a: 1}
+false
+{y: 3, added: 1}
+{y: 2, added: 1}
+{y: 2, p: 1}
+[1, {y: 2, local: 1}]
+[1, {y: 2, local: 1}]
+5
+true
+false
+{y: 2, added: 1}
+true
+{added: 0}
+{}
+{""s"" => 1, added: 2}
+");
+        }
+
+        /// <summary>
+        /// Keyword methods with **rest in the method JIT (JitKeywords.HasRest, IR_JIT_KWREST), run hot: a guard that fails after
+        /// warm-up, a body that deopts (an overflow) and a missing keyword run the generic body, which binds from an intact
+        /// hash; the typed body's **rest is the call's own hash only when it cannot deopt. Expected output from CRuby 4.0.
+        /// </summary>
+        public void Method_KeywordRestJit1() {
+            TestOutput(@"
+def jr_req(k:, **o) = k + o.size
+def jr_opt(a, k: 1, **o) = [a + k, o]
+def jr_only(**o) = o
+def jr_mut(k: 0, **o) = (o[:added] = k; o)
+def jr_def(a, k: a * 2, j: 5, **o) = [k, j, o]
+seen = []
+3000.times do |i|
+  r = [
+    (jr_req(k: i == 2900 ? ""s"" : 1, z: 1) rescue $!.class),
+    jr_req(k: i == 2950 ? 2**62 + 2**62 - 1 : 1),
+    ((i == 2990 ? jr_req(z: 1) : jr_req(k: 1)) rescue $!.message),
+    jr_opt(i == 2900 ? 1.5 : 1, k: 2, z: 3),
+    jr_only(**(i.even? ? {a: 1} : {})),
+    (jr_only({a: 1}) rescue $!.message),
+    jr_def(3), jr_def(3, k: 1, z: 9)
+  ]
+  h = {k: 1, z: 2}; m = jr_mut(**h); r << m << h
+  a = jr_only(a: 1); b = jr_only(a: 1); a[:x] = 1; r << b
+  seen << r unless seen.include?(r)
+end
+seen.each { |r| p r }
+", @"
+[2, 1, 1, [3, {z: 3}], {a: 1}, ""wrong number of arguments (given 1, expected 0)"", [6, 5, {}], [1, 5, {z: 9}], {z: 2, added: 1}, {k: 1, z: 2}, {a: 1}]
+[2, 1, 1, [3, {z: 3}], {}, ""wrong number of arguments (given 1, expected 0)"", [6, 5, {}], [1, 5, {z: 9}], {z: 2, added: 1}, {k: 1, z: 2}, {a: 1}]
+[TypeError, 1, 1, [3.5, {z: 3}], {a: 1}, ""wrong number of arguments (given 1, expected 0)"", [6, 5, {}], [1, 5, {z: 9}], {z: 2, added: 1}, {k: 1, z: 2}, {a: 1}]
+[2, 9223372036854775807, 1, [3, {z: 3}], {a: 1}, ""wrong number of arguments (given 1, expected 0)"", [6, 5, {}], [1, 5, {z: 9}], {z: 2, added: 1}, {k: 1, z: 2}, {a: 1}]
+[2, 1, ""missing keyword: :k"", [3, {z: 3}], {a: 1}, ""wrong number of arguments (given 1, expected 0)"", [6, 5, {}], [1, 5, {z: 9}], {z: 2, added: 1}, {k: 1, z: 2}, {a: 1}]
+");
+        }
+
+        /// <summary>
+        /// A method's keyword prologue (PrismAstBridge.LowerKeywords): which error wins when several things are wrong at once,
+        /// and defaults run in order and only for omitted keywords (Util/kw-prologue-matrix.rb).
+        /// </summary>
+        public void Method_KeywordPrologue1() {
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message}""
+def opt(a, k: 1) = [a, k]
+def req(a, k:) = [a, k]
+def two(a, b, j: 1, k:) = [a, b, j, k]
+def none(k: 1) = k
+def rest(a, k: 1, **o) = [a, k, o]
+$log = []
+def order(a, x: ($log << :x; 1), y: ($log << :y; 2)) = [a, x, y]
+p opt(1), opt(1, k: 2), req(1, k: 2), two(1, 2, k: 3), none, rest(1, z: 2), order(1, y: 0), $log
+p err { opt(k: 2) }, err { opt(1, z: 2, y: 3) }, err { req(1, z: 2) }, err { req }, err { req({k: 1}) }
+p err { two(1, k: 2) }, err { none({k: 1}) }, err { none(""k"" => 1) }, err { rest(k: 1) }, err { order(1, z: 1) }, $log
+p 40.times.map { |i| [opt(i % 2, k: i % 3), req(1, k: i % 2)] }.uniq.size
+", @"
+[1, 1]
+[1, 2]
+[1, 2]
+[1, 2, 1, 3]
+1
+[1, 1, {z: 2}]
+[1, 1, 0]
+[:x]
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: unknown keywords: :z, :y""
+""ArgumentError: missing keyword: :k""
+""ArgumentError: wrong number of arguments (given 0, expected 1; required keyword: k)""
+""ArgumentError: missing keyword: :k""
+""ArgumentError: wrong number of arguments (given 1, expected 2; required keyword: k)""
+""ArgumentError: wrong number of arguments (given 1, expected 0)""
+""ArgumentError: unknown keyword: \""k\""""
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: unknown keyword: :z""
+[:x]
+6
+");
+        }
+
+        /// <summary>
+        /// IR_EVAL_LOCAL_CACHE: eval'd code reads and writes the locals it knows by name through a site that remembers
+        /// where the name resolved (LocalVariableSite) - one text on two bindings, locals an eval defined, local_variable_set
+        /// after a read, a block of the text, a binding of a light frame, Binding#dup, a local another thread defined
+        /// (Util/eval-locals-matrix.rb).
+        /// </summary>
+        public void Eval_LocalVariableSites1() {
+            TestOutput(@"
+require 'ruby4'
+def b_with(**h) = binding.tap { |b| h.each { |k, v| b.local_variable_set(k, v) } }
+TEXT = ""v * 2""
+r = [b_with(v: 1), b_with(v: 2)].map { |b| eval(TEXT, b) }
+b = binding
+eval(""x = 1"", b); eval(""x += 1"", b)
+c = b_with(v: 3)
+r1 = eval(""v"", c); c.local_variable_set(:v, 4)
+s = b_with(v: 1)
+eval(""[1, 2].each { |e| v += e }"", s)
+def light(a) = (eval(""a = a + 10"", binding); a)
+d = b_with(v: 1).dup; eval(""v = 9; n = 1"", d)
+t = binding
+Thread.new { eval(""tt = 7"", t) }.join
+p r, eval(""x"", b), b.local_variable_get(:x), [r1, eval(""v"", c)], s.local_variable_get(:v), light(1), eval(""n"", d), eval(""tt"", t)
+p 30.times.map { |i| eval(""v + 1"", b_with(v: i % 3)) }.uniq
+", @"
+[2, 4]
+2
+2
+[3, 4]
+4
+11
+1
+7
+[1, 2, 3]
+");
+        }
+
+        /// <summary>
+        /// IR_EVAL_SHARE_DEFINED: a text with `defined?' shares its compiled code between evals (EvalCodeCache), and the
+        /// answers follow what changed in between - the binding's locals, a method and a constant defined and removed,
+        /// self's instance variables; `defined?(yield)' stays refused (Util/eval-defined-matrix.rb).
+        /// </summary>
+        public void Eval_SharedDefined1() {
+            TestOutput(@"
+require 'ruby4'
+def b_with(**h) = binding.tap { |b| h.each { |k, v| b.local_variable_set(k, v) } }
+T = ""[defined?(cur) ? cur : :none, defined?(dm_t), defined?(DC_T), defined?(@iv)]""
+class P; def initialize(n) = (@iv = n if n); def b = binding; end
+r = []
+r << eval(T, b_with(cur: 1))
+r << eval(T, b_with)
+Object.send(:define_method, :dm_t) { 1 }
+Object.const_set(:DC_T, 1)
+r << eval(T, b_with(cur: 2))
+Object.send(:remove_method, :dm_t)
+Object.send(:remove_const, :DC_T)
+r << eval(T, b_with)
+r << eval(T, P.new(5).b) << eval(T, P.new(nil).b)
+def blk(&b) = eval(""defined?(yield) ? yield : :noblock"", binding)
+r << blk << blk { 1 }
+r.each { |x| p x }
+", @"
+[1, nil, nil, nil]
+[:none, nil, nil, nil]
+[2, ""method"", ""constant"", nil]
+[:none, nil, nil, nil]
+[:none, nil, nil, ""instance-variable""]
+[:none, nil, nil, nil]
+:noblock
+1
+");
+        }
+
+        /// <summary>
+        /// IR_EVAL_LITERALS: a text with regexp and range literals shares its compiled code between evals, its literals' objects
+        /// kept per eval (EvalLiterals): a new one per eval, the same one for every pass and block call of one eval and for a
+        /// Proc that escaped it, /o once per eval, threads each with their own (Util/eval-literals-matrix.rb).
+        /// </summary>
+        public void Eval_SharedLiterals1() {
+            TestOutput(@"
+require 'ruby4'
+B = binding
+def distinct(a) = a.map(&:object_id).uniq.size
+p distinct(3.times.map { eval(""/a\\w/"", B) }), distinct(eval(""4.times.map { /a\\w/ }"", B)), eval(""[/s/, /s/]"", B).then { |r| r[0].equal?(r[1]) }
+pr = eval(""proc { /esc/ }"", B); first = pr.call; other = eval(""proc { /esc/ }"", B).call
+p pr.call.equal?(first), first.equal?(other), pr.dup.call.equal?(first)
+V = binding.tap { |b| b.local_variable_set(:v, ""z"") }
+p distinct(3.times.map { eval('/#{v}/o', V) }), distinct(eval('3.times.map { /#{v}/o }', V)), distinct(eval('3.times.map { /#{v}/ }', V))
+p eval(""(1..2)"", B).frozen?, distinct(3.times.map { eval(""(1..2)"", B) }), distinct(eval(""3.times.map { (1...4) }"", B))
+eval('""xab"" =~ /a(b)/', binding); p $~[1]
+rs = 4.times.map { Thread.new { 20.times.map { eval(""2.times.map { /th/ }"", B) } } }.map(&:value).flatten(1)
+p rs.all? { |pair| pair[0].equal?(pair[1]) }, distinct(rs.map(&:first)) == rs.size
+", @"
+3
+1
+false
+true
+false
+true
+3
+1
+3
+true
+3
+1
+""b""
+true
+true
+");
+        }
+
+        /// <summary>
+        /// A method that reads or writes a global is a light frame too (MethodDefinition.IsLightGlobal): every global but $~ and
+        /// $_ is the runtime's, and the frame reads and writes it through the declaring scope. A name that comes to denote $~ or $_
+        /// after the method was compiled (an alias) makes the scope on demand at the read or the write, and so does any
+        /// assignment while a trace_var handler is registered. Util/global-light-matrix.rb has the full matrix. Expected output
+        /// is CRuby 4.0's.
+        /// </summary>
+        public void Method_LightFrameGlobal1() {
+            TestOutput(@"
+require 'ruby4'
+$g = 1
+$m = nil
+$l = nil
+def r; $g; end
+def w(v); $g = v; end
+def op; $g += 1; end
+def orr(v); $h ||= v; end
+def out; $stdout.equal?(STDOUT); end
+def dflt(sep = $/); sep; end
+def defd; [defined?($g), defined?($never_set_anywhere)]; end
+def ro; $! = 1; end
+def bad_out; $stdout = 5; end
+def seen; v = $g; [v, binding.local_variable_get(:v)]; end
+def no_match; $m; end
+def late_line(v); $l = v; $_; end
+p r, w(2), r, op, orr(5), orr(6), out, dflt, defd
+begin; ro; rescue NameError => e; p e.message; end
+begin; bad_out; rescue TypeError => e; p e.message; end
+p seen, no_match, late_line(3)
+alias $m $~
+alias $l $_
+'top' =~ /top/
+p no_match, $~[0], late_line('x'), $_
+log = []
+trace_var(:$g) { |v| log << v }
+w(7); op
+untrace_var(:$g)
+p log, 40.times.map { |i| w(i); r }.sum
+def deep(n); $depth = n; deep(n + 1); end
+begin; deep(0); rescue SystemStackError; p :stack; end
+", @"
+1
+2
+2
+3
+5
+5
+true
+""\n""
+[""global-variable"", nil]
+""$! is a read-only variable""
+""$stdout must have write method, Integer given""
+[3, 3]
+nil
+nil
+nil
+""top""
+""x""
+nil
+[7, 8]
+780
+:stack
+");
+        }
+
+        /// <summary>
+        /// IR_LIGHT_LEXICAL: class variables, defined? of a constant and {expr}::C in a light frame are looked up from the
+        /// declaring scope, which is where a method scope's lexical chain starts (Util/lexical-light-matrix.rb).
+        /// </summary>
+        public void Method_LightFrameLexical1() {
+            TestOutput(@"
+require 'ruby4'
+class A
+  @@x = 1
+  C = 2
+  def r; @@x; end
+  def w(v); @@x = v; end
+  def oa; @@y ||= 3; end
+  def d; [defined?(@@x), defined?(@@no), defined?(C), defined?(Nope), defined?(A::C), defined?(self.class::C)]; end
+  def q(m); m::C; end
+  def s; self.class::C; end
+  class << self; def sr; @@x; end; end
+end
+class B < A; C = 4; def br; @@x; end; end
+def top; @@x; end
+a = A.new
+p a.r, a.w(5), a.r, B.new.br, A.sr, a.oa, a.d, B.new.d
+p 40.times.map { |i| [A, B][i % 2].new.s }.uniq, a.q(B)
+begin; a.q(1); rescue TypeError => e; p e.message; end
+begin; top; rescue RuntimeError => e; p e.message; end
+A.class_eval { def e; @@x; end }
+begin; a.e; rescue RuntimeError => e; p e.message; end
+", @"
+1
+5
+5
+5
+5
+3
+[""class variable"", nil, ""constant"", nil, ""constant"", ""constant""]
+[""class variable"", nil, ""constant"", nil, ""constant"", ""constant""]
+[2, 4]
+4
+""1 is not a class/module""
+""class variable access from toplevel""
+""class variable access from toplevel""
 ");
         }
 
@@ -8362,6 +9798,1135 @@ begin; 1 < nil; rescue => x; puts x.message; end
 comparison of Float with Labeled failed
 comparison of Integer with Labeled failed
 comparison of Integer with nil failed
+");
+        }
+
+        /// <summary>
+        /// attr_reader and attr_writer methods are C methods to CRuby's TracePoint: :c_call and :c_return, through
+        /// every kind of call, in a method the JIT compiled before the TracePoint was enabled too, and nothing once it is off.
+        /// </summary>
+        public void TracePoint_AttrAccessorCCall1() {
+            TestOutput(@"
+require 'ruby4'
+class C; attr_accessor :x; attr_reader :r; attr_writer :w; def initialize; @r = 1; end; end
+c = C.new
+ev = []
+tp = TracePoint.new(:c_call, :c_return, :call, :return) { |t| ev << [t.event, t.method_id, t.defined_class, (t.return_value if t.event.to_s.end_with?(""return""))] if t.defined_class == C }
+tp.enable { c.x = 5; c.x; c.r; c.w = 2; c.send(:x); c.public_send(:x=, 3); c.method(:x).call }
+ev.each { |e| p e }
+class D; attr_accessor :x; def initialize; @x = 0; end; def bump; self.x = x + 1; end; def loop_read(n) = (s = 0; i = 0; while i < n; s += x; i += 1; end; s); end
+c = D.new
+5000.times { c.bump; c.loop_read(3) }
+ev2 = []
+tp2 = TracePoint.new(:c_call, :c_return) { |t| ev2 << [t.event, t.method_id] if t.defined_class == D }
+tp2.enable { c.bump; c.loop_read(2) }
+p ev2
+ev2.clear
+3000.times { c.bump; c.loop_read(3) }
+p ev2, c.x
+", @"
+[:c_call, :x=, C, nil]
+[:c_return, :x=, C, 5]
+[:c_call, :x, C, nil]
+[:c_return, :x, C, 5]
+[:c_call, :r, C, nil]
+[:c_return, :r, C, 1]
+[:c_call, :w=, C, nil]
+[:c_return, :w=, C, 2]
+[:c_call, :x, C, nil]
+[:c_return, :x, C, 5]
+[:c_call, :x=, C, nil]
+[:c_return, :x=, C, 3]
+[:c_call, :x, C, nil]
+[:c_return, :x, C, 3]
+[[:c_call, :x], [:c_return, :x], [:c_call, :x=], [:c_return, :x=], [:c_call, :x], [:c_return, :x], [:c_call, :x], [:c_return, :x]]
+[]
+8001
+");
+        }
+
+        /// <summary>
+        /// A Float that does not fit an integer is named as C's "%-.10g" prints it, as MRI's rb_out_of_long does:
+        /// "float Inf out of range of integer", "1e+30", "NaN".
+        /// </summary>
+        public void Float_OutOfRangeMessage1() {
+            TestOutput(@"
+require 'ruby4'
+def t(l)
+  p [l, yield]
+rescue => e
+  p [l, e.class, e.message]
+end
+t(:take_inf) { [1].take(Float::INFINITY) }
+t(:take_ninf) { [1].take(-Float::INFINITY) }
+t(:first_nan) { [1].first(Float::NAN) }
+t(:big) { [1].take(1e30) }
+t(:ary_new) { Array.new(Float::INFINITY) }
+t(:str_mul) { ""a"" * Float::INFINITY }
+t(:at) { [1][1e19] }
+t(:idx) { [1][Float::NAN] }
+t(:mul) { [1] * 1e20 }
+t(:fmt) { ""%c"" % 1e30 }
+t(:fmt2) { ""%*d"" % [1e20, 1] }
+t(:small) { [1].take(-9.5e18) }
+", @"
+[:take_inf, RangeError, ""float Inf out of range of integer""]
+[:take_ninf, RangeError, ""float -Inf out of range of integer""]
+[:first_nan, RangeError, ""float NaN out of range of integer""]
+[:big, RangeError, ""float 1e+30 out of range of integer""]
+[:ary_new, RangeError, ""float Inf out of range of integer""]
+[:str_mul, RangeError, ""float Inf out of range of integer""]
+[:at, RangeError, ""float 1e+19 out of range of integer""]
+[:idx, RangeError, ""float NaN out of range of integer""]
+[:mul, RangeError, ""float 1e+20 out of range of integer""]
+[:fmt, RangeError, ""float 1e+30 out of range of integer""]
+[:fmt2, RangeError, ""float 1e+20 out of range of integer""]
+[:small, RangeError, ""float -9.5e+18 out of range of integer""]
+");
+        }
+
+        /// <summary>
+        /// round, floor, ceil and truncate convert Float digits as MRI's rb_num2int does: to a long first (NaN and huge
+        /// values: "float ... out of range of integer"), then to an int ("integer 3000000000 too big to convert to 'int'").
+        /// </summary>
+        public void Float_RoundDigitsRange1() {
+            TestOutput(@"
+require 'ruby4'
+def t(l)
+  p [l, yield]
+rescue => e
+  p [l, e.class, e.message]
+end
+t(:f_big) { 1.5.round(1e30) }
+t(:f_neg) { 1.5.round(-3e9) }
+t(:f_nan) { 1.5.round(0.0 / 0) }
+t(:i_big) { 1.round(3e9) }
+t(:floor) { 1.5.floor(3e9) }
+t(:ceil) { 1.5.ceil(-2147483649.5) }
+t(:ok) { 1.25.round(1.9) }
+t(:trunc) { 12.5.truncate(-1.5) }
+t(:rational) { Rational(3, 2).round(3e9) }
+", @"
+[:f_big, RangeError, ""float 1e+30 out of range of integer""]
+[:f_neg, RangeError, ""integer -3000000000 too small to convert to 'int'""]
+[:f_nan, RangeError, ""float NaN out of range of integer""]
+[:i_big, RangeError, ""integer 3000000000 too big to convert to 'int'""]
+[:floor, RangeError, ""integer 3000000000 too big to convert to 'int'""]
+[:ceil, RangeError, ""integer -2147483649 too small to convert to 'int'""]
+[:ok, 1.3]
+[:trunc, 10]
+[:rational, TypeError, ""not an integer""]
+");
+        }
+
+        /// <summary>
+        /// sort_by and min_by(n) gather the keys without calling a program's own Array#<<, as MRI's do.
+        /// </summary>
+        public void Enumerable_SortByOwnPush1() {
+            TestOutput(@"
+require 'ruby4'
+H = { a: 3, b: 1, c: 2, d: 1 }
+class Array; alias __saved_push__ <<; remove_method :<<; def <<(x) = raise(""no""); end
+begin
+  p H.sort_by { |k, v| v }, [3, 1, 2].sort_by { -_1 }, H.min_by(2) { |k, v| v }, (1..4).sort_by { -_1 }
+ensure
+  class Array; remove_method :<<; alias << __saved_push__; end
+end
+p [1] << 2
+", @"
+[[:b, 1], [:d, 1], [:c, 2], [:a, 3]]
+[3, 2, 1]
+[[:b, 1], [:d, 1]]
+[4, 3, 2, 1]
+[1, 2]
+");
+        }
+
+        /// <summary>
+        /// The expression of an endless def is not a line to TracePoint :line (prism gives it no newline flag): CRuby reports
+        /// no event for it, with or without a rescue modifier, but does for statements in parentheses in it and in a block.
+        /// (The lines are one more than ruby's for the same text: the snippet starts on its second line.)
+        /// </summary>
+        public void TracePoint_EndlessDefLine1() {
+            TestOutput(@"
+def e1 = 42
+def e2(x) = x + 1
+def e3 = (y = 1; y + 1)
+def e4(x = 1) = x rescue 2
+def e5 = (42)
+def e6 = [1].map { _1 }
+def e7 = [1].map { |x|
+  x }
+def n1
+  42
+end
+lines = []
+tp = TracePoint.new(:line) { |t| lines << [t.lineno, t.method_id] if t.method_id }
+tp.enable { e1; e2(1); e3; e4; e5; e6; e7; n1 }
+p lines
+", @"
+[[4, :e3], [6, :e5], [7, :e6], [9, :e7], [11, :n1]]
+");
+        }
+
+        /// <summary>
+        /// Float#divmod of an infinite dividend by a finite divisor: MRI's flodivmod takes the quotient as the dividend itself,
+        /// so Float::INFINITY.divmod(-2) is FloatDomainError "Infinity".
+        /// </summary>
+        public void Float_DivmodInfinite1() {
+            TestOutput(@"
+require 'ruby4'
+[-> { Float::INFINITY.divmod(-2) }, -> { (-Float::INFINITY).divmod(2) }, -> { Float::INFINITY.divmod(2.5) }, -> { Float::NAN.divmod(2) },
+ -> { Float::INFINITY.div(-2) }, -> { Float::INFINITY % -2 }, -> { 7.5.divmod(-2) }].each { |l| p((l.call rescue $!)) }
+", @"
+#<FloatDomainError: Infinity>
+#<FloatDomainError: -Infinity>
+#<FloatDomainError: Infinity>
+#<FloatDomainError: NaN>
+#<FloatDomainError: -Infinity>
+NaN
+[-4, -0.5]
+");
+        }
+
+        /// <summary>
+        /// Rational#coerce of what it cannot take names the class (nurat_coerce: "NilClass can't be coerced into Rational"); and
+        /// Numeric#divmod computes the modulo first (gcc's order of num_divmod's arguments), so a coerce is asked once before the error.
+        /// </summary>
+        public void Rational_CoerceAndDivmod1() {
+            TestOutput(@"
+require 'ruby4'
+class C1
+  @@log = []
+  def self.log = @@log
+  def coerce(o) = (@@log << :coerce; [o, 2])
+end
+p((Rational(3, 4).divmod(C1.new) rescue $!.class), C1.log)
+p((Rational(3, 4).coerce(nil) rescue $!), (Rational(3, 4).coerce(""x"") rescue $!), (Rational(3, 4).coerce(:s) rescue $!), Rational(3, 4).coerce(2))
+", @"
+NoMethodError
+[:coerce]
+#<TypeError: NilClass can't be coerced into Rational>
+#<TypeError: String can't be coerced into Rational>
+#<TypeError: Symbol can't be coerced into Rational>
+[(2/1), (3/4)]
+");
+        }
+
+        /// <summary>
+        /// Kernel#Integer: a string of only whitespace and a sign is "invalid value" before the radix is looked at (rb_int_parse_cstr),
+        /// and the message quotes the string with rb_inspect, which escapes non-ASCII for a US-ASCII default external. Util/numeric-conversion-matrix.rb.
+        /// </summary>
+        public void Kernel_IntegerSignOnlyAndInspect1() {
+            TestOutput(@"
+require 'ruby4'
+v, $VERBOSE = $VERBOSE, nil; Encoding.default_external = Encoding::US_ASCII; $VERBOSE = v
+[-> { Integer(""-"", 1) }, -> { Integer(""+"", 37) }, -> { Integer("" - "", 2) }, -> { Integer(""1"", 1) }, -> { Integer("""", 1) },
+ -> { Integer("" "", 37) }, -> { Integer("" 1"") }, -> { Integer(""1 "", 16) }, -> { Integer(""é1"") }, -> { Integer(""1\xff"".b) },
+ -> { Integer(""-"", exception: false) }, -> { Integer(""+-1"") }].each { |l| p((l.call rescue $!)) }
+", @"
+#<ArgumentError: invalid value for Integer(): ""-"">
+#<ArgumentError: invalid value for Integer(): ""+"">
+#<ArgumentError: invalid value for Integer(): "" - "">
+#<ArgumentError: invalid radix 1>
+#<ArgumentError: invalid radix 1>
+#<ArgumentError: invalid value for Integer(): "" "">
+#<ArgumentError: invalid value for Integer(): ""\u00A01"">
+#<ArgumentError: invalid value for Integer(): ""1\u00A0"">
+#<ArgumentError: invalid value for Integer(): ""\u00E91"">
+#<ArgumentError: invalid value for Integer(): ""1\xFF"">
+nil
+#<ArgumentError: invalid value for Integer(): ""+-1"">
+");
+        }
+
+        /// <summary>
+        /// Rational() and Complex() of something with no to_r / to_c name nil, true and false by value (convert_type_err):
+        /// "can't convert true into Rational". Util/numeric-conversion-matrix.rb.
+        /// </summary>
+        public void Kernel_RationalComplexSpecialMessage1() {
+            TestOutput(@"
+require 'ruby4'
+[-> { Rational(true) }, -> { Complex(false) }, -> { Rational(nil) }, -> { Complex(nil) }, -> { Rational(:s) }, -> { Complex(Object.new) }].each { |l| p((l.call rescue $!).message.sub(/0x\h+/, ""XX"")) }
+", @"
+""can't convert true into Rational""
+""can't convert false into Complex""
+""can't convert nil into Rational""
+""can't convert nil into Complex""
+""can't convert Symbol into Rational""
+""can't convert Object into Complex""
+");
+        }
+
+        /// <summary>
+        /// A directive the format string ends in after flags, or after a %1$ or %<name> whose argument MRI has fetched by then
+        /// (too few arguments, one hash required first), is "malformed format string"; so is one a newline or NUL ends. Util/format-matrix.rb.
+        /// </summary>
+        public void Sprintf_MalformedEnd1() {
+            TestOutput(@"
+require 'ruby4'
+[""%-"", ""%#"", ""% "", ""%+"", ""%0"", ""%5"", ""%."", ""%*"", ""%"", ""%1$"", ""%<a>"", ""%{"", ""%\n"", ""%\0"", ""% \n"", ""a%\nb""].each do |f|
+  p [f, (format(f) rescue $!.message), (format(f, 1) rescue $!.message), (format(f, a: 1) rescue $!.message)]
+end
+", @"
+[""%-"", ""malformed format string"", ""malformed format string"", ""malformed format string""]
+[""%#"", ""malformed format string"", ""malformed format string"", ""malformed format string""]
+[""% "", ""malformed format string"", ""malformed format string"", ""malformed format string""]
+[""%+"", ""malformed format string"", ""malformed format string"", ""malformed format string""]
+[""%0"", ""malformed format string"", ""malformed format string"", ""malformed format string""]
+[""%5"", ""malformed format string - %*[0-9]"", ""malformed format string - %*[0-9]"", ""malformed format string - %*[0-9]""]
+[""%."", ""malformed format string - %*[0-9]"", ""malformed format string - %*[0-9]"", ""malformed format string - %*[0-9]""]
+[""%*"", ""malformed format string - %*[0-9]"", ""malformed format string - %*[0-9]"", ""malformed format string - %*[0-9]""]
+[""%"", ""incomplete format specifier; use %% (double %) instead"", ""incomplete format specifier; use %% (double %) instead"", ""incomplete format specifier; use %% (double %) instead""]
+[""%1$"", ""too few arguments"", ""malformed format string"", ""malformed format string""]
+[""%<a>"", ""one hash required"", ""one hash required"", ""malformed format string""]
+[""%{"", ""malformed name - unmatched parenthesis"", ""malformed name - unmatched parenthesis"", ""malformed name - unmatched parenthesis""]
+[""%\n"", ""malformed format string"", ""malformed format string"", ""malformed format string""]
+[""%\u0000"", ""malformed format string"", ""malformed format string"", ""malformed format string""]
+[""% \n"", ""malformed format string"", ""malformed format string"", ""malformed format string""]
+[""a%\nb"", ""malformed format string"", ""malformed format string"", ""malformed format string""]
+");
+        }
+
+        /// <summary>
+        /// Array#pack's float directives take a Numeric only (MRI's rb_to_float): an object with #to_f that is not one is
+        /// "can't convert ToF into Float", nil and true by value. Util/pack-matrix.rb.
+        /// </summary>
+        public void Pack_FloatOfNonNumeric1() {
+            TestOutput(@"
+require 'ruby4'
+class ToF; def to_f = 1.5; end
+class N < Numeric; def to_f = 2.5; end
+[-> { [ToF.new].pack(""D"") }, -> { [N.new].pack(""g"") }, -> { [nil].pack(""D"") }, -> { [true].pack(""e"") }, -> { [""1""].pack(""D"") },
+ -> { [2**70].pack(""D"") }, -> { [Rational(1, 2)].pack(""E"") }, -> { [:s].pack(""f"") }].each { |l| p((l.call rescue $!)) }
+", @"
+#<TypeError: can't convert ToF into Float>
+""@ \x00\x00""
+#<TypeError: can't convert nil into Float>
+#<TypeError: can't convert true into Float>
+#<TypeError: can't convert String into Float>
+""\x00\x00\x00\x00\x00\x00PD""
+""\x00\x00\x00\x00\x00\x00\xE0?""
+#<TypeError: can't convert Symbol into Float>
+");
+        }
+
+        /// <summary>
+        /// String#unpack's "@" with no count seeks to 0, but at the end of the format it counts 1, as every directive does there
+        /// (MRI's p >= pend: len = 1): "".unpack("@") is "@ outside of string", "".unpack("@C") [nil]. Util/unpack-matrix.rb.
+        /// </summary>
+        public void Unpack_AtEnd1() {
+            TestOutput(@"
+require 'ruby4'
+["""", ""a"", ""ab""].each { |s| [""@"", ""C@"", ""@C"", ""x@"", ""@0"", ""C@0"", ""@*"", ""C@*""].each { |f| puts ""#{s.inspect} #{f} #{(s.unpack(f) rescue $!.message).inspect}"" } }
+", @"
+"""" @ ""@ outside of string""
+"""" C@ ""@ outside of string""
+"""" @C [nil]
+"""" x@ ""x outside of string""
+"""" @0 []
+"""" C@0 [nil]
+"""" @* []
+"""" C@* [nil]
+""a"" @ []
+""a"" C@ [97]
+""a"" @C [97]
+""a"" x@ []
+""a"" @0 []
+""a"" C@0 [97]
+""a"" @* []
+""a"" C@* [97]
+""ab"" @ []
+""ab"" C@ [97]
+""ab"" @C [97]
+""ab"" x@ []
+""ab"" @0 []
+""ab"" C@0 [97]
+""ab"" @* []
+""ab"" C@* [97]
+");
+        }
+
+        /// <summary>
+        /// String#undump passes \s and \0 through as they are, as MRI's str_undump does with every escape #dump does not write.
+        /// Util/string-methods-matrix.rb.
+        /// </summary>
+        public void String_UndumpUnknownEscapes1() {
+            TestOutput(@"
+require 'ruby4'
+['""\\s""', '""\\0""', '""\\e""', '""\\a\\b\\t\\n\\v\\f\\r""', '""\\q""', '""\\1""', '""\\x41""', '""\\u0041""', '""\\#""', '""\\""""'].each { |s| p((s.undump rescue $!)) }
+p ""a\0b\e あ"".dump.undump == ""a\0b\e あ""
+", @"
+""\\s""
+""\\0""
+""\e""
+""\a\b\t\n\v\f\r""
+""\\q""
+""\\1""
+""A""
+""A""
+""#""
+""\""""
+true
+");
+        }
+
+        /// <summary>
+        /// With Warning#warn undefined, Kernel#warn fails as MRI's call to it does, with NoMethodError, rather than a
+        /// NameError from asking for the method first (CRuby's TestException#test_undef_Warning_warn).
+        /// </summary>
+        public void Warning_UndefinedWarn1() {
+            TestOutput(@"
+require 'ruby4'
+Warning.undef_method(:warn)
+begin
+  warn ""x""
+rescue NoMethodError => e
+  p e.class, e.message
+end
+", @"
+NoMethodError
+""undefined method 'warn' for module Warning""
+");
+        }
+
+        /// <summary>
+        /// Warning[], Warning[]= and Warning.categories are singleton methods only: #warn is the one instance method,
+        /// for a module that extends Warning to override.
+        /// </summary>
+        public void Warning_InstanceMethods1() {
+            TestOutput(@"
+require 'ruby4'
+p Warning.instance_methods(false), Warning.singleton_methods.sort
+o = Object.new.extend(Warning)
+p o.respond_to?(:warn), o.respond_to?(:categories), o.respond_to?(:[])
+p [true, false].include?(Warning[:deprecated]), Warning.categories.include?(:experimental)
+", @"
+[:warn]
+[:[], :[]=, :categories, :warn]
+true
+false
+false
+true
+true
+");
+        }
+
+        /// <summary>
+        /// Encoding::UNICODE_VERSION, which the standard library's unicode_normalize checks its tables against
+        /// (CRuby's TestRequireLib for unicode_normalize/normalize and tables).
+        /// </summary>
+        public void Encoding_UnicodeVersion1() {
+            TestOutput(@"
+p Encoding::UNICODE_VERSION, Encoding::UNICODE_VERSION.frozen?, Encoding::UNICODE_VERSION.encoding
+", @"
+""17.0.0""
+true
+#<Encoding:US-ASCII>
+");
+        }
+
+        /// <summary>
+        /// Marshal.load's proc does not see an object an 'I' record wraps until its instance variables are read (MRI's
+        /// partial_objects): a string whose @v is itself is not frozen by :freeze.to_proc before @v is set
+        /// (CRuby's TestMarshal::TestMarshalFreezeProc#test_string_subclass_cycle).
+        /// </summary>
+        public void Marshal_ProcPartialObject1() {
+            TestOutput(@"
+class MyString < String
+  def initialize(v, *args)
+    super(*args)
+    @v = v
+  end
+end
+str = MyString.new(10, ""b"")
+str.instance_eval { @v = str }
+o = Marshal.load(Marshal.dump(str), :freeze.to_proc)
+p o.frozen?, o.instance_eval { @v }.equal?(o)
+log = []
+Marshal.load(Marshal.dump(str), ->(x) { log << x.class; x })
+p log
+", @"
+true
+true
+[TrueClass, MyString]
+");
+        }
+
+        /// <summary>
+        /// Time#_dump writes any year, as MRI's time_mdump does: one outside 1900...1900+0xffff is the nearer end in the
+        /// sixteen bits and the distance from it after the eight bytes; Time._load reads it back. The dumps are CRuby's
+        /// byte for byte (CRuby's TestMarshal#test_recursive_userdef dumps Time.utc(0)).
+        /// </summary>
+        public void Marshal_TimeAnyYear1() {
+            TestOutput(@"
+[Time.utc(0), Time.utc(1850, 3, 4, 5, 6, 7), Time.utc(-12345, 6), Time.utc(99999, 12, 31, 23, 59, 59), Time.utc(2000, 1, 2, 3, 4, 5.5), Time.at(-1e10).utc, Time.utc(1899, 12, 31), Time.utc(67435, 1, 1), Time.utc(67436, 1, 1)].each do |t|
+  d = Marshal.dump(t)
+  l = Marshal.load(d)
+  p [d.unpack1(""H*""), l, l == t]
+end
+p Marshal.load(Marshal.dump(Time.new(1800, 1, 1, 0, 0, 0, ""+05:00"")))
+", @"
+[""040849753a0954696d6510200000c000000000076c07063a097a6f6e65492208555443063a064546"", 0000-01-01 00:00:00 UTC, true]
+[""040849753a0954696d650f850800c0000070180632063a097a6f6e65492208555443063a064546"", 1850-03-04 05:06:07 UTC, true]
+[""040849753a0954696d6510201400c00000000007a537063a097a6f6e65492208555443063a064546"", -12345-06-01 00:00:00 UTC, true]
+[""040849753a0954696d6510f7efffff0000b0ef07347f063a097a6f6e65492208555443063a064546"", 99999-12-31 23:59:59 UTC, true]
+[""040849753a0954696d650d430019c020a15710063a097a6f6e65492208555443063a064546"", 2000-01-02 03:04:05.5 UTC, true]
+[""040849753a0954696d650f460500c00000403506f7063a097a6f6e65492208555443063a064546"", 1653-02-10 06:13:20 UTC, true]
+[""040849753a0954696d650fe02f00c0000000000601063a097a6f6e65492208555443063a064546"", 1899-12-31 00:00:00 UTC, true]
+[""040849753a0954696d650d20c0ffff00000000063a097a6f6e65492208555443063a064546"", 67435-01-01 00:00:00 UTC, true]
+[""040849753a0954696d650f20c0ffff000000000601063a097a6f6e65492208555443063a064546"", 67436-01-01 00:00:00 UTC, true]
+1800-01-01 00:00:00 +0500
+");
+        }
+
+        /// <summary>
+        /// An object met again among the instance variables of its own _dump string is refused, as MRI's arg->userdefs
+        /// does, rather than dumped without end (CRuby's TestMarshal#test_recursive_userdef).
+        /// </summary>
+        public void Marshal_RecursiveUserDef1() {
+            TestOutput(@"
+t = Time.utc(2000)
+t.instance_eval { @v = t }
+begin
+  Marshal.dump(t)
+rescue RuntimeError => e
+  p e.message
+end
+u = Time.utc(2001)
+u.instance_eval { @w = [1, 2] }
+p Marshal.load(Marshal.dump([u, u])).map { |x| x.instance_variable_get(:@w) }
+", @"
+""can't dump recursive object using _dump()""
+[[1, 2], [1, 2]]
+");
+        }
+
+        /// <summary>
+        /// A compile warning in code an eval was told to start at a line below 1 names the eval's file and line, as a
+        /// backtrace does, not the file name with the line offset encoded in it (CRuby's TestBeginEndBlock#test_endblockwarn_in_eval).
+        /// </summary>
+        public void Eval_WarningLineBelowOne1() {
+            TestOutput(@"
+err = Object.new
+def err.write(*s) = (($w ||= +'') << s.join; s.join.bytesize)
+$stderr = err
+eval ""def end2\n  END {}\nend\n"", nil, ""test.rb"", 0
+eval ""def end3\n  END {}\nend\n"", nil, ""other.rb"", -3
+$stderr = STDERR
+print $w
+", @"
+test.rb:1: warning: END in method; use at_exit
+other.rb:-2: warning: END in method; use at_exit
+", 0, 2);
+        }
+
+        /// <summary>
+        /// system(..., exception: true) words a failure as MRI's rb_f_system does: "Command failed with", the status as
+        /// pst_message_status reads it, and the command as named - an argv form's program, a shell form's whole string
+        /// (CRuby's TestSystem#test_system_exception).
+        /// </summary>
+        public void Kernel_SystemExceptionMessage1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+[[""exit 3""], [{""A"" => ""1""}, ""exit 5""], [[""sh"", ""x""], ""-c"", ""exit 4""], [""sh"", ""-c"", ""kill -9 $$""]].each do |args|
+  system(*args, exception: true)
+rescue RuntimeError => e
+  p e.message
+end
+p system(""exit 1"", exception: false)
+", @"
+""Command failed with exit 3: exit 3""
+""Command failed with exit 5: exit 5""
+""Command failed with exit 4: sh""
+""Command failed with SIGKILL (signal 9): sh""
+false
+");
+        }
+
+        /// <summary>
+        /// An at_exit block that runs after another one called exit sees that SystemExit as $!, as MRI's
+        /// rb_ec_exec_end_proc leaves it in errinfo; a rescue in a block puts it back (CRuby's
+        /// TestBeginEndBlock#test_errinfo_at_exit).
+        /// </summary>
+        public void AtExit_ErrinfoAfterExit1() {
+            var engine = Ruby.CreateEngine();
+            var log = (RubyArray)engine.Execute(@"
+$log = []
+at_exit { $log << ""1:#{$!}"" }
+at_exit { $log << ""2:#{$!}""; raise 'x' rescue nil }
+at_exit { exit }
+$log
+");
+            try {
+                engine.Runtime.Shutdown();
+            } catch (SystemExit) {
+                // the exit the last block registered called
+            }
+            Assert(log.Count == 2 && log[0].ToString() == "2:exit" && log[1].ToString() == "1:exit");
+        }
+
+        /// <summary>
+        /// Process.setrlimit takes a limit as MRI's rlimit_resource_value does: a Symbol or String names one of the RLIM_
+        /// constants without its prefix (INFINITY, SAVED_MAX, SAVED_CUR), anything else is an ArgumentError naming it (CRuby's
+        /// TestProcess#test_rlimit_value).
+        /// </summary>
+        public void Process_SetrlimitValueName1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+def t; yield; rescue ArgumentError, TypeError => e; p [e.class, e.message]; end
+t { Process.setrlimit(:CORE, :FOO) }
+t { Process.setrlimit(:CORE, ""BAR"") }
+t { Process.setrlimit(:CORE, ""INFINITY\0"") }
+o = Object.new
+def o.to_str = ""NOPE""
+t { Process.setrlimit(:CORE, 0, o) }
+t { Process.setrlimit(:CORE, 1.5, :x) }
+cur, max = Process.getrlimit(:CORE)
+p Process.setrlimit(:CORE, cur, max == Process::RLIM_INFINITY ? :INFINITY : max)
+p Process.getrlimit(:CORE) == [cur, max]
+", @"
+[ArgumentError, ""invalid resource value: FOO""]
+[ArgumentError, ""invalid resource value: BAR""]
+[ArgumentError, ""string contains null byte""]
+[ArgumentError, ""invalid resource value: NOPE""]
+[ArgumentError, ""invalid resource value: x""]
+nil
+true
+");
+        }
+
+        /// <summary>
+        /// Process.clock_getres knows the clocks clock_gettime knows and raises Errno::EINVAL naming any other, as MRI's
+        /// clock_getres does (CRuby's TestProcess#test_clock_getres).
+        /// </summary>
+        public void Process_ClockGetresInvalid1() {
+            TestOutput(@"
+require 'ruby4'
+def t; yield; rescue SystemCallError, TypeError => e; p [e.class, e.message]; end
+t { Process.clock_getres(:foo) }
+t { Process.clock_getres(12345) }
+t { Process.clock_getres(10) }
+t { Process.clock_getres(nil) }
+t { Process.clock_getres(""x"") }
+t { Process.clock_getres(:MACH_ABSOLUTE_TIME_BASED_CLOCK_MONOTONIC) }
+p Process.clock_getres(:TIMES_BASED_CLOCK_MONOTONIC), Process.clock_getres(:TIME_BASED_CLOCK_REALTIME, :second)
+p Process.clock_getres(Process::CLOCK_MONOTONIC).class, Process.clock_getres(1.5).class
+", @"
+[Errno::EINVAL, ""Invalid argument - clock_getres(:foo)""]
+[Errno::EINVAL, ""Invalid argument - clock_getres(12345)""]
+[Errno::EINVAL, ""Invalid argument - clock_getres(10)""]
+[TypeError, ""no implicit conversion from nil to integer""]
+[TypeError, ""no implicit conversion of String into Integer""]
+[Errno::EINVAL, ""Invalid argument - clock_getres(:MACH_ABSOLUTE_TIME_BASED_CLOCK_MONOTONIC)""]
+0.01
+1
+Float
+Float
+");
+        }
+
+        /// <summary>
+        /// Process.groups= refuses more groups than Process.maxgroups before it looks at one, and Process.initgroups takes the
+        /// user name as StringValueCStr does: a String without a NUL (MRI's proc_setgroups and proc_initgroups; CRuby's
+        /// TestProcess#test_maxgroups and #test_initgroups).
+        /// </summary>
+        public void Process_GroupsArgumentChecks1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+def t; yield; rescue ArgumentError, TypeError => e; p [e.class, e.message]; end
+t { Process.initgroups(""\0"", 0) }
+t { Process.initgroups(:root, 0) }
+t { Process.initgroups(nil, 0) }
+t { Process.groups = [0] * (Process.maxgroups + 1) }
+t { Process.groups = [""no such group""] * (Process.maxgroups + 1) }
+", @"
+[ArgumentError, ""string contains null byte""]
+[TypeError, ""no implicit conversion of Symbol into String""]
+[TypeError, ""no implicit conversion of nil into String""]
+[ArgumentError, ""too many groups, 65536 max""]
+[ArgumentError, ""too many groups, 65536 max""]
+");
+        }
+
+        /// <summary>
+        /// A redirection whose file cannot be opened is the error, naming the file, as MRI opens it in the parent before it
+        /// forks: spawn leaves $? alone, and system raises it whatever exception: says and leaves $? nil (CRuby's
+        /// TestProcess#test_execopts_open_failure).
+        /// </summary>
+        public void Process_SpawnRedirectOpenFailure1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+system(""exit 3"")
+begin
+  Process.spawn(""true"", in: ""no/such/dir/file"")
+rescue Errno::ENOENT => e
+  p e.message, $?.exitstatus
+end
+[true, false].each do |exception|
+  begin
+    system(""true"", out: [""no/such/dir/file"", ""w""], exception: exception)
+  rescue Errno::ENOENT => e
+    p e.message, $?
+  end
+end
+p system(""no-such-command-anywhere"")
+p $?.exitstatus
+", @"
+""No such file or directory - no/such/dir/file""
+3
+""No such file or directory - no/such/dir/file""
+nil
+""No such file or directory - no/such/dir/file""
+nil
+nil
+127
+");
+        }
+
+        /// <summary>
+        /// $0 holds a frozen copy of what is assigned to it - the string itself if it is frozen - as MRI's set_arg0 does with
+        /// rb_str_new_frozen (CRuby's TestProcess#test_argv0_frozen).
+        /// </summary>
+        public void Globals_ProgramNameFrozen1() {
+            TestOutput(@"
+s = +""name""
+$0 = s
+p $0.frozen?, s.frozen?, $0.equal?(s), $0
+f = ""frozen"".freeze
+$0 = f
+p $0.equal?(f)
+", @"
+true
+false
+false
+""name""
+true
+");
+        }
+
+        /// <summary>
+        /// Process.clock_getres takes the :hertz unit, the clock's ticks per second as a Float, and clock_gettime does not (MRI's
+        /// clock_getres and timetick2dblnum_reciprocal; CRuby's TestProcess#test_clock_getres_TIMES_BASED_CLOCK_MONOTONIC).
+        /// </summary>
+        public void Process_ClockGetresHertz1() {
+            TestOutput(@"
+require 'ruby4'
+[:GETTIMEOFDAY_BASED_CLOCK_REALTIME, :TIME_BASED_CLOCK_REALTIME, :GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID,
+ :TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID, :CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID, :TIMES_BASED_CLOCK_MONOTONIC].each do |c|
+  p [c, Process.clock_getres(c, :hertz)]
+end
+p Process.clock_getres(Process::CLOCK_MONOTONIC, :hertz).class
+p((Process.clock_gettime(Process::CLOCK_MONOTONIC, :hertz) rescue $!))
+", @"
+[:GETTIMEOFDAY_BASED_CLOCK_REALTIME, 1000000.0]
+[:TIME_BASED_CLOCK_REALTIME, 1.0]
+[:GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID, 1000000.0]
+[:TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID, 100.0]
+[:CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID, 1000000.0]
+[:TIMES_BASED_CLOCK_MONOTONIC, 100.0]
+Float
+#<ArgumentError: unexpected unit: hertz>
+");
+        }
+
+        /// <summary>
+        /// A Process::Status marshals as MRI's rb_marshal_define_compat has it: an 'o' record holding the wait status and the pid
+        /// (process_status_dump), loaded back into an equal Status; one from Process::Status.allocate has neither and inspects as
+        /// uninitialized (CRuby's TestProcess#test_status, #test_status_kill and #test_pst_inspect).
+        /// </summary>
+        public void Process_StatusMarshal1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+system(""exit 3"")
+s = $?
+d = Marshal.dump(s)
+p d.sub(/pidi.*\z/m, ""pid..."")
+t = Marshal.load(d)
+p t == s, t.equal?(s), t.exitstatus, t.pid == s.pid, t.class
+system(""sh"", ""-c"", ""kill -9 $$"")
+k = Marshal.load(Marshal.dump($?))
+p [k.signaled?, k.termsig, k.exited?, k == $?]
+a = Process::Status.allocate
+p a.inspect, a.to_s, a.pid, a.exitstatus
+p Marshal.dump(a), Marshal.load(Marshal.dump(a)).inspect
+p Marshal.load(Marshal.dump([s, s])).then { |x, y| x.equal?(y) }
+", @"
+""\x04\bo:\x14Process::Status\a:\vstatusi\x02\x00\x03:\bpid...""
+true
+false
+3
+true
+Process::Status
+[true, 9, false, true]
+""#<Process::Status: uninitialized>""
+""pid 0 exit 0""
+0
+0
+""\x04\bo:\x14Process::Status\x00""
+""#<Process::Status: uninitialized>""
+true
+");
+        }
+
+        /// <summary>
+        /// A one-string command whose first word assigns a variable - an "=" ahead of any "/" - goes to the shell, as MRI's
+        /// rb_exec_fillarg sends it (CRuby's TestProcess#test_sh_env).
+        /// </summary>
+        public void Process_SpawnShellAssignment1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+p IO.popen(""foofoo=barbar env"") { |f| f.readlines.grep(/\Afoofoo=/) }
+p IO.popen(""  A1=x B2=y env"") { |f| f.readlines.grep(/\A[AB][12]=/).sort }
+p system(""ZZ=1 test 1 = 1"")
+begin
+  system(""./no/such=thing"", exception: true)
+rescue Errno::ENOENT => e
+  p e.message
+end
+p `echo a=b`
+", @"
+[""foofoo=barbar\n""]
+[""A1=x\n"", ""B2=y\n""]
+true
+""No such file or directory - ./no/such=thing""
+""a=b\n""
+");
+        }
+
+        /// <summary>
+        /// Process::UID and ::GID answer re_exchangeable? and sid_available? for the platform (setreuid and setresuid are there
+        /// on Unix) and look a name up with from_name, as MRI's p_uid_exchangeable, p_uid_have_saved_id and p_uid_from_name do
+        /// (CRuby's TestProcess#test_uid_re_exchangeable_p and #test_gid_re_exchangeable_p).
+        /// </summary>
+        public void Process_UidGidReExchangeable1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+p Process::UID.re_exchangeable?, Process::GID.re_exchangeable?, Process::UID.sid_available?, Process::GID.sid_available?
+p Process::UID.from_name(""root""), Process::GID.from_name(""root""), Process::UID.from_name(0)
+p((Process::UID.from_name(""nosuchuserx"") rescue $!), (Process::GID.from_name(""nosuchgrpx"") rescue $!), (Process::UID.from_name(:root) rescue $!))
+", @"
+true
+true
+true
+true
+0
+0
+0
+#<ArgumentError: can't find user for nosuchuserx>
+#<ArgumentError: can't find group for nosuchgrpx>
+#<TypeError: no implicit conversion of Symbol into Integer>
+");
+        }
+
+        /// <summary>
+        /// Module#const_get calls the module's own const_missing for every segment of a path it cannot find, inherited or not,
+        /// as MRI's rb_const_get_0 does with rb_funcall (CRuby's TestModule#test_nested_get_const_missing and
+        /// #test_const_get_evaled).
+        /// </summary>
+        public void Module_ConstGetPathConstMissing1() {
+            TestOutput(@"
+classes = []
+klass = Class.new {
+  define_singleton_method(:const_missing) { |name| classes << name; klass }
+}
+p klass.const_get(""Foo::Bar::Baz"") == klass, classes
+c1 = Class.new
+c2 = Class.new(c1)
+c1.instance_eval { def const_missing(x) = x }
+p c2.const_get(""Bar""), c2.const_get(""Bar"", false), c2.const_get(:Bar, false)
+p c2.const_get(""Bar11"", false)
+p((Object.const_get(""Foo::Bar"") rescue $!))
+", @"
+true
+[:Foo, :Bar, :Baz]
+:Bar
+:Bar
+:Bar
+:Bar11
+#<NameError: uninitialized constant Foo>
+");
+        }
+
+        /// <summary>
+        /// ARGF#seek, #pos, #pos= and #rewind open the first file, or the next one when the current file has been read to its
+        /// end, before they act on it, as MRI's next_argv does, and say there is no stream once every file is read (CRuby's
+        /// TestArgf#test_seek, #test_set_pos, #test_rewind and #test_tell).
+        /// </summary>
+        public void Argf_SeekOpensNextFile1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  files = [%w[1 2], %w[3 4], %w[5 6]].each_with_index.map do |lines, i|
+    File.join(d, ""f#{i}"").tap { |f| File.binwrite(f, lines.map { |l| ""#{l}\n"" }.join) }
+  end
+  a = ARGF.class.new(*files)
+  a.seek(4)
+  p a.gets
+  a.seek(0, IO::SEEK_END)
+  p a.gets
+  a.seek(4)
+  p a.gets
+  begin
+    a.seek(0)
+  rescue ArgumentError => e
+    p e.message
+  end
+  b = ARGF.class.new(*files)
+  b.pos = 4
+  p b.gets, b.tell
+  b.rewind
+  p b.gets
+  c = ARGF.class.new(*files)
+  p c.pos
+  c.read
+  [-> { c.pos }, -> { c.pos = 1 }, -> { c.rewind }].each do |f|
+    f.call
+  rescue ArgumentError => e
+    p e.message
+  end
+end
+", @"
+""3\n""
+""5\n""
+nil
+""no stream to seek""
+""3\n""
+2
+""3\n""
+0
+""no stream to tell""
+""no stream to set position""
+""no stream to rewind""
+");
+        }
+
+        /// <summary>
+        /// ARGF#read with nothing left in any file answers the buffer it was given, emptied, and nil without one, as MRI's
+        /// argf_read returns its str (CRuby's TestArgf#test_read3).
+        /// </summary>
+        public void Argf_ReadAtEndBuffer1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  f = File.join(d, ""f"")
+  File.write(f, ""1\n2\n"")
+  a = ARGF.class.new(f)
+  nil while a.gets
+  p a.read, a.read(0, +""""), a.read(4, +""x""), a.read(nil, +""y""), a.read(4)
+end
+", @"
+nil
+""""
+""""
+""""
+nil
+");
+        }
+
+        /// <summary>
+        /// An ARGV entry that is not a String (nor makes one with #to_str) is a TypeError when ARGF comes to open it, as MRI's
+        /// next_argv takes it with FilePathValue; nil is not the empty name (CRuby's TestArgf#test_wrong_type).
+        /// </summary>
+        public void Argf_NonStringArgv1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  f = File.join(d, ""f"")
+  File.write(f, ""1\n2\n"")
+  [nil, 1, :sym].each do |bad|
+    b = ARGF.class.new(bad)
+    begin
+      b.gets
+    rescue TypeError => e
+      p e.message
+    end
+  end
+  o = Object.new
+  o.define_singleton_method(:to_str) { f }
+  p ARGF.class.new(o).gets
+end
+", @"
+""no implicit conversion of nil into String""
+""no implicit conversion of Integer into String""
+""no implicit conversion of Symbol into String""
+""1\n""
+");
+        }
+
+        /// <summary>
+        /// A constant written under a shareable_constant_value magic comment takes its value as MRI's
+        /// pm_compile_shareable_constant_value builds it: experimental_everything makes it shareable, experimental_copy a shareable
+        /// copy, and literal deep-freezes literals and raises Ractor::IsolationError naming the constant for any other value that is
+        /// not shareable (CRuby's TestParse#test_shareable_constant_value_*).
+        /// </summary>
+        public void Compiler_ShareableConstantValue1() {
+            TestOutput(@"
+require 'ruby4'
+# shareable_constant_value: experimental_everything
+A = [[1]]
+# shareable_constant_value: none
+B = [[2]]
+# shareable_constant_value: literal
+C = [[""shareable"", ""constant#{nil}""]]
+D = A
+p [A, B, C].map { |x| Ractor.shareable?(x) }, Ractor.shareable?(A[0]), A[0], C
+# shareable_constant_value: experimental_copy
+obj = [[""unshareable""]]
+E = obj
+p Ractor.shareable?(E), Ractor.shareable?(obj), E == obj, E.equal?(obj)
+# shareable_constant_value: literal
+foo = 1
+bar = 2
+F = { foo => bar }
+G = [foo, bar]
+p Ractor.shareable?(F), Ractor.shareable?(G), F, G
+H = { 'Object' => Object, 'String' => String }
+p Ractor.shareable?(H)
+def t
+  yield
+rescue Ractor::IsolationError => e
+  p [e.class, e.message]
+end
+t { I = [""Not "" + ""shareable""] }
+t { J = Class.new; J::K = [""Not "" + ""shareable""] }
+t { ::L = [""Not "" + ""shareable""] }
+t { ::J::M ||= [""Not "" + ""shareable""] }
+t { N ||= [""Not "" + ""shareable""] }
+O = true
+t { O &&= [""Not "" + ""shareable""] }
+P = [].freeze
+t { P += [""Not "" + ""shareable""] }
+var = [:shareable].freeze
+Q ||= var
+p Q, Ractor.shareable?(Q)
+def self.expr = J
+t { expr::R ||= [""Not "" + ""shareable""] }
+v2 = [:not_frozen]
+t { S = v2 }
+t { T = begin [] end }
+p U = ""str"", U.frozen?, (V = 1..2).frozen?
+", @"
+[true, false, true]
+true
+[1]
+[[""shareable"", ""constant""]]
+true
+false
+true
+false
+true
+true
+{1 => 2}
+[1, 2]
+true
+[Ractor::IsolationError, ""cannot assign unshareable object to I""]
+[Ractor::IsolationError, ""cannot assign unshareable object to J::K""]
+[Ractor::IsolationError, ""cannot assign unshareable object to ::L""]
+[Ractor::IsolationError, ""cannot assign unshareable object to ::J::M""]
+[Ractor::IsolationError, ""cannot assign unshareable object to N""]
+[Ractor::IsolationError, ""cannot assign unshareable object to O""]
+[Ractor::IsolationError, ""cannot assign unshareable object to P""]
+[:shareable]
+true
+[Ractor::IsolationError, ""cannot assign unshareable object to ...::R""]
+[Ractor::IsolationError, ""cannot assign unshareable object to S""]
+[Ractor::IsolationError, ""cannot assign unshareable object to T""]
+""str""
+true
+true
+");
+        }
+
+        /// <summary>
+        /// The shareable_constant_value magic comment holds for the section of the file it starts, inside a class body too, a
+        /// hash with a keyword splat is made shareable whole, and an object whose #freeze does not freeze it is a Ractor::Error
+        /// (CRuby's TestParse#test_shareable_constant_value_nested, _hash_with_keyword_splat and _unfrozen).
+        /// </summary>
+        public void Compiler_ShareableConstantValue2() {
+            TestOutput(@"
+require 'ruby4'
+# shareable_constant_value: none
+class X
+  # shareable_constant_value: experimental_everything
+  var = [[1]]
+  A = var
+end
+B = []
+p Ractor.shareable?(X::A), Ractor.shareable?(B), X::A[0]
+# shareable_constant_value: experimental_everything
+x = { x: {} }
+y = { y: {} }
+C = { **x }
+D = { x: {}, **y }
+p Ractor.shareable?(C), Ractor.shareable?(D), C, D
+o = Object.new
+def o.freeze; self; end
+begin
+  E = [o]
+rescue Ractor::Error => e
+  p e.class, e.message
+end
+", @"
+true
+false
+[1]
+true
+true
+{x: {}}
+{x: {}, y: {}}
+Ractor::Error
+""#freeze does not freeze object correctly""
+");
+        }
+
+        /// <summary>
+        /// A library's class or module nested in another meets what the program already put under its name as MRI's
+        /// rb_define_class_id_under does: a constant that is no class is a TypeError, and so is a class with another superclass
+        /// (CRuby's TestRequire#test_define_class_under).
+        /// </summary>
+        public void Library_NestedDefinitionConflict1() {
+            TestOutput(@"
+module Zlib; end
+Zlib::Error = 1
+begin
+  require ""zlib""
+rescue TypeError => e
+  p e
+end
+module Digest; class Base; end; end
+begin
+  require ""digest""
+rescue TypeError => e
+  p e
+end
+", @"
+#<TypeError: Zlib::Error is not a class (Integer)>
+#<TypeError: superclass mismatch for class Digest::Base (Object is given but was Digest::Class)>
 ");
         }
     }

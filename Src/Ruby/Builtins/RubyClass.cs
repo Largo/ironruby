@@ -18,6 +18,7 @@ using System.Linq.Expressions;
 using System;
 using System.Linq;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Dynamic;
 using System.Reflection;
@@ -75,14 +76,22 @@ namespace IronRuby.Builtins {
         // if this class is a struct represents its layout:
         private readonly RubyStruct.Info _structInfo;
 
-        // TODO: thread safe?
-        // whether initialize_copy can be called (the class has just been duplicated):
-        private bool _isUninitializedCopy; 
-
         // Class.allocate: MRI's class has no superclass yet and can't be instantiated.
         private bool _isUninitializedAllocation;
 
         public bool IsUninitializedAllocation { get { return _isUninitializedAllocation; } }
+
+        // MRI's rb_undef_alloc_func on a class written in Ruby (Data, Enumerator::ArithmeticSequence): Class#allocate of this
+        // class, not of its subclasses, raises "allocator undefined" (ClassOps.UndefineAllocator).
+        private bool _isAllocatorUndefined;
+
+        public void UndefineAllocator() {
+            using (Context.ClassHierarchyLocker()) {
+                _isAllocatorUndefined = true;
+                // rules of allocate built for this class allocate
+                MethodsUpdated("allocator");
+            }
+        }
 
         // immutable:
         private readonly Delegate/*!*/[]/*!*/ _factories;
@@ -384,7 +393,7 @@ namespace IronRuby.Builtins {
 
         public override Type/*!*/ GetUnderlyingSystemType() {
             if (_isSingletonClass) {
-                throw RubyExceptions.CreateTypeError("A singleton class doesn't have underlying system type.");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("A singleton class doesn't have underlying system type."));
             }
 
             if (_underlyingSystemType == null) {
@@ -760,30 +769,21 @@ namespace IronRuby.Builtins {
 
         object IDuplicable.Duplicate(RubyContext/*!*/ context, bool copySingletonMembers) {
             if (IsSingletonClass) {
-                throw RubyExceptions.CreateTypeError("can't copy singleton class");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't copy singleton class"));
             }
             if (IsBasicObjectClass) {
-                throw RubyExceptions.CreateTypeError("can't copy the root class");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't copy the root class"));
             }
 
             using (Context.ClassHierarchyLocker()) {
                 RubyClass result = Duplicate(null);
-                result._isUninitializedCopy = true;
+                // the members are copied before #dup or #clone calls initialize_copy, as MRI 4.0's init_copy does (see
+                // RubyModule's Duplicate); Class has no initialize_copy of its own, and Kernel's leaves a class that already
+                // exists as it is (#138). The copy has no name.
+                result.InitializeMembersFrom(this);
+                result.Name = null;
                 return result;
             }
-        }
-
-        public void InitializeClassCopy(RubyClass/*!*/ rubyClass) {
-            if (!_isUninitializedCopy) {
-                // MRI 4.0: a class that already exists is left as it is, no TypeError (#138)
-                return;
-            }
-            _isUninitializedCopy = false;
-
-            InitializeModuleCopy(rubyClass);
-
-            // MRI clears the name in initialize_copy:
-            Name = null;
         }
 
         /// <summary>
@@ -839,17 +839,17 @@ namespace IronRuby.Builtins {
         internal static RubyClass/*!*/ CheckInheritable(RubyContext/*!*/ context, object superClassObject) {
             RubyClass superClass = superClassObject as RubyClass;
             if (superClass == null) {
-                throw RubyExceptions.CreateTypeError("superclass must be an instance of Class (given an instance of {0})",
-                    context.GetClassDisplayName(superClassObject));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("superclass must be an instance of Class (given an instance of {0})",
+                    context.GetClassDisplayName(superClassObject)));
             }
             if (superClass.IsSingletonClass) {
-                throw RubyExceptions.CreateTypeError("can't make subclass of singleton class");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't make subclass of singleton class"));
             }
             if (superClass == context.ClassClass) {
-                throw RubyExceptions.CreateTypeError("can't make subclass of Class");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't make subclass of Class"));
             }
             if (superClass.IsUninitializedAllocation) {
-                throw RubyExceptions.CreateTypeError("can't inherit uninitialized class");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't inherit uninitialized class"));
             }
             return superClass;
         }
@@ -958,7 +958,36 @@ namespace IronRuby.Builtins {
         /// The cache is shared by all runtimes in the process, and a member that is missing without PrivateBinding
         /// (a private field, say) exists with it, so the key includes that setting.
         /// </summary>
-        private static Dictionary<(Type, string, bool, bool), int> _clrFailedMemberLookupCache = new Dictionary<(Type, string, bool, bool), int>();
+        private static Dictionary<FailedLookup, int> _clrFailedMemberLookupCache = new Dictionary<FailedLookup, int>();
+
+        // The key of a failed lookup. A class, not a ValueTuple: a CoreLib collection over a struct of IronRuby's has its code
+        // JIT-compiled at its first use (~0.8 ms of every start on the ReadyToRun host, at the first CLR member lookup),
+        // where one over a class shares the precompiled code of every reference type.
+        private sealed class FailedLookup : IEquatable<FailedLookup> {
+            private readonly Type/*!*/ _type;
+            private readonly string/*!*/ _name;
+            private readonly bool _isStatic, _privateBinding;
+
+            internal FailedLookup(Type/*!*/ type, string/*!*/ name, bool isStatic, bool privateBinding) {
+                _type = type;
+                _name = name;
+                _isStatic = isStatic;
+                _privateBinding = privateBinding;
+            }
+
+            public bool Equals(FailedLookup other) {
+                return other != null && _type == other._type && _name == other._name && _isStatic == other._isStatic &&
+                    _privateBinding == other._privateBinding;
+            }
+
+            public override bool Equals(object obj) {
+                return Equals(obj as FailedLookup);
+            }
+
+            public override int GetHashCode() {
+                return _type.GetHashCode() ^ _name.GetHashCode() ^ (_isStatic ? 1 : 0) ^ (_privateBinding ? 2 : 0);
+            }
+        }
 
         /// <summary>
         /// GetRuntimeMethods includes
@@ -976,7 +1005,7 @@ namespace IronRuby.Builtins {
         private static bool IsFailureCached(Type/*!*/ type, string/*!*/ methodName, bool isStatic, bool privateBinding, int extensionVersion) {
             // check for cached lookup failure (if the cache is available):
             bool result = false;
-            var key = (type, methodName, isStatic, privateBinding);
+            var key = new FailedLookup(type, methodName, isStatic, privateBinding);
 
             var cache = Interlocked.Exchange(ref _clrFailedMemberLookupCache, null);
             if (cache != null) {
@@ -1006,7 +1035,7 @@ namespace IronRuby.Builtins {
             // store failure to the cache if the cache is not owned by another thread:
             var cache = Interlocked.Exchange(ref _clrFailedMemberLookupCache, null);
             if (cache != null) {
-                cache[(type, methodName, isStatic, privateBinding)] = extensionVersion;
+                cache[new FailedLookup(type, methodName, isStatic, privateBinding)] = extensionVersion;
                 Interlocked.Exchange(ref _clrFailedMemberLookupCache, cache);
             }
         }
@@ -1028,7 +1057,7 @@ namespace IronRuby.Builtins {
             // Note: We don't cache results as this API is not used so frequently (e.g. for regular method dispatch).
             
             if (asType != null && !asType.IsAssignableFrom(type)) {
-                throw RubyExceptions.CreateNameError(String.Format("'{0}' does not inherit from '{1}'", cls.Name, Context.GetTypeName(asType, true)));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("'{0}' does not inherit from '{1}'", cls.Name, Context.GetTypeName(asType, true))));
             }
 
             method = null;
@@ -1602,16 +1631,63 @@ namespace IronRuby.Builtins {
         /// asked for at all.
         /// </summary>
         private static bool MayDeclareFieldOrEvent(Type/*!*/ type, string/*!*/ name) {
-            return _declaredFieldAndEventNames.GetValue(type, static t => {
-                var names = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var field in t.GetFields(BindingFlags.DeclaredOnly | ReflectionUtils.AllMembers)) {
-                    names.Add(field.Name);
+            return _declaredFieldAndEventNames.GetValue(type, static t => ReadFieldAndEventNames(t) ?? ReflectFieldAndEventNames(t)).Contains(name);
+        }
+
+        // The names from the assembly's metadata tables, as DeclaredMemberNames.MayDeclareMethod reads a type's method names:
+        // GetFields and GetEvents populate the type's reflection cache with an object per member (Int32 and Double: 0.2-0.3 ms
+        // each, ~2 ms over the 42 types `ir -e 1' asks about). Null where there is no TypeDef to read (an array, a generic
+        // parameter, a type of a dynamic assembly such as a generated Ruby class): reflection answers those.
+        internal static HashSet<string> ReadFieldAndEventNames(Type/*!*/ type) {
+            try {
+                if (type.HasElementType || type.IsGenericParameter || type.Module != type.Assembly.ManifestModule) {
+                    return null;
                 }
-                foreach (var e in t.GetEvents(BindingFlags.DeclaredOnly | ReflectionUtils.AllMembers)) {
-                    names.Add(e.Name);
+                int token = type.MetadataToken;
+                if ((token >> 24) != 0x02) { // not a TypeDef
+                    return null;
+                }
+                var reader = _metadataReaders.GetValue(type.Assembly, static a => new MetadataReaderBox(CreateMetadataReader(a))).Reader;
+                if (reader == null) {
+                    return null;
+                }
+                var definition = reader.GetTypeDefinition(System.Reflection.Metadata.Ecma335.MetadataTokens.TypeDefinitionHandle(token & 0xFFFFFF));
+                var names = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var handle in definition.GetFields()) {
+                    names.Add(reader.GetString(reader.GetFieldDefinition(handle).Name));
+                }
+                foreach (var handle in definition.GetEvents()) {
+                    names.Add(reader.GetString(reader.GetEventDefinition(handle).Name));
                 }
                 return names;
-            }).Contains(name);
+            } catch (Exception) {
+                return null;
+            }
+        }
+
+        private sealed class MetadataReaderBox {
+            internal readonly System.Reflection.Metadata.MetadataReader Reader; // null: no metadata to read
+            internal MetadataReaderBox(System.Reflection.Metadata.MetadataReader reader) { Reader = reader; }
+        }
+
+        private static readonly ConditionalWeakTable<Assembly, MetadataReaderBox> _metadataReaders = new ConditionalWeakTable<Assembly, MetadataReaderBox>();
+
+        private static unsafe System.Reflection.Metadata.MetadataReader CreateMetadataReader(Assembly/*!*/ assembly) {
+            if (assembly.IsDynamic || !System.Reflection.Metadata.AssemblyExtensions.TryGetRawMetadata(assembly, out byte* blob, out int length)) {
+                return null;
+            }
+            return new System.Reflection.Metadata.MetadataReader(blob, length);
+        }
+
+        internal static HashSet<string>/*!*/ ReflectFieldAndEventNames(Type/*!*/ t) {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var field in t.GetFields(BindingFlags.DeclaredOnly | ReflectionUtils.AllMembers)) {
+                names.Add(field.Name);
+            }
+            foreach (var e in t.GetEvents(BindingFlags.DeclaredOnly | ReflectionUtils.AllMembers)) {
+                names.Add(e.Name);
+            }
+            return names;
         }
 
         private static readonly ConditionalWeakTable<Type, HashSet<string>> _declaredFieldAndEventNames = new ConditionalWeakTable<Type, HashSet<string>>();
@@ -1692,6 +1768,9 @@ namespace IronRuby.Builtins {
             if (!metaBuilder.Error) {
                 if (_isUninitializedAllocation) {
                     metaBuilder.SetError(Methods.MakeUninitializedClassInstantiatedError.OpCall());
+                } else if (_isAllocatorUndefined && !IsHelperName(methodName)) {
+                    // (a prelude helper's alias of allocate, such as ArithmeticSequence's __allocate__, still allocates)
+                    metaBuilder.SetError(Methods.MakeAllocatorUndefinedError.OpCall(Ast.Convert(args.TargetExpression, typeof(RubyClass))));
                 } else if (HasSealedClrBase() || !BuildAllocatorCall(metaBuilder, args, () => AstUtils.Constant(Name))) {
                     metaBuilder.SetError(Methods.MakeAllocatorUndefinedError.OpCall(Ast.Convert(args.TargetExpression, typeof(RubyClass))));
                 }
@@ -1756,10 +1835,17 @@ namespace IronRuby.Builtins {
         /// no block, in the cases it is the allocation of a RubyObject and maybe a call of a Ruby initializer of that arity and
         /// nothing else; null otherwise.
         /// </summary>
-        internal ObjectConstruction TryGetObjectConstruction(int count) {
+        internal ObjectConstruction TryGetObjectConstruction(int count, bool structs = false) {
             Func<RubyClass, object> allocator;
+            bool isStruct = false;
             if (!TryGetPlainAllocation(out allocator)) {
-                return null;
+                // A class made by Struct.new, or a subclass of one (structs: for LibraryDispatcher.TryCreateConstruction): the rule
+                // allocates a RubyStruct (GetAllocatorNewExpression) and calls initialize, Struct's or a Ruby one, as for a plain class.
+                if (!structs || !IsPlainStruct()) {
+                    return null;
+                }
+                allocator = _structAllocator;
+                isStruct = true;
             }
 
             int version;
@@ -1771,6 +1857,15 @@ namespace IronRuby.Builtins {
 
             if (initializer == null) {
                 return null;
+            }
+
+            // Struct#initialize, a library method that takes the scope from no one: called as the rule calls it, through a site of
+            // its own (BuildOverriddenInitializerCall)
+            if (isStruct) {
+                if (initializer is RubyLibraryMethodInfo) {
+                    var structInitializer = (initializer.DeclaringModule == Context.GetClass(typeof(RubyStruct))) ? CreateInitializeCall(count) : null;
+                    return (structInitializer != null) ? new ObjectConstruction(this, allocator, version, structInitializer, count) : null;
+                }
             }
 
             // Object#initialize and BasicObject#initialize: no arguments - construct (a RubyObject constructor, the same allocation)
@@ -1803,6 +1898,50 @@ namespace IronRuby.Builtins {
 
             var body = method.GetDelegate();
             return (body.GetType() == MemberDispatcher.GetRubyMethodDelegateType(count)) ? new ObjectConstruction(this, allocator, version, body, count) : null;
+        }
+
+        private static readonly Func<RubyClass, object>/*!*/ _structAllocator = (cls) => RubyStruct.Create(cls);
+
+        // Class#new makes an instance of this class as a RubyStruct, and does nothing else before initialize (GetAllocatorNewExpression).
+        private bool IsPlainStruct() {
+            return RubyStruct.FastStruct && _structInfo != null && !IsSingletonClass && !_isUninitializedAllocation && _isRubyClass &&
+                CAllocator == null && !IsException() && GetUnderlyingSystemType() == typeof(RubyStruct);
+        }
+
+        // The rule's call of a library initialize (BuildOverriddenInitializerCall): a dynamic call of the instance's initialize,
+        // private methods included, with the arguments of new and no block, as a Ruby initializer's body is called (ObjectConstruction).
+        private Delegate CreateInitializeCall(int count) {
+            var action = RubyCallAction.Make(Context, Symbols.Initialize, new RubyCallSignature(count, RubyCallFlags.HasImplicitSelf));
+            switch (count) {
+                case 0: {
+                    var site = CallSite<Func<CallSite, object, object>>.Create(action);
+                    return new Func<object, Proc, object>((self, block) => site.Target(site, self));
+                }
+                case 1: {
+                    var site = CallSite<Func<CallSite, object, object, object>>.Create(action);
+                    return new Func<object, Proc, object, object>((self, block, a0) => site.Target(site, self, a0));
+                }
+                case 2: {
+                    var site = CallSite<Func<CallSite, object, object, object, object>>.Create(action);
+                    return new Func<object, Proc, object, object, object>((self, block, a0, a1) => site.Target(site, self, a0, a1));
+                }
+                case 3: {
+                    var site = CallSite<Func<CallSite, object, object, object, object, object>>.Create(action);
+                    return new Func<object, Proc, object, object, object, object>((self, block, a0, a1, a2) => site.Target(site, self, a0, a1, a2));
+                }
+                case 4: {
+                    var site = CallSite<Func<CallSite, object, object, object, object, object, object>>.Create(action);
+                    return new Func<object, Proc, object, object, object, object, object>((self, block, a0, a1, a2, a3) =>
+                        site.Target(site, self, a0, a1, a2, a3));
+                }
+                case 5: {
+                    var site = CallSite<Func<CallSite, object, object, object, object, object, object, object>>.Create(action);
+                    return new Func<object, Proc, object, object, object, object, object, object>((self, block, a0, a1, a2, a3, a4) =>
+                        site.Target(site, self, a0, a1, a2, a3, a4));
+                }
+                default:
+                    return null;
+            }
         }
 
         public void BuildObjectConstructionNoFlow(MetaObjectBuilder/*!*/ metaBuilder, CallArguments/*!*/ args, string/*!*/ methodName) {
@@ -1976,14 +2115,21 @@ namespace IronRuby.Builtins {
                 initializer.BuildCallNoFlow(metaBuilder, args, Symbols.Initialize);
             } else {
                 // TODO: we need more refactoring of RubyMethodGroupInfo.BuildCall to be able to inline this:
+                // The call is Class#new's, not the caller's: MRI's rb_obj_call_init calls initialize with no refinement active,
+                // so the site does not take the caller's scope, whose refinements would reach initialize (a refined
+                // Struct#initialize did, once the rule was compiled). No library initialize takes the scope, and the action is
+                // bound to the context, so nothing takes the scope's place.
+                var flags = (args.Signature.Flags & ~RubyCallFlags.IsInteropCall) | RubyCallFlags.HasImplicitSelf;
+                ReadOnlyCollection<Expression> siteArguments;
+                if (args.Signature.HasScope) {
+                    siteArguments = args.GetBoundCallSiteArguments(instanceVariable);
+                    flags &= ~(RubyCallFlags.HasScope | RubyCallFlags.HasLightScope);
+                } else {
+                    siteArguments = args.GetCallSiteArguments(instanceVariable);
+                }
                 metaBuilder.Result = AstUtils.LightDynamic(
-                    RubyCallAction.Make(args.RubyContext, "initialize",
-                        new RubyCallSignature(
-                            args.Signature.ArgumentCount, 
-                            (args.Signature.Flags & ~RubyCallFlags.IsInteropCall) | RubyCallFlags.HasImplicitSelf
-                        )
-                    ),
-                    args.GetCallSiteArguments(instanceVariable)
+                    RubyCallAction.Make(args.RubyContext, "initialize", new RubyCallSignature(args.Signature.ArgumentCount, flags)),
+                    siteArguments
                 );
             }
 
@@ -2057,7 +2203,7 @@ namespace IronRuby.Builtins {
             if ((ctor = GetConstructor(type)) != null) {
                 return ctor.Invoke(Array.Empty<object>());
             }
-            throw RubyExceptions.CreateTypeError(String.Format("allocator undefined for {0}", Name));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("allocator undefined for {0}", Name)));
         }
 
         internal void SetCAllocator(Func<RubyClass, object> allocator) {

@@ -401,7 +401,8 @@ namespace IronRuby.Builtins {
         private CallSite<Func<CallSite, object, object, object>> _methodRemovedCallbackSite;
         private CallSite<Func<CallSite, object, object, object>> _methodUndefinedCallbackSite;
 
-        internal object ConstantMissing(string/*!*/ name) {
+        /// <summary>The module's const_missing, as a constant read that finds nothing calls it.</summary>
+        public object ConstantMissing(string/*!*/ name) {
             // A light frame checks the stack at its entry only if it has a call site (MethodDefinition.LightFrame.MakesCalls),
             // and a constant read is none: `def self.const_missing(n) = Zork' recurses through here alone, which has to be a
             // SystemStackError, not the end of the process.
@@ -935,8 +936,10 @@ namespace IronRuby.Builtins {
             } else {
                 _classVariables = null;
             }
+            _context.ClassVariablesChanged();
             _mixins = ArrayUtils.Copy(module._mixins);
             _prepends = ArrayUtils.Copy(module._prepends);
+            _inheritedLookups = null;
 
             // dependentModules - skip
             // tracker - skip, .NET members not copied
@@ -949,7 +952,7 @@ namespace IronRuby.Builtins {
 
         public void InitializeModuleCopy(RubyModule/*!*/ module) {
             if (_context.IsObjectFrozen(this)) {
-                throw RubyExceptions.CreateObjectFrozenError(_context, this);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(_context, this));
             }
 
             using (Context.ClassHierarchyLocker()) {
@@ -978,22 +981,14 @@ namespace IronRuby.Builtins {
             
             // copy instance variables:
             _context.CopyInstanceData(this, result, false);
-            result._isUninitializedModuleCopy = true;
-            return result;
-        }
 
-        // Set on the module #dup and #clone make, until initialize_copy has filled it in: MRI's
-        // Module#initialize_copy copies only into a module allocated for the copy, and is a no-op on
-        // any module that already exists (#138).
-        private bool _isUninitializedModuleCopy;
-
-        /// <summary>
-        /// Whether this module is a copy #dup or #clone made and initialize_copy has yet to fill in;
-        /// answering true once, as the copying then happens.
-        /// </summary>
-        public bool TakeUninitializedModuleCopy() {
-            bool result = _isUninitializedModuleCopy;
-            _isUninitializedModuleCopy = false;
+            // Constants, methods, class variables and mixins too, before #dup or #clone calls initialize_copy, as MRI 4.0's
+            // init_copy does (rb_mod_init_copy): an initialize_copy that does not call super has them, and one that reads a
+            // constant before super reads the copy's. Module has no initialize_copy of its own; Kernel's copies nothing, so
+            // initialize_copy on a module that already exists leaves it as it is (#138).
+            using (Context.ClassHierarchyLocker()) {
+                result.InitializeMembersFrom(this);
+            }
             return result;
         }
 
@@ -1007,7 +1002,7 @@ namespace IronRuby.Builtins {
             // `1.instance_eval { }' looks methods up through - is not a place to put one. MRI
             // refuses the same way, because there is no singleton class to put it in.
             if (IsDummySingletonClass) {
-                throw RubyExceptions.CreateTypeError("can't define singleton");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't define singleton"));
             }
             if (IsFrozen) {
                 // MRI raises FrozenError and names what is frozen:
@@ -1017,9 +1012,9 @@ namespace IronRuby.Builtins {
                 //   `class FrozenC; end`  => "can't modify frozen Class: FrozenC"
                 var cls = this as RubyClass;
                 if (cls != null && cls.IsSingletonClass) {
-                    throw RubyExceptions.CreateObjectFrozenError(_context, cls.SingletonClassOf);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(_context, cls.SingletonClassOf));
                 }
-                throw RubyExceptions.CreateObjectFrozenError(_context, this);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(_context, this));
             }
         }
 
@@ -1041,6 +1036,14 @@ namespace IronRuby.Builtins {
                 if (_dependentClasses == null) {
                     _dependentClasses = new WeakList<RubyClass>();
                 }
+                return _dependentClasses;
+            }
+        }
+
+        /// <summary>The dependent classes (DependentClasses) without making the list: null if there are none.</summary>
+        internal WeakList<RubyClass/*!*/> DependentClassesOrNull {
+            get {
+                Context.RequiresClassHierarchyLock();
                 return _dependentClasses;
             }
         }
@@ -1582,8 +1585,8 @@ namespace IronRuby.Builtins {
                 // inherited from a superclass cannot have its visibility changed from here.
                 ConstantStorage storage;
                 if (!TryGetConstantNoAutoloadCheck(name, out storage)) {
-                    throw RubyExceptions.CreateNameError(String.Format("constant {0}::{1} not defined",
-                        Context.GetModuleDisplayName(this), name));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("constant {0}::{1} not defined",
+                        Context.GetModuleDisplayName(this), name)));
                 }
 
                 if (isPrivate) {
@@ -1643,8 +1646,8 @@ namespace IronRuby.Builtins {
             using (Context.ClassHierarchyLocker()) {
                 ConstantStorage storage;
                 if (!TryGetConstantNoAutoloadCheck(name, out storage)) {
-                    throw RubyExceptions.CreateNameError(String.Format("constant {0}::{1} not defined",
-                        Context.GetModuleDisplayName(this), name));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("constant {0}::{1} not defined",
+                        Context.GetModuleDisplayName(this), name)));
                 }
 
                 if (_deprecatedConstants == null) {
@@ -1682,7 +1685,7 @@ namespace IronRuby.Builtins {
             Context.RequiresClassHierarchyLock();
 
             RubyModule owner = null;
-            ForEachAncestor(true, (module) => {
+            ForEachConstantAncestor(true, (module) => {
                 ConstantStorage storage;
                 if (module.TryGetConstantNoAutoloadCheck(name, out storage)) {
                     owner = module;
@@ -1797,7 +1800,60 @@ namespace IronRuby.Builtins {
             RubyOps.ScopeSetMember(_context.TopGlobalScope, name, this);
         }
 
+        // IR_LOOP_NEAR=0: a constant new to a module on a folded lookup's path moves ConstantAccessVersion only, as any new one.
+        private static readonly bool _FoldedPaths = Environment.GetEnvironmentVariable("IR_LOOP_NEAR") != "0";
+
+        // The names of the constants compiled code folded through this module: lookups that searched it, or would have
+        // searched it ahead of where they found the constant (JitFoldedConstant.Resolve). Under the class hierarchy lock.
+        private HashSet<string> _foldedConstantNames;
+
+        internal void NoteFoldedConstantNoLock(string/*!*/ name) {
+            Context.RequiresClassHierarchyLock();
+            if (_FoldedPaths) {
+                (_foldedConstantNames ??= new HashSet<string>()).Add(name);
+            }
+        }
+
+        private bool IsOnFoldedPathNoLock(string/*!*/ name) {
+            return _foldedConstantNames != null && _foldedConstantNames.Contains(name);
+        }
+
+        /// <summary>
+        /// A module was included in or prepended to this one. A new constant moves ConstantAccessVersion, which a running
+        /// compiled loop does not read; one a folded lookup would now find nearer than what it folded is a change that loop
+        /// must see at its next iteration, as CRuby's next read does, as a reassignment is (RubyContext.ConstantReassigned).
+        /// So if a mixin of this module now has a constant of a name folded through this module, the code epoch moves:
+        /// keyed on the lookups' paths, a constant of that name anywhere else (rminor's epoch move fired for those) does not.
+        /// </summary>
+        private void MixinsChangedConstantsNoLock() {
+            // the ancestors a class variable is looked up through moved as well
+            _context.ClassVariablesChanged();
+            if (_foldedConstantNames != null && (BringsFoldedConstantNoLock(_prepends) || BringsFoldedConstantNoLock(_mixins))) {
+                _context.ConstantReassigned();
+            } else {
+                _context.ConstantsChanged();
+            }
+        }
+
+        private bool BringsFoldedConstantNoLock(RubyModule/*!*/[]/*!*/ modules) {
+            foreach (var module in modules) {
+                foreach (var name in _foldedConstantNames) {
+                    ConstantStorage storage;
+                    if (module.TryGetConstantNoAutoloadCheck(name, out storage)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         private void SetConstantNoLock(string/*!*/ name, object value) {
+            // MRI's rb_const_set checks the module itself (rb_check_frozen) and names it, a frozen
+            // object's singleton class included - "can't modify frozen Class: #<Class:#<Object:...>>"
+            // - where a method definition names the object (Mutate, rb_class_modify_check).
+            if (IsFrozen && !IsDummySingletonClass) {
+                throw RubyExceptions.CreateObjectFrozenError(_context, this);
+            }
             Mutate();
             SetConstantNoMutateNoLock(name, value);
         }
@@ -1810,6 +1866,9 @@ namespace IronRuby.Builtins {
             if (_constants.TryGetValue(name, out previous) && !previous.IsRemoved && !(previous.Value is AutoloadedConstant)) {
                 // assigned again: a running loop that folded it must see the new value (none has folded an
                 // autoload that has not run: the file it loads assigning the constant is no reassignment)
+                _context.ConstantReassigned();
+            } else if (IsOnFoldedPathNoLock(name)) {
+                // new here, where a folded lookup of the name searched: nearer than what it found, so the same
                 _context.ConstantReassigned();
             } else {
                 _context.ConstantsChanged();
@@ -1884,7 +1943,12 @@ namespace IronRuby.Builtins {
         public MutableString GetAutoloadedConstantPath(string/*!*/ name, bool inherit) {
             using (Context.ClassHierarchyLocker()) {
                 MutableString result = null;
-                ForEachAncestor(inherit, (module) => {
+                // autoload?(name, false) is this module's own table and nothing else (rb_autoload_at_p
+                // with inherit false), not the modules it includes, which ForEachAncestor(false) visits.
+                Func<Func<RubyModule/*!*/, bool>, bool> walk = inherit
+                    ? (Func<Func<RubyModule/*!*/, bool>, bool>)(action => ForEachConstantAncestor(true, action))
+                    : (action => action(this));
+                walk((module) => {
                     ConstantStorage storage;
                     AutoloadedConstant autoloaded;
                     if (module.TryGetConstantNoAutoloadCheck(name, out storage)) {
@@ -2021,7 +2085,7 @@ namespace IronRuby.Builtins {
                 }
 
                 if (autoloadScope.Context != Context) {
-                    throw RubyExceptions.CreateTypeError(String.Format("Cannot autoload constants to a foreign runtime #{0}", autoloadScope.Context.RuntimeId));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("Cannot autoload constants to a foreign runtime #{0}", autoloadScope.Context.RuntimeId)));
                 }
 
                 // Another thread is already running the file. MRI makes this one wait for it rather
@@ -2085,12 +2149,33 @@ namespace IronRuby.Builtins {
         }
 
         // Returns the owner of the constant or null if the constant is not found.
+        // IR_CONST_OWN_FIRST=0: a constant is looked up in ancestor order, the modules prepended to the receiver first.
+        private static readonly bool _ConstantsOwnFirst = Environment.GetEnvironmentVariable("IR_CONST_OWN_FIRST") != "0";
+
+        /// <summary>
+        /// The modules a constant lookup from this one searches, in order: this module's own table first, and then its
+        /// ancestors as ForEachAncestor visits them, without it. CRuby keeps a module's constants in the module itself,
+        /// which comes before the modules prepended to it (rb_prepend_module moves the method table to the origin, not
+        /// the constant table), so `Q::X' finds Q's own X ahead of a prepended module's. Only the module the lookup
+        /// starts from: a superclass or an included module is reached through its prepended modules first, and theirs
+        /// win (`C::X' for C < S finds what S's prepended module has).
+        /// </summary>
+        private bool ForEachConstantAncestor(bool inherited, Func<RubyModule/*!*/, bool>/*!*/ action) {
+            if (!_ConstantsOwnFirst || _prepends.Length == 0) {
+                return ForEachAncestor(inherited, action);
+            }
+            if (action(this)) {
+                return true;
+            }
+            return ForEachAncestor(inherited, (module) => module != this && action(module));
+        }
+
         private RubyModule TryResolveConstantNoAutoloadCheck(bool inherited, string/*!*/ name, out ConstantStorage value) {
             Context.RequiresClassHierarchyLock();
 
             var storage = default(ConstantStorage);
             RubyModule owner = null;
-            if (ForEachAncestor(inherited, (module) => (owner = module).TryGetConstantNoAutoloadCheck(name, out storage))) {
+            if (ForEachConstantAncestor(inherited, (module) => (owner = module).TryGetConstantNoAutoloadCheck(name, out storage))) {
                 value = storage;
                 return owner;
             } else {
@@ -2272,16 +2357,33 @@ namespace IronRuby.Builtins {
 
         // thread-safe:
         public void AddMethodAlias(string/*!*/ newName, string/*!*/ oldName) {
+            AddMethodAlias(newName, oldName, true);
+        }
+
+        /// <param name="warn">
+        /// False for the second of two modules one `alias' is made in (a hosted top level's, RubyOps.AliasMethod): MRI has
+        /// one module there, and one warning.
+        /// </param>
+        public void AddMethodAlias(string/*!*/ newName, string/*!*/ oldName, bool warn) {
             // `alias foo foo' discards nothing: the entry stays the same body (and, aliased, `def foo'
             // after it does not warn either)
-            if (newName != oldName) {
+            if (warn && newName != oldName) {
                 WarnMethodRedefinition(newName);
             }
 
             RubyMemberInfo method;
             using (Context.ClassHierarchyLocker()) {
                 // MRI: aliases a super-forwarder not the real method.
-                method = ResolveMethodNoLock(oldName, VisibilityContext.AllVisible, MethodLookup.FallbackToObject | MethodLookup.ReturnForwarder).Info;
+                var resolved = ResolveMethodNoLock(oldName, VisibilityContext.AllVisible, MethodLookup.FallbackToObject | MethodLookup.ReturnForwarder);
+                method = resolved.Info;
+
+                // ... but only one that leads somewhere: rb_alias follows a ZSUPER entry up from the module
+                // that holds it, without the fallback to Object, so `Module.new { private :class }' (whose
+                // `private' found Kernel#class through Object) has no #class to alias.
+                if (method != null && method.IsSuperForwarder &&
+                    !resolved.Owner.ResolveSuperMethodNoLock(((SuperForwarderInfo)method).SuperName, resolved.Owner).Found) {
+                    throw RubyExceptions.CreateUndefinedMethodError(this, oldName);
+                }
 
                 // `alias b a' inside a refinement means "the a of the module being refined": the refinement
                 // starts empty, so its own lookup would find nothing.
@@ -2291,7 +2393,7 @@ namespace IronRuby.Builtins {
                 }
 
                 if (method == null) {
-                    throw RubyExceptions.CreateUndefinedMethodError(this, oldName);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(this, oldName));
                 }
 
                 // Alias preserves visibility and declaring module even though the alias is declared in a different module (e.g. subclass) =>
@@ -2387,16 +2489,9 @@ namespace IronRuby.Builtins {
                 return;
             }
 
-            if (sourcePath != null && sourceLine > 0) {
-                _context.ReportWarningAt(sourcePath, sourceLine, "method redefined; discarding old " + name);
-            } else {
-                _context.ReportWarning("method redefined; discarding old " + name, true);
-            }
-
-            // a C# method, as a C one, has no previous definition to point at
-            if (file != null) {
-                _context.ReportWarningAt(file, line, "previous definition of " + name + " was here");
-            }
+            // a C# method, as a C one, has no previous definition to point at (file is null)
+            _context.ReportMethodRedefinitionWarning("method redefined; discarding old " + name, sourcePath, sourceLine,
+                "previous definition of " + name + " was here", file, line);
         }
 
         // Module#module_function/private/protected/public:
@@ -2415,7 +2510,17 @@ namespace IronRuby.Builtins {
                 // CLR members: Detaches the member from its underlying type (by creating a copy).
                 // MRI changes the visibility of an own entry in place: not a new entry, so not "redefining".
                 Mutate();
-                SetMethodNoMutateNoEventNoLock(callerContext, name, redefined.Copy((RubyMemberFlags)visibility, this), !own);
+                var copy = redefined.Copy((RubyMemberFlags)visibility, this);
+                if (own) {
+                    // The entry MRI changes in place stays the alias it was, or the method that was aliased:
+                    // #owner and #original_name keep reporting the alias, and redefining either name later
+                    // is not warned about (`alias table! table; protected :table!; alias_method "table!", :table'
+                    // in ostruct.rb warned under -w).
+                    copy.AliasOwner = existing.AliasOwner;
+                    copy.OriginalName = existing.OriginalName;
+                    copy.IsAliased = existing.IsAliased;
+                }
+                SetMethodNoMutateNoEventNoLock(callerContext, name, copy, !own);
             } else {
                 SetMethodNoEventNoLock(callerContext, name, new SuperForwarderInfo((RubyMemberFlags)visibility, method.DeclaringModule, name));
             }
@@ -2454,24 +2559,38 @@ namespace IronRuby.Builtins {
             SetMethodNoMutateNoEventNoLock(callerContext, name, method);
         }
 
+        /// <summary>
+        /// Adds a method, without its event, to a module no code can have seen yet - one just made, whose making ran no Ruby
+        /// code (RubyStruct.DefineStruct): no call site, rule or compiled body can depend on a resolution through it, so the
+        /// override and missing-method checks of PrepareMethodUpdate, which move the global method version that every typed
+        /// body and running loop guards on, have nothing to invalidate.
+        /// </summary>
+        internal void SetMethodOfUnseenModuleNoEventNoLock(string/*!*/ name, RubyMemberInfo/*!*/ method) {
+            Mutate();
+            SetMethodNoMutateNoEventNoLock(Context, name, method, true, false);
+        }
+
         internal void SetMethodNoMutateNoEventNoLock(RubyContext/*!*/ callerContext, string/*!*/ name, RubyMemberInfo/*!*/ method,
-            bool newEntry = true) {
+            bool newEntry = true, bool prepareUpdate = true) {
             Context.RequiresClassHierarchyLock();
             Assert.NotNull(name, method);
 
             if (callerContext != _context) {
-                throw RubyExceptions.CreateTypeError(String.Format("Cannot define a method on a {0} '{1}' defined in a foreign runtime #{2}",
-                    IsClass ? "class" : "module", _name, _context.RuntimeId));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("Cannot define a method on a {0} '{1}' defined in a foreign runtime #{2}",
+                    IsClass ? "class" : "module", _name, _context.RuntimeId)));
             }
 
             if (newEntry) {
                 WarnIfRedefiningCoreMethodNoLock(name, method);
             }
 
-            PrepareMethodUpdate(name, method);
+            if (prepareUpdate) {
+                PrepareMethodUpdate(name, method);
+            }
 
             InitializeMethodsNoLock();
             _methods[name] = method;
+            _inheritedLookups = null;
 
             if (IsHelperName(name)) {
                 if (_context.Loader.IsLoadingCorePrelude) {
@@ -2577,6 +2696,7 @@ namespace IronRuby.Builtins {
             Context.RequiresClassHierarchyLock();
             Debug.Assert(_methods != null);
             _methods.Add(name, method);
+            _inheritedLookups = null;
         }
 
         /// <summary>
@@ -2585,6 +2705,7 @@ namespace IronRuby.Builtins {
         internal bool RemoveMethodNoCacheInvalidation(string/*!*/ name) {
             Context.RequiresClassHierarchyLock();
             Debug.Assert(_methods != null);
+            _inheritedLookups = null;
             return _methods.Remove(name);
         }
 
@@ -2622,6 +2743,7 @@ namespace IronRuby.Builtins {
                         }
 
                         _methods.Remove(name);
+                        _inheritedLookups = null;
 
                         if (_refinedModule != null) {
                             _context.RefinedMethodChanged(_refinedModule, name);
@@ -2766,6 +2888,9 @@ namespace IronRuby.Builtins {
             var copy = target.Info.Copy(forwarder.Flags, target.Info.DeclaringModule);
             copy.AliasOwner = forwarder.AliasOwner ?? forwarderResult.Owner;
             copy.OriginalName = forwarder.OriginalName ?? target.Info.OriginalName;
+            if (forwarder.AliasOwner == null) {
+                copy.ForwardedBody = target.Info;
+            }
             return new MethodResolutionResult(copy, forwarderResult.Owner, true);
         }
 
@@ -3359,27 +3484,19 @@ namespace IronRuby.Builtins {
                 // Note: Do not allow mangling for CLR virtual lookups - we want to match the overridden name exactly as is, 
                 // so that it corresponds to the base method call the override stub performs.
                 bool mapNames = (Restrictions & ModuleRestrictions.NoNameMapping) == 0;
-                bool unmangleNames = !virtualLookup && (mapNames || IsUnmangledBuiltin());
+                bool unmangleNames = !virtualLookup && mapNames;
 
                 if (IsModuleType(_typeTracker.Type) ?
                     TryGetDefaultInterfaceMember(name, unmangleNames, out method) :
                     TryGetClrMember(_typeTracker.Type, name, mapNames, unmangleNames, out method)) {
                     _methods.Add(name, method);
+                    _inheritedLookups = null;
                     return true;
                 }
             }
 
             method = null;
             return false;
-        }
-
-        /// <summary>
-        /// Integer and Float map no names (<see cref="ModuleRestrictions.NoNameMapping"/>), yet the CLR instance methods of
-        /// their Int32 and Double take snake_case names as any CLR type's do: 5.to_string("X"), 1.5.compare_to(2.0). Such a
-        /// member is still left out of the method lists (<see cref="IsUnlisted"/>), and an operator or indexer is not mapped.
-        /// </summary>
-        private bool IsUnmangledBuiltin() {
-            return _typeTracker.Type.IsPrimitive && this is RubyClass cls && !cls.IsSingletonClass;
         }
 
         // The public instance members of an interface and its base interfaces that have a default implementation (C# 8),
@@ -3696,7 +3813,7 @@ namespace IronRuby.Builtins {
             return false;
         }
 
-        private static bool IsHelperName(string/*!*/ name) {
+        internal static bool IsHelperName(string/*!*/ name) {
             if (!name.StartsWith("__", StringComparison.Ordinal)) {
                 return false;
             }
@@ -3731,10 +3848,28 @@ namespace IronRuby.Builtins {
         // The table lock is always the innermost one - nothing here takes the class-hierarchy lock
         // while holding it - so the order the two are acquired in is fixed and cannot deadlock.
 
+        /// <summary>
+        /// The modules a class variable of this one is looked for in, in MRI's order (CVAR_LOOKUP and
+        /// mod_cvar_of, through cvar_front_klass): a singleton class of a class or module has its own,
+        /// and then those of the class or module it belongs to and that one's ancestors - not of the
+        /// modules the class was extended with, which are the singleton class's ancestors. Any other
+        /// module, an object's singleton class included, goes up its own ancestors.
+        /// </summary>
+        private bool ForEachClassVariableOwner(Func<RubyModule/*!*/, bool>/*!*/ action) {
+            Context.RequiresClassHierarchyLock();
+            var singleton = this as RubyClass;
+            RubyModule attached;
+            if (singleton != null && singleton.IsSingletonClass && (attached = singleton.SingletonClassOf as RubyModule) != null) {
+                return action(this) || attached.ForEachAncestor(action);
+            }
+            return ForEachAncestor(action);
+        }
+
         public void ForEachClassVariable(bool inherited, Func<RubyModule, string, object, bool>/*!*/ action) {
             Context.RequiresClassHierarchyLock();
 
-            ForEachAncestor(inherited, delegate(RubyModule/*!*/ module) {
+            Func<Func<RubyModule/*!*/, bool>, bool> walk = inherited ? (Func<Func<RubyModule/*!*/, bool>, bool>)ForEachClassVariableOwner : ForEachDeclaredAncestor;
+            walk(delegate(RubyModule/*!*/ module) {
                 // notification that we entered the module (it could have no class variable):
                 if (action(module, null, Missing.Value)) return true;
 
@@ -3747,9 +3882,13 @@ namespace IronRuby.Builtins {
 
             Mutate();
             var table = _classVariables;
+            bool added;
             lock (table) {
+                added = !table.ContainsKey(name);
                 table[name] = value;
             }
+            // after the variable is in: a site that sees the new version finds it
+            if (added) { _context.ClassVariablesChanged(); }
         }
 
         public bool TryGetClassVariable(string/*!*/ name, out object value) {
@@ -3768,40 +3907,124 @@ namespace IronRuby.Builtins {
             if (table == null) {
                 return false;
             }
+            bool removed;
             lock (table) {
-                return table.Remove(name);
+                removed = table.Remove(name);
             }
+            if (removed) { _context.ClassVariablesChanged(); }
+            return removed;
         }
 
         public RubyModule TryResolveClassVariable(string/*!*/ name, out object value) {
-            Assert.NotNull(name);
-
-            RubyModule front = null, target = null;
-            object targetValue = null;
-
-            // MRI's CVAR_LOOKUP: the variable is the one furthest up the ancestors; one defined
-            // lower down as well is "overtaken" by it, which is an error.
-            using (Context.ClassHierarchyLocker()) {
-                ForEachAncestor(delegate(RubyModule/*!*/ module) {
-                    object moduleValue;
-                    if (module.TryGetClassVariable(name, out moduleValue)) {
-                        if (front == null) {
-                            front = module;
-                        }
-                        target = module;
-                        targetValue = moduleValue;
-                    }
-                    return false;
-                });
-            }
-
+            RubyModule front;
+            RubyModule target = TryResolveClassVariableNoRaise(name, out value, out front);
             if (front != target) {
                 throw new RuntimeError(String.Format("class variable {0} of {1} is overtaken by {2}",
                     name, Context.GetModuleDisplayName(front), Context.GetModuleDisplayName(target)));
             }
+            return target;
+        }
 
+        /// <summary>
+        /// TryResolveClassVariable without its "overtaken" error: <paramref name="front"/> is the nearest module defining the
+        /// variable, which differs from the result when that error is due (the method JIT's ClassVariableRead deopts then).
+        /// </summary>
+        internal RubyModule TryResolveClassVariableNoRaise(string/*!*/ name, out object value, out RubyModule front) {
+            Assert.NotNull(name);
+
+            RubyModule target = null;
+            RubyModule nearest = null;
+            object targetValue = null;
+
+            // MRI's CVAR_LOOKUP: the variable is the one furthest up the ancestors; one defined
+            // lower down as well is "overtaken" by it, which is an error. The walk is MRI's superclass
+            // chain, where a class (or the module looked up from) comes before the modules prepended to
+            // it - its origin, which they sit above, is skipped - and not the order of #ancestors.
+            // A singleton class of a class or module starts at its own table and goes on with the class or module it
+            // belongs to (cvar_front_klass, as ForEachClassVariableOwner): the modules it was extended with are not
+            // looked in.
+            using (Context.ClassHierarchyLocker()) {
+                RubyModule start = this;
+                var singleton = this as RubyClass;
+                RubyModule attached;
+                if (singleton != null && singleton.IsSingletonClass && (attached = singleton.SingletonClassOf as RubyModule) != null) {
+                    ResolveClassVariableIn(this, name, ref nearest, ref target, ref targetValue);
+                    start = attached;
+                }
+                var cls = start as RubyClass;
+                if (cls == null) {
+                    start.ResolveClassVariableAt(name, ref nearest, ref target, ref targetValue);
+                } else {
+                    for (RubyClass c = cls; c != null; c = c.SuperClass) {
+                        c.ResolveClassVariableAt(name, ref nearest, ref target, ref targetValue);
+                    }
+                }
+            }
+
+            front = nearest;
             value = targetValue;
             return target;
+        }
+
+        // One level of TryResolveClassVariableNoRaise's walk: this module, then its prepended modules, then its mixins.
+        private void ResolveClassVariableAt(string/*!*/ name, ref RubyModule nearest, ref RubyModule target, ref object targetValue) {
+            Context.RequiresClassHierarchyLock();
+            ResolveClassVariableIn(this, name, ref nearest, ref target, ref targetValue);
+            ResolveClassVariableIn(_prepends, name, ref nearest, ref target, ref targetValue);
+            ResolveClassVariableIn(_mixins, name, ref nearest, ref target, ref targetValue);
+        }
+
+        // A list of mixins or prepends in #ancestors order, where a module that has prepends of its own follows them: MRI's
+        // chain has the module's iclass first, so the module is looked at before them.
+        private static void ResolveClassVariableIn(RubyModule/*!*/[]/*!*/ modules, string/*!*/ name, ref RubyModule nearest, ref RubyModule target,
+            ref object targetValue) {
+            int i = 0;
+            while (i < modules.Length) {
+                int owner = -1;
+                for (int k = i + 1; k < modules.Length; k++) {
+                    var prepends = modules[k]._prepends;
+                    if (prepends.Length == k - i && ReferenceEquals(prepends[0], modules[i])) { owner = k; break; }
+                }
+                if (owner < 0) {
+                    ResolveClassVariableIn(modules[i], name, ref nearest, ref target, ref targetValue);
+                    i++;
+                } else {
+                    ResolveClassVariableIn(modules[owner], name, ref nearest, ref target, ref targetValue);
+                    for (int k = i; k < owner; k++) {
+                        ResolveClassVariableIn(modules[k], name, ref nearest, ref target, ref targetValue);
+                    }
+                    i = owner + 1;
+                }
+            }
+        }
+
+        private static void ResolveClassVariableIn(RubyModule/*!*/ module, string/*!*/ name, ref RubyModule nearest, ref RubyModule target,
+            ref object targetValue) {
+            object moduleValue;
+            if (module.TryGetClassVariable(name, out moduleValue)) {
+                if (nearest == null) {
+                    nearest = module;
+                }
+                target = module;
+                targetValue = moduleValue;
+            }
+        }
+
+        /// <summary>
+        /// Whether the module or an ancestor has the class variable: MRI's rb_cvar_defined, which `defined?(@@x)' and
+        /// Module#class_variable_defined? answer by, walks the ancestors without the "overtaken" check of a read
+        /// (TryResolveClassVariable).
+        /// </summary>
+        public bool IsClassVariableDefined(string/*!*/ name) {
+            Assert.NotNull(name);
+            bool found = false;
+            using (Context.ClassHierarchyLocker()) {
+                ForEachClassVariableOwner(delegate(RubyModule/*!*/ module) {
+                    object value;
+                    return found = module.TryGetClassVariable(name, out value);
+                });
+            }
+            return found;
         }
 
         public bool EnumerateClassVariables(Func<RubyModule, string, object, bool>/*!*/ action) {
@@ -3926,7 +4149,8 @@ namespace IronRuby.Builtins {
             }
 
             PrependsUpdated(oldPrepends, _prepends = expanded);
-            _context.ConstantsChanged();
+            _inheritedLookups = null;
+            MixinsChangedConstantsNoLock();
         }
 
         /// <summary>
@@ -4011,6 +4235,7 @@ namespace IronRuby.Builtins {
                 var expanded = SpliceBefore(oldMixins, mixinIndex, added);
                 if (expanded.Length != oldMixins.Length) {
                     MixinsUpdated(oldMixins, _mixins = expanded);
+                    _inheritedLookups = null;
                 }
             }
 
@@ -4020,10 +4245,11 @@ namespace IronRuby.Builtins {
                 var expanded = SpliceBefore(old, prependIndex, added);
                 if (expanded.Length != old.Length) {
                     PrependsUpdated(old, _prepends = expanded);
+                    _inheritedLookups = null;
                 }
             }
 
-            _context.ConstantsChanged();
+            MixinsChangedConstantsNoLock();
         }
 
         private static RubyModule[]/*!*/ SpliceBefore(RubyModule/*!*/[]/*!*/ list, int index, RubyModule/*!*/[]/*!*/ added) {
@@ -4073,7 +4299,8 @@ namespace IronRuby.Builtins {
             }
 
             MixinsUpdated(_mixins, _mixins = expanded);
-            _context.ConstantsChanged();
+            _inheritedLookups = null;
+            MixinsChangedConstantsNoLock();
 
             if (!IsClass) {
                 PropagateMixinsToDependentsNoLock();
@@ -4119,7 +4346,8 @@ namespace IronRuby.Builtins {
             }
 
             MixinsUpdated(_mixins, _mixins = expanded);
-            _context.ConstantsChanged();
+            _inheritedLookups = null;
+            MixinsChangedConstantsNoLock();
 
             if (!IsClass) {
                 PropagateMixinsToDependentsNoLock();
@@ -4322,14 +4550,23 @@ namespace IronRuby.Builtins {
 
             // another runtime sees the name decorated with the runtime id; not worth caching
             if (context != _context) {
-                return MutableString.CreateMutable(GetName(context), context.GetIdentifierEncoding()).FreezeInterned();
+                string name = GetName(context);
+                return MutableString.CreateMutable(name, NameEncoding(context, name)).FreezeInterned();
             }
 
             var result = _nameString;
             if (result == null) {
-                _nameString = result = MutableString.CreateMutable(_name, context.GetIdentifierEncoding()).FreezeInterned();
+                _nameString = result = MutableString.CreateMutable(_name, NameEncoding(context, _name)).FreezeInterned();
             }
             return result;
+        }
+
+        /// <summary>
+        /// MRI's module names are symbols' strings: US-ASCII when the name is ASCII ("Object"),
+        /// UTF-8 otherwise. A temporary name keeps the encoding it was given, which here is UTF-8.
+        /// </summary>
+        private RubyEncoding/*!*/ NameEncoding(RubyContext/*!*/ context, string/*!*/ name) {
+            return !_isTemporaryName && name.IsAscii() ? RubyEncoding.Ascii : context.GetIdentifierEncoding();
         }
 
         public MutableString GetDisplayName(RubyContext/*!*/ context, bool showEmptyName) {
@@ -4378,12 +4615,18 @@ namespace IronRuby.Builtins {
 
                     c = (RubyClass)module;
                 }
-                return result.Append('>', nestings);
+                result.Append('>', nestings);
+                if (result.IsAscii()) {
+                    // MRI: "#<Class:Object>" is US-ASCII, as the name inside it is
+                    result.ForceEncoding(RubyEncoding.Ascii);
+                }
+                return result;
             } else if (_name == null) {
                 if (showEmptyName) {
                     return null;
                 } else {
-                    MutableString result = MutableString.CreateMutable(context.GetIdentifierEncoding());
+                    // MRI makes "#<Class:0x...>" with rb_sprintf, a binary string
+                    MutableString result = MutableString.CreateMutable(RubyEncoding.Binary);
                     result.Append("#<");
                     result.Append(_context.GetClassOf(this).GetName(context));
                     result.Append(':');
@@ -4392,7 +4635,8 @@ namespace IronRuby.Builtins {
                     return result;
                 }
             } else {
-                return MutableString.CreateMutable(GetName(context), context.GetIdentifierEncoding());
+                string name = GetName(context);
+                return MutableString.CreateMutable(name, NameEncoding(context, name));
             }
         }
 

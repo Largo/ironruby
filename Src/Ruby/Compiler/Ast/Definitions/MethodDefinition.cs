@@ -141,7 +141,8 @@ namespace IronRuby.Compiler.Ast {
             // allocate closure slots for locals:
             int localCount = DefinedScope.AllocateClosureSlotsForLocals(closureIndex);
 
-            return new ScopeBuilder(parameters, firstClosureParam, localCount, null, DefinedScope);
+            // a method's frame starts at its `def' line (CompiledFrameExpression)
+            return new ScopeBuilder(parameters, firstClosureParam, localCount, null, DefinedScope) { CurrentLine = Location.Start.Line };
         }
 
         /// <summary>
@@ -237,6 +238,9 @@ namespace IronRuby.Compiler.Ast {
             // so they need the qualified form rather than the bare method name.
             gen.CurrentMethod.FrameLabel = frameLabel;
             gen.CurrentMethod.HasOwnCompiledFrame = true;
+            gen.CurrentMethod.ForwardedRestSplat = ForwardedRest.Find(_parameters, Body);
+            gen.CurrentMethod.PassedBlock = (IronRuby.Builtins.Proc.PassedBlocksEnabled && _parameters.Block != null &&
+                IronRuby.Runtime.Jit.JitStub.BlockParameterOnlyPassed(this)) ? _parameters.Block : null;
 
             // The literals of the body take their Procs from this slot if the body turns out to park its scope (below).
             if (ParkedScopesEnabled && allowLightFrame && _parameters.Block == null && definitionRefinements == null && gen.Profiler == null &&
@@ -304,7 +308,8 @@ namespace IronRuby.Compiler.Ast {
                 optionalsInitialization = AstUtils.Empty();
             }
             if (allowLightFrame && LightFramesEnabled && definitionRefinements == null && gen.Profiler == null && !gen.TraceEnabled &&
-                !gen.CompilerOptions.IsEval && !scope.HasClosures && IsLightFrameCandidate()) {
+                !gen.CompilerOptions.IsEval && !scope.HasClosures && IsLightFrameCandidate() &&
+                !(LightStraightLiteralEnabled && EvaluatesLiteralOnEveryCall())) {
                 light = TransformLightFrame(gen, scope, scopeVariable, selfParameter, blockParameter, declaringScope, declaringModule,
                     visiblePrameterCountAndSignatureFlags, parkSlot, ref statements);
             }
@@ -312,7 +317,9 @@ namespace IronRuby.Compiler.Ast {
                 string why = !(allowLightFrame && LightFramesEnabled) ? "not allowed" :
                     definitionRefinements != null ? "refinements" : gen.Profiler != null ? "profiler" : gen.TraceEnabled ? "trace" :
                     gen.CompilerOptions.IsEval ? "eval" : scope.HasClosures ? "defines a closure (block literal)" :
-                    WhyNotLightFrameCandidate() ?? "body needs its scope after the rewrite";
+                    WhyNotLightFrameCandidate() ??
+                    (LightStraightLiteralEnabled && EvaluatesLiteralOnEveryCall() ? "literal evaluated on every call" :
+                    "body needs its scope after the rewrite");
                 if (LightFramesWhy) {
                     Console.Error.WriteLine("[light] why not: {0} ({1}:{2}): {3}", _name, gen.SourcePath, Location.Start.Line, why);
                 }
@@ -340,7 +347,7 @@ namespace IronRuby.Compiler.Ast {
                 Ast.Return(gen.ReturnLabel, Methods.GetMethodUnwinderReturnValue.OpCall(unwinder))
             ).Finally(  
                 // leave frame:
-                (light != null) ? Methods.LeaveLightMethodFrame.OpCall(light.Rfc, scopeVariable) : Methods.LeaveMethodFrame.OpCall(scopeVariable),
+                (light != null) ? LeaveLightFrame(light, scopeVariable) : Methods.LeaveMethodFrame.OpCall(scopeVariable),
                 Ast.Empty(),
                 profileEnd
             );
@@ -482,16 +489,31 @@ namespace IronRuby.Compiler.Ast {
         // cost: a method that calls one with a literal gets no parking slot, and a method of the same name of a program's own
         // class is merely not parked.
         private static readonly System.Collections.Generic.HashSet<string> NeverParkedIterators = new System.Collections.Generic.HashSet<string> {
-            "new", "upto", "downto", "step", "any?", "all?", "none?", "one?", "count", "delete_if", "keep_if", "each_cons", "each_slice",
-            "each_with_index", "each_with_object", "fill", "filter_map", "find", "detect", "find_index", "group_by", "index", "inject",
+            "new", "upto", "downto", "step", "one?", "count", "delete_if", "keep_if", "each_cons", "each_slice",
+            "each_with_index", "each_with_object", "fill", "filter_map", "group_by", "inject",
             "reduce", "max_by", "min_by", "partition", "reject", "reverse_each", "sort", "sort_by", "take_while", "drop_while",
             "uniq", "zip", "each_key", "each_value", "each_char", "each_byte", "each_line", "define_method", "lambda", "proc",
             "instance_eval", "instance_exec", "class_eval", "module_eval", "class_exec", "module_exec", "fetch", "tally_by",
         };
 
+        // Array#find, #detect, #find_index, #index, #any?, #all? and #none? only yield ([BlockNotKept]); IR_PARKED_FIND=0 counts
+        // them never parked again, as they were while an Array's find and any? were Enumerable's. (Integer#upto only yields too,
+        // but parking a method around it cost more instructions than the bytes it saved: Util/perf/LEDGER.md, gap 13,
+        // perf/iter2. #downto is parked since perf/permute, whose deeper slots serve a recursion's levels: below.)
+        private static readonly bool ParkedFindEnabled = Environment.GetEnvironmentVariable("IR_PARKED_FIND") != "0";
+
         internal static bool IsNeverParkedIterator(string/*!*/ name) {
-            return NeverParkedIterators.Contains(name);
+            // Integer#downto only yields ([BlockNotKept], as #times): a method that calls it with a literal (Permute's recursive
+            // `permute') may park its scope. IR_PARK_DOWNTO=0 counts it among the iterators above, as before.
+            if (name == "downto" && ParkDownTo) {
+                return false;
+            }
+            return NeverParkedIterators.Contains(name) ||
+                !ParkedFindEnabled && (name == "find" || name == "detect" || name == "find_index" || name == "index" ||
+                    name == "any?" || name == "all?" || name == "none?");
         }
+
+        private static readonly bool ParkDownTo = Environment.GetEnvironmentVariable("IR_PARK_DOWNTO") != "0";
 
         /// <summary>
         /// IR_LIGHT_BLOCK_GIVEN=0 makes `block_given?' in a light-frame method the call it was before: the frame makes its
@@ -509,6 +531,18 @@ namespace IronRuby.Compiler.Ast {
         /// (see IsScopeFree and LightFrameRewriter.LightScopeCall).
         /// </summary>
         internal static readonly bool LightBlockPassEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_BLOCK_PASS") != "0";
+
+        /// <summary>
+        /// IR_LIGHT_LITERAL_CALLS=0 sends every call with a block in a light frame whose body has literal blocks through the full
+        /// site with the scope made on demand, as before round thirty-seven (see NarrowLiterals, LightFrameRewriter.LiteralCalls).
+        /// </summary>
+        internal static readonly bool LightLiteralCallsEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_LITERAL_CALLS") != "0";
+
+        /// <summary>
+        /// IR_LIGHT_STRAIGHT_LITERAL=0 lets a body that evaluates a literal block on every call run in a light frame, as before round
+        /// thirty-seven's perf/literalcode (see EvaluatesLiteralOnEveryCall).
+        /// </summary>
+        internal static readonly bool LightStraightLiteralEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_STRAIGHT_LITERAL") != "0";
 
         /// <summary>
         /// IR_LIGHT_SPLAT=0 keeps every method that splats a value (`inner(*args)', `[*a]', `yield(*a)') out of light frames
@@ -554,6 +588,13 @@ namespace IronRuby.Compiler.Ast {
         private static readonly bool LightRegexAll = Environment.GetEnvironmentVariable("IR_LIGHT_REGEX") == "all";
 
         /// <summary>
+        /// IR_LIGHT_GLOBALS=0 keeps every method that reads or writes a global variable out of light frames. Otherwise `$x',
+        /// `$x = v' and `defined?($x)' are scope-free for every name but `$~' and `$_', which are the frame's own (see
+        /// IsLightGlobal and LightFrameRewriter.VisitGlobalVariableCall).
+        /// </summary>
+        internal static readonly bool LightGlobalsEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_GLOBALS") != "0";
+
+        /// <summary>
         /// IR_LIGHT_BREAK=0 keeps every method with a `break', `next' or `redo' in a `while'/`until' loop of its body out of
         /// light frames (see IsScopeFree).
         /// </summary>
@@ -583,6 +624,37 @@ namespace IronRuby.Compiler.Ast {
         /// </summary>
         internal static readonly bool LightRescueEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_RESCUE") != "0";
 
+        /// <summary>
+        /// IR_LIGHT_LEXICAL=0 keeps every method with a class variable (`@@x', `@@x = v', `defined?(@@x)'), a `defined?' of a
+        /// constant (`defined?(A)', `defined?(A::B)', `defined?(x::A)') or a constant qualified by an expression
+        /// (`self.class::A') out of light frames (see IsScopeFree and LightFrameRewriter.ScopeOperandIndex).
+        /// </summary>
+        internal static readonly bool LightLexicalEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_LEXICAL") != "0";
+
+        /// <summary>
+        /// IR_LIGHT_KEYWORD_REST=0 keeps every method with keyword parameters beside a rest or post parameter
+        /// (`def warn(*msgs, uplevel: nil)', `def m(a, *r, z, k: 1)') out of light frames (see KeywordsWithSplatLowering).
+        /// </summary>
+        internal static readonly bool LightKeywordRestEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_KEYWORD_REST") != "0";
+
+        /// <summary>
+        /// IR_LIGHT_KEYWORD_SPLAT=0 makes a light-frame candidate that passes a hash on as keywords (`inner(*args, **opts)',
+        /// a parameterless `super' with a `**rest') make its scope, as before (see LightFrameRewriter.ScopeOperandIndex).
+        /// </summary>
+        internal static readonly bool LightKeywordSplatEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_KEYWORD_SPLAT") != "0";
+
+        /// <summary>
+        /// IR_LIGHT_LAMBDA=0 keeps every method with a lambda literal (`->(x) { }') out of light frames (see IsScopeFree).
+        /// </summary>
+        internal static readonly bool LightLambdaEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_LAMBDA") != "0";
+
+        /// <summary>
+        /// IR_LIGHT_MEMBER_OPASSIGN=0 keeps a method with `recv.m op= v' (`o.x += 1', `o.x ||= v', `self.x &&= v'; a
+        /// MemberAssignmentExpression) out of light frames, as it was: it is a read of m, the operator and a write of m=, three
+        /// calls like those of `o.x = o.x + 1', which a light frame takes, and a hidden CLR variable for the receiver.
+        /// </summary>
+        internal static readonly bool LightMemberOpAssignEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_MEMBER_OPASSIGN") != "0";
+
         // The built-in methods that store the caller's $~ when given a Regexp, and so take the caller's scope: a light frame
         // that calls one makes its scope on the call (RubyOps.LightScopeRequired) and calls again, which costs more than the
         // scope made at entry (gap 16 of Util/perf/LEDGER.md). A name only says which method is likely, not which is called,
@@ -591,6 +663,151 @@ namespace IronRuby.Compiler.Ast {
             "=~", "!~", "===", "match", "gsub", "gsub!", "sub", "sub!", "scan", "split", "index", "rindex", "byteindex",
             "byterindex", "[]", "[]=", "slice", "slice!", "start_with?", "partition", "rpartition", "grep", "grep_v",
         };
+
+        /// <summary>
+        /// IR_LIGHT_MATCH_SINK=0 keeps a method whose regex literal goes to a method that stores $~ out of light frames, as before
+        /// (see IsMatchSink).
+        /// </summary>
+        internal static readonly bool LightMatchSinkEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_MATCH_SINK") != "0";
+
+        // The names of RegexScopeMethods that String, Symbol and Regexp define (RubyCallAction.IsMatchSinkMethod): a light site
+        // of one in a method that is a match sink stores $~ in the frame's sink (RubyCallFlags.HasMatchSink).
+        private static readonly HashSet<string>/*!*/ MatchSinkMethods = new HashSet<string> {
+            "=~", "===", "match", "gsub", "gsub!", "sub", "sub!", "scan", "split", "index", "rindex", "byteindex",
+            "byterindex", "[]", "[]=", "slice", "slice!", "start_with?", "partition", "rpartition",
+        };
+
+        // Set while the body of a method that is a match sink is checked (IsBodyScopeFree): a regex literal given to one of
+        // MatchSinkMethods, or in a when clause, does not then keep it out of light frames.
+        [ThreadStatic]
+        private static bool t_matchSink;
+
+        // The names of the methods through which a frame's $~ is read other than by `$~', `$1'... and Regexp.last_match: a
+        // binding or a string eval in the frame, a call made by name (send, method), and a TracePoint the frame enables itself.
+        private static readonly HashSet<string>/*!*/ MatchObserverMethods = new HashSet<string> {
+            "binding", "eval", "instance_eval", "class_eval", "module_eval", "send", "__send__", "public_send", "method",
+            "public_method", "singleton_method", "last_match", "enable", "set_trace_func", "trace",
+        };
+
+        // The globals a match sink may read or write: none of them is the frame's $~ or an alias of it.
+        private static readonly HashSet<string>/*!*/ MatchSinkGlobals = new HashSet<string> {
+            "stdout", "stderr", "stdin", "VERBOSE", "DEBUG", "0", "PROGRAM_NAME", "LOAD_PATH", "LOADED_FEATURES", ":", "\"",
+            ";", ",", "/", "\\", "!", "@", "$", "*", "FILENAME", "-w", "-v", "-d", "-0", "-F", "-i", "-l", "-p", "-a", "-I",
+        };
+
+        /// <summary>
+        /// Whether nothing reads the $~ of a frame of the method (CRuby: $~ is frame-local, and a block's is its method's): no
+        /// `$~', `$&', `$1', Regexp.last_match or other reference to it, no block or lambda (whose binding a callee may be given),
+        /// no binding, string eval or call made by name (MatchObserverMethods), no global but the runtime's own
+        /// (MatchSinkGlobals: `alias $m $~' makes `$m' the frame's $~). Such a method's light frame lets the String, Symbol and
+        /// Regexp methods it calls store $~ in a sink of the frame's own, a scope that holds nothing else, taken from the thread's
+        /// free ones at the first such call and given back as the frame returns (RubyCallFlags.HasMatchSink, RubyOps.TakeMatchSink),
+        /// where the frame would otherwise make its scope for them on every call and call them again (gap 16 of
+        /// Util/perf/LEDGER.md). A scope the frame makes later gets that $~, for a TracePoint's binding; $~ after the method
+        /// returns is its caller's, as in CRuby.
+        /// Only a method with a regex literal: the sink is what lets one be a light frame at all (without it a regex literal given to
+        /// a $~ method keeps the method out), while every method without one was a light frame before it. Made a sink too, every
+        /// light call it made by one of MatchSinkMethods' names - an Array's `[]' and `[]=', a Range's `===' as much as a String's -
+        /// took the sink and gave it back on return (a thread static, a pool slot stored and cleared) and lost the precompiled light
+        /// call (RubyCallAction): AWFY Towers 4.4% more instructions, Json 1.6% (Util/perf/LEDGER.md, perf/towersink).
+        /// </summary>
+        private bool IsMatchSink() {
+            if (!LightMatchSinkEnabled || !LightRegexEnabled) {
+                return false;
+            }
+            var finder = new MatchObserverFinder();
+            foreach (var optional in _parameters.Optional) {
+                optional.Walk(finder);
+            }
+            Body.Walk(finder);
+            return !finder.Found && finder.HasRegex;
+        }
+
+        private sealed class MatchObserverFinder : Walker {
+            internal bool Found;
+            // A regex literal in the body: only such a method is made a sink (IsMatchSink)
+            internal bool HasRegex;
+
+            public override bool Enter(RegularExpression/*!*/ node) { HasRegex = true; return true; }
+            // the right side too, which Walker.Walk(ParallelAssignmentExpression) leaves out: `a, b = s.match(/x/)...' has a regex
+            // literal there, and a read of $~ may be there as well
+            public override bool Enter(ParallelAssignmentExpression/*!*/ node) {
+                foreach (var value in node.Right) {
+                    if (Found) { break; }
+                    value.Walk(this);
+                }
+                return !Found;
+            }
+
+            public override bool Enter(RegexMatchReference/*!*/ node) { Found = true; return false; }
+            public override bool Enter(GlobalVariable/*!*/ node) { Found |= !MatchSinkGlobals.Contains(node.Name); return !Found; }
+            public override bool Enter(BlockDefinition/*!*/ node) { Found = true; return false; }
+            public override bool Enter(LambdaDefinition/*!*/ node) { Found = true; return false; }
+            public override bool Enter(MethodDefinition/*!*/ node) { return false; }
+            public override bool Enter(MethodCall/*!*/ node) { Found |= MatchObserverMethods.Contains(node.MethodName); return !Found; }
+        }
+
+        // Set while the body of a method none of whose lambda literals is on the path every call takes is checked
+        // (IsBodyScopeFree): a lambda literal does not then keep it out of light frames.
+        [ThreadStatic]
+        private static bool t_conditionalLambdas;
+
+        /// <summary>
+        /// Whether a lambda literal of the method is made on every call that returns normally: one in a statement of the body or
+        /// its ensure clause, in a condition, the left of `&&', `||' or `||=', the value of a `case' or the body of a loop.
+        /// Not one in a branch - the body of an `if', `unless', `when' or `else', either side of `?:', the right of `&&', `||' or
+        /// `||=', a rescue clause, a block. A light frame makes its scope when the literal runs (perf/lightlambda: a method that
+        /// makes its lambda on every call took 1.03-1.04 times the instructions light, one that makes it on no call 0.84).
+        /// </summary>
+        private bool HasUnconditionalLambda() {
+            var finder = new UnconditionalLambdaFinder();
+            foreach (var optional in _parameters.Optional) {
+                optional.Walk(finder);
+            }
+            finder.WalkBody(Body);
+            return finder.Found;
+        }
+
+        private sealed class UnconditionalLambdaFinder : Walker {
+            internal bool Found;
+
+            internal void WalkStatements(Statements statements) {
+                if (statements != null) {
+                    foreach (var statement in statements) {
+                        statement.Walk(this);
+                    }
+                }
+            }
+
+            internal void WalkBody(Body/*!*/ body) {
+                WalkStatements(body.Statements);
+                WalkStatements(body.EnsureStatements);
+            }
+
+            public override bool Enter(LambdaDefinition/*!*/ node) { Found = true; return false; }
+            public override bool Enter(BlockDefinition/*!*/ node) { return false; }
+            public override bool Enter(MethodDefinition/*!*/ node) { return false; }
+            public override bool Enter(Body/*!*/ node) { WalkBody(node); return false; }
+            public override bool Enter(IfExpression/*!*/ node) { node.Condition.Walk(this); return false; }
+            public override bool Enter(UnlessExpression/*!*/ node) { node.Condition.Walk(this); return false; }
+            public override bool Enter(ConditionalExpression/*!*/ node) { node.Condition.Walk(this); return false; }
+            public override bool Enter(AndExpression/*!*/ node) { node.Left.Walk(this); return false; }
+            public override bool Enter(OrExpression/*!*/ node) { node.Left.Walk(this); return false; }
+            public override bool Enter(RescueExpression/*!*/ node) { node.GuardedExpression.Walk(this); return false; }
+            public override bool Enter(CaseExpression/*!*/ node) {
+                if (node.Value != null) {
+                    node.Value.Walk(this);
+                }
+                return false;
+            }
+            public override bool Enter(SimpleAssignmentExpression/*!*/ node) {
+                if (node.Operation == Symbols.Or || node.Operation == Symbols.And) {
+                    node.Left.Walk(this);
+                    return false;
+                }
+                return true;
+            }
+        }
 
         private static bool HasRegexLiteral(Expression target, Arguments arguments) {
             if (target is RegularExpression) {
@@ -621,6 +838,8 @@ namespace IronRuby.Compiler.Ast {
             internal MSA.Expression/*!*/ MakeScope;
             internal Func<MSA.Expression, MSA.Expression>/*!*/ MakeScopeIfTraced;
             internal MSA.Expression/*!*/ Name;
+            // The frame's sink (RubyOps.TakeMatchSink) if it is a match sink, given back as it returns.
+            internal MSA.ParameterExpression MatchSink;
 
             /// <summary>
             /// Replaces CreateMethodScope: the locals, the safe point and the call's flow-control frame, the alias
@@ -632,7 +851,14 @@ namespace IronRuby.Compiler.Ast {
                     scope.MakeLocalsStorage(),
                     Ast.Assign(Rfc, EnterMethod),
                     Ast.Assign(Callee, Methods.TakePendingCallee.OpCall(Name)),
-                    MakeScopeIfTraced(scope.LocalsTupleVariable)
+                    // the test inline, as in EnterWithRegisterLocals: a call of CreateMethodScopeIfTraced, with its nine
+                    // arguments, on every entry to find out that nothing listens (IR_LIGHT_ENTRY=0 makes the call)
+                    RubyOps.PendingCalleesCounted
+                        ? (MSA.Expression)Ast.Condition(Methods.IsMethodCallTraced.OpCall(),
+                            MakeScopeIfTraced(scope.LocalsTupleVariable),
+                            AstUtils.Constant(null, typeof(RubyMethodScope))
+                        )
+                        : MakeScopeIfTraced(scope.LocalsTupleVariable)
                 );
             }
 
@@ -672,8 +898,16 @@ namespace IronRuby.Compiler.Ast {
             /// </summary>
             internal bool NamesBlock;
 
+            // The method only passes its named block on (AstGenerator.MethodScope.PassedBlock).
+            internal bool PassesBlock;
+
+            private static readonly MethodInfo/*!*/ _EnterLightMethodPassingBlock = typeof(RubyOps).GetMethod("EnterLightMethodPassingBlock");
+
             private MSA.Expression/*!*/ EnterMethod {
-                get { return NamesBlock ? Ast.Call(_EnterLightMethodNamingBlock, _blockParameter) : Methods.EnterLightMethod.OpCall(_blockParameter); }
+                get {
+                    return PassesBlock ? Ast.Call(_EnterLightMethodPassingBlock, _blockParameter) :
+                        NamesBlock ? Ast.Call(_EnterLightMethodNamingBlock, _blockParameter) : Methods.EnterLightMethod.OpCall(_blockParameter);
+                }
             }
 
             private MSA.Expression/*!*/ StackCheck {
@@ -698,8 +932,10 @@ namespace IronRuby.Compiler.Ast {
         /// call's keyword hash, and a prologue at the head of the body that checks it and binds each keyword to its local, the
         /// defaults evaluated there in order (PrismAstBridge.LowerKeywords): locals, calls and runtime helpers that take no
         /// scope, so the body is scope-free if its statements are. The hash a call that passes no keywords gets is the
-        /// runtime's (LightFrameRewriter.ScopeOperandIndex). Not taken: keywords beside a rest or post parameter, which the
-        /// general lowering binds out of one splat by hand (KeywordsWithSplatLowering).
+        /// runtime's (LightFrameRewriter.ScopeOperandIndex). Keywords beside a rest or post parameter too (IR_LIGHT_KEYWORD_REST):
+        /// the general lowering binds them out of one splat by hand (KeywordsWithSplatLowering), with helpers that take no
+        /// scope but PopKeywordArguments, which reads the runtime's (ScopeOperandIndex). Not taken: such a signature whose
+        /// positionals a parameterless `super' cannot read back by name, which keeps a copy of the splat (SuperSplat).
         /// A body with rescue, else or ensure clauses, in the method's body or in a `begin', or with a rescue modifier or a
         /// `retry', is one if its statements and clauses are (AreClausesScopeFree): $! is the runtime's, so the path that raises
         /// nothing saves and restores it without a scope, and the path that catches an exception makes the scope on demand where
@@ -711,7 +947,7 @@ namespace IronRuby.Compiler.Ast {
                 _parameters.LeadingMandatoryCount != _parameters.Mandatory.Length) {
                 return false;
             }
-            if (HasKeywordParameters && (!LightKeywordsEnabled || KeywordsWithSplatLowering)) {
+            if (HasKeywordParameters && (!LightKeywordsEnabled || KeywordsWithSplatLowering && !LightKeywordRestEnabled)) {
                 return false;
             }
             foreach (var parameter in _parameters.Mandatory) {
@@ -723,7 +959,7 @@ namespace IronRuby.Compiler.Ast {
             if (body == null || HasHandling(body) && !LightRescueEnabled) {
                 return false;
             }
-            if (IsLargeWithMultipleAssignment() || HasScopeReadingSuper()) {
+            if (IsLargeWithMultipleAssignment() || IsLargeWithGlobal() || HasScopeReadingSuper()) {
                 return false;
             }
             return IsBodyScopeFree(false) || LightBlocksEnabled && IsBodyScopeFree(true);
@@ -737,7 +973,15 @@ namespace IronRuby.Compiler.Ast {
 
         // The body's statements and its rescue, else and ensure clauses are scope-free (blockLiterals: with literal blocks).
         private bool IsBodyScopeFree(bool blockLiterals) {
-            return FirstNotScopeFree(blockLiterals) == null && AreClausesScopeFree(Body, blockLiterals, null);
+            bool saved = t_matchSink, savedLambdas = t_conditionalLambdas;
+            t_matchSink = !blockLiterals && IsMatchSink();
+            t_conditionalLambdas = blockLiterals && LightLambdaEnabled && !HasUnconditionalLambda();
+            try {
+                return FirstNotScopeFree(blockLiterals) == null && AreClausesScopeFree(Body, blockLiterals, null);
+            } finally {
+                t_matchSink = saved;
+                t_conditionalLambdas = savedLambdas;
+            }
         }
 
         // The most calls a body with a multiple assignment may make and still be a light frame. A light frame's lambda grows
@@ -757,6 +1001,18 @@ namespace IronRuby.Compiler.Ast {
             }
             var counter = WalkCalls();
             return counter.HasMultipleAssignment && counter.Calls > MaxMultipleAssignmentCalls;
+        }
+
+        // A body that reads or writes a global and makes more than MaxMultipleAssignmentCalls calls keeps its scope, for the
+        // reason above: such bodies were all kept out of light frames until globals were let in, and the one measured lost as
+        // one - the prelude's String#__ir_split_lines__ (`$/' and some forty calls), whose light lambda was 17,890 bytes of IL
+        // against 7,652 with its scope, made `"a\nb\n".lines' 1.10 times slower (six alternating rounds, spread 4-6%).
+        private bool IsLargeWithGlobal() {
+            if (!LightGlobalsEnabled) {
+                return false;
+            }
+            var counter = WalkCalls();
+            return counter.HasGlobal && counter.Calls > MaxMultipleAssignmentCalls;
         }
 
         // The names of the library methods of Kernel, BasicObject, Module, Enumerable, String, Symbol and Regexp that read their
@@ -809,6 +1065,9 @@ namespace IronRuby.Compiler.Ast {
             internal int Calls;
             internal bool HasMultipleAssignment;
             internal bool HasSuperCall;
+            internal bool HasGlobal;
+
+            public override bool Enter(GlobalVariable/*!*/ node) { HasGlobal = true; return true; }
 
             // the walker visits only the left side of a multiple assignment: the calls of the right side count too
             public override bool Enter(ParallelAssignmentExpression/*!*/ node) {
@@ -877,26 +1136,36 @@ namespace IronRuby.Compiler.Ast {
             if (HasKeywordParameters && !LightKeywordsEnabled) {
                 return "keyword parameters (IR_LIGHT_KEYWORDS=0)";
             }
-            if (HasKeywordParameters && KeywordsWithSplatLowering) {
-                return "keyword parameters with a rest or post parameter";
+            if (HasKeywordParameters && KeywordsWithSplatLowering && !LightKeywordRestEnabled) {
+                return "keyword parameters with a rest or post parameter (IR_LIGHT_KEYWORD_REST=0)";
             }
             var body = Body;
             if (body == null || HasHandling(body) && !LightRescueEnabled) {
                 return "rescue, else or ensure (IR_LIGHT_RESCUE=0)";
             }
-            if (!IsBodyScopeFree(false)) {
-                var statement = FirstNotScopeFree(LightBlocksEnabled);
-                if (statement != null) {
-                    return String.Format("{0} at line {1}: {2}", statement.GetType().Name, statement.Location.Start.Line,
-                        WhyNotScopeFree(statement, LightBlocksEnabled));
+            // (with the lambda literals IsBodyScopeFree would let in)
+            bool savedLambdas = t_conditionalLambdas;
+            t_conditionalLambdas = LightBlocksEnabled && LightLambdaEnabled && !HasUnconditionalLambda();
+            try {
+                if (!IsBodyScopeFree(false)) {
+                    var statement = FirstNotScopeFree(LightBlocksEnabled);
+                    if (statement != null) {
+                        return String.Format("{0} at line {1}: {2}", statement.GetType().Name, statement.Location.Start.Line,
+                            WhyNotScopeFree(statement, LightBlocksEnabled));
+                    }
+                    var why = new StrongBox<string>();
+                    if (!AreClausesScopeFree(body, LightBlocksEnabled, why)) {
+                        return "rescue, else or ensure clause: " + why.Value;
+                    }
                 }
-                var why = new StrongBox<string>();
-                if (!AreClausesScopeFree(body, LightBlocksEnabled, why)) {
-                    return "rescue, else or ensure clause: " + why.Value;
-                }
+            } finally {
+                t_conditionalLambdas = savedLambdas;
             }
             if (IsLargeWithMultipleAssignment()) {
                 return "multiple assignment in a body of more than " + MaxMultipleAssignmentCalls + " calls";
+            }
+            if (IsLargeWithGlobal()) {
+                return "global variable in a body of more than " + MaxMultipleAssignmentCalls + " calls";
             }
             if (HasScopeReadingSuper()) {
                 return "super in " + _name + " (the library method reads its caller's scope)";
@@ -919,9 +1188,137 @@ namespace IronRuby.Compiler.Ast {
             return yieldCall != null && yieldCall.Arguments == null && yieldCall.Block == null;
         }
 
+        /// <summary>
+        /// A statement of the body evaluates a literal block, and no statement before it can return: every call that returns
+        /// normally makes the literal's Proc, and with it the scope. Such a body runs faster with its scope made at entry (taken
+        /// parked) than in a light frame that makes it on demand from the literal: `def e1(a); a.each { |x| }; 1; end' 139 ns
+        /// against 116 a call, `each { |x| s += x }', map, times, `nb { }' 8-19% (perf/literalcode). The light frame stays for
+        /// a body whose literal is behind a return or a condition (`return nb(&P) if a; nb { }'), where it saves the scope.
+        /// </summary>
+        private bool EvaluatesLiteralOnEveryCall() {
+            var statements = (Body != null) ? Body.Statements : null;
+            if (statements == null) {
+                return false;
+            }
+            foreach (var statement in statements) {
+                if (EvaluatesLiteral(statement)) {
+                    return true;
+                }
+                var returns = new ReturnFinder();
+                statement.Walk(returns);
+                if (returns.Found) {
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        // Whether evaluating the expression evaluates a literal block whatever its values: a call with one, or such a call as the
+        // receiver or an argument of a call, or the right-hand side of an assignment that always evaluates it.
+        private static bool EvaluatesLiteral(Expression expression) {
+            switch (expression) {
+                case MethodCall call:
+                    if (call.Block is BlockDefinition) {
+                        return true;
+                    }
+                    if (call.Target != null && EvaluatesLiteral(call.Target)) {
+                        return true;
+                    }
+                    if (call.Arguments != null) {
+                        foreach (var argument in call.Arguments.Expressions) {
+                            if (EvaluatesLiteral(argument)) {
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                case SimpleAssignmentExpression assignment:
+                    return assignment.Operation != Symbols.And && assignment.Operation != Symbols.Or &&
+                        EvaluatesLiteral(assignment.Right);
+                default:
+                    return false;
+            }
+        }
+
+        private sealed class ReturnFinder : Walker {
+            internal bool Found;
+            public override bool Enter(ReturnStatement/*!*/ node) { Found = true; return false; }
+            // (the walker does not visit a call's block, where a return would leave the method too)
+            public override bool Enter(MethodCall/*!*/ node) {
+                if (node.Block is BlockDefinition) { node.Block.Walk(this); }
+                return true;
+            }
+        }
+
         // Some statement of a light-frame candidate is scope-free only with its literal blocks (see LightFrameRewriter.BlockLiterals).
         private bool HasLightBlockLiteral() {
             return !IsBodyScopeFree(false);
+        }
+
+        /// <summary>
+        /// Every literal block of the body is of the narrow shape (Docs/light-frame-literal-blocks.md): it reads and writes no
+        /// local of an enclosing scope, has no return, yield, super, nested literal or lambda, and calls none of the Kernel
+        /// methods that reach for the frame (binding, eval, local_variables, __method__, __callee__, block_given?, iterator?).
+        /// Its Proc is still made over the frame's scope, made on demand, so a callee that keeps it, a binding taken through
+        /// send and a TracePoint find the method's scope as before; what the shape keeps out is a literal whose own code would
+        /// reach the frame through the scope its call no longer makes.
+        /// </summary>
+        private bool HasOnlyNarrowLiterals() {
+            var checker = new NarrowLiteralChecker();
+            checker.Walk(Body);
+            return checker.Literals > 0 && !checker.Wide;
+        }
+
+        private sealed class NarrowLiteralChecker : Walker {
+            internal bool Wide;
+            internal int Literals;
+            private int _inBlock;
+            private int _blockDepth;
+
+            private static readonly System.Collections.Generic.HashSet<string> FrameMethods = new System.Collections.Generic.HashSet<string> {
+                "binding", "eval", "local_variables", "__method__", "__callee__", "block_given?", "iterator?",
+            };
+
+            public override bool Enter(BlockDefinition/*!*/ node) {
+                Literals++;
+                if (_inBlock > 0) {
+                    Wide = true;
+                    return false;
+                }
+                _inBlock++;
+                _blockDepth = node.DefinedScope.Depth;
+                return true;
+            }
+
+            public override void Exit(BlockDefinition/*!*/ node) {
+                _inBlock--;
+            }
+
+            public override bool Enter(LambdaDefinition/*!*/ node) { Wide = true; return false; }
+            public override bool Enter(MethodDefinition/*!*/ node) { Wide = true; return false; }
+            public override bool Enter(ClassDefinition/*!*/ node) { Wide = true; return false; }
+            public override bool Enter(ModuleDefinition/*!*/ node) { Wide = true; return false; }
+            public override bool Enter(SingletonDefinition/*!*/ node) { Wide = true; return false; }
+
+            public override bool Enter(LocalVariable/*!*/ node) {
+                if (_inBlock > 0 && node.DefinitionLexicalDepth < _blockDepth) { Wide = true; }
+                return true;
+            }
+
+            public override bool Enter(ReturnStatement/*!*/ node) { if (_inBlock > 0) { Wide = true; } return true; }
+            public override bool Enter(YieldCall/*!*/ node) { if (_inBlock > 0) { Wide = true; } return true; }
+            // (the walker does not visit a call's block: Walker.Walk(MethodCall) leaves it to whoever asks)
+            public override bool Enter(SuperCall/*!*/ node) {
+                if (_inBlock > 0) { Wide = true; }
+                if (node.Block != null) { node.Block.Walk(this); }
+                return true;
+            }
+
+            public override bool Enter(MethodCall/*!*/ node) {
+                if (_inBlock > 0 && node.Target == null && FrameMethods.Contains(node.MethodName)) { Wide = true; }
+                if (node.Block != null) { node.Block.Walk(this); }
+                return true;
+            }
         }
 
         // Declares keyword parameters, a `**rest' or `**nil'. Not `...', whose signature says `**' but whose lowering is a
@@ -936,7 +1333,7 @@ namespace IronRuby.Compiler.Ast {
         }
 
         // Keywords beside a rest or post parameter: the general lowering takes every argument in one splat and binds the
-        // positionals out of it by hand (PrismAstBridge.LowerGeneralParameters), with helpers IsScopeFree does not take.
+        // positionals out of it by hand (PrismAstBridge.LowerGeneralParameters), with SplatParameterRead (see IsScopeFree).
         private bool KeywordsWithSplatLowering {
             get { return _parameters.Unsplat != null || _parameters.LeadingMandatoryCount != _parameters.Mandatory.Length; }
         }
@@ -973,7 +1370,15 @@ namespace IronRuby.Compiler.Ast {
         // A statement of a block's body (BlockDefinition.IsLightCallBody): not one with exception handling, which the rewriter
         // takes only in a method's frame (LightFrameRewriter.Handling).
         internal static bool IsScopeFree(Expression/*!*/ node) {
-            return IsScopeFree(node, false, null) && !HandlingFinder.Has(node);
+            bool saved = t_matchSink, savedLambdas = t_conditionalLambdas;
+            t_matchSink = false;
+            t_conditionalLambdas = false;
+            try {
+                return IsScopeFree(node, false, null) && !HandlingFinder.Has(node);
+            } finally {
+                t_matchSink = saved;
+                t_conditionalLambdas = savedLambdas;
+            }
         }
 
         // Finds a `begin' with rescue, else or ensure, a rescue modifier or a `retry' in a node, outside its blocks and definitions.
@@ -1050,6 +1455,46 @@ namespace IronRuby.Compiler.Ast {
             if (isDefined != null && isDefined.Expression is InstanceVariable) {
                 return true;
             }
+            // `$stdout', `$VERBOSE', `defined?($x)': the runtime's, read through the declaring scope (IsLightGlobal);
+            // RubyOps.IsDefinedGlobalVariable reads only the runtime from its scope, for any name
+            var global = node as GlobalVariable;
+            if (global != null) {
+                return IsLightGlobal(global) || why != null && Refuse(why, LightGlobalsEnabled ?
+                    "GlobalVariable " + global.FullName + " (the frame's own)" : "GlobalVariable (IR_LIGHT_GLOBALS=0)");
+            }
+            if (isDefined != null && isDefined.Expression is GlobalVariable && LightGlobalsEnabled) {
+                return true;
+            }
+            // `@@x', `@@x = v', `defined?(@@x)', `defined?(A)', `defined?(A::B)', `defined?(x::A)', `x::A' (IR_LIGHT_LEXICAL):
+            // their helpers (RubyOps.GetClassVariable, IsDefinedClassVariable, IsDefinedUnqualifiedConstant,
+            // GetExpressionQualifiedConstant...) read the runtime, the global scope and the lexical chain from the scope. A method
+            // scope has no module (Module is null) and is no instance_eval scope, so the walks of RubyScope.GetInnerMostModule
+            // and TryResolveConstantNoLock pass over it to its parent, the declaring scope, which the rewriter hands them
+            // (LightFrameRewriter.ScopeOperandIndex). `defined?(x::A)' evaluates x in a try that answers nil for any exception.
+            if (LightLexicalEnabled) {
+                if (node is ClassVariable || isDefined != null && isDefined.Expression is ClassVariable) {
+                    return true;
+                }
+                var lexicalConstant = (isDefined != null) ? isDefined.Expression as ConstantVariable : node as ConstantVariable;
+                if (lexicalConstant != null) {
+                    return IsScopeFreeQualifier(lexicalConstant, blockLiterals, why);
+                }
+                var lexicalAssignment = node as SimpleAssignmentExpression;
+                if (lexicalAssignment != null && lexicalAssignment.Left is ClassVariable) {
+                    // `@@x += 1' is a call of + between a read and a write
+                    return IsScopeFree(lexicalAssignment.Right, blockLiterals, why) &&
+                        (lexicalAssignment.Operation == null || LightCallsEnabled || Refuse(why, "operator assignment (IR_LIGHT_CALLS=0)"));
+                }
+            } else if (why != null) {
+                var lexicalAssignment = node as SimpleAssignmentExpression;
+                var lexical = (isDefined != null) ? isDefined.Expression :
+                    (lexicalAssignment != null && lexicalAssignment.Left is ClassVariable) ? lexicalAssignment.Left : node;
+                if (lexical is ClassVariable || lexical is ConstantVariable && (isDefined != null || !IsCachedConstant((ConstantVariable)lexical))) {
+                    return Refuse(why, (isDefined != null ? "IsDefinedExpression of " : lexical != node ? "assignment to " : "") +
+                        lexical.GetType().Name + (isDefined == null && lexical is ConstantVariable ? " with an expression qualifier" : "") +
+                        " (IR_LIGHT_LEXICAL=0)");
+                }
+            }
             var constant = node as ConstantVariable;
             if (constant != null) {
                 return IsCachedConstant(constant) || Refuse(why, "ConstantVariable with an expression qualifier");
@@ -1060,7 +1505,8 @@ namespace IronRuby.Compiler.Ast {
                 if (!IsScopeFree(assignment.Right, blockLiterals, why)) {
                     return false;
                 }
-                if (assignment.Left is LocalVariable || assignment.Left is InstanceVariable) {
+                if (assignment.Left is LocalVariable || assignment.Left is InstanceVariable ||
+                    assignment.Left is GlobalVariable && IsLightGlobal((GlobalVariable)assignment.Left)) {
                     return assignment.Operation == null || LightCallsEnabled || Refuse(why, "operator assignment (IR_LIGHT_CALLS=0)");
                 }
                 // `o.x = v', `a[i] = v' (and their op-assigns): calls of x= and []=
@@ -1077,11 +1523,22 @@ namespace IronRuby.Compiler.Ast {
                     return why != null && Refuse(why, item == null ? "assignment to " + assignment.Left.GetType().Name :
                         LightCallsEnabled ? "assignment to an element with a block" : "assignment to an element (IR_LIGHT_CALLS=0)");
                 }
-                // `s[/x/] = v' is String#[]=, which stores $~ (RegexScopeMethods)
-                if (!LightRegexAll && HasRegexLiteral(null, item.Arguments)) {
+                // `s[/x/] = v' is String#[]=, which stores $~ (RegexScopeMethods), in no frame in a match sink (IsMatchSink)
+                if (!LightRegexAll && !t_matchSink && HasRegexLiteral(null, item.Arguments)) {
                     return why != null && Refuse(why, "RegularExpression passed to []= (it sets $~)");
                 }
                 return IsScopeFree(item.Array, blockLiterals, why) && AreScopeFree(item.Arguments, blockLiterals, why);
+            }
+            // `o.x op= v' (MemberAssignmentExpression.TransformReadCore): the call of x on the receiver, kept in a hidden variable
+            // of the lambda, the operator's call (or `||'/`&&') and the call of x= - sites like those of `o.x = o.x + 1', with
+            // nothing that takes the frame's scope. `o&.x op= v' is a nil test around one (PrismAstBridge.MemberOpAssign).
+            var memberAssignment = node as MemberAssignmentExpression;
+            if (memberAssignment != null) {
+                if (!LightCallsEnabled || !LightMemberOpAssignEnabled) {
+                    return Refuse(why, LightCallsEnabled ? "MemberAssignmentExpression (IR_LIGHT_MEMBER_OPASSIGN=0)" :
+                        "MemberAssignmentExpression (IR_LIGHT_CALLS=0)");
+                }
+                return IsScopeFree(memberAssignment.LeftTarget, blockLiterals, why) && IsScopeFree(memberAssignment.Right, blockLiterals, why);
             }
             // a String literal is a constant, or a copy of one; a Symbol literal is a constant
             if (node is StringLiteral) {
@@ -1093,6 +1550,15 @@ namespace IronRuby.Compiler.Ast {
             if (keywordRead != null) {
                 return IsScopeFree(keywordRead.Keywords, blockLiterals, why) &&
                     (keywordRead.DefaultValue == null || IsScopeFree(keywordRead.DefaultValue, blockLiterals, why));
+            }
+            // the general lowering's reads of the one splat (PrismAstBridge.LowerGeneralParameters, IR_LIGHT_KEYWORD_REST): one
+            // runtime call each on the hidden local, which takes no scope but PopKeywordArguments, which reads the runtime's
+            // equality comparer for the empty hash of a call without keywords (LightFrameRewriter.ScopeOperandIndex); an optional
+            // parameter's default is evaluated in place when the splat has no argument left for it
+            var splatRead = node as SplatParameterRead;
+            if (splatRead != null && LightKeywordRestEnabled) {
+                return IsScopeFree(splatRead.Arguments, blockLiterals, why) &&
+                    (splatRead.DefaultValue == null || IsScopeFree(splatRead.DefaultValue, blockLiterals, why));
             }
             var keywordTest = node as KeywordArgumentsTest;
             if (keywordTest != null) {
@@ -1125,10 +1591,12 @@ namespace IronRuby.Compiler.Ast {
                 // Range#initialize checks the stack before the <=> it calls for bounds that are not two Integers. Not in a body
                 // with literal blocks: its light frame makes the scope before the Proc all the same, and SOM's
                 // `def each; (@first..(@last - 1)).each { |i| yield @s[i] }; end' was 5-7% slower per call as one than with
-                // the scope made on entry (`(a..b)' kept such a body out of light frames until then).
+                // the scope made on entry (`(a..b)' kept such a body out of light frames until then). Unless the block such a
+                // light frame is given stays reusable when its scope is parked (Proc.HeldFlag): a method with a scope converts
+                // its block for good, so its caller, Havlak's `contains' and `find_set', could not park its own scope and Proc.
                 var range = node as RangeExpression;
                 if (range != null) {
-                    if (blockLiterals) {
+                    if (blockLiterals && !IronRuby.Builtins.Proc.ScopeHeldBlocksEnabled) {
                         return Refuse(why, "RangeExpression in a body with literal blocks");
                     }
                     return IsScopeFree(range.Begin, false, why) && IsScopeFree(range.End, false, why);
@@ -1175,6 +1643,20 @@ namespace IronRuby.Compiler.Ast {
                     }
                     return true;
                 }
+                // `->(x) { }': a literal block made into a lambda (BlockDefinition.Transform), as `f { }' makes a Proc of one - over the
+                // scope, made on demand when the literal runs (blockLiterals, TransformLightFrame). Its `return' and `break' are the
+                // lambda's own (a LambdaUnwinder its frame catches), not this frame's. Only one the method makes on some calls and
+                // not others (HasUnconditionalLambda): one made on every call makes the scope on every call, later and dearer.
+                var lambda = node as LambdaDefinition;
+                if (lambda != null) {
+                    if (!LightLambdaEnabled) {
+                        return Refuse(why, "LambdaDefinition (IR_LIGHT_LAMBDA=0)");
+                    }
+                    if (!t_conditionalLambdas) {
+                        return Refuse(why, "LambdaDefinition made on every call");
+                    }
+                    return blockLiterals || Refuse(why, "LambdaDefinition");
+                }
                 var loop = node as WhileLoopExpression;
                 if (loop != null) {
                     return IsScopeFree(loop.Condition, blockLiterals, why) && AreScopeFree(loop.Statements, blockLiterals, why);
@@ -1186,7 +1668,7 @@ namespace IronRuby.Compiler.Ast {
                     }
                     foreach (var clause in caseExpression.WhenClauses) {
                         foreach (var comparison in clause.Comparisons) {
-                            if (comparison is RegularExpression && !LightRegexAll) {
+                            if (comparison is RegularExpression && !LightRegexAll && !t_matchSink) {
                                 return Refuse(why, "RegularExpression in a when clause (Regexp#=== sets $~)");
                             }
                             if (!IsScopeFree(comparison, blockLiterals, why)) {
@@ -1205,6 +1687,18 @@ namespace IronRuby.Compiler.Ast {
                 var splat = node as SplattedArgument;
                 if (splat != null) {
                     return (LightSplatEnabled || why != null && Refuse(why, node.GetType().Name + " (IR_LIGHT_SPLAT=0)")) && IsScopeFree(splat.Argument, blockLiterals, why);
+                }
+                // `f(k: v, **h)', `f(**a, **b)': h's entries go into the call's keyword hash by a helper that takes the scope only
+                // for its runtime (RubyOps.MergeKeywordSplat, MergeKeywordHash; LightFrameRewriter.ScopeOperandIndex), and
+                // anything but a Hash or nil through `hash.merge(h || {})', a call like any other; the temporaries are locals
+                // (IR_LIGHT_KEYWORD_SPLAT)
+                var merge = node as KeywordSplatMerge;
+                if (merge != null) {
+                    if (!LightKeywordSplatEnabled) {
+                        return Refuse(why, "KeywordSplatMerge (IR_LIGHT_KEYWORD_SPLAT=0)");
+                    }
+                    return IsScopeFree(merge.Hash, blockLiterals, why) && IsScopeFree(merge.Splatted, blockLiterals, why) &&
+                        (merge.Converted == null || IsScopeFree(merge.Converted, blockLiterals, why));
                 }
                 // `super', `super(a, *r)', `super(&b)': the site is given the module and the name the body was compiled for,
                 // which is what it read from the scope, and self (LightFrameRewriter.LightScopeCall); a parameterless super
@@ -1242,7 +1736,8 @@ namespace IronRuby.Compiler.Ast {
                 // scope, and the call passes it as an argument (LightFrameRewriter.LightScopeCall)
                 var call = node as MethodCall;
                 if (call != null) {
-                    if (!LightRegexAll && HasRegexLiteral(call.Target, call.Arguments) && RegexScopeMethods.Contains(call.MethodName)) {
+                    if (!LightRegexAll && HasRegexLiteral(call.Target, call.Arguments) && RegexScopeMethods.Contains(call.MethodName) &&
+                        !(t_matchSink && MatchSinkMethods.Contains(call.MethodName))) {
                         return why != null && Refuse(why, "RegularExpression passed to " + call.MethodName + " (it sets $~)");
                     }
                     var blockReference = call.Block as BlockReference;
@@ -1354,6 +1849,10 @@ namespace IronRuby.Compiler.Ast {
             if (target is LocalVariable || target is InstanceVariable || target is Placeholder) {
                 return true;
             }
+            var global = target as GlobalVariable;
+            if (global != null && IsLightGlobal(global)) {
+                return true;
+            }
             var compound = target as CompoundLeftValue;
             if (compound != null) {
                 foreach (var nested in compound.LeftValues) {
@@ -1369,7 +1868,7 @@ namespace IronRuby.Compiler.Ast {
             }
             var item = target as ArrayItemAccess;
             if (item != null && item.Block == null) {
-                if (!LightRegexAll && HasRegexLiteral(null, item.Arguments)) {
+                if (!LightRegexAll && !t_matchSink && HasRegexLiteral(null, item.Arguments)) {
                     return why != null && Refuse(why, "RegularExpression passed to []= (it sets $~)");
                 }
                 return IsScopeFree(item.Array, blockLiterals, why) && AreScopeFree(item.Arguments, blockLiterals, why);
@@ -1377,10 +1876,30 @@ namespace IronRuby.Compiler.Ast {
             return why != null && Refuse(why, "multiple assignment to " + target.GetType().Name);
         }
 
+        /// <summary>
+        /// A global a light frame reads and writes without its scope: any but `$~' (the match) and `$_' (the last line read), which
+        /// live in the frame (RubyScope.GetInnerMostClosureScope), so that a method naming them keeps its scope as it would make it for
+        /// them anyway. Every other global is the runtime's (SpecialGlobalVariableInfo, GlobalVariableInfo). A name can still turn out
+        /// to denote one of the two - an alias, English.rb's `$LAST_MATCH_INFO' - which the frame finds out when it reads or writes it,
+        /// and then makes its scope (LightFrameRewriter.VisitGlobalVariableCall).
+        /// </summary>
+        private static bool IsLightGlobal(GlobalVariable/*!*/ global) {
+            return LightGlobalsEnabled && global.Name != "~" && global.Name != "_";
+        }
+
         // A, ::A, A::B::C - the reads ConstantVariable.MakeCachedRead makes - not {expr}::A
         private static bool IsCachedConstant(ConstantVariable/*!*/ constant) {
             var qualifier = constant.Qualifier;
             return qualifier == null || (qualifier is ConstantVariable && IsCachedConstant((ConstantVariable)qualifier));
+        }
+
+        // IR_LIGHT_LEXICAL: A, ::A, A::B::C, or {expr}::A::B whose expr is scope-free (see IsScopeFree)
+        private static bool IsScopeFreeQualifier(ConstantVariable/*!*/ constant, bool blockLiterals, StrongBox<string> why) {
+            var qualifier = constant.Qualifier;
+            while (qualifier is ConstantVariable) {
+                qualifier = ((ConstantVariable)qualifier).Qualifier;
+            }
+            return qualifier == null || IsScopeFree(qualifier, blockLiterals, why);
         }
 
         private static bool AreScopeFree(Statements statements, bool blockLiterals, StrongBox<string> why) {
@@ -1429,6 +1948,8 @@ namespace IronRuby.Compiler.Ast {
             light._blockParameter = blockParameter;
             // super hands the method's block on as `&b' would (SuperCall.TransformReadCore)
             light.NamesBlock = _parameters.Block != null || gen.CurrentMethod.HasSuperCall;
+            // (a block it only passes on may stay reusable: RubyOps.EnterLightMethodPassingBlock)
+            light.PassesBlock = gen.CurrentMethod.PassedBlock != null && !gen.CurrentMethod.HasSuperCall;
 
             var shape = Ast.Constant(new MethodFrameShape((string[])names.Value, visibleParameterCountAndSignatureFlags, _name));
             Func<MethodInfo, MSA.Expression, MSA.Expression> make = (method, locals) => method.OpCall(new AstExpressions {
@@ -1451,14 +1972,26 @@ namespace IronRuby.Compiler.Ast {
                 : make(Methods.CreateMethodScopeLazy, scope.LocalsTupleVariable);
             light.MakeScopeIfTraced = locals => make(Methods.CreateMethodScopeIfTraced, locals);
             var inLoop = scope.DefineHiddenVariable("#in-loop", typeof(bool));
-            light.LazyScope = Ast.Coalesce(scopeVariable, Ast.Assign(scopeVariable, Ast.Call(_LightScopeInLoop, light.MakeScope, inLoop)));
+            bool blockLiterals = LightBlocksEnabled && HasLightBlockLiteral();
+            // A match sink keeps its $~ in a sink scope of its own, taken at its first call that stores $~, and puts it into the
+            // scope it makes on demand (RubyOps.TakeMatchSink, SeedLightScopeMatch); it gives the sink back as it returns.
+            var matchSlot = (!blockLiterals && IsMatchSink()) ? scope.DefineHiddenVariable("#sink", typeof(RubyScope)) : null;
+            light.MatchSink = matchSlot;
+            MSA.Expression lateScope = Ast.Call(_LightScopeInLoop, light.MakeScope, inLoop);
+            if (matchSlot != null) {
+                lateScope = Ast.Call(_SeedLightScopeMatch, lateScope, matchSlot);
+            }
+            light.LazyScope = Ast.Coalesce(scopeVariable, Ast.Assign(scopeVariable, lateScope));
 
             var rewriter = new LightFrameRewriter(scopeVariable, light.LazyScope, light.Rfc, declaringScope, inLoop, HasBlockGuard) {
-                BlockLiterals = LightBlocksEnabled && HasLightBlockLiteral(),
+                BlockLiterals = blockLiterals,
+                LiteralCalls = LightLiteralCallsEnabled && LightBlockPassEnabled && HasOnlyNarrowLiterals(),
+                MatchSlot = matchSlot,
                 BlockParameter = LightBlockGivenEnabled ? blockParameter : null,
                 SuperModule = LightSuperEnabled ? ConstantValue(declaringModule) as RubyModule : null,
                 SuperName = _name,
-                Handling = LightRescueEnabled
+                Handling = LightRescueEnabled,
+                Context = gen.Context
             };
             var rewritten = rewriter.Visit(statements);
             if (LightFramesVerbose) {
@@ -1492,6 +2025,32 @@ namespace IronRuby.Compiler.Ast {
         /// its scope after all.
         /// </summary>
         private static readonly MethodInfo/*!*/ _LightScopeInLoop = typeof(RubyOps).GetMethod("LightScopeInLoop");
+        private static readonly MethodInfo/*!*/ _SeedLightScopeMatch = typeof(RubyOps).GetMethod("SeedLightScopeMatch");
+        private static readonly MethodInfo/*!*/ _TakeMatchSink = typeof(RubyOps).GetMethod("TakeMatchSink");
+        private static readonly MethodInfo/*!*/ _ReturnMatchSink = typeof(RubyOps).GetMethod("ReturnMatchSink");
+
+        private static MSA.Expression/*!*/ LeaveLightFrame(LightFrame/*!*/ light, MSA.ParameterExpression/*!*/ scopeVariable) {
+            MSA.Expression leave = Methods.LeaveLightMethodFrame.OpCall(light.Rfc, scopeVariable);
+            if (light.MatchSink == null) {
+                return leave;
+            }
+            // A TracePoint's :return hook runs after this (TraceReturnExpression) and may make the scope then: it is made now,
+            // with the sink's $~, before the sink is given back.
+            return Ast.IfThenElse(Ast.NotEqual(light.MatchSink, AstUtils.Constant(null, typeof(RubyScope))),
+                Ast.Block(
+                    Ast.IfThen(
+                        Ast.NotEqual(
+                            Ast.And(Ast.Field(null, typeof(TracePoint).GetField("ActiveEvents")), AstUtils.Constant((int)TraceEvents.Return)),
+                            AstUtils.Constant(0)
+                        ),
+                        Ast.Block(light.LazyScope, AstUtils.Empty())
+                    ),
+                    leave,
+                    Ast.Call(_ReturnMatchSink, light.MatchSink)
+                ),
+                leave
+            );
+        }
         private static readonly MethodInfo/*!*/ _EnterLightLoop = typeof(RubyOps).GetMethod("EnterLightLoop");
         private static readonly MethodInfo/*!*/ _LeaveLightLoop = typeof(RubyOps).GetMethod("LeaveLightLoop");
 
@@ -1515,6 +2074,16 @@ namespace IronRuby.Compiler.Ast {
             // makes none. The scope made on demand has the frame's locals (its tuple, made from the register locals if those are
             // used), self, block and flow-control frame, which is all the block and the call read from it.
             internal bool BlockLiterals;
+            // The frame's sink when nothing in it reads $~ (IsMatchSink), null otherwise: a light site of one of MatchSinkMethods has
+            // RubyCallFlags.HasMatchSink and is given the sink as its scope (MakeLightCall).
+            internal MSA.ParameterExpression MatchSlot;
+
+            // Every literal of the body is of the narrow shape (MethodDefinition.HasOnlyNarrowLiterals): a call with a block takes
+            // the light site as in a body without literals (LightScopeCall), the literal's Proc, made over the scope made on
+            // demand, being its block argument like any other; a rule that reads the caller's scope answers LightScopeRequired and
+            // the call is made again through the full site with that scope. It is the call that no longer makes the scope, not
+            // the literal: a literal's instantiation still does.
+            internal bool LiteralCalls;
 
             // see LightFrame.MakesCalls
             internal bool MakesCalls;
@@ -1532,6 +2101,10 @@ namespace IronRuby.Compiler.Ast {
             // A method's frame, whose body may have exception handling (IsScopeFree, IR_LIGHT_RESCUE): its helpers are given the
             // scope they need (see VisitHandlingCall). Not a block's frame, whose body has none (MethodDefinition.IsScopeFree).
             internal bool Handling;
+
+            // The runtime the body is compiled in, if known: a global whose name already denotes a variable of the frame's when the
+            // body is compiled - English.rb's `$LAST_MATCH_INFO', required before - keeps the scope (see VisitGlobalVariableCall).
+            internal RubyContext Context;
 
             // The OSR sites handed the declaring scope (see VisitMethodCall): marked as in a light frame once the body is one.
             internal readonly List<IronRuby.Runtime.Osr.OsrLoopSite>/*!*/ OsrSites = new List<IronRuby.Runtime.Osr.OsrLoopSite>();
@@ -1564,6 +2137,21 @@ namespace IronRuby.Compiler.Ast {
                 if (method == Methods.SetInstanceVariable) {
                     return 2;
                 }
+                if (LightGlobalsEnabled && method == Methods.IsDefinedGlobalVariable) {
+                    return 0;
+                }
+                // class variables and constants qualified by an expression: the runtime, the global scope and the lexical chain
+                // (see IsScopeFree, IR_LIGHT_LEXICAL)
+                if (LightLexicalEnabled) {
+                    if (method == Methods.GetClassVariable || method == Methods.TryGetClassVariable ||
+                        method == Methods.IsDefinedClassVariable) {
+                        return 0;
+                    }
+                    if (method == Methods.SetClassVariable || method == Methods.GetExpressionQualifiedConstant ||
+                        method == Methods.IsDefinedExpressionQualifiedConstant) {
+                        return 1;
+                    }
+                }
                 if (LightHashEnabled && (method == Methods.MakeHash || method == Methods.MakeSymbolHash1 ||
                     method == Methods.MakeSymbolHash2 || method == Methods.MakeSymbolHash3)) {
                     return 0;
@@ -1575,7 +2163,23 @@ namespace IronRuby.Compiler.Ast {
                 }
                 // the default of the hidden keyword parameter, the call passed no keywords: the runtime's shared empty hash, or a
                 // new one for a `**rest' to take over
+                // the keyword hash taken off the end of the general lowering's splat, or an empty one (IR_LIGHT_KEYWORD_REST)
+                if (LightKeywordRestEnabled && method == Methods.PopKeywordArguments) {
+                    return 0;
+                }
+                // `f(**h)' (KeywordArgumentSplat): the copy of h the call passes, made with the runtime's equality comparer, in a
+                // one-or-zero element array for a splatted call, or the call's own keyword hash passed on by a parameterless
+                // `super' (IR_LIGHT_KEYWORD_SPLAT)
+                if (LightKeywordSplatEnabled && (method == Methods.SplatKeywordHash || method == Methods.SplatKeywordHashIfHash ||
+                    method == Methods.KeywordSplatArgument || method == Methods.PassOnKeywordRest ||
+                    method == Methods.MergeKeywordSplat || method == Methods.MergeKeywordHash)) {
+                    return 0;
+                }
                 if (LightKeywordsEnabled && (method == Methods.GetOmittedKeywordArguments || method == Methods.MakeOmittedKeywordArguments)) {
+                    return 0;
+                }
+                // a `case' over String literals looks its value up (CaseStringSite): the runtime only
+                if (method == Methods.CaseStringDispatch) {
                     return 0;
                 }
                 return -1;
@@ -1684,11 +2288,79 @@ namespace IronRuby.Compiler.Ast {
                 return Ast.Call(node.Method, arguments);
             }
 
+            private static readonly MethodInfo/*!*/ _ReadLightGlobalVariable = typeof(RubyOps).GetMethod("ReadLightGlobalVariable");
+            private static readonly MethodInfo/*!*/ _GetLightGlobalVariable = typeof(RubyOps).GetMethod("GetLightGlobalVariable");
+            private static readonly MethodInfo/*!*/ _SetLightGlobalVariable = typeof(RubyOps).GetMethod("SetLightGlobalVariable");
+            private static readonly FieldInfo/*!*/ _LightScopeRequired = typeof(RubyOps).GetField("LightScopeRequired");
+
+            /// <summary>
+            /// `$x', `$x ||= v', `$x = v' (RubyOps.ReadCachedGlobalVariable, GetCachedGlobalVariable, SetCachedGlobalVariable) in a light
+            /// frame: read and written by RubyOps.ReadLightGlobalVariable and its siblings, through the declaring scope, which has the
+            /// runtime. They do nothing and answer LightScopeRequired when the name denotes a variable of the frame's - `$~' or `$_'
+            /// under another name (an alias) - or when the scope may be read for something else (a trace_var handler, a Ractor's
+            /// isolation); the frame then makes its scope and does it again with the helper the body was compiled with, as a call
+            /// does whose rule reads the scope. The value assigned is evaluated once, before either. The frame keeps its stack check
+            /// (MakesCalls): some variables run Ruby code when they are read or assigned (ARGF.filename for $FILENAME, #respond_to?
+            /// for $stdout, the trace_var handlers), which may call the method again, as a constant read may call const_missing.
+            /// Null for any other call.
+            /// </summary>
+            private MSA.Expression VisitGlobalVariableCall(MSA.MethodCallExpression/*!*/ node) {
+                MethodInfo light;
+                int scopeIndex;
+                if (node.Method == Methods.ReadCachedGlobalVariable) {
+                    light = _ReadLightGlobalVariable;
+                    scopeIndex = 0;
+                } else if (node.Method == Methods.GetCachedGlobalVariable) {
+                    light = _GetLightGlobalVariable;
+                    scopeIndex = 0;
+                } else if (node.Method == Methods.SetCachedGlobalVariable) {
+                    light = _SetLightGlobalVariable;
+                    scopeIndex = 1;
+                } else {
+                    return null;
+                }
+                if (node.Object != null || node.Arguments.Count != scopeIndex + 2 || !IsScope(node.Arguments[scopeIndex]) ||
+                    !(node.Arguments[scopeIndex + 1] is MSA.ConstantExpression)) {
+                    return null;
+                }
+                // A name that denotes `$~' or `$_' now, an alias made before the method's first call, would make the scope on demand
+                // at every read or write: the frame makes it at its entry instead, as it did before.
+                var globalSite = ((MSA.ConstantExpression)node.Arguments[scopeIndex + 1]).Value as GlobalVariableSite;
+                IronRuby.Runtime.GlobalVariable current;
+                if (globalSite == null || Context != null && Context.TryGetGlobalVariable(globalSite.Name, out current) && current.ReadsScope) {
+                    NeedsScope = true;
+                    return node;
+                }
+                MakesCalls = true;
+                var site = node.Arguments[scopeIndex + 1];
+                var declaringScope = AstUtils.Convert(_declaringScope, typeof(RubyScope));
+                var lazyScope = AstUtils.Convert(_lazyScope, typeof(RubyScope));
+                var result = Ast.Variable(typeof(object), "#global");
+                if (scopeIndex == 0) {
+                    return Ast.Block(new[] { result },
+                        Ast.Assign(result, Ast.Call(light, declaringScope, site)),
+                        Ast.Condition(Ast.ReferenceEqual(result, Ast.Field(null, _LightScopeRequired)), Ast.Call(node.Method, lazyScope, site), result)
+                    );
+                }
+                var value = Ast.Variable(typeof(object), "#global-value");
+                return Ast.Block(new[] { value, result },
+                    Ast.Assign(value, AstUtils.Convert(Visit(node.Arguments[0]), typeof(object))),
+                    Ast.Assign(result, Ast.Call(light, value, declaringScope, site)),
+                    Ast.Condition(Ast.ReferenceEqual(result, Ast.Field(null, _LightScopeRequired)), Ast.Call(node.Method, value, lazyScope, site), result)
+                );
+            }
+
             protected override MSA.Expression/*!*/ VisitMethodCall(MSA.MethodCallExpression/*!*/ node) {
                 if (Handling) {
                     var handling = VisitHandlingCall(node);
                     if (handling != null) {
                         return handling;
+                    }
+                }
+                if (LightGlobalsEnabled) {
+                    var global = VisitGlobalVariableCall(node);
+                    if (global != null) {
+                        return global;
                     }
                 }
                 // (a block's body, BlockDefinition.TransformLightCalls, has no flow-control frame of its own: _rfc is null)
@@ -1879,7 +2551,7 @@ namespace IronRuby.Compiler.Ast {
                 // blocks, whose calls use the scope made on demand (BlockLiterals). The Proc is an argument like the others: the
                 // rules bind it as a block parameter whatever scope they are given, and one that reads the caller's scope answers
                 // RubyOps.LightScopeRequired as for any call.
-                bool blockPass = signature.HasBlock && LightBlockPassEnabled && !BlockLiterals && _rfc != null;
+                bool blockPass = signature.HasBlock && LightBlockPassEnabled && (!BlockLiterals || LiteralCalls) && _rfc != null;
                 if (!signature.HasScope || signature.HasBlock && !blockPass || signature.ResolveOnly || signature.IsSuperCall || signature.IsVirtualCall ||
                     signature.IsInteropCall || signature.HasLightScope) {
                     return null;
@@ -1889,9 +2561,14 @@ namespace IronRuby.Compiler.Ast {
                     return null;
                 }
 
-                var lightAction = RubyCallAction.Make(action.Context, action.MethodName,
-                    new RubyCallSignature(signature.ArgumentCount, signature.Flags | RubyCallFlags.HasLightScope));
-                return MakeLightCall(reduced, action, lightAction, DispatchIntrinsics.IsLightBlockGivenSite(action.MethodName, lightAction.Signature));
+                var lightFlags = signature.Flags | RubyCallFlags.HasLightScope;
+                // (not with a block: a library method that yields stores $~ for the block, which then reads it from the frame)
+                bool sink = MatchSlot != null && !signature.HasBlock && MatchSinkMethods.Contains(action.MethodName);
+                if (sink) {
+                    lightFlags |= RubyCallFlags.HasMatchSink;
+                }
+                var lightAction = RubyCallAction.Make(action.Context, action.MethodName, new RubyCallSignature(signature.ArgumentCount, lightFlags));
+                return MakeLightCall(reduced, action, lightAction, DispatchIntrinsics.IsLightBlockGivenSite(action.MethodName, lightAction.Signature), sink);
             }
 
             /// <summary>
@@ -1949,7 +2626,7 @@ namespace IronRuby.Compiler.Ast {
             // The call through the light site, then through the ordinary one with the scope made on demand if the light site's
             // rule answered RubyOps.LightScopeRequired, both with the same evaluated arguments (see LightScopeCall).
             private MSA.Expression/*!*/ MakeLightCall(MSA.DynamicExpression/*!*/ reduced, RubyMetaBinder/*!*/ action, RubyMetaBinder/*!*/ lightAction,
-                bool blockGiven) {
+                bool blockGiven, bool matchSink = false) {
                 int count = reduced.Arguments.Count;
                 var temps = new MSA.ParameterExpression[count];
                 var body = new AstExpressions();
@@ -1967,6 +2644,16 @@ namespace IronRuby.Compiler.Ast {
                 var result = Ast.Variable(typeof(object), "#r");
                 temps[0] = result;
                 MakesCalls = true;
+                // (a LightDynamicExpression takes its builder's arguments: each site gets a copy)
+                AstExpressions sinkLightArgs = null;
+                if (matchSink) {
+                    // the frame's sink, taken at its first such call (RubyOps.TakeMatchSink), in place of the declaring scope
+                    sinkLightArgs = new AstExpressions(lightArgs);
+                    sinkLightArgs[0] = Ast.Coalesce(MatchSlot, Ast.Assign(MatchSlot,
+                        Ast.Call(_TakeMatchSink, AstUtils.Convert(_declaringScope, typeof(RubyScope)))));
+                }
+                var sinkFullArgs = matchSink ? new AstExpressions(fullArgs) : null;
+                var sinkLateArgs = matchSink ? new AstExpressions(fullArgs) : null;
                 body.Add(Ast.Assign(result, AstUtils.LightDynamic(lightAction, typeof(object), lightArgs)));
                 MSA.Expression needsScope = Ast.ReferenceEqual(result, AstUtils.Constant(RubyOps.LightScopeRequired));
                 if (blockGiven && BlockParameter == null) {
@@ -1974,6 +2661,22 @@ namespace IronRuby.Compiler.Ast {
                     needsScope = Ast.OrElse(needsScope, Ast.ReferenceEqual(result, AstUtils.Constant(RubyOps.LightBlockGiven)));
                 }
                 MSA.Expression value = Ast.Condition(needsScope, AstUtils.LightDynamic(action, typeof(object), fullArgs), result);
+                if (matchSink) {
+                    // The light call stores $~ in the frame's sink. Once the frame has its scope, the call stores $~ there, as an
+                    // ordinary one does.
+                    body.RemoveAt(body.Count - 1);
+                    value = Ast.Condition(
+                        Ast.NotEqual(_scope, AstUtils.Constant(null, _scope.Type)),
+                        AstUtils.LightDynamic(action, typeof(object), sinkFullArgs),
+                        Ast.Block(
+                            Ast.Assign(result, AstUtils.LightDynamic(lightAction, typeof(object), sinkLightArgs)),
+                            Ast.Condition(needsScope,
+                                AstUtils.LightDynamic(action, typeof(object), sinkLateArgs),
+                                result
+                            )
+                        )
+                    );
+                }
                 if (blockGiven && BlockParameter != null) {
                     // `block_given?' that is Kernel's (DispatchIntrinsics.TryBuildBlockGiven): whether the frame was given a
                     // block, which is what Kernel#block_given? reads from the scope this frame would have to make for it -

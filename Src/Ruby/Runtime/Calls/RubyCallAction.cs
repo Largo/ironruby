@@ -121,7 +121,7 @@ namespace IronRuby.Runtime.Calls {
             // binder. Leaving it out of the mask sent every bare `foo` to a rule of its own.
             if (Context == null ||
                 Signature.ResolveOnly ||
-                (Signature.Flags & ~(RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasScope | RubyCallFlags.HasBlock | RubyCallFlags.HasRhsArgument | RubyCallFlags.HasSourceBlock | RubyCallFlags.IsVariableCall | RubyCallFlags.HasSplattedArgument | RubyCallFlags.HasFreshSplat | RubyCallFlags.HasLightScope)) != 0 ||
+                (Signature.Flags & ~(RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasScope | RubyCallFlags.HasBlock | RubyCallFlags.HasRhsArgument | RubyCallFlags.HasSourceBlock | RubyCallFlags.IsVariableCall | RubyCallFlags.HasSplattedArgument | RubyCallFlags.HasFreshSplat | RubyCallFlags.HasLightScope | RubyCallFlags.HasMatchSink | RubyCallFlags.HasRuby2KeywordsSplat)) != 0 ||
                 Signature.HasSplattedArgument && Signature.HasRhsArgument) {
                 return null;
             }
@@ -136,6 +136,12 @@ namespace IronRuby.Runtime.Calls {
             // than the DLR's rule caches hold, kept building them again.
             bool light = Signature.HasLightScope;
             if (light && Signature.HasSplattedArgument) {
+                return null;
+            }
+
+            // A site with RubyCallFlags.HasMatchSink passes the frame's sink, not even the declaring scope: what the call would
+            // read of the scope (refinements) is left to the rule, which then answers RubyOps.LightScopeRequired.
+            if (Signature.HasMatchSink) {
                 return null;
             }
 
@@ -263,7 +269,8 @@ namespace IronRuby.Runtime.Calls {
                         null;
                 }
 
-                dispatcher = (!light || rubyMethod != null || method.Info is RubyAttributeAccessorInfo) ?
+                dispatcher = (!light || rubyMethod != null || method.Info is RubyAttributeAccessorInfo ||
+                    method.Info is RubyCustomMethodInfo customReader && customReader.IsStructReader) ?
                     method.Info.GetDispatcher(delegateType, Signature, target, version) : null;
 
                 // a Ruby method of a builtin class (much of the core library is written in Ruby), called on nil, true, false or a CLR object:
@@ -290,7 +297,9 @@ namespace IronRuby.Runtime.Calls {
             // from sites that run a few times at start-up, each of which built and interpreted a rule (~150 us) before.
             if (light) {
                 if (method.Info is RubyLambdaMethodInfo) {
-                    return LibraryDispatcher.TryCreateRubyCall(this, delegateType, Signature, method.Info, targetClass, target, clrTest, version, args);
+                    // (by the name it is called by: an alias's is __callee__'s)
+                    return LibraryDispatcher.TryCreateRubyCall(this, delegateType, Signature, method.Info, targetClass, target, clrTest, version, args,
+                        name: _methodName);
                 }
                 var lightLibraryMethod = method.Info as RubyLibraryMethodInfo;
                 return (lightLibraryMethod != null && !TracePoint.CCallTracing && !DispatchIntrinsics.IsSend(lightLibraryMethod)) ?
@@ -306,7 +315,8 @@ namespace IronRuby.Runtime.Calls {
 
             // and so do those of a method define_method made of a block
             if (method.Info is RubyLambdaMethodInfo) {
-                return LibraryDispatcher.TryCreateRubyCall(this, delegateType, Signature, method.Info, targetClass, target, clrTest, version, args);
+                return LibraryDispatcher.TryCreateRubyCall(this, delegateType, Signature, method.Info, targetClass, target, clrTest, version, args,
+                    name: _methodName);
             }
 
             // The first calls of a library method from a site go without a rule. A rule built for a call is used for one
@@ -366,9 +376,15 @@ namespace IronRuby.Runtime.Calls {
 
         private const int MaxSharedRules = 16;
 
+        // Shared rules of one method for calls of different shapes (see BindShared).
+        private const int MaxShapesPerMethod = 4;
+
+        // IR_SHARED_SHAPES=0: one shared rule per method, receiver type and delegate type; a call it does not match gets a rule of its own.
+        private static readonly bool _ShareShapes = Environment.GetEnvironmentVariable("IR_SHARED_SHAPES") != "0";
+
         private const RubyCallFlags SharableCallFlags = RubyCallFlags.HasScope | RubyCallFlags.HasSplattedArgument | RubyCallFlags.HasRhsArgument |
             RubyCallFlags.HasBlock | RubyCallFlags.HasImplicitSelf | RubyCallFlags.IsVariableCall | RubyCallFlags.HasSourceBlock |
-            RubyCallFlags.HasLightScope | RubyCallFlags.HasFreshSplat;
+            RubyCallFlags.HasLightScope | RubyCallFlags.HasFreshSplat | RubyCallFlags.HasRuby2KeywordsSplat;
 
         private static readonly object _SharedRulesLock = new object();
         private SharedRule[] _sharedRules;
@@ -444,7 +460,7 @@ namespace IronRuby.Runtime.Calls {
             }
 
             // respond_to?(:sym) and send(:sym) rules are specialized on the receiver's class (DispatchIntrinsics):
-            if (!isMissing && DispatchIntrinsics.MaySpecialize(member, Signature, targetClass)) {
+            if (!isMissing && DispatchIntrinsics.MaySpecialize(member, Signature, targetClass, target)) {
                 return false;
             }
 
@@ -467,11 +483,58 @@ namespace IronRuby.Runtime.Calls {
             }
             bool publicOnly = Signature.HasScope && !Signature.HasImplicitSelf && !Signature.HasLightScope && !Signature.IsInteropCall;
 
+            if (TryShareVersionFromLookup(context, target, publicOnly, versionSet)) {
+                return true;
+            }
+
             int version;
             RubyMemberInfo member;
             bool isMissing;
             if (!ResolveShared(context, context.EmptyScope, target, publicOnly, out version, out member, out isMissing) ||
                 member != versionSet.Member || isMissing != versionSet.IsMissing) {
+                return false;
+            }
+
+            versionSet.TryAdd(version);
+            return true;
+        }
+
+        // IR_SINGLETON_LOOKUP=0: the test resolves a new version under the class hierarchy lock only (see TryShareVersionFromLookup).
+        private static readonly bool _ShareFromLookup = Environment.GetEnvironmentVariable("IR_SINGLETON_LOOKUP") != "0";
+
+        /// <summary>
+        /// TryShareVersion's answer for a version whose class has the call's method in its lookup cache (RubyModule.GetMethodLookup):
+        /// true if the call resolves there to the rule's method, as ResolveShared would resolve it, and the version is then added.
+        /// The cache is read without the class hierarchy lock, and is kept per class version and registered for invalidation as a
+        /// call site's resolution is, so an answer filed for the version is the one ResolveShared would give for it. Only a call
+        /// that finds the method is answered: a method_missing call, one whose visibility or method does not match, a name some
+        /// refinement has (whose call may depend on the caller's refinements) and an answer the cache does not keep go to
+        /// ResolveShared. A singleton class re-versioned by each definition on its object (OpenStruct's) finds its lookups in its
+        /// superclass's cache (RubyModule.InheritsMethodLookupNoLock), so the version is taken in without a walk of the ancestors.
+        /// </summary>
+        private bool TryShareVersionFromLookup(RubyContext/*!*/ context, object/*!*/ target, bool publicOnly, RuleVersionSet/*!*/ versionSet) {
+            if (!_ShareFromLookup || versionSet.IsMissing || context.IsRefinedMethodName(_methodName)) {
+                return false;
+            }
+            RubyClass targetClass = context.GetImmediateClassOf(target);
+            if (targetClass.Context != context) {
+                return false;
+            }
+
+            int version;
+            var lookup = targetClass.GetMethodLookup(_methodName, out version);
+            if (version < 0 || !lookup.Found || lookup.Info != versionSet.Member ||
+                lookup.Info.GetType() != typeof(RubyLibraryMethodInfo) && lookup.Info.GetType() != typeof(RubyMethodInfo)) {
+                return false;
+            }
+
+            // ResolveShared's visibility (with the empty scope): public only, or all visible; a protected method is not shared.
+            var visibility = lookup.Visibility;
+            bool allVisible = !publicOnly && !(Signature.HasLightScope && !Signature.HasImplicitSelf) && !Signature.IsInteropCall;
+            if (visibility == RubyMethodVisibility.Protected || !allVisible && visibility != RubyMethodVisibility.Public) {
+                return false;
+            }
+            if (DispatchIntrinsics.MaySpecialize(lookup.Info, Signature, targetClass, target)) {
                 return false;
             }
 
@@ -516,12 +579,20 @@ namespace IronRuby.Runtime.Calls {
             }
 
             SharedRule shared = null;
+            int sameMethod = 0;
             var sharedRules = _sharedRules;
             if (sharedRules != null) {
                 foreach (var rule in sharedRules) {
                     if (rule.Member == member && rule.IsMissing == isMissing && rule.TargetType == targetType && rule.DelegateType == typeof(T)) {
-                        shared = rule;
-                        break;
+                        if (shared == null) { shared = rule; }
+                        if (!_ShareShapes) { break; }
+                        // A rule that holds this version already has not matched this call - its arguments are of other types
+                        // (see below): a later rule of the method, made for calls of another shape, may.
+                        sameMethod++;
+                        if (rule.Rule == null || !rule.Versions.Contains(version)) {
+                            shared = rule;
+                            break;
+                        }
                     }
                 }
             }
@@ -576,6 +647,20 @@ namespace IronRuby.Runtime.Calls {
                     }
                 } else {
                     CacheTarget(compiled);
+                    // Every shared rule of the method holds the version and none matched: a call of another shape - OpenStruct's
+                    // define_singleton_method!(name, ...) with a Symbol at one site and a String at the next. Its rule of its own
+                    // tests the one class version, so on objects that each have a singleton class it was built and compiled again
+                    // for every object (~200 us, 220-240 binds in a process's first OpenStructs). The next call of its kind on
+                    // another class version builds a shared rule for its shape (BindSharedRule), which takes in later versions in
+                    // its test as the first one does.
+                    if (_ShareShapes && sameMethod < MaxShapesPerMethod) {
+                        lock (_SharedRulesLock) {
+                            sharedRules = _sharedRules;
+                            if (sharedRules.Length < MaxSharedRules) {
+                                _sharedRules = ArrayUtils.Append(sharedRules, new SharedRule(member, isMissing, targetType, typeof(T), version));
+                            }
+                        }
+                    }
                 }
                 return compiled;
             }
@@ -721,6 +806,9 @@ namespace IronRuby.Runtime.Calls {
                     return BuildCall(metaBuilder, sentName, args, defaultFallback, callClrMethods, false);
                 }
 
+                if (args.Signature.HasMatchSink && !args.ScopeRead && IsMatchSinkMethod(args.RubyContext, method.Info)) {
+                    args.MatchSink = true;
+                }
                 method.Info.BuildCall(metaBuilder, args, methodName);
 
                 // MRI 3.4+: a block passed to a method that never uses it may be ignored
@@ -903,7 +991,10 @@ namespace IronRuby.Runtime.Calls {
 
             object target = args.Target;
             var context = targetClass.Context;
-            if (!(target is long || target is BigInteger) || targetClass != context.IntegerClass ||
+            // by its CLR name only, as Int32's members are: CRuby's Integer has no snake_case `is_even' or `to_string' (and
+            // a program that duck-types on `compare_to' must see NoMethodError, not Int32#CompareTo's ArgumentError)
+            if (methodName.Length == 0 || !Char.IsUpper(methodName[0]) ||
+                !(target is long || target is BigInteger) || targetClass != context.IntegerClass ||
                 !(context.GetClrTypeModule(target.GetType()) is RubyClass ownClass) || ownClass == targetClass) {
                 return notFound;
             }
@@ -915,6 +1006,33 @@ namespace IronRuby.Runtime.Calls {
             }
             return notFound;
         }
+
+        /// <summary>
+        /// A library method of String, Symbol or Regexp (MutableStringOps, SymbolOps, RubyRegexOps): one that takes its caller's
+        /// scope to store $~ in it and for the runtime, and for nothing else - not to resolve a call it makes, which goes through
+        /// a site of its own without the caller's refinements, as CRuby's rb_funcall does. A site with RubyCallFlags.HasMatchSink
+        /// gives it the frame's sink, its scope argument (CallArguments.MatchSink). Not while c_call is traced: the rule then reports the
+        /// call with the caller's scope (RubyLibraryMethodInfo.AddCallTracing), and switching tracing rebinds every rule.
+        /// </summary>
+        internal static bool IsMatchSinkMethod(RubyContext/*!*/ context, RubyMemberInfo/*!*/ method) {
+            var library = method as RubyLibraryMethodInfo;
+            if (library == null || TracePoint.CCallTracing) {
+                return false;
+            }
+            // By the CLR method that implements it, not the module it is in or the name it is called by: an alias may put
+            // another library method under a sink name. Of those classes' methods that take the scope, Regexp#~ reads $_ from
+            // it, Regexp.last_match reads $~, and Symbol#to_proc makes a Proc with it.
+            foreach (var overload in library.MethodBases) {
+                var type = overload.DeclaringType;
+                if (type == null || type.Namespace != "IronRuby.Builtins" ||
+                    type.Name != "MutableStringOps" && type.Name != "SymbolOps" && type.Name != "RegexpOps" ||
+                    overload.Name == "ImplicitMatch" || overload.Name == "LastMatch" || overload.Name == "ToProc") {
+                    return false;
+                }
+            }
+            return true;
+        }
+
 
         internal static MethodResolutionResult Resolve(MetaObjectBuilder/*!*/ metaBuilder, string/*!*/ methodName, CallArguments/*!*/ args,
             out RubyMemberInfo methodMissing) {
@@ -1073,10 +1191,18 @@ namespace IronRuby.Runtime.Calls {
             switch (BindToKernelMethodMissing(metaBuilder, args, methodName, methodMissing, incompatibleVisibility, isSuperCall)) {
                 case MethodMissingBinding.Custom:
                     Debug.Assert(!metaBuilder.Error);
-                    // a user-defined method_missing may call super: record how the call was made
-                    metaBuilder.AddInitialization(Methods.SetMethodMissingReason.OpCall(
-                        AstUtils.Constant(args.Signature.HasImplicitSelf), AstUtils.Constant(defaultFallback && args.Signature.IsVariableCall)
-                    ));
+                    // a user-defined method_missing may call super: record how the call was made, and whether it found a
+                    // private or protected method
+                    if (incompatibleVisibility == RubyMethodVisibility.Private || incompatibleVisibility == RubyMethodVisibility.Protected) {
+                        metaBuilder.AddInitialization(Ast.Call(RubyOps.SetMethodMissingReasonVisibilityMethod,
+                            AstUtils.Constant(args.Signature.HasImplicitSelf), AstUtils.Constant(defaultFallback && args.Signature.IsVariableCall),
+                            AstUtils.Constant(incompatibleVisibility)
+                        ));
+                    } else {
+                        metaBuilder.AddInitialization(Methods.SetMethodMissingReason.OpCall(
+                            AstUtils.Constant(args.Signature.HasImplicitSelf), AstUtils.Constant(defaultFallback && args.Signature.IsVariableCall)
+                        ));
+                    }
                     methodMissing.BuildMethodMissingCall(metaBuilder, args, methodName);
                     return true;
 

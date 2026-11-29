@@ -39,9 +39,15 @@ namespace IronRuby.StandardLibrary.Threading {
             SetLimitChecked(limit);
         }
 
+        // What a Ruby subclass is allocated with (the class it is compiled to mirrors it), #initialize then setting the
+        // limit: without it `class Q < Thread::SizedQueue; end; Q.new(2)' could not allocate a Q. Not public, so that
+        // Thread::SizedQueue.new still wants its argument.
+        protected SizedQueue() {
+        }
+
         private void SetLimitChecked(int limit) {
             if (limit <= 0) {
-                throw RubyExceptions.CreateArgumentError("queue size must be positive");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("queue size must be positive"));
             }
             _limit = limit;
         }
@@ -55,6 +61,7 @@ namespace IronRuby.StandardLibrary.Threading {
                 try {
                     while (_queue.Count >= _limit) {
                         bool signalled;
+                        string previous = IronRuby.Builtins.ThreadOps.EnterBlockingMethod("Thread::SizedQueue#push");
                         try {
                             using (RubyUtils.BlockingWait.Enter()) {
                                 if (timeoutMilliseconds < 0) {
@@ -67,6 +74,8 @@ namespace IronRuby.StandardLibrary.Threading {
                         } catch (ThreadInterruptedException) {
                             RubyUtils.TranslateThreadInterrupt();
                             continue;
+                        } finally {
+                            IronRuby.Builtins.ThreadOps.ExitBlockingMethod(previous);
                         }
                         CheckOpen();
                         if (!signalled) {
@@ -138,9 +147,57 @@ namespace IronRuby.StandardLibrary.Threading {
             [Keywords, NotNull]Hash/*!*/ options) {
 
             if (nonBlocking && options.Count > 0) {
-                throw RubyExceptions.CreateArgumentError("can't set a timeout if non_block is enabled");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can't set a timeout if non_block is enabled"));
             }
             return Enqueue(context, self, value, options);
+        }
+
+        // MRI defines these on SizedQueue itself, which #owner and `super' from a subclass see: the same as Queue's but for
+        // waking the threads that wait to push (here every waiter on the queue is woken, so they are Queue's).
+
+        [RubyMethod("deq")]
+        [RubyMethod("pop")]
+        [RubyMethod("shift")]
+        public static object Dequeue(SizedQueue/*!*/ self, [Optional]bool nonBlocking) {
+            return RubyQueue.Dequeue(self, nonBlocking);
+        }
+
+        [RubyMethod("deq")]
+        [RubyMethod("pop")]
+        [RubyMethod("shift")]
+        public static object Dequeue(RubyContext/*!*/ context, SizedQueue/*!*/ self, [Keywords, NotNull]Hash/*!*/ options) {
+            return RubyQueue.Dequeue(context, self, options);
+        }
+
+        [RubyMethod("deq")]
+        [RubyMethod("pop")]
+        [RubyMethod("shift")]
+        public static object Dequeue(RubyContext/*!*/ context, SizedQueue/*!*/ self, bool nonBlocking, [Keywords, NotNull]Hash/*!*/ options) {
+            return RubyQueue.Dequeue(context, self, nonBlocking, options);
+        }
+
+        [RubyMethod("deq")]
+        [RubyMethod("pop")]
+        [RubyMethod("shift")]
+        public static object Dequeue(SizedQueue/*!*/ self, object nonBlocking, object other) {
+            return RubyQueue.Dequeue(self, nonBlocking, other);
+        }
+
+        [RubyMethod("clear")]
+        public static SizedQueue/*!*/ Clear(SizedQueue/*!*/ self) {
+            RubyQueue.Clear(self);
+            return self;
+        }
+
+        [RubyMethod("num_waiting")]
+        public static int GetNumberOfWaitingThreads(SizedQueue/*!*/ self) {
+            return RubyQueue.GetNumberOfWaitingThreads(self);
+        }
+
+        [RubyMethod("close")]
+        public static SizedQueue/*!*/ Close(SizedQueue/*!*/ self) {
+            RubyQueue.Close(self);
+            return self;
         }
     }
 }

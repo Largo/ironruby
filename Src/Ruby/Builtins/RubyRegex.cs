@@ -48,6 +48,8 @@ namespace IronRuby.Builtins {
         // pairs - nearly all of them - never pays for that and matches with _cachedRegex.
         private Regex _cachedAstralRegex;
         private TimeSpan _cachedAstralTimeout;
+        // the translation for a subject with undecodable bytes (StringScanner's allowBroken only)
+        private Tuple<TimeSpan, Regex> _cachedEscapedBytes;
 
         // The same pattern translated for a match Onigmo makes with its ASCII-8BIT or US-ASCII
         // ctype table (UsesAsciiCtype) - above all a BINARY subject with bytes above 0x7F, which
@@ -60,6 +62,11 @@ namespace IronRuby.Builtins {
         // property, POSIX class, \b, \R or /i Latin-1 letter - so that such a subject keeps
         // matching with _cachedRegex, which is compiled once it has been used enough.
         private bool _binaryIsPlain;
+
+        // The same for an ISO-8859-1 subject with bytes above 0x7F, which Onigmo matches with its ISO-8859-1 ctype table
+        // (RegexpTransformer.Transform(..., latin1Ctype)).
+        private Tuple<TimeSpan, Regex> _cachedLatin1;
+        private bool _latin1IsPlain;
 
         // The same CLR regex forced to start where the search starts, for the scanning operations
         // that only ever look at the current position (StringScanner#scan, #skip, #check, #match?).
@@ -155,7 +162,7 @@ namespace IronRuby.Builtins {
             ContractUtils.RequiresNotNull(regex, "regex");
             // Regexp.new(re), #dup and #clone: MRI's rb_reg_init_copy checks the original
             if (!regex.IsInitialized) {
-                throw RubyExceptions.CreateTypeError("uninitialized Regexp");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("uninitialized Regexp"));
             }
             Set(regex.Pattern, regex.Options);
         }
@@ -171,6 +178,7 @@ namespace IronRuby.Builtins {
             _options = options & ~RubyRegexOptions.Once;
             _cachedRegex = null;
             _cachedAstralRegex = null;
+            _cachedEscapedBytes = null;
             _cachedBinary = null;
             _binaryIsPlain = false;
             _nonAsciiEscape = -1;
@@ -341,15 +349,15 @@ namespace IronRuby.Builtins {
         /// This is a regexp-versus-string rule, distinct from the string-versus-string
         /// compatibility MutableString.RequireCompatibleEncoding applies.
         /// </summary>
-        private void RequireMatchableEncoding(MutableString/*!*/ input) {
+        private void RequireMatchableEncoding(MutableString/*!*/ input, bool allowBroken = false) {
             if ((_flags & LiteralPatternFlag) != 0) {
                 // a String pattern (#sub, #gsub, #scan): MRI's rb_enc_check, receiver first
                 input.RequireCompatibleEncoding(_pattern);
                 return;
             }
 
-            if (input.ContainsInvalidCharacters()) {
-                throw RubyExceptions.CreateArgumentError("invalid byte sequence in {0}", input.Encoding.Name);
+            if (!allowBroken && input.ContainsInvalidCharacters()) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid byte sequence in {0}", input.Encoding.Name));
             }
 
             var patternEncoding = Encoding;
@@ -373,7 +381,7 @@ namespace IronRuby.Builtins {
                 bool pinned;
                 string error = Preprocess(_pattern.ToByteArray(), input.Encoding, (_options & RubyRegexOptions.Extended) != 0, out pinned);
                 if (error != null) {
-                    throw RubyExceptions.CreateArgumentError("regexp preprocess failed: " + error);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("regexp preprocess failed: " + error));
                 }
             }
         }
@@ -427,21 +435,28 @@ namespace IronRuby.Builtins {
         /// regex it gets back (MatchWindow, which derives an anchored one from it), so that only
         /// the regex that actually runs works its way up to being compiled.
         /// </summary>
-        private Regex/*!*/ Transform(MutableString/*!*/ input, out string strInput, out bool astral, bool countUse) {
+        private Regex/*!*/ Transform(MutableString/*!*/ input, out string strInput, out bool astral, bool countUse, bool allowBroken = false) {
             ContractUtils.RequiresNotNull(input, "input");
 
-            RequireMatchableEncoding(input);
+            RequireMatchableEncoding(input, allowBroken);
             input.PrepareForCharacterRead();
             strInput = input.ConvertToString();
             // O(1): matching has just validated the input, which works the flags out
             astral = input.HasSurrogatePairs();
 
             RubyRegex target = RecompiledFor(input);
+            if (allowBroken && input.ContainsInvalidCharacters()) {
+                astral = true;
+                return target.TransformEscapedBytesPattern();
+            }
             if (astral) {
                 return target.TransformAstralPattern();
             }
             if (target.UsesAsciiCtype(input)) {
                 return target.TransformBinaryPattern(countUse);
+            }
+            if (input.Encoding.CodePage == 28591 && !input.IsAscii()) {
+                return target.TransformLatin1Pattern(countUse);
             }
             return target.TransformPattern(countUse);
         }
@@ -492,6 +507,58 @@ namespace IronRuby.Builtins {
             }
 
             _cachedBinary = Tuple.Create(timeout, result);
+            return result;
+        }
+
+        private Regex/*!*/ TransformLatin1Pattern(bool countUse) {
+            TimeSpan timeout = EffectiveTimeout;
+            if (_latin1IsPlain) {
+                return TransformPattern(countUse);
+            }
+            var cached = _cachedLatin1;
+            if (cached != null && timeout == cached.Item1) {
+                return cached.Item2;
+            }
+
+            Regex plain = TransformPattern(false);
+            Regex result;
+            try {
+                bool hasGAnchor, applied;
+                string translated = RegexpTransformer.Transform(GetClrPatternSource(), _options, out hasGAnchor, false, false, true, out applied);
+                if (!applied) {
+                    _latin1IsPlain = true;
+                    return plain;
+                }
+                result = new Regex(translated, plain.Options, timeout);
+            } catch (Exception) {
+                result = plain;
+            }
+
+            _cachedLatin1 = Tuple.Create(timeout, result);
+            return result;
+        }
+
+        /// <summary>
+        /// The astral-safe translation in which an undecodable byte is a character ('.' matches it), for the one
+        /// caller that matches a broken subject (RegexpTransformer.TransformForEscapedBytes).
+        /// </summary>
+        private Regex/*!*/ TransformEscapedBytesPattern() {
+            TimeSpan timeout = EffectiveTimeout;
+            var cached = _cachedEscapedBytes;
+            if (cached != null && cached.Item1 == timeout) {
+                return cached.Item2;
+            }
+
+            Regex astral = TransformAstralPattern();
+            Regex result;
+            try {
+                bool hasGAnchor;
+                result = new Regex(RegexpTransformer.TransformForEscapedBytes(GetClrPatternSource(), _options, out hasGAnchor), astral.Options, timeout);
+            } catch (Exception) {
+                result = astral;
+            }
+
+            _cachedEscapedBytes = Tuple.Create(timeout, result);
             return result;
         }
 
@@ -1462,18 +1529,29 @@ namespace IronRuby.Builtins {
         /// Ruby's pos argument - Regexp#match(str, pos), String#index(re, pos), #match? - is a
         /// character index, negative from the end, while Match and LastMatch take the index
         /// space the regex runs in: the CLR chars of the string. Answers false when the
-        /// position is outside the string.
+        /// position is outside the string - before the regex is made for the input, which checks
+        /// its encoding: MRI answers nil (false) for /é/.match?(binary, 100) and does not raise.
         /// </summary>
         private bool ToSearchStart(MutableString/*!*/ input, ref int start, bool clamp) {
-            if (start == 0 || input.KnowsCharIndexIsClrIndex) {
+            if (start == 0) {
                 return true;
+            }
+            if (input.KnowsCharIndexIsClrIndex) {
+                return ToSearchStart(input.GetCharCount(), ref start, clamp);
             }
             input.PrepareForCharacterRead();
             if (!input.HasSurrogatePairs()) {
-                return true;
+                return ToSearchStart(input.GetCharCount(), ref start, clamp);
             }
 
-            int length = input.GetCharacterCount();
+            if (!ToSearchStart(input.GetCharacterCount(), ref start, clamp)) {
+                return false;
+            }
+            start = input.ToClrIndex(start);
+            return true;
+        }
+
+        private static bool ToSearchStart(int length, ref int start, bool clamp) {
             if (start < 0) {
                 start += length;
                 if (start < 0) {
@@ -1486,8 +1564,6 @@ namespace IronRuby.Builtins {
                 }
                 start = length;
             }
-
-            start = input.ToClrIndex(start);
             return true;
         }
 
@@ -1515,6 +1591,29 @@ namespace IronRuby.Builtins {
                 return null;
             }
             return Match(input, start, freezeInput);
+        }
+
+        /// <summary>
+        /// Whether <see cref="MatchFromCharacter(MutableString, int, bool)"/> would find a match, for
+        /// Regexp#match?: the same checks and the same search, but the engine is only asked whether
+        /// there is one (Regex.IsMatch), so neither a Match with its groups nor a MatchData nor a
+        /// frozen copy of the input is made. A subject with a surrogate pair needs the Match to tell
+        /// a match between the two halves of a pair from one Ruby has, and takes the long way.
+        /// </summary>
+        public bool IsMatchFromCharacter(MutableString/*!*/ input, int start) {
+            if (!ToSearchStart(input, ref start, false)) {
+                return false;
+            }
+            string str;
+            bool astral;
+            Regex regex = Transform(input, out str, out astral, true);
+            if (start < 0) {
+                start += str.Length;
+            }
+            if (start < 0 || start > str.Length) {
+                return false;
+            }
+            return astral ? MatchOutsidePairs(regex, str, start).Success : regex.IsMatch(str, start);
         }
 
         /// <summary>
@@ -1604,12 +1703,21 @@ namespace IronRuby.Builtins {
         /// Start is a CLR index into the input's characters.
         /// </summary>
         public MatchData MatchWindow(MutableString/*!*/ input, int start, bool anchored, bool freezeInput) {
+            return MatchWindow(input, start, anchored, freezeInput, false);
+        }
+
+        /// <param name="allowBroken">
+        /// Match a string with broken characters rather than raise: StringScanner's rest from a scan
+        /// pointer inside a character of a subject that is itself valid, which MRI's Onigmo matches
+        /// from there with the split character's bytes as characters of their own.
+        /// </param>
+        public MatchData MatchWindow(MutableString/*!*/ input, int start, bool anchored, bool freezeInput, bool allowBroken) {
             // Convert the whole input, not the part from "start" on: the conversion is the
             // expensive half of a match on a long subject, and converting only the tail means
             // paying for the tail again at every position the scanner stops at.
             string str;
             bool astral;
-            Regex regex = Transform(input, out str, out astral, !anchored);
+            Regex regex = Transform(input, out str, out astral, !anchored, allowBroken);
 
             if (start < 0) {
                 start += str.Length;
@@ -1921,7 +2029,7 @@ namespace IronRuby.Builtins {
             if (str != null) {
                 // MRI's rb_reg_search checks the regexp (rb_reg_check), a nil subject does not
                 if (!regex.IsInitialized) {
-                    throw RubyExceptions.CreateTypeError("uninitialized Regexp");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("uninitialized Regexp"));
                 }
                 regex.WarnHistoricalBinaryMatch(scope.RubyContext, str);
             }

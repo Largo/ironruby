@@ -153,9 +153,19 @@ namespace IronRuby.Hosting {
             }
 
             var options = ((RubyContext)Language).RubyOptions;
-            if (!HasRubyScript(scriptPath, options.SkipToRubyShebang)) {
+            string shebang;
+            if (!HasRubyScript(scriptPath, options.SkipToRubyShebang, out shebang)) {
                 Console.Write(String.Format("{0}: no Ruby script found in input (LoadError)\n", fileName), Style.Error);
                 return 1;
+            }
+
+            // The switches on the script's #!...ruby line count as if given on the command line (MRI's
+            // moreswitches); -s, which the script's own arguments depend on, is the one taken here.
+            if (!options.ScriptSwitches && ShebangHasScriptSwitches(shebang)) {
+                int? status = ProcessScriptSwitches((RubyContext)Language);
+                if (status.HasValue) {
+                    return status.Value;
+                }
             }
 
             return RunFile(Engine.CreateScriptSourceFromFile(RubyUtils.CanonicalizePath(fileName), GetSourceCodeEncoding()));
@@ -166,7 +176,8 @@ namespace IronRuby.Hosting {
         /// the first #!...ruby line (prism skips to it); a script without one is a LoadError that
         /// MRI reports without a backtrace.
         /// </summary>
-        private static bool HasRubyScript(string/*!*/ path, bool skipToRubyShebang) {
+        private static bool HasRubyScript(string/*!*/ path, bool skipToRubyShebang, out string shebang) {
+            shebang = null;
             try {
                 using (var reader = new StreamReader(path, Encoding.Latin1)) {
                     string line = reader.ReadLine();
@@ -175,10 +186,12 @@ namespace IronRuby.Hosting {
                             return true;
                         }
                     } else if (line.IndexOf("ruby", StringComparison.Ordinal) >= 0 || RubyUtils.ShebangNamesIronRuby(line)) {
+                        shebang = line;
                         return true;
                     }
                     while ((line = reader.ReadLine()) != null) {
                         if (line.StartsWith("#!", StringComparison.Ordinal) && line.IndexOf("ruby", StringComparison.Ordinal) >= 0) {
+                            shebang = line;
                             return true;
                         }
                     }
@@ -189,6 +202,36 @@ namespace IronRuby.Hosting {
             } catch (UnauthorizedAccessException) {
                 return true;
             }
+        }
+
+        /// <summary>
+        /// Whether the switches after "ruby" on a #! line include -s, alone ("-s") or among other
+        /// single-letter flags ("-ws").
+        /// </summary>
+        private static bool ShebangHasScriptSwitches(string shebang) {
+            if (shebang == null) {
+                return false;
+            }
+            int ruby = shebang.IndexOf("ruby", StringComparison.Ordinal);
+            if (ruby < 0) {
+                return false;
+            }
+            foreach (string word in shebang.Substring(ruby + 4).Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)) {
+                if (word.Length < 2 || word[0] != '-' || word[1] == '-') {
+                    continue;
+                }
+                bool flags = true;
+                for (int i = 1; i < word.Length; i++) {
+                    if ("acdlnpsvwy".IndexOf(word[i]) < 0) {
+                        flags = false;
+                        break;
+                    }
+                }
+                if (flags && word.IndexOf('s') > 0) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         protected override ScriptCodeParseResult GetCommandProperties(string code) {

@@ -25,6 +25,24 @@ namespace IronRuby.Runtime {
             _id = id;
         }
 
+        // $~ and the variables made from it, and $_: the innermost method's or eval's (RubyScope.GetInnerMostClosureScope), not the
+        // runtime's. Each of the rest reads the runtime only.
+        internal override bool ReadsScope {
+            get {
+                switch (_id) {
+                    case GlobalVariableId.MatchData:
+                    case GlobalVariableId.MatchLastGroup:
+                    case GlobalVariableId.PreMatch:
+                    case GlobalVariableId.PostMatch:
+                    case GlobalVariableId.EntireMatch:
+                    case GlobalVariableId.LastInputLine:
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        }
+
         /// <summary>
         /// $&lt; is ARGF, which the standard library defines in Ruby - later than the context is
         /// built, so the constant is read when the variable is asked for rather than cached at
@@ -162,8 +180,8 @@ namespace IronRuby.Runtime {
                     }
 
                     if (value != null && !(value is MatchData)) {
-                        throw RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected MatchData)",
-                            context.GetClassDisplayName(value)));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected MatchData)",
+                            context.GetClassDisplayName(value))));
                     }
                     scope.GetInnerMostClosureScope().CurrentMatch = (MatchData)value;
                     return;
@@ -231,7 +249,7 @@ namespace IronRuby.Runtime {
 
                 case GlobalVariableId.StringSeparator:
                     if (value != null && !(value is MutableString) && !(value is RubyRegex)) {
-                        throw RubyExceptions.CreateTypeError(String.Format("value of ${0} must be String or Regexp", name));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("value of ${0} must be String or Regexp", name)));
                     }
                     context.StringSeparator = value;
                     ReportNonNilDeprecation(context, name, context.StringSeparator);
@@ -259,7 +277,9 @@ namespace IronRuby.Runtime {
                     throw ReadOnlyError(name);
 
                 case GlobalVariableId.CommandLineProgramPath:
-                    context.CommandLineProgramPath = context.CastToString(value);
+                    // MRI's set_arg0 keeps a frozen copy (rb_str_new_frozen): the string itself if it is frozen
+                    MutableString programPath = context.CastToString(value);
+                    context.CommandLineProgramPath = programPath.IsFrozen ? programPath : programPath.Clone().Freeze();
                     SetProcessTitle(context.CommandLineProgramPath.ToByteArray());
                     return;
                 
@@ -323,7 +343,7 @@ namespace IronRuby.Runtime {
 
         private object RequireWriteProtocol(RubyContext/*!*/ context, object value, string/*!*/ variableName) {
             if (!context.RespondTo(value, "write")) {
-                throw RubyExceptions.CreateTypeError(String.Format("${0} must have write method, {1} given", variableName, context.GetClassDisplayName(value)));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("${0} must have write method, {1} given", variableName, context.GetClassDisplayName(value))));
             }
 
             return value;

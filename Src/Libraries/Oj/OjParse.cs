@@ -1242,7 +1242,7 @@ namespace IronRuby.StandardLibrary.Oj {
             } else if (OjMode.Compat == pi.Opts.Mode) {
                 return InputBytes(context, OjDump.SafeToS(context, input));
             } else {
-                throw RubyExceptions.CreateArgumentError("parser io argument must be a String or respond to readpartial() or read().\n");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("parser io argument must be a String or respond to readpartial() or read().\n"));
             }
 
             const int request = 4096 - 4;
@@ -1256,7 +1256,7 @@ namespace IronRuby.StandardLibrary.Oj {
                     }
                     byte[] chunk = Sites.StringValue(context, rstr).ToByteArray();
                     if (chunk.Length > request) {
-                        throw RubyExceptions.CreateIOError("read returned more than the requested number of bytes");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("read returned more than the requested number of bytes"));
                     }
                     if (chunk.Length == 0) {
                         break;
@@ -1278,7 +1278,7 @@ namespace IronRuby.StandardLibrary.Oj {
         internal static object Parse(ParseInfo/*!*/ pi, object[]/*!*/ argv, BlockParam block, bool yieldOk) {
             RubyContext context = pi.Context;
             if (argv.Length < 1) {
-                throw RubyExceptions.CreateArgumentError("Wrong number of arguments to parse.");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("Wrong number of arguments to parse."));
             }
             object input = argv[0];
             if (2 <= argv.Length) {
@@ -1307,7 +1307,7 @@ namespace IronRuby.StandardLibrary.Oj {
                 if (YesNo.Yes == pi.Opts.Nilnil) {
                     return null;
                 }
-                throw RubyExceptions.CreateTypeError("Nil is not a valid JSON source.");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("Nil is not a valid JSON source."));
             } else {
                 RubyClass clas = context.GetClassOf(input);
                 if (ReferenceEquals(clas, pi.State.StringIOClass(context))) {

@@ -174,7 +174,7 @@ namespace IronRuby.Runtime {
             RubyScope/*!*/ parent, RubyModule/*!*/ module) {
 
             if (parent.RubyContext != module.Context) {
-                throw RubyExceptions.CreateTypeError("Cannot open a module '{0}' defined in a foreign runtime #{1}", module.Name, module.Context.RuntimeId);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("Cannot open a module '{0}' defined in a foreign runtime #{1}", module.Name, module.Context.RuntimeId));
             }
 
             RubyModuleScope scope = new RubyModuleScope(parent, module);
@@ -217,14 +217,8 @@ namespace IronRuby.Runtime {
                 interpretedFrame
             );
 
-            if (_aliasCallSeen) {
-                string callee = _pendingCallee;
-                if (callee != null) {
-                    _pendingCallee = null;
-                    if (_pendingCalleeDefinition == definitionName) {
-                        scope.CalleeName = callee;
-                    }
-                }
+            if (_pendingCallees != 0) {
+                scope.CalleeName = TakePendingCalleeSlow(definitionName);
             }
 
             if ((TracePoint.ActiveEvents & (int)(TraceEvents.Call | TraceEvents.CCall)) != 0) {
@@ -235,7 +229,7 @@ namespace IronRuby.Runtime {
 
         #region Parked method scopes
 
-        // A method whose block literals all reuse their Procs (BlockDispatcher.ReusesProc: no lambda or nested block in them)
+        // A method whose block literals all reuse their Procs (BlockDispatcher.ReusesProc: no lambda, no nested block that does not keep them: KeepEnclosingProcs)
         // and which calls no super makes a scope and a Proc per literal on every call, the Proc's parent (`def each; (a..b).each
         // { |i| yield @s[i] }; end'). Once such a call has returned normally, if nothing captured the scope (RubyScope.IsCaptured:
         // binding, eval, a method or Symbol proc made in it, a TracePoint, a Proc of a literal replaced) and the last Proc of
@@ -253,7 +247,7 @@ namespace IronRuby.Runtime {
         public static ParkedProcs TakeParkedScope(ParkedScopeSlot/*!*/ slot, RubyScope/*!*/ parentScope, RubyModule/*!*/ declaringModule) {
             var parked = slot.Parked;
             if (parked == null) {
-                return null;
+                return (slot.Deeper == null) ? null : TakeDeeperParkedScope(slot, parentScope, declaringModule);
             }
             return TakeParkedScopeSlow(slot, parked, parentScope, declaringModule);
         }
@@ -264,6 +258,23 @@ namespace IronRuby.Runtime {
             if (Interlocked.CompareExchange(ref slot.Parked, null, parked) != parked) {
                 return null;
             }
+            return CheckTakenParkedScope(slot, parked, parentScope, declaringModule);
+        }
+
+        // A recursive call, whose caller took Parked: one of the scopes its own recursive calls parked (ParkedScopeSlot.Deeper).
+        private static ParkedProcs TakeDeeperParkedScope(ParkedScopeSlot/*!*/ slot, RubyScope/*!*/ parentScope, RubyModule/*!*/ declaringModule) {
+            var deeper = slot.Deeper;
+            for (int i = 0; i < deeper.Length; i++) {
+                var parked = deeper[i];
+                if (parked != null && Interlocked.CompareExchange(ref deeper[i], null, parked) == parked) {
+                    return CheckTakenParkedScope(slot, parked, parentScope, declaringModule);
+                }
+            }
+            return null;
+        }
+
+        private static ParkedProcs CheckTakenParkedScope(ParkedScopeSlot/*!*/ slot, ParkedProcs/*!*/ parked, RubyScope/*!*/ parentScope,
+            RubyModule/*!*/ declaringModule) {
             // the same body may be defined in more than one module or runtime: a scope is only reused for the definition it was
             // made for (one parked for another goes back, or is dropped if a call parked meanwhile)
             var scope = parked.Scope;
@@ -286,14 +297,8 @@ namespace IronRuby.Runtime {
 
             var scope = parked.Scope;
             scope.Reinitialize(locals, selfObject, blockParameter, interpretedFrame, null, null);
-            if (_aliasCallSeen) {
-                string callee = _pendingCallee;
-                if (callee != null) {
-                    _pendingCallee = null;
-                    if (_pendingCalleeDefinition == scope.DefinitionName) {
-                        scope.CalleeName = callee;
-                    }
-                }
+            if (_pendingCallees != 0) {
+                scope.CalleeName = TakePendingCalleeSlow(scope.DefinitionName);
             }
 
             if ((TracePoint.ActiveEvents & (int)(TraceEvents.Call | TraceEvents.CCall)) != 0) {
@@ -311,7 +316,7 @@ namespace IronRuby.Runtime {
 
             // (as CreateMethodScopeLazy: the scope holds the block, and whatever asked for the scope may keep it)
             if (blockParameter != null) {
-                blockParameter.ClearReusable();
+                blockParameter.HoldForScope();
             }
             var scope = parked.Scope;
             scope.Reinitialize(locals, selfObject, blockParameter, interpretedFrame, rfc, calleeName);
@@ -404,6 +409,9 @@ namespace IronRuby.Runtime {
         /// Parks the scope with the staged Procs, cleared of the call that ended; or, if a Proc may be held or another call
         /// parked first, keeps the emptied ParkedProcs for the next.
         /// </summary>
+        // IR_PARK_WRITE=0: EndPark publishes with a compare-exchange, as before round thirty-seven's perf/endpark.
+        internal static readonly bool ParkByWrite = Environment.GetEnvironmentVariable("IR_PARK_WRITE") != "0";
+
         [Emitted]
         public static void EndPark(ParkedScopeSlot/*!*/ slot, ParkedProcs/*!*/ parked, RubyScope/*!*/ scope, bool procsParkable) {
             if (procsParkable) {
@@ -414,10 +422,29 @@ namespace IronRuby.Runtime {
                     proc?.ClearForPark();
                 }
                 var methodScope = (RubyMethodScope)scope;
+                // nothing kept the scope (BeginPark) nor a Proc of it (StageParkedProc): nor the block it held (Proc.HeldFlag)
+                methodScope.BlockParameter?.ReleaseHold(methodScope);
                 methodScope.ClearCallState();
                 parked.Scope = methodScope;
                 parked.ThreadId = Environment.CurrentManagedThreadId;
-                if (Interlocked.CompareExchange(ref slot.Parked, parked, null) == null) {
+                if (ParkByWrite) {
+                    // A release write, not an exchange: everything above is visible to the taker whose exchange finds this
+                    // object. What the slot held is dropped - a scope another call parked meanwhile, which nothing uses; a
+                    // taker that read it before this write fails its exchange and makes a scope of its own - and cannot come
+                    // back, since only a parker publishes, and only an object it holds alone (taken by exchange, from Spare by
+                    // exchange, or new). The take stays an exchange: it is what keeps one parked scope out of two frames.
+                    // A slot that holds a scope already - the caller's level of a recursion, or another thread's - is left to
+                    // it, and this call parks into a free entry of Deeper by exchange (perf/permute), or keeps its ParkedProcs
+                    // as Spare when there is none, as the exchange did; two calls that both read the slot empty both write,
+                    // and the first one's scope is dropped, as above.
+                    if (Volatile.Read(ref slot.Parked) == null) {
+                        Volatile.Write(ref slot.Parked, parked);
+                        return;
+                    }
+                    if (TryParkDeeper(slot, parked)) {
+                        return;
+                    }
+                } else if (Interlocked.CompareExchange(ref slot.Parked, parked, null) == null || TryParkDeeper(slot, parked)) {
                     return;
                 }
             } else {
@@ -425,6 +452,24 @@ namespace IronRuby.Runtime {
             }
             parked.Clear();
             Volatile.Write(ref slot.Spare, parked);
+        }
+
+        // Parked is full - this call's caller, or another thread, parked first: a free entry of Deeper.
+        private static bool TryParkDeeper(ParkedScopeSlot/*!*/ slot, ParkedProcs/*!*/ parked) {
+            if (ParkedScopeSlot.Depth <= 1) {
+                return false;
+            }
+            var deeper = slot.Deeper;
+            if (deeper == null) {
+                Interlocked.CompareExchange(ref slot.Deeper, new ParkedProcs[ParkedScopeSlot.Depth - 1], null);
+                deeper = slot.Deeper;
+            }
+            for (int i = 0; i < deeper.Length; i++) {
+                if (deeper[i] == null && Interlocked.CompareExchange(ref deeper[i], parked, null) == null) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         #endregion
@@ -457,9 +502,14 @@ namespace IronRuby.Runtime {
         /// </summary>
         public static RuntimeFlowControl/*!*/ EnterLightMethodNamingBlock(Proc blockParameter) {
             RubyUtils.SafePoint();
-            if (blockParameter != null && blockParameter.Kind == ProcKind.Block) {
-                blockParameter.ConvertAsMethodFrame();
-                return blockParameter;
+            if (blockParameter != null) {
+                if (blockParameter.Kind == ProcKind.Block) {
+                    blockParameter.ConvertAsMethodFrame();
+                    return blockParameter;
+                }
+                // a block another method passed on (Proc.PassHeldFlag): this method may keep it - or pass it on, by `super' too, to
+                // a receiver that confirms the pass, which must not make it reusable again
+                blockParameter.ClearReusable();
             }
             return InactiveRfc;
         }
@@ -470,7 +520,44 @@ namespace IronRuby.Runtime {
                 blockParameter.ConvertAsLightFrame();
                 return blockParameter;
             }
+            // and one another method passed on to it is not kept by it either (Proc.PassHeldFlag)
+            blockParameter.ConfirmPass();
             return InactiveRfc;
+        }
+
+        /// <summary>
+        /// EnterLightMethodNamingBlock of a method that only passes its block on (JitStub.BlockParameterOnlyPassed, IR_PASSED_BLOCKS):
+        /// a literal block stays reusable unless a call it is passed to may keep it (Proc.PassHeldFlag, HoldPassedBlock,
+        /// EndPassedBlock); one another method passed on to it is confirmed, as this one passes it on in the same way.
+        /// </summary>
+        public static RuntimeFlowControl/*!*/ EnterLightMethodPassingBlock(Proc blockParameter) {
+            RubyUtils.SafePoint();
+            if (blockParameter != null) {
+                if (blockParameter.Kind == ProcKind.Block) {
+                    blockParameter.ConvertAsPassingMethodFrame();
+                    return blockParameter;
+                }
+                blockParameter.ConfirmPass();
+            }
+            return InactiveRfc;
+        }
+
+        /// <summary>
+        /// The block argument `&b' of a call in a method that only passes its block b on: held until the receiver confirms that it
+        /// keeps nothing (Proc.PassHeldFlag).
+        /// </summary>
+        public static Proc HoldPassedBlock(Proc block) {
+            if (block != null) {
+                block.HoldForPass();
+            }
+            return block;
+        }
+
+        /// <summary>The call HoldPassedBlock passed the block to returned (Proc.EndPass).</summary>
+        public static void EndPassedBlock(Proc block) {
+            if (block != null) {
+                block.EndPass();
+            }
         }
 
         /// <summary>
@@ -480,13 +567,16 @@ namespace IronRuby.Runtime {
         [Emitted]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static string TakePendingCallee(string/*!*/ definitionName) {
-            return _aliasCallSeen ? TakePendingCalleeSlow(definitionName) : null;
+            return (_pendingCallees != 0) ? TakePendingCalleeSlow(definitionName) : null;
         }
 
         private static string TakePendingCalleeSlow(string/*!*/ definitionName) {
             string callee = _pendingCallee;
             if (callee != null) {
                 _pendingCallee = null;
+                if (PendingCalleesCounted) {
+                    Interlocked.Decrement(ref _pendingCallees);
+                }
                 if (_pendingCalleeDefinition == definitionName) {
                     return callee;
                 }
@@ -520,9 +610,9 @@ namespace IronRuby.Runtime {
             RubyModule/*!*/ declaringModule, MutableTuple locals, object selfObject, Proc blockParameter,
             InterpretedFrame interpretedFrame, RuntimeFlowControl/*!*/ rfc, string calleeName) {
 
-            // the scope holds the block, and whatever asked for the scope may keep it
+            // the scope holds the block, and whatever asked for the scope may keep it - until the scope is parked (Proc.HeldFlag)
             if (blockParameter != null) {
-                blockParameter.ClearReusable();
+                blockParameter.HoldForScope();
             }
             return new RubyMethodScope(shape, parentScope, declaringModule, locals, selfObject, blockParameter,
                 interpretedFrame, rfc, calleeName);
@@ -569,7 +659,15 @@ namespace IronRuby.Runtime {
         private static string _pendingCallee;
         [ThreadStatic]
         private static string _pendingCalleeDefinition;
-        private static bool _aliasCallSeen;
+
+        // How many threads have a name pending (_pendingCallee): a frame's entry reads the thread-static only when some thread
+        // has. It used to be a flag that stayed set once any alias had been called - start-up calls some - and from then on
+        // every method's entry, light or not, read the thread-static, which in a DynamicMethod is a call into the runtime
+        // (~60 instructions with the test). A name is pending from the alias call's MarkAliasCall to the next entry of a
+        // method on that thread, which takes it whether or not it is that method's. A stale count only costs reads.
+        // IR_LIGHT_ENTRY=0: the flag as it was (counted up once, never down).
+        private static int _pendingCallees;
+        internal static readonly bool PendingCalleesCounted = Environment.GetEnvironmentVariable("IR_LIGHT_ENTRY") != "0";
 
         /// <summary>
         /// Wraps the last argument of a call to a method through an alias, so that the name is
@@ -577,7 +675,11 @@ namespace IronRuby.Runtime {
         /// </summary>
         [Emitted]
         public static object MarkAliasCall(object lastArgument, string/*!*/ calleeName, string/*!*/ definitionName) {
-            _aliasCallSeen = true;
+            if (!PendingCalleesCounted) {
+                _pendingCallees = 1;
+            } else if (_pendingCallee == null) {
+                Interlocked.Increment(ref _pendingCallees);
+            }
             _pendingCallee = calleeName;
             _pendingCalleeDefinition = definitionName;
             return lastArgument;
@@ -743,6 +845,96 @@ namespace IronRuby.Runtime {
             return scope.BlockFlowControl.ParkScope(scope);
         }
 
+        // A block that holds block literals - `a.each { |x| x.each_child { |c| s += c } }' - made a scope, and a Proc and a
+        // BlockParam per literal, on every call: the literals' Procs are over the block's scope, so it could not be reused. It
+        // is now, when each literal is written in the block's own body and reuses its Proc (BlockDispatcher.ReusesProc): at
+        // the normal end of a call that kept the scope on its BlockParam (LeaveReusableBlockScope), the last Proc of each
+        // literal is kept with the scope if nothing but the block's frame holds it (Proc.IsReusableAndInactive: given to light
+        // frames and [BlockNotKept] iterators only, and no scope it ran in captured); otherwise the scope is not kept either. The
+        // next call that takes the scope makes those Procs again for the literals. A Proc of a literal that the same call
+        // replaced may be held anywhere and reaches the scope: it marks the scope captured. IR_PARKED_BLOCK_SCOPES=0 turns it off.
+
+        /// <summary>
+        /// InstantiateReusableBlock of a literal (the index-th) written in the body of a block: the Proc kept with the block's
+        /// scope by the call that last used the scope, if there is one.
+        /// </summary>
+        [Emitted]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Proc InstantiateNestedParkedBlock(Proc previous, RubyBlockScope/*!*/ scope, object self, BlockDispatcher/*!*/ dispatcher,
+            int index) {
+            if (previous == null && scope.ParkedNested == null) {
+                return dispatcher.HasMethod ? new Proc(ProcKind.Block, self, scope, dispatcher) : null;
+            }
+            return InstantiateNestedParkedBlockSlow(previous, scope, self, dispatcher, index);
+        }
+
+        private static Proc InstantiateNestedParkedBlockSlow(Proc previous, RubyBlockScope/*!*/ scope, object self,
+            BlockDispatcher/*!*/ dispatcher, int index) {
+            if (previous != null) {
+                if (previous.TryReuse()) {
+                    return previous;
+                }
+                scope.IsCaptured = true;
+            } else {
+                Proc proc;
+                var parked = scope.ParkedNested;
+                var procs = parked as Proc[];
+                if (procs != null) {
+                    proc = procs[index];
+                    procs[index] = null;
+                } else {
+                    proc = (Proc)parked;
+                    scope.ParkedNested = null;
+                }
+                if (proc != null) {
+                    proc.ReuseParked(self, scope.ParkedNestedThreadId != Environment.CurrentManagedThreadId);
+                    if (proc.TryReuse()) {
+                        return proc;
+                    }
+                }
+            }
+            return dispatcher.HasMethod ? new Proc(ProcKind.Block, self, scope, dispatcher) : null;
+        }
+
+        /// <summary>
+        /// Keeps the last Proc of the index-th of <paramref name="count"/> literals of a block with the block's scope, which
+        /// LeaveReusableBlockScope has kept on the BlockParam; false if something else may hold the Proc (UnparkBlockScope then
+        /// takes the scope back). A literal the call did not reach keeps what was kept.
+        /// </summary>
+        [Emitted]
+        public static bool ParkNestedProc(RubyBlockScope/*!*/ scope, int index, int count, Proc proc) {
+            if (proc == null) {
+                return true;
+            }
+            if (!proc.IsReusableAndInactive) {
+                return false;
+            }
+            int threadId = Environment.CurrentManagedThreadId;
+            if (count == 1) {
+                scope.ParkedNested = proc;
+            } else {
+                var procs = scope.ParkedNested as Proc[];
+                if (procs == null) {
+                    scope.ParkedNested = procs = new Proc[count];
+                } else if (scope.ParkedNestedThreadId != threadId) {
+                    // the Procs another thread kept carry its BlockParams: one ParkedNestedThreadId is for all of them
+                    Array.Clear(procs, 0, procs.Length);
+                }
+                procs[index] = proc;
+            }
+            scope.ParkedNestedThreadId = threadId;
+            return true;
+        }
+
+        /// <summary>
+        /// A block scope LeaveReusableBlockScope kept on its BlockParam that cannot be reused after all: a Proc of a literal
+        /// in the block may be held elsewhere (ParkNestedProc).
+        /// </summary>
+        [Emitted]
+        public static void UnparkBlockScope(RubyBlockScope/*!*/ scope) {
+            scope.BlockFlowControl.TakeReusableScope();
+        }
+
         [Emitted]
         public static RubyBlockScope/*!*/ CreateBlockScopeLazy(MutableTuple locals, string[] variableNames,
             BlockParam/*!*/ blockParam, object selfObject, InterpretedFrame interpretedFrame) {
@@ -798,6 +990,62 @@ namespace IronRuby.Runtime {
             return scope.ResolveAndSetLocalVariable(name, value);
         }
 
+        /// <summary>
+        /// <see cref="GetLocalVariable"/> from a site that remembers where the name resolved (IR_EVAL_LOCAL_CACHE): a
+        /// read of the slot or cell, without the lookup by name and its lock, while the scope and the runtime's
+        /// dynamic locals are what they were.
+        /// </summary>
+        /// <summary>The literals of one eval of a text whose code may be shared (see <see cref="EvalLiterals"/>).</summary>
+        [Emitted]
+        public static EvalLiterals/*!*/ CreateEvalLiterals(int count) {
+            return new EvalLiterals(count);
+        }
+
+        /// <summary>The eval's literals a block of its text reads, from the Proc the text instantiated it as.</summary>
+        [Emitted]
+        public static EvalLiterals GetBlockEvalLiterals(BlockParam/*!*/ bfc) {
+            return bfc.Proc.EvalLiterals;
+        }
+
+        /// <summary>A Proc the eval'd text instantiated takes the eval's literals with it.</summary>
+        [Emitted]
+        public static Proc/*!*/ AttachEvalLiterals(Proc/*!*/ proc, EvalLiterals literals) {
+            proc.EvalLiterals = literals;
+            return proc;
+        }
+
+        /// <summary>
+        /// The cache of a regexp literal of an eval'd text, one per eval. Without the eval's literals - a Proc that lost them,
+        /// which no path is known to - a fresh one: the regexp is right, only made again.
+        /// </summary>
+        [Emitted]
+        public static StrongBox<RubyRegex>/*!*/ GetEvalRegexBox(EvalLiterals literals, int index) {
+            return (literals != null) ? literals.GetRegexBox(index) : new StrongBox<RubyRegex>(null);
+        }
+
+        /// <summary>An Integer range literal of an eval'd text: frozen, one object per eval (see <see cref="EvalLiterals"/>).</summary>
+        [Emitted]
+        public static Range/*!*/ GetEvalIntegerRange(EvalLiterals literals, int index, int begin, int end, bool exclusive) {
+            return (literals != null) ? literals.GetIntegerRange(index, begin, end, exclusive) : new Range(begin, end, exclusive);
+        }
+
+        [Emitted]
+        public static object GetLocalVariableAtSite(RubyScope/*!*/ scope, LocalVariableSite/*!*/ site) {
+            var resolution = site.Resolve(scope);
+            return (resolution != null) ? resolution.Read() : scope.ResolveLocalVariable(site.Name);
+        }
+
+        [Emitted]
+        public static object SetLocalVariableAtSite(object value, RubyScope/*!*/ scope, LocalVariableSite/*!*/ site) {
+            var resolution = site.Resolve(scope);
+            if (resolution != null) {
+                resolution.Write(value);
+                return value;
+            }
+            // a name not visible from here: defined in the scope that takes it, as before
+            return scope.ResolveAndSetLocalVariable(site.Name, value);
+        }
+
         [Emitted]
         public static VersionHandle/*!*/ GetSelfClassVersionHandle(RubyScope/*!*/ scope) {
             return scope.SelfImmediateClass.Version;
@@ -839,10 +1087,34 @@ namespace IronRuby.Runtime {
             if (!IsRefinedHere(scope, value, "to_s")) {
                 return null;
             }
+            // MRI's objtostring takes a Symbol's name while Symbol#to_s is the built-in one, refined or not (vm_objtostring:
+            // check_method_basic_definition); a redefined Symbol#to_s is called as any other, under the refinements.
+            if (value is RubySymbol && IsBuiltinSymbolToS(context)) {
+                return null;
+            }
             var site = context.GetOrCreateSendSite<Func<CallSite, RubyScope, object, object>>(
                 "to_s", new RubyCallSignature(0, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf)
             );
             return ToSDefaultConversion(context, value, site.Target(site, scope, value));
+        }
+
+        private static bool IsBuiltinSymbolToS(RubyContext/*!*/ context) {
+            var symbolClass = context.GetClass(typeof(RubySymbol));
+            RubyMemberInfo method;
+            using (context.ClassHierarchyLocker()) {
+                method = symbolClass.ResolveMethodNoLock("to_s", VisibilityContext.AllVisible).Info;
+            }
+            // the library's Symbol#to_s (SymbolOps.ToString), not another library method aliased as to_s
+            if (!(method is RubyLibraryMethodInfo) || method.DeclaringModule != symbolClass) {
+                return false;
+            }
+            var members = method.GetMembers();
+            var clrMethod = (members.Length == 1) ? members[0] as MethodInfo : null;
+            if (clrMethod == null || clrMethod.Name != "ToString") {
+                return false;
+            }
+            var parameters = clrMethod.GetParameters();
+            return parameters.Length == 1 && parameters[0].ParameterType == typeof(RubySymbol);
         }
 
         /// <summary>
@@ -950,6 +1222,24 @@ namespace IronRuby.Runtime {
             return dispatcher.HasMethod ? new Proc(ProcKind.Block, self, scope, dispatcher) : null;
         }
 
+        /// <summary>
+        /// The Proc of a literal nested in a block, made in <paramref name="scope"/> (the enclosing block's, or a scope inside
+        /// it): it reaches the Procs of the blocks that scope runs in, which are therefore not made again (Proc.ClearReusable) -
+        /// and so not parked with their method's scope either (RubyOps.StageParkedProc). The enclosing literal reuses its Proc
+        /// only on calls that make no nested Proc (BlockDefinition, IR_NESTED_PROCS). Nothing else changes for a block that
+        /// makes one: its scope is not reused (BlockDefinition, reuseScope) and its BlockParams are handed on as they were.
+        /// </summary>
+        [Emitted]
+        public static Proc/*!*/ KeepEnclosingProcs(Proc/*!*/ proc, RubyScope/*!*/ scope) {
+            for (RubyScope s = scope; s is RubyBlockScope blockScope; s = s._parent) {
+                var bfc = blockScope.BlockFlowControl;
+                if (bfc != null) {
+                    bfc.Proc.ClearReusable();
+                }
+            }
+            return proc;
+        }
+
         [Emitted]
         public static Proc/*!*/ DefineBlock(RubyScope/*!*/ scope, object self, BlockDispatcher/*!*/ dispatcher, object/*!*/ clrMethod) {
             return new Proc(ProcKind.Block, self, scope, dispatcher.SetMethod(clrMethod));
@@ -1041,7 +1331,7 @@ namespace IronRuby.Runtime {
                         keywords = null;
                     }
                     if (keywords != null && keywords.Count > 0 && signature.RefusesKeywords) {
-                        throw RubyExceptions.CreateArgumentError("no keywords accepted");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no keywords accepted"));
                     }
                 }
                 if (proc.Kind != ProcKind.Lambda) {
@@ -1318,7 +1608,7 @@ namespace IronRuby.Runtime {
 
             if (body.HasTarget) {
                 if (!RubyUtils.CanDefineSingletonMethod(target)) {
-                    throw RubyExceptions.CreateTypeError("can't define singleton");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't define singleton"));
                 }
 
                 instanceOwner = null;
@@ -1347,7 +1637,7 @@ namespace IronRuby.Runtime {
                     // Integer takes no methods, module function or not
                     var dummy = instanceOwner as RubyClass;
                     if (dummy != null && dummy.IsDummySingletonClass) {
-                        throw RubyExceptions.CreateTypeError("can't define singleton");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't define singleton"));
                     }
 
                     instanceFlags = RubyMemberFlags.Private;
@@ -1367,7 +1657,7 @@ namespace IronRuby.Runtime {
                         if (singleton.IsDummySingletonClass) {
                             // `1.instance_eval { def f; end }' - the dummy stands in for a
                             // singleton class the receiver can never have
-                            throw RubyExceptions.CreateTypeError("can't define singleton");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't define singleton"));
                         }
                         RubyUtils.RequireDefinableSingleton(singleton.SingletonClassOf);
                     }
@@ -1553,7 +1843,8 @@ namespace IronRuby.Runtime {
             if (mirror != null) {
                 bool inOwner = owner.ResolveMethod(oldName, VisibilityContext.AllVisible).Found;
                 if (!inOwner || mirror.ResolveMethod(oldName, VisibilityContext.AllVisible).Found) {
-                    mirror.AddMethodAlias(newName, oldName);
+                    // the warning, if any, is the owner's alone when the owner has the alias too
+                    mirror.AddMethodAlias(newName, oldName, !inOwner);
                 }
                 if (!inOwner) {
                     return;
@@ -1573,7 +1864,7 @@ namespace IronRuby.Runtime {
             owner.WarnIfUndefiningCoreMethod(name);
             bool inMirror = mirror != null && mirror.ResolveMethod(name, VisibilityContext.AllVisible).Found;
             if (!inMirror && !owner.ResolveMethod(name, VisibilityContext.AllVisible).Found) {
-                throw RubyExceptions.CreateUndefinedMethodError(mirror ?? owner, name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(mirror ?? owner, name));
             }
             if (inMirror) {
                 mirror.UndefineMethod(name);
@@ -1641,7 +1932,7 @@ namespace IronRuby.Runtime {
             if (owner.TryGetConstant(scope.GlobalScope, name, out existing)) {
                 RubyModule module = existing.Value as RubyModule;
                 if (module == null || module.IsClass) {
-                    throw RubyExceptions.CreateTypeError(DescribePreviousDefinition(owner, name, "{0} is not a module"));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(DescribePreviousDefinition(owner, name, "{0} is not a module")));
                 }
                 return module;
             } else {
@@ -1703,11 +1994,11 @@ namespace IronRuby.Runtime {
 
                 RubyClass cls = existing.Value as RubyClass;
                 if (cls == null || !cls.IsClass) {
-                    throw RubyExceptions.CreateTypeError(DescribePreviousDefinition(owner, name, "{0} is not a class"));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(DescribePreviousDefinition(owner, name, "{0} is not a class")));
                 }
 
                 if (superClassObject != null && !ReferenceEquals(cls.SuperClass, superClass)) {
-                    throw RubyExceptions.CreateTypeError("superclass mismatch for class {0}", name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("superclass mismatch for class {0}", name));
                 }
                 return cls;
             } else {
@@ -2295,7 +2586,7 @@ namespace IronRuby.Runtime {
         [Emitted]
         public static object/*!*/ MergeKeywordHash(RubyScope/*!*/ scope, object keywords, object splatted) {
             if (!(splatted is Hash)) {
-                throw RubyExceptions.CreateUnexpectedTypeError(scope.RubyContext, splatted, "Hash");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUnexpectedTypeError(scope.RubyContext, splatted, "Hash"));
             }
             return MergeKeywordSplat(scope, keywords, splatted);
         }
@@ -2336,7 +2627,7 @@ namespace IronRuby.Runtime {
 
             var dict = hash as IDictionary<object, object>;
             if (dict == null) {
-                throw RubyExceptions.CreateImplicitConversionError(scope.RubyContext.GetClassDisplayName(hash), "Hash");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError(scope.RubyContext.GetClassDisplayName(hash), "Hash"));
             }
 
             if (dict.Count == 0) {
@@ -2347,9 +2638,14 @@ namespace IronRuby.Runtime {
             var source = dict as Hash;
             var copy = (source != null) ? source.TryCopyAsKeywordArguments(scope.RubyContext.EqualityComparer) : null;
             if (copy == null) {
-                copy = new Hash(scope.RubyContext.EqualityComparer, dict.Count);
-                foreach (var entry in dict) {
-                    copy[entry.Key] = entry.Value;
+                if (source != null) {
+                    // a dup, as CRuby passes it: its comparer (compare_by_identity), default and default proc with it
+                    copy = new Hash(source);
+                } else {
+                    copy = new Hash(scope.RubyContext.EqualityComparer, dict.Count);
+                    foreach (var entry in dict) {
+                        copy[entry.Key] = entry.Value;
+                    }
                 }
                 copy.IsKeywordArguments = true;
             }
@@ -2393,6 +2689,16 @@ namespace IronRuby.Runtime {
         [Emitted]
         public static object ArrayLiteralExtreme(RubyScope/*!*/ scope, object item1, object item2, ArrayExtremeSite/*!*/ site) {
             return site.Invoke(scope, item1, item2);
+        }
+
+        /// <summary>
+        /// The clause of a `case' over String literals the subject is to take (CaseStringSite): its index,
+        /// CaseStringSite.NoClause, or CaseStringSite.NotHandled when the `===' calls are to be made as
+        /// written. The scope is only asked for its runtime.
+        /// </summary>
+        [Emitted]
+        public static int CaseStringDispatch(RubyScope/*!*/ scope, object value, CaseStringSite/*!*/ site) {
+            return site.Dispatch(scope.RubyContext, value);
         }
 
         [Emitted]
@@ -2684,8 +2990,24 @@ namespace IronRuby.Runtime {
                 hash.IsKeywordArguments = false;
                 return hash;
             }
+            // The keywords a call passed are a hash made for that one call (see NormalizeRestKeywords), which the prologue has
+            // read the declared keywords from already: it becomes the **rest itself, the declared keys taken out in place,
+            // rather than a copy of it - one allocation and copy fewer for every keyword call into a method with **rest
+            // (gap 38). Not the runtime's shared, frozen empty hash, a subclass's, or one with buckets (made otherwise).
+            if (KwRestTakeEnabled && hash.IsKeywordArguments && hash.GetType() == typeof(Hash) && !hash.IsFrozen &&
+                hash.TryRemoveKeywordsInPlace(names)) {
+                hash.IsKeywordArguments = false;
+                hash.IsRuby2KeywordsHash = false;
+                return hash;
+            }
             return hash.CopyWithoutKeywords(names);
         }
+
+        /// <summary>
+        /// IR_KWREST_TAKE=0 makes a **rest parameter a copy of the call's keyword hash again, without the declared keywords,
+        /// instead of that hash itself (see MakeKeywordRest).
+        /// </summary>
+        internal static readonly bool KwRestTakeEnabled = Environment.GetEnvironmentVariable("IR_KWREST_TAKE") != "0";
 
         /// <summary>
         /// The argument a parameter of a method that declares no keyword parameters is about to
@@ -2736,12 +3058,34 @@ namespace IronRuby.Runtime {
             if (hash == null || !hash.IsKeywordArguments) {
                 return args;
             }
+            return NormalizeRestKeywords(args, last, hash, ruby2Keywords);
+        }
+
+        // Out of line, so that the test above - all that a call without keywords runs - stays as small as it was.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static RubyArray/*!*/ NormalizeRestKeywords(RubyArray/*!*/ args, int last, Hash/*!*/ hash, bool ruby2Keywords) {
+            // The hash is the call's own, as ClearKeywordArguments relies on for any other parameter: every hash marked
+            // as keyword arguments is made for one call (MakeKeywordArgumentsHash, KeywordSplatArgument's copy, the
+            // copies of SplatRuby2Keywords and RestoreRuby2Keywords; PassOnKeywordRest hands on one the method stops
+            // holding). So the mark comes off in place, which is all a copy was for - except on the runtime's shared,
+            // frozen empty hash, and for a ruby2_keywords method, whose copy carries a mark of its own (gap 38).
+            if (KwRestInPlaceEnabled && !ruby2Keywords && hash.GetType() == typeof(Hash) && !hash.IsFrozen) {
+                hash.IsKeywordArguments = false;
+                hash.IsOmittedKeywords = false;
+                return args;
+            }
 
             var copy = new Hash(hash);
             copy.IsRuby2KeywordsHash = ruby2Keywords;
             args[last] = copy;
             return args;
         }
+
+        /// <summary>
+        /// IR_KWREST_IN_PLACE=0 makes a rest parameter that takes a call's keyword hash store a copy of it again, unmarked,
+        /// instead of unmarking the call's own (see NormalizeRestArgument).
+        /// </summary>
+        internal static readonly bool KwRestInPlaceEnabled = Environment.GetEnvironmentVariable("IR_KWREST_IN_PLACE") != "0";
 
         /// <summary>
         /// A `*args' at a call site. A hash a ruby2_keywords method is passing along goes back to
@@ -2965,7 +3309,7 @@ namespace IronRuby.Runtime {
 
         private static TElement[]/*!*/ CreateVectorInternal<TElement>(int size) {
             if (size < 0) {
-                throw RubyExceptions.CreateArgumentError("negative array size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative array size"));
             }
 
             return new TElement[size];
@@ -3086,6 +3430,76 @@ namespace IronRuby.Runtime {
             } else {
                 context.SetGlobalVariable(scope, site.Name, value);
             }
+            return value;
+        }
+
+        /// <summary>
+        /// ReadCachedGlobalVariable in a light frame (MethodDefinition.LightFrameRewriter.VisitGlobalVariableCall), given the
+        /// declaring scope, which has the frame's runtime and nothing else of the frame's. LightScopeRequired, having read nothing,
+        /// when the variable would read more of its scope than the runtime - `$~' or `$_' under another name, an alias such as
+        /// English.rb's `$LAST_MATCH_INFO' - or a non-main Ractor's isolation may: the frame then makes its scope and calls
+        /// ReadCachedGlobalVariable with it. What is read is the variable the decision was made for, not one looked up again,
+        /// which another thread may have aliased in between.
+        /// </summary>
+        public static object ReadLightGlobalVariable(RubyScope/*!*/ declaringScope, GlobalVariableSite/*!*/ site) {
+            var context = declaringScope.RubyContext;
+            if (context.RactorsStarted && !site.IsCoreLibrary && RactorIsolation.IsNonMain(context)) {
+                return LightScopeRequired;
+            }
+            var variable = site.GetVariable(context);
+            var plain = variable as GlobalVariableInfo;
+            if (plain != null) {
+                return plain.Value;
+            }
+            if (variable != null) {
+                return variable.ReadsScope ? LightScopeRequired : context.GetGlobalVariableValue(variable, declaringScope);
+            }
+            if (context.Verbose is bool && (bool)context.Verbose) {
+                context.ReportWarning(String.Format("global variable '${0}' not initialized", site.Name), true);
+            }
+            return null;
+        }
+
+        /// <summary>GetCachedGlobalVariable in a light frame: see ReadLightGlobalVariable.</summary>
+        public static object GetLightGlobalVariable(RubyScope/*!*/ declaringScope, GlobalVariableSite/*!*/ site) {
+            var context = declaringScope.RubyContext;
+            if (context.RactorsStarted && !site.IsCoreLibrary && RactorIsolation.IsNonMain(context)) {
+                return LightScopeRequired;
+            }
+            var variable = site.GetVariable(context);
+            var plain = variable as GlobalVariableInfo;
+            if (plain != null) {
+                return plain.Value;
+            }
+            if (variable != null) {
+                return variable.ReadsScope ? LightScopeRequired : context.GetGlobalVariableValue(variable, declaringScope);
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// SetCachedGlobalVariable in a light frame: see ReadLightGlobalVariable. LightScopeRequired, having assigned nothing, also
+        /// while any trace_var handler is registered (a String handler is evaluated in a scope), and for a name that denotes no
+        /// variable yet, which SetGlobalVariable creates by its name. An ordinary global is assigned in place, any other variable
+        /// that reads no more than the runtime through the general path, minus the lookup by name.
+        /// </summary>
+        public static object SetLightGlobalVariable(object value, RubyScope/*!*/ declaringScope, GlobalVariableSite/*!*/ site) {
+            var context = declaringScope.RubyContext;
+            if (context.AnyGlobalVariableTraced || context.RactorsStarted && !site.IsCoreLibrary && RactorIsolation.IsNonMain(context)) {
+                return LightScopeRequired;
+            }
+            var variable = site.GetVariable(context);
+            var plain = variable as GlobalVariableInfo;
+            if (plain != null) {
+                plain.Assign(value);
+                // a handler registered since the test above: it is evaluated in a scope of its own (KernelOps.TraceVariable)
+                context.GlobalVariableAssigned(declaringScope, site.Name, value);
+                return value;
+            }
+            if (variable == null || variable.ReadsScope) {
+                return LightScopeRequired;
+            }
+            context.SetGlobalVariableValue(variable, declaringScope, site.Name, value);
             return value;
         }
 
@@ -3412,12 +3826,12 @@ namespace IronRuby.Runtime {
                     string error = RubyRegex.Preprocess(fragment.ToByteArray(), sourceEncoding, extended, out pinned, out nonAsciiEscape,
                         out encoding);
                     if (error != null) {
-                        throw RubyExceptions.CreateArgumentError(error);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(error));
                     }
                 } else {
                     // rb_reg_preprocess: an ASCII incompatible fragment fixes its encoding
                     if (fragment.ContainsInvalidCharacters()) {
-                        throw RubyExceptions.CreateArgumentError("invalid multibyte character");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid multibyte character"));
                     }
                     encoding = sourceEncoding;
                 }
@@ -4183,7 +4597,7 @@ namespace IronRuby.Runtime {
         public static bool CompareException(BinaryOpStorage/*!*/ comparisonStorage, RubyScope/*!*/ scope, object classObject) {            
             var context = scope.RubyContext;
             if (!(classObject is RubyModule)) {
-                throw RubyExceptions.CreateTypeError("class or module required for rescue clause");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("class or module required for rescue clause"));
             }
 
             // A refinement of `===' active where the rescue clause is written is what MRI's rescue calls (check_match calls
@@ -4386,11 +4800,32 @@ namespace IronRuby.Runtime {
             set { _methodMissingVariableCall = value; }
         }
 
+        // And whether the method was there but private or protected (MISSING_PRIVATE, MISSING_PROTECTED), so that
+        // BasicObject#method_missing reached through super says "private method 'x' called", as the call would have.
+        [ThreadStatic]
+        private static RubyMethodVisibility _methodMissingVisibility;
+
+        public static RubyMethodVisibility MethodMissingVisibility {
+            get { return _methodMissingVisibility; }
+            set { _methodMissingVisibility = value; }
+        }
+
         [Emitted]
         public static void SetMethodMissingReason(bool privateCall, bool variableCall) {
             _methodMissingPrivateCall = privateCall;
             _methodMissingVariableCall = variableCall;
+            _methodMissingVisibility = RubyMethodVisibility.None;
         }
+
+        // SetMethodMissingReason for a call that found a method it may not call (RubyCallAction.BuildMethodMissingCall)
+        public static void SetMethodMissingReasonVisibility(bool privateCall, bool variableCall, RubyMethodVisibility visibility) {
+            _methodMissingPrivateCall = privateCall;
+            _methodMissingVariableCall = variableCall;
+            _methodMissingVisibility = visibility;
+        }
+
+        internal static readonly MethodInfo/*!*/ SetMethodMissingReasonVisibilityMethod =
+            typeof(RubyOps).GetMethod(nameof(SetMethodMissingReasonVisibility));
 
         [Emitted]
         public static Exception/*!*/ SetMissingMethodArguments(Exception/*!*/ error, object[]/*!*/ args, IList splat, object rhs, bool hasRhs, bool privateCall) {
@@ -4572,8 +5007,8 @@ namespace IronRuby.Runtime {
             }
             var context = methodScope.RubyContext;
             if (!context.IsKindOf(currentSelf, declaringModule)) {
-                throw RubyExceptions.CreateTypeError(String.Format("self has wrong type to call super in this context: {0} (expected {1})",
-                    context.GetClassDisplayName(currentSelf), context.GetModuleMessageName(declaringModule)));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("self has wrong type to call super in this context: {0} (expected {1})",
+                    context.GetClassDisplayName(currentSelf), context.GetModuleMessageName(declaringModule))));
             }
         }
 
@@ -4604,7 +5039,7 @@ namespace IronRuby.Runtime {
         public static Proc/*!*/ ToProcValidator(string/*!*/ className, object obj) {
             Proc result = obj as Proc;
             if (result == null) {
-                throw RubyExceptions.CreateReturnTypeError(className, "to_proc", "Proc", obj);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_proc", "Proc", obj));
             }
             return result;
         }
@@ -4631,7 +5066,7 @@ namespace IronRuby.Runtime {
         public static MutableString/*!*/ ToStringValidator(string/*!*/ className, object obj) {
             MutableString result = obj as MutableString;
             if (result == null) {
-                throw RubyExceptions.CreateReturnTypeError(className, "to_str", "String", obj);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_str", "String", obj));
             }
             return result;
         }
@@ -4640,7 +5075,7 @@ namespace IronRuby.Runtime {
         public static string/*!*/ ToSymbolValidator(string/*!*/ className, object obj) {
             var str = obj as MutableString;
             if (str == null) {
-                throw RubyExceptions.CreateReturnTypeError(className, "to_str", "String", obj); 
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_str", "String", obj)); 
             }
             return str.ConvertToString();
         }
@@ -4689,7 +5124,7 @@ namespace IronRuby.Runtime {
         public static IList/*!*/ ToArrayValidator(string/*!*/ className, object obj) {
             var result = obj as IList;
             if (result == null) {
-                throw RubyExceptions.CreateReturnTypeError(className, "to_ary", "Array", obj);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_ary", "Array", obj));
             }
             return result;
         }
@@ -4698,7 +5133,7 @@ namespace IronRuby.Runtime {
         public static IList/*!*/ ToAValidator(string/*!*/ className, object obj) {
             var result = obj as IList;
             if (result == null) {
-                throw RubyExceptions.CreateReturnTypeError(className, "to_a", "Array", obj);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_a", "Array", obj));
             }
             return result;
         }
@@ -4717,7 +5152,7 @@ namespace IronRuby.Runtime {
             }
             var result = obj as IList;
             if (result == null) {
-                throw RubyExceptions.CreateReturnTypeError(className, "to_a", "Array", obj);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_a", "Array", obj));
             }
             return result;
         }
@@ -4732,7 +5167,7 @@ namespace IronRuby.Runtime {
             }
             var result = obj as IList;
             if (result == null) {
-                throw RubyExceptions.CreateReturnTypeError(className, "to_ary", "Array", obj);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_ary", "Array", obj));
             }
             return result;
         }
@@ -4741,7 +5176,7 @@ namespace IronRuby.Runtime {
         public static IDictionary<object, object>/*!*/ ToHashValidator(string/*!*/ className, object obj) {
             var result = obj as IDictionary<object, object>;
             if (result == null) {
-                throw RubyExceptions.CreateReturnTypeError(className, "to_hash", "Hash", obj);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_hash", "Hash", obj));
             }
             return result;
         }
@@ -4755,7 +5190,7 @@ namespace IronRuby.Runtime {
                 if (wide >= Int32.MinValue && wide <= Int32.MaxValue) {
                     return (int)wide;
                 }
-                throw RubyExceptions.CreateRangeError("bignum too big to convert into {0}", targetType);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into {0}", targetType));
             }
 
             if (obj is BigInteger bignum) {
@@ -4763,10 +5198,10 @@ namespace IronRuby.Runtime {
                 if (bignum.AsInt32(out fixnum)) {
                     return fixnum;
                 }
-                throw RubyExceptions.CreateRangeError("bignum too big to convert into {0}", targetType);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into {0}", targetType));
             }
 
-            throw RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj));
         }
 
         [Emitted] // ProtocolConversionAction
@@ -4808,7 +5243,7 @@ namespace IronRuby.Runtime {
                 return Converter.ToUInt32(bignum);
             }
 
-            throw RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj));
         }
 
         [Emitted] // ProtocolConversionAction
@@ -4825,7 +5260,7 @@ namespace IronRuby.Runtime {
                 return Converter.ToInt64(bignum);
             }
 
-            throw RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj));
         }
 
         [Emitted] // ProtocolConversionAction
@@ -4842,7 +5277,7 @@ namespace IronRuby.Runtime {
                 return Converter.ToUInt64(bignum);
             }
 
-            throw RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj));
         }
 
         [Emitted] // ProtocolConversionAction
@@ -4859,7 +5294,7 @@ namespace IronRuby.Runtime {
                 return bignum;
             }
 
-            throw RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_int", "Integer", obj));
         }
 
         [Emitted] // ProtocolConversionAction
@@ -4877,7 +5312,7 @@ namespace IronRuby.Runtime {
                 int fixnum => new IntegerValue(fixnum),
                 long wide => new IntegerValue((BigInteger)wide),
                 BigInteger bignum => new IntegerValue(bignum),
-                _ => throw RubyExceptions.CreateReturnTypeError(className, methodName, "Integer", obj)
+                _ => throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, methodName, "Integer", obj))
             };
         }
 
@@ -4891,7 +5326,7 @@ namespace IronRuby.Runtime {
                 return (double)(float)obj;
             }
 
-            throw RubyExceptions.CreateReturnTypeError(className, "to_f", "Float", obj);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_f", "Float", obj));
         }
 
         [Emitted] // ProtocolConversionAction
@@ -4904,7 +5339,7 @@ namespace IronRuby.Runtime {
                 return (float)obj;
             }
 
-            throw RubyExceptions.CreateReturnTypeError(className, "to_f", "System::Single", obj);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateReturnTypeError(className, "to_f", "System::Single", obj));
         }
 
         [Emitted]
@@ -5439,7 +5874,7 @@ namespace IronRuby.Runtime {
             if (bignum.AsInt32(out fixnum)) {
                 return fixnum;
             }
-            throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
         }
 
         [Emitted] // Converter.ExplicitConvert
@@ -5449,7 +5884,7 @@ namespace IronRuby.Runtime {
             }
             // Same wording as the BigInteger case: which of the two CLR types happens to carry
             // the value is an implementation detail Ruby code must not be able to see.
-            throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
         }
 
         [Emitted] // ConvertDoubleToFixnum
@@ -5457,7 +5892,7 @@ namespace IronRuby.Runtime {
             try {
                 return checked((int)value);
             } catch (OverflowException) {
-                throw RubyExceptions.CreateRangeError(String.Format("float {0} out of range of integer", value));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("float {0} out of range of integer", RubyUtils.FormatFloatG10(value))));
             }
         }
 
@@ -5822,7 +6257,14 @@ namespace IronRuby.Runtime {
             if (owner == null) {
                 return false;
             }
-            var data = owner.GetInstanceData(context);
+            // The object's first instance data is made through the context, which marks it in the
+            // filter that GetImmediateClassOf reads (MayHaveTableInstanceData): data made by the
+            // owner alone went unseen there, so a singleton class the object was given later was
+            // never found, and a call of its singleton method spun in the call site for good.
+            RubyInstanceData data;
+            if (!owner.TryGetInstanceData(context, out data) || data == null) {
+                data = context.GetInstanceData(self);
+            }
             return data != null && !data._frozen && data.TrySetCached(site.Cache, value, data.ImmediateClass);
         }
 
@@ -5896,8 +6338,7 @@ namespace IronRuby.Runtime {
             if (owner.Context.RactorsStarted) {
                 RactorIsolation.CheckClassVariable(owner, name);
             }
-            object value;
-            return owner.TryResolveClassVariable(name, out value) != null;
+            return owner.IsClassVariableDefined(name);
         }
 
         [Emitted]
@@ -6097,8 +6538,8 @@ namespace IronRuby.Runtime {
         public static RubyModule/*!*/ ConvertTypeGroupToModule(RubyContext/*!*/ context, Microsoft.Scripting.Actions.TypeGroup/*!*/ typeGroup) {
             Type type;
             if (!typeGroup.TryGetNonGenericType(out type)) {
-                throw RubyExceptions.CreateTypeError(String.Format("{0} has no non-generic type to stand for a module; use {0}[...] or {0}.of(...)",
-                    typeGroup.Name));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("{0} has no non-generic type to stand for a module; use {0}[...] or {0}.of(...)",
+                    typeGroup.Name)));
             }
             return context.GetModule(type);
         }
@@ -6134,8 +6575,8 @@ namespace IronRuby.Runtime {
             if (value is int) {
                 return (int)value;
             }
-            throw RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into System::Range (Integer endpoints expected)",
-                value == null ? "nil" : value.GetType().Name));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into System::Range (Integer endpoints expected)",
+                value == null ? "nil" : value.GetType().Name)));
         }
 
         #region Constructing instances of Ruby classes derived from CLR classes
@@ -6164,9 +6605,9 @@ namespace IronRuby.Runtime {
             object unused;
             if (result != null && _unconstructedInstances.TryGetValue(result, out unused)) {
                 _unconstructedInstances.Remove(result);
-                throw RubyExceptions.CreateTypeError(String.Format(
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format(
                     "{0}.new: initialize did not call super, and {1} has no parameterless constructor to construct the instance with",
-                    ((IRubyObject)result).ImmediateClass.NominalClass.Name, baseType.Name));
+                    ((IRubyObject)result).ImmediateClass.NominalClass.Name, baseType.Name)));
             }
             return result;
         }

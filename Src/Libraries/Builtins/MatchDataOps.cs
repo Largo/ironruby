@@ -27,7 +27,11 @@ namespace IronRuby.Builtins {
         #region Private Instance Methods
 
         [RubyMethod("initialize_copy", RubyMethodAttributes.PrivateInstance)]
-        public static MatchData/*!*/ InitializeCopy(MatchData/*!*/ self, [NotNull]MatchData/*!*/ other) {
+        public static MatchData/*!*/ InitializeCopy(RubyContext/*!*/ context, MatchData/*!*/ self, [NotNull]MatchData/*!*/ other) {
+            // match_init_copy starts with rb_check_frozen: a frozen MatchData is not overwritten.
+            if (context.IsObjectFrozen(self)) {
+                throw RubyExceptions.CreateObjectFrozenError(context, self);
+            }
             self.InitializeFrom(other);
             return self;
         }
@@ -59,7 +63,7 @@ namespace IronRuby.Builtins {
             // sliced by the CLR offsets, not through String#[], which counts characters
             MutableString value;
             if (!self.TryGetNamedGroupValue(name, out value)) {
-                throw RubyExceptions.CreateIndexError("undefined group name reference: {0}", name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("undefined group name reference: {0}", name));
             }
             return value;
         }
@@ -298,7 +302,7 @@ namespace IronRuby.Builtins {
                 result.Append(context.Inspect(self.GetGroupValue(i)));
             }
             result.Append('>');
-            return result;
+            return RubyUtils.BinaryIfAscii(result);
         }
 
         [RubyMethod("to_s")]

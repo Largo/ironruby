@@ -1073,8 +1073,8 @@ namespace IronRuby.StandardLibrary.Sqlite3 {
                         }
                     }
                     if (name == null) {
-                        throw RubyExceptions.CreateTypeError(String.Format(
-                            "can't convert {0} into Integer", context.GetClassDisplayName(key)));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format(
+                            "can't convert {0} into Integer", context.GetClassDisplayName(key))));
                     } else {
                         string str = name.ToString();
                         if (str.Length == 0 || (str[0] != ':' && str[0] != '@' && str[0] != '$')) {
@@ -1161,7 +1161,7 @@ namespace IronRuby.StandardLibrary.Sqlite3 {
                 var str = key as MutableString;
                 string name = (symbol != null) ? symbol.ToString() : (str != null) ? str.ToString() : null;
                 if (name == null) {
-                    throw RubyExceptions.CreateTypeError("key must be a Symbol or a String");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("key must be a Symbol or a String"));
                 }
                 for (int i = 0; i < _statNames.Length; i++) {
                     if (_statNames[i] == name) {
@@ -1170,7 +1170,7 @@ namespace IronRuby.StandardLibrary.Sqlite3 {
                         return i + 1;
                     }
                 }
-                throw RubyExceptions.CreateArgumentError(String.Format("unknown key: {0}", name));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("unknown key: {0}", name)));
             }
 
             [RubyMethod("stat_for", RubyMethodAttributes.PrivateInstance)]
@@ -1282,10 +1282,10 @@ namespace IronRuby.StandardLibrary.Sqlite3 {
                 [NotNull]Database/*!*/ source, [DefaultProtocol, NotNull]MutableString/*!*/ sourceName) {
                 EnsureInitialized();
                 if (source._closed) {
-                    throw RubyExceptions.CreateArgumentError("cannot backup from a closed database");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("cannot backup from a closed database"));
                 }
                 if (destination._closed) {
-                    throw RubyExceptions.CreateArgumentError("cannot backup to a closed database");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("cannot backup to a closed database"));
                 }
 
                 sqlite3_backup backup = raw.sqlite3_backup_init(destination._db, destinationName.ToString(), source._db, sourceName.ToString());

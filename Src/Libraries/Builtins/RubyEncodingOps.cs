@@ -129,6 +129,9 @@ namespace IronRuby.Builtins {
         /// form); plus an all upper case form whenever the name has a lower case letter. A name that
         /// starts with a digit ("646") makes no constant.
         /// </summary>
+        [RubyConstant("UNICODE_VERSION")]
+        public static readonly MutableString/*!*/ UnicodeVersion = MutableString.CreateAscii(RubyEncoding.UnicodeVersion).Freeze();
+
         [RubyConstant("UTF_8")]
         public static RubyEncoding/*!*/ DefineConstants(RubyModule/*!*/ module) {
             foreach (var name in RubyEncoding.GetAllNames()) {
@@ -292,7 +295,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("find", RubyMethodAttributes.PublicSingleton)]
         public static RubyEncoding GetEncoding(RubyClass/*!*/ self, DynamicNull name) {
-            throw RubyExceptions.CreateImplicitConversionError("nil", "String");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "String"));
         }
 
         // An Encoding is a constant of the runtime: there is nothing in it to change.
@@ -304,7 +307,7 @@ namespace IronRuby.Builtins {
         // A Symbol is not a name here: MRI takes only a String or something with #to_str.
         [RubyMethod("find", RubyMethodAttributes.PublicSingleton)]
         public static RubyEncoding/*!*/ GetEncoding(RubyClass/*!*/ self, [NotNull]RubySymbol/*!*/ name) {
-            throw RubyExceptions.CreateTypeError("no implicit conversion of Symbol into String");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of Symbol into String"));
         }
 
         [RubyMethod("find", RubyMethodAttributes.PublicSingleton)]
@@ -424,7 +427,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("default_external=", RubyMethodAttributes.PublicSingleton)]
         public static RubyEncoding/*!*/ SetDefaultExternalEncoding(RubyClass/*!*/ self, RubyEncoding encoding) {
             if (encoding == null) {
-                throw RubyExceptions.CreateArgumentError("default external can not be nil");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("default external can not be nil"));
             }
             var old = self.Context.DefaultExternalEncoding;
             self.Context.DefaultExternalEncoding = encoding;

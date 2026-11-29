@@ -37,6 +37,9 @@ namespace IronRuby.Runtime {
         // The lines of the compiled frames (see CompiledFrameExpression), outermost first; a compiled frame of the trace is
         // matched with the innermost one of its name not matched yet.
         private Precompiled.PrecompiledFrames.Frame[] _compiledFrames;
+
+        // The compiled class and module bodies the frame the walk is at runs in itself (see TakeCompiledFrameLine).
+        private List<Precompiled.PrecompiledFrames.Frame> _inlinedBodies;
         private int _compiledFrameIndex;
         // The lines of the interpreted frames that run a loop the interpreter has compiled, by depth (see PrecompiledFrames.SetLoopLine).
         private Precompiled.PrecompiledFrames.LoopLineInfo[] _loopLines;
@@ -53,12 +56,18 @@ namespace IronRuby.Runtime {
         // Whether a call site has been seen since the library frame last deferred: it called the method that is still on top
         // as a Ruby method.
         private bool _callSiteSinceLastLibrary;
+        // The library frame last deferred is a method MRI runs inside its caller's frame when called as an operator
+        // (RubyStackTraceOperatorAttribute), and no hidden library method (Kernel#send) has been seen since: if the next
+        // frame is the caller's own, the call was Ruby code's, and the frame is dropped (DropOperatorFrame).
+        private bool _operatorFrameLast;
         private readonly RubyContext/*!*/ _context;
         // The number of frames of the trace up to and including the outermost one that is not a host's CLR frame, reported or
         // skipped (see RubyTrace); -1 while there is none.
         private int _rubyFrameEnd = -1;
         // The frame TryGetStackFrameInfo has just read is a CLR method of no Ruby library (a "visible CLR frame").
         private bool _isClrFrame;
+        // ... is a library method marked RubyStackTraceOperator, or one marked RubyStackTraceHidden.
+        private bool _isOperatorFrame, _isHiddenFrame;
         // TracePoint's c_call location needs the frame that really made the call, which inside a
         // core method written in Ruby is that method's own, not its caller's.
         private bool _keepInternalFrames;
@@ -161,7 +170,7 @@ namespace IronRuby.Runtime {
                 }
                 foreach (var deferred in _deferredMethodNames) {
                     if (skipFrames == 0) {
-                        _trace.Add(CreateFrame(FormatFrame(file, line, deferred)));
+                        _trace.Add(CreateFrame(file, line, deferred));
                     } else {
                         skipFrames--;
                         skippedAny = true;
@@ -169,7 +178,7 @@ namespace IronRuby.Runtime {
                 }
                 _deferredMethodNames.Clear();
                 if (skipFrames == 0) {
-                    _trace.Add(CreateFrame(FormatFrame(file, line, methodName)));
+                    _trace.Add(CreateFrame(file, line, methodName));
                 } else {
                     skipFrames--;
                     skippedAny = true;
@@ -468,11 +477,11 @@ namespace IronRuby.Runtime {
                 }
 
                 foreach (var deferred in _deferredMethodNames) {
-                    _trace.Add(CreateFrame(FormatFrame(file, line, deferred)));
+                    _trace.Add(CreateFrame(file, line, deferred));
                 }
                 _deferredMethodNames.Clear();
 
-                _trace.Add(CreateFrame(FormatFrame(file, line, methodName)));
+                _trace.Add(CreateFrame(file, line, methodName));
             }
         }
 
@@ -495,6 +504,26 @@ namespace IronRuby.Runtime {
             return RubyContext.TryEncodeRawAsciiPath(frame, _encoding) ?? MutableString.Create(frame, _encoding);
         }
 
+        // The path in the path encoding and a label that is not ASCII in UTF-8, as MRI joins them: a method named in UTF-8
+        // gives a UTF-8 frame under LANG=C, where the path encoding is US-ASCII and the frame was the bytes of it all, BINARY.
+        private MutableString/*!*/ CreateFrame(string file, int line, string label) {
+            string frame = FormatFrame(file, line, label);
+            if (label != null && !label.IsAscii() && (file == null || file.IsAscii())) {
+                return MutableString.Create(frame, RubyEncoding.UTF8);
+            }
+            // a frame of an eval is in the encoding of its file name (RubyContext.GetSourcePathEncoding): BINARY for
+            // "(eval at file:line)", the given string's for a name eval was told
+            if (file != null) {
+                string path = file;
+                RubyUtils.DecodeEvalLineOffset(ref path);
+                RubyEncoding encoding = _context.GetSourcePathEncoding(path);
+                if (encoding != _encoding && (frame.IsAscii() || encoding == RubyEncoding.UTF8)) {
+                    return MutableString.Create(frame, encoding);
+                }
+            }
+            return CreateFrame(frame);
+        }
+
         private void SetCompiledFrames(Precompiled.PrecompiledFrames.Frame[] frames) {
             _compiledFrames = frames;
             _compiledFrameIndex = (frames != null) ? frames.Length - 1 : -1;
@@ -507,6 +536,15 @@ namespace IronRuby.Runtime {
         private int TakeCompiledFrameLine(string/*!*/ encodedName) {
             for (int i = _compiledFrameIndex; i >= 0; i--) {
                 if (String.Equals(_compiledFrames[i].Name, encodedName, StringComparison.Ordinal)) {
+                    // A class or module body is called where it is written, and the expression compiler compiles that call
+                    // into the code around it: the body's frame record has no CLR frame of its own. The records of such
+                    // bodies between this frame's and the frame matched last are this frame's, innermost first (a record
+                    // left by any other kind of frame is not one this walk has a frame for).
+                    for (int j = _compiledFrameIndex; j > i; j--) {
+                        if (IsModuleBodyName(_compiledFrames[j].Name)) {
+                            (_inlinedBodies ??= new List<Precompiled.PrecompiledFrames.Frame>()).Add(_compiledFrames[j]);
+                        }
+                    }
                     _compiledFrameIndex = i - 1;
                     _previousInEnsure = _compiledFrames[i].InEnsure;
                     return _compiledFrames[i].Line;
@@ -731,54 +769,88 @@ namespace IronRuby.Runtime {
                                 _libraryRun++;
                             }
                             _callSiteSinceLastLibrary = false;
+                            _operatorFrameLast = _isOperatorFrame;
                             continue;
                         }
                     } else {
                         if (_libraryRun > 0 && IsCallSiteFrame(frame.GetMethod())) {
                             _callSiteSinceLastLibrary = true;
                         }
-                        continue;
-                    }
-
-                    if (!_keepInternalFrames && IsInternalFrameFile(file)) {
-                        // Above the first frame reported, the frames it drops still count for caller(n): a method of the prelude
-                        // skips its own frame that way (Kernel#caller_locations calls caller(n + 1)), and Thread#backtrace, which
-                        // calls caller_locations, dropped that frame - so its caller's went instead.
-                        int dropped = AddInternalFrame(methodName);
-                        if (_trace.Count == 0 && !skippedAny) {
-                            skipFrames = Math.Max(0, skipFrames - dropped);
+                        if (_isHiddenFrame) {
+                            _operatorFrameLast = false;
                         }
                         continue;
                     }
 
-                    foreach (var deferred in _deferredMethodNames) {
-                        if (skipFrames == 0) {
-                            _trace.Add(CreateFrame(FormatFrame(file, line, deferred)));
-                        } else {
-                            skipFrames--;
-                            skippedAny = true;
+                    // the bodies of the classes and modules compiled into this frame (see TakeCompiledFrameLine) are frames
+                    // of their own, inside it
+                    if (_inlinedBodies != null && _inlinedBodies.Count > 0) {
+                        bool full = false;
+                        foreach (var body in _inlinedBodies) {
+                            string bodyName = body.Name, bodyFile = null;
+                            int bodyLine = body.Line;
+                            if (TryParseRubyMethodName(ref bodyName, ref bodyFile, ref bodyLine)) {
+                                Precompiled.PrecompiledCode.RebaseFrameFile(_previousMethod, ref bodyFile);
+                                if (AddFrame(bodyFile, bodyLine, bodyName, false, ref skipFrames, ref skippedAny)) {
+                                    full = true;
+                                    break;
+                                }
+                            }
                         }
-                        // a library method's frame, reported where its caller is
-                        _rubyFrameEnd = _trace.Count;
+                        _inlinedBodies.Clear();
+                        if (full) {
+                            break;
+                        }
                     }
-                    _deferredMethodNames.Clear();
-                    _libraryRun = 0;
 
-                    if (skipFrames == 0) {
-                        _trace.Add(CreateFrame(FormatFrame(file, line, methodName)));
-                    } else {
-                        skipFrames--;
-                        skippedAny = true;
-                    }
-                    if (!isClrFrame) {
-                        _rubyFrameEnd = _trace.Count;
-                    }
-                    if (_rubyFrameEnd >= _maxFrames) {
-                        // the first _maxFrames frames are what the whole walk would have reported first
+                    if (AddFrame(file, line, methodName, isClrFrame, ref skipFrames, ref skippedAny)) {
                         break;
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Adds a frame the walk went by, after the library frames deferred to it, unless it is one of the internal frames left
+        /// out. True when the trace has all the frames it was asked for.
+        /// </summary>
+        private bool AddFrame(string file, int line, string methodName, bool isClrFrame, ref int skipFrames, ref bool skippedAny) {
+            if (!_keepInternalFrames && IsInternalFrameFile(file)) {
+                // Above the first frame reported, the frames it drops still count for caller(n): a method of the prelude
+                // skips its own frame that way (Kernel#caller_locations calls caller(n + 1)), and Thread#backtrace, which
+                // calls caller_locations, dropped that frame - so its caller's went instead.
+                int dropped = AddInternalFrame(methodName);
+                if (_trace.Count == 0 && !skippedAny) {
+                    skipFrames = Math.Max(0, skipFrames - dropped);
+                }
+                return false;
+            }
+
+            DropOperatorFrame();
+            foreach (var deferred in _deferredMethodNames) {
+                if (skipFrames == 0) {
+                    _trace.Add(CreateFrame(file, line, deferred));
+                } else {
+                    skipFrames--;
+                    skippedAny = true;
+                }
+                // a library method's frame, reported where its caller is
+                _rubyFrameEnd = _trace.Count;
+            }
+            _deferredMethodNames.Clear();
+            _libraryRun = 0;
+
+            if (skipFrames == 0) {
+                _trace.Add(CreateFrame(file, line, methodName));
+            } else {
+                skipFrames--;
+                skippedAny = true;
+            }
+            if (!isClrFrame) {
+                _rubyFrameEnd = _trace.Count;
+            }
+            // the first _maxFrames frames are what the whole walk would have reported first
+            return _rubyFrameEnd >= _maxFrames;
         }
 
         /// <summary>
@@ -815,6 +887,7 @@ namespace IronRuby.Runtime {
                 return 0;
             }
             int deferred = _deferredMethodNames.Count;
+            DropOperatorFrame();
             string owner, name;
             SplitLabel(methodName, out owner, out name);
 
@@ -837,6 +910,18 @@ namespace IronRuby.Runtime {
                 _deferredMethodNames.Add(methodName);
             }
             return dropped;
+        }
+
+        /// <summary>
+        /// The library frame last deferred is gone when Ruby code called it as an operator (see RubyStackTraceOperatorAttribute):
+        /// called by a frame of Ruby code, the next one being reported, with nothing but call sites in between. (A receiver of a
+        /// subclass, which MRI calls the method for, is not told apart: `class S &lt; String; end' and S.new.freeze &lt;&lt; "x".)
+        /// </summary>
+        private void DropOperatorFrame() {
+            if (_operatorFrameLast && _libraryRun > 0) {
+                _deferredMethodNames.RemoveAt(_deferredMethodNames.Count - 1);
+            }
+            _operatorFrameLast = false;
         }
 
         // "Enumerable#map" -> ("Enumerable", "map"); "Math.sqrt" -> ("Math", "sqrt"); "foo" -> (null, "foo")
@@ -926,6 +1011,9 @@ namespace IronRuby.Runtime {
         private bool TryGetStackFrameInfo(StackFrame/*!*/ frame, out string/*!*/ methodName, out string/*!*/ fileName, out int line) {
             MethodBase method = frame.GetMethod();
             _isClrFrame = false;
+            _isOperatorFrame = false;
+            // a send the library dispatcher makes itself (LibraryDispatcher's SendCall) is Kernel#send's hidden frame
+            _isHiddenFrame = method.DeclaringType == typeof(Calls.SendCall);
             methodName = method.Name;
 
             fileName = (_needsClrFileInfo) ? GetFileName(frame) : null;
@@ -953,8 +1041,10 @@ namespace IronRuby.Runtime {
             } else {
                 FrameAttributes frameAttributes = GetFrameAttributes(method);
                 if (frameAttributes.Hidden) {
+                    _isHiddenFrame = true;
                     return false;
                 }
+                _isOperatorFrame = frameAttributes.Operator;
                 object[] attrs = frameAttributes.RubyMethods;
                 if (attrs.Length > 0) {
                     // Ruby library method:
@@ -986,10 +1076,12 @@ namespace IronRuby.Runtime {
         /// <summary>The attributes of a CLR method that decide how its frame is reported.</summary>
         private sealed class FrameAttributes {
             internal readonly bool Hidden;
+            internal readonly bool Operator;
             internal readonly object[]/*!*/ RubyMethods;
 
             internal FrameAttributes(MethodBase/*!*/ method) {
                 Hidden = method.IsDefined(typeof(RubyStackTraceHiddenAttribute), false);
+                Operator = method.IsDefined(typeof(RubyStackTraceOperatorAttribute), false);
                 RubyMethods = Hidden ? new object[0] : method.GetCustomAttributes(typeof(RubyMethodAttribute), false);
             }
         }
@@ -1078,6 +1170,9 @@ namespace IronRuby.Runtime {
             return name;
         }
 
+        // IR_COPIED_TABLE=0 reads the attributes of every type of the assembly, as before RubyCopiedModuleAttribute (for comparing).
+        private static readonly bool CopyingClassesTableEnabled = Environment.GetEnvironmentVariable("IR_COPIED_TABLE") != "0";
+
         // Per library assembly: copied-in module -> the class that copies it.
         private static readonly ConcurrentDictionary<Assembly, Dictionary<Type, Type>>/*!*/ _copyingClasses =
             new ConcurrentDictionary<Assembly, Dictionary<Type, Type>>();
@@ -1090,10 +1185,28 @@ namespace IronRuby.Runtime {
                 GetLibraryModuleName(copying) : null;
         }
 
-        // One pass over the assembly's attributes answers every later lookup: it reads the attributes
-        // of every type in IronRuby.Libraries, and doing that once per copied module made each of the
-        // first few backtraces of a process cost ~15 ms.
+        // A library assembly the initializer generator wrote says which classes copy which modules in
+        // (RubyCopiedModuleAttribute): reading the attributes of every type in IronRuby.Libraries instead
+        // took ~9 ms of the first backtrace that named a copied module's method (one `gem list', irb and
+        // `require "irb"' make), and loaded the assemblies its types refer to (AngleSharp,
+        // System.Net.Sockets). Another assembly has its types read, in one pass that answers every later
+        // lookup: once per copied module made each of the first few backtraces of a process cost ~15 ms.
         private static Dictionary<Type, Type>/*!*/ FindCopyingClasses(Assembly/*!*/ assembly) {
+            return (CopyingClassesTableEnabled && assembly.IsDefined(typeof(RubyLibraryAttribute), false)) ?
+                ReadCopyingClasses(assembly) : ScanCopyingClasses(assembly);
+        }
+
+        internal static Dictionary<Type, Type>/*!*/ ReadCopyingClasses(Assembly/*!*/ assembly) {
+            var result = new Dictionary<Type, Type>();
+            foreach (RubyCopiedModuleAttribute copied in assembly.GetCustomAttributes(typeof(RubyCopiedModuleAttribute), false)) {
+                if (!result.ContainsKey(copied.Module)) {
+                    result.Add(copied.Module, copied.CopyingClass);
+                }
+            }
+            return result;
+        }
+
+        internal static Dictionary<Type, Type>/*!*/ ScanCopyingClasses(Assembly/*!*/ assembly) {
             var result = new Dictionary<Type, Type>();
             Type[] types;
             try {

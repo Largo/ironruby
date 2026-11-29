@@ -169,7 +169,7 @@ namespace IronRuby.Runtime {
         /// packager adds).  Code there stands in for MRI's C code, so what it redefines is not
         /// the user's doing.
         /// </summary>
-        internal bool IsIronRubyLibraryFile(string file) {
+        public bool IsIronRubyLibraryFile(string file) {
             if (file == null) {
                 return false;
             }
@@ -361,7 +361,7 @@ namespace IronRuby.Runtime {
             } catch (Exception) when (!throwOnError) {
                 return null;
             } catch (Exception e) {
-                throw RubyExceptions.CreateLoadError(e);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
             }
         }
         
@@ -385,7 +385,7 @@ namespace IronRuby.Runtime {
                     DomainManager.LoadAssembly(assembly);
                 } catch (Exception e) {
                     if (throwOnError) {
-                        throw RubyExceptions.CreateLoadError(e);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
                     }
                     return false;
                 }
@@ -537,7 +537,7 @@ namespace IronRuby.Runtime {
                 DomainManager.LoadAssembly(assembly);
                 return assembly;
             } catch (Exception e) {
-                throw RubyExceptions.CreateLoadError(e);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
             }
         }
 
@@ -570,7 +570,7 @@ namespace IronRuby.Runtime {
             try {
                 assembly = LoadAssemblyFromFile(path);
             } catch (Exception e) {
-                throw RubyExceptions.CreateLoadError(e);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
             }
             Utils.Log(String.Format("Assembly '{0}' loaded for '{1}' from '{2}'", assembly.FullName, reference.FullName, path), "RESOLVE_ASSEMBLY");
 
@@ -796,12 +796,12 @@ namespace IronRuby.Runtime {
                         // A gem's compiled CRuby extension. It is not a CLR assembly and never will
                         // be, so say that rather than report a malformed one: "Bad IL format" sends
                         // people looking for a corrupt file.
-                        throw RubyExceptions.CreateLoadError(
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(
                             "cannot load such file -- " + file.Path +
                             " (a C extension; IronRuby has no C extension host)"
-                        );
+                        ));
                     } catch (Exception e) {
-                        throw RubyExceptions.CreateLoadError(e);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
                     }
                 }
 
@@ -927,7 +927,7 @@ namespace IronRuby.Runtime {
                 try {
                     isAbsolutePath = Platform.IsAbsolutePath(path);
                 } catch (ArgumentException e) {
-                    throw RubyExceptions.CreateLoadError(e);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
                 }
             }
 
@@ -1065,7 +1065,7 @@ namespace IronRuby.Runtime {
 
             for (int i = 0; i < loadPaths.Length; i++) {
                 if (loadPaths[i] == null) {
-                    throw RubyExceptions.CreateImplicitConversionError("nil", "String");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "String"));
                 }
 
                 result[i] = _context.DecodePath(Protocols.CastToPath(toPath, loadPaths[i]));
@@ -1102,7 +1102,7 @@ namespace IronRuby.Runtime {
                     return GetSourceUnit(path + matchingExtensions[0], expandedPath + matchingExtensions[0], matchingExtensions[0], true);
                 } else if (matchingExtensions.Count > 1) {
                     Exception e = new AmbiguousFileNameException(expandedPath + matchingExtensions[0], expandedPath + matchingExtensions[1]);
-                    throw RubyExceptions.CreateLoadError(e);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
                 }
 
                 foreach (string libExtension in _LibraryExtensions) {
@@ -1544,17 +1544,31 @@ namespace IronRuby.Runtime {
             );
         }
 
+        /// <summary>
+        /// MRI's rb_feature_p compares the bytes of the paths. A non-ASCII path a program required
+        /// by its UTF-8 name is in $" as UTF-8, while the path tested here is in the filesystem
+        /// encoding, which is US-ASCII under LANG=C: the same bytes in two encodings that do not
+        /// compare equal as Strings, and the file was loaded again by every require of it.
+        /// </summary>
+        private static bool SameFeaturePath(MutableString/*!*/ loaded, MutableString/*!*/ path) {
+            if (loaded.Equals(path)) {
+                return true;
+            }
+            return loaded.Encoding != path.Encoding && loaded.GetByteCount() == path.GetByteCount()
+                && loaded.ToByteArray().AsSpan().SequenceEqual(path.ToByteArray());
+        }
+
         private bool AnyFileLoaded(IEnumerable<MutableString>/*!*/ paths) {
             var toPath = _toStrStorage.GetSite(CompositeConversionAction.Make(_context, CompositeConversion.ToPathToStr));
 
             foreach (object file in GetLoadedFiles()) {
                 if (file == null) {
-                    throw RubyExceptions.CreateImplicitConversionError("nil", "String");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "String"));
                 }
 
                 // use case sensitive comparison
                 MutableString loadedPath = Protocols.CastToPath(toPath, file);
-                if (paths.Any((path) => loadedPath.Equals(path))) {
+                if (paths.Any((path) => SameFeaturePath(loadedPath, path))) {
                     return true;
                 }
             }
@@ -1579,7 +1593,7 @@ namespace IronRuby.Runtime {
                 Assembly assembly = _context.DomainManager.Platform.LoadAssembly(GetIronRubyAssemblyLongName("IronRuby.Libraries"));
                 initializerType = assembly.GetType(LibraryInitializer.GetBuiltinsFullTypeName());
             } catch (Exception e) {
-                throw RubyExceptions.CreateLoadError(e);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
             }
 
             LoadLibrary(initializerType, true);
@@ -1606,16 +1620,16 @@ namespace IronRuby.Runtime {
             try {
                 initializer = Activator.CreateInstance(initializerType) as LibraryInitializer;
             } catch (TargetInvocationException e) {
-                throw RubyExceptions.CreateLoadError(e.InnerException);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e.InnerException));
             } catch (Exception e) {
-                throw RubyExceptions.CreateLoadError(e);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(e));
             }
 
             if (initializer == null) {
-                throw RubyExceptions.CreateLoadError(String.Format("Specified type {0} is not a subclass of {1}", 
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(String.Format("Specified type {0} is not a subclass of {1}", 
                     initializerType.FullName,
                     typeof(LibraryInitializer).FullName)
-                );
+                ));
             }
 
             // Propagate exceptions from initializers (do not wrap them to LoadError).

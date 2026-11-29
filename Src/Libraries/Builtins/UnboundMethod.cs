@@ -112,9 +112,9 @@ namespace IronRuby.Builtins {
             }
 
             if (constraint.IsClass && !context.IsKindOf(target, constraint)) {
-                throw RubyExceptions.CreateTypeError(
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(
                     "bind argument must be an instance of {0}", context.GetModuleMessageName(constraint)
-                );
+                ));
             }
             
             if (self._isMethodMissing) {
@@ -234,7 +234,8 @@ namespace IronRuby.Builtins {
                 if (attachedModule != null && targetAttached != null && !ReferenceEquals(targetAttached, attachedModule)) {
                     result.Append(InspectModule(context, targetAttached));
                     result.Append('(');
-                    result.Append(InspectModule(context, attachedModule));
+                    // the module in parentheses is written by its #to_s (PRIsVALUE), the one before them by #inspect
+                    result.Append(context.ToSForDescription(attachedModule));
                     result.Append(')');
                 } else {
                     result.Append(attachedModule != null
@@ -252,7 +253,7 @@ namespace IronRuby.Builtins {
                 result.Append(InspectModule(context, origin));
                 if (!ReferenceEquals(origin, declaringModule)) {
                     result.Append('(');
-                    result.Append(InspectModule(context, declaringModule));
+                    result.Append(context.ToSForDescription(declaringModule));
                     result.Append(')');
                 }
                 result.Append('#');
@@ -273,7 +274,7 @@ namespace IronRuby.Builtins {
                 result.Append(MethodReflection.FormatParameters(context, info, methodName) ?? info.GetParameterSignature().ToParameterListString());
             }
 
-            var location = isMissingMethod ? null : GetSourceLocation(info);
+            var location = isMissingMethod ? null : GetSourceLocation(info, methodName);
             if (location != null) {
                 result.Append(' ');
                 result.Append(location[0] as MutableString);
@@ -282,17 +283,21 @@ namespace IronRuby.Builtins {
             }
 
             result.Append('>');
+
+            // MRI's method_inspect builds a BINARY string, which a part that is not ASCII - a name, a path, the
+            // inspected receiver of a singleton method - takes over to its own encoding
+            if (result.IsAscii()) {
+                result.ForceEncoding(RubyEncoding.Binary);
+            }
             return result; 
         }
 
         // method_inspect writes each module with rb_inspect, so an anonymous one that says what it is
-        // (EnvUtil.labeled_class) is shown by what it says rather than as #<Class:0x...>.
+        // (EnvUtil.labeled_class) is shown by what it says rather than as #<Class:0x...>, and a name that
+        // is not ASCII comes out escaped where the default external encoding cannot take it (LANG=C).
         private static MutableString/*!*/ InspectModule(RubyContext/*!*/ context, RubyModule/*!*/ module) {
             // and what its #inspect raises goes to the caller, as from rb_inspect
-            if (module.Name == null && !module.IsSingletonClass) {
-                return context.Inspect(module);
-            }
-            return module.GetDisplayName(context, false);
+            return context.Inspect(module);
         }
 
         [RubyMethod("of")]
@@ -302,7 +307,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("overloads")]
         public static RubyMethod/*!*/ SelectOverload_old(RubyContext/*!*/ context, RubyMethod/*!*/ self, [NotNullItems]params object/*!*/[]/*!*/ parameterTypes) {
-            throw RubyExceptions.CreateNameError("UnboundMethod#overloads is an obsolete name, use UnboundMethod#overload.");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("UnboundMethod#overloads is an obsolete name, use UnboundMethod#overload."));
         }
         
         [RubyMethod("overload")]
@@ -317,7 +322,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("source_location")]
         public static RubyArray GetSourceLocation(UnboundMethod/*!*/ self) {
-            return self._isMethodMissing ? null : GetSourceLocation(self.Info);
+            return self._isMethodMissing ? null : GetSourceLocation(self.Info, self.Name);
         }
 
         [RubyMethod("parameters")]
@@ -328,24 +333,63 @@ namespace IronRuby.Builtins {
             return MethodReflection.GetParameters(context, self.Info, self.Name);
         }
 
-        internal static RubyArray GetSourceLocation(RubyMemberInfo/*!*/ info) {
+        internal static RubyArray GetSourceLocation(RubyMemberInfo/*!*/ info, string/*!*/ name) {
             RubyMethodInfo rubyInfo = info as RubyMethodInfo;
             if (rubyInfo != null) {
                 string file = rubyInfo.Document.FileName;
+                int line = rubyInfo.SourceSpan.Start.Line;
                 // A core method IronRuby writes in Ruby is located where MRI's is when MRI writes it
                 // in Ruby too (<internal:kernel> for Kernel#tap); where MRI's is C, it has no
                 // location at all, as a C method has none - method_source and pry rely on that.
                 if (RubyStackTraceBuilder.IsInternalFile(file)) {
                     string mriFile;
-                    if (!InternalMethods.SourceFiles.TryGetValue(MethodReflection.GetInternalMethodKey(rubyInfo.DeclaringModule, rubyInfo.DefinitionName), out mriFile)) {
+                    string key = MethodReflection.GetInternalMethodKey(rubyInfo.DeclaringModule, rubyInfo.DefinitionName);
+                    if (!InternalMethods.SourceFiles.TryGetValue(key, out mriFile)) {
                         return null;
                     }
                     file = mriFile;
+                    // and at CRuby's line there, not the prelude's
+                    int mriLine;
+                    if (InternalMethods.SourceLines.TryGetValue(key, out mriLine)) {
+                        line = mriLine;
+                    }
+                } else if (rubyInfo.DeclaringModule.Context.Loader.IsIronRubyLibraryFile(file)) {
+                    // A method of a library IronRuby writes in its own Ruby where CRuby writes it in an internal file is
+                    // located where CRuby's is: Pathname's, <internal:pathname_builtin>. One CRuby does not write there
+                    // keeps its own file.
+                    string mriFile;
+                    int mriLine;
+                    string key = MethodReflection.GetInternalMethodKey(rubyInfo.DeclaringModule, rubyInfo.DefinitionName);
+                    if (InternalMethods.SourceFiles.TryGetValue(key, out mriFile) && InternalMethods.SourceLines.TryGetValue(key, out mriLine)) {
+                        file = mriFile;
+                        line = mriLine;
+                    }
                 }
                 return new RubyArray(2) {
                     rubyInfo.DeclaringModule.Context.EncodePath(file),
-                    rubyInfo.SourceSpan.Start.Line
+                    line
                 };
+            }
+
+            // an attribute accessor is located where attr_* was called, but in the prelude or a library file standing in for an
+            // internal one of CRuby's, as a method there is
+            var accessor = info as RubyAttributeAccessorInfo;
+            if (accessor != null && accessor.SourcePath != null && accessor.DeclaringModule != null) {
+                string file = accessor.SourcePath;
+                int line = accessor.SourceLine;
+                bool internalFile = RubyStackTraceBuilder.IsInternalFile(file);
+                if (internalFile || accessor.DeclaringModule.Context.Loader.IsIronRubyLibraryFile(file)) {
+                    string key = MethodReflection.GetInternalMethodKey(accessor.DeclaringModule, name);
+                    string mriFile;
+                    int mriLine;
+                    if (InternalMethods.SourceFiles.TryGetValue(key, out mriFile) && InternalMethods.SourceLines.TryGetValue(key, out mriLine)) {
+                        file = mriFile;
+                        line = mriLine;
+                    } else if (internalFile) {
+                        return null;
+                    }
+                }
+                return new RubyArray(2) { accessor.DeclaringModule.Context.EncodePath(file), line };
             }
 
             // a method define_method made out of a block is located where the block was written
@@ -356,6 +400,17 @@ namespace IronRuby.Builtins {
                     lambdaInfo.Context.EncodePath(lambdaInfo.Lambda.Dispatcher.SourcePath),
                     lambdaInfo.Lambda.Dispatcher.SourceLine
                 };
+            }
+
+            // a core method IronRuby writes in C# that CRuby writes in Ruby (Integer#times) is located where CRuby's is
+            RubyModule owner = info.DeclaringModule;
+            if (info is RubyLibraryMethodInfo && owner != null && (owner.Name != null || owner.IsSingletonClass)) {
+                string key = MethodReflection.GetInternalMethodKey(owner, info.OriginalName ?? name);
+                string mriFile;
+                int mriLine;
+                if (InternalMethods.SourceFiles.TryGetValue(key, out mriFile) && InternalMethods.SourceLines.TryGetValue(key, out mriLine)) {
+                    return new RubyArray(2) { owner.Context.EncodePath(mriFile), mriLine };
+                }
             }
 
             return null;

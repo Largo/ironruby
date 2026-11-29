@@ -28,7 +28,7 @@ namespace IronRuby.Builtins {
 
         [RubyConstructor]
         public static void Error(RubyClass/*!*/ self, params object[] args) {
-            throw RubyExceptions.CreateAllocatorUndefinedError(self);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateAllocatorUndefinedError(self));
         }
 
         #region ==, eql?, hash, dup, clone
@@ -83,9 +83,9 @@ namespace IronRuby.Builtins {
                 foreach (var entry in options) {
                     var key = entry.Key as RubySymbol;
                     if (key == null || key.ToString() != "lambda") {
-                        throw RubyExceptions.CreateArgumentError(
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
                             String.Format(CultureInfo.InvariantCulture, "unknown keyword: {0}",
-                                context.Inspect(entry.Key).ToString()));
+                                context.Inspect(entry.Key).ToString())));
                     }
                     // an explicit nil means "do not override", matching MRI
                     if (entry.Value != null) {
@@ -117,12 +117,12 @@ namespace IronRuby.Builtins {
         [RubyMethod("binding")]
         public static Binding/*!*/ GetLocalScope(Proc/*!*/ self) {
             if (self.IsIsolated) {
-                throw RubyExceptions.CreateArgumentError("Can't create Binding from isolated Proc");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("Can't create Binding from isolated Proc"));
             }
             // a curried or composed proc has no Ruby scope of its own to hand out, nor does
             // Symbol#to_proc's, which MRI makes as a C level (ifunc) proc
             if (self.LocalScope.IsEmpty || self.SymbolName != null) {
-                throw RubyExceptions.CreateArgumentError("Can't create Binding from C level Proc");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("Can't create Binding from C level Proc"));
             }
             // Method#to_proc makes a proc whose self is the method's receiver rather than the
             // scope's, and the binding reports that one
@@ -134,6 +134,12 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("source_location")]
         public static RubyArray GetSourceLocation(Proc/*!*/ self) {
+            // Method#to_proc's lambda is located where the method is, by the same rules: a core method that is C in
+            // MRI has no location even though the prelude writes it in Ruby
+            RubyMethod wrapped = self.Dispatcher.WrapsMethod ? self.Dispatcher.WrappedMethod : null;
+            if (wrapped != null) {
+                return MethodOps.GetSourceLocation(wrapped);
+            }
             // a proc that no Ruby source produced - Symbol#to_proc, Method#to_proc, a curried
             // proc - has no location to report
             if (self.Dispatcher.SourcePath == null) {
@@ -154,7 +160,8 @@ namespace IronRuby.Builtins {
         /// by a space rather than by the '@' this used to print, omitted entirely when the proc has
         /// no Ruby source or comes from Method#to_proc, and replaced by "(&amp;:name)" for a proc a
         /// Symbol produced. The result is
-        /// a binary string, as every #inspect-ish description in MRI is.
+        /// a binary string, as every #inspect-ish description in MRI is, unless the path or the symbol
+        /// name is not ASCII: then it is UTF-8.
         /// </summary>
         [RubyMethod("to_s"), RubyMethod("inspect")]
         public static MutableString/*!*/ ToS(Proc/*!*/ self) {
@@ -163,11 +170,11 @@ namespace IronRuby.Builtins {
             var str = RubyUtils.ObjectToMutableStringPrefix(context, self);
             if (self.SymbolName != null) {
                 str.Append("(&:");
-                str.Append(self.SymbolName);
+                AppendDescriptionText(str, self.SymbolName);
                 str.Append(')');
             } else if (self.SourcePath != null && !self.Dispatcher.WrapsMethod) {
                 str.Append(' ');
-                str.Append(self.SourcePath);
+                AppendDescriptionText(str, self.SourcePath);
                 str.Append(':');
                 str.Append(self.SourceLine.ToString(CultureInfo.InvariantCulture));
             }
@@ -177,9 +184,19 @@ namespace IronRuby.Builtins {
             }
 
             str.Append('>');
-            str.ForceEncoding(RubyEncoding.Binary);
 
             return str;
+        }
+
+        // The description starts BINARY (RubyUtils.CreateObjectDescription), which cannot hold the
+        // characters of a path or a symbol name that is not ASCII as they are; appended as a UTF-8
+        // string, it takes the description over to UTF-8, as it does in MRI.
+        private static void AppendDescriptionText(MutableString/*!*/ str, string/*!*/ text) {
+            if (text.IsAscii()) {
+                str.Append(text);
+            } else {
+                str.Append(MutableString.Create(text, RubyEncoding.UTF8));
+            }
         }
 
         [RubyMethod("to_proc")]
@@ -211,6 +228,20 @@ namespace IronRuby.Builtins {
         #endregion
 
         #region call, [],  ===, yield
+
+        /// <summary>The prelude's Fiber runs its block through this: see Proc.CallAsRoot.</summary>
+        [RubyMethod("__ir_call_as_root__", RubyMethodAttributes.PrivateInstance)]
+        [RubyStackTraceHidden]
+        [ReceivesKeywords]
+        public static object CallAsRoot(Proc/*!*/ self, params object[]/*!*/ args) {
+            // a lambda's arity, as #call checks it
+            if (args.Length == 0) {
+                RubyOps.RequireLambdaArity(self, 0);
+            } else {
+                RubyOps.RequireLambdaArity(self, args.Length, args[args.Length - 1]);
+            }
+            return self.CallAsRoot(args);
+        }
 
         [RubyMethod("==="), RubyMethod("[]"), RubyMethod("yield"), RubyMethod("call")]
         [RubyStackTraceHidden]
@@ -368,7 +399,7 @@ namespace IronRuby.Builtins {
 
         private static void RequireCallable(RespondToStorage/*!*/ respondTo, object other) {
             if (!Protocols.RespondTo(respondTo, other, "call")) {
-                throw RubyExceptions.CreateTypeError("callable object is expected");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("callable object is expected"));
             }
         }
 
@@ -391,14 +422,14 @@ namespace IronRuby.Builtins {
             BlockParam block, RubyClass/*!*/ self, params object[]/*!*/ args) {
 
             if (block == null) {
-                throw RubyExceptions.CreateArgumentError("tried to create Proc object without a block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("tried to create Proc object without a block"));
             }
 
             var proc = block.Proc;
             if (ReferenceEquals(self.Context.GetClassOf(proc), self)) {
                 // Proc itself takes no arguments; a subclass hands them to its #initialize
                 if (args.Length > 0) {
-                    throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0)", args.Length);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0)", args.Length));
                 }
                 return proc;
             }

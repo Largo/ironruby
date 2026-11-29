@@ -83,6 +83,53 @@ end
             }
         }
 
+        /// <summary>
+        /// A fiber's block keeps its own $~ and $_ (MRI's ec->root_svar), as a thread's does, rather than sharing the frame
+        /// it was written in; its arguments, a lambda's arity and break/return behave as Proc#call's.
+        /// </summary>
+        public void Fiber_OwnSpecialVariables1() {
+            TestOutput(@"
+require 'ruby4'
+f = ->(s) { Fiber.new { s =~ /(\w)/; Fiber.yield; $~[1] } }
+a, b = f.(""x""), f.(""y""); a.resume; b.resume
+p [a.resume, b.resume]
+q = Queue.new
+ts = %w[p q].map { |s| Thread.new { s =~ /(\w)/; q.pop; $~[1] } }
+sleep 0.2; 2.times { q << 1 }
+p ts.map(&:value)
+""m"" =~ /(\w)/
+p Thread.new { $~ }.value, Fiber.new { $~ }.resume, $~[1]
+def meth = Fiber.new { ""k"" =~ /k/; $~ }.resume.to_s + ($~ ? ""set"" : ""nil"")
+p meth
+p Fiber.new(&->(a) { a }).resume([1, 2]), Fiber.new { |a, b| [a, b] }.resume([1, 2]), Fiber.new { |*a| a }.resume(1, 2, 3, 4, 5)
+p((Fiber.new(&->(a, b) { a }).resume(1) rescue $!.class))
+e = Enumerator.new { |y| ""a"" =~ /(a)/; y << $1; y << $~[1] }
+p e.next, e.next
+""z"" =~ /z/
+p [1, 2].each_slice(1).next, $~[0]
+f = Fiber.new { r = (return 5 rescue $!.class); r }
+p f.resume
+p Fiber.new { break 3 }.resume rescue p $!.class
+", @"
+[""x"", ""y""]
+[""p"", ""q""]
+nil
+nil
+""m""
+""knil""
+[1, 2]
+[1, 2]
+[1, 2, 3, 4, 5]
+ArgumentError
+""a""
+""a""
+[1]
+""z""
+LocalJumpError
+LocalJumpError
+");
+        }
+
         public void Fiber_ReclamationClrBoundary1() {
             FiberReclaimInterop.Reset();
             Context.ObjectClass.SetConstant("FiberReclaimInterop", Context.GetClass(typeof(FiberReclaimInterop)));
@@ -119,6 +166,90 @@ loop do
 end
 p [$reclaim_continued, $reclaim_rescued, $reclaim_ensured, FiberReclaimInterop.cleanups]
 ", "[0, 0, 0, 2]");
+        }
+
+        /// <summary>
+        /// Thread::SizedQueue defines #pop (#shift, #deq), #clear, #close and #num_waiting itself, as MRI does, rather
+        /// than inheriting Queue's: #owner says so, and a subclass's super reaches them there.
+        /// </summary>
+        public void SizedQueue_OwnMethods1() {
+            TestOutput(@"
+require 'ruby4'
+p Thread::SizedQueue.instance_method(:pop).owner, Thread::SizedQueue.instance_method(:close).owner, Thread::SizedQueue.instance_method(:clear).owner, Thread::SizedQueue.instance_method(:num_waiting).owner
+q = Thread::SizedQueue.new(1)
+a = (q.pop(true) rescue $!.class)
+b = (q.pop(true, timeout: 1) rescue $!.message)
+c = (q.pop(1, 2) rescue $!.message)
+p a, q.pop(timeout: 0), q.num_waiting, b, c
+q << 5
+p q.clear.size, q.close.closed?, q.pop
+", @"
+Thread::SizedQueue
+Thread::SizedQueue
+Thread::SizedQueue
+Thread::SizedQueue
+ThreadError
+nil
+0
+""can't set a timeout if non_block is enabled""
+""wrong number of arguments (given 2, expected 0..1)""
+0
+true
+nil
+");
+        }
+
+        /// <summary>
+        /// A Ruby subclass of Thread::SizedQueue can be made: it is allocated with a constructor that takes no limit,
+        /// which #initialize then sets; Thread::SizedQueue.new still wants its argument.
+        /// </summary>
+        public void SizedQueue_Subclass1() {
+            TestOutput(@"
+require 'ruby4'
+a = (Thread::SizedQueue.new rescue $!.message)
+class Q < Thread::SizedQueue; def pop(*a, **k) = [:mine, super]; end
+b = (Q.new rescue $!.message)
+q = Q.new(2)
+q << 1
+p a, b, q.max, q.pop
+class Q3 < Thread::SizedQueue; def initialize; super(4); end; end
+p Q3.new.max, Q3.new.push(1).size
+", @"
+""wrong number of arguments (given 0, expected 1)""
+""wrong number of arguments (given 0, expected 1)""
+2
+[:mine, 1]
+4
+1
+");
+        }
+
+        /// <summary>
+        /// Thread#backtrace of a thread blocked in a core method shows that method on top, as MRI's does:
+        /// Mutex#lock, Queue#pop, SizedQueue#push, Thread#join and #value, ConditionVariable#wait,
+        /// Thread.stop.
+        /// </summary>
+        public void Thread_BlockedMethodFrame1() {
+            TestOutput(@"
+require 'ruby4'
+def lbl(t) = (sleep 0.1 until t.status == ""sleep""; t.backtrace.map { |l| l[/'.*'/] })
+m = Mutex.new; m.lock
+t = Thread.new { m.lock }; p lbl(t); m.unlock; t.join
+q = Queue.new; t = Thread.new { q.pop }; p lbl(t); q << 1; t.join
+sq = SizedQueue.new(1); sq << 1; t = Thread.new { sq.push(2) }; p lbl(t); sq.pop; t.join
+zq = Queue.new; z = Thread.new { zq.pop }; t = Thread.new { z.join }; p lbl(t); zq << 1; t.join
+zq = Queue.new; z = Thread.new { zq.pop }; t = Thread.new { z.value }; p lbl(t); zq << 1; t.join
+cv = ConditionVariable.new; m2 = Mutex.new; t = Thread.new { m2.lock; cv.wait(m2); m2.unlock }; p lbl(t); m2.synchronize { cv.signal }; t.join
+t = Thread.new { Thread.stop }; p lbl(t); t.wakeup; t.join
+", @"
+[""'Thread::Mutex#lock'"", ""'block in <main>'""]
+[""'Thread::Queue#pop'"", ""'block in <main>'""]
+[""'Thread::SizedQueue#push'"", ""'block in <main>'""]
+[""'Thread#join'"", ""'block in <main>'""]
+[""'Thread#value'"", ""'block in <main>'""]
+[""'Thread::ConditionVariable#wait'"", ""'block in <main>'""]
+[""'Thread.stop'"", ""'block in <main>'""]
+");
         }
 
         /// <summary>

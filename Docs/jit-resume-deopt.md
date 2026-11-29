@@ -2,7 +2,8 @@
 
 Status: stage 1 is implemented behind `-X:JITResume` (off by default; `Src/Ruby/Runtime/Jit/JitResume.cs`,
 `JitCompiler.Resume.cs`, matrix section 11 of `Util/jit-matrix.rb`), narrowed as its section says; the rest
-is design only. It answers gap 1 of `Util/perf/LEDGER.md`
+is design only, including a second look at stage 2 (round thirty-seven: the slices counted, not built) and stage 3a at the end (a yield in an outlined loop, gap 18), whose matrix is
+`Util/yield-loop-matrix.rb`. It answers gap 1 of `Util/perf/LEDGER.md`
 ("Calls of other methods from hot bodies"): `CallSite.Target` is 24-32% of every benchmark,
 and Richards, Towers, DeltaBlue, Bounce and CD's `tree_insert` all wait on one rule of the
 method JIT.
@@ -377,3 +378,316 @@ the `while` statement with `#resume` clear, and the generic code evaluates the c
 the first's index, which would run an iteration whose condition nobody evaluated. Then
 `-X:JITResume` on by default, after a full sweep and the benchmark suite, if stages 1-4
 measured as faster.
+
+## Stage 2 again (round thirty-seven, 2026-11-28): what a general call needs, the slices, their reach
+
+Asked again after perf/jiteach and perf/jiteqq: both found that taking one more construct past the screen only moves
+a method to its next refusal, which is usually an ordinary call. So: what would a typed body need to make a call of
+any method, and is there a slice of that which is sound in one step and reaches something hot? This section answers
+from the code as it stands and from counts; nothing was built.
+
+### What a general call needs
+
+A call of an arbitrary method is an effect that can do anything: redefine methods, reassign constants, enable a
+TracePoint, write the caller's locals through a binding, raise, re-enter the method. Four things follow.
+
+- **Its result.** `Obj`, always: no profile of a callee's result makes a typed value without a guard, and a guard
+  after the call is a deopt after an effect. Code after it that consumes the value takes it as an object (the
+  self-guarded tail of stage 1, or nothing speculative at all).
+- **A deopt after it.** It must never re-run the call. Restarting the generic body does (that is the current rule's
+  whole reason), so a deopt after a call must continue in generic code: a per-operation fallback (A) where the
+  operation's result is an object, or a resume at the next statement boundary with the frame state written into the
+  scope (B, stage 3) where it is typed or the world changed. Until B exists, nothing that can deopt may follow a
+  call.
+- **What it invalidates.** The entry checked the method version, the constant version and tracing once, on the way
+  in. After a call every one may have moved: each later speculative operation re-checks what it depends on itself
+  (A's rule: `GlobalMethodVersion`, the constant version, `TracePoint.ActiveEvents`), or the body is handed to the
+  resumable generic body at the next statement (B). Self's class and the shape of its instance variables can change
+  too (`extend`, `instance_variable_set`, `remove_instance_variable`), which the typed body's unguarded ivar slots
+  assume; an ivar read after a call has to be the generic read or a re-guarded one.
+- **Exceptions and frames.** The callee's backtrace must show this method at the call's line, once: stage 1's
+  `JitResumeInfo.Slow` (a lambda named as the generic body's frame, keeping the line in `PrecompiledFrames` while the
+  call runs) does that without a frame on the fast path. A `rescue` around the call is the generic body's; a typed body
+  with one around a call is declined. The callee may need the caller's scope (a protected or missing method, a refined
+  name, a library method that reads it): the light-scope site answers `LightScopeRequired` and the call is made again
+  through the full site with the scope made once, with the method's block in it (`CreateMethodScopeLazy`, which takes
+  the block off the reusable list), in the light frame's try/filter/finally so `return` from a proc made there and
+  LocalJumpError after the method returned are right. Once that scope exists the locals live in it (see "Once the
+  scope exists"): the call that made it must be the last thing the typed body does, or the body resumes (B).
+
+### The narrowest slice that is sound now
+
+A typed body whose one general call is its **last** operation: the call's result is the method's value, nothing
+after it can deopt or read a local, so nothing has to be resumed, re-checked or written back; a scope the call makes
+is made with the final values of the locals. Everything above reduces to: stage 1's fallback site as the primary
+path, the light frame's try/filter/finally, `blk` into the scope, the stack check, the line for the backtrace.
+Slightly wider and as sound: the call followed only by things that speculate on nothing and read no local (a
+literal, `self`, an instance variable read whose slot is re-guarded).
+
+### Reach, counted before building
+
+From the census of 33818f7 + c0c3335 (`census.rb -l -a`, Src/StdLib and AWFY, 28,377 methods), the methods whose one
+and only screen refusal is a `MethodCall`, each def read with prism:
+
+| Where the refused call is | Methods |
+|---|---|
+| the body's last statement, the name nowhere else, and the body that one statement (a wrapper: `def a(x) = b(x)`) | 3,574 |
+| the last statement, after a prefix of 1 / 2 / 3 or more statements | 219 / 81 / 43 |
+| the last statement, but the same name called elsewhere in the body too | 142 |
+| followed only by a literal, self or a local or instance variable read | 96 |
+| not a statement of the body (inside a condition, an argument, a loop) | 5,736 |
+
+A wrapper's typed body would be the call and nothing else: what the generic light frame already is, a site and no
+scope (perf/jcall and perf/resume2 measured exactly that and found nothing). What could gain is the 343 with a typed
+prefix. Among AWFY's: Richards' `run_task` and DeltaBlue's `AbstractConstraint#add_constraint` (a prefix of self
+calls), `queue_packet` (its prefix writes `@queue_count` and then two attributes of another object: a deopt after an
+effect, declined by the slice before its call is reached), Havlak's `SimpleLoop#set_parent`, SOM's
+`Dictionary#resize`, `Queens#queens`, the harnesses' loops. And the ceiling, `Util/bench/jit-resume2-shapes.rb` by
+clock against CRuby 4.0 (`ab.rb -r 5`, load 1.6-2.2): `queue_packet` 1.00, `add_input` 0.99 - already level, nothing
+for any form of this to win - `schedule` 1.12 (a `while` whose body calls `t.step`: a call in a loop, which the slice
+does not take) and `find_task` 1.60 (an element read and `raise ... if t.nil?`: no general call at all).
+
+### So
+
+Not built. The tail slice is sound and wide on paper, but it is perf/jcall's shape with the frame cost gone, and its
+methods are either wrappers (nothing to gain) or ones already at CRuby's speed on the measured shapes; the time left
+in gap 1's shapes is in a loop of calls (`schedule`) and in a raise guard (`find_task`). What would move `schedule` is
+not a general call from a typed body but a call *into* a typed body: `t.step` on a receiver whose class the profile
+saw, entering the callee's typed body directly with unboxed arguments (`-X:JITCalls` for other receivers than self,
+the callee's own deopts absorbed at the boundary, stage 4), inside a loop the typed body owns - which needs stage 3's
+resume for the loop as soon as the callee is not known pure. That, or stage 3 itself, is the next step on this gap;
+another slice of stage 2 is not.
+
+## Stage 3, first step: resume at a top-level statement, sharing 3a's generic tail (round thirty-seven, design)
+
+Chosen over stage 4's narrow slice (a typed loop calling a pure typed callee) by what the JIT declines in AWFY
+(`IR_JIT_VERBOSE=1`, Richards, DeltaBlue, Havlak, CD, Json, Bounce, Towers, List on c0c3335): every hot method it
+turns away after the screen is turned away by the effect rule - Richards' `append`, `release` and `hold_self`
+("a deopt after an effect"), DeltaBlue's and Havlak's `Vector#remove_first`, Havlak's `split_bucket`, Json's
+`read_required_char`, and Json's `skip_white_space` ("a loop in a body that can deopt and has an effect"). None
+is a loop waiting for a call into a pure typed callee; Richards' `schedule` calls `run_task`, which is the
+benchmark's work and not pure.
+
+### The step
+
+A typed body may deopt after an effect when the failing operation stands in a **top-level statement** of the
+method body (or in the condition or body of a top-level `while`) and nothing observable happened in that
+statement before the guard. It then **resumes at the start of that statement** in generic code, with its frame
+state written into the scope, instead of restarting the body.
+
+- **Per-statement purity.** The compiler tracks `_pure` per top-level statement as it does per body now. A deopt
+  after an effect *within the same statement* still declines the body. For a top-level `while`, the statement is
+  re-entered at its head: sound only if the failing guard is in the condition or before the first effect of the
+  iteration (the OSR copy's rule), since the iterations already run left their effects and their locals.
+- **The generic suffix.** Statements `k..n` of the body, compiled by the AstGenerator exactly as the generic body
+  compiles them (the same sites, line markers, TraceLineExpressions, `return` as `gen.Return`), as a lambda over the
+  method's scope: `Func<RubyMethodScope, object, Proc, object>` (scope, self, block -> the method's value). Built the
+  first time statement `k` resumes, cached on the specialization, cold code. This is stage 3a's "generic tail"
+  (way 2) with a different start: 3a's tail is the suffix of a loop body after the yield, run for one iteration and
+  then handed back to the loop; this one is the suffix of the method body, run to the end. One compiler serves both:
+  `GenericSuffix.Compile(Statements list, int start, MethodDeclaration ast, bool endsIteration)`.
+- **The frame state.** The typed body throws `JitResumeException(k, object[] locals)` with its live typed locals
+  boxed through the representation funnel (`NarrowLong`, booleans as `true`/`false`, never-assigned as nil). The
+  entry, already wrapped in the light frame's try/filter/finally by stage 1 (`WrapResumeBody`), catches it,
+  makes the scope once (stage 1's `JitFrame.Scope`: `CreateMethodScopeLazy` with the generic body's
+  `MethodFrameShape`, which the generic compile records for the stub, and `blk`), stores the locals into its
+  tuple by the generic body's slot order, takes element writes made since statement `k` began back
+  (`JitUndoLog` gets a mark per top-level statement, not per entry), and calls the suffix. A scope already made
+  by a call in the typed body is that scope: by the rule of "Once the scope exists", the call that made it was the
+  typed body's last act, so the resume is right after it and the tuple is already authoritative.
+- **Exceptions, flow, frames.** The suffix runs inside the entry's light-frame try/filter/finally, so `return`
+  from a proc made there, LocalJumpError after the method returned and `ensure` are the generic body's. Its lambda
+  is named as the generic body's frame (`JitStub.Named`) and carries the line markers, so a backtrace from it shows
+  the method once, at its line. Tracing: the suffix has the generic hooks. Stack: the resume checks it, as
+  `CreateMethodScope` would.
+- **Accounting.** A resume counts as a deopt for retiring the specialization (`OnDeopt`), or a body that resumes
+  on every call stays in place and is slower than the generic one.
+
+### What it unlocks, and what it is worth alone
+
+`append` (its deopt is `mouse.link` in the condition of the top-level `while`, after `packet.link = NO_WORK` in
+statement 1: it resumes at the `while` head with `mouse` written back), `add_input_and_check_priority` and
+`release` (Richards), `remove_first` (DeltaBlue, Havlak), `read_required_char` (Json). Not `skip_white_space`: its
+effect and its deopt are in the same iteration (3a's handback or stage 5). By the ledger's profiles that is
+`append` 2.1% and `add_input_and_check_priority` 2.7% of Richards, `remove_first` under 1.4% of DeltaBlue; stage 1,
+the same kind of gain, measured 13-14% on its shape and nothing on a benchmark. Alone, this step does not pay for
+its code.
+
+### So: build it as 3a's second user, not first
+
+Stage 3a's yield loop has a measured target (`ueach100`: about 40 ns per element against CRuby's 28, about 23 for
+a typed copy) and needs the same suffix compiler for its way 2. Order:
+
+1. 3a step 1 (perf/iter's): Handback and MethodReturned in `OsrLoopSite`.
+2. `GenericSuffix` with 3a step 2 as its first user (the generic tail after the yield), gated by
+   `Util/yield-loop-matrix.rb` and measured on `Util/bench/yield-shapes.rb`.
+3. This step, as `GenericSuffix`'s second user, behind `-X:JITResume=3`, gated by the rows below, measured on
+   Richards and on a shape of `append`.
+
+### Its matrix rows (to add to `Util/jit-matrix.rb` section 11 with the step)
+
+| Row | Checks |
+|---|---|
+| `append` shape: effect in statement 1, receiver of another class in the loop's condition on iteration 1, 3, n | resume at the `while` head, the statement-1 write not repeated, `mouse` the loop's value |
+| deopt in statement k after effects in statements < k, with locals of each representation (Int, Lng past 2**31, Dbl, Bool, nil, never assigned) | the write-back funnel |
+| element write in statement k, then a deopt in statement k | the per-statement undo mark: the write taken back, the statement re-run once |
+| a call in statement j that makes the scope (`binding`), a deopt in statement j+1 | the scope's tuple is the state; `local_variable_set` from the callee is seen |
+| `ensure` around the body, `return` in the suffix, a proc made by `binding.eval("proc { return 7 }")` called after the resume and after the method returned | flow and the frame's try/filter/finally |
+| an exception in the suffix | the backtrace has the method once, at the suffix's line |
+| a TracePoint enabled by a call in statement j | `:line` for statements after j, `:return` once |
+| a deopt in statement k on every call | the specialization retires (`OnDeopt`) |
+| four threads, receivers of two classes | per-invocation state |
+
+## Stage 3a: a yield in an outlined loop (gap 18)
+
+**Built (round thirty-seven, perf/yieldloop, `IR_OSR_YIELD`, on by default), narrower and simpler than the plan
+below.** The shape is as designed (`WhileLoopExpression.GetYieldIndex`; in a method's own body, not a block's or an
+eval's). What changed in the building:
+
+- No Handback answer: `Retry` already means "go on at the head with the tuple as the copy left it". One new answer,
+  `OsrYieldOutcome`, covers ways 2 and 3: the copy writes its locals home and returns it, with the BlockParam when the
+  block jumped (way 3: the glue makes the generic post-yield test, `MethodYield`, which the light frame's rewriter makes
+  `LightMethodYield`, and returns from the method) or without one (way 2, or a deopt in the tail).
+- No separate suffix compiler: the generic loop transforms its tail statements a second time, in place, inside the
+  method's lambda (`MakeYieldHandBack`): the same scope, tuple layout, sites, line markers and hooks for free. That is
+  why the tail may hold no block, lambda, definition, loop, jump or exception handling (`YieldTailFinder`: their
+  transformation is not repeatable or leaves the tail). It also means the method-JIT resume of stage 3 does **not**
+  get its suffix from here: a method body has no generic loop around the resume point to hold a second copy, and still
+  needs B's dispatch or a suffix lambda.
+- Way 1: the tail is emitted typed; if it can deopt, the locals are taken right after the yield and a deopt in the
+  tail restores them and leaves with `RunTail`; a tail that deopts after an effect of its own declines the loop.
+- Way 4: the copy's body runs in a fault handler that writes its locals home.
+
+`Util/yield-loop-matrix.rb` warms every iterator up so that its rows run in the copies, and has two rows more (`big
+counter hot`, `int overflow hot`). `IR_OSR_VERBOSE=1` prints `yield-jumps` and `yield-tails`.
+
+Second round (perf/yieldloop2): the yield's value may be its statement's - `break unless yield(e)`, `break if
+yield(e)`, `v = yield(e)` (`WhileLoopExpression.YieldStatementKind`): the copy makes the rest (the test and the loop's
+break, the store to an object slot) itself, and the generic loop makes it on the outcome's value when it finishes the
+iteration. With `__ary_size__`, `__ary_at__(i)` (on a plain Array self) and `i.succ` in the copy, the prelude's
+`take_while` and `drop_while` run in their copies. Not `uniq` (calls in its tail) or `to_h` (`element = yield(element)
+if given`, and calls). Third round (perf/yieldloop3): `sum` with a block got an Integer loop of its own in front of its
+general one, which the copy runs with `C === x` (a constant module) and a bare `break` in the tail.
+
+Status: design, with its matrix (`Util/yield-loop-matrix.rb`, which CRuby and the unchanged build print
+alike). Written in round thirty-seven (perf/yieldresume) after perf/yieldloop measured the gap:
+`def each; i = 0; while i < @a.size; yield @a[i]; i += 1; end; self; end` costs about 40 ns per element
+yielding to an empty block, CRuby 28. Of that the yield itself is about 11 ns (CRuby's about 10), and the
+rest is the loop running generic, because the loop compiler bails at the YieldCall (`[osr] emitter: node:
+YieldCall`). A typed copy of the loop with the yield as a call in it would be about 23 ns.
+
+This is a narrower problem than stage 3, and the OSR tier is the place for it, not the method JIT:
+
+- The method JIT never wraps a method that uses its block (the screen), and a yielding iterator is the
+  whole point. The OSR copy of a loop runs **inside the generic body** (a light frame's or a full one):
+  that body is the method's frame - its backtrace line, its `ensure`, its flow-control frame, its lazily
+  made scope - and the copy is entered at the top of an iteration and leaves at the top of one.
+- The yield stays a call: the block runs its own compiled code, so its frame (`block in ...`), its
+  `next`/`redo`, its TracePoint `:b_call` and its backtraces are the generic ones. Nothing is inlined.
+- The copy already leaves only at an iteration boundary: a deopt restores the snapshot taken at the top of
+  the iteration and answers `Retry`, and the generic loop runs that iteration again. That is sound up to
+  the yield - nothing observable has happened in the iteration - and it is the stage-1 rule applied per
+  iteration. So the only new question is the **tail**: the statements of the iteration after the yield.
+
+### The shape
+
+`while C; S1 ... Sk; yield E1, ..., En; T1 ... Tm; end`, with exactly one yield, in statement position,
+directly in the loop body (not in an `if`, a `begin`, a nested loop or the condition), the arguments
+plain (no splat, no block pass), and `C`, the `S` and the `E` what the copy compiles today. Anything else
+keeps today's answer (the loop bails). The method's block and its yield BlockParam are new inputs of the
+copy: the block is read once on entry, as the generic yield reads it (`MakeMethodBlockParameterRead`:
+the light frame's block parameter, or the scope's); the BlockParam is the copy's local, reused across
+iterations by `ReuseBfcForYield` as the generic loop reuses it.
+
+### The four ways out of an iteration after the yield
+
+Each of them ends either at the **next** iteration boundary, with the end-of-iteration state in the
+tuple, or by leaving the method; none restarts the iteration.
+
+1. **Normal.** Right after the yield the copy tests one guard, G: the global method version and the
+   constant version are the ones its prologue checked, `TracePoint.ActiveEvents` is 0, and the yield did
+   not break (`MethodYield`'s test). With G, the tail runs typed. A tail operation that would deopt
+   today must not: `i += 1` on an Int or Lng local that overflows has, with G (Integer#+ is still the
+   library's), a known result, the Bignum, which `JitRuntime` makes without calling Ruby; the local then
+   holds an `Obj` for the rest of the iteration. An operation whose guard fails for another reason
+   (an `Array#[]` on a receiver whose class moved, an attribute read) takes the same path: its result is
+   computed by its generic operation on the operands already evaluated, as stage 1's fallbacks are, and
+   is `Obj` from there. Once a tail operation has gone `Obj`, every later tail operation is emitted on
+   `Obj` (the self-guarded tail: stage 2's rule, applied to a tail only), and at the end of the iteration
+   the copy writes its locals into the tuple and answers **Handback**: a new answer of the site (next to
+   `Retry`) that the generic loop takes as "continue at the head, evaluating `C` yourself", the snapshot
+   not restored. A tail that went typed to the end goes on to the next iteration in the copy.
+2. **The world changed, or tracing came on** (G fails). The block may have redefined `Integer#+`
+   (`redefine +` in the matrix: CRuby calls the new `+` for the very `i += 1` that follows), reassigned
+   a constant, or enabled a TracePoint whose `:line` for `i += 1`, with a binding that sees `i`, CRuby
+   fires (`trace line`, `trace binding`). Neither can be had from typed code. The copy writes its locals
+   into the tuple and runs the **generic tail**: `T1 ... Tm` compiled by the AstGenerator exactly as the
+   generic body compiles them (the same sites, the same TraceLineExpressions), as a lambda over the
+   method's scope, built the first time it is needed and cached on the site (cold code). In a light frame
+   the scope is made as a TracePoint would make it (`LightFrame.MakeScopeIfTraced`), which needs the
+   frame's `#rfc`, self and block as copy inputs too, and is then the frame's for the rest of the call
+   (the light frame's `#scope` variable, so that the generic loop that follows uses the same one). Then
+   Handback. This is stage 3's resumable body for one resume point - after the yield - and without its
+   dispatch problem: the tail is a straight-line suffix of the loop body, inside no try region the
+   generic body would have to jump into, which is why the shape takes the yield only directly in the
+   loop body.
+3. **Break.** The block's `break v` makes the iterator return `v` (`MethodYield` answers true and the
+   generic yield returns from the method). The copy writes its locals into the tuple and answers
+   **MethodReturned(v)**, a new answer the generic loop's glue (`WhileLoopExpression`, the `osrResult`
+   test) turns into the method's own `return v` (`gen.Return`), so the method's `ensure`, the light
+   frame's finally and TracePoint's `:return` run as they do for the generic yield (`break ensure`).
+   `next` and `redo` are the block's own and need nothing.
+4. **An exception through the yield.** A `raise` or `throw` in the block, a `return` from it (a
+   MethodUnwinder aimed at the caller), Thread#raise or #kill: the copy's locals are written into the
+   tuple on the way out (a fault handler around the yield, or a finally keyed on a flag), so a `rescue`
+   or `ensure` of the method sees the loop's own counter (`raise rescue`: `["at 42", 41]`).
+
+Everything before the yield is as today: a deopt in `C`, the `S` or the `E` restores the snapshot and
+the iteration runs again generically, since nothing observable has happened in it. A redefinition by
+the block is seen by the next iteration's `C` through the prologue's version check moved to the
+iteration's safe point (it is there already: the copy's safe point checks the code epoch).
+
+### What else the state must hold
+
+- **Representation in the tuple.** A local that went `Obj` in the tail is written as the object; a typed
+  one through the representation funnel (`NarrowLong`), as the copy's exits do now.
+- **Threads and re-entrancy.** All of it is per invocation: the block, the BlockParam, the locals are
+  locals of the copy's delegate. The generic tail lambda is shared and stateless. A re-entrant call of the
+  iterator from the block (`re-entrant`, `recursion`) runs its own generic body and its own copy.
+- **The undo log.** The copy logs no element writes of its own in this shape; a tail with an element
+  write (`r << yield(x)` is a call, not a write) is declined until it is needed.
+- **The yield's arity and protocol.** `Yield0` ... `YieldN` by the argument count, as the generic yield
+  chooses; the yield's value is `Obj`.
+
+### The matrix's rows (`Util/yield-loop-matrix.rb`) and what each one checks
+
+| Rows | Checks |
+|---|---|
+| `hot`, `sizes`, `returns self`, `enumerator`, `each2` | the typed copy with a yield computes what the generic loop does, empty to 100 elements, two yielded values |
+| `break`, `break ensure`, `break each2`, `throw` | way 3: the block's break value is the method's, its `ensure` sees the loop's counter; a throw leaves through way 4 |
+| `next`, `redo`, `symbol`, `lambda`, `method`, `kept block` | the block's own protocol and the forms a block comes in, untouched by the copy |
+| `raise rescue`, `raise ensure`, `raise outside` | way 4: the counter is written back before a rescue or ensure of the method reads it |
+| `redefine +`, `redefine []` | way 2: the tail's `i += 1` calls the `+` the block defined, in the same iteration; the next `@a[i]` the `[]` |
+| `trace line`, `trace binding` | way 2: `:line` for the tail's statement, in the iteration that enabled it, with a binding that sees `i` |
+| `grow`, `shrink`, `freeze`, `ivar swap` | the next iteration's condition and element read see what the block did to the array or to `@a` (a deopt there replays nothing) |
+| `re-entrant`, `recursion`, `fiber`, `threads` | per-invocation state: the copy's block, BlockParam and locals are its own |
+| `big counter` | way 1: an `i += 2**61` past Int64 in the tail is the Bignum, handed back at the end of the iteration |
+
+### Order of work, each step gated by the matrix
+
+1. The two answers, Handback and MethodReturned, in `OsrLoopSite` and the glue, with a C# test that a
+   copy can hand back after a typed tail and that `MethodReturned` runs the method's ensure.
+2. The yield in the copy, with ways 2, 3 and 4: the block and BlockParam inputs, `Yield0`-`YieldN`, the
+   write-back on an exception, MethodReturned on a break, and the generic tail lambda run whenever G
+   fails. With G the tail runs typed only if it cannot fail - in this step a tail of `local += literal` on
+   Int/Lng locals, whose overflow makes the Bignum (way 1's first case) and hands back at the end of the
+   iteration - and any other tail always runs generic. No step may hand back *before* the tail: the
+   generic loop starts at the head, so a tail skipped there is a statement lost (`i += 1` never run), and
+   a tail run without its hooks is a `:line` lost (`trace line`, `trace binding`).
+3. The typed tail with its `Obj` continuation (way 1) for tails of more than local increments.
+
+Each step's rows: `Util/yield-loop-matrix.rb` in every mode and with the switch off; block-loop, osr,
+jit, jit-calls, parked-iterator and hot-shapes matrices; ruby/spec language/yield, break, while;
+`IR_OSR_VERBOSE=1` showing the iterator's loop specialized (the probe reaches the path). The measure is
+`Util/bench/yield-shapes.rb` (`ueach100`, `ueach100e` against CRuby) and the prelude's `take_while`,
+`sum`, `uniq` and `to_h` with a block, by clock.

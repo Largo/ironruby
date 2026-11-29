@@ -109,7 +109,7 @@ namespace IronRuby.Builtins {
 
         [RubyConstructor]
         public static RubyRegex/*!*/ Create(RubyClass/*!*/ self, DynamicNull pattern, [Optional]object options, [Keywords, Optional]object keywords) {
-            throw RubyExceptions.CreateImplicitConversionError("nil", "String");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "String"));
         }
 
         [RubyMethod("compile", RubyMethodAttributes.PublicSingleton)]
@@ -123,7 +123,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static void RequireInitialized(RubyRegex/*!*/ self) {
             if (!self.IsInitialized) {
-                throw RubyExceptions.CreateTypeError("uninitialized Regexp");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("uninitialized Regexp"));
             }
         }
 
@@ -165,14 +165,27 @@ namespace IronRuby.Builtins {
             } else if (value is BigInteger) {
                 seconds = Protocols.ConvertToDouble(context, (BigInteger)value);
             } else {
-                throw RubyExceptions.CreateTypeError("no implicit conversion to float from {0}",
-                    context.GetClassDisplayName(value).ToLowerInvariant());
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion to float from {0}",
+                    context.GetClassDisplayName(value).ToLowerInvariant()));
             }
 
             if (Double.IsNaN(seconds) || seconds <= 0) {
-                throw RubyExceptions.CreateArgumentError("invalid timeout: {0}", context.Inspect(value).ToString());
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid timeout: {0}", context.Inspect(value).ToString()));
             }
-            return seconds;
+
+            // MRI keeps a timeout as a number of nanoseconds (double2hrtime) and reads it back as
+            // seconds (hrtime2double), so that is what Regexp.timeout and #timeout answer. From
+            // 2**63 seconds (TIMESPEC_SEC_MAX + 1) up it is the largest count there is; below that
+            // the seconds times 10**9 go into a uint64 as x86-64 converts them, a product too big
+            // for it giving 0. Fewer than one nanosecond, 0, is no timeout at all.
+            ulong nanoseconds;
+            if (seconds >= 9223372036854775808.0) {
+                nanoseconds = UInt64.MaxValue;
+            } else {
+                double product = seconds * 1e9;
+                nanoseconds = product >= 18446744073709551616.0 ? 0 : (ulong)product;
+            }
+            return nanoseconds == 0 ? (double?)null : nanoseconds / 1e9;
         }
 
         /// <summary>
@@ -202,7 +215,7 @@ namespace IronRuby.Builtins {
                 }
             }
             if (unknown.Count > 0) {
-                throw RubyExceptions.CreateArgumentError("unknown keyword{0}: {1}", unknown.Count > 1 ? "s" : "", String.Join(", ", unknown));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword{0}: {1}", unknown.Count > 1 ? "s" : "", String.Join(", ", unknown)));
             }
 
             return ToTimeout(context, timeout);
@@ -214,11 +227,11 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static void RequireUninitialized(RubyContext/*!*/ context, RubyRegex/*!*/ self) {
             if (context.IsObjectFrozen(self)) {
-                throw RubyExceptions.CreateObjectFrozenError(context, self);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(context, self));
             }
 
             if (self.IsInitialized) {
-                throw RubyExceptions.CreateTypeError("already initialized regexp");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("already initialized regexp"));
             }
         }
 
@@ -307,7 +320,7 @@ namespace IronRuby.Builtins {
                     case 'm': result |= RubyRegexOptions.Multiline; break;
                     case 'x': result |= RubyRegexOptions.Extended; break;
                     default:
-                        throw RubyExceptions.CreateArgumentError("unknown regexp option: {0}", flags.ToString());
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown regexp option: {0}", flags.ToString()));
                 }
             }
 
@@ -431,7 +444,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("options")]
         public static int GetOptions(RubyRegex/*!*/ self) {
             if (!self.IsInitialized) {
-                throw RubyExceptions.CreateTypeError("uninitialized Regexp");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("uninitialized Regexp"));
             }
             // FIXEDENCODING is set on any regexp whose encoding is pinned, by a modifier or by its
             // source: /\u3042/, /\xc2\xa1/n and /\p{L}/ have it as much as /x/u.
@@ -507,7 +520,7 @@ namespace IronRuby.Builtins {
             [DefaultProtocol]MutableString str, [DefaultProtocol, DefaultParameterValue(0)]int start) {
 
             if (!self.IsInitialized) {
-                throw RubyExceptions.CreateTypeError("uninitialized Regexp");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("uninitialized Regexp"));
             }
 
             MatchData match;
@@ -543,9 +556,15 @@ namespace IronRuby.Builtins {
         [RubyMethod("match?")]
         public static bool IsMatch(RubyRegex/*!*/ self, [DefaultProtocol]MutableString str, [DefaultProtocol, DefaultParameterValue(0)]int start) {
             if (!self.IsInitialized) {
-                throw RubyExceptions.CreateTypeError("uninitialized Regexp");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("uninitialized Regexp"));
             }
-            return str != null && self.MatchFromCharacter(str, start, false) != null;
+            if (str == null) {
+                return false;
+            }
+            // IR_FAST_SEARCH=0: the MatchData is made and thrown away, as it used to be.
+            return MutableStringOps.FastSearchEnabled
+                ? self.IsMatchFromCharacter(str, start)
+                : self.MatchFromCharacter(str, start, false) != null;
         }
 
         [RubyMethod("match?")]
@@ -668,9 +687,9 @@ namespace IronRuby.Builtins {
             regex = result as RubyRegex;
             if (regex == null) {
                 var context = respondToStorage.Context;
-                throw RubyExceptions.CreateTypeError("can't convert {0} to Regexp ({0}#to_regexp gives {1})",
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to Regexp ({0}#to_regexp gives {1})",
                     context.GetClassDisplayName(obj), context.GetClassDisplayName(result)
-                );
+                ));
             }
 
             return regex;
@@ -718,7 +737,7 @@ namespace IronRuby.Builtins {
             string name = GroupName(groupIndex);
             if (name != null) {
                 if (!match.HasNamedGroup(name)) {
-                    throw RubyExceptions.CreateIndexError("undefined group name reference: {0}", name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("undefined group name reference: {0}", name));
                 }
                 return match.GetNamedGroupValue(name);
             }
@@ -897,7 +916,7 @@ namespace IronRuby.Builtins {
 
                 if (incompatible != null) {
                     if (hasAsciiOnlyPart) {
-                        throw RubyExceptions.CreateArgumentError("ASCII incompatible encoding: {0}", incompatible.Name);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("ASCII incompatible encoding: {0}", incompatible.Name));
                     }
                     if (compatibleFixed != null) {
                         throw IncompatibleEncodings(incompatible, compatibleFixed);
@@ -905,7 +924,7 @@ namespace IronRuby.Builtins {
                 }
 
                 if (sourceEncoding != null && sourceEncoding != textEncoding && !sourceIsAscii && !textIsAscii) {
-                    throw RubyExceptions.CreateEncodingCompatibilityError(sourceEncoding, textEncoding);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEncodingCompatibilityError(sourceEncoding, textEncoding));
                 }
                 if (sourceEncoding == null || sourceIsAscii && !textIsAscii) {
                     sourceEncoding = textEncoding;

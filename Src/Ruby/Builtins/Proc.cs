@@ -75,6 +75,27 @@ namespace IronRuby.Builtins {
         // a block hands a Proc object on, as one whose scope converted it does (see BlockParam.IsLiteralBlock).
         private const int MethodConverterFlag = 16;
 
+        // The light-frame method the proc was given to made its scope, which holds the proc (RubyOps.CreateMethodScopeLazy): while
+        // it is set the proc is not reusable, as if ReusableFlag were clear. Unlike a clear ReusableFlag it is lifted again - by
+        // that scope's parking (RubyOps.EndPark), which proves that nothing kept the scope - so that the caller's literal stays
+        // reusable when its callee's scope is parked (`c.each { }' where `def each; (a..b).each { |i| yield @s[i] }; end').
+        // A call that does not park, an exception, any other clear of ReusableFlag leave the proc not reusable, as they did.
+        private const int HeldFlag = 32;
+
+        // A method that only passes its named block on (`def each(&b) = @items.each(&b)', JitStub.BlockParameterOnlyPassed) is
+        // handing it to a call (RubyOps.HoldPassedBlock): not reusable while set. A receiver known to keep nothing - a light frame
+        // that only yields, a [BlockNotKept] library method, another method that only passes it on - lifts it as it takes the
+        // block (ConfirmPass); any other receiver leaves it, and the passing method then clears ReusableFlag for good once the
+        // call returns (RubyOps.EndPassedBlock). An exception out of the call leaves it set: not reusable.
+        private const int PassHeldFlag = 64;
+        private const int ReusableMask = ReusableFlag | HeldFlag | PassHeldFlag;
+
+        /// <summary>IR_PASSED_BLOCKS=0: a method's named block is converted for good, as it was, even if the method only passes it on.</summary>
+        internal static readonly bool PassedBlocksEnabled = Environment.GetEnvironmentVariable("IR_PASSED_BLOCKS") != "0";
+
+        /// <summary>IR_SCOPE_HELD_BLOCKS=0: a light-frame method's scope clears its block's ReusableFlag for good, as it did.</summary>
+        internal static readonly bool ScopeHeldBlocksEnabled = Environment.GetEnvironmentVariable("IR_SCOPE_HELD_BLOCKS") != "0";
+
         /// <summary>
         /// The state few procs have, out of line: a Proc is allocated for every call with a literal block.
         /// </summary>
@@ -83,6 +104,9 @@ namespace IronRuby.Builtins {
             public RefinementActivation RefinementOverride;
             public string SymbolName;
             public bool IsIsolated;
+            public string CalleeName;
+            // the literals of the eval whose text this Proc's block is written in (IronRuby.Runtime.EvalLiterals)
+            public EvalLiterals EvalLiterals;
         }
 
         private RareState _rare;
@@ -124,11 +148,27 @@ namespace IronRuby.Builtins {
         /// literal allows that (BlockDispatcher.ReusesProc) and no TracePoint listens, which could hand out a scope it runs in.
         /// </summary>
         internal void ConvertAsLightFrame() {
-            _kind = (_dispatcher.ReusesProc && TracePoint.ActiveEvents == 0)
+            _kind = ((_dispatcher.ReusesProc && TracePoint.ActiveEvents == 0)
                 ? (int)ProcKind.Proc | SelfConverterFlag | ReusableFlag
-                : (int)ProcKind.Proc | SelfConverterFlag;
+                : (int)ProcKind.Proc | SelfConverterFlag) | (_kind & HeldFlag);
             _activeFlowControlScope = this;
         }
+
+        /// <summary>
+        /// A literal block given to a method whose typed body ignored it and has returned (JitRuntime.IgnoredBlock): what
+        /// ConvertAsLightFrame and the light frame's exit (LeaveMethodFrame) leave, without the frame - nothing ran it, so no scope
+        /// it ran in was captured, and nothing holds it but the frame that made it.
+        /// </summary>
+        internal void MarkIgnored() {
+            if (IgnoredBlocksEnabled) {
+                _kind = ((_dispatcher.ReusesProc && TracePoint.ActiveEvents == 0)
+                    ? (int)ProcKind.Proc | SelfConverterFlag | ReusableFlag
+                    : (int)ProcKind.Proc | SelfConverterFlag) | (_kind & HeldFlag);
+            }
+        }
+
+        /// <summary>IR_IGNORED_BLOCKS=0: a literal block a typed body ignored stays unconverted, not reusable, as it was.</summary>
+        internal static readonly bool IgnoredBlocksEnabled = Environment.GetEnvironmentVariable("IR_IGNORED_BLOCKS") != "0";
 
         /// <summary>
         /// ConvertAsFrame of a literal block for a light-frame method that names it (`def m(&amp;b)'): see MethodConverterFlag.
@@ -136,6 +176,35 @@ namespace IronRuby.Builtins {
         internal void ConvertAsMethodFrame() {
             _kind = (int)ProcKind.Proc | SelfConverterFlag | MethodConverterFlag;
             _activeFlowControlScope = this;
+        }
+
+        /// <summary>
+        /// ConvertAsMethodFrame of a literal block for a light-frame method that only passes it on (RubyOps.EnterLightMethodPassingBlock):
+        /// reusable as a light frame's literal is (ConvertAsLightFrame) unless a call it is passed to may keep it (PassHeldFlag).
+        /// </summary>
+        internal void ConvertAsPassingMethodFrame() {
+            _kind = ((_dispatcher.ReusesProc && TracePoint.ActiveEvents == 0)
+                ? (int)ProcKind.Proc | SelfConverterFlag | MethodConverterFlag | ReusableFlag
+                : (int)ProcKind.Proc | SelfConverterFlag | MethodConverterFlag) | (_kind & HeldFlag);
+            _activeFlowControlScope = this;
+        }
+
+        /// <summary>The block is being passed to a call by a method that only passes it on (see PassHeldFlag).</summary>
+        internal void HoldForPass() {
+            _kind |= PassHeldFlag;
+        }
+
+        /// <summary>The receiver of a passed block keeps nothing (see PassHeldFlag).</summary>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        internal void ConfirmPass() {
+            _kind &= ~PassHeldFlag;
+        }
+
+        /// <summary>The call a passed block was given to returned: if its receiver did not confirm the pass, it may keep the block.</summary>
+        internal void EndPass() {
+            if ((_kind & PassHeldFlag) != 0) {
+                _kind &= ~(PassHeldFlag | ReusableFlag);
+            }
         }
 
         /// <summary>
@@ -153,15 +222,53 @@ namespace IronRuby.Builtins {
             _kind &= ~ReusableFlag;
         }
 
+        /// <summary>
+        /// The scope of the light-frame method this proc was given to was made, and holds it (see HeldFlag): ClearReusable until
+        /// <see cref="ReleaseHold"/>.
+        /// </summary>
+        internal void HoldForScope() {
+            if (ScopeHeldBlocksEnabled) {
+                _kind |= HeldFlag;
+            } else {
+                _kind &= ~ReusableFlag;
+            }
+        }
+
+        /// <summary>The scope that held this proc is being parked: nothing kept it (see HeldFlag).</summary>
+        internal void ReleaseHold() {
+            _kind &= ~HeldFlag;
+        }
+
+        /// <summary>
+        /// A literal block a method's scope converted (RubyMethodScope.InitializeMethodRfc, the scope its frame): reusable if its
+        /// literal allows it, and held by the scope (see HeldFlag).
+        /// </summary>
+        internal void HoldForMethodScope() {
+            if (ScopeHeldBlocksEnabled && _dispatcher.ReusesProc && TracePoint.ActiveEvents == 0) {
+                _kind |= ReusableFlag | HeldFlag;
+            }
+        }
+
+        /// <summary>
+        /// ReleaseHold by the method scope that is being parked, which may be the proc's frame (HoldForMethodScope): that call has
+        /// returned, and the proc is inactive again.
+        /// </summary>
+        internal void ReleaseHold(RubyScope/*!*/ scope) {
+            _kind &= ~HeldFlag;
+            if (_activeFlowControlScope == scope) {
+                _activeFlowControlScope = null;
+            }
+        }
+
         internal bool IsReusable {
-            get { return (_kind & ReusableFlag) != 0; }
+            get { return (_kind & ReusableMask) == ReusableFlag; }
         }
 
         /// <summary>
         /// TryReuse would succeed: nothing but the frame that made the proc holds it (see RubyOps.ParkMethodScope).
         /// </summary>
         internal bool IsReusableAndInactive {
-            get { return (_kind & ReusableFlag) != 0 && _activeFlowControlScope == null; }
+            get { return (_kind & ReusableMask) == ReusableFlag && _activeFlowControlScope == null; }
         }
 
         /// <summary>
@@ -201,7 +308,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         internal bool TryReuse() {
-            if ((_kind & ReusableFlag) != 0 && _activeFlowControlScope == null) {
+            if ((_kind & ReusableMask) == ReusableFlag && _activeFlowControlScope == null) {
                 _kind = (int)ProcKind.Block;
                 return true;
             }
@@ -251,12 +358,31 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// The name a method define_method made is called by when it is not the method's own (an alias), for
+        /// __callee__; null otherwise. Only on the copy of the method's lambda that such a call runs
+        /// (RubyLambdaMethodInfo.GetLambdaFor).
+        /// </summary>
+        internal string CalleeName {
+            get { var r = _rare; return (r != null) ? r.CalleeName : null; }
+            set { if (value != null || _rare != null) { Rare.CalleeName = value; } }
+        }
+
+        /// <summary>
         /// The proc is isolated from the scopes around it, as CRuby isolates the block of Ractor.new
         /// and a shareable proc: code it evals cannot reach their locals, and it has no binding.
         /// </summary>
         public bool IsIsolated {
             get { var r = _rare; return r != null && r.IsIsolated; }
             set { if (value || _rare != null) { Rare.IsIsolated = value; } }
+        }
+
+        /// <summary>
+        /// The literals of the eval whose text this Proc's block is written in, which its block's code reads its regexp and
+        /// range literals from (RubyOps.GetBlockEvalLiterals); null for any other block. A copy of the Proc keeps them.
+        /// </summary>
+        internal EvalLiterals EvalLiterals {
+            get { var r = _rare; return (r != null) ? r.EvalLiterals : null; }
+            set { if (value != null || _rare != null) { Rare.EvalLiterals = value; } }
         }
 
         public string SourcePath {
@@ -277,7 +403,8 @@ namespace IronRuby.Builtins {
             _scope = scope;
             _dispatcher = dispatcher;
             // (no RubyScope.MarkCaptured here: a literal block makes a Proc over its enclosing scope on every
-            // call, and a block with a nested block literal never reuses its scope - see BlockDefinition)
+            // call, and a block with a nested block literal never reuses its scope - see BlockDefinition; the
+            // nested literal's Proc keeps the enclosing Procs from being made again: RubyOps.KeepEnclosingProcs)
         }
 
         protected Proc(Proc/*!*/ proc)
@@ -285,6 +412,7 @@ namespace IronRuby.Builtins {
             Converter = proc.Converter;
             IsIsolated = proc.IsIsolated;
             SymbolName = proc.SymbolName;
+            EvalLiterals = proc.EvalLiterals;
         }
 
         /// <summary>
@@ -296,6 +424,7 @@ namespace IronRuby.Builtins {
             result.Converter = Converter;
             result.SymbolName = SymbolName;
             result.IsIsolated = true;
+            result.EvalLiterals = EvalLiterals;
             return result;
         }
 
@@ -503,6 +632,33 @@ namespace IronRuby.Builtins {
             return result;
         }
 
+        /// <summary>
+        /// Calls the proc as the root of a fiber: like #call, but the block's frame keeps its own $~ and $_ (the fiber's
+        /// root svar in MRI), as a thread's block does, instead of sharing the frame it was written in.
+        /// </summary>
+        public object CallAsRoot(object[]/*!*/ args) {
+            var blockParam = RubyOps.CreateBfcForProcCall(this);
+            blockParam.IsThreadRoot = true;
+            try {
+                object result;
+                switch (args.Length) {
+                    case 0: result = RubyOps.Yield0(null, _self, blockParam); break;
+                    // as #call: a lambda does not splat its one argument
+                    case 1: result = (Kind == ProcKind.Lambda) ? RubyOps.YieldNoAutoSplat1(args[0], null, _self, blockParam) :
+                        RubyOps.Yield1(args[0], null, _self, blockParam); break;
+                    case 2: result = RubyOps.Yield2(args[0], args[1], null, _self, blockParam); break;
+                    case 3: result = RubyOps.Yield3(args[0], args[1], args[2], null, _self, blockParam); break;
+                    case 4: result = RubyOps.Yield4(args[0], args[1], args[2], args[3], null, _self, blockParam); break;
+                    default: result = RubyOps.YieldN(args, null, _self, blockParam); break;
+                }
+                return RubyOps.MethodProcCall(blockParam, result);
+            } catch (LambdaUnwinder unwinder) when (unwinder.Target == blockParam) {
+                return unwinder.ReturnValue;
+            } finally {
+                blockParam.IsActiveLambdaCall = false;
+            }
+        }
+
         public object CallN(Proc procArg, object[]/*!*/ args) {
             Debug.Assert(args.Length > 4);
             var blockParam = RubyOps.TakeBfcForProcCall(this);
@@ -562,18 +718,21 @@ namespace IronRuby.Builtins {
             // MRI 1.9.2 doesn't do so though (see http://redmine.ruby-lang.org/issues/show/3792).
 
             // the block a symbol proc is called with goes on to the method it invokes:
-            // [1, 2].map(&:foo) { ... } passes the block through to #foo
+            // [1, 2].map(&:foo) { ... } passes the block through to #foo. Keywords too: the proc keeps them in its rest list as a
+            // marked hash (Ruby2Keywords, below), which this site makes keywords again, as a Ruby splat site does - the one site
+            // a library method makes that does (RubyCallFlags.HasRuby2KeywordsSplat).
             var site = CallSite<Func<CallSite, object, object, Proc, object, object>>.Create(
                 RubyCallAction.Make(
                     scope.RubyContext, methodName,
-                    new RubyCallSignature(0, RubyCallFlags.HasScope | RubyCallFlags.HasSplattedArgument | RubyCallFlags.HasBlock)
+                    new RubyCallSignature(0, RubyCallFlags.HasScope | RubyCallFlags.HasSplattedArgument | RubyCallFlags.HasBlock |
+                        RubyCallFlags.HasRuby2KeywordsSplat)
                 )
             );
 
             var block = new BlockCallTargetUnsplatProcN((blockParam, self, args, unsplat, procArg) => {
                 Debug.Assert(args.Length == 0);
                 if (unsplat.Count == 0) {
-                    throw RubyExceptions.CreateArgumentError("no receiver given");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no receiver given"));
                 }
                 object target = unsplat[0];
                 unsplat.RemoveAt(0);

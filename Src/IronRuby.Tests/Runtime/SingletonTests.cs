@@ -16,6 +16,32 @@
 using System;
 namespace IronRuby.Tests {
     public partial class Tests {
+        /// <summary>
+        /// A module's singleton class describes itself as "#&lt;Class:" + the module's #inspect + "&gt;", as MRI's rb_mod_to_s
+        /// does: an #inspect override shows, and a name the default external encoding cannot take is escaped.
+        /// </summary>
+        public void SingletonClass_ToS1() {
+            TestOutput(@"
+class Foo; def self.to_s = ""X""; def self.inspect = ""I""; end
+class Café; end
+p Foo.singleton_class.to_s, Foo.singleton_class.singleton_class.inspect, String.singleton_class.to_s, String.singleton_class.to_s.encoding
+p Café.singleton_class.to_s, Café.singleton_class.to_s.encoding
+Encoding.default_external = Encoding::US_ASCII
+s = Café.singleton_class.to_s
+Encoding.default_external = Encoding::UTF_8
+p s, s.encoding
+", @"
+""#<Class:I>""
+""#<Class:#<Class:I>>""
+""#<Class:String>""
+#<Encoding:US-ASCII>
+""#<Class:Café>""
+#<Encoding:UTF-8>
+""#<Class:Caf\\u00E9>""
+#<Encoding:US-ASCII>
+");
+        }
+
         public void MainSingleton1() {
             AssertOutput(delegate() {
                 CompilerTest(@"

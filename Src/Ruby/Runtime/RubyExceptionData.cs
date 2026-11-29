@@ -80,6 +80,30 @@ namespace IronRuby.Runtime {
         /// have kept (<see cref="RaisedUnkept"/>): its catch-site walk may then wait for it to be exposed, as that of an
         /// exception Kernel#raise made does. Only for a throw site that keeps no reference to the exception.
         /// </summary>
+        /// <summary>IR_UNKEPT_LIB=0: a rule's error and the throw sites marked in perf/unkept are walked for at once, as before.</summary>
+        public static readonly bool UnkeptLibraryErrors = Environment.GetEnvironmentVariable("IR_UNKEPT_LIB") != "0";
+
+        /// <summary>MarkUnkept for a throw site of a library method, under <see cref="UnkeptLibraryErrors"/>.</summary>
+        public static Exception/*!*/ Unkept(Exception/*!*/ exception) {
+            return UnkeptLibraryErrors ? MarkUnkept(exception) : exception;
+        }
+
+        /// <summary>
+        /// Code that keeps an exception to hand it to Ruby again later - a thread's, re-raised by every Thread#join and #value, one a
+        /// callback threw for a library to throw after, one the C API holds - calls this as it keeps it: whatever made it, it is no
+        /// longer one nothing can have kept (<see cref="RaisedUnkept"/>), so a rescue of it later takes its catch-site walk at once.
+        /// </summary>
+        public static Exception MarkKept(Exception exception) {
+            var data = (exception != null) ? TryGetInstance(exception) : null;
+            if (data != null) {
+                if (data._pendingCatchSite != null) {
+                    data.ResolveCatchSite();
+                }
+                data.RaisedUnkept = false;
+            }
+            return exception;
+        }
+
         public static Exception/*!*/ MarkUnkept(Exception/*!*/ exception) {
             GetInstance(exception).RaisedUnkept = true;
             return exception;
@@ -516,6 +540,16 @@ namespace IronRuby.Runtime {
             }
         }
 
+        /// <summary>
+        /// <see cref="ResolveCatchSite(Exception)"/> for a library that keeps an exception it threw as one nothing had kept
+        /// (<see cref="MarkUnkept"/>) and hands it to Ruby code later: an Enumerator's external iteration keeps the StopIteration
+        /// of its end, to be the cause of the ones it raises after it. The walk is taken from where this is called, which has the
+        /// catching frame's callers below it for as long as that frame lives.
+        /// </summary>
+        public static void ExposeCatchSite(Exception exception) {
+            ResolveCatchSite(exception);
+        }
+
         internal static bool IsCatchSitePending(Exception/*!*/ exception) {
             var data = TryGetInstance(exception);
             return data != null && data._pendingCatchSite != null;
@@ -768,7 +802,18 @@ namespace IronRuby.Runtime {
                         // "Attempted to divide by zero."; MRI says "divided by 0".
                         clrMessage = "divided by 0";
                     }
-                    _message = MutableString.Create(clrMessage, RubyEncoding.UTF8);
+                    if (_exception is UndefinedConversionError || _exception is InvalidByteSequenceError ||
+                        _exception is ConverterNotFoundError) {
+                        // MRI builds the transcoders' messages with rb_sprintf into binary strings
+                        // ("\"\xFF\" on UTF-8", "code converter not found (x to y)").
+                        _message = MutableString.CreateBinary(System.Text.Encoding.UTF8.GetBytes(clrMessage));
+                    } else if (_exception is MemberAccessException && clrMessage.IsAscii()) {
+                        // NameError and NoMethodError: MRI's name_err_mesg_to_str builds "undefined method 'foo' for
+                        // nil", "uninitialized constant X"... in US-ASCII, and in UTF-8 only for a name that is not ASCII
+                        _message = MutableString.Create(clrMessage, RubyEncoding.Ascii);
+                    } else {
+                        _message = MutableString.Create(clrMessage, RubyEncoding.UTF8);
+                    }
                 }
                 return _message;
             }

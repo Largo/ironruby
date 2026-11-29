@@ -128,6 +128,32 @@ false
             return BinaryEncoding.Instance.GetBytes(str);
         }
 
+        /// <summary>
+        /// Under a US-ASCII path encoding (LANG=C) File#path and File#inspect give a path that is not ASCII in
+        /// the encoding of the string the file was opened with, as MRI does: File#path came back with each of its
+        /// UTF-8 bytes made a character of its own, and File#inspect was an invalid US-ASCII string.
+        /// </summary>
+        public void File_PathUnderAsciiLocale1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |dir|
+  path = File.join(dir, ""é.txt"")
+  File.write(path, """")
+  Encoding.default_external = Encoding::US_ASCII
+  File.open(path) do |f|
+    s = f.inspect
+    p s.encoding, s.valid_encoding?, s.end_with?(""é.txt>"")
+  end
+  Encoding.default_external = Encoding::UTF_8
+end
+", @"
+#<Encoding:UTF-8>
+true
+true
+");
+        }
+
         [Options(NoRuntime = true)]
         public void File_AppendBytes1() {
             string s;
@@ -840,6 +866,45 @@ puts 'f'
         }
 
         /// <summary>
+        /// Text written to an IO whose external encoding is not ASCII-compatible goes to that encoding's
+        /// ASCII-compatible one (UTF-8) first, as in MRI's do_writeconv, so a byte that cannot get there is
+        /// reported on that leg alone.
+        /// </summary>
+        public void Io_WriteViaAsciiCompat1() {
+            TestOutput(@"
+require 'ruby4'
+p((""\xFF"".b.encode(""UTF-16BE"") rescue $!))
+p((""\xFF"".b.encode(""EUC-JP"") rescue $!))
+p((""\xFF"".b.encode(""UTF-8"") rescue $!))
+_r, w = IO.pipe
+w.set_encoding(""UTF-16BE"")
+p((w.write(""\xFF"".b) rescue $!))
+p((w.write(""\xFF"".dup.force_encoding(""ISO-8859-1"")) rescue $!))
+w.set_encoding(""EUC-JP"")
+p((w.write(""\xFF"".b) rescue $!))
+r, w = IO.pipe
+w.set_encoding(""UTF-16LE"")
+w.write(""ab"", ""\u00e9"".encode(""ISO-8859-1""), ""\xA4\xA2"".dup.force_encoding(""EUC-JP""))
+w.close
+p r.read.b
+r, w = IO.pipe
+w.set_encoding(""UTF-16BE"", invalid: :replace, undef: :replace)
+w.write(""\xFF"".b, ""a\xFFb"".dup.force_encoding(""UTF-8""))
+w.close
+p r.read.b
+", @"
+#<Encoding::UndefinedConversionError: ""\xFF"" to UTF-8 in conversion from ASCII-8BIT to UTF-8 to UTF-16BE>
+#<Encoding::UndefinedConversionError: ""\xFF"" to UTF-8 in conversion from ASCII-8BIT to UTF-8 to EUC-JP>
+#<Encoding::UndefinedConversionError: ""\xFF"" from ASCII-8BIT to UTF-8>
+#<Encoding::UndefinedConversionError: ""\xFF"" from ASCII-8BIT to UTF-8>
+2
+#<Encoding::UndefinedConversionError: ""\xFF"" to UTF-8 in conversion from ASCII-8BIT to UTF-8 to EUC-JP>
+""a\x00b\x00\xE9\x00B0""
+""\xFF\xFD\x00a\xFF\xFD\x00b""
+");
+        }
+
+        /// <summary>
         /// IO#ungetc on a stream that converts what it reads - text mode, or an internal encoding - puts the text in
         /// a buffer of characters already converted, as MRI's rb_io_ungetc puts it in fptr->cbuf: the readers of
         /// characters hand it back as it is ("\r" stays "\r", and what #getc gave of a UTF-16 file is not decoded
@@ -1068,6 +1133,184 @@ utf-32le foreach: 7
 utf-32le universal read: ""ab\ncd\n\n\xC3\xA9\nf\xE0\xA8\x80\xC4\x8A\n\n\ng""
 utf-32le universal readlines: [""ab\n"", ""cd\n"", ""\n"", ""\xC3\xA9\n"", ""f\xE0\xA8\x80\xC4\x8A\n"", ""\n"", ""\n"", ""g""]
 utf-32le universal each_char: ""ab\ncd\n\n\xC3\xA9\nf\xE0\xA8\x80\xC4\x8A\n\n\ng""
+");
+        }
+
+        /// <summary>
+        /// MRI's IO::Buffer value types: lower case little-endian, upper case big-endian, the 128-bit ones, and
+        /// the conversions and errors of IO_BUFFER_DECLARE_TYPE (CRuby's TestIOBuffer#test_get_set_values, #test_128_bit_integers).
+        /// </summary>
+        public void IOBuffer_Values1() {
+            TestOutput(@"
+require 'ruby4'
+Warning[:experimental] = false
+b = IO::Buffer.new(32)
+p IO::Buffer.size_of(:u128), IO::Buffer.size_of([:U8, :f64])
+p b.set_value(:u16, 0, 0x1234), b.get_value(:U16, 0)
+p b.set_values([:s32, :F32, :S8], 2, [-2, 1.5, -1])
+p b.get_values([:s32, :F32, :S8], 2)
+b.set_value(:U128, 16, 2**127 + 5)
+p b.get_value(:U128, 16), b.get_value(:S128, 16)
+p b.values(:U8, 0, 4), b.each(:u16, 0, 2).to_a, b.each_byte(0, 3).to_a
+[[:U8, 2**40], [:u128, -1], [:s64, 2**63], [:X8, 0], [""U8"", 0]].each do |t, v|
+  begin
+    b.set_value(t, 0, v)
+  rescue => e
+    puts ""#{e.class}: #{e.message}""
+  end
+end
+begin
+  b.get_value(:u32, 30)
+rescue => e
+  puts ""#{e.class}: #{e.message}""
+end
+", @"
+16
+9
+2
+13330
+11
+[-2, 1.5, -1]
+170141183460469231731687303715884105733
+-170141183460469231731687303715884105723
+[52, 18, 254, 255]
+[[0, 4660], [2, 65534]]
+[52, 18, 254]
+RangeError: integer 1099511627776 too big to convert to 'unsigned int'
+RangeError: negative integer cannot be converted to unsigned 128-bit integer
+RangeError: bignum too big to convert into 'long long'
+ArgumentError: Invalid type name!
+TypeError: wrong argument type String (expected Symbol)
+ArgumentError: Type extends beyond end of buffer! (offset=30 > size=32)
+");
+        }
+
+        /// <summary>
+        /// IO::Buffer#dup makes a writable internal copy, #copy moves bytes as memmove does, #clear and #hexdump take an
+        /// offset and length, and the in-place masks refuse an empty or overlapping mask (CRuby's TestIOBuffer).
+        /// </summary>
+        public void IOBuffer_CopyAndMasks1() {
+            TestOutput(@"
+require 'ruby4'
+Warning[:experimental] = false
+buf = IO::Buffer.for('0123456789').dup
+p buf.readonly?, buf.copy(buf, 3, 7), buf.get_string
+p buf.copy(buf, 0, 7, 3), buf.get_string
+buf.clear(0x141, 1, 2)
+p buf.get_string
+puts buf.hexdump(0, 10, 4)
+[-> { buf.hexdump(0, 1, 0) }, -> { buf.get_string(-1) }, -> { buf.clear(0, 11) },
+ -> { buf.and!(IO::Buffer.new(0)) }, -> { buf.xor!(buf.slice(2, 2)) }].each do |f|
+  f.call
+rescue => e
+  puts ""#{e.class}: #{e.message}""
+end
+s = +'Hello'
+t = IO::Buffer.for(s, &:transfer)
+s.freeze
+begin
+  t.set_string('J')
+rescue => e
+  puts ""#{e.class}: #{e.message}""
+end
+", @"
+false
+7
+""0120123456""
+7
+""0123456456""
+""0AA3456456""
+0x00000000  30 41 41 33 0AA3
+0x00000004  34 35 36 34 4564
+0x00000008  35 36       56
+ArgumentError: Width must be at least 1!
+ArgumentError: Offset can't be negative!
+ArgumentError: The given offset is bigger than the buffer size!
+IO::Buffer::MaskError: Zero-length mask given!
+IO::Buffer::MaskError: Mask overlaps source buffer!
+IO::Buffer::AccessError: Buffer is not writable!
+");
+        }
+
+        /// <summary>
+        /// IO#read_nonblock with nothing to read leaves its buffer as it was, raising or not: MRI's io_getpartial sets the buffer's
+        /// length only once read(2) has answered. Data replaces it, and the end of the stream and a length of 0 empty it; a frozen
+        /// buffer is refused first. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReadNonblockKeepsBuffer1() {
+            TestOutput(@"
+require 'ruby4'
+r, w = IO.pipe
+buf = +""keep""
+p r.read_nonblock(5, buf, exception: false), buf
+begin
+  r.read_nonblock(5, buf)
+rescue IO::WaitReadable => e
+  p e.class, buf
+end
+w << ""hi""
+p r.read_nonblock(5, buf), buf
+p r.read_nonblock(0, buf), buf
+w.close
+buf = +""keep""
+p r.read_nonblock(5, buf, exception: false), buf
+p((IO.pipe[0].read_nonblock(1, ""keep"".freeze, exception: false) rescue $!.class))
+", @"
+:wait_readable
+""keep""
+IO::EAGAINWaitReadable
+""keep""
+""hi""
+""hi""
+""""
+""""
+nil
+""""
+FrozenError
+");
+        }
+
+        /// <summary>
+        /// An escaped character in a bracket expression is that character: "[a\-c]" is 'a', '-' and 'c', not the range
+        /// a-c, and an escaped '!' does not negate (CRuby's TestFnmatch#test_escape).
+        /// </summary>
+        public void File_FnmatchEscapedInBracket1() {
+            TestOutput(@"
+p File.fnmatch('[a\-c]', '-'), File.fnmatch('[a\-c]', 'a'), File.fnmatch('[a\-c]', 'c'), File.fnmatch('[a\-c]', 'b')
+p File.fnmatch('[a-c]', 'b'), File.fnmatch('[\!a]', '!'), File.fnmatch('[\!a]', 'b'), File.fnmatch('[!a]', 'b')
+p File.fnmatch('[a\-c]', '-', File::FNM_NOESCAPE), File.fnmatch('[a\-c]', 'b', File::FNM_NOESCAPE)
+", @"
+true
+true
+true
+false
+true
+true
+false
+true
+false
+true
+");
+        }
+
+        /// <summary>
+        /// File.fnmatch reads its pattern as a C string: a NUL in it is an ArgumentError (CRuby's TestFnmatch#test_nullchar).
+        /// </summary>
+        public void File_FnmatchNullPattern1() {
+            TestOutput(@"
+begin
+  File.fnmatch(""a\0z"", ""a"")
+rescue ArgumentError => e
+  p e.message
+end
+begin
+  File.fnmatch(""a"", ""a\0z"")
+rescue ArgumentError => e
+  p e.message
+end
+", @"
+""string contains null byte""
+""path name contains null byte""
 ");
         }
     }

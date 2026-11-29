@@ -59,12 +59,16 @@ namespace IronRuby.Runtime.Calls {
         // The label the precompiled body's frames carry, which the compiler worked out from the lexical nesting (see Compile).
         private readonly string _precompiledLabel;
 
+        // The precompiled def has a `while' or `until' loop, which its compiled body runs without OSR (see Compile).
+        private readonly bool _precompiledLoops;
+
         internal RubyMethodBody(MethodDeclaration/*!*/ header, MSA.SymbolDocumentInfo document, RubyEncoding/*!*/ encoding,
-            Func<RubyScope, RubyModule, Delegate>/*!*/ precompiled, string jitSource, string label)
+            Func<RubyScope, RubyModule, Delegate>/*!*/ precompiled, string jitSource, string label, bool hasLoops)
             : this(header, document, encoding, (LineCoverage)null) {
             _precompiled = precompiled;
             _jitSource = jitSource;
             _precompiledLabel = label;
+            _precompiledLoops = hasLoops;
         }
 
         /// <summary>
@@ -483,9 +487,16 @@ namespace IronRuby.Runtime.Calls {
                 // - the singleton copy module_function makes (or the instance one), a def in class_eval or in a block - is
                 // compiled from its source, as it is without the library, so that its frames are labelled after the module
                 // the runtime gives it ("FileUtils.mkdir_p" or "FileUtils#mkdir_p").
-                if (_precompiledLabel != null && _precompiledLabel != MethodDeclaration.QualifyFrameLabel(_ast.Name, declaringModule)) {
+                // A def with a loop likewise where OSR is on: code saved to disk outlines no loop (an OsrLoopSite is a runtime
+                // object, AstGenerator.CanReplaceLoops), so the library's body would run its loops in generic code for good -
+                // the prelude's Array#sum with a block and take_while, their loops' compiled copies left out, were 1.37 and 1.16
+                // times slower with the library than without it (four elements).
+                if ((_precompiledLoops && declaringScope.RubyContext.RubyOptions.Osr) ||
+                    (_precompiledLabel != null && _precompiledLabel != MethodDeclaration.QualifyFrameLabel(_ast.Name, declaringModule))) {
                     var source = Precompiled.PrecompiledCode.ParseDefinition(declaringScope.RubyContext, _ast, _encoding,
-                        _document != null ? _document.FileName : null);
+                        _document != null ? _document.FileName : null,
+                        _precompiledLoops && declaringScope.RubyContext.RubyOptions.Osr ? "it has a loop, and OSR is on" :
+                        "it runs for another module than its compiled frame label says");
                     if (source != null) {
                         return CompileFromSyntaxTree(source, declaringScope, declaringModule);
                     }

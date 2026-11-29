@@ -76,6 +76,32 @@ namespace IronRuby.Compiler.Ast {
         // keeps (a Regexp literal, `/.../o', an Integer Range literal): two compilations of it answer two objects.
         internal bool HasLiteralState { get; set; }
 
+        // A plain string eval whose text has a regexp or Integer range literal (IR_EVAL_LITERALS): the top level's hidden
+        // variable that holds the eval's literals (IronRuby.Runtime.EvalLiterals), and how many slots the code takes.
+        internal MSA.ParameterExpression EvalLiteralsVariable { get; set; }
+        internal int EvalLiteralCount { get; set; }
+
+        /// <summary>
+        /// The eval's literals as the code being transformed reaches them: the top level's variable, or in a block of the text
+        /// the Proc its BlockParam belongs to; null outside such a text, in a def or a class body in it (which the eval cache
+        /// refuses), where a literal keeps its object in the compiled code as before.
+        /// </summary>
+        internal MSA.Expression GetEvalLiterals() {
+            if (EvalLiteralsVariable == null || CurrentMethod != TopLevelScope || GetEnclosingModuleFrame() != null) {
+                return null;
+            }
+            return (CurrentBlock == null) ? (MSA.Expression)EvalLiteralsVariable : Methods.GetBlockEvalLiterals.OpCall(CurrentBlock.BfcVariable);
+        }
+
+        /// <summary>The cache box of a regexp literal: one per eval of a shared text (<see cref="GetEvalLiterals"/>), else one of the code.</summary>
+        internal MSA.Expression/*!*/ RegexCacheBox() {
+            var literals = GetEvalLiterals();
+            if (literals != null) {
+                return Methods.GetEvalRegexBox.OpCall(literals, AstUtils.Constant(EvalLiteralCount++));
+            }
+            return AstUtils.Constant(new StrongBox<RubyRegex>(null));
+        }
+
         public RubyCompilerOptions/*!*/ CompilerOptions { 
             get { return _compilerOptions; } 
         }
@@ -356,6 +382,17 @@ namespace IronRuby.Compiler.Ast {
             // A block literal (or lambda) is nested in this one: its Proc captures this block's scope.
             public bool HasNestedBlock;
 
+            // The hidden variables that hold the last Proc of each block literal written directly in this block's body, which
+            // the block keeps with its scope when it reuses that (BlockDefinition.ParkedBlockScopesEnabled); and whether a literal
+            // nested in it cannot be kept so: a lambda, a literal that does not reuse its Proc, one in a module body in the block.
+            internal List<MSA.Expression> ParkProcVariables;
+            internal bool HasUnparkableNestedBlock;
+
+            // This block may be outlined into an iterator's loop (BlockLoopInfo), which runs the nested iterators it holds in
+            // place and makes no Proc of their literals: its own Proc may be reused all the same (IR_NESTED_PROCS), and a literal
+            // nested in it keeps the enclosing Procs from being made again when it does make one (RubyOps.KeepEnclosingProcs).
+            public bool ReusesProcWithNested;
+
             // The lexical depth of the block's own scope (LexicalScope.Depth): a local defined at a
             // smaller depth belongs to an enclosing scope.
             internal int LexicalDepth;
@@ -432,9 +469,17 @@ namespace IronRuby.Compiler.Ast {
             // that makes it calls them, so a light frame of the method keeps its stack check (MethodDefinition.LightFrame.MakesCalls).
             internal bool HasHashCallingKeys;
 
+            // The splat that passes the method's rest parameter on where nothing can see the Array again (ForwardedRest): its site
+            // says the splat is fresh, and a rest parameter of the callee takes the Array itself.
+            internal SplattedArgument ForwardedRestSplat;
+
             // The slot the method's literals take their parked Procs from (BlockDefinition), set by MethodDefinition before the
             // body is transformed if the method may have one at all; it is disabled afterwards if the body turns out not to qualify.
             internal ParkedScopeSlot ParkSlot;
+
+            // The method's block parameter, if the method only passes it on (JitStub.BlockParameterOnlyPassed, IR_PASSED_BLOCKS):
+            // each call it is passed to holds it until the receiver confirms that it keeps nothing (MethodCall, RubyOps.HoldPassedBlock).
+            internal LocalVariable PassedBlock;
             internal readonly List<MSA.Expression> ParkProcVariables = new List<MSA.Expression>();
             // the ParkedProcs the call took (RubyOps.TakeParkedScope), or null
             internal MSA.ParameterExpression ParkedVariable;
@@ -1218,6 +1263,45 @@ namespace IronRuby.Compiler.Ast {
 
         internal MSA.Expression ClearDebugInfo() {
             return _sequencePointClearance;
+        }
+
+        /// <summary>
+        /// IR_CALL_LINES=0: a call on a later line of a statement that spans lines reports the statement's first line, as
+        /// it used to (see AddCallLine).
+        /// </summary>
+        internal static readonly bool CallLines = Environment.GetEnvironmentVariable("IR_CALL_LINES") != "0";
+
+        /// <summary>The line the frame reports at the point being transformed (ScopeBuilder.CurrentLine); -1 if unknown.</summary>
+        internal int CurrentLine {
+            get { return CurrentScope.CurrentLine; }
+            set { CurrentScope.CurrentLine = value; }
+        }
+
+        /// <summary>
+        /// A call on a line other than the one the frame is at (a statement that spans lines: `[1,\n  eval(s)]'): MRI reports
+        /// a call at its own line - in its backtrace, caller, binding, an eval's file name - so the frame's line becomes the
+        /// call's before it and goes back to <paramref name="restoreLine"/> after it, for the code of the statement that
+        /// follows on that line (not when that is unknown, -1). A sequence point and a SourceLineMarker each, as a statement
+        /// has: the interpreter maps its instructions to the sequence points and pays nothing at run time, compiled code
+        /// stores the line in its frame record. A statement on one line has no call to mark.
+        /// </summary>
+        internal MSA.Expression/*!*/ AddCallLine(MSA.Expression/*!*/ call, int line, int restoreLine) {
+            if (_document == null) {
+                return call;
+            }
+            var loop = _currentLoop;
+            var loopLineVariable = (loop != null && loop.LoopLineScope == CurrentScope) ? loop.LoopLineVariable : null;
+            bool inEnsure = CurrentScope.EnsureDepth > 0;
+            var before = Ast.Block(Ast.DebugInfo(_document, line, 1, line, 1), SourceLineMarker.Create(line, loopLineVariable, inEnsure));
+            if (restoreLine <= 0) {
+                return Ast.Block(before, call);
+            }
+            var after = Ast.Block(Ast.DebugInfo(_document, restoreLine, 1, restoreLine, 1), SourceLineMarker.Create(restoreLine, loopLineVariable, inEnsure));
+            if (call.Type == typeof(void)) {
+                return Ast.Block(before, call, after);
+            }
+            var result = Ast.Variable(call.Type, "#callLine");
+            return Ast.Block(new[] { result }, before, Ast.Assign(result, call), after, result);
         }
 
         internal MSA.Expression/*!*/ AddDebugInfo(MSA.Expression/*!*/ expression, SourceSpan location) {

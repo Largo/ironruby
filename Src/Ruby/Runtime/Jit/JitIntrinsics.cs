@@ -423,6 +423,119 @@ namespace IronRuby.Runtime.Jit {
         }
 
         /// <summary>
+        /// `x.is_a?(m)', `x.kind_of?(m)' (Kernel#is_a?: the ancestors of x's immediate class, its singleton class included),
+        /// or `x.instance_of?(m)' (x's class, not its singleton class), once the site found that class to resolve the name
+        /// to Kernel's method (JitCompiler.EmitTypeTest). A class that does not, and an m that is no module, deopt: the
+        /// generic call then raises NoMethodError or TypeError, calls method_missing or the method that replaced Kernel's,
+        /// or converts a CLR type group. The ancestors are walked on every test, as Kernel's method walks them: an include,
+        /// prepend or extend made after the site bound the class is seen whether or not it moved a method version.
+        /// </summary>
+        public static bool IsKindOf(RubyContext/*!*/ context, object value, object m, KernelMethodSite/*!*/ site, bool instanceOf) {
+            var module = m as RubyModule;
+            if (module == null) { throw Deopt(); }
+            if (!site.Resolves(ClassOf(context, value))) { throw Deopt(); }
+            return instanceOf ? module.Context.GetClassOf(value) == module : module.Context.IsKindOf(value, module);
+        }
+
+        /// <summary>
+        /// `x.to_i' of an x the body holds as an object (JitCompiler, the `to_i' case): once the site found x's class (its
+        /// singleton class included) to resolve to_i to Integer's, String's or NilClass's library method, an Integer is
+        /// itself, nil is 0 and a String of class String in an ASCII-compatible encoding that is 1 to 18 ASCII digits is
+        /// their decimal value, as String#to_i makes it. Every other String (a sign, blanks, underscores, a long one, one
+        /// String#to_i raises for) and every other receiver deopt, to the generic call. A String another thread changes
+        /// while it is read deopts as well: nothing but a deopt leaves this helper.
+        /// </summary>
+        public static object ToIntegerObject(RubyContext/*!*/ context, object value, KernelMethodSite/*!*/ site) {
+            if (!site.Resolves(ClassOf(context, value))) { throw Deopt(); }
+            if (value is int || value is long || value is BigInteger) { return value; }
+            if (value == null) { return ScriptingRuntimeHelpers.Int32ToObject(0); }
+            if (value.GetType() == typeof(MutableString)) {
+                long result = 0;
+                try {
+                    var str = (MutableString)value;
+                    if (str.Encoding.IsAsciiIdentity) {
+                        int count = str.GetCharCount();
+                        if (count >= 1 && count <= 18) {
+                            for (int i = 0; i < count; i++) {
+                                char c = str.GetChar(i);
+                                if (c < '0' || c > '9') { result = -1; break; }
+                                result = result * 10 + (c - '0');
+                            }
+                            if (result >= 0) { return NarrowLong(result); }
+                        }
+                    }
+                } catch (Exception e) when (!(e is JitDeoptException)) {
+                }
+            }
+            throw Deopt();
+        }
+
+        /// <summary>
+        /// `C === x' (JitCompiler.EmitModuleCaseCompare): Module#=== of a C whose class the site found to resolve `===' to it,
+        /// which is whether x is a kind of C (rb_obj_is_kind_of; x's own is_a? is not asked). A C that is no module, or whose
+        /// `===' is another method, deopts: the generic call makes it.
+        /// </summary>
+        public static bool ModuleCaseCompare(RubyContext/*!*/ context, object m, object value, KernelMethodSite/*!*/ site) {
+            var module = m as RubyModule;
+            if (module == null || !site.Resolves(ClassOf(context, module))) { throw Deopt(); }
+            return module.Context.IsKindOf(value, module);
+        }
+
+        /// <summary>
+        /// `C === x' with C a module (JitCompiler.EmitModuleCaseEquality): Module#===, x's immediate class has C among its
+        /// ancestors, once the site found C's own class to resolve === to Module's library method; otherwise a deopt.
+        /// </summary>
+        public static bool ModuleCaseEquals(RubyContext/*!*/ context, object m, object value, KernelMethodSite/*!*/ site) {
+            var module = m as RubyModule;
+            if (module == null || !site.Resolves(ClassOf(context, module))) { throw Deopt(); }
+            return module.Context.IsKindOf(value, module);
+        }
+
+        /// <summary>
+        /// Which receiver classes resolve a name to one of the library methods given (KernelMethodSite.Resolves), each under the
+        /// global method version it was found at, for a few classes at once: a type test (`x.is_a?(C)') sees receivers of
+        /// several classes far more often than an identity test does. The entries are immutable and replaced whole, so a
+        /// thread reads an old one or a new one; a lost write only means a class is resolved again.
+        /// </summary>
+        public sealed class KernelMethodSite {
+            internal readonly string/*!*/ Name;
+            private readonly Calls.RubyMemberInfo[]/*!*/ _expected;
+            private const int Size = 4;
+            private readonly Entry[]/*!*/ _entries = new Entry[Size];
+            private int _next;
+
+            private sealed class Entry {
+                internal readonly RubyClass/*!*/ Class;
+                internal readonly int Version;
+                internal Entry(RubyClass/*!*/ cls, int version) { Class = cls; Version = version; }
+            }
+
+            internal KernelMethodSite(string/*!*/ name, Calls.RubyMemberInfo[]/*!*/ expected) {
+                Name = name;
+                _expected = expected;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            internal bool Resolves(RubyClass/*!*/ cls) {
+                int version = RubyModule.GlobalMethodVersion;
+                for (int i = 0; i < Size; i++) {
+                    var e = System.Threading.Volatile.Read(ref _entries[i]);
+                    if (e != null && e.Class == cls && e.Version == version) { return true; }
+                }
+                return Bind(cls, version);
+            }
+
+            private bool Bind(RubyClass/*!*/ cls, int version) {
+                var resolved = cls.ResolveMethod(Name, Calls.VisibilityContext.AllVisible);
+                if (!resolved.Found || cls.GetMethodLookup(Name).Visibility != RubyMethodVisibility.Public || Array.IndexOf(_expected, resolved.Info) < 0) {
+                    return false;
+                }
+                System.Threading.Volatile.Write(ref _entries[(_next++ & 0x7fffffff) % Size], new Entry(cls, version));
+                return true;
+            }
+        }
+
+        /// <summary>
         /// `v == nil' (JitCompiler.EmitCollectionEqualsNil): false for an Array or a Hash itself (not a
         /// subclass; a singleton == is ruled out when compiling) when <paramref name="arrays"/> or
         /// <paramref name="hashes"/> says its == is the library one and nil has no to_ary or to_hash;
@@ -444,6 +557,32 @@ namespace IronRuby.Runtime.Jit {
         /// the generic code would have made. Any other receiver deopts, and the generic code makes
         /// the call with a fresh literal.
         /// </summary>
+        /// <summary>
+        /// `s + "lit"' (JitCompiler.EmitStringLiteralConcat): String#+ of the library, MutableString.Concat, for an s that is a
+        /// String (not a subclass) whose encoding the literal's can join. Anything else deopts, before anything is done: the
+        /// generic body dispatches, converts or raises the Encoding::CompatibilityError from its own frame.
+        /// </summary>
+        public static object StringConcatLiteral(object value, MutableString/*!*/ literal) {
+            if (value != null && value.GetType() == typeof(MutableString)) {
+                var str = (MutableString)value;
+                if (str.GetCompatibleEncoding(literal) != null) { return str.Concat(literal); }
+            }
+            throw Deopt();
+        }
+
+        /// <summary>
+        /// `s << "lit"' (JitCompiler.EmitStringLiteralConcat): String#&lt;&lt; of the library, MutableString.Append, for an s
+        /// that is a String (not a subclass), neither frozen (FrozenError) nor chilled (the deprecation warning, and the
+        /// String no longer chilled), whose encoding the literal's can join. Anything else deopts before it changes s.
+        /// </summary>
+        public static object StringAppendLiteral(object value, MutableString/*!*/ literal) {
+            if (value != null && value.GetType() == typeof(MutableString)) {
+                var str = (MutableString)value;
+                if (!str.IsFrozen && !str.IsChilled && str.GetCompatibleEncoding(literal) != null) { return str.Append(literal); }
+            }
+            throw Deopt();
+        }
+
         public static bool StringEqualsLiteral(object value, MutableString/*!*/ literal, string ascii) {
             if (value != null && value.GetType() == typeof(MutableString)) {
                 var str = (MutableString)value;
@@ -503,6 +642,31 @@ namespace IronRuby.Runtime.Jit {
                 }
             }
             throw Deopt();
+        }
+
+        // `a[i]' once some Array has had a singleton `[]' or `method_missing' (JitCompiler.EmitIndexRead): Array#[] for an
+        // Array without a singleton class, the test the generic site makes (RubyOps.IsClrNonSingletonRuleValid); an Array
+        // with one deopts, and the generic body dispatches to its method.
+        private static bool HasSingletonClass(RubyContext/*!*/ context, object/*!*/ recv) {
+            RubyInstanceData data;
+            RubyClass immediate;
+            return context.TryGetClrTypeInstanceData(recv, out data) && (immediate = data.ImmediateClass) != null &&
+                (immediate.IsSingletonClass || immediate.IsRubyClass);
+        }
+
+        public static object IndexIntChecked(RubyContext/*!*/ context, object recv, int index, bool hashes) {
+            if (recv != null && recv.GetType() == typeof(RubyArray) && HasSingletonClass(context, recv)) { throw Deopt(); }
+            return IndexInt(recv, index, true, hashes);
+        }
+
+        public static object IndexLongChecked(RubyContext/*!*/ context, object recv, long index, bool hashes) {
+            if (recv != null && recv.GetType() == typeof(RubyArray) && HasSingletonClass(context, recv)) { throw Deopt(); }
+            return IndexLong(recv, index, true, hashes);
+        }
+
+        public static object IndexObjChecked(RubyContext/*!*/ context, object recv, object index, bool hashes) {
+            if (recv != null && recv.GetType() == typeof(RubyArray) && HasSingletonClass(context, recv)) { throw Deopt(); }
+            return IndexObj(recv, index, true, hashes);
         }
 
         public static object IndexLong(object recv, long index, bool arrays, bool hashes) {
@@ -652,6 +816,66 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         public static int StringLength(object recv) {
             if (recv != null && recv.GetType() == typeof(MutableString)) { return ((MutableString)recv).GetCharacterCount(); }
+            throw Deopt();
+        }
+
+        /// <summary>
+        /// `s[b..e]', `a[b...e]' (JitCompiler.EmitRangeSlice): String#[] and Array#[] of a Range of Integers, for a String or
+        /// an Array whose class is String or Array itself (<paramref name="strings"/>, <paramref name="arrays"/>: the library
+        /// methods). A String is sliced by characters, as StringIndex reads one; an Array gives a new Array of the elements.
+        /// A start outside the receiver is nil. Anything else deopts - also a String whose bytes are no characters and an Array
+        /// another thread shrinks while it is copied: nothing but a deopt leaves this helper.
+        /// </summary>
+        public static object RangeSlice(object recv, long begin, long end, bool exclusive, bool strings, bool arrays) {
+            if (recv != null) {
+                Type t = recv.GetType();
+                try {
+                    if (t == typeof(MutableString) && strings) {
+                        var self = ((MutableString)recv).PrepareForCharacterRead();
+                        int length = self.KnowsCharIndexIsClrIndex ? self.GetCharCount() : self.GetCharacterCount();
+                        int start, count;
+                        if (!RangeStartLength(begin, end, exclusive, length, out start, out count)) { return null; }
+                        self.ToClrRange(ref start, ref count);
+                        return self.GetSlice(start, count);
+                    }
+                    if (t == typeof(RubyArray) && arrays) {
+                        var array = (RubyArray)recv;
+                        int start, count;
+                        if (!RangeStartLength(begin, end, exclusive, array.Count, out start, out count)) { return null; }
+                        return new RubyArray(array, start, count);
+                    }
+                } catch (Exception e) when (!(e is JitDeoptException)) {
+                }
+            }
+            throw Deopt();
+        }
+
+        // rb_range_component_beg_len with err 0 (String#[], Array#[]): false for a start outside [0, length]
+        private static bool RangeStartLength(long begin, long end, bool exclusive, int length, out int start, out int count) {
+            start = count = 0;
+            if (begin < 0) {
+                begin += length;
+                if (begin < 0) { return false; }
+            }
+            if (begin > length) { return false; }
+            if (end < 0) { end += length; }
+            if (!exclusive && end < Int64.MaxValue) { end++; }
+            if (end > length) { end = length; }
+            long n = end - begin;
+            start = (int)begin;
+            count = (n < 0) ? 0 : (int)n;
+            return true;
+        }
+
+        /// <summary>Array#empty?, Hash#empty?, and String#empty? of a String whose class is String itself; anything else deopts.</summary>
+        public static bool IsEmptyOrString(object recv, bool arrays, bool hashes) {
+            if (recv != null && recv.GetType() == typeof(MutableString)) { return ((MutableString)recv).IsEmpty; }
+            return SizeOf(recv, arrays, hashes) == 0;
+        }
+
+        /// <summary>String#empty? of a String whose class is String itself, under StringLength's conditions; anything else deopts.</summary>
+        public static bool StringEmpty(object recv) {
+            if (recv != null && recv.GetType() == typeof(MutableString)) { return ((MutableString)recv).IsEmpty; }
             throw Deopt();
         }
 
@@ -845,7 +1069,7 @@ namespace IronRuby.Runtime.Jit {
             // a new key while the hash is iterated is the generic code's RuntimeError
             if (hash.IsIterating) { throw Deopt(); }
             var str = key as MutableString;
-            if (str != null && !str.IsFrozen && !hash.ComparesByIdentity) {
+            if (str != null && !str.IsFrozen && str.GetType() == typeof(MutableString) && !hash.ComparesByIdentity) {
                 key = str.Duplicate(context, false, str.Clone()).Freeze();
                 hashCode = key.GetHashCode();
             }
@@ -972,6 +1196,17 @@ namespace IronRuby.Runtime.Jit {
         /// <summary>The guard of an outlined loop that folded constants: nothing has changed any constant since.</summary>
         public static bool ConstantsOk(RubyContext/*!*/ context, int snapshot) {
             return context.ConstantAccessVersion == snapshot;
+        }
+
+        /// <summary>
+        /// The entry guard of an outlined loop that folded constants and recorded them all: nothing has changed any constant
+        /// since the guard's snapshot, or the constants it folded are still what they were (JitLoopGuard.ConstantsStillHold,
+        /// which then moves the snapshot up - as JitStub.RevalidateConstants does for a method entry).
+        /// </summary>
+        public static bool LoopConstantsCurrent(object/*!*/ guard) {
+            var loopGuard = (JitLoopGuard)guard;
+            return System.Threading.Volatile.Read(ref loopGuard.ConstantsOf.ConstantAccessVersion) ==
+                System.Threading.Volatile.Read(ref loopGuard.ConstantVersion) || loopGuard.ConstantsStillHold();
         }
 
         /// <summary>

@@ -808,7 +808,9 @@ namespace IronRuby.Builtins {
             }
             RubyArray trace = RubyExceptionData.CreateBacktrace(context, self);
             RubyThreadInfo info = RubyThreadInfo.FromThread(self);
-            string blockedIn = info.IsSleeping ? "Kernel#sleep" : info.BlockedLabel;
+            // the core method it is blocked in, which has no frame of its own: Mutex#lock, Queue#pop... or,
+            // for a plain sleep, Kernel#sleep
+            string blockedIn = info.BlockedLabel ?? (info.IsSleeping ? "Kernel#sleep" : null);
             if (trace != null && trace.Count > 0 && blockedIn != null) {
                 string caller = trace[0].ToString();
                 int label = caller.LastIndexOf(":in ", StringComparison.Ordinal);
@@ -898,6 +900,15 @@ namespace IronRuby.Builtins {
         /// Answers whether the thread finished within <paramref name="timeout"/>.
         /// </summary>
         private static bool JoinWithSafePoints(Thread/*!*/ self, int timeout) {
+            string previous = EnterBlockingMethod("Thread#join");
+            try {
+                return JoinWithSafePointsCore(self, timeout);
+            } finally {
+                ExitBlockingMethod(previous);
+            }
+        }
+
+        private static bool JoinWithSafePointsCore(Thread/*!*/ self, int timeout) {
             long deadline = (timeout == Timeout.Infinite) ? Int64.MaxValue : Environment.TickCount64 + timeout;
             while (true) {
                 try {
@@ -957,8 +968,8 @@ namespace IronRuby.Builtins {
             } else if (timeout is System.Numerics.BigInteger) {
                 seconds = (double)(System.Numerics.BigInteger)timeout;
             } else if (timeout is MutableString || timeout is bool) {
-                throw RubyExceptions.CreateTypeError("no implicit conversion to float from {0}",
-                    timeout is bool ? ((bool)timeout ? "true" : "false") : "string");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion to float from {0}",
+                    timeout is bool ? ((bool)timeout ? "true" : "false") : "string"));
             } else {
                 seconds = Protocols.CastToFloat(floatConversion, timeout);
             }
@@ -1294,8 +1305,32 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("value")]
         public static object Value(RubyContext/*!*/ context, Thread/*!*/ self) {
-            Join(context, self);
+            string previous = EnterBlockingMethod("Thread#value");
+            try {
+                Join(context, self);
+            } finally {
+                ExitBlockingMethod(previous);
+            }
             return RubyThreadInfo.FromThread(self).Result;
+        }
+
+        /// <summary>
+        /// Names the core method the current thread is in and may block in ("Thread::Mutex#lock") for
+        /// Thread#backtrace, which MRI shows on top of a blocked thread's stack and IronRuby has no frame
+        /// for - unless an outer one (Thread#value around its join) has named it already. Pass the answer
+        /// to <see cref="ExitBlockingMethod"/>.
+        /// </summary>
+        internal static string EnterBlockingMethod(string/*!*/ label) {
+            RubyThreadInfo info = RubyThreadInfo.Current;
+            string previous = info.BlockedLabel;
+            if (previous == null) {
+                info.BlockedLabel = label;
+            }
+            return previous;
+        }
+
+        internal static void ExitBlockingMethod(string previous) {
+            RubyThreadInfo.Current.BlockedLabel = previous;
         }
 
         //    stop?
@@ -1389,7 +1424,7 @@ namespace IronRuby.Builtins {
         [ReceivesKeywords]
         public static Thread/*!*/ StartThread(RubyContext/*!*/ context, BlockParam startRoutine, object self, params object[]/*!*/ args) {
             if (startRoutine == null) {
-                throw RubyExceptions.CreateArgumentError("tried to create Proc object without a block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("tried to create Proc object without a block"));
             }
             RubyClass cls = self as RubyClass;
             return StartThread(context, (cls != null && cls.IsRubyClass) ? cls : null, startRoutine, args);
@@ -1419,7 +1454,7 @@ namespace IronRuby.Builtins {
             info.Group = starter.Group = new ThreadGroup();
             ractor.MainThread = result;
             starter.Body = body;
-            result.Start();
+            StartOrRaise(result);
             return result;
         }
 
@@ -1434,7 +1469,22 @@ namespace IronRuby.Builtins {
             startRoutine.IsThreadRoot = true;
             starter.StartRoutine = startRoutine;
             starter.Args = args;
-            thread.Start();
+            StartOrRaise(thread);
+        }
+
+        /// <summary>
+        /// The CLR reports a thread the system would not create (pthread_create's EAGAIN under a
+        /// low RLIMIT_NOFILE or RLIMIT_NPROC, say) as an OutOfMemoryException, which is Ruby's
+        /// NoMemoryError and gets past every rescue. MRI's thread_create_core raises a ThreadError
+        /// ("can't create Thread: ...") instead.
+        /// </summary>
+        private static void StartOrRaise(Thread/*!*/ thread) {
+            try {
+                thread.Start();
+            } catch (OutOfMemoryException) {
+                RubyThreadInfo.Unregister(RubyThreadInfo.FromThread(thread));
+                throw new ThreadError("can't create Thread: Resource temporarily unavailable");
+            }
         }
 
         // Keep ThreadStarter out of the context's lifetime-long termination callback closure.
@@ -1450,8 +1500,8 @@ namespace IronRuby.Builtins {
         private static Thread/*!*/ AllocateThread(RubyContext/*!*/ context, RubyClass subclass, out ThreadStarter/*!*/ starter) {
             if (OperatingSystem.IsBrowser()) {
                 // single-threaded WebAssembly: Thread.Start would throw PlatformNotSupportedException
-                throw RubyExceptions.CreateNotImplementedError(
-                    "Thread.new is not available in the browser: .NET on WebAssembly runs on a single thread (so do Fiber and Enumerator#next, which are built on threads)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNotImplementedError(
+                    "Thread.new is not available in the browser: .NET on WebAssembly runs on a single thread (so do Fiber and Enumerator#next, which are built on threads)"));
             }
             RubyThreadInfo creator = RubyThreadInfo.FromThread(Thread.CurrentThread);
             ThreadGroup group = creator.Group;
@@ -1607,7 +1657,7 @@ namespace IronRuby.Builtins {
                     if (!RubyUtils.IsRubyThreadExit(e) && !(e is ThreadInterruptedException)) {
                         Exception visible = RubyUtils.GetVisibleException(e);
                         RubyExceptionData.GetInstance(visible).CaptureExceptionTrace(context);
-                        info.Exception = visible;
+                        info.Exception = RubyExceptionData.MarkKept(visible);
 
                         // A thread killed while it was already unwinding a Thread#raise still dies
                         // of that exception, and MRI reports it.
@@ -1619,7 +1669,7 @@ namespace IronRuby.Builtins {
                     e = RubyUtils.GetVisibleException(e);
                     // a start routine that is a method (Thread.new(&method(:m))) has no Ruby frame that captured the backtrace:
                     RubyExceptionData.GetInstance(e).CaptureExceptionTrace(context);
-                    info.Exception = e;
+                    info.Exception = RubyExceptionData.MarkKept(e);
 
                     StringBuilder trace = new StringBuilder();
                     trace.Append(e.Message);
@@ -1714,7 +1764,12 @@ namespace IronRuby.Builtins {
             if (RubyThreadInfo.GetRactorThreads(context).Length <= 1) {
                 throw new ThreadError("stopping only thread\n\tnote: use sleep to stop forever");
             }
-            DoSleep();
+            string previous = EnterBlockingMethod("Thread.stop");
+            try {
+                DoSleep();
+            } finally {
+                ExitBlockingMethod(previous);
+            }
         }
 
         internal static void DoSleep() {
@@ -1785,7 +1840,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("name=")]
         public static object SetName(Thread/*!*/ self, [DefaultProtocol]MutableString name) {
             if (name != null && name.IndexOf((byte)0) >= 0) {
-                throw RubyExceptions.CreateArgumentError("string contains null byte");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string contains null byte"));
             }
             RubyThreadInfo.FromThread(self).Name = name;
             if (name != null) {
@@ -1840,7 +1895,7 @@ namespace IronRuby.Builtins {
         public static Proc AddTraceFunc(RubyContext/*!*/ context, Thread/*!*/ self, object traceFunc) {
             Proc proc = KernelOps.CastTraceFunc(traceFunc);
             if (proc == null) {
-                throw RubyExceptions.CreateTypeError("trace_func needs to be Proc");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("trace_func needs to be Proc"));
             }
             TracePoint.AddTraceFunc(context, proc, self);
             return proc;
@@ -1929,7 +1984,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("handle_interrupt", RubyMethodAttributes.PublicSingleton)]
         public static object HandleInterrupt(RubyContext/*!*/ context, BlockParam block, object self, [NotNull]Hash/*!*/ mask) {
             if (block == null) {
-                throw RubyExceptions.CreateArgumentError("block is needed.");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("block is needed."));
             }
 
             var classes = new RubyModule[mask.Count];
@@ -1943,7 +1998,7 @@ namespace IronRuby.Builtins {
                     case "immediate": timings[i] = RubyUtils.InterruptImmediate; break;
                     case "on_blocking": timings[i] = RubyUtils.InterruptOnBlocking; break;
                     case "never": timings[i] = RubyUtils.InterruptNever; break;
-                    default: throw RubyExceptions.CreateArgumentError("unknown mask signature");
+                    default: throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown mask signature"));
                 }
                 i++;
             }

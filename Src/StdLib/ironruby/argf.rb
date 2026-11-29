@@ -91,25 +91,27 @@ ARGF_CLASS = Class.new do
     self
   end
 
+  # These four work on the current file, opening the first one - or the next, when the current
+  # one has been read to its end - as MRI's next_argv does before each of them.
   def rewind
-    raise ArgumentError, "no stream to rewind" if @__current__.nil? || @__current__.closed?
+    raise ArgumentError, "no stream to rewind" unless prepare_current
     @__lineno__ -= @__current__.lineno
     @__current__.rewind
   end
 
   def pos
-    raise ArgumentError, "no stream to tell" if @__current__.nil? || @__current__.closed?
+    raise ArgumentError, "no stream to tell" unless prepare_current
     @__current__.pos
   end
   alias_method :tell, :pos
 
   def pos=(position)
-    raise ArgumentError, "no stream to tell" if @__current__.nil? || @__current__.closed?
+    raise ArgumentError, "no stream to set position" unless prepare_current
     @__current__.pos = position
   end
 
   def seek(amount, whence = IO::SEEK_SET)
-    raise ArgumentError, "no stream to seek" if @__current__.nil? || @__current__.closed?
+    raise ArgumentError, "no stream to seek" unless prepare_current
     @__current__.seek(amount, whence)
   end
 
@@ -255,7 +257,8 @@ ARGF_CLASS = Class.new do
 
   # read spans files; read(length) counts bytes across all of them and comes
   # back binary, the way IO#read does.  Both answer nil - not "" - once every
-  # file has been read and left behind.
+  # file has been read and left behind, unless they were given a buffer, which
+  # comes back empty.
   def read(length = nil, buffer = nil)
     buffer = clear_buffer(buffer)
 
@@ -270,7 +273,8 @@ ARGF_CLASS = Class.new do
         result = result.nil? ? chunk : (result + chunk)
         leave_current
       end
-      return nil if result.nil?
+      # nothing left at all: the buffer, emptied, when one was given (argf_read returns str)
+      return buffer if result.nil?
       buffer ? buffer.replace(result) : result
     else
       length = Integer(length)
@@ -289,7 +293,8 @@ ARGF_CLASS = Class.new do
         break if length <= 0
         leave_current
       end
-      return nil if result.nil?
+      # nothing left at all: the buffer, emptied, when one was given (argf_read returns str)
+      return buffer if result.nil?
       buffer ? buffer.replace(result) : result
     end
   end
@@ -429,7 +434,13 @@ ARGF_CLASS = Class.new do
     @__started__ = true
     name = @__argv__.shift
     name = name.to_path if name.respond_to?(:to_path)
-    name = String(name)
+    # a path, as MRI's next_argv takes it (FilePathValue): a String or what #to_str makes one,
+    # and a TypeError for anything else - nil included, which String() made ""
+    unless name.is_a?(::String)
+      converted = ::String.try_convert(name)
+      raise ::TypeError, "no implicit conversion of #{name.nil? ? "nil" : name.class} into String" unless converted
+      name = converted
+    end
 
     if name == "-"
       set_current($stdin, name)

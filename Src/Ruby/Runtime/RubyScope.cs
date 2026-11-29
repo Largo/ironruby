@@ -133,8 +133,9 @@ namespace IronRuby.Runtime {
         internal sealed class RareState {
             // closure: name -> slot of the compiled locals, built for eval and Binding on demand
             public Dictionary<string, int> StaticLocalMapping;
-            // closure: locals an eval or Binding#local_variable_set introduced
-            public Dictionary<string, object> DynamicLocals;
+            // closure: locals an eval or Binding#local_variable_set introduced, each in a cell of its own that it keeps for
+            // the scope's life, so that a site of eval'd code can hold on to it (RubyOps.GetLocalVariable, LocalVariableSite)
+            public Dictionary<string, StrongBox<object>> DynamicLocals;
 
             // Refinements activated by `using' in this scope, in activation order; null until `using' runs here.
             public List<RubyModule> UsedModules;
@@ -166,7 +167,7 @@ namespace IronRuby.Runtime {
             set { Rare.StaticLocalMapping = value; }
         }
 
-        private Dictionary<string, object> DynamicLocals {
+        private Dictionary<string, StrongBox<object>> DynamicLocals {
             get { var r = _rare; return (r != null) ? r.DynamicLocals : null; }
         }
 
@@ -265,6 +266,10 @@ namespace IronRuby.Runtime {
             _selfObject = selfObject;
             _selfImmediateClass = null;
             _methodAttributes = RubyMethodAttributes.PublicInstance;
+            if (_rare != null && _rare.DynamicLocals != null) {
+                // the cells a site may hold go with them (LocalVariableSite)
+                RubyContext.InvalidateLocalVariableSites();
+            }
             _rare = null;
             InterpretedFrame = interpretedFrame;
         }
@@ -390,6 +395,21 @@ namespace IronRuby.Runtime {
             }
         }
 
+        /// <summary>
+        /// The slot of a local this scope declares - not `it' or _1.._9, nor one eval added - which the method JIT reads a
+        /// local captured by a define_method body from (JitBlockMethod.ReadCaptured), as the block's own closure does.
+        /// </summary>
+        internal bool TryGetLocalSlot(string/*!*/ name, out int index) {
+            EnsureBoxes();
+            index = -1;
+            return StaticLocalMapping != null && StaticLocalMapping.TryGetValue(name, out index) && !IsImplicitParameter(name);
+        }
+
+        /// <summary>The value of the local in a slot TryGetLocalSlot gave, as the locals hold it now.</summary>
+        internal object GetLocalSlotValue(int index) {
+            return GetLocalValue(index);
+        }
+
         private bool IsImplicitParameter(string/*!*/ name) {
             var names = OwnImplicitParameterNames;
             return names != null && Array.IndexOf(names, name) >= 0;
@@ -422,7 +442,13 @@ namespace IronRuby.Runtime {
             }
 
             lock (DynamicLocals) {
-                return DynamicLocals.TryGetValue(name, out value);
+                StrongBox<object> cell;
+                if (DynamicLocals.TryGetValue(name, out cell)) {
+                    value = cell.Value;
+                    return true;
+                }
+                value = null;
+                return false;
             }
         }
 
@@ -441,11 +467,12 @@ namespace IronRuby.Runtime {
             }
 
             lock (DynamicLocals) {
-                if (!DynamicLocals.ContainsKey(name)) {
+                StrongBox<object> cell;
+                if (!DynamicLocals.TryGetValue(name, out cell)) {
                     return false;
                 }
 
-                DynamicLocals[name] = value;
+                cell.Value = value;
             }
             return true;
         }
@@ -463,7 +490,7 @@ namespace IronRuby.Runtime {
             if (DynamicLocals != null) {
                 lock (DynamicLocals) {
                     foreach (var entry in DynamicLocals) {
-                        yield return entry;
+                        yield return new KeyValuePair<string, object>(entry.Key, entry.Value.Value);
                     }
                 }
             }
@@ -693,12 +720,85 @@ namespace IronRuby.Runtime {
         /// </summary>
         internal virtual void DefineDynamicVariable(string/*!*/ name, object value) {
             if (DynamicLocals == null) {
-                Interlocked.CompareExchange(ref Rare.DynamicLocals, new Dictionary<string, object>(), null);
+                Interlocked.CompareExchange(ref Rare.DynamicLocals, new Dictionary<string, StrongBox<object>>(), null);
             }
 
             lock (DynamicLocals) {
-                DynamicLocals[name] = value;
+                StrongBox<object> cell;
+                if (DynamicLocals.TryGetValue(name, out cell)) {
+                    cell.Value = value;
+                    return;
+                }
+                DynamicLocals[name] = new StrongBox<object>(value);
             }
+            // a name new to this scope can shadow what a site resolved it to further out (LocalVariableSite)
+            RubyContext.InvalidateLocalVariableSites();
+        }
+
+        /// <summary>
+        /// Where <paramref name="name"/> resolves from this scope, as <see cref="ResolveLocalVariable"/> looks it up: a slot
+        /// of the locals of the scope that declares it, or the cell of one an eval or Binding defined. Null if it does not
+        /// resolve. For a site of eval'd code to read and write it again without the lookup (LocalVariableSite).
+        /// </summary>
+        internal LocalVariableSite.Resolution TryResolveLocal(string/*!*/ name, int version) {
+            RubyScope scope = this;
+            var passed = new List<string[]>();
+            while (true) {
+                scope.EnsureBoxes();
+                int index;
+                var mapping = scope.StaticLocalMapping;
+                if (mapping != null && mapping.TryGetValue(name, out index) && !scope.IsImplicitParameter(name)) {
+                    return new LocalVariableSite.Resolution(this, version, scope, index, null, passed.ToArray());
+                }
+
+                var dynamicLocals = scope.DynamicLocals;
+                if (dynamicLocals != null) {
+                    StrongBox<object> cell;
+                    lock (dynamicLocals) {
+                        dynamicLocals.TryGetValue(name, out cell);
+                    }
+                    if (cell != null) {
+                        return new LocalVariableSite.Resolution(this, version, scope, -1, cell, passed.ToArray());
+                    }
+                }
+
+                // a scope without its locals installed yet cannot be told from another by them
+                if (!scope.InheritsLocalVariables || scope._variableNames == null) {
+                    return null;
+                }
+
+                passed.Add(scope._variableNames);
+                scope = scope.Parent;
+            }
+        }
+
+        /// <summary>
+        /// Whether <paramref name="holder"/> is where a name resolves from this scope as it did from another scope whose
+        /// chain up to it passed scopes with these locals (<paramref name="passed"/>, nearest first) - the same block run
+        /// again in a new scope: a scope's own locals are its compiled table, shared by every scope of the same body, so
+        /// the same table cannot hold the name now if it did not then; a dynamic local that could is covered by the
+        /// version of the site's resolution (LocalVariableSite).
+        /// </summary>
+        internal bool ResolvesThroughSameChain(string[]/*!*/[]/*!*/ passed, RubyScope/*!*/ holder) {
+            RubyScope scope = this;
+            for (int i = 0; i < passed.Length; i++) {
+                if (!ReferenceEquals(scope._variableNames, passed[i]) || !scope.InheritsLocalVariables) {
+                    return false;
+                }
+                scope = scope.Parent;
+                if (scope == null) {
+                    return false;
+                }
+            }
+            return ReferenceEquals(scope, holder);
+        }
+
+        internal object GetLocalSlotValueForSite(int index) {
+            return GetLocalValue(index);
+        }
+
+        internal void SetLocalSlotValueForSite(int index, object value) {
+            SetLocalValue(index, value);
         }
 
         #endregion
@@ -902,7 +1002,10 @@ namespace IronRuby.Runtime {
             RubyScope scope = this;
             do {
                 RubyModule result = scope.Module;
-                if (result != null && (!skipSingletons || !(result.IsSingletonClass || IsInstanceEval(scope)))) {
+                // MRI's vm_get_cvar_base passes over a singleton class's cref and one pushed by an eval - an instance_eval'd
+                // String, and the refinement a method defined in a `refine' block has as its cref (RubyOps.DefinitionScope),
+                // whose @@x is the module's around the `refine'
+                if (result != null && (!skipSingletons || !(result.IsSingletonClass || result.IsRefinement || IsInstanceEval(scope)))) {
                     return result;
                 }
                 scope = scope.Parent;
@@ -938,8 +1041,12 @@ namespace IronRuby.Runtime {
                         return callee ? methodScope.CalleeName : methodScope.DefinitionName;
 
                     case ScopeKind.BlockMethod:
-                        return ((RubyBlockScope)scope).BlockFlowControl.Proc.Method.DefinitionName;
+                        var proc = ((RubyBlockScope)scope).BlockFlowControl.Proc;
+                        return (callee ? proc.CalleeName : null) ?? proc.Method.DefinitionName;
 
+                    // A class or module body is outside any method, even one opened in a method's
+                    // eval or a `class << self` in a method body: CRuby's frame there has no method.
+                    case ScopeKind.Module:
                     case ScopeKind.TopLevel:
                         return null;
                 }
@@ -1302,35 +1409,43 @@ namespace IronRuby.Runtime {
             get { return true; }
         }
 
+        // The scope whose $~ and $_ these are, when not this one's own: a string instance_eval/class_eval runs in a
+        // module-eval scope of its own, but MRI's frame-local special variables are the caller's there.
+        private RubyClosureScope _specialVariablesScope;
+
+        internal void ShareSpecialVariablesOf(RubyClosureScope/*!*/ scope) {
+            _specialVariablesScope = (scope._specialVariablesScope ?? scope);
+        }
+
         public MatchData CurrentMatch {
-            get { return _currentMatch; }
-            set { _currentMatch = value; }
+            get { var owner = _specialVariablesScope; return (owner == null) ? _currentMatch : owner._currentMatch; }
+            set { var owner = _specialVariablesScope; if (owner == null) { _currentMatch = value; } else { owner._currentMatch = value; } }
         }
 
         public object LastInputLine {
-            get { return _lastInputLine; }
-            set { _lastInputLine = value; }
+            get { var owner = _specialVariablesScope; return (owner == null) ? _lastInputLine : owner._lastInputLine; }
+            set { var owner = _specialVariablesScope; if (owner == null) { _lastInputLine = value; } else { owner._lastInputLine = value; } }
         }
 
         internal MutableString GetCurrentMatchGroup(int index) {
             Debug.Assert(index >= 0);
 
-            var match = _currentMatch;
+            var match = CurrentMatch;
             return (match != null) ? match.GetGroupValue(index) : null;
         }
 
         internal MutableString GetCurrentPreMatch() {
-            var match = _currentMatch;
+            var match = CurrentMatch;
             return (match != null) ? match.GetPreMatch() : null;
         }
 
         internal MutableString GetCurrentPostMatch() {
-            var match = _currentMatch;
+            var match = CurrentMatch;
             return (match != null) ? match.GetPostMatch() : null;
         }
 
         internal MutableString GetCurrentMatchLastGroup() {
-            var match = _currentMatch;
+            var match = CurrentMatch;
             if (match != null) {
                 // the last capture group that matched; a pattern without groups has none ($+ is nil)
                 for (int i = match.GroupCount - 1; i >= 1; i--) {
@@ -1356,6 +1471,18 @@ namespace IronRuby.Runtime {
         // recursive call or one on another thread finds none. Spare is an emptied one, for the next call that parks.
         internal ParkedProcs Parked;
         internal ParkedProcs Spare;
+
+        // The scopes of recursive calls: Parked serves one call at a time, so a method that calls itself (Permute's `permute',
+        // six deep) made a scope and Procs for every call below the first. A call that finds Parked taken takes one of these,
+        // and one that ends while Parked is full parks here; each entry is taken and filled with a compare-exchange, as Parked
+        // is. Made on the first such park; Deeper.Length + 1 calls deep are served. IR_PARKED_DEPTH (default 8, 1: Parked only).
+        internal ParkedProcs[] Deeper;
+        internal static readonly int Depth = GetDepth();
+
+        private static int GetDepth() {
+            int depth;
+            return Int32.TryParse(Environment.GetEnvironmentVariable("IR_PARKED_DEPTH"), out depth) && depth >= 1 ? Math.Min(depth, 64) : 8;
+        }
 
         // The number of block literals of the body, the name it is defined under.
         internal int ProcCount;
@@ -1550,7 +1677,29 @@ namespace IronRuby.Runtime {
             _definitionName = definitionName;
             _blockParameter = blockParameter;
 
-            InitializeRfc(blockParameter);
+            InitializeMethodRfc(blockParameter);
+        }
+
+        /// <summary>
+        /// InitializeRfc of a method's scope: the literal block given to the call is converted with this scope as its frame, and,
+        /// unless IR_HELD_METHOD_BLOCKS=0, held by it rather than made not reusable for good (Proc.HeldFlag): EndPark releases it
+        /// when it parks the scope, which proves that nothing kept the scope or a Proc of it - and a method that names its block
+        /// or calls super has no parking slot. A method that evaluates a literal block on every call has its scope made at entry
+        /// (perf/literalcode), so a caller that gives it a literal could otherwise never park.
+        /// </summary>
+        private void InitializeMethodRfc(Proc proc) {
+            if (proc != null) {
+                if (proc.Kind == ProcKind.Block) {
+                    InitializeRfc(proc);
+                    if (RubyOps.HeldMethodBlocksEnabled) {
+                        proc.HoldForMethodScope();
+                    }
+                } else if (RubyOps.HeldMethodBlocksEnabled) {
+                    // a block another method passed on: held by this scope as in RubyOps.CreateRfcForMethod
+                    proc.ConfirmPass();
+                    proc.HoldForScope();
+                }
+            }
         }
 
         #region Parked scopes (RubyOps.CreateMethodScopeParked)
@@ -1582,7 +1731,7 @@ namespace IronRuby.Runtime {
                 _activeFlowControlScope = rfc.IsActiveMethod ? rfc : this;
             } else {
                 _activeFlowControlScope = this;
-                InitializeRfc(blockParameter);
+                InitializeMethodRfc(blockParameter);
             }
         }
 
@@ -1782,6 +1931,11 @@ namespace IronRuby.Runtime {
         // Set only for a block whose body has a return in a nested block: 1 while the body runs
         // (and catches a LambdaUnwinder aimed at this scope), 2 once it has finished.
         internal byte LambdaReturnState;
+
+        // The last Procs of the block literals in the body, kept with the scope for the call that reuses it (a Proc for one
+        // literal, a Proc[] for more; see RubyOps.ParkNestedProc), and the thread that kept them. Not cleared by Reinitialize.
+        internal object ParkedNested;
+        internal int ParkedNestedThreadId;
 
         public override string[] OwnImplicitParameterNames {
             get {

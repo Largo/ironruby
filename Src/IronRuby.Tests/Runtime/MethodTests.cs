@@ -1404,6 +1404,55 @@ p M.singleton_methods.sort
         }
 
         /// <summary>
+        /// private/protected change the visibility of an alias in place, as MRI does: the entry stays the alias
+        /// (#original_name), and the method it aliased stays aliased, so neither name warns when it is redefined
+        /// or aliased again (ostruct.rb's alias_method of table! warned under -w).
+        /// </summary>
+        public void AliasVisibilityKeepsAlias1() {
+            TestOutput(@"
+$w = []
+def Warning.warn(m, **) = $w << m[/:(\d+: warning: .*)/, 1]
+class D
+  def a; end
+  alias b a
+  private :b
+  p instance_method(:b).original_name, instance_method(:b).owner
+  def u; end
+  alias v u
+  private :u
+  def u; end
+  def t; end
+  alias t! t
+  protected :t!
+  alias_method ""t!"", :t
+end
+p $w
+", @"
+:a
+D
+[]
+");
+        }
+
+        /// <summary>
+        /// "method redefined; discarding old m" and "previous definition of m was here" reach Warning.warn
+        /// as one message, as in MRI.
+        /// </summary>
+        public void MethodRedefinitionWarningMessage1() {
+            TestOutput(@"
+$n = []
+def Warning.warn(m, **) = $n << m.lines.map { |l| l[/:(\d+: warning: .*)/, 1] }
+class B
+  def m; end
+  def m; end
+end
+p $n
+", @"
+[[""6: warning: method redefined; discarding old m"", ""5: warning: previous definition of m was here""]]
+");
+        }
+
+        /// <summary>
         /// alias, alias_method ignore the current scope visibility flags and copy methods with their visibility unmodified.
         /// </summary>
         public void AliasedMethodVisibility1() {
@@ -1647,6 +1696,120 @@ end
         }
 
         /// <summary>
+        /// Method#inspect and UnboundMethod#inspect are BINARY strings in MRI (method_inspect), unless a part of
+        /// them is not ASCII: a method named in UTF-8 gives UTF-8.
+        /// </summary>
+        public void MethodInspect_Encoding1() {
+            TestOutput(@"
+class Foo; def a(x, y = 1, *r, k:, &b); end; def é; end; end
+o = Object.new
+def o.s; end
+p method(:p).inspect.encoding, Foo.new.method(:a).inspect.encoding, Foo.instance_method(:a).inspect.encoding
+p Foo.new.method(:é).inspect.encoding, o.method(:s).inspect.encoding
+p 1.method(:+).inspect.encoding, [].method(:each).unbind.inspect.encoding
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+");
+        }
+
+        /// <summary>
+        /// Method#inspect writes the module it was looked up on with #inspect and the one that defines the
+        /// method, in parentheses, with #to_s (MRI's method_inspect: rb_inspect and PRIsVALUE); both come out
+        /// escaped where the default external encoding cannot take a name that is not ASCII.
+        /// </summary>
+        public void MethodInspect_Modules1() {
+            TestOutput(@"
+class Café; def b; end; end
+class Sub < Café; end
+class Loud; def self.inspect = ""LOUD!""; def x; end; end
+class LoudSub < Loud; end
+class T1; def self.to_s = ""TOS""; def x; end; end
+class T1s < T1; end
+def s(m) = m.inspect.sub(/ \S+:\d+>\z/, "">"")
+puts s(LoudSub.new.method(:x)), s(T1s.new.method(:x)), s(Sub.new.method(:b))
+Encoding.default_external = Encoding::US_ASCII
+puts s(Sub.new.method(:b)), s(Café.new.method(:b))
+Encoding.default_external = Encoding::UTF_8
+", @"
+#<Method: LOUD!(Loud)#x()>
+#<Method: T1s(TOS)#x()>
+#<Method: Sub(Café)#b()>
+#<Method: Sub(Caf\u00E9)#b()>
+#<Method: Caf\u00E9#b()>
+");
+        }
+
+        /// <summary>
+        /// Array#drop, #one? and #freeze, Hash#freeze and String#freeze and #hash are defined on the class, as in MRI,
+        /// rather than inherited from Enumerable or Kernel: #owner says so; they behave as before.
+        /// </summary>
+        public void Methods_OwnedByClass1() {
+            TestOutput(@"
+require 'ruby4'
+p [[Array, :drop], [Array, :one?], [Array, :freeze], [Hash, :freeze], [String, :freeze], [String, :hash]].map { |c, m| c.instance_method(m).owner }
+p [1, 2, 3].drop(1), [1].one?, [1, 2].one?(Integer), ([1].drop(-1) rescue $!.message)
+class S < String; end
+s = ""ab""
+p s.hash == ""ab"".hash, S.new(""ab"").hash == ""ab"".hash, s.freeze.frozen?, [1].freeze.frozen?, {}.freeze.frozen?, S.new(""x"").freeze.frozen?
+", @"
+[Array, Array, Array, Hash, String, String]
+[2, 3]
+true
+false
+""attempt to drop negative size""
+true
+true
+true
+true
+true
+true
+");
+        }
+
+        /// <summary>
+        /// A method an IronRuby library file defines where CRuby defines it in an internal file is located there, as a
+        /// prelude method is: Pathname's, in &lt;internal:pathname_builtin&gt;.
+        /// </summary>
+        public void Method_SourceLocationInLibraryFile1() {
+            TestOutput(@"
+require 'ruby4'; require 'pathname'
+p Pathname.instance_method(:+).source_location, Pathname.instance_method(:children).source_location, Pathname.method(:pwd).source_location
+", @"
+[""<internal:pathname_builtin>"", 665]
+[""<internal:pathname_builtin>"", 758]
+[""<internal:pathname_builtin>"", 1120]
+");
+        }
+
+        /// <summary>
+        /// An attribute accessor is located where attr_reader, attr_writer or attr_accessor was called, as in MRI (a Struct
+        /// member's reader has no location), and in a library file standing in for an internal one of CRuby's, there.
+        /// </summary>
+        public void Method_SourceLocationOfAttributes1() {
+            TestOutput(@"
+require 'ruby4'; class A
+  attr_reader :x
+  attr_accessor :y
+end
+p A.instance_method(:x).source_location[1], A.instance_method(:y=).source_location[1], A.instance_method(:y).source_location[1], Struct.new(:a).instance_method(:a).source_location
+require 'pathname'
+p Pathname.instance_method(:path).source_location
+", @"
+3
+4
+4
+nil
+[""<internal:pathname_builtin>"", 205]
+");
+        }
+
+        /// <summary>
         /// Method#inspect shows the parameter list for library methods and attribute accessors
         /// too, as MRI does ("_" for a required parameter with no name); a rule-generator method
         /// such as Class#new takes any arguments and says so in its arity.
@@ -1856,6 +2019,94 @@ p t.map(&:value).uniq
 ""ArgumentError: no keywords accepted""
 ""ArgumentError: wrong number of arguments (given 2, expected 1; required keyword: k)""
 [4002000]
+");
+        }
+
+        /// <summary>
+        /// __callee__ in a method define_method made answers the name it was called by, an alias's, as in CRuby, on the first
+        /// calls and on a compiled rule alike, through Method#call and send too; __method__ answers the definition's name.
+        /// </summary>
+        public void DefineMethodCallee1() {
+            TestOutput(@"
+class C
+  define_method(:dm) { __callee__ }
+  alias_method :am, :dm
+  alias am2 dm
+  define_method(:dm2) { |x = 1| [__method__, __callee__] }
+  alias_method :am3, :dm2
+  def m = __callee__
+  alias_method :ma, :m
+end
+c = C.new
+p c.dm, c.am, c.am2, c.dm2, c.am3, c.ma, c.method(:am).call, c.send(:am), c.public_send(:am3, 2)
+r = nil; 3000.times { r = [c.am, c.am3] }; p r
+", @"
+:dm
+:am
+:am2
+[:dm2, :dm2]
+[:dm2, :am3]
+:ma
+:am
+:am
+[:dm2, :am3]
+[:am, [:dm2, :am3]]
+");
+        }
+
+        /// <summary>
+        /// __method__ in a class body is nil, even in a class opened by an eval in a method or a class << self in a method
+        /// body; a block keeps its method (CRuby's TestMethod#test_callee).
+        /// </summary>
+        public void CurrentMethod_ClassBody1() {
+            TestOutput(@"
+def m1
+  eval(""class TestCallee; __method__; end"")
+end
+def m2
+  class << self; __method__; end
+end
+def m3
+  eval(""class TestCallee; [1].map { __method__ }; end"")
+end
+def m4
+  String.class_eval { __method__ }
+end
+p m1, m2, m3, m4
+", @"
+nil
+nil
+[nil]
+:m4
+");
+        }
+
+        /// <summary>
+        /// The methods attr_reader, attr_writer and attr_accessor make are located where that was called, an alias
+        /// of one too (CRuby's TestProc#test_attr_source_location).
+        /// </summary>
+        public void AttrAccessor_SourceLocation1() {
+            TestOutput(@"
+base = __LINE__
+class Foo
+  attr_reader :r
+  attr_writer :w
+  attr_accessor :a
+end
+p Foo.instance_method(:r).source_location[1] - base, Foo.instance_method(:w=).source_location[1] - base
+p Foo.instance_method(:a).source_location[1] - base, Foo.instance_method(:a=).source_location[1] - base
+p Foo.new.method(:r).source_location[0] == __FILE__
+class Foo
+  alias rr r
+end
+p Foo.instance_method(:rr).source_location[1] - base
+", @"
+2
+3
+4
+4
+true
+2
 ");
         }
     }

@@ -75,7 +75,7 @@ namespace IronRuby.StandardLibrary.Rbs {
             foreach (string name in path) {
                 object value;
                 if (!module.TryResolveConstant(null, name, out value) || !(value is RubyModule)) {
-                    throw RubyExceptions.CreateNameError(String.Format("uninitialized constant {0}", String.Join("::", path)));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("uninitialized constant {0}", String.Join("::", path))));
                 }
                 module = (RubyModule)value;
             }
@@ -402,7 +402,7 @@ namespace IronRuby.StandardLibrary.Rbs {
                 case LocationTag: return ReadLocation();
 
                 default:
-                    throw RubyExceptions.CreateRuntimeError(System.String.Format("Unknown node type: {0}", tag));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError(System.String.Format("Unknown node type: {0}", tag)));
             }
         }
 
@@ -410,7 +410,7 @@ namespace IronRuby.StandardLibrary.Rbs {
             int type = U8();
             var info = type < RbsNodes.Table.Length ? RbsNodes.Table[type] : null;
             if (info == null) {
-                throw RubyExceptions.CreateRuntimeError(System.String.Format("Unknown node type: {0}", type));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError(System.String.Format("Unknown node type: {0}", type)));
             }
 
             var keys = _sites.NodeKeys(type);

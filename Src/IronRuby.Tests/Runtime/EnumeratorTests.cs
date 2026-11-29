@@ -171,6 +171,37 @@ nil
 
         // A lazy operation's #each answers nil (lazy_add_method), and so StopIteration#result is nil
         // at the end of its #next; the source's own lazy answers what the source's #each does.
+        /// <summary>
+        /// Enumerator::Lazy has nothing prepended, as in MRI: the chain methods that record themselves for
+        /// #inspect are wrapped in Lazy itself.
+        /// </summary>
+        public void Enumerator_LazyAncestors1() {
+            TestOutput(@"
+require 'ruby4'
+p Enumerator::Lazy.ancestors
+p (1..3).lazy.singleton_class.ancestors[1, 2]
+l = (1..Float::INFINITY).lazy
+p l.reject(&:even?).take(3), l.reject(&:even?).take(3).to_a
+p l.with_index.map { |x, i| x * i }.first(3), l.each_slice(2).first(2), l.zip(l).first(2)
+p l.filter_map { |x| x * 2 if x.odd? }.uniq.take_while { |x| x < 10 }
+p (1..3).lazy.cycle.take(5).to_a, (1..3).lazy.compact.drop(1).to_a, (1..5).lazy.chunk_while { |a, b| b == a + 1 }.first(1)
+p Enumerator::Lazy.instance_method(:take).owner
+", @"
+[Enumerator::Lazy, Enumerator, Enumerable, Object, Kernel, BasicObject]
+[Enumerator::Lazy, Enumerator]
+#<Enumerator::Lazy: #<Enumerator::Lazy: #<Enumerator::Lazy: 1..Infinity>:reject>:take(3)>
+[1, 3, 5]
+[0, 2, 6]
+[[1, 2], [3, 4]]
+[[1, 1], [2, 2]]
+#<Enumerator::Lazy: #<Enumerator::Lazy: #<Enumerator::Lazy: #<Enumerator::Lazy: 1..Infinity>:filter_map>:uniq>:take_while>
+[1, 2, 3, 1, 2]
+[2, 3]
+[[1, 2, 3, 4, 5]]
+Enumerator::Lazy
+");
+        }
+
         public void Enumerator_LazyEachResult1() {
             TestOutput(@"
 require 'ruby4'
@@ -209,6 +240,71 @@ NoMethodError
 false
 false
 [[1, 2]]
+");
+        }
+
+        /// <summary>
+        /// An Enumerator keeps its instance variables itself (IRubyInstanceDataOwner). Its first one, written by a
+        /// compiled @ivar store, made the data without marking the object in the context's instance-data filter, so a
+        /// singleton class it was given later was never found and calling a singleton method spun for good.
+        /// </summary>
+        public void Enumerator_SingletonAfterInstanceVariable1() {
+            TestOutput(@"
+class Enumerator
+  def mark_(v)
+    @mark_ = v
+    self
+  end
+end
+e = [1, 2].each.mark_(3)
+def e.foo = :singleton
+p e.foo, e.singleton_methods, e.to_a, e.instance_variable_get(:@mark_)
+", @"
+:singleton
+[:foo]
+[1, 2]
+3
+");
+        }
+
+        /// <summary>
+        /// Kernel#to_enum without a block makes an enumerator with no size function: #size is nil whatever the
+        /// receiver and method, as in MRI. The core methods' own enumerators keep theirs.
+        /// </summary>
+        public void Enumerator_ToEnumSize1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new
+def o.each
+  yield 1
+  yield 2
+end
+def o.size = 5
+p o.to_enum.size, o.enum_for(:each).size, o.to_enum { 7 }.size
+p [1, 2].to_enum.size, [1, 2].to_enum(:map).size, 3.to_enum(:times).size
+p [1, 2].each.size, [1, 2].map.size, {a: 1}.each_pair.size, 3.times.size
+p o.to_enum.to_a, o.to_enum.with_index.size, o.to_enum.lazy.size
+e = Object.new.to_enum
+def e.each
+  yield 0, ""a""
+end
+p e.first, e.lazy.map { |a, b| b }.force
+", @"
+nil
+nil
+7
+nil
+nil
+nil
+2
+2
+1
+3
+[1, 2]
+nil
+nil
+[0, ""a""]
+[""a""]
 ");
         }
     }

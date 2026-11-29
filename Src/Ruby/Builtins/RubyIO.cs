@@ -302,7 +302,7 @@ namespace IronRuby.Builtins {
 
         public RubyBufferedStream/*!*/ GetStream() {
             if (Closed) {
-                throw RubyExceptions.CreateIOError("closed stream");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("closed stream"));
             }
 
             RequireInitialized();
@@ -396,7 +396,7 @@ namespace IronRuby.Builtins {
 
         public void RequireInitialized() {
             if (!Closed && _stream == null) {
-                throw RubyExceptions.CreateIOError("uninitialized stream");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("uninitialized stream"));
             }
         }
 
@@ -419,7 +419,7 @@ namespace IronRuby.Builtins {
         public void RequireByteReadable() {
             GetReadableStream();
             if (_pendingCharCount > 0) {
-                throw RubyExceptions.CreateIOError("byte oriented read for character buffered IO");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("byte oriented read for character buffered IO"));
             }
         }
 
@@ -464,7 +464,7 @@ namespace IronRuby.Builtins {
                 _pendingCharCapacity = Math.Max(count, MinPendingCharCapacity);
             }
             if (_pendingCharCapacity - _pendingCharCount < count) {
-                throw RubyExceptions.CreateIOError("ungetc failed");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("ungetc failed"));
             }
             InsertPendingChars(bytes, start, count, true);
         }
@@ -550,10 +550,10 @@ namespace IronRuby.Builtins {
         public RubyBufferedStream/*!*/ GetWritableStream() {
             var result = GetStream();
             if (!_mode.CanWrite()) {
-                throw RubyExceptions.CreateIOError("not opened for writing");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("not opened for writing"));
             }
             if (!result.CanWrite) {
-                throw RubyExceptions.CreateEBADF();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
             }
             return result;
         }
@@ -561,10 +561,10 @@ namespace IronRuby.Builtins {
         public RubyBufferedStream/*!*/ GetReadableStream() {
             var result = GetStream();
             if (!_mode.CanRead()) {
-                throw RubyExceptions.CreateIOError("not opened for reading");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("not opened for reading"));
             }
             if (!result.CanRead) {
-                throw RubyExceptions.CreateEBADF();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
             }
             return result;
         }
@@ -579,7 +579,7 @@ namespace IronRuby.Builtins {
                 try {
                     return stream.Position;
                 } catch (ObjectDisposedException) {
-                    throw RubyExceptions.CreateEBADF();
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
                 }
             }
             set {
@@ -591,7 +591,7 @@ namespace IronRuby.Builtins {
                 try {
                     stream.Position = value;
                 } catch (ObjectDisposedException) {
-                    throw RubyExceptions.CreateEBADF();
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
                 }
             }
         }
@@ -608,7 +608,7 @@ namespace IronRuby.Builtins {
             } catch (IOException) {
                 throw CreateSeekError();
             } catch (ObjectDisposedException) {
-                throw RubyExceptions.CreateEBADF();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
             }
         }
 
@@ -677,7 +677,7 @@ namespace IronRuby.Builtins {
             try {
                 stream.Flush();
             } catch (ObjectDisposedException) {
-                throw RubyExceptions.CreateEBADF();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
             }
         }
 
@@ -742,7 +742,7 @@ namespace IronRuby.Builtins {
             try {
                 console.WriteUnbuffered(buffer, offset, count);
             } catch (ObjectDisposedException) {
-                throw RubyExceptions.CreateEBADF();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
             }
             return true;
         }
@@ -753,7 +753,7 @@ namespace IronRuby.Builtins {
                 try {
                     return stream.Length;
                 } catch (ObjectDisposedException) {
-                    throw RubyExceptions.CreateEBADF();
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
                 }
             }
 
@@ -762,9 +762,9 @@ namespace IronRuby.Builtins {
                 try {
                     stream.SetLength(value);
                 } catch (ObjectDisposedException) {
-                    throw RubyExceptions.CreateIOError("closed stream");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("closed stream"));
                 } catch (NotSupportedException) {
-                    throw RubyExceptions.CreateIOError("not opened for writing");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("not opened for writing"));
                 }
             }
         }
@@ -814,7 +814,7 @@ namespace IronRuby.Builtins {
                     return stream.WriteBytes(str, index, count, preserveEndOfLines);
                 }
             } catch (ObjectDisposedException) {
-                throw RubyExceptions.CreateEBADF();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
             }
         }
 
@@ -868,7 +868,7 @@ namespace IronRuby.Builtins {
                 return;
             }
             if (duplex == null && _mode.CanRead()) {
-                throw RubyExceptions.CreateIOError("closing non-duplex IO for writing");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("closing non-duplex IO for writing"));
             }
             
             if (duplex != null) {
@@ -888,7 +888,7 @@ namespace IronRuby.Builtins {
                 return;
             }
             if (duplex == null && _mode.CanWrite()) {
-                throw RubyExceptions.CreateIOError("closing non-duplex IO for reading");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("closing non-duplex IO for reading"));
             } 
             
             if (duplex != null) {
@@ -912,7 +912,7 @@ namespace IronRuby.Builtins {
 
         public virtual int SetReadTimeout(int timeout) {
             if (timeout > 0) {
-                throw RubyExceptions.CreateEBADF();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
             }
             return 0;
         }
@@ -1334,7 +1334,7 @@ namespace IronRuby.Builtins {
             if (result < 0) {
                 // what fcntl(2) said - EINVAL for an unknown command, EBADF, EAGAIN for a lock -
                 // rather than EBADF whatever it was, as MRI's rb_sys_fail does
-                throw RubyExceptions.CreateErrno(_context, Marshal.GetLastPInvokeError(), null);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateErrno(_context, Marshal.GetLastPInvokeError(), null));
             }
             // The descriptor's own O_APPEND is the answer wherever the kernel has one, but a
             // stream IronRuby opened in append mode without telling the kernel (the CLR
@@ -1354,7 +1354,7 @@ namespace IronRuby.Builtins {
             }
             int result = LibcVariadic.Fcntl(fd, commandId, arg);
             if (result < 0) {
-                throw RubyExceptions.CreateEBADF();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
             }
             return result;
         }
@@ -1397,7 +1397,7 @@ namespace IronRuby.Builtins {
             try {
                 return stream.AppendBytes(buffer, count, PreserveEndOfLines);
             } catch (ObjectDisposedException) {
-                throw RubyExceptions.CreateEBADF();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
             }
         }
 
@@ -1409,7 +1409,7 @@ namespace IronRuby.Builtins {
             try {
                 return stream.AppendAvailableBytes(buffer, count);
             } catch (ObjectDisposedException) {
-                throw RubyExceptions.CreateEBADF();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
             }
         }
 
@@ -1424,7 +1424,7 @@ namespace IronRuby.Builtins {
             try {
                 return stream.ReadLineOrParagraph(separator, ExternalEncoding, PreserveEndOfLines, limit >= 0 ? limit : Int32.MaxValue);
             } catch (ObjectDisposedException) {
-                throw RubyExceptions.CreateEBADF();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
             }
         }
 
@@ -1433,7 +1433,7 @@ namespace IronRuby.Builtins {
             try {
                 return stream.ReadByteNormalizeEoln(PreserveEndOfLines);
             } catch (ObjectDisposedException) {
-                throw RubyExceptions.CreateEBADF();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
             }
         }
 
@@ -1442,7 +1442,7 @@ namespace IronRuby.Builtins {
             try {
                 return stream.PeekByteNormalizeEoln(PreserveEndOfLines);
             } catch (ObjectDisposedException) {
-                throw RubyExceptions.CreateEBADF();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
             }
         }
 

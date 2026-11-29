@@ -163,7 +163,7 @@ namespace IronRuby.Builtins {
             // MRI's rb_str_format reads the format as ASCII directives, so it has to be ASCII
             // compatible itself, even an empty one
             if (!encoding.IsAsciiIdentity) {
-                throw RubyExceptions.CreateAsciiIncompatibleEncodingError(encoding);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateAsciiIncompatibleEncodingError(encoding));
             }
 
             _context = context;
@@ -205,7 +205,7 @@ namespace IronRuby.Builtins {
 
                 object debug;
                 if (_context.TryGetGlobalVariable(null, "DEBUG", out debug) && RubyOps.IsTrue(debug)) {
-                    throw RubyExceptions.CreateArgumentError("too many arguments for format string");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("too many arguments for format string"));
                 }
                 if (RubyOps.IsTrue(_context.Verbose)) {
                     _context.ReportWarning("too many arguments for format string");
@@ -236,13 +236,17 @@ namespace IronRuby.Builtins {
         }
 
         private Exception/*!*/ MalformedFormat(char c) {
+            // a newline or NUL ends the directive in MRI's sprintf (case '\n', case '\0'): no character to name
+            if (c == '\n' || c == '\0') {
+                return RubyExceptions.CreateArgumentError("malformed format string");
+            }
             return RubyExceptions.CreateArgumentError("malformed format string - %" + c);
         }
 
         private void DoFormatCode() {
             // we already pulled the first '%'; _index points just past it.
             if (_index == _format.Length) {
-                throw RubyExceptions.CreateArgumentError("incomplete format specifier; use %% (double %) instead");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("incomplete format specifier; use %% (double %) instead"));
             }
 
             _opts = new FormatSettings();
@@ -262,12 +266,17 @@ namespace IronRuby.Builtins {
                     // Ruby 3.3 and earlier were laxer here - "%1$" produced a literal '%' - but
                     // 3.4 made every truncated specifier an error (spec/core/kernel/shared/sprintf.rb).
                     if (numberSeen) {
-                        throw RubyExceptions.CreateArgumentError("malformed format string - %*[0-9]");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("malformed format string - %*[0-9]"));
                     }
                     if (flagSeen || argumentSeen) {
-                        throw RubyExceptions.CreateArgumentError("malformed format string - %");
+                        // MRI's sprintf has fetched the argument of a "%1$" or "%<name>" already (GETPOSARG, GETNAMEARG), so
+                        // too few arguments or no hash is that error; then it is a plain "malformed format string".
+                        if (argumentSeen) {
+                            GetData(_opts.ArgIndex, _opts.Name);
+                        }
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("malformed format string"));
                     }
-                    throw RubyExceptions.CreateArgumentError("incomplete format specifier; use %% (double %) instead");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("incomplete format specifier; use %% (double %) instead"));
                 }
 
                 char c = _format[_index];
@@ -275,10 +284,10 @@ namespace IronRuby.Builtins {
                 if (c == '#' || c == '-' || c == '+' || c == ' ' || c == '0') {
                     // MRI: flags belong before the width ("%5 d" is an error, "% 5d" is not)
                     if (widthSeen) {
-                        throw RubyExceptions.CreateArgumentError("flag after width");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("flag after width"));
                     }
                     if (precisionSeen) {
-                        throw RubyExceptions.CreateArgumentError("flag after precision");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("flag after precision"));
                     }
                     _index++;
                     flagSeen = true;
@@ -298,20 +307,20 @@ namespace IronRuby.Builtins {
                     // The digits that may follow are checked before the argument is fetched, so
                     // a bare trailing "%*" is malformed whether or not an argument was supplied.
                     if (_index >= _format.Length) {
-                        throw RubyExceptions.CreateArgumentError("malformed format string - %*[0-9]");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("malformed format string - %*[0-9]"));
                     }
                     if (widthSeen) {
-                        throw RubyExceptions.CreateArgumentError("width given twice");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("width given twice"));
                     }
                     if (precisionSeen) {
-                        throw RubyExceptions.CreateArgumentError("width after precision");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("width after precision"));
                     }
                     widthSeen = true;
                     int w = _siteStorage.CastToFixnum(GetData(TryReadStarArgumentIndex("width"), null));
                     if (w < 0) {
                         // MRI: -INT_MIN is still negative, and is "width too big"
                         if (w == Int32.MinValue) {
-                            throw RubyExceptions.CreateArgumentError("width too big");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("width too big"));
                         }
                         _opts.LeftAdj = true;
                         w = -w;
@@ -324,7 +333,7 @@ namespace IronRuby.Builtins {
                     _index++;
                     numberSeen = true;
                     if (precisionSeen) {
-                        throw RubyExceptions.CreateArgumentError("precision given twice");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("precision given twice"));
                     }
                     precisionSeen = true;
                     if (_index < _format.Length && _format[_index] == '*') {
@@ -337,7 +346,7 @@ namespace IronRuby.Builtins {
                             // A precision that does not fit in a Fixnum is an error, not a silent
                             // wrap: "%.99999999999s" raises rather than truncating to garbage.
                             if (p > (Int32.MaxValue - 9) / 10) {
-                                throw RubyExceptions.CreateArgumentError("precision too big");
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("precision too big"));
                             }
                             p = p * 10 + (_format[_index++] - '0');
                         }
@@ -354,34 +363,34 @@ namespace IronRuby.Builtins {
                     if (end < _format.Length && _format[end] == '$') {
                         string digits = _format.Substring(_index, end - _index);
                         if (_opts.ArgIndex.HasValue) {
-                            throw RubyExceptions.CreateArgumentError("value given twice - {0}$", digits);
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("value given twice - {0}$", digits));
                         }
                         if (_useNamed) {
-                            throw RubyExceptions.CreateArgumentError("numbered({0}) after named", digits);
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("numbered({0}) after named", digits));
                         }
                         if (_useAbsolute.HasValue && !_useAbsolute.Value) {
-                            throw RubyExceptions.CreateArgumentError("numbered({0}) after unnumbered({1})", digits, _relativeIndex.ToString());
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("numbered({0}) after unnumbered({1})", digits, _relativeIndex.ToString()));
                         }
                         // numbered from here on: a "*" width in this directive may not be unnumbered
                         _useAbsolute = true;
                         int argIndex;
                         if (!Int32.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out argIndex)) {
-                            throw RubyExceptions.CreateArgumentError("width too big");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("width too big"));
                         }
                         _opts.ArgIndex = argIndex;
                         _index = end + 1;
                         argumentSeen = true;
                     } else {
                         if (widthSeen) {
-                            throw RubyExceptions.CreateArgumentError("width given twice");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("width given twice"));
                         }
                         if (precisionSeen) {
-                            throw RubyExceptions.CreateArgumentError("width after precision");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("width after precision"));
                         }
                         widthSeen = true;
                         int width;
                         if (!Int32.TryParse(_format.Substring(_index, end - _index), NumberStyles.None, CultureInfo.InvariantCulture, out width)) {
-                            throw RubyExceptions.CreateArgumentError("width too big");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("width too big"));
                         }
                         _opts.FieldWidth = width;
                         _index = end;
@@ -394,7 +403,7 @@ namespace IronRuby.Builtins {
                     char close = (c == '<') ? '>' : '}';
                     int end = _format.IndexOf(close, _index + 1);
                     if (end < 0) {
-                        throw RubyExceptions.CreateArgumentError("malformed name - unmatched parenthesis");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("malformed name - unmatched parenthesis"));
                     }
                     string spelled = _format.Substring(_index, end - _index + 1); // with its brackets, as MRI quotes it
                     if (_opts.Name != null) {
@@ -428,7 +437,7 @@ namespace IronRuby.Builtins {
 
             if (conversion == '%' && _opts.NameStyle != '{') {
                 if (flagSeen || numberSeen || argumentSeen) {
-                    throw RubyExceptions.CreateArgumentError("invalid format character - %");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid format character - %"));
                 }
                 _buf.Append('%');
                 return;
@@ -453,7 +462,7 @@ namespace IronRuby.Builtins {
                 if (end < _format.Length && _format[end] == '$') {
                     int result;
                     if (!Int32.TryParse(_format.Substring(_index, end - _index), NumberStyles.None, CultureInfo.InvariantCulture, out result)) {
-                        throw RubyExceptions.CreateArgumentError("{0} too big", what);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("{0} too big", what));
                     }
                     _index = end + 1;
                     return result;
@@ -497,18 +506,18 @@ namespace IronRuby.Builtins {
 
             if (_useNamed) {
                 if (absoluteIndex.HasValue) {
-                    throw RubyExceptions.CreateArgumentError("numbered({0}) after named", absoluteIndex.Value.ToString());
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("numbered({0}) after named", absoluteIndex.Value.ToString()));
                 }
-                throw RubyExceptions.CreateArgumentError("unnumbered({0}) mixed with named", (_relativeIndex + 1).ToString());
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unnumbered({0}) mixed with named", (_relativeIndex + 1).ToString()));
             }
 
             if (_useAbsolute.HasValue) {
                 // All arguments must use absolute or relative index. They can't be mixed
                 if (_useAbsolute.Value && !absoluteIndex.HasValue) {
-                    throw RubyExceptions.CreateArgumentError("unnumbered({0}) mixed with numbered", (_relativeIndex + 1).ToString());
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unnumbered({0}) mixed with numbered", (_relativeIndex + 1).ToString()));
                 } else if (!_useAbsolute.Value && absoluteIndex.HasValue) {
-                    throw RubyExceptions.CreateArgumentError("numbered({0}) after unnumbered({1})",
-                        absoluteIndex.Value.ToString(), _relativeIndex.ToString());
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("numbered({0}) after unnumbered({1})",
+                        absoluteIndex.Value.ToString(), _relativeIndex.ToString()));
                 }
             } else {
                 // First time through, set _useAbsolute based on our current value
@@ -520,7 +529,7 @@ namespace IronRuby.Builtins {
                 return _data[index];
             }
 
-            throw RubyExceptions.CreateArgumentError("too few arguments");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("too few arguments"));
         }
 
         // MRI raises the errors that quote a name from the format in the format's encoding.
@@ -539,7 +548,7 @@ namespace IronRuby.Builtins {
             _useNamed = true;
 
             if (_data.Count != 1 || !(_data[0] is IDictionary)) {
-                throw RubyExceptions.CreateArgumentError("one hash required");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("one hash required"));
             }
 
             object hash = _data[0];
@@ -631,7 +640,7 @@ namespace IronRuby.Builtins {
             object value = _opts.Value;
 
             if (value == null) {
-                throw RubyExceptions.CreateTypeError("can't convert nil into Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert nil into Integer"));
             }
 
             if (value is int) {
@@ -655,7 +664,7 @@ namespace IronRuby.Builtins {
             }
             if (str != null) {
                 if (!str.Encoding.IsAsciiIdentity) {
-                    throw RubyExceptions.CreateAsciiIncompatibleEncodingError(str.Encoding);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateAsciiIncompatibleEncodingError(str.Encoding));
                 }
                 object parsed = KernelOps.ParseInteger(str, 0);
                 return (parsed is BigInteger) ? (BigInteger)parsed : (parsed is long ? (BigInteger)(long)parsed : (BigInteger)(int)parsed);
@@ -1398,7 +1407,7 @@ namespace IronRuby.Builtins {
                     str = _siteStorage.TryConvertToStr(value);
                 } catch (InvalidOperationException e) {
                     // to_str exists but returned a non-String
-                    throw RubyExceptions.CreateTypeError(e, "can't convert {0} into String", _context.GetClassDisplayName(value));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(e, "can't convert {0} into String", _context.GetClassDisplayName(value)));
                 }
             }
 
@@ -1442,7 +1451,7 @@ namespace IronRuby.Builtins {
                 // MRI 4.0 says "no implicit conversion from nil to integer" here; ruby/spec pins
                 // this wording for every other engine (raise_consistent_error in
                 // core/kernel/shared/sprintf.rb), as it does for the conversion errors.
-                throw RubyExceptions.CreateTypeError("no implicit conversion of nil into Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of nil into Integer"));
             }
             if (value is BigInteger) {
                 throw IntegerOutOfIntRange((BigInteger)value);
@@ -1457,7 +1466,7 @@ namespace IronRuby.Builtins {
             if (value is double) {
                 double d = (double)value;
                 if (Double.IsNaN(d) || d >= 9223372036854775808.0 || d < -9223372036854775808.0) {
-                    throw RubyExceptions.CreateRangeError(String.Format("float {0} out of range of integer", FormatFloatG10(d)));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("float {0} out of range of integer", FormatFloatG10(d))));
                 }
                 long truncated = (long)d;
                 if (truncated < Int32.MinValue || truncated > Int32.MaxValue) {
@@ -1496,13 +1505,7 @@ namespace IronRuby.Builtins {
 
         // MRI's rb_out_of_range prints the float with "%-.10g".
         private static string/*!*/ FormatFloatG10(double d) {
-            if (Double.IsNaN(d)) {
-                return "NaN";
-            }
-            if (Double.IsInfinity(d)) {
-                return d > 0 ? "Inf" : "-Inf";
-            }
-            return d.ToString("0.#########e+00", System.Globalization.CultureInfo.InvariantCulture);
+            return RubyUtils.FormatFloatG10(d);
         }
 
         /// <summary>
@@ -1514,7 +1517,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         private string/*!*/ FormatCodepoint(int codepoint) {
             if (codepoint < 0) {
-                throw RubyExceptions.CreateArgumentError("invalid character");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid character"));
             }
 
             RubyEncoding encoding = _resultEncoding ?? _encoding;
@@ -1523,7 +1526,7 @@ namespace IronRuby.Builtins {
                 byte[] bytes = Integer.ToFormatBytes(encoding, (uint)codepoint, out known);
                 if (known) {
                     if (bytes == null) {
-                        throw RubyExceptions.CreateArgumentError("invalid character");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid character"));
                     }
                     if (codepoint < 0x80 && bytes.Length == 1) {
                         return ((char)codepoint).ToString();
@@ -1553,12 +1556,12 @@ namespace IronRuby.Builtins {
 
             // MRI: rb_enc_codelen fails for a code point the encoding has no character for
             if (codepoint > 0x10FFFF || (codepoint >= 0xD800 && codepoint <= 0xDFFF)) {
-                throw RubyExceptions.CreateArgumentError("invalid character");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid character"));
             }
             string text = Char.ConvertFromUtf32(codepoint);
 
             if (codepoint > 0x7F && !IsRepresentable(text)) {
-                throw RubyExceptions.CreateArgumentError("invalid character");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid character"));
             }
             return text;
         }
@@ -1623,7 +1626,7 @@ namespace IronRuby.Builtins {
                 return;
             }
 
-            throw RubyExceptions.CreateEncodingCompatibilityError(_resultEncoding ?? _encoding, encoding);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEncodingCompatibilityError(_resultEncoding ?? _encoding, encoding));
         }
 
         private static int CountCharacters(string/*!*/ str) {

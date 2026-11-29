@@ -305,6 +305,45 @@ class H
   def n_none; @a.n_none; end
 end
 
+# lexical lookups: a constant read (x_const, a light frame before IR_LIGHT_LEXICAL) against a class variable,
+# a `defined?' of a constant and a constant qualified by an expression (each kept a scope before it)
+class Lx
+  C = 1
+  @@cv = 1
+  def x_const; C; end
+  def x_cv; @@cv; end
+  def x_defc; defined?(C) ? 1 : 0; end
+  def x_qual; self.class::C; end
+end
+
+# keywords beside a rest (IR_LIGHT_KEYWORD_REST) and a hash passed on as keywords (IR_LIGHT_KEYWORD_SPLAT): kr_kw, the
+# same keyword without the rest, was a light frame before; the others kept a scope
+class Kr
+  def kw(a, k: 1) = a + k
+  def rest(*a, k: 1) = a.size + k
+  def inner(*a, **o) = a.size + o.size
+  def pass(*a, **o) = inner(*a, **o)
+  def plain_rest(*a) = a.size + 2
+  def lead_rest(x, *a, k: 1) = x + a.size + k
+  # gap 38: where a keyword call to a rest method spends
+  def v_hash_into_rest(*a) = a.size + 1
+  def v_unused(*a, k: 1) = 3
+  def v_kwrest(*a, **o) = a.size + o.size
+  def v_two(a, b) = a
+  # gap 38, the keyword prologue: the same method with a keyword, left out, required, **o, and two keywords
+  def p_opt(a, k: 1) = a
+  def p_req(a, k:) = a
+  def p_rest(a, **o) = a
+  def p_two(a, j: 1, k: 1) = a
+  def p_opt_only(k: 1) = k
+  def p_plain_opt(a, b = 1) = a
+  # an untaken raise in the body: does its presence cost?
+  def d_none(a) = a
+  def d_one(a); raise ArgumentError, "x" unless a; a; end
+  def d_two(a); raise ArgumentError, "x" unless a; raise ArgumentError, "y" unless a; a; end
+  def d_cond(a); b = a ? a : 0; b; end
+end
+
 def cpu
   File.read("/proc/thread-self/schedstat").to_i / 1e9
 rescue SystemCallError
@@ -451,3 +490,62 @@ t("n_optnil", N) { |n| i = 0; s = 0; while i < n; s += h.n_optnil; i += 1; end; 
 t("n_splat0", N) { |n| i = 0; s = 0; while i < n; s += h.n_splat0; i += 1; end; s }
 t("n_opt0", N) { |n| i = 0; s = 0; while i < n; s += h.n_opt0; i += 1; end; s }
 t("n_optnil0", N) { |n| i = 0; s = 0; while i < n; s += h.n_optnil0; i += 1; end; s }
+
+# lexical lookups
+lx = Lx.new
+t("x_const", N) { |n| i = 0; s = 0; while i < n; s += lx.x_const; i += 1; end; s }
+t("x_cv", N) { |n| i = 0; s = 0; while i < n; s += lx.x_cv; i += 1; end; s }
+t("x_defc", N) { |n| i = 0; s = 0; while i < n; s += lx.x_defc; i += 1; end; s }
+t("x_qual", N) { |n| i = 0; s = 0; while i < n; s += lx.x_qual; i += 1; end; s }
+
+# keywords beside a rest, and passed on
+kr = Kr.new
+kl = "ab"
+t("kr_kw", N) { |n| i = 0; s = 0; while i < n; s += kr.kw(i, k: 2); i += 1; end; s }
+t("kr_rest", N) { |n| i = 0; s = 0; while i < n; s += kr.rest(i, k: 2); i += 1; end; s }
+t("kr_pass", N) { |n| i = 0; s = 0; while i < n; s += kr.pass(i, k: 2); i += 1; end; s }
+t("kr_lines", N) { |n| i = 0; s = 0; while i < n; kl.each_line(chomp: true) { |l| s += l.size }; i += 1; end; s }
+# where a keyword call to a rest method spends (gap 38 of Util/perf/LEDGER.md): the same rest method with no keyword, a
+# positional Hash, a Hash literal and a keyword call; a keyword method that ignores its keyword; a method without a rest
+# given the same three, which are alike there
+t("kr_plain_rest", N) { |n| i = 0; s = 0; while i < n; s += kr.plain_rest(i); i += 1; end; s }
+t("kr_lead_rest", N) { |n| i = 0; s = 0; while i < n; s += kr.lead_rest(i, k: 2); i += 1; end; s }
+t("v_hash_into_rest", N) { |n| i = 0; s = 0; while i < n; s += kr.v_hash_into_rest(i, k: 2); i += 1; end; s }
+t("v_unused", N) { |n| i = 0; s = 0; while i < n; s += kr.v_unused(i, k: 2); i += 1; end; s }
+t("v_kwrest", N) { |n| i = 0; s = 0; while i < n; s += kr.v_kwrest(i, k: 2); i += 1; end; s }
+KH = {k: 2}
+t("v_prebuilt_hash", N) { |n| i = 0; s = 0; while i < n; s += kr.v_hash_into_rest(i, KH); i += 1; end; s }
+t("v_two_positionals", N) { |n| i = 0; s = 0; while i < n; s += kr.v_hash_into_rest(i, 2); i += 1; end; s }
+t("v_hash_literal_arg", N) { |n| i = 0; s = 0; while i < n; s += kr.v_hash_into_rest(i, {k: 2}); i += 1; end; s }
+t("v_two_kw", N) { |n| i = 0; s = 0; while i < n; s += kr.v_two(i, k: 2); i += 1; end; s }
+t("v_two_lit", N) { |n| i = 0; s = 0; while i < n; s += kr.v_two(i, {k: 2}); i += 1; end; s }
+t("v_two_pos", N) { |n| i = 0; s = 0; while i < n; s += kr.v_two(i, 2); i += 1; end; s }
+t("p_opt", N) { |n| i = 0; s = 0; while i < n; s += kr.p_opt(i, k: 2); i += 1; end; s }
+t("p_opt_omitted", N) { |n| i = 0; s = 0; while i < n; s += kr.p_opt(i); i += 1; end; s }
+t("p_req", N) { |n| i = 0; s = 0; while i < n; s += kr.p_req(i, k: 2); i += 1; end; s }
+t("p_rest", N) { |n| i = 0; s = 0; while i < n; s += kr.p_rest(i, k: 2); i += 1; end; s }
+t("p_two", N) { |n| i = 0; s = 0; while i < n; s += kr.p_two(i, k: 2); i += 1; end; s }
+t("p_opt_only", N) { |n| i = 0; s = 0; while i < n; s += kr.p_opt_only(k: i); i += 1; end; s }
+t("p_plain_opt", N) { |n| i = 0; s = 0; while i < n; s += kr.p_plain_opt(i); i += 1; end; s }
+t("d_none", N) { |n| i = 0; s = 0; while i < n; s += kr.d_none(i); i += 1; end; s }
+t("d_one", N) { |n| i = 0; s = 0; while i < n; s += kr.d_one(i); i += 1; end; s }
+t("d_two", N) { |n| i = 0; s = 0; while i < n; s += kr.d_two(i); i += 1; end; s }
+t("d_cond", N) { |n| i = 0; s = 0; while i < n; s += kr.d_cond(i); i += 1; end; s }
+# `o.x += 1' (a MemberAssignmentExpression, IR_LIGHT_MEMBER_OPASSIGN) against the same written out as `o.x = o.x + 1',
+# which a light frame already takes; `||=' on an attribute against its written-out form; and a method that does only that
+class MOp
+  attr_accessor :x, :y
+  def initialize = (@x = 0; @y = nil)
+  def opa(o) = (o.x += 1)
+  def opa_out(o) = (o.x = o.x + 1)
+  def ora(o, v) = (o.y ||= v)
+  def ora_out(o, v) = (o.y || (o.y = v))
+  def self_opa = (self.x += 1)
+end
+mo = MOp.new
+mt = MOp.new
+t("m_opassign", N) { |n| i = 0; while i < n; mo.opa(mt); i += 1; end; mt.x }
+t("m_opassign_out", N) { |n| i = 0; while i < n; mo.opa_out(mt); i += 1; end; mt.x }
+t("m_orassign", N) { |n| i = 0; s = 0; while i < n; s += mo.ora(mt, i); i += 1; end; s }
+t("m_orassign_out", N) { |n| i = 0; s = 0; while i < n; s += mo.ora_out(mt, i); i += 1; end; s }
+t("m_self_opassign", N) { |n| i = 0; while i < n; mo.self_opa; i += 1; end; mo.x }

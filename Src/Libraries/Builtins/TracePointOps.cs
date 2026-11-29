@@ -45,7 +45,7 @@ namespace IronRuby.Builtins {
 
             TraceEvents mask = ParseEvents(respondTo, toSym, events);
             if (handler == null) {
-                throw RubyExceptions.CreateArgumentError("must be called with a block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("must be called with a block"));
             }
             return new TracePoint(self.Context, mask, handler.Proc);
         }
@@ -76,13 +76,13 @@ namespace IronRuby.Builtins {
             object symbol = e;
             if (!(symbol is RubySymbol) && !(symbol is MutableString)) {
                 if (!Protocols.RespondTo(respondTo, e, "to_sym")) {
-                    throw RubyExceptions.CreateImplicitConversionError(context.GetClassDisplayName(e), "Symbol");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError(context.GetClassDisplayName(e), "Symbol"));
                 }
                 var site = toSym.GetCallSite("to_sym");
                 symbol = site.Target(site, e);
                 if (!(symbol is RubySymbol)) {
-                    throw RubyExceptions.CreateTypeError("can't convert {0} to Symbol ({0}#to_sym gives {1})",
-                        context.GetClassDisplayName(e), context.GetClassDisplayName(symbol));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to Symbol ({0}#to_sym gives {1})",
+                        context.GetClassDisplayName(e), context.GetClassDisplayName(symbol)));
                 }
             }
 
@@ -96,7 +96,7 @@ namespace IronRuby.Builtins {
                 case "a_call": return TraceEvents.Call | TraceEvents.BCall | TraceEvents.CCall;
                 case "a_return": return TraceEvents.Return | TraceEvents.BReturn | TraceEvents.CReturn;
             }
-            throw RubyExceptions.CreateArgumentError("unknown event: {0}", name);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown event: {0}", name));
         }
 
         #endregion
@@ -113,7 +113,7 @@ namespace IronRuby.Builtins {
         public static object AllowReentry([NotNull]BlockParam/*!*/ block, RubyClass/*!*/ self) {
             TraceEventInfo current = TracePoint.CurrentEvent;
             if (current == null) {
-                throw RubyExceptions.CreateRuntimeError("No need to allow reentrance.");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("No need to allow reentrance."));
             }
 
             TracePoint.CurrentEvent = null;
@@ -144,7 +144,7 @@ namespace IronRuby.Builtins {
                         case "target_line": targetLine = entry.Value; break;
                         case "target_thread": targetThread = entry.Value; defaultThread = false; break;
                         default:
-                            throw RubyExceptions.CreateArgumentError("unknown keyword: {0}", self.Context.Inspect(entry.Key));
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword: {0}", self.Context.Inspect(entry.Key)));
                     }
                 }
             }
@@ -159,19 +159,19 @@ namespace IronRuby.Builtins {
             if (targetThread != null) {
                 var thread = targetThread as Thread;
                 if (thread == null) {
-                    throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected VM/thread)", self.Context.GetClassDisplayName(targetThread));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected VM/thread)", self.Context.GetClassDisplayName(targetThread)));
                 }
                 if (self.TargetThread != null && self.TargetThread != thread) {
-                    throw RubyExceptions.CreateArgumentError("can not override target_thread filter");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can not override target_thread filter"));
                 }
             }
 
             if (target == null) {
                 if (targetLine != null) {
-                    throw RubyExceptions.CreateArgumentError("only target_line is specified");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("only target_line is specified"));
                 }
                 if (self.HasTarget) {
-                    throw RubyExceptions.CreateArgumentError("can't nest-enable a targeting TracePoint");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can't nest-enable a targeting TracePoint"));
                 }
                 self.TargetThread = (Thread)targetThread;
                 self.Enable();
@@ -218,17 +218,17 @@ namespace IronRuby.Builtins {
 
             var rubyMethod = method as RubyMethodInfo;
             if (rubyMethod == null && proc == null) {
-                throw RubyExceptions.CreateArgumentError("specified target is not supported");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("specified target is not supported"));
             }
 
             if (self.IsEnabled) {
-                throw RubyExceptions.CreateArgumentError("can't nest-enable a targeting TracePoint");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can't nest-enable a targeting TracePoint"));
             }
 
             int line = 0;
             if (targetLine != null) {
                 if ((self.Events & TraceEvents.Line) == 0) {
-                    throw RubyExceptions.CreateArgumentError("target_line is specified, but line event is not specified");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("target_line is specified, but line event is not specified"));
                 }
                 line = Protocols.CastToFixnum(fixnumCast, targetLine);
             }
@@ -250,7 +250,7 @@ namespace IronRuby.Builtins {
             }
 
             if ((self.Events & possible) == 0 || targetLine != null && (line < firstLine || line > lastLine)) {
-                throw RubyExceptions.CreateArgumentError("can not enable any hooks");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can not enable any hooks"));
             }
 
             return (rubyMethod != null)
@@ -267,7 +267,7 @@ namespace IronRuby.Builtins {
             }
 
             if (self.HasTarget) {
-                throw RubyExceptions.CreateArgumentError("can't disable a targeting TracePoint in a block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can't disable a targeting TracePoint in a block"));
             }
 
             Thread targetThread = self.TargetThread;
@@ -296,7 +296,7 @@ namespace IronRuby.Builtins {
         private static TraceEventInfo/*!*/ GetEvent(TracePoint/*!*/ self) {
             TraceEventInfo info = TracePoint.CurrentEvent;
             if (info == null) {
-                throw RubyExceptions.CreateRuntimeError("access from outside");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("access from outside"));
             }
             return info;
         }
@@ -304,7 +304,7 @@ namespace IronRuby.Builtins {
         private static TraceEventInfo/*!*/ GetEvent(TracePoint/*!*/ self, TraceEvents supported) {
             TraceEventInfo info = GetEvent(self);
             if ((info.Event & supported) == 0) {
-                throw RubyExceptions.CreateRuntimeError("not supported by this event");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("not supported by this event"));
             }
             return info;
         }
@@ -409,7 +409,7 @@ namespace IronRuby.Builtins {
         public static MutableString/*!*/ Inspect(TracePoint/*!*/ self) {
             TraceEventInfo info = TracePoint.CurrentEvent;
             if (info == null) {
-                return MutableString.CreateAscii(self.IsEnabled ? "#<TracePoint:enabled>" : "#<TracePoint:disabled>");
+                return MutableString.Create(self.IsEnabled ? "#<TracePoint:enabled>" : "#<TracePoint:disabled>", RubyEncoding.Binary);
             }
 
             var context = self.Context;
@@ -420,7 +420,7 @@ namespace IronRuby.Builtins {
                 case TraceEvents.ThreadBegin:
                 case TraceEvents.ThreadEnd:
                     result.Append(' ').Append(context.Inspect(info.Self));
-                    return result.Append('>');
+                    return RubyUtils.BinaryIfAscii(result.Append('>'));
 
                 case TraceEvents.Call:
                 case TraceEvents.CCall:
@@ -439,7 +439,7 @@ namespace IronRuby.Builtins {
                     result.Append(" in '").Append(info.MethodName).Append('\'');
                 }
             }
-            return result.Append('>');
+            return RubyUtils.BinaryIfAscii(result.Append('>'));
         }
 
         #endregion

@@ -139,9 +139,10 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("unbind")]
         public static UnboundMethod/*!*/ Unbind(RubyMethod/*!*/ self) {
+            // a Method made of a `public :m' entry unbinds to the inherited body, owner and all, as MRI's does
             return new UnboundMethod(
                 self.IsMethodMissing ? self.MethodMissingOwner : self.GetTargetClass(),
-                self.Name, self.Info, self.IsMethodMissing
+                self.Name, self.Info.ForwardedBody ?? self.Info, self.IsMethodMissing
             );
         }
 
@@ -158,7 +159,7 @@ namespace IronRuby.Builtins {
         internal static RubyMemberInfo/*!*/ SelectOverload(RubyContext/*!*/ context, RubyMemberInfo/*!*/ info, string/*!*/ name, object[]/*!*/ typeArgs) {
             RubyMemberInfo result = info.TrySelectOverload(Protocols.ToTypes(context, typeArgs));
             if (result == null) {
-                throw RubyExceptions.CreateArgumentError("no overload of '{0}' matches given parameter types", name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no overload of '{0}' matches given parameter types", name));
             }
             return result;
         }
@@ -170,7 +171,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("overloads")]
         public static RubyMethod/*!*/ SelectOverload_old(RubyContext/*!*/ context, RubyMethod/*!*/ self, [NotNullItems]params object/*!*/[]/*!*/ parameterTypes) {
-            throw RubyExceptions.CreateNameError("Method#overloads is an obsolete name, use Method#overload.");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("Method#overloads is an obsolete name, use Method#overload."));
         }
 
         [RubyMethod("overload")]
@@ -185,7 +186,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("source_location")]
         public static RubyArray GetSourceLocation(RubyMethod/*!*/ self) {
-            return self.IsMethodMissing ? null : UnboundMethod.GetSourceLocation(self.Info);
+            return self.IsMethodMissing ? null : UnboundMethod.GetSourceLocation(self.Info, self.Name);
         }
 
         [RubyMethod("parameters")]

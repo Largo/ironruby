@@ -66,7 +66,7 @@ namespace IronRuby.Builtins {
             }
             set {
                 if (value < 0) {
-                    throw RubyExceptions.CreateIOError("Invalid argument");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("Invalid argument"));
                 }
                 _position = (int)value;
             }

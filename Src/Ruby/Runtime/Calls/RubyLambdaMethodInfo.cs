@@ -15,6 +15,7 @@
 
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Reflection;
 using Microsoft.Scripting.Utils;
@@ -110,6 +111,54 @@ namespace IronRuby.Runtime.Calls {
             get { return _lambda; }
         }
 
+        // The copies of the lambda for calls by other names (GetLambdaFor), made at the first rule built for each.
+        private Dictionary<string, Proc> _aliasLambdas;
+
+        /// <summary>
+        /// The lambda a call of this method by <paramref name="name"/> runs: a copy of <see cref="Lambda"/> whose
+        /// CalleeName is the name, so that __callee__ answers it; the same method, for super and __method__.
+        /// </summary>
+        internal Proc/*!*/ GetLambdaFor(string/*!*/ name) {
+            var lambdas = Volatile.Read(ref _aliasLambdas);
+            if (lambdas == null) {
+                lambdas = Interlocked.CompareExchange(ref _aliasLambdas, new Dictionary<string, Proc>(), null) ?? _aliasLambdas;
+            }
+            lock (lambdas) {
+                Proc result;
+                if (!lambdas.TryGetValue(name, out result)) {
+                    result = _lambda.ToLambda(this);
+                    result.CalleeName = name;
+                    lambdas[name] = result;
+                }
+                return result;
+            }
+        }
+
+        // -X:JIT: what the method JIT made of the block (JitBlockMethod), at the first call a rule was built for;
+        // NoJit when it took nothing. Each copy (alias, visibility) has its own, as each def copy shares its body's.
+        private sealed class JitHolder {
+            internal Delegate Trampoline;
+            internal IronRuby.Compiler.Ast.MethodDefinition Ast;
+        }
+        private static readonly JitHolder NoJit = new JitHolder();
+        private JitHolder _jit;
+
+        private JitHolder/*!*/ GetJit() {
+            var jit = Volatile.Read(ref _jit);
+            if (jit == null) {
+                IronRuby.Compiler.Ast.MethodDefinition ast = null;
+                var trampoline = IronRuby.Runtime.Jit.JitBlockMethod.Enabled ? IronRuby.Runtime.Jit.JitBlockMethod.TryWrap(this, out ast) : null;
+                jit = (trampoline != null) ? new JitHolder { Trampoline = trampoline, Ast = ast } : NoJit;
+                jit = Interlocked.CompareExchange(ref _jit, jit, null) ?? jit;
+            }
+            return jit;
+        }
+
+        /// <summary>The def the method JIT took the block as, once a call made it (JitStub.SelfCallResolvesHere).</summary>
+        internal IronRuby.Compiler.Ast.MethodDefinition JitAst {
+            get { var jit = Volatile.Read(ref _jit); return jit != null ? jit.Ast : null; }
+        }
+
         internal int Id {
             get { return _id; }
         }
@@ -119,11 +168,22 @@ namespace IronRuby.Runtime.Calls {
                 return true;
             }
             var info = other as RubyLambdaMethodInfo;
-            return info != null && info._bodyId == _bodyId;
+            return info != null && (info._bodyId == _bodyId || SameProc(info._block, _block));
+        }
+
+        // Two methods made by define_method from the same Proc - or a copy of it, or its lambda - are the same method
+        // in MRI (rb_method_definition_eq compares the procs with Proc#==): the same block literal over the same scope
+        // (ProcOps.Equal). One literal run in two scopes (`[1, 2].each { |i| define_method(:"m#{i}") { } }') makes two.
+        private static bool SameProc(Proc/*!*/ a, Proc/*!*/ b) {
+            if (a.SymbolName != null || b.SymbolName != null) {
+                return a.SymbolName == b.SymbolName;
+            }
+            return a.Dispatcher == b.Dispatcher && a.LocalScope == b.LocalScope;
         }
 
         public override int GetEquivalenceHashCode() {
-            return _bodyId;
+            // as ProcOps.GetHash: what SameProc compares
+            return (_block.SymbolName != null) ? _block.SymbolName.GetHashCode() : _block.Dispatcher.GetHashCode() ^ _block.LocalScope.GetHashCode();
         }
 
         public string/*!*/ DefinitionName {
@@ -179,6 +239,47 @@ namespace IronRuby.Runtime.Calls {
                 }
             }
 
+            // A call by another name than the method's own (an alias) runs a copy of the lambda that knows that name, for
+            // __callee__ (CRuby: the alias's name, as for a def), and not through the method JIT's stub.
+            bool aliasCall = name != _definitionName;
+
+            // -X:JIT: plain arguments, as many as the block takes, go to the stub of the method JIT, whose generic body is
+            // the call below (JitBlockMethod). An omitted optional argument is passed as the default sentinel, as to a def's.
+            // The value of an assignment call (o.x = v, o[k] = v) is its last argument, as the rule passes it (Methods.Yield).
+            if (!aliasCall && !args.Signature.HasBlock && !args.Signature.HasSplattedArgument) {
+                var jit = GetJit();
+                if (jit.Trampoline != null) {
+                    var simple = args.GetSimpleArgumentExpressions();
+                    var rhs = args.Signature.HasRhsArgument ? args.GetRhsArgumentExpression() : null;
+                    int jitArity = jit.Ast.Parameters.Mandatory.Length + jit.Ast.Parameters.Optional.Length;
+                    if (simple.Count + (rhs != null ? 1 : 0) <= jitArity) {
+                        var jitArgs = new Ast[2 + jitArity];
+                        jitArgs[0] = AstUtils.Box(args.TargetExpression);
+                        jitArgs[1] = IronRuby.Compiler.Ast.AstFactory.NullOfProc;
+                        int k = 0;
+                        foreach (var arg in simple) {
+                            jitArgs[2 + k] = AstUtils.Box(arg);
+                            k++;
+                        }
+                        // the block declares no keywords: a hash passed as keywords is a positional argument it may keep (as
+                        // BlockDispatcher.Positional unmarks it)
+                        if (k > 0) {
+                            jitArgs[1 + k] = Methods.ClearKeywordArguments.OpCall(jitArgs[1 + k]);
+                        }
+                        if (rhs != null) {
+                            jitArgs[2 + k] = AstUtils.Box(rhs);
+                            k++;
+                        }
+                        for (; k < jitArity; k++) {
+                            jitArgs[2 + k] = Ast.Field(null, typeof(RubyOps).GetField("DefaultArgument"));
+                        }
+                        metaBuilder.Result = IronRuby.Runtime.Jit.JitStub.CallCurrent(jit.Trampoline, jitArgs);
+                        AddRactorCheck(metaBuilder, args);
+                        return;
+                    }
+                }
+            }
+
             if (args.Signature.HasBlock) {
                 // The call is the flow-control frame of a literal block given to it, as a def method's is (its
                 // RubyMethodScope): a break from the block, wherever the body passes it on to, ends this call.
@@ -187,11 +288,15 @@ namespace IronRuby.Runtime.Calls {
 
             Proc.BuildCall(
                 metaBuilder,
-                AstUtils.Constant(_lambda),            // proc object
+                AstUtils.Constant(aliasCall ? GetLambdaFor(name) : _lambda),  // proc object
                 args.TargetExpression,                 // self
                 args
             );
 
+            AddRactorCheck(metaBuilder, args);
+        }
+
+        private void AddRactorCheck(MetaObjectBuilder/*!*/ metaBuilder, CallArguments/*!*/ args) {
             // once there are Ractors, a block that is not shareable runs only in the Ractor that defined the method
             metaBuilder.AddInitialization(Ast.IfThen(
                 Ast.Property(AstUtils.Constant(args.RubyContext), typeof(RubyContext).GetProperty("RactorsStarted")),

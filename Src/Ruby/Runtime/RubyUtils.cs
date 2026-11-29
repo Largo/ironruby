@@ -39,6 +39,29 @@ namespace IronRuby.Runtime {
     using EvalEntryPointDelegate = Func<RubyScope, object, RubyModule, Proc, object>;
 
     public static class RubyUtils {
+        /// <summary>
+        /// A Float as C's "%-.10g" prints it, which MRI's rb_out_of_long and friends use in "float %s out of range of
+        /// integer": "Inf", "-Inf", "NaN", "3000000000", "9.223372037e+18", "1e+30".
+        /// </summary>
+        public static string/*!*/ FormatFloatG10(double d) {
+            if (Double.IsNaN(d)) {
+                return "NaN";
+            }
+            if (Double.IsInfinity(d)) {
+                return d > 0 ? "Inf" : "-Inf";
+            }
+            if (d == 0) {
+                return (1 / d < 0) ? "-0" : "0";
+            }
+            // the decimal exponent of d rounded to 10 significant digits decides between %e and %f, as in C
+            string e = d.ToString("E9", System.Globalization.CultureInfo.InvariantCulture);
+            int exponent = Int32.Parse(e.Substring(e.IndexOf('E') + 1), System.Globalization.CultureInfo.InvariantCulture);
+            if (exponent < -4 || exponent >= 10) {
+                return d.ToString("0.#########e+00", System.Globalization.CultureInfo.InvariantCulture);
+            }
+            return d.ToString("0." + new string('#', Math.Max(0, 9 - exponent)), System.Globalization.CultureInfo.InvariantCulture);
+        }
+
         #region Threads
 
         /// <summary>
@@ -186,7 +209,7 @@ namespace IronRuby.Runtime {
 
         public static void RequireDefinableSingleton(object obj) {
             if (!CanDefineSingletonMethod(obj)) {
-                throw RubyExceptions.CreateTypeError("can't define singleton");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't define singleton"));
             }
         }
 
@@ -236,10 +259,10 @@ namespace IronRuby.Runtime {
 
             var list = names as IList<object>;
             if (list == null) {
-                throw RubyExceptions.CreateTypeError(String.Format(
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format(
                     "Expected #instance_variables_to_inspect to return an Array or nil, but it returned {0}",
                     context.GetClassDisplayName(names)
-                ));
+                )));
             }
 
             var wanted = new List<string>(list.Count);
@@ -261,9 +284,10 @@ namespace IronRuby.Runtime {
 
             var context = tosConversion.Context;
             using (IDisposable handle = RubyUtils.InfiniteInspectTracker.TrackObject(obj)) {
-                MutableString str = MutableString.CreateMutable(context.GetIdentifierEncoding());
+                string className = context.GetClassDisplayName(obj);
+                MutableString str = CreateObjectDescription(context, className);
                 str.Append("#<");
-                str.Append(context.GetClassDisplayName(obj));
+                str.Append(className);
 
                 // Ruby prints 2*object_id for objects
                 str.Append(':');
@@ -285,15 +309,18 @@ namespace IronRuby.Runtime {
                         } else {
                             str.Append(", ");
                         }
-                        // TODO (encoding):
-                        str.Append(var.Key);
+                        if (var.Key.IsAscii()) {
+                            str.Append(var.Key);
+                        } else {
+                            AppendToObjectDescription(str, MutableString.Create(var.Key, context.GetIdentifierEncoding()));
+                        }
                         str.Append('=');
 
                         var inspectSite = inspectStorage.GetCallSite("inspect");
                         object inspectedValue = inspectSite.Target(inspectSite, var.Value);
 
                         var tosSite = tosConversion.GetSite(ConvertToSAction.Make(context));
-                        str.Append(tosSite.Target(tosSite, inspectedValue));
+                        AppendToObjectDescription(str, tosSite.Target(tosSite, inspectedValue));
                     }
                 }
                 str.Append(">");
@@ -302,8 +329,43 @@ namespace IronRuby.Runtime {
             }
         }
 
+        /// <summary>
+        /// MRI's default descriptions (rb_any_to_s, rb_obj_inspect, and the "#&lt;Foo:0x...&gt;" of most
+        /// core #inspect methods) are BINARY strings: Object.new.to_s.encoding is ASCII-8BIT. Only a
+        /// class name that is not ASCII gives the result its own encoding, as rb_sprintf's PRIsVALUE does.
+        /// </summary>
+        public static MutableString/*!*/ CreateObjectDescription(RubyContext/*!*/ context, string/*!*/ className) {
+            return MutableString.CreateMutable(className.IsAscii() ? RubyEncoding.Binary : context.GetIdentifierEncoding());
+        }
+
+        /// <summary>
+        /// Appends a part of an object's description the way rb_obj_inspect does: a part that is not ASCII
+        /// takes an ASCII-only description over to its encoding ("#&lt;Foo @s=\"é\"&gt;" is UTF-8), and one
+        /// that would be incompatible with what the description already holds is added as bytes, leaving
+        /// it BINARY, where String#&lt;&lt; would raise Encoding::CompatibilityError.
+        /// </summary>
+        public static void AppendToObjectDescription(MutableString/*!*/ str, MutableString/*!*/ part) {
+            if (str.Encoding == RubyEncoding.Binary && !part.IsAscii() && !str.IsAscii()) {
+                str.Append(part.ToByteArray());
+            } else {
+                str.Append(part);
+            }
+        }
+
+        /// <summary>
+        /// A description MRI builds with rb_sprintf or rb_str_buf_new - IO, File, Dir, MatchData, Exception#inspect - is BINARY
+        /// while all of it is ASCII; a part that is not (a path, a message, a matched string) gives it that part's encoding,
+        /// which <paramref name="description"/> already has then.
+        /// </summary>
+        public static MutableString/*!*/ BinaryIfAscii(MutableString/*!*/ description) {
+            if (description.IsAscii()) {
+                description.ForceEncoding(RubyEncoding.Binary);
+            }
+            return description;
+        }
+
         public static MutableString/*!*/ FormatObjectPrefix(RubyContext/*!*/ context, string/*!*/ className, long objectId) {
-            MutableString str = MutableString.CreateMutable(context.GetIdentifierEncoding());
+            MutableString str = CreateObjectDescription(context, className);
             str.Append("#<");
             str.Append(className);
 
@@ -734,13 +796,13 @@ namespace IronRuby.Runtime {
 
         public static void CheckConstantName(string name) {
             if (!Tokenizer.IsConstantName(name)) {
-                throw RubyExceptions.CreateNameError(String.Format("wrong constant name {0}", name));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("wrong constant name {0}", name)));
             }
         }
 
         public static void CheckClassVariableName(string name) {
             if (!Tokenizer.IsClassVariableName(name)) {
-                throw RubyExceptions.CreateNameError(String.Format("'{0}' is not allowed as a class variable name", name));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("'{0}' is not allowed as a class variable name", name)));
             }
         }
 
@@ -797,7 +859,7 @@ namespace IronRuby.Runtime {
 
         public static void CheckInstanceVariableName(string name) {
             if (!Tokenizer.IsInstanceVariableName(name)) {
-                throw RubyExceptions.CreateNameError(String.Format("'{0}' is not allowed as an instance variable name", name));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("'{0}' is not allowed as an instance variable name", name)));
             }
         }
 
@@ -1216,11 +1278,11 @@ namespace IronRuby.Runtime {
         public static void RequireMixins(RubyModule/*!*/ target, params RubyModule[]/*!*/ modules) {
             foreach (RubyModule module in modules) {
                 if (module == null) {
-                    throw RubyExceptions.CreateTypeError("wrong argument type nil (expected Module)");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type nil (expected Module)"));
                 }
 
                 if (module.IsClass) {
-                    throw RubyExceptions.CreateTypeError("wrong argument type Class (expected Module)");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type Class (expected Module)"));
                 }
 
                 // including a module that already has the target among its ancestors would make a cycle
@@ -1230,13 +1292,13 @@ namespace IronRuby.Runtime {
                     cyclic = module == target || module.HasAncestorNoLock(target);
                 }
                 if (cyclic) {
-                    throw RubyExceptions.CreateArgumentError("cyclic include detected");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("cyclic include detected"));
                 }
 
                 if (module.Context != target.Context) {
-                    throw RubyExceptions.CreateTypeError(String.Format("cannot mix a foreign module '{0}' into '{1}' (runtime mismatch)",
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("cannot mix a foreign module '{0}' into '{1}' (runtime mismatch)",
                         module.GetName(target.Context), target.GetName(module.Context)
-                    ));
+                    )));
                 }
             }
         }
@@ -1244,11 +1306,11 @@ namespace IronRuby.Runtime {
         public static void RequirePrepends(RubyModule/*!*/ target, params RubyModule[]/*!*/ modules) {
             foreach (RubyModule module in modules) {
                 if (module == null) {
-                    throw RubyExceptions.CreateTypeError("wrong argument type nil (expected Module)");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type nil (expected Module)"));
                 }
 
                 if (module.IsClass) {
-                    throw RubyExceptions.CreateTypeError("wrong argument type Class (expected Module)");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type Class (expected Module)"));
                 }
 
                 // the monitor is reentrant, so this is safe whether or not the caller already holds the lock:
@@ -1257,13 +1319,13 @@ namespace IronRuby.Runtime {
                     cyclic = module == target || module.HasAncestorNoLock(target);
                 }
                 if (cyclic) {
-                    throw RubyExceptions.CreateArgumentError("cyclic prepend detected");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("cyclic prepend detected"));
                 }
 
                 if (module.Context != target.Context) {
-                    throw RubyExceptions.CreateTypeError(String.Format("cannot mix a foreign module '{0}' into '{1}' (runtime mismatch)",
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("cannot mix a foreign module '{0}' into '{1}' (runtime mismatch)",
                         module.GetName(target.Context), target.GetName(module.Context)
-                    ));
+                    )));
                 }
             }
         }
@@ -1381,14 +1443,15 @@ namespace IronRuby.Runtime {
             MutableString str = key as MutableString;
             Hash hash = obj as Hash;
             // an identity hash stores the string object it was given, it must not copy it;
-            // neither is there a reason to copy an already frozen string
-            if (str != null && !str.IsFrozen && (hash == null || !hash.ComparesByIdentity)) {
+            // neither is there a reason to copy an already frozen string. Nor an instance of a
+            // subclass of String: MRI copies only a key whose class is String (RHASH_STRING_KEY_P),
+            // and stores any other as it is, unfrozen.
+            if (str != null && !str.IsFrozen && str.GetType() == typeof(MutableString) && (hash == null || !hash.ComparesByIdentity)) {
                 // MRI's rb_hash_key_str gives a bare String key's copy from the fstring table,
                 // and so refuses it a singleton class; the copy of any other is merely frozen.
                 // It is not put in the table here (which is never swept, MRI's is), only marked.
                 var copy = str.Duplicate(context, false, str.Clone());
-                key = (str.GetType() == typeof(MutableString) && !context.HasInstanceVariables(str))
-                    ? copy.FreezeInterned() : copy.Freeze();
+                key = !context.HasInstanceVariables(str) ? copy.FreezeInterned() : copy.Freeze();
             } else {
                 key = CustomStringDictionary.NullToObj(key);
             }
@@ -1555,6 +1618,12 @@ namespace IronRuby.Runtime {
             RubyModule lexicalConstantModule, MutableString file, int line) {
             Assert.NotNull(code, targetScope);
 
+            // MRI's parser reads only an ASCII-compatible source (must_be_ascii_compatible): code in
+            // UTF-16 or UTF-32 is refused rather than parsed as the bytes it happens to be.
+            if (!code.Encoding.IsAsciiIdentity) {
+                throw RubyExceptions.CreateArgumentError("invalid source encoding");
+            }
+
             // the code can make a Proc, Binding or method over the scope (a block scope is then not reused)
             targetScope.MarkCaptured();
 
@@ -1571,6 +1640,10 @@ namespace IronRuby.Runtime {
             // MRI's parser_prepare does (eval "\xEF\xBB\xBF..." from a binary or US-ASCII file).
             options.EvalSourceEncoding = StartsWithUtf8Bom(code) ? RubyEncoding.UTF8 : code.Encoding;
             string path = file != null ? file.ConvertToString() : DefaultEvalFileName(context);
+            if (file != null) {
+                // __FILE__ and the frames of the code are in the encoding the name was given in, as MRI keeps the string
+                context.SetSourcePathEncoding(path, file.Encoding);
+            }
             string sourcePath = (line <= 0) ? EncodeEvalLineOffset(path, line - 1) : path;
             byte[] bytes = code.ToByteArray();
 
@@ -1578,23 +1651,51 @@ namespace IronRuby.Runtime {
             // last eval in the same place (EvalCodeCache): an ERB template evaluated at every #result.
             EvalCodeCache.Key cacheKey = null;
             EvalEntryPointDelegate compiled = null;
-            if (module == null && bytes.Length <= EvalCodeCache.MaxCodeLength && options.TopLevelParameterSignature == null &&
+            string precompiledKey = null;
+            string[] moduleNames = null;
+            int verbosity = 0;
+            string evalModule = null;
+            if (bytes.Length <= EvalCodeCache.MaxCodeLength && options.TopLevelParameterSignature == null &&
                 options.IsolatedLocalNames == null && context.Coverage == null) {
 
                 object verbose = context.Verbose;
-                cacheKey = new EvalCodeCache.Key(bytes, code.Encoding, sourcePath, line,
-                    verbose == null ? 0 : (RubyOps.IsTrue(verbose) ? 2 : 1), methodScope != null,
-                    options.EvalFrameBaseLabel, options.EvalFrameBlockLevels, options.TopLevelMethodName, options.TopLevelParameterNames,
-                    options.TopLevelHasUnsplatParameter, options.LocalNames, EvalCodeCache.ConstantModules(targetScope));
-                var cache = context.EvalCodeCache;
-                if (cache != null) {
-                    compiled = (EvalEntryPointDelegate)cache.TryGet(cacheKey);
+                verbosity = verbose == null ? 0 : (RubyOps.IsTrue(verbose) ? 2 : 1);
+                object[] constantModules = EvalCodeCache.ConstantModules(targetScope);
+                if (module == null) {
+                    cacheKey = new EvalCodeCache.Key(bytes, code.Encoding, sourcePath, line,
+                        verbosity, methodScope != null,
+                        options.EvalFrameBaseLabel, options.EvalFrameBlockLevels, options.TopLevelMethodName, options.TopLevelParameterNames,
+                        options.TopLevelHasUnsplatParameter, options.LocalNames, constantModules);
+                    var cache = context.EvalCodeCache;
+                    if (cache != null) {
+                        compiled = (EvalEntryPointDelegate)cache.TryGet(cacheKey);
+                    }
+                    options.CheckEvalCodeShareable = true;
                 }
-                options.CheckEvalCodeShareable = true;
+
+                // The startup library's code of this text in this context, if it has it and no eval has run it yet
+                // (IronRuby.Runtime.Precompiled.PrecompiledCode.TryClaimEval), or a record of the eval for the library (IR_EVAL_RECORD).
+                // A module_eval is one too when its module has a name, which the frame labels of its defs are compiled with
+                // (FileUtils::Verbose's 30-odd `module_eval <<-EOS def #{name}...'): not an instance_eval, whose module is a
+                // singleton class, nor a module_eval of an anonymous module.
+                if (compiled == null && (IronRuby.Runtime.Precompiled.PrecompiledCode.HasEvals || IronRuby.Runtime.Precompiled.PrecompiledCode.EvalRecordPath != null) &&
+                    (module == null || !module.IsSingletonClass && (evalModule = module.GetName(context)) != null)) {
+                    moduleNames = IronRuby.Runtime.Precompiled.PrecompiledCode.ModuleNames(context, constantModules);
+                    precompiledKey = IronRuby.Runtime.Precompiled.PrecompiledCode.EvalKey(code.Encoding.Name, sourcePath, line, verbosity, methodScope != null,
+                        options.EvalFrameBaseLabel, options.EvalFrameBlockLevels, options.TopLevelMethodName, options.TopLevelParameterNames,
+                        options.TopLevelHasUnsplatParameter, options.LocalNames, moduleNames, evalModule);
+                    compiled = IronRuby.Runtime.Precompiled.PrecompiledCode.TryClaimEval(context, bytes, precompiledKey);
+                }
             }
 
             if (compiled == null) {
+                int warnings = context.RuntimeErrorSink.WarningCount;
                 compiled = CompileEval(context, bytes, code, sourcePath, options, line, cacheKey);
+                if (precompiledKey != null && IronRuby.Runtime.Precompiled.PrecompiledCode.EvalRecordPath != null && context.RuntimeErrorSink.WarningCount == warnings) {
+                    IronRuby.Runtime.Precompiled.PrecompiledCode.RecordEval(bytes, code.Encoding.Name, sourcePath, line, verbosity, methodScope != null,
+                        options.EvalFrameBaseLabel, options.EvalFrameBlockLevels, options.TopLevelMethodName, options.TopLevelParameterNames,
+                        options.TopLevelHasUnsplatParameter, options.LocalNames, moduleNames, evalModule);
+                }
             }
 
             var blockParameter = (methodScope != null) ? methodScope.BlockParameter : null;
@@ -1631,6 +1732,8 @@ namespace IronRuby.Runtime {
             // string's own, so that they are not left behind in the caller's frame.
             var scope = new RubyModuleEvalScope(new RubyBindingCopyScope(parent, parent.SelfObject), module, self);
             scope.SetDebugName("instance/module-eval");
+            // its $~ and $_ are the caller's frame's, as in MRI (instance_eval("$1") after a match)
+            scope.ShareSpecialVariablesOf(parent.GetInnerMostClosureScope());
             return scope;
         }
 
@@ -1845,7 +1948,15 @@ namespace IronRuby.Runtime {
         [ThreadStatic]
         private static bool _reclaimingFiber;
 
-        public static bool IsReclaimingFiber { get { return _reclaimingFiber; } }
+        // Every ensure clause asks, on every run (Body.TransformExceptionHandling), and the [ThreadStatic] is a call into the
+        // runtime from a compiled body. A thread reclaiming a fiber has a safe point requested for as long as it does
+        // (BeginFiberReclamation, EndFiberReclamation): while no thread has, the count says no without the thread-static.
+        // IR_LAZY_ERRINFO=0 reads the thread-static every time.
+        private static readonly bool ReclaimingTestsCount = Environment.GetEnvironmentVariable("IR_LAZY_ERRINFO") != "0";
+
+        public static bool IsReclaimingFiber {
+            get { return (!ReclaimingTestsCount || Volatile.Read(ref Requests) != 0) && _reclaimingFiber; }
+        }
 
         public static void BeginFiberReclamation() {
             if (!_reclaimingFiber) {
@@ -3136,7 +3247,7 @@ namespace IronRuby.Runtime {
                     if (length == 1 || path[1] == '/' || (FileSystemUsesDriveLetters && path[1] == '\\')) {
                         string homeDirectory = RubyEnvironment.GetVariable(platform, "HOME");
                         if (homeDirectory == null) {
-                            throw RubyExceptions.CreateArgumentError("couldn't find HOME environment -- expanding '~'");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("couldn't find HOME environment -- expanding '~'"));
                         }
 
                         if (length <= 2) {
