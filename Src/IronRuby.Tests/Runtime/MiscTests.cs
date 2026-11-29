@@ -10227,5 +10227,32 @@ true
 [TrueClass, MyString]
 ");
         }
+
+        /// <summary>
+        /// Time#_dump writes any year, as MRI's time_mdump does: one outside 1900...1900+0xffff is the nearer end in the
+        /// sixteen bits and the distance from it after the eight bytes; Time._load reads it back. The dumps are CRuby's
+        /// byte for byte (CRuby's TestMarshal#test_recursive_userdef dumps Time.utc(0)).
+        /// </summary>
+        public void Marshal_TimeAnyYear1() {
+            TestOutput(@"
+[Time.utc(0), Time.utc(1850, 3, 4, 5, 6, 7), Time.utc(-12345, 6), Time.utc(99999, 12, 31, 23, 59, 59), Time.utc(2000, 1, 2, 3, 4, 5.5), Time.at(-1e10).utc, Time.utc(1899, 12, 31), Time.utc(67435, 1, 1), Time.utc(67436, 1, 1)].each do |t|
+  d = Marshal.dump(t)
+  l = Marshal.load(d)
+  p [d.unpack1(""H*""), l, l == t]
+end
+p Marshal.load(Marshal.dump(Time.new(1800, 1, 1, 0, 0, 0, ""+05:00"")))
+", @"
+[""040849753a0954696d6510200000c000000000076c07063a097a6f6e65492208555443063a064546"", 0000-01-01 00:00:00 UTC, true]
+[""040849753a0954696d650f850800c0000070180632063a097a6f6e65492208555443063a064546"", 1850-03-04 05:06:07 UTC, true]
+[""040849753a0954696d6510201400c00000000007a537063a097a6f6e65492208555443063a064546"", -12345-06-01 00:00:00 UTC, true]
+[""040849753a0954696d6510f7efffff0000b0ef07347f063a097a6f6e65492208555443063a064546"", 99999-12-31 23:59:59 UTC, true]
+[""040849753a0954696d650d430019c020a15710063a097a6f6e65492208555443063a064546"", 2000-01-02 03:04:05.5 UTC, true]
+[""040849753a0954696d650f460500c00000403506f7063a097a6f6e65492208555443063a064546"", 1653-02-10 06:13:20 UTC, true]
+[""040849753a0954696d650fe02f00c0000000000601063a097a6f6e65492208555443063a064546"", 1899-12-31 00:00:00 UTC, true]
+[""040849753a0954696d650d20c0ffff00000000063a097a6f6e65492208555443063a064546"", 67435-01-01 00:00:00 UTC, true]
+[""040849753a0954696d650f20c0ffff000000000601063a097a6f6e65492208555443063a064546"", 67436-01-01 00:00:00 UTC, true]
+1800-01-01 00:00:00 +0500
+");
+        }
     }
 }

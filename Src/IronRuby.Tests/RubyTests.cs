@@ -1042,6 +1042,7 @@ namespace IronRuby.Tests {
                 Warning_InstanceMethods1,
                 Encoding_UnicodeVersion1,
                 Marshal_ProcPartialObject1,
+                Marshal_TimeAnyYear1,
                 IoConsole_WinsizeOffTerminal1,
                 Ripper_Filter1,
                 Require_ExtensionByLibraryName1,
