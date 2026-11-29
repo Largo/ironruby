@@ -287,52 +287,36 @@ module Enumerable
   # added as Floats too: [10**16, 1, -10**16].each.sum(0.0) is 1.0, not 0.0.
   def sum(init = 0)
     acc = init
-    compensation = 0.0
-    compensating = ::Float === init
+    # The compensated sum (__kahan_begin__), once there is one. The numbers are added with the
+    # built-in arithmetic (Enumerable#__exact_add__, __kahan_add__): MRI's enum_sum calls no
+    # Integer#+ or Float#+ a program has redefined.
+    kb = (::Float === init) ? __kahan_begin__(init) : nil
+    # While Integer#+ and Rational#+ are the built-in ones, a value that is not a Float is added
+    # with #+, which is what __exact_add__ would do for an Integer or a Rational, the compiler
+    # adding two Integers in place: testing for both and calling __exact_add__ made #each.sum
+    # of Integers 10-15% slower.
+    plain = __builtin_exact_plus__?
     each do |*values|
       x = __enum_item__(values)
       x = yield(x) if block_given?
-      unless compensating
-        unless x.is_a?(Float) && (acc.is_a?(Integer) || acc.is_a?(Float) || acc.is_a?(Rational))
-          acc = acc + x
-          next
-        end
-        compensating = true
-        acc = acc.to_f
-      end
-      unless x.is_a?(Integer) || x.is_a?(Float) || x.is_a?(Rational)
+      if kb
+        next if __kahan_add__(kb, x)
         # back out of float mode. The compensation is dropped, not added in: MRI's
         # sum_iter_Kahan_Babuska goes on from the Float sum alone (memo->f), and so does rb_ary_sum.
-        compensation = 0.0
-        compensating = false
+        acc = __kahan_sum__(kb) + x
+        kb = nil
+      elsif plain && !(::Float === x)
         acc = acc + x
-        next
+      elsif (::Integer === x || ::Rational === x) && (::Integer === acc || ::Rational === acc)
+        acc = __exact_add__(acc, x)
+      elsif ::Float === x && (::Integer === acc || ::Float === acc || ::Rational === acc)
+        kb = __kahan_begin__(acc)
+        __kahan_add__(kb, x)
+      else
+        acc = acc + x
       end
-      x = x.to_f
-
-      # Nothing infinite can be compensated: (1.0 - Infinity) + Infinity is NaN, which is
-      # how a single Infinity in the list used to take the whole sum with it. A NaN stays,
-      # an infinity swallows the sum unless the sum is the other infinity, and a finite
-      # number adds nothing to an infinite sum.
-      if acc.nan?
-        next
-      elsif x.nan?
-        acc = x
-        compensation = 0.0
-        next
-      elsif x.infinite?
-        acc = (acc.infinite? == -x.infinite?) ? (0.0 / 0.0) : x
-        compensation = 0.0
-        next
-      elsif acc.infinite?
-        next
-      end
-
-      t = acc + x
-      compensation += acc.abs >= x.abs ? (acc - t) + x : (x - t) + acc
-      acc = t
     end
-    compensating ? acc + compensation : acc
+    kb ? __kahan_result__(kb) : acc
   end unless method_defined?(:sum)
 
   alias :filter :select unless method_defined?(:filter)
@@ -1500,11 +1484,12 @@ class Array
     acc = init
     i = 0
     pending = false
-    if ::Integer === acc
+    if ::Integer === acc && __builtin_exact_plus__?
       # Integers all along, the common case, in a loop of its own that a compiled copy can run with its yield
       # (Docs/jit-resume-deopt.md, stage 3a). It leaves at the first value that is not an Integer, or once acc is not
       # one, and the loop below takes that value first: j, the index after the last value added, tells a value left
-      # over from the end of the Array.
+      # over from the end of the Array. Its #+ is the built-in one (asked once a call): MRI's rb_ary_sum calls no
+      # Integer#+ a program has defined, and with one the loop below adds with __exact_add__ instead.
       j = 0
       while i < __ary_size__
         x = yield(__ary_at__(i))
@@ -1523,14 +1508,11 @@ class Array
         x = yield(__ary_at__(i))
         i = i.succ
       end
-      if ::Integer === x && ::Integer === acc
-        acc = acc + x
-        next
-      end
-      # an Integer and a Rational, or two Rationals, are added exactly, as MRI's rb_ary_sum does
-      # until its first Float (rb_rational_plus, whatever Rational#+ is now): a Rational must not
-      # take the plain fold of __sum_rest__, which leaves out the compensation at a later Float
-      if (::Rational === x || ::Integer === x) && (::Rational === acc || ::Integer === acc)
+      # Integers and Rationals are added exactly, as MRI's rb_ary_sum does until its first Float
+      # (rb_fix_plus, rb_big_plus, rb_rational_plus, whatever Integer#+ and Rational#+ are now): a
+      # Rational must not take the plain fold of __sum_rest__, which leaves out the compensation
+      # at a later Float
+      if (::Integer === x || ::Rational === x) && (::Integer === acc || ::Rational === acc)
         acc = __exact_add__(acc, x)
         next
       end
@@ -1538,31 +1520,15 @@ class Array
         # (a Float initial value ends up here at the first value: see __sum_rest__)
         return __sum_rest__(acc, x, i, &block)
       end
-      acc = acc.to_f
-      compensation = 0.0
-      while true
-        # x is an Integer, a Float or a Rational
-        x = x.to_f
-        if acc.nan?
-          # a NaN stays
-        elsif x.nan?
-          acc = x
-          compensation = 0.0
-        elsif x.infinite?
-          acc = (acc.infinite? == -x.infinite?) ? (0.0 / 0.0) : x
-          compensation = 0.0
-        elsif !acc.infinite?
-          t = acc + x
-          compensation += acc.abs >= x.abs ? (acc - t) + x : (x - t) + acc
-          acc = t
-        end
-        return acc + compensation unless i < __ary_size__
+      # the compensated sum, with the built-in Float arithmetic (__kahan_add__)
+      kb = __kahan_begin__(acc)
+      __kahan_add__(kb, x)
+      while i < __ary_size__
         x = yield(__ary_at__(i))
         i = i.succ
-        unless ::Integer === x || ::Float === x || ::Rational === x
-          return __sum_rest__(acc, x, i, &block)
-        end
+        return __sum_rest__(__kahan_sum__(kb), x, i, &block) unless __kahan_add__(kb, x)
       end
+      return __kahan_result__(kb)
     end
     acc
   end
@@ -1584,47 +1550,29 @@ class Array
     while true
       if ::Integer === x || ::Rational === x
         exact = __exact_add__(exact, x)
-        return init + exact.to_f unless i < __ary_size__
+        # (MRI's finish_exact_sum adds a Rational sum with rb_rational_plus, which calls the
+        # Float's #+; an Integer one with rb_fix_plus or rb_big_plus, which call nothing)
+        return (::Rational === exact ? init + exact.to_f : __float_init_add__(init, exact)) unless i < __ary_size__
         x = __ary_at__(i)
         x = yield(x) if block
         i = i.succ
         next
       end
-      acc = exact.to_f
-      compensation = 0.0
-      y = init
-      pending = true
+      # the compensated sum (__kahan_add__), from the exact sum, the initial value and x
+      kb = __kahan_begin__(exact)
+      __kahan_add__(kb, init)
+      y = x
       while true
-        # y is an Integer, a Float or a Rational
-        y = y.to_f
-        if acc.nan?
-          # a NaN stays
-        elsif y.nan?
-          acc = y
-          compensation = 0.0
-        elsif y.infinite?
-          acc = (acc.infinite? == -y.infinite?) ? (0.0 / 0.0) : y
-          compensation = 0.0
-        elsif !acc.infinite?
-          t = acc + y
-          compensation += acc.abs >= y.abs ? (acc - t) + y : (y - t) + acc
-          acc = t
-        end
-        if pending
-          # the value that ended the exact part
-          y = x
-          pending = false
-        else
-          return acc + compensation unless i < __ary_size__
-          y = __ary_at__(i)
-          y = yield(y) if block
-          i = i.succ
-        end
-        unless ::Integer === y || ::Float === y || ::Rational === y
+        unless __kahan_add__(kb, y)
           # without the compensation, as in MRI (see Enumerable#sum)
+          acc = __kahan_sum__(kb)
           return __sum_tail__(acc, y, i, &block) if block
           return __sum_tail__(acc, y, i) { |e| e }
         end
+        return __kahan_result__(kb) unless i < __ary_size__
+        y = __ary_at__(i)
+        y = yield(y) if block
+        i = i.succ
       end
     end
   end
@@ -3971,24 +3919,18 @@ class String
   # The frozen check happens before the affix is even looked at: MRI raises
   # FrozenError even when nothing would have been removed.
   def delete_prefix!(prefix)
-    prefix = __affix__(prefix)
     __ir_require_unfrozen__
+    prefix = __affix__(prefix)
     result = delete_prefix(prefix)
     result == self ? nil : replace(result)
   end unless method_defined?(:delete_prefix!)
 
   def delete_suffix!(suffix)
-    suffix = __affix__(suffix)
     __ir_require_unfrozen__
+    suffix = __affix__(suffix)
     result = delete_suffix(suffix)
     result == self ? nil : replace(result)
   end unless method_defined?(:delete_suffix!)
-
-  def __ir_require_unfrozen__
-    return unless frozen?
-    ::Kernel.raise(::FrozenError.new("can't modify frozen String: #{inspect}", receiver: self))
-  end
-  private :__ir_require_unfrozen__
 
   # 3.4's name for -@. Spelled out rather than aliased: String#-@ is itself
   # defined further down this file.
@@ -8827,7 +8769,26 @@ module Process
     # We have no way to ask the platform, so report the resolution the source we
     # actually use has: Stopwatch for the monotonic clocks, and Time for the rest.
     def clock_getres(clock_id, unit = :float_second)
-      seconds = CLOCK_RESOLUTIONS__[clock_id.to_s] || 1.0 / System::Diagnostics::Stopwatch.frequency.to_f
+      # The clocks clock_gettime knows, and Errno::EINVAL for any other (MRI's clock_getres): a
+      # Symbol names an emulated clock, anything else is a clockid_t (NUM2CLOCKID)
+      if clock_id.is_a?(::Symbol)
+        seconds = CLOCK_RESOLUTIONS__[clock_id.to_s]
+        seconds = nil if clock_id == :MACH_ABSOLUTE_TIME_BASED_CLOCK_MONOTONIC && !RUBY_PLATFORM.include?("darwin")
+        ::Kernel.raise(::Errno::EINVAL, "clock_getres(#{clock_id.inspect})") unless seconds
+      else
+        ::Kernel.raise(::TypeError, "no implicit conversion from nil to integer") if clock_id.nil?
+        id = clock_id
+        unless id.is_a?(::Integer)
+          unless id.respond_to?(:to_int, true)
+            ::Kernel.raise(::TypeError, "no implicit conversion of #{clock_id.class} into Integer")
+          end
+          id = id.__send__(:to_int)
+        end
+        unless (0..11).include?(id) && id != 10
+          ::Kernel.raise(::Errno::EINVAL, "clock_getres(#{clock_id.inspect})")
+        end
+        seconds = 1.0 / System::Diagnostics::Stopwatch.frequency.to_f
+      end
       case unit
       when :float_second then seconds
       when :float_millisecond then seconds * 1_000.0
@@ -8836,6 +8797,9 @@ module Process
       when :millisecond then (seconds * 1_000).to_i
       when :microsecond then (seconds * 1_000_000).to_i
       when :nanosecond then (seconds * 1_000_000_000).to_i
+      # clock_getres alone takes :hertz, the ticks per second (timetick2dblnum_reciprocal); every
+      # resolution here is one over a whole number of ticks
+      when :hertz then (1.0 / seconds).round.to_f
       when nil then seconds
       else ::Kernel.raise(::ArgumentError, "unexpected unit: #{unit}")
       end
@@ -9269,6 +9233,14 @@ module Process
       if (command.valid_encoding? ? command : command.b) =~ SPAWN_SHELL_META
         return __spawn_shell__(command)
       end
+      # so does an assignment before the command name - an "=" in the first word, ahead of
+      # any "/" (rb_exec_fillarg)
+      unless SPAWN_WINDOWS
+        first_word = command.b[/\A[ \t]*[^ \t]*/]
+        assign = first_word.index("=")
+        slash = first_word.index("/")
+        return __spawn_shell__(command) if assign && (slash.nil? || assign < slash)
+      end
       words = command.split(" ")
       raise Errno::ENOENT, command if words.empty?
       builtins = SPAWN_WINDOWS ? SPAWN_CMD_BUILTINS : SPAWN_SHELL_BUILTINS
@@ -9340,7 +9312,34 @@ module Process
     end
   end
 
+  # MRI opens a redirection's file in the parent (rb_execarg_parent_start), so a file that cannot
+  # be opened is the error, naming the file: Errno::ENOENT "d/notexist", not the command. Here
+  # the child opens it, and a spawn that failed has the files tried in the parent to tell.
+  def self.__spawn_open_failure__(actions)
+    (actions || []).each do |action|
+      next unless action[0] == SPAWN_OPEN
+      _, _, path, flags, perm = action
+      mode = [File::RDONLY, File::WRONLY, File::RDWR][flags & 3] || File::RDONLY
+      mode |= File::CREAT if flags & SPAWN_O_CREAT != 0
+      mode |= File::TRUNC if flags & SPAWN_O_TRUNC != 0
+      mode |= File::APPEND if flags & SPAWN_O_APPEND != 0
+      begin
+        IO.for_fd(IO.sysopen(path, mode, perm), autoclose: true).close
+      rescue SystemCallError => e
+        raise e.class, path.to_s
+      end
+    end
+  end
+
   def self.spawn(*args)
+    __spawn_reporting__(args, nil)
+  end
+
+  # Process.spawn. A file a redirection cannot open is the error MRI meets before it forks, so
+  # $? is left alone and the error is added to parent_failures (when given) for Kernel#system,
+  # which raises it where it reports a command it could not run as nil.
+  def self.__spawn_reporting__(args, parent_failures)
+    parent_failure = nil
     file, argv, envp, actions, pgroup, options = __spawn_setup__(args)
     close_others = options[:close_others] ? true : false
     __with_umask__(options[:umask]) do
@@ -9350,12 +9349,21 @@ module Process
       if result == -8 && !SPAWN_WINDOWS && file != "/bin/sh"
         result = __spawn__("/bin/sh", ["sh", file] + argv[1..-1], envp, actions, pgroup, close_others)
       end
+      if result.is_a?(Integer) && result < 0
+        begin
+          __spawn_open_failure__(actions)
+        rescue SystemCallError => e
+          parent_failure = e
+          parent_failures << e if parent_failures
+          raise
+        end
+      end
       __check__(result, file)
     end
-  rescue SystemCallError
+  rescue SystemCallError => e
     # MRI forks first and only then discovers that the command cannot be run, so the child
     # it already has exits with 127 and $? says so even though spawn itself raises.
-    __set_last_status__(__make_status__(-1, 127 << 8))
+    __set_last_status__(__make_status__(-1, 127 << 8)) unless e.equal?(parent_failure)
     raise
   end
 
@@ -9472,6 +9480,20 @@ module Process
     # __setrlimit__ takes it as a signed long and reinterprets the bits, so anything above
     # 2**63-1 has to be folded into the negative half first or the conversion overflows.
     def __rlimit_value__(value)
+      # rlimit_resource_value: a Symbol, or a String (or what #to_str makes one), names one of
+      # the RLIM_ constants without the prefix; anything else is a number
+      name = if value.is_a?(::Symbol)
+        value.to_s
+      elsif value.is_a?(::String) || (!value.is_a?(::Integer) && value.respond_to?(:to_str) && (value = value.to_str).is_a?(::String))
+        ::Kernel.raise(::ArgumentError, "string contains null byte") if value.include?("\0")
+        value
+      end
+      if name
+        unless %w[INFINITY SAVED_MAX SAVED_CUR].include?(name) && const_defined?("RLIM_#{name}")
+          ::Kernel.raise(::ArgumentError, "invalid resource value: #{value}")
+        end
+        value = const_get("RLIM_#{name}")
+      end
       unless value.is_a?(Integer)
         unless value.respond_to?(:to_int)
           raise TypeError, "no implicit conversion of #{value.class} into Integer"
@@ -9548,13 +9570,22 @@ module Process
   end
 
   def self.groups=(list)
-    gids = list.to_ary.map { |gid| __group_id__(gid) }
+    list = list.to_ary
+    # proc_setgroups checks the count before it looks at a single group
+    if list.size > maxgroups
+      ::Kernel.raise(::ArgumentError, "too many groups, #{maxgroups} max")
+    end
+    gids = list.map { |gid| __group_id__(gid) }
     __check__(__setgroups__(gids))
     list
   end
 
   def self.initgroups(user, group)
-    __check__(__initgroups__(user.to_s, __group_id__(group)))
+    # the user name is StringValueCStr's: a String (or #to_str), without a NUL
+    name = ::String.try_convert(user)
+    ::Kernel.raise(::TypeError, "no implicit conversion of #{user.nil? ? "nil" : user.class} into String") unless name
+    ::Kernel.raise(::ArgumentError, "string contains null byte") if name.include?("\0")
+    __check__(__initgroups__(name, __group_id__(group)))
     groups
   end
 
@@ -9587,8 +9618,13 @@ module Process
     module UID
       def rid;  Process.uid; end
       def eid;  Process.euid; end
-      def sid_available?; false; end
-      module_function :rid, :eid, :sid_available?
+      # whether the platform has setresuid (a saved id) and setreuid: every Unix IronRuby
+      # runs on, and not Windows, where MRI has neither
+      def sid_available?; ::File::ALT_SEPARATOR != "\\"; end
+      def re_exchangeable?; ::File::ALT_SEPARATOR != "\\"; end
+      # the id of a name, as OBJ2UID reads it: an Integer is the id itself
+      def from_name(name); Process.__user_id__(name); end
+      module_function :rid, :eid, :sid_available?, :re_exchangeable?, :from_name
     end
   end
 
@@ -9596,8 +9632,13 @@ module Process
     module GID
       def rid;  Process.gid; end
       def eid;  Process.egid; end
-      def sid_available?; false; end
-      module_function :rid, :eid, :sid_available?
+      # whether the platform has setresgid (a saved id) and setregid: every Unix IronRuby
+      # runs on, and not Windows, where MRI has neither
+      def sid_available?; ::File::ALT_SEPARATOR != "\\"; end
+      def re_exchangeable?; ::File::ALT_SEPARATOR != "\\"; end
+      # the id of a name, as OBJ2GID reads it: an Integer is the id itself
+      def from_name(name); Process.__group_id__(name); end
+      module_function :rid, :eid, :sid_available?, :re_exchangeable?, :from_name
     end
   end
 
@@ -9749,10 +9790,17 @@ module Kernel
       ::Kernel.raise(::ArgumentError, "expected true or false as exception: #{exception.inspect}")
     end
 
+    parent_failures = []
     begin
-      pid = Process.spawn(*args)
-    rescue SystemCallError
-      # MRI reports "could not even start it" as nil rather than as false.
+      pid = Process.__spawn_reporting__(args, parent_failures)
+    rescue SystemCallError => e
+      # MRI reports "could not even start it" as nil rather than as false. A redirection it could
+      # not open is raised whatever exception: says, and leaves $? nil (rb_f_system clears the
+      # status before rb_execarg_parent_start fails).
+      if parent_failures.any? { |failure| failure.equal?(e) }
+        Process.__set_last_status__(nil)
+        raise
+      end
       raise if exception
       return nil
     end

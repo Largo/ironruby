@@ -709,9 +709,8 @@ namespace IronRuby.Builtins {
         /// sum if no Float follows, otherwise as the first addend of the compensated sum, which starts
         /// from the exact sum - so that [10**16, 1, -10**16].sum(0.0) is 1.0, not 0.0.
         /// Answers nil, having changed nothing, when an element or the initial value is anything else
-        /// (the prelude then does the whole sum), or when, from an Integer, Integer#+ or Float#+ is
-        /// not the built-in one: the prelude's Enumerable#sum calls a redefined one. From a Float,
-        /// MRI calls no #+ on a number at all, and neither does this.
+        /// (the prelude then does the whole sum). MRI calls no #+ on a number, whatever Integer#+ and
+        /// Float#+ are now, and neither does this.
         /// </summary>
         [RubyMethod("__numeric_sum__", RubyMethodAttributes.PrivateInstance)]
         public static object NumericSum(RubyContext/*!*/ context, IList/*!*/ self, object init) {
@@ -719,9 +718,6 @@ namespace IronRuby.Builtins {
                 return null;
             }
             bool floatInit = init is double;
-            if (!floatInit && (!IListOps.IsBuiltinMethod(context.IntegerClass, "+") || !IListOps.IsBuiltinMethod(context.GetClass(typeof(double)), "+"))) {
-                return null;
-            }
 
             int count = self.Count;
             if (count == 0) {
@@ -789,7 +785,7 @@ namespace IronRuby.Builtins {
         /// the sum unless the sum is the other infinity, and a finite number adds nothing to an
         /// infinite sum.
         /// </summary>
-        private static void KahanBabuskaAdd(ref double sum, ref double compensation, double value) {
+        internal static void KahanBabuskaAdd(ref double sum, ref double compensation, double value) {
             if (Double.IsNaN(sum)) {
                 return;
             } else if (Double.IsNaN(value)) {
@@ -811,11 +807,10 @@ namespace IronRuby.Builtins {
 
         /// <summary>
         /// a + b for Integers and Rationals, with the built-in arithmetic whatever Integer#+ and
-        /// Rational#+ are now: the exact part of Array#sum from a Float initial value (the prelude's
-        /// __float_init_sum__), which MRI's rb_ary_sum adds with rb_big_plus and rb_rational_plus.
+        /// Rational#+ are now, as MRI's rb_ary_sum and enum_sum add them (rb_fix_plus, rb_big_plus,
+        /// rb_rational_plus): Enumerable#__exact_add__.
         /// </summary>
-        [RubyMethod("__exact_add__", RubyMethodAttributes.PrivateInstance)]
-        public static object ExactAdd(IList/*!*/ self, object a, object b) {
+        internal static object ExactAdd(object a, object b) {
             RubyRational ra = a as RubyRational, rb = b as RubyRational;
             if (ra != null) {
                 return rb != null ? RubyRational.Add(ra, rb) : ra.AddInteger(b);
@@ -842,7 +837,7 @@ namespace IronRuby.Builtins {
             return x is int || x is double || x is BigInteger || x is long;
         }
 
-        private static double SummandToDouble(object x) {
+        internal static double SummandToDouble(object x) {
             if (x is int) {
                 return (int)x;
             } else if (x is double) {

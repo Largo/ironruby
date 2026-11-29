@@ -319,7 +319,8 @@ namespace IronRuby.Builtins {
                 }
 
                 Type type = cls.GetUnderlyingSystemType();
-                return typeof(Exception).IsAssignableFrom(type) || typeof(Range).IsAssignableFrom(type);
+                return typeof(Exception).IsAssignableFrom(type) || typeof(Range).IsAssignableFrom(type) ||
+                    typeof(RubyProcess.Status).IsAssignableFrom(type);
             }
             return true;
         }
@@ -677,6 +678,24 @@ namespace IronRuby.Builtins {
                         theModule.GetDisplayName(_context, false)
                     );
                 }
+            }
+
+            /// <summary>
+            /// MRI marshals a Process::Status through rb_marshal_define_compat: an 'o' record of the class
+            /// holding the wait status and the pid as "status" and "pid" (process_status_dump), or nothing
+            /// at all for one with no pid (Process::Status.allocate).
+            /// </summary>
+            private void WriteProcessStatus(RubyProcess.Status/*!*/ status) {
+                WriteObject(status);
+                if (status.ProcessId == 0) {
+                    WriteInt32(0);
+                    return;
+                }
+                WriteInt32(2);
+                WriteSymbol("status", RubyEncoding.Binary);
+                WriteAnObject(ScriptingRuntimeHelpers.Int32ToObject(status.RawStatus));
+                WriteSymbol("pid", RubyEncoding.Binary);
+                WriteAnObject(ScriptingRuntimeHelpers.Int32ToObject(status.ProcessId));
             }
 
             private void WriteRange(Range/*!*/ range) {
@@ -1214,6 +1233,8 @@ namespace IronRuby.Builtins {
                                 WriteStruct((RubyStruct)obj, theClass);
                             } else if (obj is Range) {
                                 WriteRange((Range)obj);
+                            } else if (obj is RubyProcess.Status) {
+                                WriteProcessStatus((RubyProcess.Status)obj);
                             } else if (obj is Exception) {
                                 WriteException((Exception)obj, instanceNames);
                             } else {
@@ -1859,6 +1880,9 @@ namespace IronRuby.Builtins {
                 if (typeof(Range).IsAssignableFrom(type)) {
                     return ReadRange(theClass, count, objectRef);
                 }
+                if (typeof(RubyProcess.Status).IsAssignableFrom(type)) {
+                    return ReadProcessStatus(theClass, count, objectRef);
+                }
                 if (typeof(Exception).IsAssignableFrom(type)) {
                     // built from its attributes, which are not instance variables of the result
                     var attributes = new Dictionary<string, object>();
@@ -1922,6 +1946,39 @@ namespace IronRuby.Builtins {
             /// not nil). Any other pair in the record is ignored, as MRI ignores it (IronRuby used to write a
             /// subclass's instance variables there).
             /// </summary>
+            // MRI's process_status_load: the "status" and "pid" of the record, each 0 when it is absent
+            private object/*!*/ ReadProcessStatus(RubyClass/*!*/ theClass, int count, int objectRef) {
+                var status = (RubyProcess.Status)RubyUtils.CreateObject(theClass);
+                if (objectRef >= 0) {
+                    _objects[objectRef] = status;
+                }
+                int pid = 0, word = 0;
+                for (int i = 0; i < count; i++) {
+                    string name = ReadIdentifier();
+                    object value = ReadAnObject(false);
+                    if (value == null) {
+                        continue;
+                    }
+                    switch (name) {
+                        case "status": word = LoadedInt(value); break;
+                        case "pid": pid = LoadedInt(value); break;
+                    }
+                }
+                status.InitializeLoaded(pid, word);
+                return status;
+            }
+
+            // NUM2INT of a value read back from a dump
+            private int LoadedInt(object/*!*/ value) {
+                if (value is int) {
+                    return (int)value;
+                }
+                if (value is BigInteger) {
+                    throw RubyExceptions.CreateRangeError("bignum too big to convert into 'int'");
+                }
+                throw RubyExceptions.CreateTypeError("no implicit conversion of {0} into Integer", Context.GetClassDisplayName(value));
+            }
+
             private object/*!*/ ReadRange(RubyClass/*!*/ theClass, int count, int objectRef) {
                 return ReadRange(theClass, count, objectRef, false);
             }

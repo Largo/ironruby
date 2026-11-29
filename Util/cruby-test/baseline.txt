@@ -1,6 +1,6 @@
 test_alias                          18 tests     0 failures     1 errors    0 skips
 test_allocation                     76 tests     0 failures    76 errors    0 skips
-test_argf                           73 tests    18 failures     1 errors    1 skips
+test_argf                           73 tests    12 failures     1 errors    1 skips
 test_arithmetic_sequence            37 tests     0 failures     0 errors    0 skips
 test_arity                           3 tests     0 failures     0 errors    0 skips
 test_array                         493 tests     0 failures    16 errors    2 skips
@@ -74,7 +74,7 @@ test_metaclass                       1 tests     0 failures     0 errors    0 sk
 test_method                         99 tests     5 failures     0 errors    0 skips
 test_method_cache                    4 tests     0 failures     0 errors    0 skips
 test_mixed_unicode_escapes           1 tests     1 failures     0 errors    0 skips
-test_module                        195 tests     5 failures     8 errors    0 skips
+test_module                        195 tests     5 failures     6 errors    0 skips
 test_name_error                     11 tests     0 failures     0 errors    0 skips
 test_nomethod_error                 10 tests     0 failures     0 errors    0 skips
 test_not                             2 tests     0 failures     0 errors    0 skips
@@ -90,7 +90,7 @@ test_pattern_matching               30 tests     0 failures     0 errors    0 sk
 test_pipe                           12 tests     0 failures     2 errors    0 skips
 test_primitive                      25 tests     0 failures     0 errors    0 skips
 test_proc                          120 tests     2 failures     1 errors    0 skips
-test_process                       141 tests    25 failures    18 errors    1 skips
+test_process                       143 tests    18 failures     9 errors    1 skips
 test_ractor                         19 tests    10 failures     0 errors    0 skips
 test_rand                           41 tests     0 failures     0 errors    0 skips
 test_random_formatter               26 tests     0 failures     0 errors    0 skips
@@ -112,7 +112,7 @@ test_sleep                           2 tests     0 failures     0 errors    0 sk
 test_sprintf                        35 tests     3 failures     0 errors    0 skips
 test_sprintf_comb                   95 tests     0 failures     0 errors    0 skips
 test_stack                           3 tests     2 failures     1 errors    0 skips
-test_string                        475 tests    17 failures     4 errors    0 skips
+test_string                        475 tests    11 failures     6 errors    0 skips
 test_string_memory                   3 tests     0 failures     3 errors    0 skips
 test_stringchar                      4 tests     0 failures     0 errors    0 skips
 test_struct                        102 tests     0 failures     0 errors    0 skips
@@ -142,4 +142,4 @@ test_yjit_exit_locations             0 tests     0 failures     0 errors    0 sk
 test_zjit                            0 tests     0 failures     0 errors    0 skips
 
 142 files: 69 clean, 72 with failures, 1 without a summary
-10369 tests, 2552035 assertions, 483 failures, 3132 errors, 70 skips; 6684 passing
+10371 tests, 2552116 assertions, 464 failures, 3123 errors, 70 skips; 6714 passing

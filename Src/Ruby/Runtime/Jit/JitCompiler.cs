@@ -2878,34 +2878,19 @@ namespace IronRuby.Runtime.Jit {
             return DefinedInstanceVariables && node.Expression is InstanceVariable;
         }
 
-        /// <summary>`defined?(@x)' where its value is used: PrismAstBridge makes it `defined?(@x).freeze', CRuby's frozen String.</summary>
-        internal static bool IsFrozenDefinedInstanceVariable(MethodCall/*!*/ node) {
-            var isDefined = node.Target as IsDefinedExpression;
-            return isDefined != null && node.MethodName == "freeze" && node.Block == null && (node.Arguments == null || node.Arguments.IsEmpty) &&
-                IsDefinedInstanceVariable(isDefined);
-        }
-
         /// <summary>
-        /// `defined?(@x)': whether self has the instance variable (JitRuntime.HasInstanceVariable, which reads what
-        /// RubyOps.IsDefinedInstanceVariable reads), and then the String the generic body makes for it, made as it makes it
-        /// (RubyOps.CreateMutableStringL of "instance-variable", binary), or nil. The variable's value is not read, so nothing
-        /// is converted or deopts. A body that holds a write of the variable back calls a helper the held writes do not
-        /// allow (JitCompiler.Sink.cs), and is compiled storing them where they are. Not in an outlined loop.
+        /// `defined?(@x)' where its value is used: whether self has the instance variable (JitRuntime.HasInstanceVariable,
+        /// which reads what RubyOps.IsDefinedInstanceVariable reads), and then the String the generic body answers, made as it
+        /// makes it (Expression.TransformIsDefined: the deduplicated frozen US-ASCII "instance-variable", with no call of
+        /// #freeze), or nil. The variable's value is not read, so nothing is converted or deopts. A body that holds a write of
+        /// the variable back calls a helper the held writes do not allow (JitCompiler.Sink.cs), and is compiled storing them
+        /// where they are. Not in an outlined loop.
         /// </summary>
         private MSA.Expression/*!*/ EmitDefinedInstanceVariable(IsDefinedExpression/*!*/ node, out JT type) {
-            return EmitDefinedInstanceVariable(node, false, out type);
-        }
-
-        // frozen: the `.freeze' the bridge adds (IsFrozenDefinedInstanceVariable), String#freeze and NilClass#freeze the library's
-        private MSA.Expression/*!*/ EmitDefinedInstanceVariable(IsDefinedExpression/*!*/ node, bool frozen, out JT type) {
             if (_loop != null) { throw Bail("defined?(@x) in an outlined loop"); }
-            if (frozen && (!IsPlainLibraryMethod(KindClass(JitRuntime.KindString), "freeze") || !IsPublicBuiltin(_context.NilClass, "freeze"))) {
-                throw Bail("freeze is not the library's");
-            }
             var name = ((InstanceVariable)node.Expression).Name;
             type = JT.Obj;
-            MSA.Expression str = Ast.Call(typeof(RubyOps).GetMethod("CreateMutableStringL"), Ast.Constant("instance-variable"), Ast.Constant(RubyEncoding.Binary));
-            if (frozen) { str = Ast.Call(str, typeof(MutableString).GetMethod("Freeze", Type.EmptyTypes)); }
+            MSA.Expression str = StringLiteral.TransformFrozen("instance-variable", RubyEncoding.Ascii, null);
             return Ast.Condition(
                 Ast.Call(JitRuntime.M("HasInstanceVariable"), Ast.Constant(_context), _self, Ast.Constant(name)),
                 Ast.Convert(str, typeof(object)),
@@ -3049,9 +3034,6 @@ namespace IronRuby.Runtime.Jit {
 
             // `s[a..b]', `ary[a...b]' (EmitRangeSlice)
             if (IsRangeSlice(node)) { return EmitRangeSlice(node, out type); }
-
-            // `defined?(@x)' as a value (EmitDefinedInstanceVariable)
-            if (IsFrozenDefinedInstanceVariable(node)) { return EmitDefinedInstanceVariable((IsDefinedExpression)node.Target, true, out type); }
 
             // `C === x' (EmitModuleCaseEquality)
             if (IsModuleCaseEquality(node)) { return EmitModuleCaseEquality(node, out type); }
@@ -4855,9 +4837,6 @@ namespace IronRuby.Runtime.Jit {
                 // `!x' (JitCompiler.EmitNot)
                 return WalkCondition(node.Target);
             }
-
-            // `defined?(@x)' as a value: `defined?(@x).freeze' (JitCompiler.EmitDefinedInstanceVariable)
-            if (JitCompiler.IsFrozenDefinedInstanceVariable(node)) { return true; }
 
             if (JitCompiler.IsModuleCaseEquality(node)) {
                 // `C === x' (JitCompiler.EmitModuleCaseEquality): C a constant, x any object

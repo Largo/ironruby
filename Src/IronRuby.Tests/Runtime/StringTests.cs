@@ -390,6 +390,59 @@ p((+""q"") << S.new(""r""))
         }
 
         /// <summary>
+        /// A chilled literal warns at the first method that checks it can be changed, as MRI's str_modifiable does, even where the
+        /// method then changes nothing (force_encoding to its own encoding, upcase! of an upper-case string, sub! with no match); a
+        /// frozen string is refused before the argument is converted. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void String_ChilledNoOpBang1() {
+            TestOutput(@"
+require 'ruby4'
+Warning[:deprecated] = true
+module Warning
+  def self.warn(message, category: nil)
+    print message.sub(/\A.*?warning: /, ""warning: "").sub(/ \(run with.*/, """")
+  end
+end
+def t(name)
+  puts name
+  yield
+end
+t(:force_encoding_same) { ""abc"".force_encoding(""UTF-8"") }
+t(:upcase_unchanged) { ""ABC"".upcase! }
+t(:strip_unchanged) { ""abc"".strip! }
+t(:sub_no_match) { ""abc"".sub!(/z/, """") }
+t(:tr_no_match) { ""abc"".tr!(""z"", ""y"") }
+t(:replace_self) { s = ""abc""; s.replace(s) }
+t(:delete_prefix_none) { ""abc"".delete_prefix!(""z"") }
+t(:encode_same) { ""abc"".encode!(""UTF-8"") }
+t(:scrub_nothing) { ""abc"".scrub! }
+t(:freeze) { ""abc"".freeze }
+t(:frozen_first) { p((""a"".freeze.delete_prefix!(1) rescue $!.class)) }
+", @"
+force_encoding_same
+warning: literal string will be frozen in the future
+upcase_unchanged
+warning: literal string will be frozen in the future
+strip_unchanged
+warning: literal string will be frozen in the future
+sub_no_match
+warning: literal string will be frozen in the future
+tr_no_match
+warning: literal string will be frozen in the future
+replace_self
+warning: literal string will be frozen in the future
+delete_prefix_none
+warning: literal string will be frozen in the future
+encode_same
+warning: literal string will be frozen in the future
+scrub_nothing
+freeze
+frozen_first
+FrozenError
+");
+        }
+
+        /// <summary>
         /// #count, #delete and #squeeze answer an ASCII character from a bitmask CharacterSelector
         /// computes when it is parsed, negation and intersection included; anything else goes
         /// through the selector's sets and ranges as before.
@@ -1444,6 +1497,76 @@ s = ""あ""
 #<TypeError: no implicit conversion of Hash into String>
 #<TypeError: no implicit conversion of ToHashOptions into String>
 #<TypeError: no implicit conversion of ToHashOptions into String>
+");
+        }
+
+        /// <summary>
+        /// String#lines in UTF-16 and UTF-32 splits the way MRI's rb_str_enumerate_lines does: the separator is searched for a
+        /// character's width at a time (a one-byte one at any byte), and a hit that is not at a character's head moves the line's
+        /// start to the next head, past the end for a broken UTF-32 tail (CRuby's TestString#test_lines).
+        /// </summary>
+        public void String_LinesWideBrokenSeparator1() {
+            TestOutput(@"
+require 'ruby4'
+u32 = Encoding::UTF_32LE
+p (+""AB"").force_encoding(u32).lines((+""B"").force_encoding(u32))
+p (+""ABCDE"").force_encoding(Encoding::UTF_32BE).lines((+""B"").force_encoding(Encoding::UTF_32BE)).map(&:bytes)
+p (+""ABC"").force_encoding(Encoding::UTF_16BE).lines((+""B"").force_encoding(Encoding::UTF_16BE)).map(&:bytes)
+s = ""䉁C"".encode(""UTF-16LE"")
+p s.lines(""䍂"".encode(""UTF-16LE"")).map(&:bytes)
+p ""a\u{1F600}b\u{1F600}"".encode(""UTF-16LE"").lines(""b"".encode(""UTF-16LE"")).map { |l| l.encode(""UTF-8"").codepoints }
+p ""ab\ncd"".encode(""UTF-32BE"").lines(""\n"".encode(""UTF-32BE"")).map { |l| l.encode(""UTF-8"").codepoints }
+p (+""ABCDE"").force_encoding(u32).each_line((+""B"").force_encoding(u32)).map(&:bytes)
+", @"
+[]
+[[69]]
+[[67]]
+[[65, 66, 67, 0]]
+[[97, 128512, 98], [128512]]
+[[97, 98, 10], [99, 100]]
+[[69]]
+");
+        }
+
+        /// <summary>
+        /// String#setbyte and #<< report a chilled receiver's first mutation before they read its length or encoding, as MRI's
+        /// rb_str_setbyte and rb_str_buf_append do: a Warning.warn that changes the string then changes what they see (CRuby's
+        /// TestString#test_setbyte_chilled_string_warning and #test_concat_chilled_string_warning).
+        /// </summary>
+        public void String_ChilledWarningChangesReceiver1() {
+            TestOutput(@"
+Warning[:deprecated] = true
+module ShrinkOnWarning
+  def warn(message, category: nil, **kwargs)
+    return super unless category == :deprecated
+    $target.replace($replacement)
+    nil
+  end
+end
+Warning.extend(ShrinkOnWarning)
+[7, -7].each do |i|
+  $target = ""abcdefghij""
+  $replacement = ""ab""
+  begin
+    $target.setbyte(i, 0)
+  rescue IndexError => e
+    p e
+  end
+end
+$target = ""abcdefghij""
+$replacement = ""\xff\xfe"".b
+$target << $target
+p $target, $target.encoding
+$target = ""abcdefghij""
+$replacement = ""abc""
+p $target.setbyte(1, 66), $target
+", @"
+#<IndexError: index 7 out of string>
+#<IndexError: index -7 out of string>
+""\xFF\xFE\xFF\xFE""
+#<Encoding:BINARY (ASCII-8BIT)>
+66
+""aBc""
 ");
         }
     }

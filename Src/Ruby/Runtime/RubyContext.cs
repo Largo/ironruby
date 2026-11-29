@@ -282,6 +282,13 @@ namespace IronRuby.Runtime {
         public int ConstantAccessVersion = 1;
 
         /// <summary>
+        /// The RubyModule.GlobalMethodVersion at which Integer#+ and Rational#+ were last found to be the built-in ones
+        /// (Enumerable#__builtin_exact_plus__?, which Enumerable#sum asks once a call), or -1: one comparison instead of
+        /// two method-table checks, which made #sum of a few values 5% slower.
+        /// </summary>
+        public int BuiltinExactPlusVersion = -1;
+
+        /// <summary>
         /// A constant was set, removed or may resolve differently: the constant caches, the typed bodies
         /// and the outlined loops that folded one find out by ConstantAccessVersion, on their next entry.
         /// </summary>
@@ -838,9 +845,9 @@ namespace IronRuby.Runtime {
             _itemSeparator = null;
             _mainThread = Thread.CurrentThread;
             
-            // $0 is in the locale's encoding, whatever -K and -E make of the filesystem's (MRI)
+            // $0 is in the locale's encoding, whatever -K and -E make of the filesystem's, and frozen (MRI)
             if (_options.MainFile != null) {
-                CommandLineProgramPath = EncodePath(_options.MainFile, _options.LocaleEncoding);
+                CommandLineProgramPath = EncodePath(_options.MainFile, _options.LocaleEncoding).Freeze();
             }
 
             if (_options.Verbosity <= 0) {
@@ -4950,7 +4957,7 @@ namespace IronRuby.Runtime {
                 }
             }
 
-            CommandLineProgramPath = (mainFile != null) ? EncodePath(mainFile, _options.LocaleEncoding) : null;
+            CommandLineProgramPath = (mainFile != null) ? EncodePath(mainFile, _options.LocaleEncoding).Freeze() : null;
             _inputProvider.ReplaceCommandLineArguments(_options.Arguments, CommandLineArgumentEncoding);
 
             // The prelude keeps the $0 the program started with for Process.argv0 (in a hidden

@@ -1233,6 +1233,44 @@ IO::Buffer::AccessError: Buffer is not writable!
         }
 
         /// <summary>
+        /// IO#read_nonblock with nothing to read leaves its buffer as it was, raising or not: MRI's io_getpartial sets the buffer's
+        /// length only once read(2) has answered. Data replaces it, and the end of the stream and a length of 0 empty it; a frozen
+        /// buffer is refused first. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReadNonblockKeepsBuffer1() {
+            TestOutput(@"
+require 'ruby4'
+r, w = IO.pipe
+buf = +""keep""
+p r.read_nonblock(5, buf, exception: false), buf
+begin
+  r.read_nonblock(5, buf)
+rescue IO::WaitReadable => e
+  p e.class, buf
+end
+w << ""hi""
+p r.read_nonblock(5, buf), buf
+p r.read_nonblock(0, buf), buf
+w.close
+buf = +""keep""
+p r.read_nonblock(5, buf, exception: false), buf
+p((IO.pipe[0].read_nonblock(1, ""keep"".freeze, exception: false) rescue $!.class))
+", @"
+:wait_readable
+""keep""
+IO::EAGAINWaitReadable
+""keep""
+""hi""
+""hi""
+""""
+""""
+nil
+""""
+FrozenError
+");
+        }
+
+        /// <summary>
         /// An escaped character in a bracket expression is that character: "[a\-c]" is 'a', '-' and 'c', not the range
         /// a-c, and an escaped '!' does not negate (CRuby's TestFnmatch#test_escape).
         /// </summary>

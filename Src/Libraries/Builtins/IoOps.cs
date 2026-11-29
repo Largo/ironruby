@@ -2255,8 +2255,23 @@ namespace IronRuby.Builtins {
             }
 
             var stream = io.GetReadableStream();
-            buffer = PrepareReadBuffer(io, buffer);
+            // MRI's io_getpartial makes the buffer modifiable first and sets its length only once read(2) has answered, so a read
+            // that would block leaves it as it was ("keep" stays "keep"); the end of the stream empties it, as data replaces it.
+            // Empty() is called before anything is put in it, or at the end.
+            bool empty = buffer == null;
+            if (empty) {
+                buffer = MutableString.CreateBinary();
+            } else {
+                buffer.RequireNotFrozen();
+            }
+            void Empty() {
+                if (!empty) {
+                    buffer.Clear();
+                    empty = true;
+                }
+            }
             if (count == 0) {
+                Empty();
                 return buffer;
             }
 
@@ -2265,6 +2280,7 @@ namespace IronRuby.Builtins {
             // for the rest.
             int buffered = 0;
             if (stream.DataBuffered) {
+                Empty();
                 buffered = io.AppendAvailableBytes(buffer, count);
                 count -= buffered;
                 if (count == 0) {
@@ -2283,6 +2299,7 @@ namespace IronRuby.Builtins {
                     }
                     throw NonBlockingError(io.Context, true, "read would block");
                 }
+                Empty();
                 int queued = io.AppendAvailableBytes(buffer, count);
                 return (queued == 0 && buffered == 0) ? null : buffer;
             }
@@ -2315,6 +2332,7 @@ namespace IronRuby.Builtins {
                 if (buffered == 0 && IoReadiness.IsQuietDescriptor(io, stream.BaseStream)) {
                     throw NonBlockingError(io.Context, true, "read would block");
                 }
+                Empty();
                 int more = io.AppendBytes(buffer, count);
                 return (more == 0 && buffered == 0) ? null : buffer;
             }
@@ -2329,6 +2347,7 @@ namespace IronRuby.Builtins {
                 }
                 throw NonBlockingError(io.Context, true, "read would block");
             }
+            Empty();
             if (read == 0) {
                 return (buffered > 0) ? buffer : null;
             }

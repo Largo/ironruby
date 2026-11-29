@@ -1062,6 +1062,58 @@ block
         }
 
         /// <summary>
+        /// A backtrace has no frame for String#&lt;&lt;, Array#&lt;&lt;, Array#[], Array#[]=, Hash#[] and Hash#[]= called as operators, which
+        /// MRI runs inside the caller's frame (opt_ltlt, opt_aref, opt_aset), and has one for them sent, and for String#concat, Array#slice
+        /// and Hash#store, named so. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Backtrace_OperatorFrames1() {
+            TestOutput(@"
+require 'ruby4'
+def labels
+  yield
+rescue => e
+  e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" }
+end
+s = ""s"".freeze
+a = [].freeze
+h = {}.freeze
+d = Hash.new { |_, k| raise ""no #{k}"" }
+p labels { s << ""x"" }
+p labels { s.<<(1) }
+p labels { s.concat(""x"") }
+p labels { s.send(:<<, ""x"") }
+p labels { a << 1 }
+p labels { a[0] = 1 }
+p labels { a[0, 1] = [] }
+p labels { h[1] = 2 }
+p labels { h.store(1, 2) }
+p labels { d[:k] }
+p labels { [1][:a] }
+p labels { [1].slice(:a) }
+p labels { a.push(1) }
+p labels { [s].each { |x| x << ""y"" } }
+def m(s) = s.send(:<<, ""x"")
+p labels { m(s) }
+", @"
+[""block in <main>""]
+[""block in <main>""]
+[""String#concat"", ""block in <main>""]
+[""String#<<"", ""block in <main>""]
+[""block in <main>""]
+[""block in <main>""]
+[""Array#[]="", ""block in <main>""]
+[""block in <main>""]
+[""Hash#store"", ""block in <main>""]
+[""block in <main>"", ""block in <main>""]
+[""block in <main>""]
+[""Array#slice"", ""block in <main>""]
+[""Array#push"", ""block in <main>""]
+[""block (2 levels) in <main>"", ""Array#each"", ""block in <main>""]
+[""String#<<"", ""Object#m"", ""block in <main>""]
+");
+        }
+
+        /// <summary>
         /// The backtrace of an exception raised in a compiled method's ensure clause: on .NET 9 and later the exception's own trace
         /// has the method twice (the clause runs as a funclet of it), and so did the backtrace. A method that calls itself from
         /// its ensure clause, or from its body, keeps every frame. Interpreted, sync-compiled and compiled; expected output is
