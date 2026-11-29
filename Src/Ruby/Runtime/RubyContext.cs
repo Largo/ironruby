@@ -4459,6 +4459,41 @@ namespace IronRuby.Runtime {
 
         #endregion
 
+        // The encodings of the strings sources were named with that are not the default for the name (see
+        // GetSourcePathEncoding): an eval's file name given in another. A name eval is given once per place it is written.
+        private readonly ConcurrentDictionary<string, RubyEncoding>/*!*/ _sourcePathEncodings =
+            new ConcurrentDictionary<string, RubyEncoding>(StringComparer.Ordinal);
+
+        /// <summary>
+        /// The encoding of the string a source was named with, which MRI keeps for its __FILE__ and the paths of its frames:
+        /// an eval's file name keeps the given string's, and the "(eval at file:line)" of an eval not told one is BINARY
+        /// (rb_sprintf); any other path is in the path encoding (US-ASCII under LANG=C).
+        /// </summary>
+        public RubyEncoding/*!*/ GetSourcePathEncoding(string path) {
+            RubyEncoding encoding;
+            if (path != null && _sourcePathEncodings.TryGetValue(path, out encoding)) {
+                return encoding;
+            }
+            return GetDefaultSourcePathEncoding(path);
+        }
+
+        private RubyEncoding/*!*/ GetDefaultSourcePathEncoding(string path) {
+            if (path != null && (path.StartsWith("(eval at ", StringComparison.Ordinal) || path == "(eval)")) {
+                return RubyEncoding.Binary;
+            }
+            return GetPathEncoding();
+        }
+
+        /// <summary>Records the encoding of the string an eval was told its file name in (<see cref="GetSourcePathEncoding"/>).</summary>
+        public void SetSourcePathEncoding(string/*!*/ path, RubyEncoding/*!*/ encoding) {
+            if (encoding == GetDefaultSourcePathEncoding(path)) {
+                RubyEncoding removed;
+                _sourcePathEncodings.TryRemove(path, out removed);
+            } else {
+                _sourcePathEncodings[path] = encoding;
+            }
+        }
+
         public RubyEncoding/*!*/ GetPathEncoding() {
             // On everything but Windows the filesystem encoding follows the default external
             // encoding, so Encoding.default_external= moves it too.

@@ -12443,7 +12443,20 @@ class Thread
     end unless respond_to?(:limit)
 
     class Location
-      attr_reader :path, :lineno, :label
+      attr_reader :path, :lineno
+
+      # MRI's label is BINARY when it is made of parts - "Object#m", "block in <main>",
+      # "<class:C>" (rb_sprintf) - and US-ASCII when it is a name as it stands: "<main>",
+      # "<top (required)>", a singleton method's "s". One that is not ASCII is UTF-8.
+      def label
+        l = @label
+        return l if l.nil? || !l.ascii_only?
+        if l.start_with?("block ", "<class:", "<module:") || l.include?("#") || l.include?(".")
+          __ir_binary_if_ascii__(l)
+        else
+          __ir_us_ascii_if_ascii__(l)
+        end
+      end
 
       def initialize(path, lineno, label)
         @path = path
@@ -12469,21 +12482,28 @@ class Thread
       def base_label
         return nil if @label.nil?
         base = @label.sub(/\Ablock (\(\d+ levels\) )?in /, "")
-        base.start_with?("<") ? base : base.sub(/\A[^ ]*[#.]/, "")
+        base = base.start_with?("<") ? base : base.sub(/\A[^ ]*[#.]/, "")
+        # US-ASCII, as the method's name is, but for a class or module body's (rb_sprintf)
+        base.start_with?("<class:", "<module:") ? __ir_binary_if_ascii__(base) : __ir_us_ascii_if_ascii__(base)
       end
 
       # "path:lineno:in 'label'" -> a Location.  Both Kernel#caller_locations and
       # Thread#backtrace_locations have only the string form to work from.
       def self.__parse__(entry)
         if (m = /\A(.*):(\d+)(?::in [`'](.*)')?\z/.match(entry))
-          new(m[1], m[2].to_i, m[3])
+          path = m[1]
+          # a frame whose label is not ASCII is UTF-8; its path, ASCII, is in the path encoding, as MRI keeps it
+          path = path.force_encoding(::Encoding.find("filesystem")) if path.ascii_only? && !entry.ascii_only?
+          new(path, m[2].to_i, m[3])
         else
           new(entry, 0, nil)
         end
       end
 
+      # in the path's encoding, as MRI's location_to_str makes it, unless the label is not ASCII
       def to_s
-        @label ? "#{@path}:#{@lineno}:in '#{@label}'" : "#{@path}:#{@lineno}"
+        s = @label ? "#{@path}:#{@lineno}:in '#{@label}'" : "#{@path}:#{@lineno}"
+        s.ascii_only? && @path.is_a?(::String) ? s.force_encoding(@path.encoding) : s
       end
 
       def inspect; to_s.inspect; end
@@ -14232,6 +14252,18 @@ end
       end
       private name
     end
+  end
+end
+
+# Methods MRI defines on the class itself that IronRuby has only on a module above it: #owner,
+# instance_methods(false) and a subclass's super see them on the class, as in MRI. The same
+# bodies, so the same arity, parameters and behaviour. (Array, Hash and String#freeze and
+# String#hash are C# methods of their own: a copy of Kernel's binds more slowly.)
+{
+  ::Array => [[::Enumerable, :drop], [::Enumerable, :one?]],
+}.each do |klass, methods|
+  methods.each do |mod, name|
+    klass.send(:define_method, name, mod.instance_method(name)) unless klass.instance_methods(false).include?(name)
   end
 end
 

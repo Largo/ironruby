@@ -581,6 +581,71 @@ end
         }
 
         /// <summary>
+        /// Thread::Backtrace::Location's strings are in MRI's encodings: #label BINARY when it is made of parts
+        /// ("Object#m", "block in &lt;main&gt;") and US-ASCII when it is a name ("&lt;main&gt;"), #base_label US-ASCII, #to_s in the
+        /// path's encoding.
+        /// </summary>
+        public void Backtrace_LocationEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+def m = caller_locations(0)
+class K; def self.c = caller_locations(0)[0]; end
+l = m
+b = [1].map { caller_locations(0)[0] }.first
+p l[0].label.encoding, l[1].label.encoding, l[0].base_label.encoding, K.c.label.encoding, b.label.encoding, b.base_label.encoding
+p l[0].to_s.encoding == l[0].path.encoding, l[1].to_s.encoding == l[1].path.encoding
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+true
+true
+");
+        }
+
+        /// <summary>
+        /// A frame of a method named in UTF-8 is a UTF-8 string under a US-ASCII path encoding (LANG=C), as MRI
+        /// joins its path and label: not the bytes of the whole frame in a BINARY string.
+        /// </summary>
+        public void Backtrace_NonAsciiLabelFrame1() {
+            TestOutput(@"
+def é = caller(0)[0]
+Encoding.default_external = Encoding::US_ASCII
+f = é
+Encoding.default_external = Encoding::UTF_8
+p f.encoding, f.valid_encoding?, f.end_with?(""'Object#é'"")
+", @"
+#<Encoding:UTF-8>
+true
+true
+");
+        }
+
+        /// <summary>
+        /// An eval's __FILE__ and the paths of its frames are in the encoding of the string its file name was
+        /// given in, as MRI keeps that string, and BINARY for the (eval at file:line) of an eval not told one.
+        /// </summary>
+        public void Eval_FileNameEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+p eval(""__FILE__"").encoding, eval(""caller(0)[0]"").encoding, eval(""caller_locations(0)[0].path"").encoding
+p eval(""__FILE__"", nil, ""x.rb"".b).encoding, eval(""caller(0)[0]"", nil, ""y.rb"".b).encoding
+p eval(""__FILE__"", nil, ""z.rb"").encoding, eval(""caller(0)[0]"", nil, ""w.rb"".encode(""US-ASCII"")).encoding
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+");
+        }
+
+        /// <summary>
         /// The conversion of an interpolated local variable on a later line of a string (a heredoc's) reports that line, as
         /// MRI's does: the variable's node carries its declaration's span, so the part's line comes from StringConstructor.PartLines.
         /// </summary>

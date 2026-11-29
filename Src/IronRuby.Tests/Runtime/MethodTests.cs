@@ -1746,6 +1746,33 @@ Encoding.default_external = Encoding::UTF_8
         }
 
         /// <summary>
+        /// Array#drop, #one? and #freeze, Hash#freeze and String#freeze and #hash are defined on the class, as in MRI,
+        /// rather than inherited from Enumerable or Kernel: #owner says so; they behave as before.
+        /// </summary>
+        public void Methods_OwnedByClass1() {
+            TestOutput(@"
+require 'ruby4'
+p [[Array, :drop], [Array, :one?], [Array, :freeze], [Hash, :freeze], [String, :freeze], [String, :hash]].map { |c, m| c.instance_method(m).owner }
+p [1, 2, 3].drop(1), [1].one?, [1, 2].one?(Integer), ([1].drop(-1) rescue $!.message)
+class S < String; end
+s = ""ab""
+p s.hash == ""ab"".hash, S.new(""ab"").hash == ""ab"".hash, s.freeze.frozen?, [1].freeze.frozen?, {}.freeze.frozen?, S.new(""x"").freeze.frozen?
+", @"
+[Array, Array, Array, Hash, String, String]
+[2, 3]
+true
+false
+""attempt to drop negative size""
+true
+true
+true
+true
+true
+true
+");
+        }
+
+        /// <summary>
         /// Method#inspect shows the parameter list for library methods and attribute accessors
         /// too, as MRI does ("_" for a required parameter with no name); a rule-generator method
         /// such as Class#new takes any arguments and says so in its arity.

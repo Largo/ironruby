@@ -2007,6 +2007,19 @@ namespace IronRuby.Builtins {
         [RubyMethod("to_s")]
         [RubyMethod("inspect")]
         public static MutableString/*!*/ ToS(RubyContext/*!*/ context, RubyModule/*!*/ self) {
+            // MRI's rb_mod_to_s writes the singleton class of a module as "#<Class:" + rb_inspect(module) + ">": the module's own
+            // #inspect shows (an ActiveRecord model's, "#<Class:I>" for `def self.inspect = "I"'), and a name the default external
+            // encoding cannot take comes out escaped ("#<Class:Caf\u00E9>" under LANG=C), US-ASCII
+            var singleton = self as RubyClass;
+            if (singleton != null && singleton.IsSingletonClass && singleton.SingletonClassOf is RubyModule attached) {
+                var result = MutableString.CreateMutable(RubyEncoding.Ascii).Append("#<Class:");
+                result.Append(context.Inspect(attached));
+                result.Append('>');
+                if (result.IsAscii() && result.Encoding != RubyEncoding.Ascii) {
+                    result.ForceEncoding(RubyEncoding.Ascii);
+                }
+                return result;
+            }
             return self.GetDisplayName(context, false);
         }
 
