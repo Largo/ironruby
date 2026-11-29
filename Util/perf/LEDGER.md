@@ -2043,6 +2043,35 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **Gate of 2026-11-29 for round 12 of round thirty-seven** (perf/crubydiff's twenty-first and twenty-second rounds
+  with the attr_* source locations reconciled with claude/cruby-test's, claude/cruby-test's rounds 5-7 (test/ruby
+  6,660 -> 6,676 passing), perf/yieldloop2 and perf/yieldloop3, perf/ignoredblock with literalcode's census reason and
+  perf/nblcost, perf/jitcaseeq and perf/jitdefined): the branch at cc6aada1 against master c4719ea, Release net10.0,
+  the composite R2R host on both, four cores: **PASS**. Gated in a worktree of its own and pushed after.
+  The merge itself: JitIntrinsics.cs, where perf/yieldloop3 and perf/jitcaseeq each added the same Module#===
+  intrinsic (ModuleCaseCompare for outlined loops, ModuleCaseEquals for typed bodies; both kept, each for its own
+  callers - one to fold into the other later); the ledger kept both sides. ReflectionCache.Generated.cs is what
+  ClassInitGenerator writes. No new DLR patch.
+  IronRuby.Tests (`parallel-tests.sh`, Debug): 1,478 tests, every one executed, none failed.
+  `gate-matrices.rb --all` in 7 modes (the six default ones, and IR_IGNORED_BLOCKS, IR_JIT_CASE_EQ,
+  IR_JIT_DEFINED_IVAR and IR_OSR_YIELD off at once): 1,355 same, 115 baseline, 14 DIFF, the two known ones:
+  regexp-binary-ctype now 8 lines from CRuby (9 before; perf/crubydiff's /i folding made the `[[:upper:]]/i` row
+  CRuby's), string-race-matrix over five runs of each tree (rows not always ok 108 -> 86, lost writes 100 -> 0, no
+  row failing only on the new build).
+  A probe file for the round - /i folding (long s, micro, Kelvin, final sigma, an astral pair), Pathname's internal
+  location and an attr_accessor's, Regexp.timeout's rounding, pack's format-modified check, fnmatch escapes, a
+  class variable through a singleton class, const_set on a frozen object's singleton class, take_while,
+  drop_while and sum hot and with values that leave sum's fast loop, `C === x` hot and then `===` redefined,
+  defined?(@x) hot as condition and value, an ignored literal and then a callee that keeps it - prints CRuby's
+  output under C.UTF-8 and LANG=C with the JIT on and off and with the round's switches off (master: 14 lines
+  differ).
+  ruby/spec, all five suites (32,285 examples): no failure the known list does not name.
+  Census against round 11: method JIT 70 up, nothing down; light frames unchanged.
+  AWFY, 8 iterations: all fourteen verify. AWFY 12 in both orders: geomean new/base 0.919 and 0.913; none more
+  than 5% slower in both. micro-table in both orders: no line more than 5% slower in both.
+  Start-up on the composite R2R host, best of ten alternating, two runs, base -> new ms: `-e 1` 394 -> 377 and
+  366 -> 349, `gem --version` 466 -> 437 and 441 -> 412, `gem list` 864 -> 725 and 811 -> 709, `require "irb"`
+  888 -> 739 and 854 -> 774, irb 1+1 973 -> 869 and 966 -> 821: 0.83-0.96.
 - **Gate of 2026-11-29 for round 11 of round thirty-seven** (perf/crubydiff's sixteenth to twentieth rounds, and
   claude/cruby-test's first two rounds - CRuby's own test/ruby, 6,614 -> 6,660 passing, with the fix for a hang in
   perf/datafilter): the branch at 892d1386 against master c4719ea, Release net10.0, the composite R2R host on both,
@@ -2076,7 +2105,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   856 -> 727 and 817 -> 726, irb 1+1 894 -> 807 and 954 -> 828: 0.83-0.98.
 
 - **perf/yieldloop3 (2026-11-29) - Array#sum with a block: its Integer case in a loop of its own that the compiled copy
-  runs (gap 18)** - not gated. `__array_sum__`'s loop could not be compiled: its tail has `next`, `return`, calls and a
+  runs (gap 18)** - gated 2026-11-29 (round 12's gate entry). `__array_sum__`'s loop could not be compiled: its tail has `next`, `return`, calls and a
   nested `while true` with a second yield. The common case, Integers all along, now has a loop of its own in front of it
   (`x = yield(__ary_at__(i)); i = i.succ; break unless ::Integer === x && ::Integer === acc; acc = acc + x; j = i`):
   it leaves at the first value that is not an Integer (or once acc is not one, as a redefined Integer#+ can make it),
@@ -2101,7 +2130,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     the whole suite was not run (the session's permission check refuses it).
 
 - **perf/yieldloop2 (2026-11-29) - the prelude's `take_while` and `drop_while` run in their loops' compiled copies (gap
-  18, stage 3a's own measure)** - not gated. Stage 3a's design names its measure as the prelude's `while ... yield`
+  18, stage 3a's own measure)** - gated 2026-11-29 (round 12's gate entry). Stage 3a's design names its measure as the prelude's `while ... yield`
   methods, which round one did not reach. Of the prelude's 16 loops with one yield, 6 have it as a statement, 3 as a
   condition (`break unless yield(x)`), 7 in an expression; the hot iterators (`take_while`, `sum`, `to_h`, `uniq`) all
   stopped first at `__ary_size__`. Chosen over stage 3's method resume, which my design round measured at about 2%
@@ -2130,7 +2159,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     the session's permission check again.
 
 - **perf/ignoredblock (round thirty-seven, 2026-11-29) - a literal block given to a method whose typed body ignored it is
-  left reusable (gap 13)** - allocation, not time; not gated. `nb { }` to `def nb; 1; end` never parked: the parked slot's
+  left reusable (gap 13)** - allocation, not time; gated 2026-11-29 (round 12's gate entry). `nb { }` to `def nb; 1; end` never parked: the parked slot's
   `StageParkedProc` found the literal a plain block nothing had converted (kind `Block`, no flags), since the method JIT's
   typed body for a method that never uses its block ignores it, where the generic body's light frame converts it and leaves
   it reusable (`ConvertAsLightFrame`, then the exit). After 64 such calls the slot gave up, and every call made a scope and a
@@ -2147,7 +2176,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   redefined to keep its block (each call's Proc its own), back, and a deopt: CRuby's output with the JIT on and off. ruby/spec
   language in full: 2935 examples, the one known error (send_spec's `into`/`to`). IronRuby.Tests in full on Debug: PASSED.
 
-- **perf/jitdefined (2026-11-29, census and timed, not gated) - `defined?(@x)` in the method JIT's typed body** (the
+- **perf/jitdefined (2026-11-29, census and timed, gated 2026-11-29 (round 12's gate entry)) - `defined?(@x)` in the method JIT's typed body** (the
   census's `IsDefinedExpression`: 118 methods refused, 36 by it alone, nearly all `defined?(@ivar)`; switch
   `IR_JIT_DEFINED_IVAR`). Built on perf/jitcaseeq da02d10 (happy-gauss 50b2427 merged).
   - **First, the screen refusals passed over.** `@x ||= v` (296 first refusals, 44 alone) is already compiled. The
@@ -2182,7 +2211,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     jit-objops again after the condition fix. ruby/spec language/defined: 258 examples, no failures on either
     build. IronRuby.Tests (Debug), all 1,441: PASSED, before and after the condition fix.
 
-- **perf/jitcaseeq (2026-11-28, checks finished 2026-11-29, census and timed, not gated) - `C === x` with
+- **perf/jitcaseeq (2026-11-28, checks finished 2026-11-29, census and timed, gated 2026-11-29 (round 12's gate entry)) - `C === x` with
   C a class or module constant in the method JIT's typed body** (the census's `MethodCall ===`: 304 methods refused,
   170 by it alone; switch `IR_JIT_CASE_EQ`). Built on happy-gauss fcbc67b.
   - **What.** `C === x`, with C a constant whose name has a lower-case letter (`Integer`, `Foo::Bar`; not `PATTERN`,
@@ -4607,7 +4636,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   both.
 
 - **perf/crubydiff (round thirty-seven, 2026-11-26) - differences from CRuby, not speed** - not
-  gated when merged; gated 2026-11-27 (round 5's gate entry), its third and fourth rounds 2026-11-28 (round 6's), its fifth and sixth 2026-11-28 (round 7's), its seventh 2026-11-28 (round 8's), its eighth to tenth 2026-11-28 (round 9's), its eleventh to fifteenth 2026-11-28 (round 10's), its sixteenth to twentieth 2026-11-29 (round 11's); one commit each, every one with CRuby 4.0's output as a registered IronRuby.Tests case.
+  gated when merged; gated 2026-11-27 (round 5's gate entry), its third and fourth rounds 2026-11-28 (round 6's), its fifth and sixth 2026-11-28 (round 7's), its seventh 2026-11-28 (round 8's), its eighth to tenth 2026-11-28 (round 9's), its eleventh to fifteenth 2026-11-28 (round 10's), its sixteenth to twentieth 2026-11-29 (round 11's), its twenty-first and twenty-second 2026-11-29 (round 12's); one commit each, every one with CRuby 4.0's output as a registered IronRuby.Tests case.
   - `Class#new` handed a library `initialize` (Struct's, Array's) the caller's scope, whose
     refinements then reached it: `Util/struct-matrix.rb`'s `UsingRefine.make` (after 200 calls, when
     the rule was compiled) and an Array subclass from the first call. The inner site now takes no scope
