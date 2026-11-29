@@ -1050,6 +1050,7 @@ namespace IronRuby.Tests {
                 String_LinesWideBrokenSeparator1,
                 String_ChilledWarningChangesReceiver1,
                 Process_SetrlimitValueName1,
+                Process_ClockGetresInvalid1,
                 IoConsole_WinsizeOffTerminal1,
                 Ripper_Filter1,
                 Require_ExtensionByLibraryName1,

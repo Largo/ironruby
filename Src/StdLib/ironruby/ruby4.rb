@@ -8806,7 +8806,26 @@ module Process
     # We have no way to ask the platform, so report the resolution the source we
     # actually use has: Stopwatch for the monotonic clocks, and Time for the rest.
     def clock_getres(clock_id, unit = :float_second)
-      seconds = CLOCK_RESOLUTIONS__[clock_id.to_s] || 1.0 / System::Diagnostics::Stopwatch.frequency.to_f
+      # The clocks clock_gettime knows, and Errno::EINVAL for any other (MRI's clock_getres): a
+      # Symbol names an emulated clock, anything else is a clockid_t (NUM2CLOCKID)
+      if clock_id.is_a?(::Symbol)
+        seconds = CLOCK_RESOLUTIONS__[clock_id.to_s]
+        seconds = nil if clock_id == :MACH_ABSOLUTE_TIME_BASED_CLOCK_MONOTONIC && !RUBY_PLATFORM.include?("darwin")
+        ::Kernel.raise(::Errno::EINVAL, "clock_getres(#{clock_id.inspect})") unless seconds
+      else
+        ::Kernel.raise(::TypeError, "no implicit conversion from nil to integer") if clock_id.nil?
+        id = clock_id
+        unless id.is_a?(::Integer)
+          unless id.respond_to?(:to_int, true)
+            ::Kernel.raise(::TypeError, "no implicit conversion of #{clock_id.class} into Integer")
+          end
+          id = id.__send__(:to_int)
+        end
+        unless (0..11).include?(id) && id != 10
+          ::Kernel.raise(::Errno::EINVAL, "clock_getres(#{clock_id.inspect})")
+        end
+        seconds = 1.0 / System::Diagnostics::Stopwatch.frequency.to_f
+      end
       case unit
       when :float_second then seconds
       when :float_millisecond then seconds * 1_000.0

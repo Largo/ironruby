@@ -10376,5 +10376,35 @@ nil
 true
 ");
         }
+
+        /// <summary>
+        /// Process.clock_getres knows the clocks clock_gettime knows and raises Errno::EINVAL naming any other, as MRI's
+        /// clock_getres does (CRuby's TestProcess#test_clock_getres).
+        /// </summary>
+        public void Process_ClockGetresInvalid1() {
+            TestOutput(@"
+require 'ruby4'
+def t; yield; rescue SystemCallError, TypeError => e; p [e.class, e.message]; end
+t { Process.clock_getres(:foo) }
+t { Process.clock_getres(12345) }
+t { Process.clock_getres(10) }
+t { Process.clock_getres(nil) }
+t { Process.clock_getres(""x"") }
+t { Process.clock_getres(:MACH_ABSOLUTE_TIME_BASED_CLOCK_MONOTONIC) }
+p Process.clock_getres(:TIMES_BASED_CLOCK_MONOTONIC), Process.clock_getres(:TIME_BASED_CLOCK_REALTIME, :second)
+p Process.clock_getres(Process::CLOCK_MONOTONIC).class, Process.clock_getres(1.5).class
+", @"
+[Errno::EINVAL, ""Invalid argument - clock_getres(:foo)""]
+[Errno::EINVAL, ""Invalid argument - clock_getres(12345)""]
+[Errno::EINVAL, ""Invalid argument - clock_getres(10)""]
+[TypeError, ""no implicit conversion from nil to integer""]
+[TypeError, ""no implicit conversion of String into Integer""]
+[Errno::EINVAL, ""Invalid argument - clock_getres(:MACH_ABSOLUTE_TIME_BASED_CLOCK_MONOTONIC)""]
+0.01
+1
+Float
+Float
+");
+        }
     }
 }
