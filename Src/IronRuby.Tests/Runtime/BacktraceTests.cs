@@ -1144,6 +1144,35 @@ end
         }
 
         /// <summary>
+        /// File.new and Kernel#open report the File#initialize they run below their own frame, which MRI calls as a method from
+        /// rb_class_new_instance (IO.read, which opens its File directly, has none); IO.write, IO.binwrite and IO.binread are IO's, which File
+        /// inherits. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Backtrace_FileInitializeFrames1() {
+            TestOutput(@"
+require 'ruby4'
+def labels
+  yield
+rescue SystemCallError => e
+  e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" }
+end
+p labels { File.new(""/no/such/file"") }
+p labels { open(""/no/such/file"") }
+p labels { File.write(""/no/such/dir/file"", """") }
+p labels { IO.read(""/no/such/file"") }
+p File.method(:write).owner, File.method(:binwrite).owner, File.method(:binread).owner
+", @"
+[""File#initialize"", ""IO.new"", ""block in <main>""]
+[""File#initialize"", ""Kernel#open"", ""block in <main>""]
+[""IO.write"", ""block in <main>""]
+[""IO.read"", ""block in <main>""]
+#<Class:IO>
+#<Class:IO>
+#<Class:IO>
+");
+        }
+
+        /// <summary>
         /// The backtrace of an exception raised in a compiled method's ensure clause: on .NET 9 and later the exception's own trace
         /// has the method twice (the clause runs as a funclet of it), and so did the backtrace. A method that calls itself from
         /// its ensure clause, or from its body, keeps every frame. Interpreted, sync-compiled and compiled; expected output is

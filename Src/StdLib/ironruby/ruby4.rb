@@ -2291,9 +2291,14 @@ class File
     end
   end
 
+end
+
+class IO
   # IO.write/File.write and friends arrived in 1.9; the C# IO library only has
   # the instance-level operations.  offset nil means truncate, an integer seeks
   # first and leaves the rest of the file intact, matching IO.write.
+  # They are IO's, which File inherits, as MRI's rb_io_s_write and friends are: Method#owner and a backtrace say
+  # IO.write. The file is opened as a File, whatever the receiver: IO.open takes a descriptor.
   def self.write(name, string, offset = nil, **opts)
     open_args = __ir_open_args__(opts)&.flatten(1)
     perm = nil
@@ -2322,7 +2327,7 @@ class File
       end
     end
 
-    open(name, mode, *(perm ? [perm] : [])) do |io|
+    ::File.open(name, mode, *(perm ? [perm] : [])) do |io|
       io.set_encoding(encoding) if encoding
       io.seek(offset) if offset
       io.write(string)
@@ -2336,26 +2341,11 @@ class File
   end unless respond_to?(:binwrite)
 
   def self.binread(name, length = nil, offset = 0)
-    open(name, "rb") do |io|
+    ::File.open(name, "rb") do |io|
       # a negative offset is seek's EINVAL, as in MRI
       io.seek(offset) if offset && offset != 0
       length ? io.read(length) : io.read
     end
-  end unless respond_to?(:binread)
-
-end
-
-class IO
-  def self.write(name, string, offset = nil, **opts)
-    File.write(name, string, offset, **opts)
-  end unless respond_to?(:write)
-
-  def self.binwrite(name, string, offset = nil, **opts)
-    File.binwrite(name, string, offset, **opts)
-  end unless respond_to?(:binwrite)
-
-  def self.binread(name, length = nil, offset = 0)
-    File.binread(name, length, offset)
   end unless respond_to?(:binread)
 
   # Ruby 2.3 gave the non-blocking IO primitives an `exception: false`

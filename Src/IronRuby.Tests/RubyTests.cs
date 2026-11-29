@@ -1478,6 +1478,7 @@ namespace IronRuby.Tests {
                 Backtrace_PreludeCallerSkip1,
                 Backtrace_OperatorFrames1,
                 Backtrace_TailCalledLibraryFrames1,
+                Backtrace_FileInitializeFrames1,
 
                 Dlr_RubySnippet,
                 Dlr_ClrSubtype,
