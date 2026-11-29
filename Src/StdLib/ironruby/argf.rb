@@ -434,7 +434,13 @@ ARGF_CLASS = Class.new do
     @__started__ = true
     name = @__argv__.shift
     name = name.to_path if name.respond_to?(:to_path)
-    name = String(name)
+    # a path, as MRI's next_argv takes it (FilePathValue): a String or what #to_str makes one,
+    # and a TypeError for anything else - nil included, which String() made ""
+    unless name.is_a?(::String)
+      converted = ::String.try_convert(name)
+      raise ::TypeError, "no implicit conversion of #{name.nil? ? "nil" : name.class} into String" unless converted
+      name = converted
+    end
 
     if name == "-"
       set_current($stdin, name)

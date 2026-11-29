@@ -10721,5 +10721,36 @@ nil
 nil
 ");
         }
+
+        /// <summary>
+        /// An ARGV entry that is not a String (nor makes one with #to_str) is a TypeError when ARGF comes to open it, as MRI's
+        /// next_argv takes it with FilePathValue; nil is not the empty name (CRuby's TestArgf#test_wrong_type).
+        /// </summary>
+        public void Argf_NonStringArgv1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  f = File.join(d, ""f"")
+  File.write(f, ""1\n2\n"")
+  [nil, 1, :sym].each do |bad|
+    b = ARGF.class.new(bad)
+    begin
+      b.gets
+    rescue TypeError => e
+      p e.message
+    end
+  end
+  o = Object.new
+  o.define_singleton_method(:to_str) { f }
+  p ARGF.class.new(o).gets
+end
+", @"
+""no implicit conversion of nil into String""
+""no implicit conversion of Integer into String""
+""no implicit conversion of Symbol into String""
+""1\n""
+");
+        }
     }
 }
