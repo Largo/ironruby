@@ -9,7 +9,7 @@ test_ast                          2666 tests    11 failures  2654 errors    0 sk
 test_autoload                       27 tests     0 failures     2 errors    0 skips
 test_backtrace                      31 tests     4 failures     0 errors    0 skips
 test_basicinstructions              26 tests     0 failures     0 errors    0 skips
-test_beginendblock                  16 tests     4 failures     1 errors    0 skips
+test_beginendblock                  16 tests     2 failures     1 errors    0 skips
 test_bignum                         73 tests     1 failures     2 errors    0 skips
 test_box                            65 tests     5 failures    22 errors   31 skips
 test_call                           65 tests     1 failures     0 errors    0 skips
@@ -35,7 +35,7 @@ test_encoding                       15 tests     1 failures     0 errors    0 sk
 test_enum                           90 tests     2 failures     0 errors    0 skips
 test_enumerator                     70 tests     0 failures     0 errors    0 skips
 test_env                            94 tests     7 failures     0 errors    1 skips
-test_eval                           40 tests     3 failures     0 errors    0 skips
+test_eval                           40 tests     2 failures     1 errors    0 skips
 test_exception                     101 tests    13 failures     1 errors    0 skips
 test_fiber                          35 tests     2 failures     0 errors    2 skips
 test_file                           80 tests     0 failures    23 errors    1 skips
@@ -119,7 +119,7 @@ test_struct                        102 tests     0 failures     0 errors    0 sk
 test_super                          50 tests     2 failures     1 errors    0 skips
 test_symbol                         59 tests     0 failures     0 errors    0 skips
 test_syntax                        171 tests     7 failures     2 errors    0 skips
-test_system                          8 tests     2 failures     1 errors    0 skips
+test_system                          8 tests     0 failures     1 errors    0 skips
 test_thread                         98 tests     5 failures     5 errors    4 skips
 test_thread_cv                      13 tests     0 failures     1 errors    0 skips
 test_thread_queue                   40 tests     2 failures     1 errors    0 skips
@@ -142,4 +142,4 @@ test_yjit_exit_locations             0 tests     0 failures     0 errors    0 sk
 test_zjit                            0 tests     0 failures     0 errors    0 skips
 
 142 files: 69 clean, 72 with failures, 1 without a summary
-10369 tests, 2552029 assertions, 488 failures, 3131 errors, 70 skips; 6680 passing
+10369 tests, 2552035 assertions, 483 failures, 3132 errors, 70 skips; 6684 passing
