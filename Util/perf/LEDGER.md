@@ -1364,6 +1364,14 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     methods, not the 461 the census used to say, all cold wrappers whose rescued part is a
     call; a handler as a deopt can take only a call-free protected part (1 method). Left: a
     handler emitted in the typed body, worth it only once a run shows hot methods needing it.
+    perf/unkept (2026-11-29, see Landed): an error a library method or a call rule throws was 26-29 us rescued against a
+    raise in Ruby's 5-6 (CRuby 0.9-1.8): only an exception Kernel#raise made could defer its catch-site walk. Rule errors
+    (arity, method missing...) and the throw sites of `Array#fetch`, `String#[]=`, a frozen String and a failed numeric
+    coercion are now 4.7-5.5 us. perf/unkept2 (2026-11-29, see Landed) did `1 / 0` and `1 % 0`, `EOFError`, a frozen
+    Array or Hash and `Integer#chr`'s RangeError (5.0-7.0 us). Left: `read_nonblock` with nothing to read (45.6 us, CRuby 2.3),
+    `File.open` of a missing file (58.8, 3.4), both errno errors made by helpers, and the other library throw sites; marking
+    every `throw new`/`throw RubyExceptions.Create...` at once would need the places that keep an exception and hand it on
+    (a thread's, `Thread#join`/`value`, Ractor, Fiddle, MessagePack...) to clear the mark first.
 23. **A method made by `define_method` is called at 2.3 times CRuby's time** (64 against
     28 ns; a `def` of the same body 31; YJIT 2-5 ns): the method JIT takes no block as a
     method body. Rails-style code defines most of its small methods this way.
@@ -2106,32 +2114,39 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     examples). check-startup.sh: as base (its thread-backtrace rows fail on both). IronRuby.Tests (Debug, whole suite):
     PASSED.
 
-- **perf/aotosr (2026-11-29) - the startup library's defs with a loop are compiled from source where OSR is on (gap 18
-  on the shipped host)** - not gated. The R2R host (what `./ir.sh` picks when it is newest, and the release download)
-  runs the startup library, IronRuby.Startup.dll, which the compiler makes with `SavePath` set: `AstGenerator.
-  CanReplaceLoops` is false there (an OsrLoopSite is a runtime object), so every `while`/`until` in ruby4.rb,
-  rubygems and the rest ran in generic code for good, and stage 3a's copies (sum, take_while, drop_while) never ran on
-  the host users get. Measured first (`ab.rb -r 3`, core-small, four elements, the R2R host with the library / with
-  `IR_STARTUP_DLL=none`): `sum_blk` 1.37, `take_while` 1.16, `drop_while` 1.12, `inject` 1.11, `each_slice` 1.10, the
-  rest within noise. The AOT compiler now marks a def with a loop in its body or in a block in it (`WhileFinder`,
-  `CreateMethodBody(..., hasLoops)`), and `RubyMethodBody.Compile` compiles such a def from its source at its first
-  call where OSR is on, through the path that a mislabelled def already takes (`PrecompiledCode.ParseDefinition`,
-  which checks the file's hash); its compiled body still serves `-X:NoOSR` and an edited file.
-  - Time (`ab.rb -r 4`, R2R, base 8a0f583 / library off / new): `sum_blk` 803.9 / 621.5 / 613.0 (0.76 of base),
-    `take_while` 375.9 / 312.0 / 327.9 (0.87), `drop_while` 405.5 / 335.9 / 331.9 (0.82), `inject` 0.96, `each_slice`
-    0.96 (still 1.09 over the library off); `each`, `times`, `upto`, `sort_by`, `uniq_blk`, `to_h_blk` and eight more
-    within noise. Startup: `ir -e 1` compiles no def from source (`IR_STARTUP_DLL_TRACE=1`), requiring set and json
-    three; `ir -e 1` and requiring set, json and optparse, ten runs alternating, the same within noise (454-526 ms
-    against 468-497).
-  - Census: 0 methods changed, up or down (it parses sources and never sees the library).
-  - Checks: `Util/aot/check-startup.sh` - the library matches its sources, the tree copy and the fixtures pass;
-    startup-checks.rb's thread-backtrace rows differ with the library on base too (base loses `Kernel#loop`,
-    `Set#each`, `mon_synchronize`, `then`; the change gets `Kernel#loop` back, now compiled from source). On the R2R
-    host against CRuby, new and base: yield-loop, array-sum, osr-array, block-loop, jit and parked-iterator matrices
-    identical between the two (array-sum's two Integer#+ rows and block-loop's two `Range#each` frame rows differ from
-    CRuby on base as well). ruby/spec core array, enumerable, hash, range, integer, string, kernel, struct and set on
-    the R2R host: 11,733 examples, the same counts on both. IronRuby.Tests (Debug, the whole suite): PASSED.
-
+- **Gate of 2026-11-29 for round 13 of round thirty-seven** (claude/cruby-test's rounds 8-10 - test/ruby 6,676 ->
+  6,684 passing, perf/aotosr, perf/unkept and perf/unkept2, perf/jitmasgn1, perf/jitslice and perf/jitsplatlit): the
+  branch at 7cde67ee against master c4719ea, Release net10.0, the composite R2R host on both, four cores: **PASS**.
+  perf/crubydiff's round 23 was held out of the round: its Array#sum change met perf/yieldloop3's Integer front loop
+  and its defined? change perf/jitdefined's screen; reconciled on its branch since (8c9285eb), for round 14. Gated in
+  a worktree of its own and pushed after.
+  The merge itself: only the ledger conflicted; it left perf/jitdefined's gated header orphaned (fixed, 7cde67ee) and
+  took perf/yieldloop2's and 3's entries back to "not gated" (marked again here). ReflectionCache.Generated.cs is
+  what ClassInitGenerator writes. No new DLR patch.
+  IronRuby.Tests (`parallel-tests.sh`, Debug): 1,488 tests, every one executed, none failed.
+  `gate-matrices.rb --all` in 7 modes (the six default ones, and IR_JIT_DESTRUCTURE, IR_JIT_RANGE_SLICE,
+  IR_JIT_SPLAT_LITERAL and IR_UNKEPT_LIB off at once): 1,375 same, 116 baseline, 14 DIFF, the two known ones:
+  regexp-binary-ctype as at round 12; string-race-matrix over five runs of each tree (rows not always ok 109 -> 89,
+  lost writes 105 -> 1). The one lost write is `=~` against `encode!`; round 8's new build lost two, `scan` against
+  `encode!`, and the other rounds none: a rare race in encode! that the round did not bring (a lead). The one row
+  failing only on the new build, `index` against `slice!` of the front, fails on master in earlier rounds.
+  A probe file for the round - one-value destructuring hot and then of an Array subclass (no to_ary), nil, an
+  object with to_ary, a short Array and a non-Array; range slices hot and then a non-ASCII String, past the end,
+  negative, broken bytes and a String subclass; splatted Array literals hot and then nil, a Hash, a Range, an Array
+  subclass, a String and a Struct; seven rescued library errors kept and read (class, message, a backtrace and its
+  locations), $! in an ensure, 1/0 rescued 200 times and then one read; defined?(super) at the top level,
+  alias_method of a zsuper name, autoload?(name, false), Marshal of a Time of year 0 and 1850 and a recursive
+  _dump; sum and take_while hot - prints CRuby's output with the JIT on and off, with the round's switches off and
+  on the R2R host. Master aborts on the recursive _dump (a stack overflow, the crash claude/cruby-test fixed).
+  ruby/spec, all five suites (32,285 examples): no failure the known list does not name.
+  Census against round 12: method JIT 88 up, nothing down; light frames unchanged.
+  AWFY, 8 iterations: all fourteen verify. AWFY 12 in both orders: geomean new/base 0.905 and 0.891; none more
+  than 5% slower in both. micro-table in both orders: no line more than 5% slower in both. On the R2R host
+  (core-small, three rounds, against master): sum_blk 0.83, take_while 0.89, drop_while 0.88, inject 0.93,
+  each_slice 0.97 (perf/aotosr).
+  Start-up on the composite R2R host, best of ten alternating, two runs, base -> new ms: `-e 1` 404 -> 362 and
+  397 -> 352, `gem --version` 463 -> 452 and 449 -> 463, `gem list` 870 -> 785 and 873 -> 763, `require "irb"`
+  863 -> 769 and 849 -> 779, irb 1+1 939 -> 877 and 943 -> 923: 0.87-0.98 (`gem --version` 1.03 in one run).
 - **Gate of 2026-11-29 for round 12 of round thirty-seven** (perf/crubydiff's twenty-first and twenty-second rounds
   with the attr_* source locations reconciled with claude/cruby-test's, claude/cruby-test's rounds 5-7 (test/ruby
   6,660 -> 6,676 passing), perf/yieldloop2 and perf/yieldloop3, perf/ignoredblock with literalcode's census reason and
@@ -2161,37 +2176,31 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   Start-up on the composite R2R host, best of ten alternating, two runs, base -> new ms: `-e 1` 394 -> 377 and
   366 -> 349, `gem --version` 466 -> 437 and 441 -> 412, `gem list` 864 -> 725 and 811 -> 709, `require "irb"`
   888 -> 739 and 854 -> 774, irb 1+1 973 -> 869 and 966 -> 821: 0.83-0.96.
-- **Gate of 2026-11-29 for round 11 of round thirty-seven** (perf/crubydiff's sixteenth to twentieth rounds, and
-  claude/cruby-test's first two rounds - CRuby's own test/ruby, 6,614 -> 6,660 passing, with the fix for a hang in
-  perf/datafilter): the branch at 892d1386 against master c4719ea, Release net10.0, the composite R2R host on both,
-  four cores: **PASS**. Gated in a worktree of its own and pushed only after, so that the open PR's CI was not
-  restarted.
-  The finding: claude/cruby-test's 41d9e6a - a compiled `@ivar` store on an IRubyInstanceDataOwner (an Enumerator)
-  made its instance data without setting perf/datafilter's bit, so GetImmediateClassOf went on answering the CLR
-  class after a singleton class was attached and the call site spun under the class hierarchy lock (round 9's
-  perf/datafilter; `Object.new.to_enum { 1 }` with an ivar and then `def e.each` hung). The store sets the bit now;
-  Enumerator_SingletonAfterInstanceVariable1.
-  The merge itself: no conflict. ReflectionCache.Generated.cs is what ClassInitGenerator writes. No new switch, no
-  new DLR patch.
-  IronRuby.Tests (`parallel-tests.sh`, Debug): 1,459 tests, every one executed, none failed.
-  `gate-matrices.rb --all` in the six default modes: 1,149 same, 93 baseline, 12 DIFF, the two known ones
-  (regexp-binary-ctype as at round 8; string-race-matrix compared over five runs of each tree: rows not always ok
-  108 -> 88, lost writes 103 -> 0; three rows failed only on the new build in these five runs, `index`, `rindex`
-  and `=~` against `slice!` of the front, which failed on master in each earlier round's five, 1 to 5 times).
-  A probe file for the round - Location's label, base_label and to_s encodings, __FILE__'s for the main program
-  and evals, a singleton class described by its module's #inspect, NoMethodError on one, SizedQueue's own methods
-  and a subclass, the owners of drop, one?, freeze and hash, IO::Buffer values, String#[]= after to_str shortened
-  the string, defined?((;x)), __method__ in a class body, eval of UTF-16 source, a frozen MatchData's copy -
-  prints CRuby's output under C.UTF-8 and LANG=C with the JIT on and off (master: 22 lines differ); and the hang's
-  reproducer returns.
-  ruby/spec, all five suites (32,285 examples): no failure the known list does not name.
-  Census against round 10: 5 methods changed, none hot - IO::Buffer's rewrite moves three methods to a scope and
-  one to a light frame, and Location#to_s no longer compiles (its encodings take force_encoding).
-  AWFY, 8 iterations: all fourteen verify. AWFY 12 in both orders: geomean new/base 0.900 and 0.916; none more
-  than 5% slower in both. micro-table in both orders: no line more than 5% slower in both.
-  Start-up on the composite R2R host, best of ten alternating, two runs, base -> new ms: `-e 1` 369 -> 363 and
-  360 -> 347, `gem --version` 449 -> 443 and 454 -> 438, `gem list` 802 -> 695 and 819 -> 679, `require "irb"`
-  856 -> 727 and 817 -> 726, irb 1+1 894 -> 807 and 954 -> 828: 0.83-0.98.
+- **perf/aotosr (2026-11-29) - the startup library's defs with a loop are compiled from source where OSR is on (gap 18
+  on the shipped host)** - gated 2026-11-29 (round 13's gate entry). The R2R host (what `./ir.sh` picks when it is newest, and the release download)
+  runs the startup library, IronRuby.Startup.dll, which the compiler makes with `SavePath` set: `AstGenerator.
+  CanReplaceLoops` is false there (an OsrLoopSite is a runtime object), so every `while`/`until` in ruby4.rb,
+  rubygems and the rest ran in generic code for good, and stage 3a's copies (sum, take_while, drop_while) never ran on
+  the host users get. Measured first (`ab.rb -r 3`, core-small, four elements, the R2R host with the library / with
+  `IR_STARTUP_DLL=none`): `sum_blk` 1.37, `take_while` 1.16, `drop_while` 1.12, `inject` 1.11, `each_slice` 1.10, the
+  rest within noise. The AOT compiler now marks a def with a loop in its body or in a block in it (`WhileFinder`,
+  `CreateMethodBody(..., hasLoops)`), and `RubyMethodBody.Compile` compiles such a def from its source at its first
+  call where OSR is on, through the path that a mislabelled def already takes (`PrecompiledCode.ParseDefinition`,
+  which checks the file's hash); its compiled body still serves `-X:NoOSR` and an edited file.
+  - Time (`ab.rb -r 4`, R2R, base 8a0f583 / library off / new): `sum_blk` 803.9 / 621.5 / 613.0 (0.76 of base),
+    `take_while` 375.9 / 312.0 / 327.9 (0.87), `drop_while` 405.5 / 335.9 / 331.9 (0.82), `inject` 0.96, `each_slice`
+    0.96 (still 1.09 over the library off); `each`, `times`, `upto`, `sort_by`, `uniq_blk`, `to_h_blk` and eight more
+    within noise. Startup: `ir -e 1` compiles no def from source (`IR_STARTUP_DLL_TRACE=1`), requiring set and json
+    three; `ir -e 1` and requiring set, json and optparse, ten runs alternating, the same within noise (454-526 ms
+    against 468-497).
+  - Census: 0 methods changed, up or down (it parses sources and never sees the library).
+  - Checks: `Util/aot/check-startup.sh` - the library matches its sources, the tree copy and the fixtures pass;
+    startup-checks.rb's thread-backtrace rows differ with the library on base too (base loses `Kernel#loop`,
+    `Set#each`, `mon_synchronize`, `then`; the change gets `Kernel#loop` back, now compiled from source). On the R2R
+    host against CRuby, new and base: yield-loop, array-sum, osr-array, block-loop, jit and parked-iterator matrices
+    identical between the two (array-sum's two Integer#+ rows and block-loop's two `Range#each` frame rows differ from
+    CRuby on base as well). ruby/spec core array, enumerable, hash, range, integer, string, kernel, struct and set on
+    the R2R host: 11,733 examples, the same counts on both. IronRuby.Tests (Debug, the whole suite): PASSED.
 
 - **perf/yieldloop3 (2026-11-29) - Array#sum with a block: its Integer case in a loop of its own that the compiled copy
   runs (gap 18)** - gated 2026-11-29 (round 12's gate entry). `__array_sum__`'s loop could not be compiled: its tail has `next`, `return`, calls and a
@@ -2247,6 +2256,85 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     (Debug): the new OsrYieldLoop2 and 111 named tests pass with the switch on and off; the whole suite was refused by
     the session's permission check again.
 
+- **Gate of 2026-11-29 for round 11 of round thirty-seven** (perf/crubydiff's sixteenth to twentieth rounds, and
+  claude/cruby-test's first two rounds - CRuby's own test/ruby, 6,614 -> 6,660 passing, with the fix for a hang in
+  perf/datafilter): the branch at 892d1386 against master c4719ea, Release net10.0, the composite R2R host on both,
+  four cores: **PASS**. Gated in a worktree of its own and pushed only after, so that the open PR's CI was not
+  restarted.
+  The finding: claude/cruby-test's 41d9e6a - a compiled `@ivar` store on an IRubyInstanceDataOwner (an Enumerator)
+  made its instance data without setting perf/datafilter's bit, so GetImmediateClassOf went on answering the CLR
+  class after a singleton class was attached and the call site spun under the class hierarchy lock (round 9's
+  perf/datafilter; `Object.new.to_enum { 1 }` with an ivar and then `def e.each` hung). The store sets the bit now;
+  Enumerator_SingletonAfterInstanceVariable1.
+  The merge itself: no conflict. ReflectionCache.Generated.cs is what ClassInitGenerator writes. No new switch, no
+  new DLR patch.
+  IronRuby.Tests (`parallel-tests.sh`, Debug): 1,459 tests, every one executed, none failed.
+  `gate-matrices.rb --all` in the six default modes: 1,149 same, 93 baseline, 12 DIFF, the two known ones
+  (regexp-binary-ctype as at round 8; string-race-matrix compared over five runs of each tree: rows not always ok
+  108 -> 88, lost writes 103 -> 0; three rows failed only on the new build in these five runs, `index`, `rindex`
+  and `=~` against `slice!` of the front, which failed on master in each earlier round's five, 1 to 5 times).
+  A probe file for the round - Location's label, base_label and to_s encodings, __FILE__'s for the main program
+  and evals, a singleton class described by its module's #inspect, NoMethodError on one, SizedQueue's own methods
+  and a subclass, the owners of drop, one?, freeze and hash, IO::Buffer values, String#[]= after to_str shortened
+  the string, defined?((;x)), __method__ in a class body, eval of UTF-16 source, a frozen MatchData's copy -
+  prints CRuby's output under C.UTF-8 and LANG=C with the JIT on and off (master: 22 lines differ); and the hang's
+  reproducer returns.
+  ruby/spec, all five suites (32,285 examples): no failure the known list does not name.
+  Census against round 10: 5 methods changed, none hot - IO::Buffer's rewrite moves three methods to a scope and
+  one to a light frame, and Location#to_s no longer compiles (its encodings take force_encoding).
+  AWFY, 8 iterations: all fourteen verify. AWFY 12 in both orders: geomean new/base 0.900 and 0.916; none more
+  than 5% slower in both. micro-table in both orders: no line more than 5% slower in both.
+  Start-up on the composite R2R host, best of ten alternating, two runs, base -> new ms: `-e 1` 369 -> 363 and
+  360 -> 347, `gem --version` 449 -> 443 and 454 -> 438, `gem list` 802 -> 695 and 819 -> 679, `require "irb"`
+  856 -> 727 and 817 -> 726, irb 1+1 894 -> 807 and 954 -> 828: 0.83-0.98.
+
+- **perf/unkept2 (round thirty-seven, 2026-11-29) - more library errors defer their catch-site walk: division by zero, EOFError,
+  frozen objects, `chr`'s RangeError (gap 22)** - time, gated 2026-11-29 (round 13's gate entry). perf/unkept's second round. `1 / 0` and `1 % 0` were not
+  thrown by a site at all: `Integer#/` and `#%` on two Fixnums divided and let the CLR raise its DivideByZeroException. They
+  now test the divisor and throw a marked one with the CRuby message ("divided by 0", as the CLR's was mapped to), as the Float
+  overload already did. And 61 sites that throw what they have just made are marked (`RubyExceptionData.Unkept`, one line
+  each, `IR_UNKEPT_LIB=0` for the old code): every `throw new DivideByZeroException(...)` (Integer, Rational, Complex, Bignum,
+  Float, Time), every `throw new EOFError("end of file reached")` (StringIO, IO, Marshal), every throw of
+  `RubyExceptions.CreateObjectFrozenError` (Array, Hash, Struct, Range, Module, ObjectSpace...) and `chr`'s four RangeErrors.
+  Per rescued raise (`craise2.rb`, best of five of 30,000, us, off/on; CRuby): `1 / 0` 29.9/5.5 (1.1), `1 % 0` 29.4/5.2 (1.1),
+  `StringIO#readline` at the end 27.4/7.0 (1.2), a frozen Array's `<<` 29.3/6.3 (1.7), a frozen Hash's `[]=` 27.6/5.1 (1.7),
+  `300.chr` 27.6/5.7 (1.3). Not done: `read_nonblock` with nothing to read 45.6 (2.3) and `File.open` of a missing file 58.8
+  (3.4), errno errors made by helpers, and the other library throw sites (see gap 22). Census: no method changed. Checked:
+  `Util/unkept-matrix.rb`, now with these six kinds, CRuby's output with the switch on and off and the JIT on and off (two
+  differences older than this, the same either way, left out of the comparison with a comment: CRuby 4.0 shows no frame for
+  the core method that raised a FrozenError, and names StringIO#readline's frame 'IO::generic_readable#readline'); errinfo,
+  jit-raise, jit-rescue, raise, rescue-light, set-backtrace, thread-backtrace and unkept in the six modes and with the switch
+  off: PASS, 55 same; Integer and Float division and modulo of every kind against CRuby (`1/0`, `5 % 0`, `(-2**31)/-1`, a
+  Bignum by 0, `1 % 0.0`, `divmod`, `div`, `modulo`); ruby/spec core/integer, core/rational, core/exception, library/stringio,
+  Array#push and `<<`, Hash#[]=, Float#/ and #%, Kernel#freeze: 1738 examples, the same two errors on both builds (the known
+  `into`/`to` wording in Integer.try_convert); ruby/spec language in full: 2935 examples, the one known error. IronRuby.Tests
+  in full on Debug: PASSED.
+
+- **perf/unkept (round thirty-seven, 2026-11-29) - errors that rules and a few library methods throw defer their catch-site
+  walk, as Kernel#raise's do (gap 22)** - time, gated 2026-11-29 (round 13's gate entry). A rescued `[].fetch(1)` cost 23.8-28.8 us against a rescued
+  `raise` in Ruby's 5.4-6.0 (CRuby 1.0 and 0.8). dotnet-trace (sampled thread time): `StackTrace..ctor` and
+  `StackFrameHelper.InitializeSourceInfo` under `CanRescueDeferTrace` -> `CaptureExceptionTrace` -> `CaptureTrace`, the eager
+  catch-site walk of the whole CLR stack. Deferring that walk until the exception is exposed (`TryDeferCatchSite`) is only for an
+  exception nothing can have kept (`RaisedUnkept`), which Kernel#raise and method_missing mark and no library throw site did:
+  C# code may keep an exception and hand it to Ruby later (`Encoding::Converter#last_error`, MiniSsl, Yajl, MessagePack, Fiddle,
+  OpenSSL callbacks, the C API, a thread's pending exception), so the default stays as it is. Now marked
+  (`RubyExceptionData.Unkept`, `IR_UNKEPT_LIB=0` for the old code): every error a call rule throws (`MetaObjectBuilder`'s
+  `SetError`/`SetArityError`, all of them a factory's new exception thrown at once: arity, NoMethodError, private and protected
+  calls, conversions, allocators), and the throw sites of `Array#fetch`'s IndexError, `String`'s index errors (five),
+  `MutableString`'s FrozenError (two) and `Protocols`' coercion TypeError (five) - each throws what it has just made. Per
+  rescued raise (`craise.rb`, best of five of 50,000, us, off/on; CRuby): `[].fetch(1)` 28.8/4.8 (1.2), `S[10, 1] = "x"`
+  27.5/5.5 (1.2), a wrong argument count 26.8/4.8 (7.4), `1 + nil` 26.3/4.9 (1.6), a frozen String's `<<` 27.6/5.2 (1.8);
+  unchanged: `{}.fetch` 5.3, `Integer("zz")` 4.8, `nil.foo` 4.6, `raise` 5.9, `1 / 0` 28.1/28.6 (the CLR's own
+  DivideByZeroException: no throw site to mark). Census: no method changed (runtime only). Checked: `Util/unkept-matrix.rb`
+  (new: each marked kind raised one and three frames deep and through a block, rescued and dropped, rescued with `=> e`, kept
+  and read after its frame returned, read through `$!` in an ensure, re-raised bare, two hundred dropped and then one read)
+  with CRuby's output, the switch on and off, with and without the JIT (CRuby 4.0 leaves `String#<<` out of a frozen error's
+  backtrace and IronRuby shows it, with or without this change: the matrix leaves that frame out); caller, errinfo, jit-raise,
+  jit-rescue, raise, rescue-light, set-backtrace and thread-backtrace in the six modes and with the switch off: PASS, 49 same;
+  ruby/spec core/exception, core/array/fetch, core/string/element_set and append, core/kernel/raise, core/integer/plus,
+  language/rescue and ensure: 516 examples, no failure on either build; ruby/spec language in full: 2935 examples, the one
+  known error. IronRuby.Tests in full on Debug: PASSED.
+
 - **perf/ignoredblock (round thirty-seven, 2026-11-29) - a literal block given to a method whose typed body ignored it is
   left reusable (gap 13)** - allocation, not time; gated 2026-11-29 (round 12's gate entry). `nb { }` to `def nb; 1; end` never parked: the parked slot's
   `StageParkedProc` found the literal a plain block nothing had converted (kind `Block`, no flags), since the method JIT's
@@ -2264,6 +2352,95 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   modes and with the switch off: PASS, 84 same; a probe of a literal to a method that ignores it 200,000 times, the method then
   redefined to keep its block (each call's Proc its own), back, and a deopt: CRuby's output with the JIT on and off. ruby/spec
   language in full: 2935 examples, the one known error (send_spec's `into`/`to`). IronRuby.Tests in full on Debug: PASSED.
+
+- **perf/jitsplatlit (2026-11-29, census and timed, gated 2026-11-29 (round 13's gate entry)) - `[*a, x]` Array literals in the method JIT's typed
+  body** (the census's SplattedArgument: 42 methods refused by it alone; switch `IR_JIT_SPLAT_LITERAL`). Built on
+  perf/jitslice 7e258de.
+  - **Choosing it.** The splats left are nearly all in Array literals: `[*@fixed, Type::Builtin::VARARGS]`,
+    `[:mlhs, *inner]` and prism's node `child_nodes`, `[*arguments]` and `[constant, *requireds, rest, *posts]`.
+    Splats in call arguments are perf/lsite's area and stay out.
+  - **What.** `JitCompiler.EmitSplattingArrayLiteral`: the items left to right into a new Array
+    (`NewArrayOfCapacity`, `ArrayAppend`), a splatted item's elements appended where it stands (`SplatAppend`).
+    CRuby's splat takes a T_ARRAY as it is, calling no to_a (rb_check_to_array), so an Array of any class gives its
+    elements without calling a subclass's or a singleton to_a. Anything else deopts while the new Array is still
+    nobody's: nil, a Hash, a Range, a Struct, an object with to_a, a String, which has none. (CRuby does not call a
+    redefined NilClass#to_a for `[*nil]`; the generic body decides that, as before.) An Array changed by another
+    thread under the copy deopts too. The three helpers are on the sinking allow-list.
+  - **Census** (Src/StdLib, Util/bench, AWFY, against 7e258de): 40 methods up (2 never -> compiles, 38 never -> maybe,
+    37 of them behind a call, mostly an attribute reader such as prism's `arguments`), none down.
+  - **app-shapes, traced:** specialized 124 -> 124, declined 29 -> 29 (prism_walk does not go through child_nodes).
+  - **Clock** (ab.rb -r 5, `Util/bench/splatlit-shapes.rb`, ns, off -> new, CRuby): `[*a]` 96.2 -> 83.8 (72.1),
+    `[*a, :x]` 98.9 -> 88.6 (151.4), `[c, *req, rest, *posts]` 150.8 -> 142.3 (217.9, overlapping).
+  - **Checks.** `Util/jit-splatlit-matrix.rb` (new, 21 rows): one splat, a splat and an item, the child_nodes shape,
+    an instance-variable splat; empty Arrays; the result new and unfrozen; an Array subclass with its own to_a; a
+    singleton to_a; nil, a Hash, a Range, a String, a Struct, an Integer, an Enumerator, an object with to_a and one
+    with only to_ary; the order of evaluation with a splat of nil; NilClass#to_a redefined, then restored. It prints
+    CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off.
+    splat-pass, jit-masgn, jit, jit-calls, jit-const, jit-objops and hot-shapes in the same five modes: CRuby's
+    output on both builds (40 runs with jit-splatlit). ruby/spec language/array and core/array/constructor: no
+    failures on either build. IronRuby.Tests (Debug), all 1,441: PASSED.
+
+- **perf/jitslice (2026-11-29, census and timed, gated 2026-11-29 (round 13's gate entry)) - `s[a..b]` and `ary[a...b]` in the method JIT's typed body**
+  (the census's RangeExpression: 47 first refusals, 32 alone; switch `IR_JIT_RANGE_SLICE`). Built on perf/jitmasgn1
+  530202d.
+  - **Choosing it.** After parallel assignment, the refusals keeping the most methods out alone are interpolation
+    (45, nearly all a part that is a call: deliberate), splatted arguments (42), constants the census cannot
+    resolve (40) and ranges (32). The ranges are almost all slices: `ref[0..6]`, `@path[1..-1]`,
+    `@buffer[@position...length]`.
+  - **What.** `JitCompiler.EmitRangeSlice`: `x[a..b]` / `x[a...b]` with both ends present compiles without a Range to
+    `JitRuntime.RangeSlice`. A String of class String is sliced by characters, as StringIndex reads one (an
+    ASCII-incompatible encoding too); an Array of class Array gives a new Array. This holds while String#[] and
+    Array#[] are the library methods (IsPlainLibraryMethod, as for StringIndex and IndexInt). Start and length come
+    from the ends as CRuby's rb_range_component_beg_len makes them (err 0): a start outside [0, length] is nil, an
+    end past the length is clamped, a negative end counts from the end. Any other receiver (nil, a Hash, a
+    subclass, an Integer) deopts, as do a String whose bytes are no characters and an Array shrunk by another
+    thread mid-copy. The ends must be Integers in the body; an instance variable end is typed by its profile
+    (NumericIVar), and a Bignum or Float end is the generic call's. Not where a refinement is active.
+  - **Census** (Src/StdLib, Util/bench, AWFY, against 530202d): 25 methods up (9 never -> compiles, 16 never ->
+    maybe), none down. RangeExpression as the first refusal: 47 -> 10.
+  - **app-shapes, traced:** specialized 124 -> 124, declined 29 -> 29.
+  - **Clock** (ab.rb -r 5, `Util/bench/slice-shapes.rb`, ns, off -> new, CRuby): a String's tail `s[1..-1]` 116.1 ->
+    92.0 (113.0), an Array's head `a[0...3]` 108.6 -> 90.5 (92.6), `@buf[@pos...@lim]` 128.3 -> 96.6 (205.6).
+  - **Checks.** `Util/jit-slice-matrix.rb` (new, 31 rows): heads, tails and windows; ends at, past and before both
+    ends of the receiver, inclusive and exclusive; Arrays and empty receivers; multi-byte, binary, broken UTF-8
+    and UTF-16LE Strings; a frozen source; the result unfrozen and independent; instance-variable ends turning
+    Float, nil, Bignum and negative; huge, Bignum and Float ends; nil, a Hash and an Integer receiver; String and
+    Array subclasses, with and without their own []; a singleton []; String#[] and Array#[] redefined, then
+    restored; refined. It prints CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls,
+    IR_LIGHT_FRAMES=0 and the switch off. jit-aref, jit-strop, jit, jit-calls, jit-const, jit-objops and hot-shapes
+    in the same five modes: CRuby's output on both builds (40 runs with jit-slice). ruby/spec core/string
+    element_reference and slice, core/array element_reference and slice: no failures on either build.
+    IronRuby.Tests (Debug), all 1,441: PASSED.
+
+- **perf/jitmasgn1 (2026-11-29, census and timed, gated 2026-11-29 (round 13's gate entry)) - `a, b = v` of an Array in the method JIT's typed body**
+  (the census's ParallelAssignmentExpression: 367 first refusals, 67 alone; switch `IR_JIT_DESTRUCTURE`). Built on
+  perf/jitdefined 67ac8ea.
+  - **Choosing it.** Of the refusals that keep the most methods out on their own, StringLiteral (82) and
+    RegularExpression (71) are deliberate (a String literal argument; $~). Next comes parallel assignment (67), whose
+    two-value form `a, b = x, y` perf/jitmasgn took. The 67 are nearly all one value destructured: `errno, cred =
+    data`, `gem_name, gem_version = args`, `@byte_pointer, @line_index = @mark_pointer`, `x, y = some_call(...)`.
+  - **What.** `JitCompiler.EmitDestructuringAssignment`: v is evaluated, then `JitRuntime.DestructuredArray` takes an
+    Array of any class as it is. CRuby's rb_check_array_type takes a T_ARRAY without calling to_ary, so an Array
+    subclass's or a singleton to_ary is not called. Anything else deopts, before any target is written: nil, and an
+    object whose to_ary would be Ruby code, are the generic body's. Each target is then written as `target = value`
+    writes it, from `ElementOrNil` (nil past the end, also past an end another thread just moved). The value of the
+    expression is v. Same targets as the list form: locals of the method and instance variables, no `*rest`,
+    nothing nested. Both helpers are on the sinking allow-list.
+  - **Census** (Src/StdLib, Util/bench, AWFY, against 67ac8ea): 23 methods up (5 never -> compiles, 18 never ->
+    maybe, 16 of them behind a call), none down.
+  - **Left as declines.** A typed body still cannot write an element, an object, into a local the profile typed as
+    an Integer (`x, y = [y, x]` with Integer parameters), nor add two such objects (`x, y = pair; x + y`). Those
+    methods pass the screen and are declined, as `x = @h[k]; x + y` already is.
+  - **app-shapes, traced:** specialized 124 -> 124, declined 29 -> 29.
+  - **Clock** (ab.rb -r 5, `Util/bench/jit-masgn-shapes.rb`, ns, off -> new, CRuby): destructure into locals 76.0 ->
+    65.8 (43.7), into instance variables 67.8 -> 64.0 (39.8, overlapping); seq, the control, overlaps.
+  - **Checks.** `Util/jit-masgn-matrix.rb`'s new destructuring section (18 rows): lengths 0 to 3; nil, a String, a
+    Hash; an object with to_ary; an Array subclass and an Array with a singleton to_ary (not called); typed sums
+    with a Bignum and Floats; instance variables and a frozen self; the value; a trailing comma; a swap through a
+    literal; an effect then nil or a to_ary object. It prints CRuby's output with the JIT on, -X:NoJIT -X:NoOSR,
+    -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off. jit, jit-calls, jit-const, jit-objops, hot-shapes and
+    jit-defined in the same five modes: CRuby's output on both builds (35 runs with jit-masgn). ruby/spec
+    language/variables: 119 examples, no failures on either build. IronRuby.Tests (Debug), all 1,441: PASSED.
 
 - **perf/jitdefined (2026-11-29, census and timed, gated 2026-11-29 (round 12's gate entry)) - `defined?(@x)` in the method JIT's typed body** (the
   census's `IsDefinedExpression`: 118 methods refused, 36 by it alone, nearly all `defined?(@ivar)`; switch

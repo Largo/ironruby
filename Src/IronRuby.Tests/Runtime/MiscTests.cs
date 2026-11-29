@@ -10200,5 +10200,148 @@ true
 #<Encoding:US-ASCII>
 ");
         }
+
+        /// <summary>
+        /// Marshal.load's proc does not see an object an 'I' record wraps until its instance variables are read (MRI's
+        /// partial_objects): a string whose @v is itself is not frozen by :freeze.to_proc before @v is set
+        /// (CRuby's TestMarshal::TestMarshalFreezeProc#test_string_subclass_cycle).
+        /// </summary>
+        public void Marshal_ProcPartialObject1() {
+            TestOutput(@"
+class MyString < String
+  def initialize(v, *args)
+    super(*args)
+    @v = v
+  end
+end
+str = MyString.new(10, ""b"")
+str.instance_eval { @v = str }
+o = Marshal.load(Marshal.dump(str), :freeze.to_proc)
+p o.frozen?, o.instance_eval { @v }.equal?(o)
+log = []
+Marshal.load(Marshal.dump(str), ->(x) { log << x.class; x })
+p log
+", @"
+true
+true
+[TrueClass, MyString]
+");
+        }
+
+        /// <summary>
+        /// Time#_dump writes any year, as MRI's time_mdump does: one outside 1900...1900+0xffff is the nearer end in the
+        /// sixteen bits and the distance from it after the eight bytes; Time._load reads it back. The dumps are CRuby's
+        /// byte for byte (CRuby's TestMarshal#test_recursive_userdef dumps Time.utc(0)).
+        /// </summary>
+        public void Marshal_TimeAnyYear1() {
+            TestOutput(@"
+[Time.utc(0), Time.utc(1850, 3, 4, 5, 6, 7), Time.utc(-12345, 6), Time.utc(99999, 12, 31, 23, 59, 59), Time.utc(2000, 1, 2, 3, 4, 5.5), Time.at(-1e10).utc, Time.utc(1899, 12, 31), Time.utc(67435, 1, 1), Time.utc(67436, 1, 1)].each do |t|
+  d = Marshal.dump(t)
+  l = Marshal.load(d)
+  p [d.unpack1(""H*""), l, l == t]
+end
+p Marshal.load(Marshal.dump(Time.new(1800, 1, 1, 0, 0, 0, ""+05:00"")))
+", @"
+[""040849753a0954696d6510200000c000000000076c07063a097a6f6e65492208555443063a064546"", 0000-01-01 00:00:00 UTC, true]
+[""040849753a0954696d650f850800c0000070180632063a097a6f6e65492208555443063a064546"", 1850-03-04 05:06:07 UTC, true]
+[""040849753a0954696d6510201400c00000000007a537063a097a6f6e65492208555443063a064546"", -12345-06-01 00:00:00 UTC, true]
+[""040849753a0954696d6510f7efffff0000b0ef07347f063a097a6f6e65492208555443063a064546"", 99999-12-31 23:59:59 UTC, true]
+[""040849753a0954696d650d430019c020a15710063a097a6f6e65492208555443063a064546"", 2000-01-02 03:04:05.5 UTC, true]
+[""040849753a0954696d650f460500c00000403506f7063a097a6f6e65492208555443063a064546"", 1653-02-10 06:13:20 UTC, true]
+[""040849753a0954696d650fe02f00c0000000000601063a097a6f6e65492208555443063a064546"", 1899-12-31 00:00:00 UTC, true]
+[""040849753a0954696d650d20c0ffff00000000063a097a6f6e65492208555443063a064546"", 67435-01-01 00:00:00 UTC, true]
+[""040849753a0954696d650f20c0ffff000000000601063a097a6f6e65492208555443063a064546"", 67436-01-01 00:00:00 UTC, true]
+1800-01-01 00:00:00 +0500
+");
+        }
+
+        /// <summary>
+        /// An object met again among the instance variables of its own _dump string is refused, as MRI's arg->userdefs
+        /// does, rather than dumped without end (CRuby's TestMarshal#test_recursive_userdef).
+        /// </summary>
+        public void Marshal_RecursiveUserDef1() {
+            TestOutput(@"
+t = Time.utc(2000)
+t.instance_eval { @v = t }
+begin
+  Marshal.dump(t)
+rescue RuntimeError => e
+  p e.message
+end
+u = Time.utc(2001)
+u.instance_eval { @w = [1, 2] }
+p Marshal.load(Marshal.dump([u, u])).map { |x| x.instance_variable_get(:@w) }
+", @"
+""can't dump recursive object using _dump()""
+[[1, 2], [1, 2]]
+");
+        }
+
+        /// <summary>
+        /// A compile warning in code an eval was told to start at a line below 1 names the eval's file and line, as a
+        /// backtrace does, not the file name with the line offset encoded in it (CRuby's TestBeginEndBlock#test_endblockwarn_in_eval).
+        /// </summary>
+        public void Eval_WarningLineBelowOne1() {
+            TestOutput(@"
+err = Object.new
+def err.write(*s) = (($w ||= +'') << s.join; s.join.bytesize)
+$stderr = err
+eval ""def end2\n  END {}\nend\n"", nil, ""test.rb"", 0
+eval ""def end3\n  END {}\nend\n"", nil, ""other.rb"", -3
+$stderr = STDERR
+print $w
+", @"
+test.rb:1: warning: END in method; use at_exit
+other.rb:-2: warning: END in method; use at_exit
+", 0, 2);
+        }
+
+        /// <summary>
+        /// system(..., exception: true) words a failure as MRI's rb_f_system does: "Command failed with", the status as
+        /// pst_message_status reads it, and the command as named - an argv form's program, a shell form's whole string
+        /// (CRuby's TestSystem#test_system_exception).
+        /// </summary>
+        public void Kernel_SystemExceptionMessage1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+[[""exit 3""], [{""A"" => ""1""}, ""exit 5""], [[""sh"", ""x""], ""-c"", ""exit 4""], [""sh"", ""-c"", ""kill -9 $$""]].each do |args|
+  system(*args, exception: true)
+rescue RuntimeError => e
+  p e.message
+end
+p system(""exit 1"", exception: false)
+", @"
+""Command failed with exit 3: exit 3""
+""Command failed with exit 5: exit 5""
+""Command failed with exit 4: sh""
+""Command failed with SIGKILL (signal 9): sh""
+false
+");
+        }
+
+        /// <summary>
+        /// An at_exit block that runs after another one called exit sees that SystemExit as $!, as MRI's
+        /// rb_ec_exec_end_proc leaves it in errinfo; a rescue in a block puts it back (CRuby's
+        /// TestBeginEndBlock#test_errinfo_at_exit).
+        /// </summary>
+        public void AtExit_ErrinfoAfterExit1() {
+            var engine = Ruby.CreateEngine();
+            var log = (RubyArray)engine.Execute(@"
+$log = []
+at_exit { $log << ""1:#{$!}"" }
+at_exit { $log << ""2:#{$!}""; raise 'x' rescue nil }
+at_exit { exit }
+$log
+");
+            try {
+                engine.Runtime.Shutdown();
+            } catch (SystemExit) {
+                // the exit the last block registered called
+            }
+            Assert(log.Count == 2 && log[0].ToString() == "2:exit" && log[1].ToString() == "1:exit");
+        }
     }
 }

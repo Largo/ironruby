@@ -33,7 +33,7 @@ namespace IronRuby.Builtins {
 
         public static ExactNum Make(BigInteger numerator, BigInteger denominator) {
             if (denominator.IsZero) {
-                throw new DivideByZeroException();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException());
             }
             if (denominator.Sign < 0) {
                 numerator = -numerator;

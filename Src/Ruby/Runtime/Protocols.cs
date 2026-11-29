@@ -541,7 +541,7 @@ namespace IronRuby.Runtime {
                 return result;
             }
 
-            throw RubyExceptions.MakeCoercionError(coercionStorage.Context, other, self);
+            throw RubyExceptionData.Unkept(RubyExceptions.MakeCoercionError(coercionStorage.Context, other, self));
         }
 
         /// <summary>
@@ -583,7 +583,7 @@ namespace IronRuby.Runtime {
             IList pair;
             var context = coercionStorage.Context;
             if (!TryCoerce(coercionStorage, self, other, out pair)) {
-                throw RubyExceptions.MakeCoercionError(context, other, self);
+                throw RubyExceptionData.Unkept(RubyExceptions.MakeCoercionError(context, other, self));
             }
 
             // rb_check_funcall: an operator the receiver does not define still goes to its method_missing, unless
@@ -593,11 +593,11 @@ namespace IronRuby.Runtime {
             if (!defined) {
                 var missing = context.GetImmediateClassOf(pair[0]).ResolveMethod("method_missing", VisibilityContext.AllVisible);
                 if (!missing.Found || (missing.Info.DeclaringModule == context.BasicObjectClass && missing.Info is RubyLibraryMethodInfo)) {
-                    throw RubyExceptions.MakeCoercionError(context, other, self);
+                    throw RubyExceptionData.Unkept(RubyExceptions.MakeCoercionError(context, other, self));
                 }
                 // (the context's own respond_to? site: binaryOpStorage holds one site, which is the operator's)
                 if (HasUserDefinedRespondTo(context, pair[0]) && !context.RespondTo(pair[0], binaryOp)) {
-                    throw RubyExceptions.MakeCoercionError(context, other, self);
+                    throw RubyExceptionData.Unkept(RubyExceptions.MakeCoercionError(context, other, self));
                 }
             }
 
@@ -615,7 +615,7 @@ namespace IronRuby.Runtime {
                 try {
                     return opSite.Target(opSite, pair[0], pair[1]);
                 } catch (MissingMethodException e) when (!defined && IsUndefinedMethod(context, e, binaryOp, pair[0])) {
-                    throw RubyExceptions.MakeCoercionError(context, other, self);
+                    throw RubyExceptionData.Unkept(RubyExceptions.MakeCoercionError(context, other, self));
                 }
             }
         }

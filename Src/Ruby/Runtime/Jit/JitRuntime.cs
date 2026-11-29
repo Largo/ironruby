@@ -1267,6 +1267,56 @@ namespace IronRuby.Runtime.Jit {
         // An instance variable used as a numeric operand of an outlined loop (JitCompiler.NumericIVar):
         // unboxed while it holds the type it held when the loop was compiled, a deopt once it does not.
 
+        /// <summary>The Array an Array literal with a splat is built in (JitCompiler.EmitSplattingArrayLiteral).</summary>
+        public static RubyArray/*!*/ NewArrayOfCapacity(int capacity) {
+            return new RubyArray(capacity);
+        }
+
+        /// <summary>An item of an Array literal with a splat, appended to the Array being built.</summary>
+        public static void ArrayAppend(RubyArray/*!*/ list, object item) {
+            list.Add(item);
+        }
+
+        /// <summary>
+        /// `*x' in an Array literal: the elements of an Array of any class, as CRuby's splat takes a T_ARRAY without to_a.
+        /// Anything else deopts (its to_a is the generic body's), and so does an Array another thread changes under the
+        /// copy: nothing but a deopt leaves this helper.
+        /// </summary>
+        public static void SplatAppend(RubyArray/*!*/ list, object value) {
+            var array = value as RubyArray;
+            if (array == null) { throw Deopt(); }
+            try {
+                list.AddRange(array, 0, array.Count);
+            } catch (Exception e) when (!(e is JitDeoptException)) {
+                throw Deopt();
+            }
+        }
+
+        /// <summary>
+        /// The value `a, b = v' destructures (JitCompiler.EmitDestructuringAssignment): an Array of any class as it is, which
+        /// CRuby takes without calling to_ary; anything else deopts, before any target is written.
+        /// </summary>
+        public static RubyArray/*!*/ DestructuredArray(object value) {
+            var array = value as RubyArray;
+            if (array == null) { throw Deopt(); }
+            return array;
+        }
+
+        /// <summary>
+        /// The element a target of `a, b = array' gets: the one at its index, or nil past the end - also past an end another
+        /// thread has just moved (no GVL): nothing but a deopt may leave a typed body's helper.
+        /// </summary>
+        public static object ElementOrNil(RubyArray/*!*/ array, int index) {
+            if (index >= array.Count) { return null; }
+            try {
+                return array[index];
+            } catch (ArgumentOutOfRangeException) {
+                return null;
+            } catch (IndexOutOfRangeException) {
+                return null;
+            }
+        }
+
         /// <summary>
         /// `defined?(@x)' (JitCompiler.EmitDefinedInstanceVariable): whether self has the variable, read as
         /// RubyOps.IsDefinedInstanceVariable reads it.
