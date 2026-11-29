@@ -1069,6 +1069,7 @@ namespace IronRuby.Tests {
                 Compiler_ShareableConstantValue2,
                 Library_NestedDefinitionConflict1,
                 Ractor_ExperimentalWarningOnce1,
+                Range_MinMaxBlockSuper1,
                 IoConsole_WinsizeOffTerminal1,
                 Ripper_Filter1,
                 Require_ExtensionByLibraryName1,

@@ -10925,5 +10925,33 @@ p $warnings
 [[:experimental, ""Ractor API is experimental and may change in future versions of Ruby.\n""]]
 ");
         }
+
+        /// <summary>
+        /// Range#min and #max with a block go on to the next #min (#max) after Range's own, as CRuby's range_min and range_max
+        /// do with rb_call_super, so with Enumerable's undefined there is none: "super: no superclass method" (CRuby's
+        /// TestObject#test_superclass_method).
+        /// </summary>
+        public void Range_MinMaxBlockSuper1() {
+            TestOutput(@"
+require 'ruby4'
+p (1..3).min { |a, b| b <=> a }, (1..3).max { |a, b| b <=> a }
+module Enumerable
+  undef min
+end
+begin
+  (1..2).min {}
+rescue NoMethodError => e
+  p e.message, e.name, e.receiver
+end
+p (1..3).max { |a, b| b <=> a }
+", @"
+3
+1
+""super: no superclass method 'min' for an instance of Range""
+:min
+1..2
+1
+");
+        }
     }
 }
