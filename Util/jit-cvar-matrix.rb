@@ -99,6 +99,32 @@ CVOver.class_variable_set(:@@v, :base)
 t("overtaken, read")                     { ov.sub_v }
 t("overtaken, write")                    { ov.set_v(1); ov.sub_v }
 
+# the walk is MRI's chain: a class or module before the modules prepended to it, so it is the "front" of an overtaken
+# variable (RubyModule.TryResolveClassVariableNoRaise)
+module CVOrdP1; @@a = :p1; end
+class CVOrdA; @@a = :a; def a = @@a; end
+class CVOrdB < CVOrdA; def b = @@a; end
+module CVOrdQ2; @@b = :q2; end
+module CVOrdM2; @@b = :m2; prepend CVOrdQ2; end
+class CVOrdC; include CVOrdM2; def b = @@b; end
+module CVOrdP3; @@c = :p3; end
+module CVOrdP3b; @@c = :p3b; end
+class CVOrdD; prepend CVOrdP3; prepend CVOrdP3b; def c = @@c; end
+module CVOrdP5; @@e = :p5; end
+class CVOrdE; def e = @@e; def set_e(v) = @@e = v; end
+CVOrdE.prepend(CVOrdP5)
+oa = CVOrdA.new
+ob = CVOrdB.new
+t("before a prepend brings it")          { warm { [oa.a, ob.b] } }
+CVOrdA.prepend(CVOrdP1)
+t("own prepend has it too")              { oa.a }
+t("a superclass's prepend has it too")   { ob.b }
+t("class_variable_get, the same")        { CVOrdA.class_variable_get(:@@a) }
+t("an included module's prepend")        { warm { (CVOrdC.new.b rescue $!.message) } }
+t("two prepends")                        { warm { (CVOrdD.new.c rescue $!.message) } }
+t("only the prepend has it")             { warm { CVOrdE.new.e } }
+t("written where it is found")           { warm { |i| CVOrdE.new.set_e(i) }; [CVOrdP5.class_variable_get(:@@e), CVOrdE.class_variables] }
+
 # a frozen class
 class CVFrozen
   @@x = 1
