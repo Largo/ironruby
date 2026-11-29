@@ -1114,6 +1114,36 @@ p labels { m(s) }
         }
 
         /// <summary>
+        /// Range#each and a sent String#&lt;&lt; keep their frames although each calls last what yields or raises: optimized code (the
+        /// ReadyToRun image, a tiered-up method) made those tail calls, and the library frame went. This test runs the Debug JIT build, where
+        /// the frames were there before too; block-loop-matrix and the R2R host check the rest. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Backtrace_TailCalledLibraryFrames1() {
+            TestOutput(@"
+require 'ruby4'
+def labels(e) = e.backtrace_locations.map(&:label).take_while { |l| l != ""<main>"" }
+3.times do
+  begin
+    (1..2).each { |i| [1].each { raise ""x"" } }
+  rescue => e
+    p labels(e)
+  end
+end
+s = ""s"".freeze
+begin
+  s.send(:<<, ""x"")
+rescue => e
+  p labels(e)
+end
+", @"
+[""block (3 levels) in <main>"", ""Array#each"", ""block (2 levels) in <main>"", ""Range#each"", ""block in <main>"", ""Integer#times""]
+[""block (3 levels) in <main>"", ""Array#each"", ""block (2 levels) in <main>"", ""Range#each"", ""block in <main>"", ""Integer#times""]
+[""block (3 levels) in <main>"", ""Array#each"", ""block (2 levels) in <main>"", ""Range#each"", ""block in <main>"", ""Integer#times""]
+[""String#<<""]
+");
+        }
+
+        /// <summary>
         /// The backtrace of an exception raised in a compiled method's ensure clause: on .NET 9 and later the exception's own trace
         /// has the method twice (the clause runs as a funclet of it), and so did the backtrace. A method that calls itself from
         /// its ensure clause, or from its body, keeps every frame. Interpreted, sync-compiled and compiled; expected output is
