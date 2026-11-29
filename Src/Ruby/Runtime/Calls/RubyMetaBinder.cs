@@ -104,7 +104,14 @@ namespace IronRuby.Runtime.Calls {
                     result = (T)precompiled;
                     ChainDispatcher(site, result);
                     if (PhaseTimer.BindTrace) PhaseTimer.BindKind = "pre";
-                    CacheTarget(result);
+                    // A dispatcher made for an object's own singleton class tests that class's method version, which no other
+                    // class has: it serves that one object. The binder's rule cache, which every site of this name and signature
+                    // tries rule by rule on each miss before it binds (the DLR's level 2), would only collect such dispatchers -
+                    // one per OpenStruct reader called - until it held its 128, and then each first call of the next object's
+                    // reader ran through all of them and their chains. The site keeps it in its own rules as before.
+                    if (!IsObjectWithSingleton(args)) {
+                        CacheTarget(result);
+                    }
                     return result;
                 }
             }

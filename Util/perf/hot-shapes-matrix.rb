@@ -979,3 +979,28 @@ fwout = []
   end
 end
 fwout.each { |r| p r }
+
+# Readers of objects' own singleton classes (OpenStruct's kind): a dispatcher made for one object's singleton class
+# serves that object only and stays out of the binder's shared rule cache (RubyMetaBinder). The same object is read
+# at a second site of the same name, objects come and go, and half way a kept object's reader is redefined, removed,
+# shadowed by an extended module, and the class's own method is redefined under it.
+class SR; def val = :cls; end
+module SRM; def val = :mod; end
+srkeep = SR.new; srkeep.define_singleton_method(:val) { :kept }
+srboth = SR.new; def srboth.val = :both
+srout = []
+def sr_other_site(o) = o.val
+20_000.times do |i|
+  o = SR.new
+  o.define_singleton_method(:val) { i } if i.even?
+  def o.val = :def if i % 3 == 0
+  row = [o.val, sr_other_site(o), srkeep.val, sr_other_site(srkeep), srboth.val, sr_other_site(srboth), (o.respond_to?(:val) ? 1 : 0)]
+  srout << [i, row] if i % 1000 == 7 || (i > 9_995 && i < 10_010)
+  case i
+  when 10001 then srkeep.define_singleton_method(:val) { :redefined }
+  when 10003 then srkeep.singleton_class.send(:remove_method, :val)
+  when 10005 then srboth.singleton_class.send(:remove_method, :val); srboth.extend(SRM)
+  when 10007 then class SR; def val = :cls2; end
+  end
+end
+srout.each { |r| p r }
