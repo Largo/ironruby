@@ -900,12 +900,16 @@ class CSV
   # This \Hash is intentionally left unfrozen, and may be extended with
   # custom field converters.
   # See {Custom Field Converters}[#class-CSV-label-Custom+Field+Converters].
+  # IronRuby: `exception: false` instead of a raise for every field that is not a number (CRuby's
+  # converters are `Integer(...) rescue f`): the same value, and a raise and rescue cost 5-10 us
+  # here against 1 on CRuby. The rescue stays for what `exception: false` does not cover: an
+  # encode that fails, a field that is not a String.
   Converters  = {
     integer:   lambda { |f|
-      Integer(f.encode(ConverterEncoding)) rescue f
+      Integer(f.encode(ConverterEncoding), exception: false) || f rescue f
     },
     float:     lambda { |f|
-      Float(f.encode(ConverterEncoding)) rescue f
+      Float(f.encode(ConverterEncoding), exception: false) || f rescue f
     },
     numeric:   [:integer, :float],
     date:      lambda { |f|
