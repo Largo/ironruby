@@ -98,7 +98,7 @@ test_range                          67 tests     0 failures     0 errors    0 sk
 test_rational                       52 tests     0 failures     0 errors    0 skips
 test_rational2                       1 tests     0 failures     0 errors    0 skips
 test_readpartial                     4 tests     1 failures     0 errors    0 skips
-test_refinement                    122 tests     6 failures     2 errors    0 skips
+test_refinement                    122 tests     6 failures     0 errors    0 skips
 test_regexp                        167 tests    29 failures     8 errors    0 skips
 test_require                        52 tests     8 failures     5 errors    1 skips
 test_require_lib                    39 tests     0 failures     0 errors    0 skips
@@ -118,7 +118,7 @@ test_stringchar                      4 tests     0 failures     0 errors    0 sk
 test_struct                        102 tests     0 failures     0 errors    0 skips
 test_super                          50 tests     2 failures     1 errors    0 skips
 test_symbol                         59 tests     0 failures     0 errors    0 skips
-test_syntax                        171 tests     7 failures     2 errors    0 skips
+test_syntax                        171 tests     4 failures     1 errors    0 skips
 test_system                          8 tests     0 failures     1 errors    0 skips
 test_thread                         98 tests     5 failures     5 errors    4 skips
 test_thread_cv                      13 tests     0 failures     1 errors    0 skips
@@ -142,4 +142,4 @@ test_yjit_exit_locations             0 tests     0 failures     0 errors    0 sk
 test_zjit                            0 tests     0 failures     0 errors    0 skips
 
 142 files: 69 clean, 72 with failures, 1 without a summary
-10371 tests, 2552412 assertions, 426 failures, 3123 errors, 70 skips; 6752 passing
+10371 tests, 2552523 assertions, 423 failures, 3120 errors, 70 skips; 6758 passing
