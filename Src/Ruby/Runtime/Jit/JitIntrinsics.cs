@@ -471,6 +471,17 @@ namespace IronRuby.Runtime.Jit {
         }
 
         /// <summary>
+        /// `C === x' (JitCompiler.EmitModuleCaseCompare): Module#=== of a C whose class the site found to resolve `===' to it,
+        /// which is whether x is a kind of C (rb_obj_is_kind_of; x's own is_a? is not asked). A C that is no module, or whose
+        /// `===' is another method, deopts: the generic call makes it.
+        /// </summary>
+        public static bool ModuleCaseCompare(RubyContext/*!*/ context, object m, object value, KernelMethodSite/*!*/ site) {
+            var module = m as RubyModule;
+            if (module == null || !site.Resolves(ClassOf(context, module))) { throw Deopt(); }
+            return module.Context.IsKindOf(value, module);
+        }
+
+        /// <summary>
         /// Which receiver classes resolve a name to one of the library methods given (KernelMethodSite.Resolves), each under the
         /// global method version it was found at, for a few classes at once: a type test (`x.is_a?(C)') sees receivers of
         /// several classes far more often than an identity test does. The entries are immutable and replaced whole, so a

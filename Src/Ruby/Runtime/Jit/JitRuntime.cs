@@ -446,6 +446,22 @@ namespace IronRuby.Runtime.Jit {
             return RubyUtils.CodeEpoch != epoch || TracePoint.ActiveEvents != 0;
         }
 
+        /// <summary>`__ary_size__' in an outlined loop whose self is a plain Array (JitCompiler.EmitCall): Array#length.</summary>
+        public static int SelfArrayLength(object self) {
+            var array = self as RubyArray;
+            if (array == null || self.GetType() != typeof(RubyArray)) { throw Deopt(); }
+            return array.Count;
+        }
+
+        /// <summary>`__ary_at__(i)' in an outlined loop whose self is a plain Array: Array#at, nil past either end.</summary>
+        public static object SelfArrayAt(object self, long index) {
+            var array = self as RubyArray;
+            if (array == null || self.GetType() != typeof(RubyArray)) { throw Deopt(); }
+            int count = array.Count;
+            if (index < 0) { index += count; }
+            return (index < 0 || index >= count) ? null : array[(int)index];
+        }
+
         /// <summary>An entry guard of an outlined loop did not hold; hand the loop back.</summary>
         public static object OsrGuardFailed(string/*!*/ what) {
             if (Osr.OsrLoopSite.Verbose) { Console.Error.WriteLine("[osr]   guard failed: {0}", what); }
