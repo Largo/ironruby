@@ -1271,6 +1271,53 @@ FrozenError
         }
 
         /// <summary>
+        /// Unix: File.open of a path with a `..' component opens what open(2) reaches, as MRI's rb_sysopen does: `sub/..' with no
+        /// sub is ENOENT, `here/..' with a file here is ENOTDIR, and `link/..' leads out of the directory the link points at.
+        /// Errors name the path as written. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void File_OpenParentComponents1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+dir = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_parent_#{$$}"")
+Dir.mkdir(dir)
+begin
+  Dir.chdir(dir) do
+    File.write(""here"", ""hi"")
+    Dir.mkdir(""real"")
+    Dir.mkdir(""real/inner"")
+    File.write(""real/x"", ""deep"")
+    File.symlink(""real/inner"", ""link"")
+    [""./sub/../here"", ""here/../here"", ""sub/../new""].each do |path|
+      begin
+        File.open(path, ""a"") { }
+        puts ""opened #{path}""
+      rescue SystemCallError => e
+        puts ""#{e.class}: #{e.message.sub(' @ rb_sysopen', '')}""
+      end
+    end
+    p File.read(""link/../x"")
+    File.write(""link/../made"", ""m"")
+    p File.exist?(""real/made""), File.exist?(""made""), File.exist?(""new"")
+  end
+ensure
+  Dir.glob(""#{dir}/**/*"").sort.reverse.each { |f| File.symlink?(f) || File.file?(f) ? File.delete(f) : Dir.rmdir(f) }
+  Dir.rmdir(dir)
+end
+", @"
+Errno::ENOENT: No such file or directory - ./sub/../here
+Errno::ENOTDIR: Not a directory - here/../here
+Errno::ENOENT: No such file or directory - sub/../new
+""deep""
+true
+false
+false
+");
+        }
+
+        /// <summary>
         /// An escaped character in a bracket expression is that character: "[a\-c]" is 'a', '-' and 'c', not the range
         /// a-c, and an escaped '!' does not negate (CRuby's TestFnmatch#test_escape).
         /// </summary>

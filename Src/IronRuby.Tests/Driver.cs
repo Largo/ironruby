@@ -99,7 +99,7 @@ namespace IronRuby.Tests {
         /// the file", on Windows only. Unix never noticed: unlink(2) does not care who has the
         /// file open.
         /// </summary>
-        private sealed class TestPlatformAdaptationLayer : PlatformAdaptationLayer {
+        private sealed class TestPlatformAdaptationLayer : PlatformAdaptationLayer, IOperatingSystemFileSystem {
             public override Stream OpenInputFileStream(string path, FileMode mode, FileAccess access, FileShare share, int bufferSize) {
                 return base.OpenInputFileStream(path, mode, access, share | FileShare.ReadWrite | FileShare.Delete, bufferSize);
             }

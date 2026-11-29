@@ -66,12 +66,7 @@ namespace IronRuby.Builtins {
         /// own file system (not a host's PlatformAdaptationLayer), and the path is made absolute as the FileStream makes it.
         /// </summary>
         private static void ThrowIfMissing(RubyContext/*!*/ context, string/*!*/ path) {
-            if (!NativeMissingCheck) {
-                return;
-            }
-            var platform = context.DomainManager.Platform;
-            var type = platform.GetType();
-            if (type != typeof(Microsoft.Scripting.PlatformAdaptationLayer) && type != typeof(IronRuby.Hosting.RubyConsoleHost.RubyPlatformAdaptationLayer)) {
+            if (!NativeMissingCheck || !IsOwnFileSystem(context)) {
                 return;
             }
             string full;
@@ -95,6 +90,73 @@ namespace IronRuby.Builtins {
             }
             if (errno == ENOTDIR) {
                 throw RubyExceptionData.Unkept(new DirectoryNotFoundException(String.Format("Not a directory - {0}", path)));
+            }
+        }
+
+        // the operating system's own file system, not a host's PlatformAdaptationLayer (see IOperatingSystemFileSystem)
+        private static bool IsOwnFileSystem(RubyContext/*!*/ context) {
+            var platform = context.DomainManager.Platform;
+            return platform.GetType() == typeof(Microsoft.Scripting.PlatformAdaptationLayer) || platform is IOperatingSystemFileSystem;
+        }
+
+        private static bool HasParentComponent(string/*!*/ path) {
+            int i = path.IndexOf("..", StringComparison.Ordinal);
+            while (i >= 0) {
+                if ((i == 0 || path[i - 1] == '/') && (i + 2 == path.Length || path[i + 2] == '/')) {
+                    return true;
+                }
+                i = path.IndexOf("..", i + 1, StringComparison.Ordinal);
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// A path with a `..' component, opened by open(2) as it is written (Unix, the operating system's own file system), as
+        /// MRI's rb_sysopen opens every path. The kernel resolves `a/..' by going into a and out again: a missing a is ENOENT,
+        /// a file a is ENOTDIR, and a symbolic link a leads out of the directory it points at. The CLR's FileStream normalizes
+        /// the path as text first (Path.GetFullPath), which opened ./here for "./sub/../here" with no sub, created ./new for
+        /// File.write("sub/../new"), and ./x where "link/../x" means the link target's parent's x. One call resolves and opens,
+        /// so nothing can change between the two. The flags are the ones the FileStream would have been opened with (the
+        /// caller truncates afterwards, as for any other path); the errno is the Errno, named by the path. A directory opened
+        /// for reading is a DescriptorStream, as OpenFileStream makes one. Null where this does not apply (Windows, whose
+        /// paths fold `..' as text in CRuby too; a path without `..'; a host's PlatformAdaptationLayer).
+        /// </summary>
+        private static Stream TryOpenWithParentComponents(RubyContext/*!*/ context, string/*!*/ path, FileMode fileMode, FileAccess access) {
+            if (System.IO.Path.DirectorySeparatorChar != '/' || !HasParentComponent(path) || !IsOwnFileSystem(context) || path.IndexOf('\0') >= 0) {
+                return null;
+            }
+            int flags = (access == FileAccess.Read ? 0 : access == FileAccess.Write ? 1 : 2) | IOModeNative.CloseOnExec;
+            if (fileMode == FileMode.OpenOrCreate) {
+                flags |= IOModeNative.CreateIfNotExists;
+            } else if (fileMode == FileMode.CreateNew) {
+                flags |= IOModeNative.CreateIfNotExists | IOModeNative.ErrorIfExists;
+            }
+            IntPtr cpath = System.Runtime.InteropServices.Marshal.StringToCoTaskMemUTF8(path);
+            int fd, errno;
+            try {
+                // 0666, less the umask, as MRI's rb_sysopen creates a file
+                fd = LibcVariadic.Open(cpath, flags, 0x1b6);
+                errno = (fd < 0) ? System.Runtime.InteropServices.Marshal.GetLastWin32Error() : 0;
+            } finally {
+                System.Runtime.InteropServices.Marshal.FreeCoTaskMem(cpath);
+            }
+            if (fd < 0) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateErrno(context, errno, path));
+            }
+            var handle = new Microsoft.Win32.SafeHandles.SafeFileHandle((IntPtr)fd, true);
+            try {
+                return new FileStream(handle, access);
+            } catch (UnauthorizedAccessException) {
+                // a directory, which a FileStream does not take
+                handle.Dispose();
+                Stream directory = (access == FileAccess.Read) ? DescriptorStream.TryOpenDirectory(path) : null;
+                if (directory != null) {
+                    return directory;
+                }
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEISDIR(path));
+            } catch {
+                handle.Dispose();
+                throw;
             }
         }
 
@@ -132,6 +194,8 @@ namespace IronRuby.Builtins {
             Stream stream;
             if (path == "NUL") {
                 stream = Stream.Null;
+            } else if ((stream = TryOpenWithParentComponents(context, path, fileMode, access)) != null) {
+                // opened as written, the kernel resolving `sub/..'; what follows is as for any other path
             } else {
                 if (fileMode == FileMode.Open) {
                     ThrowIfMissing(context, path);
