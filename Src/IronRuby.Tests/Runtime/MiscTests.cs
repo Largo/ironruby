@@ -10295,5 +10295,31 @@ test.rb:1: warning: END in method; use at_exit
 other.rb:-2: warning: END in method; use at_exit
 ", 0, 2);
         }
+
+        /// <summary>
+        /// system(..., exception: true) words a failure as MRI's rb_f_system does: "Command failed with", the status as
+        /// pst_message_status reads it, and the command as named - an argv form's program, a shell form's whole string
+        /// (CRuby's TestSystem#test_system_exception).
+        /// </summary>
+        public void Kernel_SystemExceptionMessage1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+[[""exit 3""], [{""A"" => ""1""}, ""exit 5""], [[""sh"", ""x""], ""-c"", ""exit 4""], [""sh"", ""-c"", ""kill -9 $$""]].each do |args|
+  system(*args, exception: true)
+rescue RuntimeError => e
+  p e.message
+end
+p system(""exit 1"", exception: false)
+", @"
+""Command failed with exit 3: exit 3""
+""Command failed with exit 5: exit 5""
+""Command failed with exit 4: sh""
+""Command failed with SIGKILL (signal 9): sh""
+false
+");
+        }
     }
 }

@@ -9740,11 +9740,18 @@ module Kernel
     status = $?
     return true if status.success?
     if exception
-      if status.exitstatus
-        raise RuntimeError, "Command failed with status (#{status.exitstatus}): #{args.first}"
+      # rb_f_system: "Command failed with" and pst_message_status's reading of the status, then the
+      # command as it was named - the program of an argv form, the whole string of a shell one.
+      how = if status.exitstatus
+        "exit #{status.exitstatus}"
       else
-        raise RuntimeError, "Command failed with signal #{status.termsig}: #{args.first}"
+        name = Signal.signame(status.termsig)
+        (name ? "SIG#{name} (signal #{status.termsig})" : "signal #{status.termsig}") +
+          (status.coredump? ? " (core dumped)" : "")
       end
+      command = args.find { |arg| !arg.is_a?(::Hash) }
+      command = command.first if command.is_a?(::Array)
+      raise RuntimeError, "Command failed with #{how}: #{command}"
     end
     false
   end

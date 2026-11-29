@@ -1045,6 +1045,7 @@ namespace IronRuby.Tests {
                 Marshal_TimeAnyYear1,
                 Marshal_RecursiveUserDef1,
                 Eval_WarningLineBelowOne1,
+                Kernel_SystemExceptionMessage1,
                 IoConsole_WinsizeOffTerminal1,
                 Ripper_Filter1,
                 Require_ExtensionByLibraryName1,
