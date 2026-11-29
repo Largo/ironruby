@@ -999,6 +999,7 @@ namespace IronRuby.Tests {
                 DefinedOperator_Locals1,
                 DefinedOperator_Super1,
                 DefinedOperator_Parens1,
+                DefinedOperator_SuperOutsideMethod1,
 
                 Scenario_ModuleOps_Methods,
                 InstanceMethods_NotInherited1,
