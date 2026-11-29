@@ -104,9 +104,9 @@ namespace IronRuby.StandardLibrary.CoolIo {
                 return (int)value;
             }
             if (value == null) {
-                throw RubyExceptions.CreateTypeError("no implicit conversion from nil to integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion from nil to integer"));
             }
-            throw RubyExceptions.CreateTypeError("no implicit conversion of {0} into Integer", context.GetClassDisplayName(value));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of {0} into Integer", context.GetClassDisplayName(value)));
         }
 
         #region Loop
@@ -177,7 +177,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
             [RubyMethod("ev_loop_new", RubyMethodAttributes.PrivateInstance)]
             public static object EvLoopNew(Loop/*!*/ self, [DefaultProtocol]int flags) {
                 if (self._initialized) {
-                    throw RubyExceptions.CreateRuntimeError("loop already initialized");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("loop already initialized"));
                 }
                 // ev_loop_new: LIBEV_FLAGS in the environment replaces the flags unless the loop
                 // was told not to consult it, and a loop asked only for backends this platform
@@ -191,7 +191,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
                 }
                 int backends = flags & EVBACKEND_MASK;
                 if (backends != 0 && (backends & SupportedBackends) == 0) {
-                    throw RubyExceptions.CreateRuntimeError("unable to initialize the event loop (no usable backend)");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("unable to initialize the event loop (no usable backend)"));
                 }
                 self._initialized = true;
                 self._waiter = ReadinessWaiter.Create();
@@ -204,7 +204,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
                 if (timeout != null && !(timeout is Missing)) {
                     double value = Protocols.CastToFloat(floatConversion, timeout);
                     if (value < 0) {
-                        throw RubyExceptions.CreateArgumentError("time interval must be positive");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("time interval must be positive"));
                     }
                     seconds = value;
                 }
@@ -218,11 +218,11 @@ namespace IronRuby.StandardLibrary.CoolIo {
 
             private int Run(bool nonblock, double? timeout) {
                 if (!_initialized) {
-                    throw RubyExceptions.CreateRuntimeError("loop not initialized");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("loop not initialized"));
                 }
                 if (_running) {
                     // The extension asserts this away; its eventbuf cannot be shared.
-                    throw RubyExceptions.CreateRuntimeError("loop is already running");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("loop is already running"));
                 }
 
                 _running = true;
@@ -780,12 +780,12 @@ namespace IronRuby.StandardLibrary.CoolIo {
 
             [RubyConstructor]
             public static Watcher/*!*/ Create(RubyClass/*!*/ self, params object[]/*!*/ args) {
-                throw RubyExceptions.CreateRuntimeError("watcher base class should not be initialized directly");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("watcher base class should not be initialized directly"));
             }
 
             [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
             public static object Initialize(Watcher/*!*/ self, params object[]/*!*/ args) {
-                throw RubyExceptions.CreateRuntimeError("watcher base class should not be initialized directly");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("watcher base class should not be initialized directly"));
             }
 
             // Coolio::Watcher#attach - the bookkeeping the subclasses' #attach finishes with
@@ -812,7 +812,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
             internal void DetachBookkeeping() {
                 var loop = _loop;
                 if (loop == null) {
-                    throw RubyExceptions.CreateRuntimeError("not attached to a loop");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("not attached to a loop"));
                 }
                 var context = Context;
 
@@ -836,7 +836,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
 
             internal void EnableBookkeeping() {
                 if (_enabled) {
-                    throw RubyExceptions.CreateRuntimeError("already enabled");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("already enabled"));
                 }
                 _enabled = true;
                 var context = Context;
@@ -845,7 +845,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
 
             internal void DisableBookkeeping() {
                 if (!_enabled) {
-                    throw RubyExceptions.CreateRuntimeError("already disabled");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("already disabled"));
                 }
                 _enabled = false;
                 var context = Context;
@@ -855,8 +855,8 @@ namespace IronRuby.StandardLibrary.CoolIo {
             internal static Loop/*!*/ RequireLoop(RubyContext/*!*/ context, object loop) {
                 var result = loop as Loop;
                 if (result == null) {
-                    throw RubyExceptions.CreateArgumentError("expected loop to be an instance of Coolio::Loop, not {0}",
-                        context.Inspect(loop).ToString());
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("expected loop to be an instance of Coolio::Loop, not {0}",
+                        context.Inspect(loop).ToString()));
                 }
                 return result;
             }
@@ -884,7 +884,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
             internal void DetachFromLoop() {
                 var loop = _loop;
                 if (loop == null) {
-                    throw RubyExceptions.CreateRuntimeError("not attached to a loop");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("not attached to a loop"));
                 }
                 if (_enabled) {
                     loop.CallDisable(this);
@@ -899,7 +899,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
             internal void EnableOnLoop() {
                 var loop = _loop;
                 if (loop == null) {
-                    throw RubyExceptions.CreateRuntimeError("not attached to a loop");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("not attached to a loop"));
                 }
                 EnableBookkeeping();
                 lock (loop._lock) {
@@ -910,7 +910,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
             internal void DisableOnLoop() {
                 var loop = _loop;
                 if (loop == null) {
-                    throw RubyExceptions.CreateRuntimeError("not attached to a loop");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("not attached to a loop"));
                 }
                 if (_enabled) {
                     lock (loop._lock) {
@@ -935,7 +935,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
             [RubyMethod("enable")]
             public static Watcher/*!*/ Enable(Watcher/*!*/ self) {
                 if (self._loop == null) {
-                    throw RubyExceptions.CreateRuntimeError("not attached to a loop");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("not attached to a loop"));
                 }
                 self.EnableBookkeeping();
                 return self;
@@ -944,7 +944,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
             [RubyMethod("disable")]
             public static Watcher/*!*/ Disable(Watcher/*!*/ self) {
                 if (self._loop == null) {
-                    throw RubyExceptions.CreateRuntimeError("not attached to a loop");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("not attached to a loop"));
                 }
                 self.DisableBookkeeping();
                 return self;
@@ -1040,7 +1040,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
                     case "w": events = EV_WRITE; break;
                     case "rw": events = EV_READ | EV_WRITE; break;
                     default:
-                        throw RubyExceptions.CreateArgumentError("invalid event type: '{0}' (must be 'r', 'w', or 'rw')", what);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid event type: '{0}' (must be 'r', 'w', or 'rw')", what));
                 }
 
                 var rubyIO = NioModule.ToIO(respondToStorage, toIoStorage, context, io);
@@ -1080,7 +1080,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
                 } else if ((revents & EV_WRITE) != 0) {
                     loop.CallOnWritable(this);
                 } else {
-                    throw RubyExceptions.CreateRuntimeError("unknown revents value for ev_io: {0}", revents);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("unknown revents value for ev_io: {0}", revents));
                 }
             }
 
@@ -1260,7 +1260,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
             public static TimerWatcher/*!*/ Reset(TimerWatcher/*!*/ self) {
                 var loop = self._loop;
                 if (loop == null) {
-                    throw RubyExceptions.CreateRuntimeError("not attached to a loop");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("not attached to a loop"));
                 }
                 lock (loop._lock) {
                     if (self._active) {
@@ -1301,15 +1301,15 @@ namespace IronRuby.StandardLibrary.CoolIo {
                 var context = Context;
                 var respondTo = RubyUtils.GetCallSite(ref _respondTo, context, "respond_to?", RubyCallSignature.WithImplicitSelf(1));
                 if (!Protocols.RespondTo(respondTo, context, obj, "to_f")) {
-                    throw RubyExceptions.CreateTypeError("can't convert {0} into Float", ConversionTarget(context, obj));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} into Float", ConversionTarget(context, obj)));
                 }
                 var toF = RubyUtils.GetCallSite(ref _toF, context, "to_f", RubyCallSignature.WithImplicitSelf(0));
                 object result = toF.Target(toF, obj);
                 if (result is double) {
                     return (double)result;
                 }
-                throw RubyExceptions.CreateTypeError("can't convert {0} to Float ({0}#to_f gives {1})",
-                    context.GetClassDisplayName(obj), context.GetClassDisplayName(result));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to Float ({0}#to_f gives {1})",
+                    context.GetClassDisplayName(obj), context.GetClassDisplayName(result)));
             }
 
             private static string/*!*/ ConversionTarget(RubyContext/*!*/ context, object obj) {
@@ -1375,7 +1375,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
                 var str = path as MutableString ?? MutableString.Create(StringOf(stringCast, self.Context, path), RubyEncoding.UTF8);
                 if (str.ToString().IndexOf('\0') >= 0) {
                     // StringValueCStr
-                    throw RubyExceptions.CreateArgumentError("string contains null byte");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string contains null byte"));
                 }
                 double seconds = (interval == null || interval is Missing) ? 0 : floatConversion.Convert(interval);
                 self.Context.SetInstanceVariable(self, "@path", str);
@@ -1506,7 +1506,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
                     statInfo = structClass as RubyClass;
                 }
                 if (statInfo == null) {
-                    throw RubyExceptions.CreateNameError("uninitialized constant Struct::StatInfo");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("uninitialized constant Struct::StatInfo"));
                 }
                 object previous = BuildStatInfo(statInfo, ref _prev);
                 object current = BuildStatInfo(statInfo, ref _attr);
@@ -1820,7 +1820,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
                 var gt = storage.GreaterThan;
                 if (Protocols.IsTrue(lt.Target(lt, size, ScriptingRuntimeHelpers.Int32ToObject(1))) ||
                     Protocols.IsTrue(gt.Target(gt, size, ScriptingRuntimeHelpers.Int32ToObject(MaxBufferSize)))) {
-                    throw RubyExceptions.CreateArgumentError("invalid buffer size");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid buffer size"));
                 }
                 return Protocols.CastToFixnum(fixnumCast, size);
             }
@@ -1946,7 +1946,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
                 if (!(length is Missing)) {
                     var requested = Protocols.CastToInteger(integerConversion, length);
                     if (requested.IsFixnum ? requested.Fixnum < 1 : requested.Bignum.Sign < 0) {
-                        throw RubyExceptions.CreateArgumentError("length must be greater than zero");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("length must be greater than zero"));
                     }
                     count = (requested.IsFixnum && requested.Fixnum < self._count) ? requested.Fixnum : self._count;
                 } else {
@@ -2079,20 +2079,20 @@ namespace IronRuby.StandardLibrary.CoolIo {
                             }
                         }
                     } catch (Exception) {
-                        throw RubyExceptions.CreateSystemCallError("fopen");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateSystemCallError("fopen"));
                     }
                     return count;
                 }
                 if (_isUnix) {
                     return Environment.ProcessorCount;
                 }
-                throw RubyExceptions.CreateRuntimeError("operation not supported");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("operation not supported"));
             }
 
             [RubyMethod("maxfds", RubyMethodAttributes.PublicSingleton)]
             public static object MaxFds(RubyModule/*!*/ self) {
                 if (!_isUnix) {
-                    throw RubyExceptions.CreateRuntimeError("operation not supported");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("operation not supported"));
                 }
                 var rlim = new ulong[2];
                 if (getrlimit(RlimitNoFile, rlim) < 0) {
@@ -2105,7 +2105,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
             [RubyMethod("maxfds=", RubyMethodAttributes.PublicSingleton)]
             public static object SetMaxFds(ConversionStorage<int>/*!*/ fixnumCast, RubyModule/*!*/ self, object max) {
                 if (!_isUnix) {
-                    throw RubyExceptions.CreateRuntimeError("operation not supported");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("operation not supported"));
                 }
                 int value = Protocols.CastToFixnum(fixnumCast, max);
                 var rlim = new ulong[2];

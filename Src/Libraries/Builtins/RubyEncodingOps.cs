@@ -292,7 +292,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("find", RubyMethodAttributes.PublicSingleton)]
         public static RubyEncoding GetEncoding(RubyClass/*!*/ self, DynamicNull name) {
-            throw RubyExceptions.CreateImplicitConversionError("nil", "String");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "String"));
         }
 
         // An Encoding is a constant of the runtime: there is nothing in it to change.
@@ -304,7 +304,7 @@ namespace IronRuby.Builtins {
         // A Symbol is not a name here: MRI takes only a String or something with #to_str.
         [RubyMethod("find", RubyMethodAttributes.PublicSingleton)]
         public static RubyEncoding/*!*/ GetEncoding(RubyClass/*!*/ self, [NotNull]RubySymbol/*!*/ name) {
-            throw RubyExceptions.CreateTypeError("no implicit conversion of Symbol into String");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of Symbol into String"));
         }
 
         [RubyMethod("find", RubyMethodAttributes.PublicSingleton)]
@@ -424,7 +424,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("default_external=", RubyMethodAttributes.PublicSingleton)]
         public static RubyEncoding/*!*/ SetDefaultExternalEncoding(RubyClass/*!*/ self, RubyEncoding encoding) {
             if (encoding == null) {
-                throw RubyExceptions.CreateArgumentError("default external can not be nil");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("default external can not be nil"));
             }
             var old = self.Context.DefaultExternalEncoding;
             self.Context.DefaultExternalEncoding = encoding;

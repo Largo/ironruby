@@ -790,7 +790,7 @@ namespace IronRuby.Builtins {
         public static IDictionary<object, object> Rehash(Hash/*!*/ self) {
             self.RequireNotFrozen();
             if (self.IsIterating) {
-                throw RubyExceptions.CreateRuntimeError("rehash during iteration");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("rehash during iteration"));
             }
             // MRI builds the new table while the old one is still in place and swaps them (rb_hash_rehash):
             // a key that is the hash itself is hashed as the full hash, not as one emptied for the rebuild,
@@ -824,7 +824,7 @@ namespace IronRuby.Builtins {
         public static Hash/*!*/ Replace(RubyContext/*!*/ context, Hash/*!*/ self, [DefaultProtocol, NotNull]IDictionary<object, object>/*!*/ other) {
             self.RequireNotFrozen();
             if (self.IsIterating) {
-                throw RubyExceptions.CreateRuntimeError("can't replace hash during iteration");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("can't replace hash during iteration"));
             }
             return IDictionaryOps.ReplaceData(self, other);
         }

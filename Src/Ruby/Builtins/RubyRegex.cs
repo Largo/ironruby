@@ -162,7 +162,7 @@ namespace IronRuby.Builtins {
             ContractUtils.RequiresNotNull(regex, "regex");
             // Regexp.new(re), #dup and #clone: MRI's rb_reg_init_copy checks the original
             if (!regex.IsInitialized) {
-                throw RubyExceptions.CreateTypeError("uninitialized Regexp");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("uninitialized Regexp"));
             }
             Set(regex.Pattern, regex.Options);
         }
@@ -357,7 +357,7 @@ namespace IronRuby.Builtins {
             }
 
             if (!allowBroken && input.ContainsInvalidCharacters()) {
-                throw RubyExceptions.CreateArgumentError("invalid byte sequence in {0}", input.Encoding.Name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid byte sequence in {0}", input.Encoding.Name));
             }
 
             var patternEncoding = Encoding;
@@ -381,7 +381,7 @@ namespace IronRuby.Builtins {
                 bool pinned;
                 string error = Preprocess(_pattern.ToByteArray(), input.Encoding, (_options & RubyRegexOptions.Extended) != 0, out pinned);
                 if (error != null) {
-                    throw RubyExceptions.CreateArgumentError("regexp preprocess failed: " + error);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("regexp preprocess failed: " + error));
                 }
             }
         }
@@ -2029,7 +2029,7 @@ namespace IronRuby.Builtins {
             if (str != null) {
                 // MRI's rb_reg_search checks the regexp (rb_reg_check), a nil subject does not
                 if (!regex.IsInitialized) {
-                    throw RubyExceptions.CreateTypeError("uninitialized Regexp");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("uninitialized Regexp"));
                 }
                 regex.WarnHistoricalBinaryMatch(scope.RubyContext, str);
             }

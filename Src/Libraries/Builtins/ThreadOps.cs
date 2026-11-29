@@ -968,8 +968,8 @@ namespace IronRuby.Builtins {
             } else if (timeout is System.Numerics.BigInteger) {
                 seconds = (double)(System.Numerics.BigInteger)timeout;
             } else if (timeout is MutableString || timeout is bool) {
-                throw RubyExceptions.CreateTypeError("no implicit conversion to float from {0}",
-                    timeout is bool ? ((bool)timeout ? "true" : "false") : "string");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion to float from {0}",
+                    timeout is bool ? ((bool)timeout ? "true" : "false") : "string"));
             } else {
                 seconds = Protocols.CastToFloat(floatConversion, timeout);
             }
@@ -1424,7 +1424,7 @@ namespace IronRuby.Builtins {
         [ReceivesKeywords]
         public static Thread/*!*/ StartThread(RubyContext/*!*/ context, BlockParam startRoutine, object self, params object[]/*!*/ args) {
             if (startRoutine == null) {
-                throw RubyExceptions.CreateArgumentError("tried to create Proc object without a block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("tried to create Proc object without a block"));
             }
             RubyClass cls = self as RubyClass;
             return StartThread(context, (cls != null && cls.IsRubyClass) ? cls : null, startRoutine, args);
@@ -1485,8 +1485,8 @@ namespace IronRuby.Builtins {
         private static Thread/*!*/ AllocateThread(RubyContext/*!*/ context, RubyClass subclass, out ThreadStarter/*!*/ starter) {
             if (OperatingSystem.IsBrowser()) {
                 // single-threaded WebAssembly: Thread.Start would throw PlatformNotSupportedException
-                throw RubyExceptions.CreateNotImplementedError(
-                    "Thread.new is not available in the browser: .NET on WebAssembly runs on a single thread (so do Fiber and Enumerator#next, which are built on threads)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNotImplementedError(
+                    "Thread.new is not available in the browser: .NET on WebAssembly runs on a single thread (so do Fiber and Enumerator#next, which are built on threads)"));
             }
             RubyThreadInfo creator = RubyThreadInfo.FromThread(Thread.CurrentThread);
             ThreadGroup group = creator.Group;
@@ -1642,7 +1642,7 @@ namespace IronRuby.Builtins {
                     if (!RubyUtils.IsRubyThreadExit(e) && !(e is ThreadInterruptedException)) {
                         Exception visible = RubyUtils.GetVisibleException(e);
                         RubyExceptionData.GetInstance(visible).CaptureExceptionTrace(context);
-                        info.Exception = visible;
+                        info.Exception = RubyExceptionData.MarkKept(visible);
 
                         // A thread killed while it was already unwinding a Thread#raise still dies
                         // of that exception, and MRI reports it.
@@ -1654,7 +1654,7 @@ namespace IronRuby.Builtins {
                     e = RubyUtils.GetVisibleException(e);
                     // a start routine that is a method (Thread.new(&method(:m))) has no Ruby frame that captured the backtrace:
                     RubyExceptionData.GetInstance(e).CaptureExceptionTrace(context);
-                    info.Exception = e;
+                    info.Exception = RubyExceptionData.MarkKept(e);
 
                     StringBuilder trace = new StringBuilder();
                     trace.Append(e.Message);
@@ -1825,7 +1825,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("name=")]
         public static object SetName(Thread/*!*/ self, [DefaultProtocol]MutableString name) {
             if (name != null && name.IndexOf((byte)0) >= 0) {
-                throw RubyExceptions.CreateArgumentError("string contains null byte");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string contains null byte"));
             }
             RubyThreadInfo.FromThread(self).Name = name;
             if (name != null) {
@@ -1880,7 +1880,7 @@ namespace IronRuby.Builtins {
         public static Proc AddTraceFunc(RubyContext/*!*/ context, Thread/*!*/ self, object traceFunc) {
             Proc proc = KernelOps.CastTraceFunc(traceFunc);
             if (proc == null) {
-                throw RubyExceptions.CreateTypeError("trace_func needs to be Proc");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("trace_func needs to be Proc"));
             }
             TracePoint.AddTraceFunc(context, proc, self);
             return proc;
@@ -1969,7 +1969,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("handle_interrupt", RubyMethodAttributes.PublicSingleton)]
         public static object HandleInterrupt(RubyContext/*!*/ context, BlockParam block, object self, [NotNull]Hash/*!*/ mask) {
             if (block == null) {
-                throw RubyExceptions.CreateArgumentError("block is needed.");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("block is needed."));
             }
 
             var classes = new RubyModule[mask.Count];
@@ -1983,7 +1983,7 @@ namespace IronRuby.Builtins {
                     case "immediate": timings[i] = RubyUtils.InterruptImmediate; break;
                     case "on_blocking": timings[i] = RubyUtils.InterruptOnBlocking; break;
                     case "never": timings[i] = RubyUtils.InterruptNever; break;
-                    default: throw RubyExceptions.CreateArgumentError("unknown mask signature");
+                    default: throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown mask signature"));
                 }
                 i++;
             }

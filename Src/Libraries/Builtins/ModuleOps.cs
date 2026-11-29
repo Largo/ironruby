@@ -36,7 +36,7 @@ namespace IronRuby.Builtins {
         public static object Reinitialize(BlockParam block, RubyModule/*!*/ self) {
             // no class can be reinitialized:
             if (self.IsClass) {
-                throw RubyExceptions.CreateTypeError("already initialized class");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("already initialized class"));
             }
 
             return (block != null) ? RubyUtils.EvaluateInModule(self, block, new object[] { self }) : null;
@@ -71,12 +71,12 @@ namespace IronRuby.Builtins {
             RubyModule/*!*/ self, [NotNullItems]params RubyModule/*!*/[]/*!*/ modules) {
 
             if (modules.Length == 0) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given 0, expected 1+)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given 0, expected 1+)"));
             }
 
             foreach (var module in modules) {
                 if (module.IsRefinement) {
-                    throw RubyExceptions.CreateTypeError("Cannot include refinement");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("Cannot include refinement"));
                 }
             }
 
@@ -118,7 +118,7 @@ namespace IronRuby.Builtins {
             RubyModule/*!*/ self, params object[]/*!*/ args) {
 
             if (args.Length == 0) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given 0, expected 1+)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given 0, expected 1+)"));
             }
 
             // reported by name rather than by the generic conversion failure, the way MRI does it:
@@ -126,15 +126,15 @@ namespace IronRuby.Builtins {
             for (int i = 0; i < args.Length; i++) {
                 modules[i] = args[i] as RubyModule;
                 if (modules[i] == null && args[i] != null) {
-                    throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected Module)",
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected Module)",
                         self.Context.GetClassDisplayName(args[i])
-                    );
+                    ));
                 }
             }
 
             foreach (var module in modules) {
                 if (module != null && module.IsRefinement) {
-                    throw RubyExceptions.CreateTypeError("Cannot prepend refinement");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("Cannot prepend refinement"));
                 }
             }
 
@@ -173,15 +173,15 @@ namespace IronRuby.Builtins {
         public static RubyModule/*!*/ Refine(BlockParam block, RubyModule/*!*/ self, object target) {
             RubyModule refinedModule = target as RubyModule;
             if (refinedModule == null) {
-                throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected Class or Module)",
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected Class or Module)",
                     self.Context.GetClassDisplayName(target)
-                );
+                ));
             }
             if (block == null) {
-                throw RubyExceptions.CreateArgumentError("no block given");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no block given"));
             }
             if (!block.IsLiteralBlock) {
-                throw RubyExceptions.CreateArgumentError("can't pass a Proc as a block to Module#refine");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can't pass a Proc as a block to Module#refine"));
             }
 
             RubyModule refinement = self.GetOrCreateRefinement(refinedModule);
@@ -205,7 +205,7 @@ namespace IronRuby.Builtins {
             // its own and may use it. A string module_eval is not: it runs in the frame that called it.
             for (RubyScope s = scope; s != null; s = s.Parent) {
                 if (s.Kind == ScopeKind.Method || s.Kind == ScopeKind.BlockMethod) {
-                    throw RubyExceptions.CreateRuntimeError("Module#using is not permitted in methods");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("Module#using is not permitted in methods"));
                 }
                 if ((s.Kind == ScopeKind.Module && !(s is RubyModuleEvalScope)) || s.Kind == ScopeKind.TopLevel) {
                     break;
@@ -213,7 +213,7 @@ namespace IronRuby.Builtins {
             }
             // and only on the module whose body (or module_eval block) is running
             if (!ReferenceEquals(scope.SelfObject, self)) {
-                throw RubyExceptions.CreateRuntimeError("Module#using is not called on self");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("Module#using is not called on self"));
             }
             ActivateRefinements(scope, module);
             return self;
@@ -222,9 +222,9 @@ namespace IronRuby.Builtins {
         internal static void ActivateRefinements(RubyScope/*!*/ scope, object module) {
             RubyModule refiner = module as RubyModule;
             if (refiner == null) {
-                throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected Module)",
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected Module)",
                     scope.RubyContext.GetClassDisplayName(module)
-                );
+                ));
             }
 
             // A CLR namespace brings in its extension methods where it is used, as C#'s `using System.Linq;'
@@ -233,7 +233,7 @@ namespace IronRuby.Builtins {
             Type staticClass;
             if (RubyModule.IsClrExtensionSource(refiner, out ns, out staticClass)) {
                 if (refiner.Context != scope.RubyContext) {
-                    throw RubyExceptions.CreateTypeError("Cannot use '{0}' defined in a foreign runtime #{1}", refiner.Name, refiner.Context.RuntimeId);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("Cannot use '{0}' defined in a foreign runtime #{1}", refiner.Name, refiner.Context.RuntimeId));
                 }
                 scope.RubyContext.ActivateScopedExtensions(ns ?? staticClass.Namespace ?? String.Empty);
                 scope.ActivateRefinements(refiner, true);
@@ -241,7 +241,7 @@ namespace IronRuby.Builtins {
             }
 
             if (refiner.IsClass) {
-                throw RubyExceptions.CreateTypeError("wrong argument type Class (expected Module)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type Class (expected Module)"));
             }
 
             // `using' is a no-op for a module that refines nothing, exactly as in CRuby.
@@ -386,7 +386,7 @@ namespace IronRuby.Builtins {
             // This is an important restriction for correct super calls in module functions (see RubyOps.DefineMethod). 
             // MRI has it wrong. It checks just here and not in method definition.
             if (self.IsClass) {
-                throw RubyExceptions.CreateTypeError("module_function must be called for modules");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("module_function must be called for modules"));
             }
             
             CheckScopeVisibility(scope, "module_function", methodNames);
@@ -424,7 +424,7 @@ namespace IronRuby.Builtins {
                     var resolved = module.ResolveMethodNoLock(methodName, VisibilityContext.AllVisible, options);
                     method = resolved.Info;
                     if (method == null) {
-                        throw RubyExceptions.CreateUndefinedMethodError(module, methodName);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(module, methodName));
                     }
 
                     // MRI only adds method to the target module if visibility differs:
@@ -501,8 +501,8 @@ namespace IronRuby.Builtins {
         [RubyMethod("define_method")]
         public static RubySymbol/*!*/ DefineMethod(RubyScope/*!*/ scope, RubyModule/*!*/ self,
             [DefaultProtocol, NotNull]string/*!*/ methodName, object method) {
-            throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected Proc/Method/UnboundMethod)",
-                scope.RubyContext.GetClassDisplayName(method));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected Proc/Method/UnboundMethod)",
+                scope.RubyContext.GetClassDisplayName(method)));
         }
 
         // thread-safe:
@@ -566,11 +566,11 @@ namespace IronRuby.Builtins {
                 }
                 if (targetConstraint.IsClass && !self.HasAncestorNoLock(targetConstraint)) {
                     if (targetConstraint.IsSingletonClass) {
-                        throw RubyExceptions.CreateTypeError("can't bind singleton method to a different class");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't bind singleton method to a different class"));
                     }
-                    throw RubyExceptions.CreateTypeError(
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(
                         "bind argument must be a subclass of {0}", targetConstraint.GetName(scope.RubyContext)
-                    );
+                    ));
                 }
 
                 self.SetDefinedMethodNoEventNoLock(self.Context, methodName, info, visibility, sourceName);
@@ -903,8 +903,8 @@ namespace IronRuby.Builtins {
                 if (!self.RemoveMethod(methodName)) {
                     // MRI's wording for remove_method differs from undef_method's:
                     //   "method 'x' not defined in C"
-                    throw RubyExceptions.CreateNameError("method '{0}' not defined in {1}",
-                        methodName, RubyExceptions.GetModuleErrorName(self));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("method '{0}' not defined in {1}",
+                        methodName, RubyExceptions.GetModuleErrorName(self)));
                 }
             }
             return self;
@@ -920,7 +920,7 @@ namespace IronRuby.Builtins {
             foreach (var methodName in methodNames) {
                 self.WarnIfUndefiningCoreMethod(methodName);
                 if (!self.ResolveMethod(methodName, VisibilityContext.AllVisible).Found) {
-                    throw RubyExceptions.CreateUndefinedMethodError(self, methodName);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(self, methodName));
                 }
                 self.UndefineMethod(methodName);
             }
@@ -1047,7 +1047,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("<=")]
         [RubyMethod(">=")]
         public static object InvalidComparison(RubyModule/*!*/ self, object module) {
-            throw RubyExceptions.CreateTypeError("compared with non class/module");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("compared with non class/module"));
         }
 
         // thread-safe:
@@ -1090,7 +1090,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("include?")]
         public static bool IncludesModule(RubyModule/*!*/ self, [NotNull]RubyModule/*!*/ other) {
             if (other.IsClass) {
-                throw RubyExceptions.CreateTypeError("wrong argument type Class (expected Module)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type Class (expected Module)"));
             }
 
             return other != self && self.HasAncestor(other);
@@ -1131,7 +1131,7 @@ namespace IronRuby.Builtins {
 
             if (block != null) {
                 if (args.Length != 0) {
-                    throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0)", args.Length);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0)", args.Length));
                 }
 
                 // The module is passed to the block as its single argument, so
@@ -1141,7 +1141,7 @@ namespace IronRuby.Builtins {
             }
 
             if (args.Length == 0 || args.Length > 3) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..3)", args.Length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..3)", args.Length));
             }
 
             var code = Protocols.CastToString(toStr, args[0]);
@@ -1168,7 +1168,7 @@ namespace IronRuby.Builtins {
 
         private static object Execute(BlockParam block, RubyModule/*!*/ self, object[]/*!*/ args) {
             if (block == null) {
-                throw RubyExceptions.CreateLocalJumpError("no block given");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLocalJumpError("no block given"));
             }
             return RubyUtils.EvaluateInModule(self, block, args);
         }
@@ -1249,9 +1249,9 @@ namespace IronRuby.Builtins {
             if (!self.TryGetClassVariable(variableName, out value)) {
                 // MRI words a bad name differently here than class_variable_get and friends do
                 if (!Tokenizer.IsClassVariableName(variableName)) {
-                    throw RubyExceptions.CreateNameError("wrong class variable name {0}", variableName);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("wrong class variable name {0}", variableName));
                 }
-                throw RubyExceptions.CreateNameError("class variable {0} not defined for {1}", variableName, self.Name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("class variable {0} not defined for {1}", variableName, self.Name));
             }
             self.RemoveClassVariable(variableName);
             return value;
@@ -1422,9 +1422,9 @@ namespace IronRuby.Builtins {
             object value;
             if (self.IsHiddenConstant(constantName) || !self.TryRemoveConstant(constantName, out value)) {
                 if (!Tokenizer.IsConstantName(constantName)) {
-                    throw RubyExceptions.CreateNameError("'{0}' is not allowed as a constant variable name", constantName);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("'{0}' is not allowed as a constant variable name", constantName));
                 }
-                throw RubyExceptions.CreateNameError("constant {0}::{1} not defined", self.Name, constantName);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("constant {0}::{1} not defined", self.Name, constantName));
             }
 
             if (deprecated) {
@@ -1508,8 +1508,8 @@ namespace IronRuby.Builtins {
                 names[i] = Protocols.CastToSymbol(stringCast, constantNames[i]);
                 // a hidden constant is not there, except to __hide_constant__ itself (a prelude loaded again)
                 if (methodName != "__hide_constant__" && self.IsHiddenConstant(names[i])) {
-                    throw RubyExceptions.CreateNameError(String.Format("constant {0}::{1} not defined",
-                        self.Name, names[i]));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("constant {0}::{1} not defined",
+                        self.Name, names[i])));
                 }
             }
             return names;
@@ -1593,16 +1593,16 @@ namespace IronRuby.Builtins {
             /// </summary>
             public RubyModule/*!*/ Enter(int index, RubyModule/*!*/ owner, object previous) {
                 if (index == _malformedAt) {
-                    throw RubyExceptions.CreateNameError(String.Format("wrong constant name {0}", _name));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("wrong constant name {0}", _name)));
                 }
                 if (index > 0) {
                     owner = previous as RubyModule;
                     if (owner == null) {
-                        throw RubyExceptions.CreateTypeError("{0} does not refer to class/module", _name);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("{0} does not refer to class/module", _name));
                     }
                 }
                 if (!Tokenizer.IsConstantName(this[index])) {
-                    throw RubyExceptions.CreateNameError(String.Format("wrong constant name {0}", this[index]));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("wrong constant name {0}", this[index])));
                 }
                 return owner;
             }
@@ -1733,7 +1733,7 @@ namespace IronRuby.Builtins {
             RubyUtils.CheckConstantName(constantName);
             MutableString path = Protocols.CastToPath(toPath, pathArg);
             if (path.IsEmpty) {
-                throw RubyExceptions.CreateArgumentError("empty file name");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("empty file name"));
             }
 
             self.SetAutoloadedConstant(constantName, path);
@@ -1946,7 +1946,7 @@ namespace IronRuby.Builtins {
             // refined method, whose #owner is the refinement.
             RubyMemberInfo method = self.ResolveMethodWithRefinements(methodName, VisibilityContext.AllVisible, scope).Info;
             if (method == null) {
-                throw RubyExceptions.CreateUndefinedMethodError(self, methodName);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(self, methodName));
             }
 
             RubyModule constraint = self;
@@ -1965,13 +1965,13 @@ namespace IronRuby.Builtins {
 
             RubyMemberInfo method = self.ResolveMethodWithRefinements(methodName, VisibilityContext.AllVisible, scope).Info;
             if (method == null) {
-                throw RubyExceptions.CreateUndefinedMethodError(self, methodName);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(self, methodName));
             }
             if (method.Visibility != RubyMethodVisibility.Public) {
                 // the method is there, just not public - which is what MRI says
-                throw RubyExceptions.CreateNameError("method '{0}' for {1} '{2}' is {3}", methodName,
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("method '{0}' for {1} '{2}' is {3}", methodName,
                     self.IsClass ? "class" : "module", self.GetDisplayName(scope.RubyContext, false),
-                    method.Visibility == RubyMethodVisibility.Private ? "private" : "protected");
+                    method.Visibility == RubyMethodVisibility.Private ? "private" : "protected"));
             }
 
             return GetInstanceMethod(scope, self, methodName);
@@ -2015,7 +2015,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("set_temporary_name")]
         public static RubyModule/*!*/ SetTemporaryName(RubyContext/*!*/ context, RubyModule/*!*/ self, [DefaultProtocol]MutableString name) {
             if (self.HasPermanentName) {
-                throw RubyExceptions.CreateRuntimeError("can't change permanent name");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("can't change permanent name"));
             }
 
             if (name == null) {
@@ -2025,10 +2025,10 @@ namespace IronRuby.Builtins {
 
             string str = name.ConvertToString();
             if (str.Length == 0) {
-                throw RubyExceptions.CreateArgumentError("empty class/module name");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("empty class/module name"));
             }
             if (IsConstantPath(str)) {
-                throw RubyExceptions.CreateArgumentError("the temporary name must not be a constant path to avoid confusion");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("the temporary name must not be a constant path to avoid confusion"));
             }
 
             self.SetName(str, false);
@@ -2049,9 +2049,9 @@ namespace IronRuby.Builtins {
             try {
                 return self.TypeTracker != null ? self.Context.GetClass(self.TypeTracker.Type.MakeByRefType()) : null;
             } catch (Exception) {
-                throw RubyExceptions.CreateTypeError(
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(
                     "Cannot create by-ref type for '{0}'", self.Context.GetTypeName(self.TypeTracker.Type, true)
-                );
+                ));
             }
         }
 
@@ -2059,7 +2059,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("[]")]
         public static RubyModule/*!*/ Of(RubyModule/*!*/ self, [NotNullItems]params object/*!*/[]/*!*/ typeArgs) {
             if (self.TypeTracker == null) {
-                throw RubyExceptions.CreateArgumentError("'{0}' is not a type", self.Name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("'{0}' is not a type", self.Name));
             }
 
             Type type = self.TypeTracker.Type;
@@ -2071,23 +2071,23 @@ namespace IronRuby.Builtins {
                 try {
                     arrayType = elementType.MakeArrayType();
                 } catch (Exception) {
-                    throw RubyExceptions.CreateTypeError(
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(
                         "Cannot create array type for '{0}'", self.Context.GetTypeName(elementType, true)
-                    );
+                    ));
                 }
                 return self.Context.GetModule(arrayType);
             }
 
             if (!type.IsGenericTypeDefinition) {
                 if (provided > 0) {
-                    throw RubyExceptions.CreateArgumentError("'{0}' is not a generic type definition", self.Name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("'{0}' is not a generic type definition", self.Name));
                 }
                 return self;
             }
 
             int required = type.GetGenericArguments().Length;
             if (required != provided) {
-                throw RubyExceptions.CreateArgumentError("Type '{0}' requires {1} generic type arguments, {2} provided", self.Name, required, provided);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("Type '{0}' requires {1} generic type arguments, {2} provided", self.Name, required, provided));
             }
 
             Type concreteType = Protocols.MakeGenericType(self.Context, type, self.Name, typeArgs);
@@ -2098,20 +2098,20 @@ namespace IronRuby.Builtins {
         [RubyMethod("[]")]
         public static RubyModule/*!*/ Of(RubyModule/*!*/ self, int genericArity) {
             if (self.TypeTracker == null) {
-                throw RubyExceptions.CreateArgumentError("'{0}' is not a type", self.Name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("'{0}' is not a type", self.Name));
             }
 
             Type type = self.TypeTracker.Type;
 
             if (!type.IsGenericTypeDefinition) {
                 if (genericArity > 0) {
-                    throw RubyExceptions.CreateArgumentError("'{0}' is not a generic type definition", self.Name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("'{0}' is not a generic type definition", self.Name));
                 }
                 return self;
             }
             
             if (type.GetGenericArguments().Length != genericArity) {
-                throw RubyExceptions.CreateArgumentError("'{0}' does not have generic arity {1}", self.Name, genericArity);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("'{0}' does not have generic arity {1}", self.Name, genericArity));
             }
 
             return self;

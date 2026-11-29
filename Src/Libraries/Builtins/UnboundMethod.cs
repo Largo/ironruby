@@ -112,9 +112,9 @@ namespace IronRuby.Builtins {
             }
 
             if (constraint.IsClass && !context.IsKindOf(target, constraint)) {
-                throw RubyExceptions.CreateTypeError(
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(
                     "bind argument must be an instance of {0}", context.GetModuleMessageName(constraint)
-                );
+                ));
             }
             
             if (self._isMethodMissing) {
@@ -307,7 +307,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("overloads")]
         public static RubyMethod/*!*/ SelectOverload_old(RubyContext/*!*/ context, RubyMethod/*!*/ self, [NotNullItems]params object/*!*/[]/*!*/ parameterTypes) {
-            throw RubyExceptions.CreateNameError("UnboundMethod#overloads is an obsolete name, use UnboundMethod#overload.");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("UnboundMethod#overloads is an obsolete name, use UnboundMethod#overload."));
         }
         
         [RubyMethod("overload")]

@@ -68,7 +68,7 @@ namespace IronRuby.Runtime.CApi {
                 string error;
                 IntPtr handle = OpenLibrary(path, true, out error);
                 if (handle == IntPtr.Zero) {
-                    throw RubyExceptions.CreateLoadError(error + " - " + path);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(error + " - " + path));
                 }
 
                 if (!IsWindows) {
@@ -85,7 +85,7 @@ namespace IronRuby.Runtime.CApi {
                 }
                 IntPtr init = Symbol(handle, "Init_" + name);
                 if (init == IntPtr.Zero) {
-                    throw RubyExceptions.CreateLoadError("Init_" + name + " is not defined - " + path);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError("Init_" + name + " is not defined - " + path));
                 }
 
                 CallInit(path, init);
@@ -190,21 +190,21 @@ namespace IronRuby.Runtime.CApi {
         private static void Initialize(RubyContext/*!*/ context) {
             if (_context != null) {
                 if (_context != context) {
-                    throw RubyExceptions.CreateLoadError(
-                        "C extensions can only be loaded by one IronRuby runtime per process, and another one has loaded them");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(
+                        "C extensions can only be loaded by one IronRuby runtime per process, and another one has loaded them"));
                 }
                 return;
             }
 
             bool supported = RuntimeInformation.ProcessArchitecture == Architecture.X64 && (OperatingSystem.IsLinux() || IsWindows);
             if (!supported) {
-                throw RubyExceptions.CreateLoadError("IronRuby's C API is only implemented on Linux and Windows x64 so far");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError("IronRuby's C API is only implemented on Linux and Windows x64 so far"));
             }
 
             if (!IsWindows) {
                 IntPtr libc;
                 if (!NativeLibrary.TryLoad("libc.so.6", out libc) && !NativeLibrary.TryLoad("libdl.so.2", out libc)) {
-                    throw RubyExceptions.CreateLoadError("cannot find the C library's dlopen");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError("cannot find the C library's dlopen"));
                 }
                 _dlopen = (delegate* unmanaged[Cdecl]<byte*, int, IntPtr>)NativeLibrary.GetExport(libc, "dlopen");
                 _dlsym = (delegate* unmanaged[Cdecl]<IntPtr, byte*, IntPtr>)NativeLibrary.GetExport(libc, "dlsym");
@@ -214,14 +214,14 @@ namespace IronRuby.Runtime.CApi {
             string dir = Path.GetDirectoryName(typeof(CApi).Assembly.Location);
             string shimPath = Path.Combine(dir, ShimName);
             if (!File.Exists(shimPath)) {
-                throw RubyExceptions.CreateLoadError(
-                    "cannot load a C extension: " + shimPath + " is missing (build it with Util/build-capi.sh)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(
+                    "cannot load a C extension: " + shimPath + " is missing (build it with Util/build-capi.sh)"));
             }
             // global: on Unix the extensions' undefined rb_* symbols resolve against it
             string error;
             _shim = OpenLibrary(shimPath, true, out error);
             if (_shim == IntPtr.Zero) {
-                throw RubyExceptions.CreateLoadError(error + " - " + shimPath);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(error + " - " + shimPath));
             }
 
             _callMethod = (delegate* unmanaged[Cdecl]<void*, int, VALUE, int, VALUE*, int*, VALUE>)ShimExport("rb_ir_call_method");
@@ -234,9 +234,9 @@ namespace IronRuby.Runtime.CApi {
 
             int count = *(int*)ShimExport("rb_ir_function_count");
             if (count != FunctionCount) {
-                throw RubyExceptions.CreateLoadError(String.Format(
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(String.Format(
                     "libironruby-capi does not match this IronRuby: it has {0} functions, IronRuby {1} (rebuild it with Util/build-capi.sh)",
-                    count, FunctionCount));
+                    count, FunctionCount)));
             }
             IntPtr* table = (IntPtr*)NativeMemory.Alloc((nuint)(count * sizeof(IntPtr)));
             FillFunctionTable(table);
@@ -252,7 +252,7 @@ namespace IronRuby.Runtime.CApi {
         internal static IntPtr ShimExport(string/*!*/ name) {
             IntPtr result = Symbol(_shim, name);
             if (result == IntPtr.Zero) {
-                throw RubyExceptions.CreateLoadError("libironruby-capi has no " + name + " (rebuild it with Util/build-capi.sh)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError("libironruby-capi has no " + name + " (rebuild it with Util/build-capi.sh)"));
             }
             return result;
         }
@@ -416,7 +416,7 @@ namespace IronRuby.Runtime.CApi {
         /// innermost trampoline, which rethrows it in managed code.
         /// </summary>
         private static void SetPending(Exception/*!*/ e) {
-            _pending = e;
+            _pending = RubyExceptionData.MarkKept(e);
             int* flag = _pendingFlag;
             if (flag == null) {
                 _pendingFlag = flag = _pendingAddress();
@@ -437,14 +437,14 @@ namespace IronRuby.Runtime.CApi {
 
         internal static string/*!*/ FromCString(byte* str) {
             if (str == null) {
-                throw RubyExceptions.CreateArgumentError("NULL pointer given");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("NULL pointer given"));
             }
             return Marshal.PtrToStringUTF8((IntPtr)str);
         }
 
         internal static byte[]/*!*/ CBytes(byte* str) {
             if (str == null) {
-                throw RubyExceptions.CreateArgumentError("NULL pointer given");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("NULL pointer given"));
             }
             int n = 0;
             while (str[n] != 0) {
@@ -455,7 +455,7 @@ namespace IronRuby.Runtime.CApi {
 
         internal static byte[]/*!*/ Bytes(byte* ptr, long len) {
             if (len < 0) {
-                throw RubyExceptions.CreateArgumentError("negative string size (or size too big)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative string size (or size too big)"));
             }
             if (ptr == null) {
                 return new byte[len];

@@ -64,12 +64,12 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("include")]
         public static RubyModule Include(RubyModule/*!*/ self, params object[]/*!*/ modules) {
-            throw RubyExceptions.CreateTypeError("Refinement#include has been removed");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("Refinement#include has been removed"));
         }
 
         [RubyMethod("prepend")]
         public static RubyModule Prepend(RubyModule/*!*/ self, params object[]/*!*/ modules) {
-            throw RubyExceptions.CreateTypeError("Refinement#prepend has been removed");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("Refinement#prepend has been removed"));
         }
 
         /// <summary>
@@ -82,9 +82,9 @@ namespace IronRuby.Builtins {
             foreach (object obj in modules) {
                 RubyModule module = obj as RubyModule;
                 if (module == null || module.IsClass) {
-                    throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected Module)",
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected Module)",
                         self.Context.GetClassDisplayName(obj)
-                    );
+                    ));
                 }
             }
 
@@ -111,10 +111,10 @@ namespace IronRuby.Builtins {
                     // A refinement's methods have to be re-compiled against the refinement, so a method with
                     // no Ruby body (a library or CLR member) cannot be imported at all.
                     if (!(entry.Value is RubyMethodInfo)) {
-                        throw RubyExceptions.CreateArgumentError(
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
                             "Can't import method which is not defined with Ruby code: {0}#{1}",
                             module.GetDisplayName(self.Context, false).ToString(), entry.Key
-                        );
+                        ));
                     }
                 }
 

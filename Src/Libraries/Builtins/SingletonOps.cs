@@ -85,7 +85,7 @@ namespace IronRuby.Builtins {
                 bool inModule = module.ResolveMethod(name, VisibilityContext.AllVisible).Found;
                 bool inMirror = mirror.ResolveMethod(name, VisibilityContext.AllVisible).Found;
                 if (!inModule && !inMirror) {
-                    throw RubyExceptions.CreateUndefinedMethodError(mirror, name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(mirror, name));
                 }
                 if (inMirror) {
                     ModuleOps.SetMethodAttributes(mirror, names, attributes);
@@ -201,7 +201,7 @@ namespace IronRuby.Builtins {
                 // m); end' activates for X's body, not for main's file, which is not what the
                 // caller can have meant.
                 if (s.Kind == ScopeKind.Method || s.Kind == ScopeKind.BlockMethod || s.Kind == ScopeKind.Module) {
-                    throw RubyExceptions.CreateRuntimeError("main.using is permitted only at toplevel");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("main.using is permitted only at toplevel"));
                 }
                 if (s.Kind == ScopeKind.TopLevel) {
                     break;

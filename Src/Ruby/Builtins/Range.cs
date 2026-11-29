@@ -160,7 +160,7 @@ namespace IronRuby.Builtins {
                 compareResult = site.Target(site, begin, end);
 
                 if (compareResult == null) {
-                    throw RubyExceptions.CreateArgumentError("bad value for range");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("bad value for range"));
                 }
             }
 

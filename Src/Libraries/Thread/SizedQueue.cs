@@ -41,7 +41,7 @@ namespace IronRuby.StandardLibrary.Threading {
 
         private void SetLimitChecked(int limit) {
             if (limit <= 0) {
-                throw RubyExceptions.CreateArgumentError("queue size must be positive");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("queue size must be positive"));
             }
             _limit = limit;
         }
@@ -141,7 +141,7 @@ namespace IronRuby.StandardLibrary.Threading {
             [Keywords, NotNull]Hash/*!*/ options) {
 
             if (nonBlocking && options.Count > 0) {
-                throw RubyExceptions.CreateArgumentError("can't set a timeout if non_block is enabled");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can't set a timeout if non_block is enabled"));
             }
             return Enqueue(context, self, value, options);
         }

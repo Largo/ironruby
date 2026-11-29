@@ -159,7 +159,7 @@ namespace IronRuby.Builtins {
         internal static RubyMemberInfo/*!*/ SelectOverload(RubyContext/*!*/ context, RubyMemberInfo/*!*/ info, string/*!*/ name, object[]/*!*/ typeArgs) {
             RubyMemberInfo result = info.TrySelectOverload(Protocols.ToTypes(context, typeArgs));
             if (result == null) {
-                throw RubyExceptions.CreateArgumentError("no overload of '{0}' matches given parameter types", name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no overload of '{0}' matches given parameter types", name));
             }
             return result;
         }
@@ -171,7 +171,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("overloads")]
         public static RubyMethod/*!*/ SelectOverload_old(RubyContext/*!*/ context, RubyMethod/*!*/ self, [NotNullItems]params object/*!*/[]/*!*/ parameterTypes) {
-            throw RubyExceptions.CreateNameError("Method#overloads is an obsolete name, use Method#overload.");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("Method#overloads is an obsolete name, use Method#overload."));
         }
 
         [RubyMethod("overload")]

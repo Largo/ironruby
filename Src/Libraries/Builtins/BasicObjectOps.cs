@@ -85,14 +85,14 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("method_missing", RubyMethodAttributes.PrivateInstance)]
         public static object MethodMissing(object/*!*/ self) {
-            throw RubyExceptions.CreateArgumentError("no method name given");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no method name given"));
         }
 
         // rb_method_missing checks the name before anything else
         [RubyMethod("method_missing", RubyMethodAttributes.PrivateInstance)]
         public static object MethodMissing(RubyContext/*!*/ context, object/*!*/ self, object name, params object[]/*!*/ args) {
-            throw RubyExceptions.CreateArgumentError("method name must be a Symbol but {0} is given",
-                context.GetClassOf(name).GetNonNullName(context));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("method name must be a Symbol but {0} is given",
+                context.GetClassOf(name).GetNonNullName(context)));
         }
 
         #endregion
@@ -282,16 +282,16 @@ namespace IronRuby.Builtins {
 
             if (block != null) {
                 if (args.Length != 0) {
-                    throw RubyExceptions.CreateArgumentError(
-                        "wrong number of arguments (given {0}, expected 0)", args.Length);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
+                        "wrong number of arguments (given {0}, expected 0)", args.Length));
                 }
                 // The receiver is passed to the block: `obj.instance_eval { |o| o }` is obj.
                 return RubyUtils.EvaluateInSingleton(self, block, new object[] { self });
             }
 
             if (args.Length < 1 || args.Length > 3) {
-                throw RubyExceptions.CreateArgumentError(
-                    "wrong number of arguments (given {0}, expected 1..3)", args.Length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
+                    "wrong number of arguments (given {0}, expected 1..3)", args.Length));
             }
 
             MutableString code = Protocols.CastToString(toStr, args[0]);
@@ -315,7 +315,7 @@ namespace IronRuby.Builtins {
         public static object InstanceExec(BlockParam block, object self, params object[] args) {
             args = args ?? new object[] { null };
             if (block == null) {
-                throw RubyExceptions.CreateLocalJumpError("no block given");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLocalJumpError("no block given"));
             }
             return RubyUtils.EvaluateInSingleton(self, block, args);
         }

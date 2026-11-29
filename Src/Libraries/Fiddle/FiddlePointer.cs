@@ -197,7 +197,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
                 [DefaultParameterValue(null)]object freeFunc) {
 
                 if (block != null && freeFunc == null) {
-                    throw RubyExceptions.CreateArgumentError("a free function must be supplied to Fiddle::Pointer.malloc with a block");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("a free function must be supplied to Fiddle::Pointer.malloc with a block"));
                 }
 
                 var result = new Pointer(self);
@@ -286,7 +286,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
 
             internal static MutableString/*!*/ ReadBytes(IntPtr address, int length) {
                 if (address == IntPtr.Zero) {
-                    throw RubyExceptions.CreateArgumentError("NULL pointer given");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("NULL pointer given"));
                 }
                 byte[] bytes = new byte[length];
                 if (length > 0) {
@@ -308,7 +308,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
             public static MutableString/*!*/ ToS(Pointer/*!*/ self) {
                 self.CheckLive();
                 if (self._address == IntPtr.Zero) {
-                    throw RubyExceptions.CreateArgumentError("NULL pointer given");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("NULL pointer given"));
                 }
                 return ReadBytes(self._address, CStringLength(self._address));
             }
@@ -334,7 +334,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
 
             private void CheckIndex(long index, long count) {
                 if (index < 0 || count < 0 || (_size > 0 && index + count > _size)) {
-                    throw RubyExceptions.CreateIndexError("index " + index.ToString(CultureInfo.InvariantCulture) + " out of pointer");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("index " + index.ToString(CultureInfo.InvariantCulture) + " out of pointer"));
                 }
                 if (_address == IntPtr.Zero) {
                     // #[] and #[]= say DLError where #to_s and #to_str say ArgumentError;
@@ -412,7 +412,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
             public static Pointer/*!*/ Dereference(RubyContext/*!*/ context, Pointer/*!*/ self) {
                 self.CheckLive();
                 if (self._address == IntPtr.Zero) {
-                    throw RubyExceptions.CreateArgumentError("NULL pointer given");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("NULL pointer given"));
                 }
                 return Create(context, Marshal.ReadIntPtr(self._address), 0, IntPtr.Zero);
             }

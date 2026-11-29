@@ -246,7 +246,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("=~")]
         public static object Match(ClrName/*!*/ self, [NotNull]RubySymbol/*!*/ str) {
-            throw RubyExceptions.CreateTypeError("type mismatch: Symbol given");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("type mismatch: Symbol given"));
         }
 
         [RubyMethod("=~")]

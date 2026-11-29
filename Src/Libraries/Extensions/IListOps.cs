@@ -54,7 +54,7 @@ namespace IronRuby.Builtins {
             index = NormalizeIndex(list.Count, index);
             if (index < 0) {
                 // MRI: a[-5] = 1 on a 2-element array => "index -5 too small for array; minimum: -2"
-                throw RubyExceptions.CreateIndexError("index {0} too small for array; minimum: {1}", original, -list.Count);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("index {0} too small for array; minimum: {1}", original, -list.Count));
             }
             return index;
         }
@@ -104,7 +104,7 @@ namespace IronRuby.Builtins {
             if (value is System.Numerics.BigInteger) {
                 var big = (System.Numerics.BigInteger)value;
                 if (big > Int64.MaxValue || big < Int64.MinValue) {
-                    throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
                 }
                 return (long)big;
             }
@@ -154,8 +154,8 @@ namespace IronRuby.Builtins {
             if (longBegin < 0) {
                 longBegin += listCount;
                 if (longBegin < 0) {
-                    throw RubyExceptions.CreateRangeError("{0}{1}{2} out of range",
-                        originalBegin, excludeEnd ? "..." : "..", endless ? "" : end.ToString(CultureInfo.InvariantCulture));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0}{1}{2} out of range",
+                        originalBegin, excludeEnd ? "..." : "..", endless ? "" : end.ToString(CultureInfo.InvariantCulture)));
                 }
             }
 
@@ -173,7 +173,7 @@ namespace IronRuby.Builtins {
             // The answer is padded with nil to the range's full length; one longer than an array
             // may be is MRI's rb_ary_store error rather than an allocation that never ends.
             if (longCount >= MaxArraySize) {
-                throw RubyExceptions.CreateIndexError("index {0} too big", longCount - 1);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("index {0} too big", longCount - 1));
             }
 
             // A beginning past the end only pads: it is kept as the list's length rather than cut
@@ -281,7 +281,7 @@ namespace IronRuby.Builtins {
                 return result;
             }
 
-            throw RubyExceptions.CreateTypeError("{0}#allocate should return IList", cls.Name);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("{0}#allocate should return IList", cls.Name));
         }
 
         // The reverse walks below are MRI's (rb_ary_reverse_each, rb_ary_rindex): index Count - 1
@@ -301,7 +301,7 @@ namespace IronRuby.Builtins {
             IList list = Protocols.CastToArray(arrayCast, other);
             if (list == null) {
                 // nil is the one argument the cast lets through; it would empty the array first
-                throw RubyExceptions.CreateImplicitConversionError("nil", "Array");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "Array"));
             }
             return Replace(self, list);
         }
@@ -353,11 +353,11 @@ namespace IronRuby.Builtins {
         [RubyMethod("*")]
         public static IList/*!*/ Repeat(UnaryOpStorage/*!*/ allocateStorage, IList/*!*/ self, int repeat) {
             if (repeat < 0) {
-                throw RubyExceptions.CreateArgumentError("negative argument");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative argument"));
             }
             // rb_ary_times
             if (repeat > 0 && self.Count > MaxArraySize / repeat) {
-                throw RubyExceptions.CreateArgumentError("argument too big");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("argument too big"));
             }
 
             IList result = CreateResultArray(allocateStorage, self);
@@ -411,7 +411,7 @@ namespace IronRuby.Builtins {
                 if (others[i] == null) {
                     // nil converts to a null reference rather than failing, so it has to be
                     // turned away here or it arrives as a null IList.
-                    throw RubyExceptions.CreateImplicitConversionError("NilClass", "Array");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("NilClass", "Array"));
                 }
                 IList other = Protocols.CastToArray(arrayCast, others[i]);
                 // A snapshot, not the receiver itself: the first append would otherwise make
@@ -487,12 +487,12 @@ namespace IronRuby.Builtins {
                 for (int i = 0; i < arrays.Length; i++) {
                     long count = arrays[i].Count;
                     if (size > Int64.MaxValue / count) {
-                        throw RubyExceptions.CreateRangeError("too big to product");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("too big to product"));
                     }
                     size *= count;
                 }
                 if (size > Int32.MaxValue) {
-                    throw RubyExceptions.CreateRangeError("too big to product");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("too big to product"));
                 }
             }
 
@@ -651,7 +651,7 @@ namespace IronRuby.Builtins {
                 // MRI indexes with a long, so an index that fits one is merely past the end of any list.
                 long _;
                 if (!index.Bignum.AsInt64(out _)) {
-                    throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
                 }
                 return null;
             }
@@ -664,7 +664,7 @@ namespace IronRuby.Builtins {
 
         private static object GetElement(IList/*!*/ self, double index) {
             if (Double.IsNaN(index) || index >= 9.2233720368547758E18 || index < -9.2233720368547758E18) {
-                throw RubyExceptions.CreateRangeError(String.Format("float {0} out of range of integer", RubyUtils.FormatFloatG10(index)));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("float {0} out of range of integer", RubyUtils.FormatFloatG10(index))));
             }
             long truncated = (long)index;
             return (truncated > Int32.MaxValue || truncated < Int32.MinValue) ? null : GetElement(self, (int)truncated);
@@ -776,7 +776,7 @@ namespace IronRuby.Builtins {
                 Range range = rangeValues.TryConvert(index);
                 if (range != null) {
                     if (range.Begin is int && (int)range.Begin + length < 0) {
-                        throw RubyExceptions.CreateRangeError("{0} out of range", (object)rangeValues.Context.Inspect(index).ToString());
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0} out of range", (object)rangeValues.Context.Inspect(index).ToString()));
                     }
                     int start, count;
                     RangeToStartAndCount(fixnumCast, range, length, out start, out count);
@@ -809,7 +809,7 @@ namespace IronRuby.Builtins {
                 // MRI's rb_ary_store: an index the array cannot grow to is an IndexError, not an
                 // arithmetic accident or an out-of-memory.
                 if (index >= MaxArraySize) {
-                    throw RubyExceptions.CreateIndexError("index {0} too big", index);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("index {0} too big", index));
                 }
                 self.AddMultiple(index + 1 - self.Count, null);
             }
@@ -832,7 +832,7 @@ namespace IronRuby.Builtins {
         public static object SetElement(ConversionStorage<IList>/*!*/ arrayTryCast, IList/*!*/ self, 
             int index, int length, object value) {
             if (length < 0) {
-                throw RubyExceptions.CreateIndexError("negative length ({0})", length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("negative length ({0})", length));
             }
 
             index = NormalizeIndexThrowIfNegative(self, index);
@@ -844,7 +844,7 @@ namespace IronRuby.Builtins {
 
             // rb_ary_splice: the array cannot be grown to put the values that far out
             if (index > self.Count && (long)index > MaxArraySize - (valueAsList != null ? valueAsList.Count : 1)) {
-                throw RubyExceptions.CreateIndexError("index {0} too big", index);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("index {0} too big", index));
             }
 
             if (valueAsList != null && valueAsList.Count == 0) {
@@ -901,7 +901,7 @@ namespace IronRuby.Builtins {
             if (start < 0) {
                 // The range is reported as it was written, not as it was normalized: MRI says
                 // "-9..0 out of range" for a[-9..0], not "-6..0".
-                throw RubyExceptions.CreateRangeError("{0}..{1} out of range", originalStart, endless ? "" : end.ToString());
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0}..{1} out of range", originalStart, endless ? "" : end.ToString()));
             }
 
             if (endless) {
@@ -1536,7 +1536,7 @@ namespace IronRuby.Builtins {
             int begin, length;
             if (block == null) {
                 if (args.Length < 1 || args.Length > 3) {
-                    throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..3)", args.Length);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..3)", args.Length));
                 }
                 object obj = args[0];
                 if (args.Length == 1) {
@@ -1554,7 +1554,7 @@ namespace IronRuby.Builtins {
             }
 
             if (args.Length > 2) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..2)", args.Length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..2)", args.Length));
             }
             if (args.Length == 0) {
                 return Fill(block, self, 0);
@@ -1600,7 +1600,7 @@ namespace IronRuby.Builtins {
             // loop below appended one element at a time until the process died. MRI reports
             // "argument too big" for a size it cannot represent; the CLR's is Int32.MaxValue.
             if (length >= 0 && (start >= MaxArraySize || length > MaxArraySize - start)) {
-                throw RubyExceptions.CreateArgumentError("argument too big");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("argument too big"));
             }
 
             ExpandList(self, Math.Min(start, start + length));
@@ -1638,7 +1638,7 @@ namespace IronRuby.Builtins {
 
             begin = NormalizeIndex(self, rawBegin);
             if (begin < 0) {
-                throw RubyExceptions.CreateRangeError("{0}..{1} out of range", rawBegin, endless ? "" : rawEnd.ToString());
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0}..{1} out of range", rawBegin, endless ? "" : rawEnd.ToString()));
             }
 
             int end = endless ? self.Count - 1 : NormalizeIndex(self, rawEnd);
@@ -1675,7 +1675,7 @@ namespace IronRuby.Builtins {
 
             // as for an object (above): MRI's rb_ary_fill refuses the size before the first yield
             if (length >= 0 && (start >= MaxArraySize || length > MaxArraySize - start)) {
-                throw RubyExceptions.CreateArgumentError("argument too big");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("argument too big"));
             }
 
             ExpandList(self, Math.Min(start, start + length));
@@ -1703,7 +1703,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("first")]
         public static IList/*!*/ First(IList/*!*/ self, [DefaultProtocol]int count) {
             if (count < 0) {
-                throw RubyExceptions.CreateArgumentError("negative array size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative array size"));
             }
 
             if (count > self.Count) {
@@ -1718,7 +1718,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("take")]
         public static RubyArray/*!*/ Take(IList/*!*/ self, [DefaultProtocol]int count) {
             if (count < 0) {
-                throw RubyExceptions.CreateArgumentError("attempt to take negative size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("attempt to take negative size"));
             }
             return new RubyArray(self, 0, Math.Min(count, self.Count));
         }
@@ -1728,10 +1728,10 @@ namespace IronRuby.Builtins {
         [RubyMethod("take")]
         public static RubyArray/*!*/ Take(IList/*!*/ self, [NotNull]System.Numerics.BigInteger count) {
             if (count < Int64.MinValue || count > Int64.MaxValue) {
-                throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
             }
             if (count.Sign < 0) {
-                throw RubyExceptions.CreateArgumentError("attempt to take negative size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("attempt to take negative size"));
             }
             return new RubyArray(self, 0, self.Count);
         }
@@ -1744,7 +1744,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("last")]
         public static IList/*!*/ Last(IList/*!*/ self, [DefaultProtocol]int count) {
             if (count < 0) {
-                throw RubyExceptions.CreateArgumentError("negative array size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative array size"));
             }
 
             if (count > self.Count) {
@@ -1870,7 +1870,7 @@ namespace IronRuby.Builtins {
 
         internal static IList/*!*/ Flatten(ConversionStorage<IList>/*!*/ tryToAry, IList/*!*/ list, int maxDepth, IList/*!*/ result) {
             var recEnum = EnumerateRecursively(tryToAry, list, maxDepth, (_) => { 
-                throw RubyExceptions.CreateArgumentError("tried to flatten recursive array"); 
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("tried to flatten recursive array")); 
             });
 
             if (recEnum != null) {
@@ -1963,7 +1963,7 @@ namespace IronRuby.Builtins {
             }
 
             if (isRecursive) {
-                throw RubyExceptions.CreateArgumentError("tried to flatten recursive array");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("tried to flatten recursive array"));
             }
             return self;
         }
@@ -2282,7 +2282,7 @@ namespace IronRuby.Builtins {
                     // on what its to_ary returned): an object whose to_ary answers a new [self] each time recurs
                     // through ever new arrays, which used to overflow the stack.
                     if (ReferenceEquals(listItem, list) || seen != null && seen.ContainsKey(item)) {
-                        throw RubyExceptions.CreateArgumentError("recursive array join");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("recursive array join"));
                     }
 
                     if (seen == null) {
@@ -2520,7 +2520,7 @@ namespace IronRuby.Builtins {
             index = index < 0 ? index + self.Count + 1 : index;
             if (index < 0) {
                 // MRI: [1,2].insert(-5, 3) => "index -5 too small for array; minimum: -3"
-                throw RubyExceptions.CreateIndexError("index {0} too small for array; minimum: {1}", originalIndex, -self.Count - 1);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("index {0} too small for array; minimum: {1}", originalIndex, -self.Count - 1));
             }
 
             if (index >= self.Count) {
@@ -2558,7 +2558,7 @@ namespace IronRuby.Builtins {
             RequireNotFrozen(self);
 
             if (count < 0) {
-                throw RubyExceptions.CreateArgumentError("negative array size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative array size"));
             }
 
             if (count == 0 || self.Count == 0) {
@@ -2593,7 +2593,7 @@ namespace IronRuby.Builtins {
             RequireNotFrozen(self);
             int n = Protocols.CastToFixnum(fixnumCast, count);
             if (n < 0) {
-                throw RubyExceptions.CreateArgumentError("negative array size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative array size"));
             }
 
             if (n > self.Count) {
@@ -2827,7 +2827,7 @@ namespace IronRuby.Builtins {
                         result.Add(new RubyArray());
                     }
                 } else if (list.Count != result.Count) {
-                    throw RubyExceptions.CreateIndexError("element size differs ({0} should be {1})", list.Count, result.Count);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("element size differs ({0} should be {1})", list.Count, result.Count));
                 }
 
                 // add items
@@ -3242,7 +3242,7 @@ namespace IronRuby.Builtins {
                         return blockResult;
                     }
                     if (blockResult == null) {
-                        throw RubyExceptions.MakeComparisonError(comparisonStorage.Context, item, result);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.MakeComparisonError(comparisonStorage.Context, item, result));
                     }
                     compareResult = Protocols.ConvertCompareResult(comparisonStorage, blockResult);
                 } else {
@@ -3268,7 +3268,7 @@ namespace IronRuby.Builtins {
 
             int n = Protocols.CastToFixnum(fixnumCast, count);
             if (n < 0) {
-                throw RubyExceptions.CreateArgumentError("negative size ({0})", n);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative size ({0})", n));
             }
 
             StrongBox<object> breakResult;

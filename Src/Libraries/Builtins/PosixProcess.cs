@@ -120,18 +120,18 @@ namespace IronRuby.Builtins {
                 var big = (System.Numerics.BigInteger)value;
                 if (big.Sign < 0) {
                     if (big < Int64.MinValue) {
-                        throw RubyExceptions.CreateRangeError("bignum too big to convert into 'unsigned long'");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'unsigned long'"));
                     }
                     return unchecked((ulong)(long)big);
                 }
 
                 if (big > UInt64.MaxValue) {
-                    throw RubyExceptions.CreateRangeError("bignum too big to convert into 'unsigned long'");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'unsigned long'"));
                 }
                 return (ulong)big;
             }
 
-            throw RubyExceptions.CreateTypeError("no implicit conversion into Integer");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion into Integer"));
         }
 
         [RubyMethod("__getpgid__", RubyMethodAttributes.PublicSingleton)]

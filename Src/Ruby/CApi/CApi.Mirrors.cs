@@ -315,7 +315,7 @@ namespace IronRuby.Runtime.CApi {
             var obj = FromValue(value);
             var str = obj as MutableString;
             if (str == null) {
-                throw RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected String)", ClassName(obj)));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected String)", ClassName(obj))));
             }
             return str;
         }
@@ -324,7 +324,7 @@ namespace IronRuby.Runtime.CApi {
             var obj = FromValue(value);
             var array = obj as RubyArray;
             if (array == null) {
-                throw RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected Array)", ClassName(obj)));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected Array)", ClassName(obj))));
             }
             return array;
         }

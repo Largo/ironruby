@@ -82,9 +82,9 @@ namespace IronRuby.Builtins {
                 // Deliberately without #to_int: ruby/spec checks that an object which only
                 // answers #to_int is rejected. The Ruby class name, not the CLR one - MRI says
                 // "bad signal type Float", not "Double".
-                throw RubyExceptions.CreateArgumentError("bad signal type {0}",
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("bad signal type {0}",
                     context != null ? context.GetClassName(signalId)
-                                    : (signalId == null ? "NilClass" : signalId.GetType().Name));
+                                    : (signalId == null ? "NilClass" : signalId.GetType().Name)));
             }
 
             // "-TERM" and "-SIGTERM" are the spelled-out forms of a negative signal number,
@@ -92,7 +92,7 @@ namespace IronRuby.Builtins {
             bool negated = name.StartsWith("-", StringComparison.Ordinal);
             if (negated) {
                 if (forTrap) {
-                    throw RubyExceptions.CreateArgumentError("negative signal name: {0}", name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative signal name: {0}", name));
                 }
                 name = name.Substring(1);
             }
@@ -104,8 +104,8 @@ namespace IronRuby.Builtins {
 
             int number;
             if (!_numbers.TryGetValue(bare, out number)) {
-                throw RubyExceptions.CreateArgumentError("unsupported signal '{0}'",
-                    name.StartsWith("SIG", StringComparison.Ordinal) ? name : "SIG" + name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unsupported signal '{0}'",
+                    name.StartsWith("SIG", StringComparison.Ordinal) ? name : "SIG" + name));
             }
             return negated ? -number : number;
         }
@@ -121,14 +121,14 @@ namespace IronRuby.Builtins {
         private static void CheckTrapNumber(int number) {
             int maxSignal = RubyProcess.IsWindows ? 22 : RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ? 31 : 64;
             if (number < 0 || number > maxSignal) {
-                throw RubyExceptions.CreateArgumentError("invalid signal number ({0})", number);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid signal number ({0})", number));
             }
             if (ToName(number) != null) {
                 return;
             }
             bool taken = RubyProcess.IsWindows ? (number == 6 || number == 21) : (number != 32 && number != 33);
             if (!taken) {
-                throw RubyExceptions.CreateEINVAL("SIG{0}", number);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL("SIG{0}", number));
             }
         }
 
@@ -289,7 +289,7 @@ namespace IronRuby.Builtins {
 
             int error = Marshal.GetLastWin32Error();
             if (error == EINVAL) {
-                throw RubyExceptions.CreateArgumentError("invalid signal number ({0})", signal);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid signal number ({0})", signal));
             }
             return -(error == 0 ? 1 : error);
         }
@@ -352,11 +352,11 @@ namespace IronRuby.Builtins {
                 case 8:   // FPE
                 case 11:  // SEGV
                 case 26:  // VTALRM
-                    throw RubyExceptions.CreateArgumentError("can\'t trap reserved signal: SIG{0}", ToName(signal));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can\'t trap reserved signal: SIG{0}", ToName(signal)));
 
                 case 9:   // KILL
                 case 19:  // STOP
-                    throw RubyExceptions.CreateEINVAL("SIG{0}", ToName(signal));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL("SIG{0}", ToName(signal)));
             }
         }
 

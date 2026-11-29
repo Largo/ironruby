@@ -70,13 +70,13 @@ namespace IronRuby.Builtins {
                     unknown.Add(context.Inspect(entry.Key).ToString());
                 } else if (!(entry.Value is int || entry.Value is System.Numerics.BigInteger || entry.Value is double)) {
                     // MRI converts the hint with to_int; the hint itself is not used here.
-                    throw RubyExceptions.CreateImplicitConversionError(context.GetClassDisplayName(entry.Value), "Integer");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError(context.GetClassDisplayName(entry.Value), "Integer"));
                 }
             }
             if (unknown.Count > 0) {
-                throw RubyExceptions.CreateArgumentError(
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
                     (unknown.Count == 1 ? "unknown keyword: " : "unknown keywords: ") + String.Join(", ", unknown)
-                );
+                ));
             }
         }
 
@@ -88,7 +88,7 @@ namespace IronRuby.Builtins {
             if (proc != null && proc.Kind == ProcKind.Lambda) {
                 int arity = proc.Dispatcher.Arity;
                 if (arity != 2 && (arity >= 0 || arity < -3)) {
-                    throw RubyExceptions.CreateTypeError("default_proc takes two arguments (2 for {0})", arity);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("default_proc takes two arguments (2 for {0})", arity));
                 }
             }
             return proc;
@@ -120,7 +120,7 @@ namespace IronRuby.Builtins {
                 return CreateSubclass(toAry, self, array);
             }
 
-            throw RubyExceptions.CreateArgumentError("odd number of arguments for Hash");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("odd number of arguments for Hash"));
         }
 
         [RubyMethod("[]", RubyMethodAttributes.PublicSingleton)]
@@ -131,11 +131,11 @@ namespace IronRuby.Builtins {
                 object item = list[i];
                 IList pair = toArySite.Target(toArySite, item);
                 if (pair == null) {
-                    throw RubyExceptions.CreateArgumentError("wrong element type {0} at {1} (expected array)",
-                        item == null ? "nil" : self.Context.GetClassDisplayName(item), i);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong element type {0} at {1} (expected array)",
+                        item == null ? "nil" : self.Context.GetClassDisplayName(item), i));
                 }
                 if (pair.Count < 1 || pair.Count > 2) {
-                    throw RubyExceptions.CreateArgumentError("invalid number of elements ({0} for 1..2)", pair.Count);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid number of elements ({0} for 1..2)", pair.Count));
                 }
                 RubyUtils.SetHashElement(self.Context, result, pair[0], (pair.Count == 2) ? pair[1] : null);
             }
@@ -152,7 +152,7 @@ namespace IronRuby.Builtins {
         public static Hash/*!*/ CreateSubclass(RubyClass/*!*/ self, params object[]/*!*/ items) {
             Debug.Assert(items.Length > 0);
             if (items.Length % 2 != 0) {
-                throw RubyExceptions.CreateArgumentError("odd number of arguments for Hash");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("odd number of arguments for Hash"));
             }
 
             return RubyUtils.SetHashElements(self.Context, Hash.CreateInstance(self), items);
@@ -181,7 +181,7 @@ namespace IronRuby.Builtins {
                 return self;
             }
             if (block != null) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given 1, expected 0)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given 1, expected 0)"));
             }
             self.DefaultProc = null;
             self.DefaultValue = defaultValue;
@@ -192,7 +192,7 @@ namespace IronRuby.Builtins {
         public static Hash/*!*/ Initialize(RubyContext/*!*/ context, BlockParam block, Hash/*!*/ self, object defaultValue, [Keywords]object options) {
             // a second argument is only allowed as keywords
             if (!IsOptions(options)) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given 2, expected 0..1)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given 2, expected 0..1)"));
             }
             CheckOptions(context, (Hash)options);
             return Initialize(context, block, self, defaultValue);
@@ -235,7 +235,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("ruby2_keywords_hash?", RubyMethodAttributes.PublicSingleton)]
         public static bool IsRuby2KeywordsHash(RubyContext/*!*/ context, RubyClass/*!*/ self, object hash) {
-            throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected Hash)", context.GetClassDisplayName(hash));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected Hash)", context.GetClassDisplayName(hash)));
         }
 
         /// <summary>
@@ -355,7 +355,7 @@ namespace IronRuby.Builtins {
             // respond_to? may be overridden - a Hash or an Array included, when its class, a module in it or the
             // object itself redefines #dig: rb_obj_dig takes its short cut only while rb_method_basic_definition_p.
             if (!HasBuiltinDig(respondTo.Context, value) && !Protocols.RespondTo(respondTo, value, "dig")) {
-                throw RubyExceptions.CreateTypeError("{0} does not have #dig method", respondTo.Context.GetClassName(value));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("{0} does not have #dig method", respondTo.Context.GetClassName(value)));
             }
         }
 
@@ -427,7 +427,7 @@ namespace IronRuby.Builtins {
             if (hash == null) {
                 // nil is the one argument the conversion site lets through; it would empty the
                 // hash before failing
-                throw RubyExceptions.CreateImplicitConversionError("nil", "Hash");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "Hash"));
             }
             return Replace(toHash.Context, self, hash);
         }
@@ -439,7 +439,7 @@ namespace IronRuby.Builtins {
             }
             self.RequireNotFrozen();
             if (self.IsIterating) {
-                throw RubyExceptions.CreateRuntimeError("can't replace hash during iteration");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("can't replace hash during iteration"));
             }
 
             Hash otherHash = other as Hash;

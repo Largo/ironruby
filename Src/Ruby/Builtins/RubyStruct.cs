@@ -352,7 +352,7 @@ namespace IronRuby.Builtins {
             ContractUtils.RequiresNotNull(items, "items");
 
             if (items.Length > _data.Length) {
-                throw RubyExceptions.CreateArgumentError("struct size differs");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("struct size differs"));
             }
 
             Array.Copy(items, _data, items.Length);

@@ -74,7 +74,7 @@ namespace IronRuby.Builtins {
 
             if (String.IsNullOrEmpty(path)) {
                 // MRI treats the empty path as a missing file, not a bad argument.
-                throw RubyExceptions.CreateENOENT("No such file or directory - {0}", path);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT("No such file or directory - {0}", path));
             }
 
             Stream stream;
@@ -84,7 +84,7 @@ namespace IronRuby.Builtins {
                 try {
                     stream = context.DomainManager.Platform.OpenInputFileStream(path, fileMode, access, FileShare.ReadWrite);
                 } catch (FileNotFoundException) {
-                    throw RubyExceptions.CreateENOENT(String.Format("No such file or directory - {0}", path));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(String.Format("No such file or directory - {0}", path)));
                 } catch (DirectoryNotFoundException e) {
                     // The CLR says this for a missing directory on the way to the file and for a
                     // file standing where a directory should be alike; MRI names the path, and
@@ -98,34 +98,34 @@ namespace IronRuby.Builtins {
                             break;
                         }
                     }
-                    throw RubyExceptions.CreateENOENT(e, "No such file or directory - {0}", path);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(e, "No such file or directory - {0}", path));
                 } catch (PathTooLongException e) {
                     // open(2) says ENAMETOOLONG; win32.c maps ERROR_FILENAME_EXCED_RANGE to ENOENT.
                     if (System.IO.Path.DirectorySeparatorChar == '/') {
-                        throw RubyExceptions.CreateErrno(context, RubyErrno.GetNumber("ENAMETOOLONG"), path);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateErrno(context, RubyErrno.GetNumber("ENAMETOOLONG"), path));
                     }
-                    throw RubyExceptions.CreateENOENT(e, "No such file or directory - {0}", path);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(e, "No such file or directory - {0}", path));
                 } catch (IOException e) {
                     if ((mode & IOMode.ErrorIfExists) != 0) {
-                        throw RubyExceptions.CreateEEXIST(path);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEEXIST(path));
                     }
                     // On Unix the CLR puts the raw errno in HResult (Interop.GetExceptionForIoErrno);
                     // on Windows HResult is an HRESULT and is negative. ENXIO is what open(2) answers
                     // for /dev/tty without a controlling terminal, and MRI raises Errno::ENXIO there -
                     // a bare IOException would have surfaced as IOError.
                     if (e.HResult == ENXIO && System.IO.Path.DirectorySeparatorChar == '/') {
-                        throw RubyExceptions.CreateENXIO(path);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENXIO(path));
                     }
                     // Windows: a name with a character no file name may hold (<, |, ? ...) is
                     // ERROR_INVALID_NAME, which MRI raises as Errno::EINVAL. method_source opens the
                     // path of a method defined in "<internal:kernel>" and expects a SystemCallError.
                     if (e.HResult == HResultInvalidName) {
-                        throw RubyExceptions.CreateEINVAL(e, "{0}", path);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL(e, "{0}", path));
                     }
                     // Any other errno open(2) gave (ELOOP for a symbolic link loop, ...) is its Errno,
                     // not the IOError a bare IOException surfaces as.
                     if (e.HResult > 0 && System.IO.Path.DirectorySeparatorChar == '/') {
-                        throw RubyExceptions.CreateErrno(context, e.HResult, path);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateErrno(context, e.HResult, path));
                     }
                     throw;
                 } catch (UnauthorizedAccessException e) {
@@ -140,13 +140,13 @@ namespace IronRuby.Builtins {
                                 return directory;
                             }
                         }
-                        throw RubyExceptions.CreateEISDIR(path);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEISDIR(path));
                     }
                     // Named by the path, as MRI's rb_sysopen does ("Permission denied - /etc/x"),
                     // rather than by the CLR's own sentence about it.
                     throw new UnauthorizedAccessException("Permission denied - " + path, e);
                 } catch (ArgumentException e) {
-                    throw RubyExceptions.CreateEINVAL(e.Message, e);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL(e.Message, e));
                 }
             }
 
