@@ -290,9 +290,14 @@ namespace IronRuby.Aot {
         /// and the JIT compiles it optimized at its first call). ReadyToRun code is only replaced by optimized code after it has
         /// been called often enough, and never while it runs: a loop that runs long in a method called once - Kernel#loop,
         /// a fiber thread's loop - would run as ReadyToRun code to the end, calling every helper the JIT would have inlined.
-        /// File and class bodies, which run once, keep their ReadyToRun code. IR_AOT_LOOP_JIT=0 turns this off.
+        /// File and class bodies, which run once, keep their ReadyToRun code. IR_AOT_LOOP_JIT=1 turns this on.
+        /// Off by default: it was off in effect from #246 on (the encoded frame names changed, and IsMethodOrBlock found none),
+        /// and once that was fixed it made `gem list' take 10-11 s instead of 0.86: the JIT spent 10.5 s on a handful of these
+        /// methods compiled FullOpts at their first call (optparse's parse_in_order block, 21 KB of IL; Gem::Version#<=>,
+        /// String#each_line, about 10 KB each). A hot method of the library is compiled from source by then anyway
+        /// (RubyMethodBody's tier-up, PrecompiledTierStub), and its loops get their OSR copies there.
         /// </summary>
-        public bool LoopMethodsJitted = Environment.GetEnvironmentVariable("IR_AOT_LOOP_JIT") != "0";
+        public bool LoopMethodsJitted = Environment.GetEnvironmentVariable("IR_AOT_LOOP_JIT") == "1";
 
         /// <summary>
         /// A method of at least this many bytes of IL - a file's top level, or a method or block (prism/serialize.rb's
@@ -521,10 +526,21 @@ namespace IronRuby.Aot {
         }
 
         private static bool IsMethodOrBlock(LambdaExpression lambda) {
-            // the encoded Ruby frame name: "\u2111\u211c:" + label; file and class bodies are labelled <top (required)>, <main>, <class:X>...
-            const string prefix = "\u2111\u211c:";
-            return lambda.Name != null && lambda.Name.StartsWith(prefix, StringComparison.Ordinal) &&
-                lambda.Name.Length > prefix.Length && lambda.Name[prefix.Length] != '<';
+            // the encoded Ruby frame name (RubyStackTraceBuilder.EncodeMethodName), read by the runtime's own parser: its format
+            // changed (#246: "IR|label|line|id|file"), and a copy of the old one here made every lambda fail this test - no
+            // def or block got its frame for other threads' backtraces (ThreadFrameAdder) and none with a loop was left to the
+            // JIT (LoopMethodsJitted). File and class bodies are labelled <top (required)>, <main>, <class:X>...
+            string label = lambda.Name, file = null;
+            int line = 0;
+            return label != null && RubyStackTraceBuilder.TryParseRubyMethodName(ref label, ref file, ref line) &&
+                label != null && label.Length > 0 && label[0] != '<';
+        }
+
+        // the line of the def or block an encoded frame name was made for (RubyStackTraceBuilder.EncodeMethodName); 0 if none
+        private static int EncodedLine(string name) {
+            string file = null;
+            int line = 0;
+            return name != null && RubyStackTraceBuilder.TryParseRubyMethodName(ref name, ref file, ref line) ? line : 0;
         }
 
         // a loop in the lambda's own code, not in the lambdas nested in it
@@ -1302,9 +1318,7 @@ namespace IronRuby.Aot {
                 if (!IsMethodOrBlock(node) || !(isMethod && _hasBlockParameter || YieldFinder.Yields(node.Body) || LoopFinder.HasLoop(node))) {
                     return body == node.Body ? node : Expression.Lambda<T>(body, node.Name, node.TailCall, node.Parameters);
                 }
-                // the encoded name: "\u2111\u211c:" + label + U+2236 + line + U+2236 + id + U+2236 + file
-                var parts = node.Name.Split('\u2236');
-                int line = parts.Length > 1 && int.TryParse(parts[1], out int l) ? l : 0;
+                int line = EncodedLine(node.Name);
                 var frames = Expression.Variable(typeof(PrecompiledFrames), "#frames");
                 var depth = Expression.Variable(typeof(int), "#frameDepth");
                 body = new LineSetter(frames, depth).Visit(body);

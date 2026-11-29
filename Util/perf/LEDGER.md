@@ -2053,6 +2053,27 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/aotosr, eighth round (2026-11-29) - the AOT compiler reads frame names with the runtime's parser: the startup
+  library's methods have their frames for other threads' backtraces again** - not gated; a correctness fix, from
+  perf/crubydiff's diagnosis. `AotCompiler.IsMethodOrBlock` and ThreadFrameAdder still looked for the frame-name format of
+  before #246 (`ℑℜ:label∶line∶...`); the runtime has encoded `IR|label|line|id|file` since 2026-11-20, so no lambda
+  passed: no def or block got its PrecompiledFrames frame (Thread#backtrace of a thread in Kernel#loop, Set#each,
+  mon_synchronize, then lacked them: check-startup.sh, on master too), and no method with a loop was left to the JIT
+  (`LoopMethodsJitted`). Both now go through `RubyStackTraceBuilder.TryParseRubyMethodName`.
+  - The loop-JIT rule, working again, made `gem list` take 10-11 s instead of 0.84 (`IR_PHASE_TIMES`: the JIT 10,488 ms
+    for 351 methods, against 146 ms; optparse's parse_in_order block, 21 KB of IL, and three of about 10 KB compiled FullOpts
+    at their first call). It is off by default now (`IR_AOT_LOOP_JIT=1` turns it on), as it was in effect since #246; a hot
+    library method is compiled from source by the tier-up anyway.
+  - Start-up, R2R, the library before / after, 12 rounds alternating, median (least): `ir -e 1` 397 / 372 (376 / 339),
+    `gem list` 822 / 827 (760 / 774), `require "irb"` 898 / 851 (814 / 799): the same within noise. The frames cost a
+    precompiled body's calls only, before it tiers up.
+  - Checks: check-startup.sh - the library matches its sources, the tree copy and the fixtures pass, and startup-checks.rb's
+    thread-backtrace rows (Kernel#loop, Set#each, mon_synchronize, then, backtrace_locations) are now the same with and
+    without the library. Still differing: `Time.make_time`'s line (time.rb:202 against 203), which the loop-JIT rule had
+    made right (the method then ran as JIT code): perf/crubydiff's second item, next. aot-tier, yield-loop, array-sum,
+    sort-block and passed-block matrices on the new library, with the tier-up on and off: CRuby's output. IronRuby.Tests
+    not run: the change is in the AOT compiler, which the suite does not use.
+
 - **perf/aotosr, seventh round (2026-11-29) - Array#reverse_each, #sort, #sort! and #sort_by are [BlockNotKept], and a
   method calling them with a literal may park** (`IR_PARKED_SORT=0` takes the parking out) - not gated. Step 4 of
   `Docs/block-parameter-calls.md`. Each method audited: `reverse_each` (IListOps) only yields; `sort`/`sort!` (ArrayOps,
