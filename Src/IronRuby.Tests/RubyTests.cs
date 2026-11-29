@@ -1559,6 +1559,7 @@ namespace IronRuby.Tests {
                 HostingHelpOption1,
                 HostingOptionClusters1,
                 HostingKanjiWarning1,
+                HostingMissingOptionArgument1,
                 String_CompareInverse1,
                 String_EachLineParagraphChomp1,
                 String_UptoCopies1,

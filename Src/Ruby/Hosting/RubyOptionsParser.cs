@@ -336,6 +336,25 @@ namespace IronRuby.Hosting {
             return paths;
         }
 
+        // The word after a switch that takes one, or null when the switch ends the command line.
+        private string PopNextArgOrNull() {
+            try {
+                return PopNextArg();
+            } catch (InvalidOptionException) {
+                return null;
+            }
+        }
+
+        // MRI's wording for a switch that needs an argument and ends the command line (proc_options)
+        private string/*!*/ PopArgumentOf(string/*!*/ option) {
+            return PopNextArgOrNull() ?? throw new InvalidOptionException(String.Format("ruby: missing argument for {0} (RuntimeError)", option));
+        }
+
+        // -C (and -X) with no directory: MRI tries to chdir to nothing
+        private static InvalidOptionException/*!*/ CannotChdir() {
+            return new InvalidOptionException("ruby: Can't chdir (fatal)");
+        }
+
         /// <exception cref="Exception">On error.</exception>
         protected override void ParseArgument(string arg) {
             ContractUtils.RequiresNotNull(arg, "arg");
@@ -369,7 +388,7 @@ namespace IronRuby.Hosting {
             if (arg.StartsWith("-e", StringComparison.Ordinal)) {
                 string command;
                 if (arg == "-e") {
-                    command = PopNextArg();
+                    command = PopNextArgOrNull() ?? throw new InvalidOptionException("ruby: no code specified for -e (RuntimeError)");
                 } else {
                     command = arg.Substring(2);
                 }
@@ -384,10 +403,19 @@ namespace IronRuby.Hosting {
                 return;
             }
 
+            // --dump (MRI's parser and compiler dumps) is not supported; that it needs an argument is said
+            // as MRI says it
+            if (arg == "--dump") {
+                if (PopNextArgOrNull() == null) {
+                    throw new InvalidOptionException("ruby: missing argument for --dump (RuntimeError)");
+                }
+                PushArgBack();
+            }
+
             // --backtrace-limit=N caps how many frames an uncaught exception prints; Ruby code
             // reads the setting back through Thread::Backtrace.limit.
             if (arg.StartsWith("--backtrace-limit", StringComparison.Ordinal)) {
-                string value = (arg == "--backtrace-limit") ? PopNextArg() : arg.Substring("--backtrace-limit".Length).TrimStart('=');
+                string value = (arg == "--backtrace-limit") ? PopArgumentOf(arg) : arg.Substring("--backtrace-limit".Length).TrimStart('=');
                 int limit;
                 if (!Int32.TryParse(value, out limit)) {
                     throw new InvalidOptionException(String.Format("invalid argument for --backtrace-limit: {0}", value));
@@ -397,13 +425,18 @@ namespace IronRuby.Hosting {
             }
 
             if (arg.StartsWith("-S", StringComparison.Ordinal)) {
-                mainFileFromPath = arg == "-S" ? PopNextArg() : arg.Substring(2);
+                mainFileFromPath = arg == "-S" ? PopNextArgOrNull() : arg.Substring(2);
+                if (mainFileFromPath == null) {
+                    // nothing after it: the program comes from standard input, as without -S (MRI)
+                    return;
+                }
             }
 
             if (arg.StartsWith("-I", StringComparison.Ordinal)) {
                 string includePaths;
                 if (arg == "-I") {
-                    includePaths = PopNextArg();
+                    // MRI ignores a -I that ends the command line
+                    includePaths = PopNextArgOrNull() ?? String.Empty;
                 } else {
                     includePaths = arg.Substring(2);
                 }
@@ -437,7 +470,7 @@ namespace IronRuby.Hosting {
                 string value, option;
                 if (arg == "-E" || arg == "--encoding") {
                     option = arg;
-                    value = PopNextArg();
+                    value = PopArgumentOf(arg);
                 } else if (arg.StartsWith("--encoding=", StringComparison.Ordinal)) {
                     option = "--encoding";
                     value = arg.Substring("--encoding=".Length);
@@ -454,13 +487,13 @@ namespace IronRuby.Hosting {
 
             if (arg.StartsWith("--external-encoding", StringComparison.Ordinal)) {
                 SetEncodingOnce("default_external", ref _externalEncodingName, (arg == "--external-encoding")
-                    ? PopNextArg() : arg.Substring("--external-encoding=".Length));
+                    ? PopArgumentOf(arg) : arg.Substring("--external-encoding=".Length));
                 return;
             }
 
             if (arg.StartsWith("--internal-encoding", StringComparison.Ordinal)) {
                 SetEncodingOnce("default_internal", ref _internalEncodingName, (arg == "--internal-encoding")
-                    ? PopNextArg() : arg.Substring("--internal-encoding=".Length));
+                    ? PopArgumentOf(arg) : arg.Substring("--internal-encoding=".Length));
                 return;
             }
 
@@ -478,7 +511,7 @@ namespace IronRuby.Hosting {
                 string prefix = enable ? "--enable" : "--disable";
                 string features;
                 if (arg == prefix) {
-                    features = PopNextArg();
+                    features = PopArgumentOf(arg);
                 } else if (arg[prefix.Length] == '=' || arg[prefix.Length] == '-') {
                     features = arg.Substring(prefix.Length + 1);
                 } else {
@@ -492,13 +525,17 @@ namespace IronRuby.Hosting {
             }
 
             if (arg.StartsWith("-r", StringComparison.Ordinal)) {
-                _requiredPaths.Add((arg == "-r") ? PopNextArg() : arg.Substring(2));
+                // MRI ignores a -r that ends the command line
+                string feature = (arg == "-r") ? PopNextArgOrNull() : arg.Substring(2);
+                if (feature != null) {
+                    _requiredPaths.Add(feature);
+                }
                 return;
             }
 
             if (arg.StartsWith("-C", StringComparison.Ordinal)) {
                 // -Cdir and -C dir are both valid, as for -r above
-                ConsoleOptions.ChangeDirectory = (arg == "-C") ? PopNextArg() : arg.Substring(2);
+                ConsoleOptions.ChangeDirectory = (arg == "-C") ? PopNextArgOrNull() ?? throw CannotChdir() : arg.Substring(2);
                 return;
             }
 
@@ -547,7 +584,7 @@ namespace IronRuby.Hosting {
 
             // -X dir / -Xdir is MRI's other spelling of -C. -X:Name stays IronRuby's own option.
             if (arg.StartsWith("-X", StringComparison.Ordinal) && !arg.StartsWith("-X:", StringComparison.Ordinal)) {
-                ConsoleOptions.ChangeDirectory = (arg == "-X") ? PopNextArg() : arg.Substring(2);
+                ConsoleOptions.ChangeDirectory = (arg == "-X") ? PopNextArgOrNull() ?? throw CannotChdir() : arg.Substring(2);
                 return;
             }
 

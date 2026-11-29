@@ -609,6 +609,36 @@ end
             }
         }
 
+        /// <summary>
+        /// A switch that needs an argument and ends the command line is reported in MRI's words ("ruby: missing argument
+        /// for --enable (RuntimeError)", "no code specified for -e", "Can't chdir"), and -I, -r and -S with nothing after
+        /// them are ignored, as MRI ignores them (CRuby's TestRubyOptions#test_option_missing_argument, #test_enable,
+        /// #test_disable, #test_eval, #test_chdir and #test_backtrace_limit).
+        /// </summary>
+        public void HostingMissingOptionArgument1() {
+            foreach (var option in new[] { "--enable", "--disable", "--backtrace-limit", "-E", "--encoding", "--external-encoding", "--internal-encoding", "--dump" }) {
+                string message = null;
+                try {
+                    ParseRubyOptions("-0", option);
+                } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                    message = e.Message;
+                }
+                Assert(message == "ruby: missing argument for " + option + " (RuntimeError)");
+            }
+            foreach (var pair in new[] { new[] { "-e", "ruby: no code specified for -e (RuntimeError)" }, new[] { "-C", "ruby: Can't chdir (fatal)" } }) {
+                string message = null;
+                try {
+                    ParseRubyOptions(pair[0]);
+                } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                    message = e.Message;
+                }
+                Assert(message == pair[1]);
+            }
+            foreach (var option in new[] { "-I", "-r", "-S" }) {
+                ParseRubyOptions(option);
+            }
+        }
+
         public void Interactive1() {
             ScriptScope scope = Runtime.CreateScope();
             AssertOutput(() => Engine.CreateScriptSourceFromString("", SourceCodeKind.InteractiveCode).Execute(scope), "");
