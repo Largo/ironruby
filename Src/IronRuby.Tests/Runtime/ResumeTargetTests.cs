@@ -89,7 +89,7 @@ namespace IronRuby.Tests {
                 compiler.Instructions.Emit(new TakeInstruction());
                 compiler.Instructions.EmitBranchFalse(skip);
                 if (OnResume != null) {
-                    compiler.Compile(OnResume);
+                    compiler.Compile(Ast.Block(OnResume, Ast.Empty()));
                 }
                 Source = compiler.MarkResumeTarget();
                 compiler.Instructions.Emit(new JumpInstruction(this));
