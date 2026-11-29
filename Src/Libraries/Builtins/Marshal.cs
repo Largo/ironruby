@@ -795,7 +795,15 @@ namespace IronRuby.Builtins {
                 }
             }
 
+            // MRI's arg->userdefs: the objects whose _dump string's instance variables are being written.
+            // Meeting one of them again among those - a Time whose @v is itself - is a recursion
+            // MRI refuses, where it would otherwise call _dump without end.
+            private HashSet<object> _userDefs;
+
             private void WriteUsingDump(object/*!*/ obj) {
+                if (_userDefs != null && _userDefs.Contains(obj)) {
+                    throw RubyExceptions.CreateRuntimeError("can't dump recursive object using _dump()");
+                }
                 MutableString dumpResult = _sites.Dump.Target(_sites.Dump, obj, _recursionLimit) as MutableString;
                 if (dumpResult == null) {
                     throw RubyExceptions.CreateTypeError("_dump() must return string");
@@ -818,7 +826,15 @@ namespace IronRuby.Builtins {
                 WriteModuleName(theClass);
                 WriteStringValue(dumpResult);
                 if (hasIVars) {
-                    WriteIVars(dumpResult, resultIVars, resultEncoding);
+                    if (_userDefs == null) {
+                        _userDefs = new HashSet<object>(ReferenceEqualityComparer<object>.Instance);
+                    }
+                    _userDefs.Add(obj);
+                    try {
+                        WriteIVars(dumpResult, resultIVars, resultEncoding);
+                    } finally {
+                        _userDefs.Remove(obj);
+                    }
                 }
             }
 

@@ -10254,5 +10254,27 @@ p Marshal.load(Marshal.dump(Time.new(1800, 1, 1, 0, 0, 0, ""+05:00"")))
 1800-01-01 00:00:00 +0500
 ");
         }
+
+        /// <summary>
+        /// An object met again among the instance variables of its own _dump string is refused, as MRI's arg->userdefs
+        /// does, rather than dumped without end (CRuby's TestMarshal#test_recursive_userdef).
+        /// </summary>
+        public void Marshal_RecursiveUserDef1() {
+            TestOutput(@"
+t = Time.utc(2000)
+t.instance_eval { @v = t }
+begin
+  Marshal.dump(t)
+rescue RuntimeError => e
+  p e.message
+end
+u = Time.utc(2001)
+u.instance_eval { @w = [1, 2] }
+p Marshal.load(Marshal.dump([u, u])).map { |x| x.instance_variable_get(:@w) }
+", @"
+""can't dump recursive object using _dump()""
+[[1, 2], [1, 2]]
+");
+        }
     }
 }
