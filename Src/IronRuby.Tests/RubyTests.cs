@@ -1533,6 +1533,7 @@ namespace IronRuby.Tests {
                 IO_ReadNonblockKeepsBuffer1,
                 File_OpenParentComponents1,
                 Dir_ExistParentComponents1,
+                File_RealpathParentComponents1,
                 Array_Cycle1,
                 Range_Recursive1,
                 Array_JoinRecursive1,

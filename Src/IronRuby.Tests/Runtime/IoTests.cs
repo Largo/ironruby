@@ -1352,6 +1352,56 @@ true
         }
 
         /// <summary>
+        /// Unix: File.realpath takes `..' where it stands, after what comes before it is resolved (MRI's realpath(3), then
+        /// realpath_rec): `link/..' leaves the directory the link points at, `sub/..' needs a sub, and `file/../file' resolves.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void File_RealpathParentComponents1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+dir = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_realpath_#{$$}"")
+Dir.mkdir(dir)
+begin
+  Dir.chdir(dir) do
+    root = File.realpath(""."")
+    File.open(""here"", ""w"") { |f| f.write(""hi"") }
+    Dir.mkdir(""real"")
+    Dir.mkdir(""real/inner"")
+    File.open(""real/x"", ""w"") { |f| f.write(""deep"") }
+    File.symlink(""real/inner"", ""link"")
+    show = ->(label, &b) do
+      r = begin
+        b.call.sub(root, ""."")
+      rescue SystemCallError => e
+        e.class
+      end
+      puts ""#{label}: #{r}""
+    end
+    show.(""link/../x"") { File.realpath(""link/../x"") }
+    show.(""here/../here"") { File.realpath(""here/../here"") }
+    show.(""sub/../here"") { File.realpath(""sub/../here"") }
+    show.(""here/nope"") { File.realpath(""here/nope"") }
+    show.(""base link"") { File.realpath(""../x"", ""link"") }
+    show.(""realdirpath"") { File.realdirpath(""link/../new"") }
+  end
+ensure
+  Dir.glob(""#{dir}/**/*"").sort.reverse.each { |f| File.symlink?(f) || File.file?(f) ? File.delete(f) : Dir.rmdir(f) }
+  Dir.rmdir(dir)
+end
+", @"
+link/../x: ./real/x
+here/../here: ./here
+sub/../here: Errno::ENOENT
+here/nope: Errno::ENOTDIR
+base link: ./real/x
+realdirpath: ./real/new
+");
+        }
+
+        /// <summary>
         /// An escaped character in a bracket expression is that character: "[a\-c]" is 'a', '-' and 'c', not the range
         /// a-c, and an escaped '!' does not negate (CRuby's TestFnmatch#test_escape).
         /// </summary>
