@@ -2043,6 +2043,27 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/aotosr, third round (2026-11-29) - measured only: Ruby code compiled at run time has no tiered PGO**
+  (`Docs/tiered-ruby-code.md`, `Util/perf/pgoprobe`; nothing in the runtime changed). Why `filter_map` and some hash
+  shapes ran faster precompiled than from source after round two's tier-up: the precompiled body is a static method,
+  which tiered compilation compiles again with Dynamic PGO; a body compiled at run time is a `DynamicMethod`, which it
+  never does. R2R host, core-small, `ab.rb -r 4`, static method (`DOTNET_ReadyToRun=0`) / DynamicMethod
+  (`-X:NoAdaptiveCompilation`): `filter_map` 427.9 / 503.3 (0.85), `hash_group_by` 0.86, `hash_filter_map` 0.87,
+  `hash_each_w_obj` 0.91, `zip` 0.93, `inject_sym` 0.99; with `DOTNET_TieredPGO=0` the two are the same (542.8 / 563.9,
+  1,021.0 / 1,015.6). Ten switches ruled out first (OSR, JIT, parking, light frames and blocks, nested and passed
+  blocks); the interpreter-first compile is a small part (`-X:NoAdaptiveCompilation` 523 -> 501 on `filter_map`);
+  about 1,500 of 11,800 instructions (callgrind, no PGO anywhere) stay unexplained.
+  - The probe on .NET 10.0.15 (`DOTNET_JitDisasmSummary`): a `DynamicMethod` and a method of a **collectible**
+    `AssemblyBuilder` are both compiled once, FullOpts; only a method of a non-collectible one goes Instrumented Tier0 ->
+    Tier1 with PGO (111-124 ns against 129-137 on the probe's loop). .NET 11 was not installed in this session: the
+    probe answers it in one run, the first step of any build.
+  - Costs, from the probe: emitting a type and method into a ModuleBuilder 186-207 us against 160-176 for a
+    DynamicMethod; about 1.3 KB of managed memory per method never freed, plus native type and code; Tier0 warm-up
+    (first 2,000 calls 549-646 ns against 432-596); no runtime objects in statics (several runtimes per process), so
+    constants stay in a closure argument; and a compiler, since `System.Linq.Expressions` cannot target a
+    MethodBuilder - the AOT tool's port (about 11,300 lines) can. The note orders the work: .NET 11 probe, a prototype
+    of the tier-up's compile into a per-runtime module on its own branch after #303, then LightLambda's with a cap.
+
 - **perf/aotosr, second round (2026-11-29) - the startup library's methods are compiled from source once hot
   (`PrecompiledTierStub`, `IR_AOT_TIER_UP`)** - not gated. A precompiled body is never a light frame
   (`MethodDefinition.TransformBody`'s `allowLightFrame`: a light frame's shape and sites are object constants that
