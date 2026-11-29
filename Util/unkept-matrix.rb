@@ -5,12 +5,13 @@
 #
 # A FrozenError's backtrace leaves out the frame of the core method that raised it ('String#<<', 'Array#<<', 'Hash#[]='),
 # which IronRuby shows and CRuby 4.0 does not; and StringIO#readline's, which CRuby 4.0 names
-# 'IO::generic_readable#readline' and IronRuby 'StringIO#readline'. Both differences are older than perf/unkept.
+# 'IO::generic_readable#readline' and IronRuby 'StringIO#readline'; and File.open's 'IO.open' frame, which IronRuby does not
+# show, and CRuby's " @ rb_sysopen" in an Errno's message. All these differences are older than perf/unkept.
 require "stringio"
 A = []; S = "abc"; SIO = StringIO.new(""); FA = [].freeze; FH = {}.freeze
 RP, WP = IO.pipe
 def bt(e)
-  lines = e.backtrace.reject { |l| l.include?("#readline'") }
+  lines = e.backtrace.reject { |l| l.include?("#readline'") || l.include?("in 'IO.open'") }
   lines = lines.drop(1) if e.is_a?(FrozenError) && lines.first =~ /in '(String|Array|Hash)#/
   lines.map { |l| l.sub(/^.*\//, '') }.first(6)
 end
@@ -26,12 +27,15 @@ def k_farr = FA << 1
 def k_fhash = FH[1] = 2
 def k_range = 300.chr
 def k_eagain = RP.read_nonblock(1)
-KINDS = %i[k_fetch k_arity k_coerce k_frozen k_strset k_zdiv k_zmod k_eof k_farr k_fhash k_range k_eagain]
+def k_enoent = File.open("/nonexistent/unkept-matrix")
+def k_enotdir = File.open(__FILE__ + "/x")
+def k_eexist = File.open(__FILE__, File::CREAT | File::EXCL | File::WRONLY)
+KINDS = %i[k_fetch k_arity k_coerce k_frozen k_strset k_zdiv k_zmod k_eof k_farr k_fhash k_range k_eagain k_enoent k_enotdir k_eexist]
 def deep3(m) = deep2(m)
 def deep2(m) = deep1(m)
 def deep1(m) = send(m)
 def drop(m); send(m); rescue StandardError; :dropped; end
-def named(m); deep3(m); rescue StandardError => e; [e.class, e.message, bt(e)]; end
+def named(m); deep3(m); rescue StandardError => e; [e.class, e.message.sub(" @ rb_sysopen", ""), bt(e)]; end
 def keep(m); deep3(m); rescue StandardError => e; e; end
 def via_gvar(m); begin; send(m); ensure; $seen = $! && bt($!); end; rescue StandardError; $seen; end
 def reraise_inner(m); send(m); rescue StandardError; raise; end
@@ -51,3 +55,14 @@ KINDS.each do |m|
   200.times { drop(m) }
   p named(m)[2]
 end
+
+# An Errno's #initialize redefined to keep what it makes: the exception the rescue gets is that one, so its backtrace is
+# taken at once (RubyExceptionData.HandleException, perf/errnodefer) and read after the frame that rescued it returned.
+$kept_errnos = []
+class Errno::ENOENT
+  alias __matrix_init__ initialize
+  def initialize(*a) = (__matrix_init__(*a); $kept_errnos << self)
+end
+def errno_dropped; deep3(:k_enoent); rescue SystemCallError; :dropped; end
+p errno_dropped
+p [$kept_errnos.size, bt($kept_errnos.last), $kept_errnos.last.errno, $kept_errnos.last.message.sub(" @ rb_sysopen", "").sub(/ - .*/, "")]

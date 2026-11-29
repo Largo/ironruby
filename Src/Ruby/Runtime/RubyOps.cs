@@ -4335,7 +4335,7 @@ namespace IronRuby.Runtime {
             }
 
             // calls "new" on the exception class if it hasn't been called yet:
-            exception = RubyExceptionData.HandleException(scope, exception);
+            exception = RubyExceptionData.HandleException(scope, exception, deferTrace && passed == null, frameDepth);
 
             // Exception#cause: the exception that was being handled when this one was raised.
             // $! still holds it here - we are about to overwrite it below. Kernel#raise has

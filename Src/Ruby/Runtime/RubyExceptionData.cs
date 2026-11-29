@@ -994,7 +994,37 @@ namespace IronRuby.Runtime {
             return exception;
         }
 
+        // IR_DEFER_ERRNO=0: an exception HandleException makes again always takes its whole trace there, as before perf/errnodefer.
+        private static readonly bool DeferHandledTrace = Environment.GetEnvironmentVariable("IR_DEFER_ERRNO") != "0";
+
+        // A method of IronRuby's own: built in, or the core prelude's (ruby4.rb), which keeps no exception it makes.
+        private static bool IsOwnMethod(RubyMemberInfo method) {
+            if (IsBuiltin(method)) {
+                return true;
+            }
+            var rubyMethod = method as RubyMethodInfo;
+            var file = (rubyMethod != null && rubyMethod.Document != null) ? rubyMethod.Document.FileName : null;
+            return file != null && file.Replace('\\', '/').EndsWith("/ironruby/ruby4.rb", StringComparison.Ordinal);
+        }
+
+        // HandleException's #new of the class and the #initialize it runs are IronRuby's own (SystemCallError.new is the prelude's):
+        // what they make is handed to nothing else, as an exception Kernel#raise makes from a class whose methods are built in.
+        private static bool MakesUnkeptHandledException(RubyClass/*!*/ exceptionClass) {
+            return IsOwnMethod(exceptionClass.ImmediateClass.ResolveMethod("new", VisibilityContext.AllVisible).Info) &&
+                IsOwnMethod(exceptionClass.ResolveMethod("initialize", VisibilityContext.AllVisible).Info);
+        }
+
         internal static Exception/*!*/ HandleException(RubyScope/*!*/ scope, Exception/*!*/ exception) {
+            return HandleException(scope, exception, false, -1);
+        }
+
+        /// <param name="deferTrace">
+        /// The caller is a rescue that may wait for the catch-site walk (RubyOps.CanRescueCore: the exception is one nothing can have
+        /// kept, and no ensure clause took part of its trace): if the exception made again here is made by IronRuby's own methods
+        /// too, the walk waits as TryDeferCatchSite lets it for an exception that is not made again - the compiled frames' lines
+        /// are taken now, before #new runs Ruby code, and the new exception gets the pending catch site with the trace (perf/errnodefer).
+        /// </param>
+        internal static Exception/*!*/ HandleException(RubyScope/*!*/ scope, Exception/*!*/ exception, bool deferTrace, int frameDepth) {
             var context = scope.RubyContext;
             // already handled:
             var instanceData = GetInstance(exception);
@@ -1022,7 +1052,11 @@ namespace IronRuby.Runtime {
             // The new exception is never thrown and has no trace of its own: it gets the one the thrown exception has come by
             // so far (an Errno raised by a library method had none at all when rescued). Taken before "new" runs Ruby code,
             // which would reuse the PrecompiledFrames slots of the compiled frames the exception left (and their lines).
-            bool captured = instanceData.CaptureTrace(scope, instanceData.TakePassedEnsureCapture());
+            var passedEnsure = instanceData.TakePassedEnsureCapture();
+            bool captured = (DeferHandledTrace && deferTrace && passedEnsure == null && instanceData.RaisedUnkept && !instanceData.HasBacktrace &&
+                    instanceData._raiseBacktrace == null && MakesUnkeptHandledException(exceptionClass) &&
+                    instanceData.TryDeferCatchSite(scope, frameDepth, null))
+                || instanceData.CaptureTrace(scope, passedEnsure);
 
             var site = exceptionClass.NewSite;
             Exception newException;

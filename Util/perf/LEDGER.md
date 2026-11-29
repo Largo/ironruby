@@ -1373,7 +1373,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     10.1 us (CRuby 2.3). perf/enoent (see Landed): on Linux `File.open` of a missing file no longer goes through the CLR's two
     exceptions, 56 -> 37 us (CRuby 3.4). Left, for every Errno C# throws: `RubyExceptionData.HandleException` replaces it with
     an instance the prelude's `SystemCallError.new` makes, and takes the whole trace at once before that Ruby code runs, so
-    no mark defers it; a deferred capture there (the compiled frames' lines now, the walk on exposure) is the next step.
+    no mark defers it. perf/errnodefer (see Landed) defers it there: a missing file 37.8 -> 12.6 us.
 23. **A method made by `define_method` is called at 2.3 times CRuby's time** (64 against
     28 ns; a `def` of the same body 31; YJIT 2-5 ns): the method JIT takes no block as a
     method body. Rails-style code defines most of its small methods this way.
@@ -2052,6 +2052,25 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     fixed order. Undecided: a matter of what IronRuby promises under threads, as gap 20 is.
 
 ## Landed
+
+- **perf/errnodefer (round thirty-seven, 2026-11-29) - an Errno that C# throws and a rescue makes again defers its catch-site
+  walk too (gap 22)** - time, not gated. `RubyExceptionData.HandleException` replaces an exception whose class's #new or
+  #initialize is not built in - every Errno, since `SystemCallError.new` is the prelude's - with the one that #new makes, and
+  took the whole trace first, before that Ruby code could run, so no mark deferred it: a rescued `File.open` of a missing file
+  was still 37.8 us after perf/enoent. `RubyOps.CanRescueCore` now passes its decision (the exception is unkept, no ensure clause
+  took part of its trace) and the catching frame's depth on; when #new and #initialize are IronRuby's own (built in, or defined
+  in the prelude: they keep nothing they make), `TryDeferCatchSite` takes the compiled frames' lines now and leaves the walk, and
+  the new exception gets the pending catch site with the trace, as it got the trace before. A redefined #new or #initialize of
+  the class, a TracePoint, an interpreted frame, a redefined #set_backtrace: the trace is taken at once, as before.
+  `IR_DEFER_ERRNO=0` is the old code. Rescued (us, off/on; CRuby): `File.open` of a missing file 37.8 / 12.6 (3.4), ENOTDIR
+  39.9 / 13.7; the other kinds unchanged. Census: no method changed. Checked: `Util/unkept-matrix.rb` with ENOENT, ENOTDIR and
+  EEXIST thrown from C# and an `Errno::ENOENT#initialize` redefined to keep what it makes (its backtrace read after the rescuing
+  frame returned) against CRuby, the switch on and off, the JIT on and off (CRuby's " @ rb_sysopen" and its 'IO.open' frame,
+  older differences, normalized with a comment); errinfo, jit-raise, jit-rescue, raise, rescue-light, set-backtrace,
+  thread-backtrace, unkept, file-missing and caller in the five modes and with the switch off: PASS, 48 same.
+  ruby/spec core/exception, io, file, dir, kernel and library/pathname on both builds: 5474 examples, the same 5 errors
+  and the same failing examples (core/process hangs on both builds in this container, at the same point, and was left out).
+  IronRuby.Tests in full on Debug: PASSED.
 
 - **perf/enoent (round thirty-seven, 2026-11-29) - on Linux, `File.open` of a path that is not there asks faccessat(2) before
   the CLR's open (gap 22)** - time, not gated. A rescued `File.open("/nonexistent/zz")` cost 56 us against CRuby's 3.4: the
