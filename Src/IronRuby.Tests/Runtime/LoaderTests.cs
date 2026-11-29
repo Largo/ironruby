@@ -535,5 +535,30 @@ true
 true
 ");
         }
+
+        /// <summary>
+        /// A feature is loaded once, whatever the encoding of the path it was required by: MRI compares the bytes, and a
+        /// non-ASCII path in $" (UTF-8) and the one tested (the filesystem encoding, US-ASCII under LANG=C) did not compare
+        /// equal as Strings (CRuby's TestRequire#test_require_nonascii_path_utf8).
+        /// </summary>
+        public void Require_NonAsciiFeatureBytes1() {
+            TestOutput(@"
+require 'ruby4'
+require ""tmpdir""
+$feature_loads = 0
+Dir.mktmpdir do |tmp|
+  dir = File.join(tmp, ""あい"")
+  Dir.mkdir(dir)
+  path = File.join(dir, ""feature.rb"")
+  File.write(path, ""$feature_loads += 1\n"")
+  p require(path), require(path.encode(""UTF-8"").b.force_encoding(""US-ASCII"")), require(path), $feature_loads
+end
+", @"
+true
+false
+false
+1
+");
+        }
     }
 }
