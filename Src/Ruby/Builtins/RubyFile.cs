@@ -46,6 +46,58 @@ namespace IronRuby.Builtins {
         private const int ENXIO = 6;
         private const int HResultInvalidName = unchecked((int)0x8007007B);   // HRESULT of ERROR_INVALID_NAME
 
+        // IR_NATIVE_MISSING=0: a missing file is found by the CLR's open, as before perf/enoent.
+        private static readonly bool NativeMissingCheck = Environment.GetEnvironmentVariable("IR_NATIVE_MISSING") != "0" &&
+            System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux);
+
+        private const int AT_FDCWD = -100, AT_EACCESS = 0x200, F_OK = 0;
+        private static readonly int ENOENT = RubyErrno.GetNumber("ENOENT"), ENOTDIR = RubyErrno.GetNumber("ENOTDIR");
+
+        [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "faccessat", SetLastError = true)]
+        private static extern int sys_faccessat(int dirfd, byte[] path, int mode, int flags);
+
+        /// <summary>
+        /// Linux: the open of a file that is not there - a rescued `File.open(path) rescue ...', `File.exist?' written as an
+        /// open - cost two CLR exceptions (the FileStream's DirectoryNotFoundException or FileNotFoundException, thrown again by
+        /// the CLR's own frames) before the Errno, 56 us against CRuby's 3.4. faccessat(2) with AT_EACCESS resolves the path as
+        /// open(2) does, with the effective ids: when it says ENOENT or ENOTDIR so would the open (O_RDONLY, no O_CREAT), and
+        /// the Errno the CLR's exception would have become is thrown at once, with the same message. Anything else - the file is
+        /// there, EACCES, ELOOP, ENAMETOOLONG - goes on to the open, which reports it as before. Only for the operating system's
+        /// own file system (not a host's PlatformAdaptationLayer), and the path is made absolute as the FileStream makes it.
+        /// </summary>
+        private static void ThrowIfMissing(RubyContext/*!*/ context, string/*!*/ path) {
+            if (!NativeMissingCheck) {
+                return;
+            }
+            var platform = context.DomainManager.Platform;
+            var type = platform.GetType();
+            if (type != typeof(Microsoft.Scripting.PlatformAdaptationLayer) && type != typeof(IronRuby.Hosting.RubyConsoleHost.RubyPlatformAdaptationLayer)) {
+                return;
+            }
+            string full;
+            try {
+                full = System.IO.Path.GetFullPath(path);
+            } catch (ArgumentException) {
+                return;
+            }
+            var bytes = System.Text.Encoding.UTF8.GetBytes(full);
+            if (Array.IndexOf(bytes, (byte)0) >= 0) {
+                return;
+            }
+            var cpath = new byte[bytes.Length + 1];
+            Array.Copy(bytes, cpath, bytes.Length);
+            if (sys_faccessat(AT_FDCWD, cpath, F_OK, AT_EACCESS) == 0) {
+                return;
+            }
+            int errno = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+            if (errno == ENOENT) {
+                throw RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(String.Format("No such file or directory - {0}", path)));
+            }
+            if (errno == ENOTDIR) {
+                throw RubyExceptionData.Unkept(new DirectoryNotFoundException(String.Format("Not a directory - {0}", path)));
+            }
+        }
+
         public static Stream/*!*/ OpenFileStream(RubyContext/*!*/ context, string/*!*/ path, IOMode mode) {
             ContractUtils.RequiresNotNull(path, "path");
             FileAccess access = mode.ToFileAccess();
@@ -81,6 +133,9 @@ namespace IronRuby.Builtins {
             if (path == "NUL") {
                 stream = Stream.Null;
             } else {
+                if (fileMode == FileMode.Open) {
+                    ThrowIfMissing(context, path);
+                }
                 try {
                     stream = context.DomainManager.Platform.OpenInputFileStream(path, fileMode, access, FileShare.ReadWrite);
                 } catch (FileNotFoundException) {

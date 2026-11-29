@@ -1370,8 +1370,10 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     coercion are now 4.7-5.5 us. perf/unkept2 (2026-11-29, see Landed) did `1 / 0` and `1 % 0`, `EOFError`, a frozen
     Array or Hash and `Integer#chr`'s RangeError (5.0-7.0 us). perf/unkept3 (see Landed) made the keepers clear the mark and
     marked every other `throw RubyExceptions.Create...`/`Make...` (1,367 sites), and `read_nonblock` with nothing to read 43.6 ->
-    10.1 us (CRuby 2.3). Left: `File.open` of a missing file (56 us, CRuby 3.4): the CLR throws DirectoryNotFoundException twice
-    before the ENOENT; skipping that needs a native stat to tell a missing file from an unsearchable directory (EACCES).
+    10.1 us (CRuby 2.3). perf/enoent (see Landed): on Linux `File.open` of a missing file no longer goes through the CLR's two
+    exceptions, 56 -> 37 us (CRuby 3.4). Left, for every Errno C# throws: `RubyExceptionData.HandleException` replaces it with
+    an instance the prelude's `SystemCallError.new` makes, and takes the whole trace at once before that Ruby code runs, so
+    no mark defers it; a deferred capture there (the compiled frames' lines now, the walk on exposure) is the next step.
 23. **A method made by `define_method` is called at 2.3 times CRuby's time** (64 against
     28 ns; a `def` of the same body 31; YJIT 2-5 ns): the method JIT takes no block as a
     method body. Rails-style code defines most of its small methods this way.
@@ -2050,6 +2052,28 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     fixed order. Undecided: a matter of what IronRuby promises under threads, as gap 20 is.
 
 ## Landed
+
+- **perf/enoent (round thirty-seven, 2026-11-29) - on Linux, `File.open` of a path that is not there asks faccessat(2) before
+  the CLR's open (gap 22)** - time, not gated. A rescued `File.open("/nonexistent/zz")` cost 56 us against CRuby's 3.4: the
+  FileStream threw DirectoryNotFoundException (or FileNotFoundException), the CLR's own frames threw it again, and
+  `RubyFile.OpenFileStream` then threw the Errno. Now, for a read-only open (FileMode.Open) on the operating system's file
+  system (the PlatformAdaptationLayer itself or the console host's, not a host's own), `faccessat(AT_FDCWD, full path, F_OK,
+  AT_EACCESS)` resolves the path as open(2) would with the effective ids: ENOENT or ENOTDIR from it is what the open would
+  say, and the Errno the CLR's exception would have become is thrown at once with the same message; anything else (there,
+  EACCES, ELOOP, ENAMETOOLONG) goes on to the open as before. The path is made absolute with `Path.GetFullPath`, as the
+  FileStream makes it. `IR_NATIVE_MISSING=0` is the old code; other platforms keep it. Per call (`ab.rb -r 6`, ns, off/on):
+  a missing file 55,944 / 37,274, one under /tmp 53,435 / 36,996, a path through a regular file (ENOTDIR) 55,783 / 38,316;
+  an open that succeeds 4,721 / 4,705, `File.read` 14,595 / 13,578 (both overlapping). What is left of the 37 us is gap
+  22's: an Errno C# throws is replaced by the prelude's `SystemCallError.new` in `HandleException`, which takes the trace
+  at once. Census: no method changed. Checked: `Util/file-missing-matrix.rb` (new: absolute, relative, empty, under /proc,
+  non-ASCII, a directory, /dev/null, a file, ENOTDIR, `File.read`/`File.new`/`IO.read`, a write that creates, and in a
+  temporary directory a dangling symlink, a symlink loop, a name too long, `./sub/../here`) the same with the switch on
+  and off and on the base build; as `nobody`, a file under an unsearchable directory and one in it unreadable: EACCES, as
+  CRuby, either way. Three differences from CRuby older than this, the same either way: CRuby's messages say
+  "@ rb_sysopen", its backtrace of `File.open` has an `IO.open` frame, and `File.open("./sub/../here")` with no `sub` is
+  ENOENT in CRuby (the kernel resolves `..` after `sub`) and opens in IronRuby (.NET normalizes the path first).
+  ruby/spec core/file, core/io, Kernel#open, core/dir and library/pathname on both builds: 3011 examples, the same one error.
+  IronRuby.Tests in full on Debug: PASSED.
 
 - **perf/unkept3 (round thirty-seven, 2026-11-29) - every library error made and thrown at once defers its catch-site walk;
   the places that keep an exception clear the mark; `read_nonblock` raises once (gap 22)** - time, not gated. The third round of
