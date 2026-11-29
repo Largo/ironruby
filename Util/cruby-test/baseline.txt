@@ -36,7 +36,7 @@ test_enum                           90 tests     2 failures     0 errors    0 sk
 test_enumerator                     70 tests     0 failures     0 errors    0 skips
 test_env                            94 tests     7 failures     0 errors    1 skips
 test_eval                           40 tests     3 failures     0 errors    0 skips
-test_exception                     101 tests    14 failures     1 errors    0 skips
+test_exception                     101 tests    13 failures     1 errors    0 skips
 test_fiber                          35 tests     2 failures     0 errors    2 skips
 test_file                           80 tests     0 failures    23 errors    1 skips
 test_file_exhaustive               125 tests     0 failures     0 errors    1 skips
@@ -100,8 +100,8 @@ test_rational2                       1 tests     0 failures     0 errors    0 sk
 test_readpartial                     4 tests     1 failures     0 errors    0 skips
 test_refinement                    122 tests     6 failures     2 errors    0 skips
 test_regexp                        167 tests    29 failures     8 errors    0 skips
-test_require                        52 tests     9 failures    10 errors    0 skips
-test_require_lib                    39 tests     0 failures     2 errors    0 skips
+test_require                        52 tests    10 failures     5 errors    1 skips
+test_require_lib                    39 tests     0 failures     0 errors    0 skips
 test_rubyoptions                    68 tests    51 failures     1 errors    0 skips
 test_rubyvm                          3 tests     1 failures     2 errors    0 skips
 test_set                            63 tests     0 failures     0 errors    2 skips
@@ -141,5 +141,5 @@ test_yjit                            0 tests     0 failures     0 errors    0 sk
 test_yjit_exit_locations             0 tests     0 failures     0 errors    0 skips
 test_zjit                            0 tests     0 failures     0 errors    0 skips
 
-142 files: 66 clean, 75 with failures, 1 without a summary
-10369 tests, 2552101 assertions, 497 failures, 3138 errors, 69 skips; 6665 passing
+142 files: 67 clean, 74 with failures, 1 without a summary
+10369 tests, 2552117 assertions, 497 failures, 3131 errors, 70 skips; 6671 passing
