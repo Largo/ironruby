@@ -2339,8 +2339,6 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   redefined to keep its block (each call's Proc its own), back, and a deopt: CRuby's output with the JIT on and off. ruby/spec
   language in full: 2935 examples, the one known error (send_spec's `into`/`to`). IronRuby.Tests in full on Debug: PASSED.
 
-- **perf/jitsplatlit (2026-11-29, census and timed, gated 2026-11-29 (round 13's gate entry)) - `[*a, x]` Array literals in the method JIT's typed
-
 - **perf/jitcvarcache (2026-11-29, timed, not gated) - the method JIT's class variable sites keep the module they found
   the variable in** (switch `IR_JIT_CVAR_CACHE`). Built on perf/jitcvar f89b479. No census change: it makes the
   accesses jitcvar compiled cheaper, which the ledger entry below named as the next step.
@@ -2422,7 +2420,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     jit-symeq). ruby/spec core/symbol, basicobject and kernel equal_value: no failures on either build.
     IronRuby.Tests (Debug), all 1,441: PASSED.
 
-- **perf/jitsplatlit (2026-11-29, census and timed, not gated) - `[*a, x]` Array literals in the method JIT's typed
+- **perf/jitsplatlit (2026-11-29, census and timed, gated 2026-11-29 (round 13's gate entry)) - `[*a, x]` Array literals in the method JIT's typed
   body** (the census's SplattedArgument: 42 methods refused by it alone; switch `IR_JIT_SPLAT_LITERAL`). Built on
   perf/jitslice 7e258de.
   - **Choosing it.** The splats left are nearly all in Array literals: `[*@fixed, Type::Builtin::VARARGS]`,
