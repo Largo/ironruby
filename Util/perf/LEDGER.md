@@ -2057,6 +2057,30 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/erbesc (round thirty-seven, 2026-11-29) - ERB::Escape.html_escape reads the String in place and fills one
+  buffer (from app-shapes' `erb_result`)** - time, not gated. On round 14 the slow app-shapes against CRuby were ostruct
+  5.6, erb_result 3.7, csv_parse 2.7, prism_walk 1.8, optparse 1.1. ostruct's cost is spread over the singleton classes
+  of perf/singleton's rounds; a sampled profile of erb_result put most of its own time under `EscapeOps.Escape`
+  (MutableString appends and array copies), where `html_escape` of `"Task <12> & more"` took 370-916 ns against CRuby's
+  140-160 and of 1300 bytes 7.5 us against 1.8. It copied the String's bytes out (encoding them first, for a String held
+  as characters), then appended each run and each entity to a MutableString made as characters, which switched to bytes
+  at the first run and grew at the appends. Now `MutableString.GetRawData` (public, new: the data in place, as bytes or
+  as characters, whichever the String holds) is scanned with `IndexOfAny` over a `SearchValues` of the five; a String
+  with none of them is handed back unread further, unconverted and uncopied; otherwise a copy of the data (another
+  thread may change the String between the two passes: no GVL) is measured, then one array of the result's length
+  filled, bytes or characters as the String held them, and taken over by `CreateDerived`. Going from one special to the
+  next with IndexOfAny and copying the runs between whole was tried and was slower on the escaped text of a template
+  (5.1 us against 3.9 for 1300 bytes with a special every four). `ab.rb -r 6`, ns per call with `send` and `bytesize`,
+  CRuby / base / new: held as characters 277 / 370 / 289, as bytes 275 / 369 / 202, nothing to escape 159 / 143 / 106
+  (overlap), 1300 bytes 1757 / 7498 / 4077, an Integer level. App-shapes, `-r 12`: `erb_result` 1179 -> 699 us (0.59;
+  CRuby 282), `erb_compile` (no escaping, the control) overlapping; `render`, `invoice_build` level. Census: no Ruby
+  changed, none changed. Checked: `Util/erb-escape-matrix.rb` (new rows: Strings held as characters and as bytes, one
+  with invalid bytes, a slice, astral characters, the five alone and at the edges, ASCII-8BIT and ISO-8859-1, the result
+  a String of its own and not frozen, a subclass, and a thread setting bytes while another escapes) CRuby's output on
+  both builds, with and without the JIT; gate-matrices with binding-lvar, eval, eval-locals, inspect-own-encoding and
+  string-race in the six modes: same or baseline, except string-race, whose rows (none of them html_escape) fail at
+  random on both builds (base 51-56 of them a run, new 50-52, a different set each run). ruby/spec library/erb and
+  library/cgi: 96 examples, 0 failures on both. IronRuby.Tests on Debug: PASSED.
 - **perf/sumblock (round thirty-seven, 2026-11-29; on round 14 the same day) - Array#sum with a block adds its Integers
   in C# (from app-shapes' `rules`)** - time, not gated. A pass over `Util/bench/app-shapes.rb` against CRuby (three
   rounds) put `rules` at 1.58, a shape no round had looked at: its `passed(app).sum { |k| WEIGHTS.fetch(k, 0) }` was 3
