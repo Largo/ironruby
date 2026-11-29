@@ -1008,6 +1008,7 @@ namespace IronRuby.Tests {
                 ExtendMany1,
                 ConstSet_AsciiIncompatibleName1,
                 ClassVariable_SingletonOfClass1,
+                ConstSet_FrozenSingletonReceiver1,
                 Scenario_MainSingleton,
                 Time_LoadZone1,
                 Time_DumpLoadedZone1,

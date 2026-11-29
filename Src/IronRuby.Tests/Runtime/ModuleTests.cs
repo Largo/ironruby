@@ -1086,5 +1086,29 @@ true
 true
 ");
         }
+
+        /// <summary>
+        /// A constant set in a frozen object's singleton class is refused naming the singleton class (rb_const_set's
+        /// rb_check_frozen), where a method defined there names the object (CRuby's TestFrozenError#test_receiver).
+        /// </summary>
+        public void ConstSet_FrozenSingletonReceiver1() {
+            TestOutput(@"
+o = Object.new.freeze
+begin; o.singleton_class.const_set(:A, 2); rescue FrozenError => e; p e.message.sub(/0x\h+/, """"), e.receiver.equal?(o.singleton_class); end
+begin; def o.foo; end; rescue FrozenError => e; p e.message.sub(/0x\h+/, """"), e.receiver.equal?(o); end
+begin; class << o; B = 1; end; rescue FrozenError => e; p e.message.sub(/0x\h+/, """"), e.receiver.equal?(o.singleton_class); end
+M = Module.new.freeze
+begin; M.const_set(:C, 1); rescue FrozenError => e; p e.message.sub(/0x\h+/, """"), e.receiver.equal?(M); end
+", @"
+""can't modify frozen Class: #<Class:#<Object:>>""
+true
+""can't modify frozen Object: #<Object:>""
+true
+""can't modify frozen Class: #<Class:#<Object:>>""
+true
+""can't modify frozen Module: M""
+true
+");
+        }
     }
 }

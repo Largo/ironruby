@@ -1844,6 +1844,12 @@ namespace IronRuby.Builtins {
         }
 
         private void SetConstantNoLock(string/*!*/ name, object value) {
+            // MRI's rb_const_set checks the module itself (rb_check_frozen) and names it, a frozen
+            // object's singleton class included - "can't modify frozen Class: #<Class:#<Object:...>>"
+            // - where a method definition names the object (Mutate, rb_class_modify_check).
+            if (IsFrozen && !IsDummySingletonClass) {
+                throw RubyExceptions.CreateObjectFrozenError(_context, this);
+            }
             Mutate();
             SetConstantNoMutateNoLock(name, value);
         }
