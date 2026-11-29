@@ -2047,6 +2047,36 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/jitrestopt (2026-11-29, census and timed, not gated) - a rest after optional parameters, `def m(a, b = 1,
+  *r)`, and a fix to perf/jitrest's stored-only parameters** (switch `IR_JIT_REST`, as before). Built on perf/jitrest
+  3e6b4cb6.
+  - **What.** `JitStub.IsTypedRest` takes optional parameters before the rest when every default is a literal the
+    entry fills in (nil, true, false, a Fixnum, a Float): a call that leaves one out passes RubyOps.DefaultArgument
+    for it and an empty rest, which the entry already handles. Not after any other default: its per-count bodies
+    (TrySpecializePerCount) count every parameter past the mandatory ones as optional. Screen refuses a rest beside
+    keywords or per-count bodies outright.
+  - **Fixed on the way** (it was in perf/jitrest too): Screen's stored-only array (a parameter the body only stores,
+    taken as an object whatever the profile saw) was sized for the mandatory and optional parameters, not the rest,
+    so ProfiledTypes read past its end at the rest's index whenever any parameter was stored only, and the method
+    was declined with "no reason recorded" - `def m(a, *r); @x = a; ...`, OptionParser::Completion#convert
+    `(opt = nil, val = nil, *) = val`. It now counts the rest too.
+  - **Census** (against the same switch-off baseline as perf/jitrest): 133 methods up (95 never -> compiles, 38 never
+    -> maybe; perf/jitrest alone was 131), none down; "rest parameter" at the parameter stage 467 -> 448.
+  - **app-shapes, traced** (switch off -> on): specialized 131 -> 133 (`incompatible_argument_styles` and, with the
+    fix, `OptionParser::Completion#convert`), declined 28 -> 28.
+  - **Clock** (ab.rb -r 9, `Util/bench/rest-shapes.rb`, ns, off -> new; CRuby 85-113): `opt(a, b = 1, *r)` called with
+    one argument 113.6 -> 83.9 (0.74), with three 120.3 -> 94.1 (0.78); perf/jitrest's shapes again: lead 0.84, opts
+    0.87, first 0.91, size 0.95 (within the spread).
+  - **Checks.** `Util/jit-rest-matrix.rb` grows to 51 rows: optionals left out, given, given with a rest, mixed calls
+    hot; nil, true, a Fixnum and a Float as defaults; two optionals; a default that is not a literal and keywords (not
+    taken); an overflow after a default; send and Method#call with splats; arity and parameters; a parameter only
+    stored, the rest only stored, an optional returned with the rest empty, `(opt = nil, val = nil, *)`. CRuby's
+    output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off; jit, jit-calls,
+    jit-objops, jit-splatlit, jit-blockparam, light-rest and hot-shapes in the same five modes (40 runs). ruby/spec
+    language/def, method, send, core/method arity and parameters, library/optionparser: the same on either side of
+    the switch. IronRuby.Tests (Debug), all 1,478: PASSED (JitCensus1's refused rest now has a Symbol default,
+    `log(level = :info, *messages)`, since a literal one compiles).
+
 - **perf/jitrest (2026-11-29, census and timed, not gated) - a rest parameter in the method JIT's typed body: `def
   m(a, *r)`** (the census's "rest parameter": 1,163 methods refused at the parameter stage; switch `IR_JIT_REST`).
   Built on perf/lightmread 687cabc0.
