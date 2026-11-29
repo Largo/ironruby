@@ -8,6 +8,8 @@
 #
 # A unit is one inner iteration of the benchmark; divide by what one inner iteration does (Towers: a
 # benchmark of 8191 moves) for a per-operation count.
+require 'shellwords'
+
 ROOT = File.expand_path('../..', __dir__)
 PERF_HOME = ENV['PERF_HOME'] || File.join(File.dirname(ROOT), 'ironruby-perf')
 HARNESS = File.join(PERF_HOME, 'awfy/benchmarks/Ruby/harness.rb')
@@ -19,12 +21,16 @@ split = ARGV.index('--') or abort 'usage: counts.rb NAME=CMD... -- Bench:inner..
 engines = ARGV[0...split].map { |s| s.split('=', 2) }
 benches = ARGV[split + 1..].map { |s| b, n = s.split(':'); [b, Integer(n)] }
 abort "no harness at #{HARNESS} (PERF_HOME, see Util/perf/setup.sh)" unless File.exist?(HARNESS)
+abort "LO (#{LO}) must be less than HI (#{HI})" unless LO < HI
+benches.each { |b, n| abort "#{b}: the inner count must be positive" unless n > 0 }
 
+# CMD is a command prefix as written (env assignments and the launcher), so it is not quoted.
 def counts(cmd, bench, outer, inner)
-  out = `IR_SERVER=0 perf stat -x, -e #{EVENTS.join(',')} #{cmd} #{HARNESS} #{bench} #{outer} #{inner} 2>&1 >/dev/null`
+  out = `IR_SERVER=0 perf stat -x, -e #{EVENTS.join(',')} #{cmd} #{[HARNESS, bench, outer, inner].map { |a| Shellwords.escape(a.to_s) }.join(' ')} 2>&1 >/dev/null`
+  abort "#{bench} #{outer}: the run failed (#{$?}):\n#{out}" unless $?.success?
   EVENTS.map do |e|
     line = out.lines.find { |l| l.split(',')[2] == e } or abort "#{bench}: no #{e} in perf's output:\n#{out}"
-    line.split(',')[0].to_f
+    Float(line.split(',')[0], exception: false) or abort "#{bench}: #{e} not counted: #{line}"
   end
 end
 

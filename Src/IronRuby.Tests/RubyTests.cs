@@ -111,6 +111,7 @@ namespace IronRuby.Tests {
                 Resume_Conditional1,
                 Resume_BlockVariables1,
                 Resume_Refused1,
+                Resume_EntryCodeThrows1,
                 Interpreter2,
                 Interpreter5,
                 Interpreter6,

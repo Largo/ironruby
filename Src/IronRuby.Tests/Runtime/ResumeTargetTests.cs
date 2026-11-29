@@ -3,8 +3,8 @@
  * The DLR interpreter's resume targets (Build/dlr-patches/0113): a frame entered by LightLambda.Interpret with a state
  * jumps from an instruction near the lambda's start to a point marked while the lambda was light-compiled, entering the
  * regions on the way as running into them would have - a finally block's continuation, a block's variable initializers,
- * the entry code the language names - and carries on from there. The method JIT hands the rest of a call to the generic
- * body this way when a typed body gives up after it has done something observable (Runtime/Jit/JitResumeInterp.cs).
+ * the entry code the language names - and carries on from there. It is how the method JIT is to hand the rest of a call
+ * to the generic body when a typed body gives up after it has done something observable.
  *
  * Each test builds a tree with a dispatch first (ResumeDispatch) and marks (ResumeMark), runs it once from the top, then
  * resumes it at a mark, and compares the trace each run leaves (Tests.Trace) with the one the code would leave if it had
@@ -358,6 +358,10 @@ namespace IronRuby.Tests {
             var inFinally = new ResumeMark();
             var inArgument = new ResumeMark();
             var ok = new ResumeMark();
+            var inFault = new ResumeMark();
+            var sibling1 = new ResumeMark();
+            var sibling2 = new ResumeMark();
+            var nested = new ResumeMark();
             var dispatch = new ResumeDispatch();
             var lambda = Ast.Lambda<Action>(Ast.Block(
                 dispatch,
@@ -366,13 +370,75 @@ namespace IronRuby.Tests {
                     Ast.Block(inFinally, TraceOf(1)),
                     Ast.Catch(typeof(Exception), Ast.Block(inCatch, TraceOf(2)))
                 ),
-                TraceOf(Ast.Call(typeof(String).GetMethod("Concat", new[] { typeof(object), typeof(object) }), Ast.Constant(3, typeof(object)), Ast.Block(inArgument, Ast.Constant(4, typeof(object)))))
+                TraceOf(Ast.Call(typeof(String).GetMethod("Concat", new[] { typeof(object), typeof(object) }), Ast.Constant(3, typeof(object)), Ast.Block(inArgument, Ast.Constant(4, typeof(object))))),
+                // a catch of every exception that ends in a rethrow, which the light compiler runs as a fault
+                Ast.TryCatch(TraceOf(5), Ast.Catch(typeof(Exception), Ast.Block(inFault, TraceOf(6), Ast.Rethrow()))),
+                // two try regions with finally blocks one after the other: a jump may enter the second from the top, not from
+                // inside the first; nor leave a region for a point outside it
+                Ast.TryFinally(Ast.Block(sibling1, TraceOf(7), Ast.TryFinally(Ast.Block(nested, TraceOf(8)), TraceOf(9))), TraceOf(10)),
+                Ast.TryFinally(Ast.Block(sibling2, TraceOf(11)), TraceOf(12))
             ));
             lambda.LightCompile(Int32.MaxValue);
             Assert(ok.Target.Refusal == null && ok.Target.CanJumpFrom(dispatch.Source));
             Assert(inCatch.Target.Refusal == "in a catch handler" && !inCatch.Target.CanJumpFrom(dispatch.Source));
             Assert(inFinally.Target.Refusal == "in a finally block" && !inFinally.Target.CanJumpFrom(dispatch.Source));
             Assert(inArgument.Target.Refusal == null && !inArgument.Target.CanJumpFrom(dispatch.Source));
+            Assert(inFault.Target.Refusal == "in a fault handler" && !inFault.Target.CanJumpFrom(dispatch.Source));
+            Assert(sibling2.Target.CanJumpFrom(dispatch.Source) && !sibling2.Target.CanJumpFrom(sibling1.Target));
+            Assert(nested.Target.CanJumpFrom(sibling1.Target) && !ok.Target.CanJumpFrom(sibling1.Target) && !sibling2.Target.CanJumpFrom(nested.Target));
+        }
+
+        public static void ResumeEntryHook() {
+            Trace("entry");
+            if (_entryThrows) {
+                throw new InvalidOperationException();
+            }
+        }
+
+        [ThreadStatic]
+        private static bool _entryThrows;
+
+        /// <summary>
+        /// Entry code that throws on the way in meets what it would have met had it run in its place: the handler around it,
+        /// the finally block of the region it is in, and not the finally block of a region further on that it never entered.
+        /// </summary>
+        [Options(NoRuntime = true)]
+        public void Resume_EntryCodeThrows1() {
+            var m = new ResumeMark();
+            var e1 = new EntryMark();
+            var e2 = new EntryMark();
+            var lambda = Ast.Lambda<Action>(Ast.Block(
+                new ResumeDispatch(),
+                TraceOf(0),
+                Ast.TryCatch(
+                    Ast.TryFinally(
+                        Ast.Block(
+                            e1, Ast.Call(typeof(Tests).GetMethod("ResumeEntryHook")), e2,
+                            Ast.TryFinally(Ast.Block(TraceOf(1), m, TraceOf(2)), TraceOf("inner finally"))
+                        ),
+                        TraceOf("outer finally")
+                    ),
+                    Ast.Catch(typeof(InvalidOperationException), TraceOf("caught"))
+                ),
+                TraceOf(3)
+            ));
+            var compiled = lambda.LightCompile(Int32.MaxValue);
+            _trace.Clear();
+            compiled();
+            Assert(_trace.ToArray().ValueEquals(new object[] { 0, "entry", 1, 2, "inner finally", "outer finally", 3 }));
+            var light = (LightLambda)compiled.Target;
+            foreach (bool throws in new[] { false, true }) {
+                _trace.Clear();
+                _entryThrows = throws;
+                try {
+                    light.Interpret(new ResumeRequest { Target = m, EntryCode = EntryCode(e1, e2) });
+                } finally {
+                    _entryThrows = false;
+                }
+                Assert(_trace.ToArray().ValueEquals(throws
+                    ? new object[] { "entry", "outer finally", "caught", 3 }
+                    : new object[] { "entry", 2, "inner finally", "outer finally", 3 }), String.Join(", ", _trace));
+            }
         }
     }
 }

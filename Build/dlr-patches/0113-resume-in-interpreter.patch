@@ -1,7 +1,7 @@
 diff --git a/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs b/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs
 --- a/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs
 +++ b/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs
-@@ -30,6 +30,33 @@ namespace Microsoft.Scripting.Interpreter {
+@@ -30,6 +30,35 @@ namespace Microsoft.Scripting.Interpreter {
  
          public readonly StrongBox<object>[] Closure;
  
@@ -20,16 +20,18 @@ diff --git a/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs b/src/co
 +        /// </summary>
 +        public int GotoResume(ResumeTarget source, ResumeTarget target, int[] entryCode) {
 +            var plan = target.GetPlan(Interpreter, source, entryCode);
-+            foreach (int continuation in plan.Continuations) {
-+                PushContinuation(continuation);
-+            }
-+            foreach (var instruction in plan.Run) {
-+                if (instruction.Run(this) != 1) {
++            int from = InstructionIndex;
++            var run = plan.Run;
++            for (int i = 0; i < run.Length; i++) {
++                // where an exception the instruction throws is handled, as when it runs in its place
++                InstructionIndex = plan.Indexes[i];
++                if (run[i].Run(this) != 1) {
 +                    throw new InvalidOperationException("resume: the entry code of a region on the way jumps");
 +                }
 +            }
++            InstructionIndex = from;
 +            SetStackDepth(target.StackDepth);
-+            return target.Index - InstructionIndex;
++            return target.Index - from;
 +        }
 +
          public int StackIndex;
@@ -38,29 +40,81 @@ diff --git a/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs b/src/co
 diff --git a/src/core/Microsoft.Dynamic/Interpreter/LightCompiler.cs b/src/core/Microsoft.Dynamic/Interpreter/LightCompiler.cs
 --- a/src/core/Microsoft.Dynamic/Interpreter/LightCompiler.cs
 +++ b/src/core/Microsoft.Dynamic/Interpreter/LightCompiler.cs
-@@ -206,6 +206,22 @@ namespace Microsoft.Scripting.Interpreter {
+@@ -159,6 +159,12 @@ namespace Microsoft.Scripting.Interpreter {
+ 
+         private readonly Stack<ParameterExpression> _exceptionForRethrowStack = new();
+ 
++        // For MarkResumeTarget: the EnterTryFinally instructions of the try bodies being compiled, outermost first, and what
++        // kind of handler or finally block is being compiled, innermost last (a fault emulated by a catch is compiled in the
++        // try's label scope, so the label scopes do not say).
++        private readonly List<int> _openTryFinallies = new();
++        private readonly List<string> _openHandlers = new();
++
+         // Set to true to force compiliation of this lambda.
+         // This disables the interpreter for this lambda. We still need to
+         // walk it, however, to resolve variables closed over from the parent
+@@ -206,6 +212,15 @@ namespace Microsoft.Scripting.Interpreter {
  
          public InstructionList Instructions { get; }
  
 +        /// <summary>
 +        /// Marks the current point of the instructions as one a frame may carry on at without having run the instructions
-+        /// before it (see ResumeTarget): a point inside a catch handler, a finally block or a filter is marked refused.
++        /// before it (see ResumeTarget): a point inside a catch or fault handler or a finally block is marked refused.
 +        /// </summary>
 +        public ResumeTarget MarkResumeTarget() {
-+            string refusal = null;
-+            for (var scope = _labelBlock; scope is not null && refusal is null; scope = scope.Parent) {
-+                switch (scope.Kind) {
-+                    case LabelScopeKind.Catch: refusal = "in a catch handler"; break;
-+                    case LabelScopeKind.Finally: refusal = "in a finally block"; break;
-+                    case LabelScopeKind.Filter: refusal = "in a filter"; break;
-+                }
-+            }
-+            return new ResumeTarget(Instructions.Count, Instructions.CurrentStackDepth, Instructions.CurrentContinuationsDepth, refusal);
++            return new ResumeTarget(Instructions.Count, Instructions.CurrentStackDepth, Instructions.CurrentContinuationsDepth,
++                _openTryFinallies.ToArray(), _openHandlers.Count > 0 ? _openHandlers[_openHandlers.Count - 1] : null);
 +        }
 +
          public LocalVariables Locals => _locals;
  
          internal static Expression Unbox(Expression strongBoxExpression) {
+@@ -1282,11 +1297,15 @@ namespace Microsoft.Scripting.Interpreter {
+             BranchLabel startOfFinally = null;
+             if (node.Finally is not null) {
+                 startOfFinally = Instructions.MakeLabel();
++                _openTryFinallies.Add(Instructions.Count);
+                 Instructions.EmitEnterTryFinally(startOfFinally);
+             }
+ 
+             PushLabelBlock(LabelScopeKind.Try);
+             Compile(node.Body);
++            if (startOfFinally is not null) {
++                _openTryFinallies.RemoveAt(_openTryFinallies.Count - 1);
++            }
+ 
+             bool hasValue = node.Body.Type != typeof(void);
+             int tryEnd = Instructions.Count;
+@@ -1312,7 +1331,9 @@ namespace Microsoft.Scripting.Interpreter {
+                             int handlerLabel = Instructions.MarkRuntimeLabel();
+                             int handlerStart = Instructions.Count;
+ 
++                            _openHandlers.Add("in a fault handler");
+                             CompileAsVoidRemoveRethrow(handler.Body);
++                            _openHandlers.RemoveAt(_openHandlers.Count - 1);
+                             Instructions.EmitLeaveFault(hasValue);
+                             Instructions.MarkLabel(end);
+ 
+@@ -1349,7 +1370,9 @@ namespace Microsoft.Scripting.Interpreter {
+                     int handlerStart = Instructions.Count;
+ 
+                     CompileSetVariable(parameter, true);
++                    _openHandlers.Add("in a catch handler");
+                     Compile(handler.Body);
++                    _openHandlers.RemoveAt(_openHandlers.Count - 1);
+ 
+                     _exceptionForRethrowStack.Pop();
+ 
+@@ -1374,7 +1397,9 @@ namespace Microsoft.Scripting.Interpreter {
+ 
+                 Instructions.MarkLabel(startOfFinally);
+                 Instructions.EmitEnterFinally();
++                _openHandlers.Add("in a finally block");
+                 CompileAsVoid(node.Finally);
++                _openHandlers.RemoveAt(_openHandlers.Count - 1);
+                 Instructions.EmitLeaveFinally();
+ 
+                 PopLabelBlock(LabelScopeKind.Finally);
 diff --git a/src/core/Microsoft.Dynamic/Interpreter/LightLambda.cs b/src/core/Microsoft.Dynamic/Interpreter/LightLambda.cs
 --- a/src/core/Microsoft.Dynamic/Interpreter/LightLambda.cs
 +++ b/src/core/Microsoft.Dynamic/Interpreter/LightLambda.cs
@@ -107,7 +161,7 @@ diff --git a/src/core/Microsoft.Dynamic/Interpreter/ResumeTarget.cs b/src/core/M
 new file mode 100644
 --- /dev/null
 +++ b/src/core/Microsoft.Dynamic/Interpreter/ResumeTarget.cs
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,156 @@
 +// Licensed to the .NET Foundation under one or more agreements.
 +// The .NET Foundation licenses this file to you under the Apache 2.0 License.
 +// See the LICENSE file in the project root for more information.
@@ -132,18 +186,24 @@ new file mode 100644
 +    /// are initialized by its InitializeLocal instructions, which the jump runs too (the slot of a variable is shared with the
 +    /// variables of blocks that do not overlap it, so it may hold another's value). Code of the language that a region runs
 +    /// when it is entered - state it sets up for its handlers, say - is named by the language (the entry ranges of
-+    /// GotoResume) and is run on the way as well. A point inside a catch handler, a finally block or a filter cannot be
-+    /// jumped to (<see cref="Refusal"/>): the handler would run without the exception it handles, a finally block without
-+    /// the jump or exception it is finishing.
++    /// GotoResume) and is run on the way as well. All of it runs in instruction order, each instruction at its own index, so
++    /// that an exception the entry code throws meets the handlers and finally blocks of the regions entered so far. A point
++    /// inside a catch or fault handler or a finally block cannot be jumped to (<see cref="Refusal"/>): the handler would run
++    /// without the exception it handles, a finally block without the jump or exception it is finishing. Nor can a jump leave
++    /// a try region with a finally block (<see cref="CanJumpFrom"/>).
 +    /// </remarks>
 +    public sealed class ResumeTarget {
++        // the EnterTryFinally instructions of the try bodies the point is in, outermost first
++        private readonly int[] _tryFinallies;
++
 +        // the plan of the last jump to here: the same source and entry code each time in practice (one dispatch per lambda)
 +        private Plan _plan;
 +
-+        internal ResumeTarget(int index, int stackDepth, int continuationDepth, string refusal) {
++        internal ResumeTarget(int index, int stackDepth, int continuationDepth, int[] tryFinallies, string refusal) {
 +            Index = index;
 +            StackDepth = stackDepth;
 +            ContinuationDepth = continuationDepth;
++            _tryFinallies = tryFinallies;
 +            Refusal = refusal;
 +        }
 +
@@ -156,26 +216,50 @@ new file mode 100644
 +        /// <summary>How many finally blocks are pending at the point (try regions with a finally block it is in).</summary>
 +        public int ContinuationDepth { get; }
 +
-+        /// <summary>Why a jump cannot enter the point, or null if it can.</summary>
++        /// <summary>Why a jump cannot enter the point (it is in a catch or fault handler or a finally block), or null if it can.</summary>
 +        public string Refusal { get; }
 +
 +        /// <summary>
-+        /// Whether a frame at <paramref name="source"/> can jump here: the point is not refused, it is further on, and the
-+        /// evaluation stack is as deep at both.
++        /// Whether a frame at <paramref name="source"/> can jump here: neither point is refused, this one is further on, the
++        /// evaluation stack is as deep at both, and every try region with a finally block that holds the source holds this
++        /// point too (a jump can enter such regions, not leave them).
 +        /// </summary>
 +        public bool CanJumpFrom(ResumeTarget source) {
-+            return Refusal is null && source is not null && source.Refusal is null && source.Index < Index && source.StackDepth == StackDepth &&
-+                source.ContinuationDepth <= ContinuationDepth;
++            if (Refusal is not null || source is null || source.Refusal is not null || source.Index >= Index || source.StackDepth != StackDepth ||
++                source._tryFinallies.Length > _tryFinallies.Length) {
++                return false;
++            }
++            for (int i = 0; i < source._tryFinallies.Length; i++) {
++                if (source._tryFinallies[i] != _tryFinallies[i]) {
++                    return false;
++                }
++            }
++            return true;
 +        }
 +
 +        internal Plan GetPlan(Interpreter interpreter, ResumeTarget source, int[] entryCode) {
 +            var plan = Volatile.Read(ref _plan);
-+            if (plan is not null && plan.Interpreter == interpreter && plan.Source == source && plan.EntryCode == entryCode) {
++            if (plan is not null && plan.Interpreter == interpreter && plan.Source == source && SameRanges(plan.EntryCode, entryCode)) {
 +                return plan;
 +            }
 +            plan = new Plan(interpreter, source, this, entryCode);
 +            Volatile.Write(ref _plan, plan);
 +            return plan;
++        }
++
++        private static bool SameRanges(int[] a, int[] b) {
++            if (a is null || b is null) {
++                return a == b;
++            }
++            if (a.Length != b.Length) {
++                return false;
++            }
++            for (int i = 0; i < a.Length; i++) {
++                if (a[i] != b[i]) {
++                    return false;
++                }
++            }
++            return true;
 +        }
 +
 +        public override string ToString() {
@@ -184,15 +268,17 @@ new file mode 100644
 +
 +        /// <summary>
 +        /// What a jump from one point to this one does on the way, worked out once from the instructions between them: the
-+        /// continuations to push and the instructions to run (block variable initializers and the language's entry code), in
-+        /// instruction order.
++        /// instructions to run, in instruction order, with their indexes - the EnterTryFinally of each try region it enters,
++        /// the variable initializers of the blocks on the way, the language's entry code. Run in order, so that what the entry
++        /// code of a region throws finds the handlers and finally blocks of the regions entered so far, as it would have.
 +        /// </summary>
 +        internal sealed class Plan {
 +            internal readonly Interpreter Interpreter;
 +            internal readonly ResumeTarget Source;
++            // a copy: the caller's array may be changed after the plan is made
 +            internal readonly int[] EntryCode;
-+            internal readonly int[] Continuations;
 +            internal readonly Instruction[] Run;
++            internal readonly int[] Indexes;
 +
 +            internal Plan(Interpreter interpreter, ResumeTarget source, ResumeTarget target, int[] entryCode) {
 +                if (!target.CanJumpFrom(source)) {
@@ -200,36 +286,34 @@ new file mode 100644
 +                }
 +                Interpreter = interpreter;
 +                Source = source;
-+                EntryCode = entryCode;
++                EntryCode = (int[])entryCode?.Clone();
 +
 +                var instructions = interpreter.Instructions.Instructions;
-+                var labels = interpreter._labels;
-+                var continuations = new List<int>();
 +                var run = new List<Instruction>();
++                var indexes = new List<int>();
++                int entered = source._tryFinallies.Length;
 +                int range = 0;
 +                for (int i = source.Index; i < target.Index; i++) {
 +                    var instruction = instructions[i];
-+                    // the language's entry code: ranges [start, end) in order, which are not in a nested lambda's instructions
++                    // the language's entry code: ranges [start, end) in order
 +                    while (entryCode is not null && range + 1 < entryCode.Length && entryCode[range + 1] <= i) {
 +                        range += 2;
 +                    }
-+                    if (entryCode is not null && range + 1 < entryCode.Length && entryCode[range] <= i && i < entryCode[range + 1]) {
-+                        run.Add(instruction);
-+                    } else if (instruction is EnterTryFinallyInstruction enter) {
-+                        // a try region the point is in (its finally block is further on; it is not in a handler, or it would be
-+                        // refused) is entered; one passed by on the way has its finally block before the point
-+                        if (labels[enter._labelIndex].Index > target.Index) {
-+                            continuations.Add(enter._labelIndex);
-+                        }
-+                    } else if (instruction is InitializeLocalInstruction) {
-+                        run.Add(instruction);
++                    bool entry = entryCode is not null && range + 1 < entryCode.Length && entryCode[range] <= i && i < entryCode[range + 1];
++                    if (entered < target._tryFinallies.Length && i == target._tryFinallies[entered]) {
++                        // a try region with a finally block that holds the point
++                        entered++;
++                    } else if (!entry && !(instruction is InitializeLocalInstruction)) {
++                        continue;
 +                    }
++                    run.Add(instruction);
++                    indexes.Add(i);
 +                }
-+                if (source.ContinuationDepth + continuations.Count != target.ContinuationDepth) {
-+                    throw new InvalidOperationException($"cannot jump from {source} to {target}: {continuations.Count} try regions entered on the way");
++                if (entered != target._tryFinallies.Length || source.ContinuationDepth + entered - source._tryFinallies.Length != target.ContinuationDepth) {
++                    throw new InvalidOperationException($"cannot jump from {source} to {target}: the try regions on the way do not add up");
 +                }
-+                Continuations = continuations.ToArray();
 +                Run = run.ToArray();
++                Indexes = indexes.ToArray();
 +            }
 +        }
 +    }
