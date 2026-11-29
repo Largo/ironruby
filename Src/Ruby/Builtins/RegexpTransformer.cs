@@ -870,6 +870,7 @@ namespace IronRuby.Builtins {
                     }
 
                     case '{': {
+                        CheckRepeatRange();
                         bool isExactCount;
                         string inner = lastWasQuantifier ? _lastQuantifierKind : null;
                         int start = _index;
@@ -1081,6 +1082,56 @@ namespace IronRuby.Builtins {
         /// without consuming it. <paramref name="max"/> is -1 when unbounded;
         /// <paramref name="end"/> is the index just past the '}'.
         /// </summary>
+        // Onigmo's ONIG_MAX_REPEAT_NUM
+        private const int MaxRepeatCount = 100000;
+
+        /// <summary>
+        /// Onigmo's fetch_range_quantifier reads the numbers after a '{' before it knows whether they make an interval:
+        /// either one past ONIG_MAX_REPEAT_NUM is "too big number for repeat range" even where the rest would leave the
+        /// braces as text (a{100001,), and an interval whose upper bound is below its lower one is "upper is smaller
+        /// than lower in repeat range". Anything else that is no interval is text, as before.
+        /// </summary>
+        private void CheckRepeatRange() {
+            int i = _index;
+            bool hasLow;
+            int low = ScanRepeatCount(ref i, out hasLow);
+            if (i >= _rubyPattern.Length) {
+                return;
+            }
+            int up;
+            if (_rubyPattern[i] == ',') {
+                i++;
+                bool hasUp;
+                up = ScanRepeatCount(ref i, out hasUp);
+                if (!hasUp) {
+                    if (!hasLow) {
+                        return;
+                    }
+                    up = -1;
+                }
+            } else if (hasLow) {
+                up = low;
+            } else {
+                return;
+            }
+            if (i < _rubyPattern.Length && _rubyPattern[i] == '}' && up >= 0 && low > up) {
+                throw MakeError("upper is smaller than lower in repeat range");
+            }
+        }
+
+        private int ScanRepeatCount(ref int i, out bool hasDigits) {
+            int value = 0;
+            hasDigits = false;
+            while (i < _rubyPattern.Length && Tokenizer.IsDecimalDigit(_rubyPattern[i])) {
+                hasDigits = true;
+                value = value * 10 + (_rubyPattern[i++] - '0');
+                if (value > MaxRepeatCount) {
+                    throw MakeError("too big number for repeat range");
+                }
+            }
+            return value;
+        }
+
         private bool TryReadInterval(out int min, out int max, out int end) {
             min = max = end = -1;
             int i = _index;

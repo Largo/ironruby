@@ -11104,5 +11104,37 @@ p((""K"".dup.force_encoding(""UTF-16LE"").to_sym rescue $!))
 :""\x4B""
 ");
         }
+
+        /// <summary>
+        /// The numbers of an interval are read as Onigmo's fetch_range_quantifier reads them, before it knows they make one: past
+        /// 100000 is "too big number for repeat range" (a{100001, too), and an upper bound below the lower "upper is smaller than
+        /// lower in repeat range" (CRuby's TestRegexp#test_parse_curly_brace and #test_too_big_number_for_repeat_range).
+        /// </summary>
+        public void Regexp_RepeatRangeLimits1() {
+            TestOutput(@"
+[""a{3,2}"", ""a{100000}"", ""a{100001}"", ""a{,100001}"", ""a{99999999999999}"", ""a{1,100000}"", ""a{2,}"", ""a{100001,"", ""a{2,3}"", ""a{3,3}"", ""x{,}"", ""x{}"", ""a{1,2,3}"", ""[a{100001}]"", ""a\\{100001}""].each do |s|
+  r = Regexp.new(s)
+  puts ""ok #{s} #{r.match?(""aaa"")}""
+rescue RegexpError => e
+  puts e.message
+end
+", @"
+upper is smaller than lower in repeat range: /a{3,2}/
+ok a{100000} false
+too big number for repeat range: /a{100001}/
+too big number for repeat range: /a{,100001}/
+too big number for repeat range: /a{99999999999999}/
+ok a{1,100000} true
+ok a{2,} true
+too big number for repeat range: /a{100001,/
+ok a{2,3} true
+ok a{3,3} true
+ok x{,} false
+ok x{} false
+ok a{1,2,3} false
+ok [a{100001}] true
+ok a\{100001} false
+");
+        }
     }
 }
