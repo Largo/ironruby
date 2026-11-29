@@ -1543,6 +1543,7 @@ namespace IronRuby.Runtime.Jit {
         private MSA.Expression/*!*/ EmitArrayLiteral(ArrayConstructor/*!*/ node, out JT type) {
             var items = node.Arguments.Expressions;
             if (items.Length > MaxArrayLiteral) { throw Bail("array literal of " + items.Length); }
+            if (HasSplattedItem(node)) { return EmitSplattingArrayLiteral(node, out type); }
             var values = new List<MSA.Expression>(items.Length);
             foreach (var item in items) {
                 JT t;
@@ -1551,6 +1552,42 @@ namespace IronRuby.Runtime.Jit {
             }
             type = JT.Obj;
             return IronRuby.Compiler.Methods.MakeArrayOpCall(values);
+        }
+
+        // IR_JIT_SPLAT_LITERAL=0 turns EmitSplattingArrayLiteral off
+        internal static readonly bool SplatLiterals = Environment.GetEnvironmentVariable("IR_JIT_SPLAT_LITERAL") != "0";
+
+        /// <summary>An Array literal with a `*x' among its items, which EmitSplattingArrayLiteral takes.</summary>
+        internal static bool HasSplattedItem(ArrayConstructor/*!*/ node) {
+            foreach (var item in node.Arguments.Expressions) {
+                if (item is SplattedArgument) { return true; }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// `[*a, x]', `[constant, *requireds, rest, *posts]' (prism's child_nodes), `[:mlhs, *inner]': the items left to right
+        /// into a new Array (JitRuntime.NewArrayOfCapacity, ArrayAppend), a splatted item's elements appended where it stands
+        /// (JitRuntime.SplatAppend). An Array of any class gives its elements as it is: CRuby's splat calls no to_a for a
+        /// T_ARRAY (rb_check_to_array). Anything else - nil, whose to_a may have been redefined, and any object, whose to_a is
+        /// Ruby code - deopts, while the new Array is still nobody's. Keyword splats (`**h') are not Array items here.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitSplattingArrayLiteral(ArrayConstructor/*!*/ node, out JT type) {
+            if (!SplatLiterals) { throw Bail("array literal with a splat"); }
+            var items = node.Arguments.Expressions;
+            var list = Ast.Variable(typeof(RubyArray), "#list");
+            var parts = new List<MSA.Expression> { Ast.Assign(list, Ast.Call(JitRuntime.M("NewArrayOfCapacity"), Ast.Constant(items.Length))) };
+            foreach (var item in items) {
+                var splat = item as SplattedArgument;
+                JT t;
+                var value = Emit((splat != null) ? splat.Argument : item, out t);
+                if (t == JT.None || t == JT.Never) { throw Bail("array literal item that jumps away"); }
+                parts.Add(Ast.Call(JitRuntime.M((splat != null) ? "SplatAppend" : "ArrayAppend"), list, Coerce(value, t, JT.Obj)));
+            }
+            _canDeopt = true;
+            parts.Add(list);
+            type = JT.Obj;
+            return Ast.Block(typeof(object), new[] { list }, parts);
         }
 
         /// <summary>
@@ -4532,6 +4569,12 @@ namespace IronRuby.Runtime.Jit {
                 var items = arrayLiteral.Arguments.Expressions;
                 if (items.Length > JitCompiler.MaxArrayLiteral) { return No(node); }
                 foreach (var item in items) {
+                    // `[*a, x]' (JitCompiler.EmitSplattingArrayLiteral): the splatted value is any object
+                    var splat = item as SplattedArgument;
+                    if (splat != null && JitCompiler.SplatLiterals) {
+                        if (!Walk(splat.Argument)) { return false; }
+                        continue;
+                    }
                     if (!Walk(item)) { return false; }
                 }
                 return true;
