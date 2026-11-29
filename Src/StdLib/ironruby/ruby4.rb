@@ -1485,7 +1485,7 @@ class Array
   # A Float initial value is MRI 4.0's init_is_float: see __float_init_sum__. Without a block
   # NumericSum does that too, for Integers and Floats.
   def sum(init = 0, &block)
-    return __array_sum__(init, &block) if block
+    return __int_block_sum__(init, &block) if block
     result = __numeric_sum__(init)
     return result unless result.nil?
     return __float_init_sum__(init, __ary_at__(0), 1) if ::Float === init
@@ -1497,11 +1497,24 @@ class Array
   # Array#sum with a block (see there). A method of its own so that #sum without one stays
   # the small method it was: with this body in it, that call was 5% slower.
   def __array_sum__(init, &block)
-    acc = init
-    i = 0
-    while i < __ary_size__
-      x = yield(__ary_at__(i))
-      i = i.succ
+    return init unless 0 < __ary_size__
+    __array_sum_from__(init, yield(__ary_at__(0)), 1, &block)
+  end
+
+  # The rest of Array#sum with a block from x, the value the block gave for the element before index i, onto acc: the
+  # Integer fold, the exact one with Rationals, the compensated one from the first Float, and __sum_rest__ for anything
+  # else. __int_block_sum__ (C#, ArrayOps.IntBlockSum) folds the Integers before it and hands over here at the first value
+  # it does not take (perf/sumblock).
+  def __array_sum_from__(acc, x, i, &block)
+    first = true
+    while true
+      if first
+        first = false
+      else
+        return acc unless i < __ary_size__
+        x = yield(__ary_at__(i))
+        i = i.succ
+      end
       if ::Integer === x && ::Integer === acc
         acc = acc + x
         next
@@ -1543,8 +1556,8 @@ class Array
         end
       end
     end
-    acc
   end
+  private :__array_sum_from__
   private :__array_sum__
 
   # Array#sum from a Float initial value, with or without a block: MRI 4.0's init_is_float in

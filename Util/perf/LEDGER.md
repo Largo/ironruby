@@ -2057,6 +2057,29 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/sumblock (round thirty-seven, 2026-11-29) - Array#sum with a block folds its Integers in C# (from app-shapes'
+  `rules`)** - time, not gated. A pass over `Util/bench/app-shapes.rb` against CRuby (three rounds) put `rules` at 1.58,
+  a shape no round had looked at; its parts, one by one: `score`'s `passed(app).sum { |k| WEIGHTS.fetch(k, 0) }` was 3 times
+  CRuby, and `Array#sum` with a block over four Integers 780-823 ns against 186-188 (4.2), where `inject` and `each` over the
+  same Array are at CRuby's time. The prelude's #sum named its block and handed it to `__array_sum__`, a `while` calling
+  `yield` with `::Integer === x && ::Integer === acc` and `__ary_size__`/`__ary_at__` per element (the named block about 50 ns
+  a call, the checks and helpers about 180). Now #sum's block path is `__int_block_sum__` (C#, `ArrayOps.IntBlockSum`,
+  `[BlockNotKept]`): the block called per element as #each calls it, and what it gives folded in a long (a BigInteger past it)
+  while that and the sum are Integers and Integer#+ is the built-in one; at the first other value it hands the sum so far,
+  that value and the next index to the prelude's `__array_sum_from__`, which is `__array_sum__`'s loop body unchanged (the
+  exact sum with Rationals, the compensated one from the first Float, `__sum_rest__`). `IR_INT_BLOCK_SUM=0` is the old fold.
+  `ab.rb -r 6`, ns, CRuby / off / on: `[1, 2, 3, 4].sum { |x| x }` 186 / 823 / 293, over Symbols with `Hash#fetch` 286 / 893 /
+  356, `sum` without a block and `each` level; `score` 1913 -> 1303; app-shapes `rules` 467 -> 340 us (CRuby 293, spread
+  59%), `query_aggregate` 250 -> 226 (CRuby 253). Census: one method more (`__array_sum_from__`, light, as
+  `__array_sum__`), none changed. Checked: `Util/array-sum-matrix.rb` (new: Integers, Bignum overflow both ways, Floats with
+  compensation, NaN and Infinity, Rationals, Complex, Strings and Arrays with an initial value, a Float one, empty, break,
+  next, nil and a Symbol (TypeError), a raise, the Array grown and shrunk by the block, a subclass) CRuby's output with the
+  switch on and off, with and without the JIT; hot-shapes, block-pass, parked-iterator and literal-block-light in the six
+  modes and the switch off: PASS, 30 same. An older difference, left to perf/crubydiff: CRuby's Array#sum and Enumerable#sum
+  add Integers without calling a redefined Integer#+ (`[1, 1000, 5]` 1006 where IronRuby says 12, with or without this); the
+  matrix prints that row only with REDEF=1, the same with the switch on and off.
+  ruby/spec core/array and core/enumerable: 3434 examples, the same one error as master (Array.try_convert); IronRuby.Tests
+  PASSED.
 - **perf/ivars (round thirty-seven, 2026-11-29, design only) - instance variables in the object (gap 25)** - no runtime
   change. `Docs/embedded-ivars.md` and the harness `IronRuby.Tests /ivarcost` (`Src/IronRuby.Tests/Perf/IvarCostHarness.cs`).
   Today an object's variables are three allocations - the `RubyObject` (32 bytes), its `RubyInstanceData` (40) and the
