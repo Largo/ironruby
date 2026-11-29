@@ -303,7 +303,7 @@ new file mode 100644
 +                    if (entered < target._tryFinallies.Length && i == target._tryFinallies[entered]) {
 +                        // a try region with a finally block that holds the point
 +                        entered++;
-+                    } else if (!entry && !(instruction is InitializeLocalInstruction)) {
++                    } else if (!entry && instruction is not InitializeLocalInstruction) {
 +                        continue;
 +                    }
 +                    run.Add(instruction);
