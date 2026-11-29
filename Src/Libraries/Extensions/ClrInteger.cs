@@ -148,7 +148,7 @@ namespace IronRuby.Builtins {
             }
 
             if (leftShift >= MaxLeftShift) {
-                throw RubyExceptions.CreateRangeError("shift width too big");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("shift width too big"));
             }
 
             // At most two Int32.MaxValue steps below that bound.
@@ -352,7 +352,7 @@ namespace IronRuby.Builtins {
                 return ScriptingRuntimeHelpers.Int32ToObject(Bit(value, position));
             }
             if (!slow.Context.GetClassOf(self).ResolveMethod("__ir_int_aref1__", VisibilityContext.AllVisible).Found) {
-                throw RubyExceptions.CreateTypeConversionError(slow.Context.GetClassName(index), "Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeConversionError(slow.Context.GetClassName(index), "Integer"));
             }
             var site = slow.GetCallSite("__ir_int_aref1__", 1);
             return site.Target(site, self, index);
@@ -365,7 +365,7 @@ namespace IronRuby.Builtins {
 
         private static object/*!*/ BitsSlow(CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ slow, object/*!*/ self, object offset, object size) {
             if (!slow.Context.GetClassOf(self).ResolveMethod("__ir_int_aref2__", VisibilityContext.AllVisible).Found) {
-                throw RubyExceptions.CreateTypeConversionError(slow.Context.GetClassName(offset is int ? size : offset), "Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeConversionError(slow.Context.GetClassName(offset is int ? size : offset), "Integer"));
             }
             var site = slow.GetCallSite("__ir_int_aref2__", 2);
             return site.Target(site, self, offset, size);
@@ -759,6 +759,10 @@ namespace IronRuby.Builtins {
         /// </remarks>
         [RubyMethod("/"), RubyMethod("div")]
         public static object/*!*/ Divide(int self, int other) {
+            if (other == 0) {
+                // thrown here rather than by the CLR's division, as one nothing can have kept (perf/unkept)
+                throw RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
+            }
             if (self == Int32.MinValue && other == -1) {
                 return MinusMinValue();
             }
@@ -839,7 +843,7 @@ namespace IronRuby.Builtins {
                 throw new FloatDomainError(other > 0 ? "Infinity" : "-Infinity");
             }
             if (other == 0.0) {
-                throw new DivideByZeroException("divided by 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
             }
             // other = mantissa * 2**exponent, the mantissa an integer of at most 53 bits
             long bits = BitConverter.DoubleToInt64Bits(other);
@@ -880,6 +884,9 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("%"), RubyMethod("modulo")]
         public static int Modulo(int self, int other) {
+            if (other == 0) {
+                throw RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
+            }
             return MathUtils.FloorRemainder(self, other);
         }
 
@@ -888,7 +895,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("%"), RubyMethod("modulo")]
         public static double Modulo(int self, double other) {
             if (other == 0.0) {
-                throw new DivideByZeroException("divided by 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
             }
             return ClrFloat.Modulo((double)self, other);
         }

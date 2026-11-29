@@ -161,7 +161,7 @@ namespace IronRuby.StandardLibrary.Threading {
 
         [RubyMethod("marshal_dump")]
         public static object MarshalDump(RubyContext/*!*/ context, RubyConditionVariable/*!*/ self) {
-            throw RubyExceptions.CreateTypeError("can't dump {0}", context.GetClassDisplayName(self));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't dump {0}", context.GetClassDisplayName(self)));
         }
     }
 }

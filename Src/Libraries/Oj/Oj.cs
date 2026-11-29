@@ -123,7 +123,7 @@ namespace IronRuby.StandardLibrary.Oj {
                     return str;
                 }
             }
-            throw RubyExceptions.CreateTypeError("no implicit conversion of {0} into String", TypeName(context, obj));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of {0} into String", TypeName(context, obj)));
         }
 
         internal static int ToInt(RubyContext/*!*/ context, object obj) {
@@ -135,12 +135,12 @@ namespace IronRuby.StandardLibrary.Oj {
                 if (big >= Int32.MinValue && big <= Int32.MaxValue) {
                     return (int)big;
                 }
-                throw RubyExceptions.CreateRangeError("integer {0} too big to convert to 'int'", big);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("integer {0} too big to convert to 'int'", big));
             }
             if (obj is double) {
                 return (int)(double)obj;
             }
-            throw RubyExceptions.CreateTypeError("no implicit conversion of {0} into Integer", TypeName(context, obj));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of {0} into Integer", TypeName(context, obj)));
         }
 
         internal static double ToDouble(RubyContext/*!*/ context, object obj) {
@@ -157,7 +157,7 @@ namespace IronRuby.StandardLibrary.Oj {
             if (f is double) {
                 return (double)f;
             }
-            throw RubyExceptions.CreateTypeError("can't convert {0} into Float", TypeName(context, obj));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} into Float", TypeName(context, obj)));
         }
     }
 
@@ -396,7 +396,7 @@ namespace IronRuby.StandardLibrary.Oj {
         [RubyMethod("load", RubyMethodAttributes.PublicSingleton)]
         public static object Load(RubyContext/*!*/ context, BlockParam block, RubyModule/*!*/ self, params object[]/*!*/ args) {
             if (1 > args.Length) {
-                throw RubyExceptions.CreateArgumentError("Wrong number of arguments to load().");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("Wrong number of arguments to load()."));
             }
             switch (LoadMode(context, args, true)) {
                 case OjMode.Strict:
@@ -416,7 +416,7 @@ namespace IronRuby.StandardLibrary.Oj {
         [RubyMethod("load_file", RubyMethodAttributes.PublicSingleton)]
         public static object LoadFile(RubyContext/*!*/ context, BlockParam block, RubyModule/*!*/ self, params object[]/*!*/ args) {
             if (1 > args.Length) {
-                throw RubyExceptions.CreateArgumentError("Wrong number of arguments to load().");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("Wrong number of arguments to load()."));
             }
             string path = Sites.StringValue(context, args[0]).ToString();
             char mode = LoadMode(context, args, false);
@@ -424,9 +424,9 @@ namespace IronRuby.StandardLibrary.Oj {
             try {
                 content = MutableString.CreateBinary(File.ReadAllBytes(path), RubyEncoding.UTF8);
             } catch (FileNotFoundException) {
-                throw RubyExceptions.CreateENOENT(path);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(path));
             } catch (DirectoryNotFoundException) {
-                throw RubyExceptions.CreateENOENT(path);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(path));
             }
             var newArgs = (object[])args.Clone();
             newArgs[0] = content;
@@ -464,7 +464,7 @@ namespace IronRuby.StandardLibrary.Oj {
         [RubyMethod("strict_load", RubyMethodAttributes.PublicSingleton)]
         public static object StrictLoad(RubyContext/*!*/ context, BlockParam block, RubyModule/*!*/ self, params object[]/*!*/ args) {
             if (1 > args.Length) {
-                throw RubyExceptions.CreateArgumentError("Wrong number of arguments to parse.");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("Wrong number of arguments to parse."));
             }
             return StrictParse(context, block, args);
         }
@@ -472,7 +472,7 @@ namespace IronRuby.StandardLibrary.Oj {
         [RubyMethod("compat_load", RubyMethodAttributes.PublicSingleton)]
         public static object CompatLoad(RubyContext/*!*/ context, RubyModule/*!*/ self, params object[]/*!*/ args) {
             if (1 > args.Length) {
-                throw RubyExceptions.CreateArgumentError("Wrong number of arguments to parse.");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("Wrong number of arguments to parse."));
             }
             return CompatParse(context, args, false);
         }
@@ -511,7 +511,7 @@ namespace IronRuby.StandardLibrary.Oj {
         [RubyMethod("dump", RubyMethodAttributes.PublicSingleton)]
         public static MutableString/*!*/ Dump(RubyContext/*!*/ context, RubyModule/*!*/ self, params object[]/*!*/ args) {
             if (1 > args.Length) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (0 for 1).");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (0 for 1)."));
             }
             Options copts = State(context).Defaults.Clone();
             if (OjMode.Compat == copts.Mode) {
@@ -537,10 +537,10 @@ namespace IronRuby.StandardLibrary.Oj {
                 } else if (ropts == null) {
                     return;
                 } else {
-                    throw RubyExceptions.CreateArgumentError("options must be a hash.");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("options must be a hash."));
                 }
                 if (hash == null) {
-                    throw RubyExceptions.CreateArgumentError("options must be a hash.");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("options must be a hash."));
                 }
             }
             Func<string, object> get = name => {
@@ -597,7 +597,7 @@ namespace IronRuby.StandardLibrary.Oj {
             }
             byte[] bytes = str.ToByteArray();
             if (16 <= bytes.Length) {
-                throw RubyExceptions.CreateArgumentError(String.Format("{0} string is limited to 16 characters.", what));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("{0} string is limited to 16 characters.", what)));
             }
             int nul = Array.IndexOf(bytes, (byte)0);
             if (nul >= 0) {
@@ -609,7 +609,7 @@ namespace IronRuby.StandardLibrary.Oj {
         [RubyMethod("to_json", RubyMethodAttributes.PublicSingleton)]
         public static MutableString/*!*/ ToJson(RubyContext/*!*/ context, RubyModule/*!*/ self, params object[]/*!*/ args) {
             if (1 > args.Length) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (0 for 1).");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (0 for 1)."));
             }
             Options copts = State(context).Defaults.Clone();
             copts.EscapeMode = Esc.JX;
@@ -642,9 +642,9 @@ namespace IronRuby.StandardLibrary.Oj {
             try {
                 File.WriteAllBytes(path, bytes);
             } catch (IOException e) {
-                throw RubyExceptions.CreateIOError(e.Message);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError(e.Message));
             } catch (UnauthorizedAccessException e) {
-                throw RubyExceptions.CreateIOError(e.Message);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError(e.Message));
             }
             return null;
         }
@@ -660,7 +660,7 @@ namespace IronRuby.StandardLibrary.Oj {
             if (Sites.RespondTo(context, stream, "write")) {
                 Sites.Call(context, stream, "write", MutableString.CreateBinary(bytes, RubyEncoding.Binary));
             } else {
-                throw RubyExceptions.CreateArgumentError("to_stream() expected an IO Object.");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("to_stream() expected an IO Object."));
             }
             return null;
         }
@@ -671,7 +671,7 @@ namespace IronRuby.StandardLibrary.Oj {
 
         internal static MutableString/*!*/ MimicGenerateCore(RubyContext/*!*/ context, object[]/*!*/ args, Options/*!*/ copts) {
             if (0 == args.Length) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (0))");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (0))"));
             }
             OjState state = State(context);
             copts.NanDump = Nan.Raise;
@@ -710,7 +710,7 @@ namespace IronRuby.StandardLibrary.Oj {
         public static MutableString/*!*/ PrettyGenerate(RubyContext/*!*/ context, RubyModule/*!*/ self, params object[]/*!*/ args) {
             OjState state = State(context);
             if (0 == args.Length) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (0))");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (0))"));
             }
             Hash h;
             if (1 == args.Length || args[1] == null) {
@@ -718,7 +718,7 @@ namespace IronRuby.StandardLibrary.Oj {
             } else {
                 h = args[1] as Hash;
                 if (h == null) {
-                    throw RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected Hash)", Sites.TypeName(context, args[1])));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected Hash)", Sites.TypeName(context, args[1]))));
                 }
             }
             Action<string, string> def = (name, value) => {
@@ -771,7 +771,7 @@ namespace IronRuby.StandardLibrary.Oj {
                     if (on) {
                         object cls;
                         if (!context.ObjectClass.TryGetConstant(null, name, out cls)) {
-                            throw RubyExceptions.CreateNameError(String.Format("uninitialized constant {0}", name));
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("uninitialized constant {0}", name)));
                         }
                         state.SetCodeClass(name, cls);
                         state.ActiveCodes.Add(name);
@@ -802,7 +802,7 @@ namespace IronRuby.StandardLibrary.Oj {
                         object cls;
                         if (on) {
                             if (!context.ObjectClass.TryGetConstant(null, name, out cls)) {
-                                throw RubyExceptions.CreateNameError(String.Format("uninitialized constant {0}", name));
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("uninitialized constant {0}", name)));
                             }
                             state.SetCodeClass(name, cls);
                         } else {
@@ -916,7 +916,7 @@ namespace IronRuby.StandardLibrary.Oj {
         [RubyMethod("__mimic_load", RubyMethodAttributes.PublicSingleton)]
         public static object MimicLoad(RubyContext/*!*/ context, BlockParam block, RubyModule/*!*/ self, params object[]/*!*/ args) {
             if (1 > args.Length) {
-                throw RubyExceptions.CreateArgumentError("Wrong number of arguments to parse.");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("Wrong number of arguments to parse."));
             }
             object obj = CompatParse(context, args, true);
             object p = null;
@@ -936,7 +936,7 @@ namespace IronRuby.StandardLibrary.Oj {
         [RubyMethod("__mimic_dump_load", RubyMethodAttributes.PublicSingleton)]
         public static object MimicDumpLoad(RubyContext/*!*/ context, BlockParam block, RubyModule/*!*/ self, params object[]/*!*/ args) {
             if (1 > args.Length) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (0 for 1)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (0 for 1)"));
             }
             if (args[0] is MutableString) {
                 return MimicLoad(context, block, self, args);
@@ -948,7 +948,7 @@ namespace IronRuby.StandardLibrary.Oj {
         public static object MimicParse(RubyContext/*!*/ context, RubyModule/*!*/ self, object bang, params object[]/*!*/ args) {
             OjState state = State(context);
             if (args.Length < 1 || args.Length > 2) {
-                throw RubyExceptions.CreateArgumentError(String.Format("wrong number of arguments (given {0}, expected 1..2)", args.Length));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("wrong number of arguments (given {0}, expected 1..2)", args.Length)));
             }
             object ropts = args.Length > 1 ? args[1] : null;
             var pi = new ParseInfo(context, state.Defaults.Clone());
@@ -968,7 +968,7 @@ namespace IronRuby.StandardLibrary.Oj {
             if (ropts != null) {
                 var hash = ropts as Hash;
                 if (hash == null) {
-                    throw RubyExceptions.CreateArgumentError("options must be a hash.");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("options must be a hash."));
                 }
                 foreach (var pair in OjDump.Snapshot(hash)) {
                     var k = CustomStringDictionary.ObjToNull(pair.Key) as RubySymbol;
@@ -1018,7 +1018,7 @@ namespace IronRuby.StandardLibrary.Oj {
                 }
                 pi.Opts.ParseMatchString(context, hash);
                 if (YesNo.Yes == pi.Opts.CreateOk && YesNo.Yes == pi.Opts.SymKey) {
-                    throw RubyExceptions.CreateArgumentError(":symbolize_names and :create_additions can not both be true.");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":symbolize_names and :create_additions can not both be true."));
                 }
             }
             return OjParse.Parse(pi, new[] { args[0] }, null, false);
@@ -1041,7 +1041,7 @@ namespace IronRuby.StandardLibrary.Oj {
             } else {
                 byte[] bytes = Sites.StringValue(context, id).ToByteArray();
                 if (Array.IndexOf(bytes, (byte)0) >= 0) {
-                    throw RubyExceptions.CreateArgumentError("string contains null byte");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string contains null byte"));
                 }
                 state.Defaults.CreateId = bytes;
             }
@@ -1113,7 +1113,7 @@ namespace IronRuby.StandardLibrary.Oj {
             [RubyMethod("encode", RubyMethodAttributes.PublicSingleton)]
             public static MutableString/*!*/ Encode(RubyContext/*!*/ context, RubyModule/*!*/ self, params object[]/*!*/ args) {
                 if (1 > args.Length) {
-                    throw RubyExceptions.CreateArgumentError("wrong number of arguments (0 for 1).");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (0 for 1)."));
                 }
                 return OjRails.Encode(context, args[0], null, State(context).Defaults, Rest(args, 1));
             }

@@ -369,13 +369,13 @@ namespace IronRuby.StandardLibrary.Threading {
                 seconds = ToSecondsByDivmod(respondToStorage, divmodStorage, multiplyStorage, arrayTryCast, integerCast, timeout);
             }
             if (Double.IsNaN(seconds)) {
-                throw RubyExceptions.CreateRangeError("NaN out of Time range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("NaN out of Time range"));
             }
             if (Double.IsPositiveInfinity(seconds)) {
-                throw RubyExceptions.CreateRangeError("Inf out of Time range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("Inf out of Time range"));
             }
             if (seconds < 0) {
-                throw RubyExceptions.CreateArgumentError("time interval must not be negative");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("time interval must not be negative"));
             }
             return seconds;
         }
@@ -395,13 +395,13 @@ namespace IronRuby.StandardLibrary.Threading {
                 parts = Protocols.TryCastToArray(arrayTryCast, divmod.Target(divmod, timeout, ScriptingRuntimeHelpers.Int32ToObject(1)));
             }
             if (parts == null) {
-                throw RubyExceptions.CreateTypeError("can't convert {0} into time interval",
-                    respondToStorage.Context.GetClassDisplayName(timeout));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} into time interval",
+                    respondToStorage.Context.GetClassDisplayName(timeout)));
             }
 
             double whole = ToWholeSeconds(integerCast, parts.Count > 0 ? parts[0] : null);
             if (whole < 0) {
-                throw RubyExceptions.CreateArgumentError("time interval must not be negative");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("time interval must not be negative"));
             }
             var multiply = multiplyStorage.GetCallSite("*");
             double nanoseconds = ToWholeSeconds(integerCast,
@@ -425,7 +425,7 @@ namespace IronRuby.StandardLibrary.Threading {
             } else if (integer.Bignum.AsInt64(out result)) {
                 return result;
             }
-            throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
         }
 
         private static object DoSleep(RubyMutex/*!*/ self, double seconds) {

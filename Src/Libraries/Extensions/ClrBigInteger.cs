@@ -256,7 +256,7 @@ namespace IronRuby.Builtins {
         public static object Divide(RubyContext/*!*/ context, BigInteger/*!*/ self, double other) {
             // rb_big_divide: the zero check comes before the conversion, so it does not warn.
             if (other == 0.0) {
-                throw new DivideByZeroException("divided by 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
             }
             return ClrFloat.Floor(Protocols.ConvertToDouble(context, self) / other);
         }
@@ -422,7 +422,7 @@ namespace IronRuby.Builtins {
             }
 
             if (PowerIsTooLarge(self, exponent)) {
-                throw RubyExceptions.CreateArgumentError("exponent is too large");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("exponent is too large"));
             }
 
             // |self| >= 2, so from here on the exponent is below 2**34
@@ -707,7 +707,7 @@ namespace IronRuby.Builtins {
             // Converted (and warned about) before the zero check, as MRI's coercion does.
             double dividend = Protocols.ConvertToDouble(context, self);
             if (other == 0.0) {
-                throw new DivideByZeroException("divided by 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
             }
             // A Fixnum's remainder is MRI's num_remainder, which answers the dividend itself - an Integer - for an infinite
             // divisor of the other sign: -3.remainder(Float::INFINITY) is -3.
@@ -1177,7 +1177,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("inspect")]
         public static MutableString/*!*/ ToString(int self, int radix) {
             if (radix < 2 || radix > 36) {
-                throw RubyExceptions.CreateArgumentError("invalid radix {0}", radix);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid radix {0}", radix));
             }
             return MutableString.CreateAscii(radix == 10 ? self.ToString(CultureInfo.InvariantCulture) : ToRadixString((long)self, radix));
         }
@@ -1190,7 +1190,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("inspect")]
         public static MutableString/*!*/ ToString(BigInteger/*!*/ self, int radix) {
             if (radix < 2 || radix > 36) {
-                throw RubyExceptions.CreateArgumentError("invalid radix {0}", radix);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid radix {0}", radix));
             }
 
             return MutableString.CreateAscii(ToRadixString(self, radix));

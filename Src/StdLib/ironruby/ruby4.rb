@@ -2374,6 +2374,11 @@ class IO
       if !exception && len.to_int > 0 && respond_to?(:__ir_readable_now?, true) && !__ir_readable_now?
         return :wait_readable
       end
+      # Raising: what the primitive raises is already an IO::EAGAINWaitReadable (IO.NonBlockingError) or an EOFError, so it
+      # goes on as it is - rescued here and raised again it was thrown twice and walked for once (perf/unkept3).
+      if exception
+        return buf.nil? ? __read_nonblock_raising__(len) : __read_nonblock_raising__(len, buf)
+      end
       begin
         result = buf.nil? ? __read_nonblock_raising__(len) : __read_nonblock_raising__(len, buf)
       rescue IO::WaitReadable, Errno::EAGAIN => e

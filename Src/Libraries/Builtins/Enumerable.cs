@@ -975,7 +975,7 @@ namespace IronRuby.Builtins {
                 }
 
                 if (blockResult == null) {
-                    throw RubyExceptions.MakeComparisonError(comparisonStorage.Context, left, right);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.MakeComparisonError(comparisonStorage.Context, left, right));
                 }
 
                 return Protocols.ConvertCompareResult(comparisonStorage, blockResult);
@@ -1265,13 +1265,13 @@ namespace IronRuby.Builtins {
         [RubyMethod("take")]
         public static RubyArray/*!*/ Take(CallSiteStorage<EachSite>/*!*/ each, object self, [DefaultProtocol]int count) {
             if (count < 0) {
-                throw RubyExceptions.CreateArgumentError("attempt to take negative size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("attempt to take negative size"));
             }
             // MRI allocates the result up front (rb_ary_new_capa) and so refuses a count no array
             // can hold (here, past the CLR's longest array); a large count that can be held is not worth reserving before #each says
             // how many elements there are.
             if (count > Array.MaxLength) {
-                throw RubyExceptions.CreateArgumentError("array size too big");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("array size too big"));
             }
 
             var result = new RubyArray(Math.Min(count, 1024));
@@ -1322,7 +1322,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("drop")]
         public static RubyArray/*!*/ Drop(CallSiteStorage<EachSite>/*!*/ each, object self, [DefaultProtocol]int count) {
             if (count < 0) {
-                throw RubyExceptions.CreateArgumentError("attempt to drop negative size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("attempt to drop negative size"));
             } 
             
             var result = new RubyArray();
@@ -1568,7 +1568,7 @@ namespace IronRuby.Builtins {
             bool includeIncomplete, Func<RubyArray/*!*/, RubyArray>/*!*/ newSliceFactory) {
 
             if (sliceSize <= 0) {
-                throw RubyExceptions.CreateArgumentError("invalid slice size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid slice size"));
             }
 
             RubyArray slice = null;

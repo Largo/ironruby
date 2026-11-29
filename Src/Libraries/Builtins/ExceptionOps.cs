@@ -142,7 +142,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("set_backtrace", RubyMethodAttributes.PublicInstance)]
         public static RubyArray SetBacktrace(Exception/*!*/ self, RubyArray backtrace) {
             if (backtrace != null && !CollectionUtils.TrueForAll(backtrace, (item) => item is MutableString)) {
-                throw RubyExceptions.CreateTypeError("backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("backtrace must be an Array of String or an Array of Thread::Backtrace::Location"));
             }
 
             return RubyExceptionData.GetInstance(self).Backtrace = backtrace;
@@ -151,7 +151,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("set_backtrace", RubyMethodAttributes.PublicInstance)]
         public static RubyArray SetBacktrace(Exception/*!*/ self, object backtrace) {
             // anything but nil, a String or an Array of Strings
-            throw RubyExceptions.CreateTypeError("backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("backtrace must be an Array of String or an Array of Thread::Backtrace::Location"));
         }
 
         /// <summary>
@@ -172,7 +172,7 @@ namespace IronRuby.Builtins {
             var site = cloneStorage.GetCallSite("clone");
             var copy = site.Target(site, self) as Exception;
             if (copy == null) {
-                throw RubyExceptions.CreateTypeError("exception object expected");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("exception object expected"));
             }
 
             // unlike #initialize this leaves the backtrace alone, as MRI's clone does

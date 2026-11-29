@@ -326,7 +326,7 @@ namespace IronRuby.Builtins {
         [Emitted]
         public static object SetValue(RubyStruct/*!*/ self, int index, object value) {
             if (self.IsFrozen) {
-                throw RubyExceptions.CreateObjectFrozenErrorFor(self, "Struct");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenErrorFor(self, "Struct"));
             }
             return self._data[index] = RubyOps.ClearKeywordArguments(value);
         }
@@ -352,7 +352,7 @@ namespace IronRuby.Builtins {
             ContractUtils.RequiresNotNull(items, "items");
 
             if (items.Length > _data.Length) {
-                throw RubyExceptions.CreateArgumentError("struct size differs");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("struct size differs"));
             }
 
             Array.Copy(items, _data, items.Length);
@@ -376,7 +376,7 @@ namespace IronRuby.Builtins {
 
         private void RequireNotFrozen() {
             if (IsFrozen) {
-                throw RubyExceptions.CreateObjectFrozenErrorFor(this, "Struct");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenErrorFor(this, "Struct"));
             }
         }
 

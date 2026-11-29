@@ -1364,6 +1364,16 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     methods, not the 461 the census used to say, all cold wrappers whose rescued part is a
     call; a handler as a deopt can take only a call-free protected part (1 method). Left: a
     handler emitted in the typed body, worth it only once a run shows hot methods needing it.
+    perf/unkept (2026-11-29, see Landed): an error a library method or a call rule throws was 26-29 us rescued against a
+    raise in Ruby's 5-6 (CRuby 0.9-1.8): only an exception Kernel#raise made could defer its catch-site walk. Rule errors
+    (arity, method missing...) and the throw sites of `Array#fetch`, `String#[]=`, a frozen String and a failed numeric
+    coercion are now 4.7-5.5 us. perf/unkept2 (2026-11-29, see Landed) did `1 / 0` and `1 % 0`, `EOFError`, a frozen
+    Array or Hash and `Integer#chr`'s RangeError (5.0-7.0 us). perf/unkept3 (see Landed) made the keepers clear the mark and
+    marked every other `throw RubyExceptions.Create...`/`Make...` (1,367 sites), and `read_nonblock` with nothing to read 43.6 ->
+    10.1 us (CRuby 2.3). perf/enoent (see Landed): on Linux `File.open` of a missing file no longer goes through the CLR's two
+    exceptions, 56 -> 37 us (CRuby 3.4). Left, for every Errno C# throws: `RubyExceptionData.HandleException` replaces it with
+    an instance the prelude's `SystemCallError.new` makes, and takes the whole trace at once before that Ruby code runs, so
+    no mark defers it; a deferred capture there (the compiled frames' lines now, the walk on exposure) is the next step.
 23. **A method made by `define_method` is called at 2.3 times CRuby's time** (64 against
     28 ns; a `def` of the same body 31; YJIT 2-5 ns): the method JIT takes no block as a
     method body. Rails-style code defines most of its small methods this way.
@@ -2157,6 +2167,99 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     and core array and enumerable take_while and drop_while: 217 examples, none failing, on both. IronRuby.Tests
     (Debug): the new OsrYieldLoop2 and 111 named tests pass with the switch on and off; the whole suite was refused by
     the session's permission check again.
+- **perf/enoent (round thirty-seven, 2026-11-29) - on Linux, `File.open` of a path that is not there asks faccessat(2) before
+  the CLR's open (gap 22)** - time, not gated. A rescued `File.open("/nonexistent/zz")` cost 56 us against CRuby's 3.4: the
+  FileStream threw DirectoryNotFoundException (or FileNotFoundException), the CLR's own frames threw it again, and
+  `RubyFile.OpenFileStream` then threw the Errno. Now, for a read-only open (FileMode.Open) on the operating system's file
+  system (the PlatformAdaptationLayer itself or the console host's, not a host's own), `faccessat(AT_FDCWD, full path, F_OK,
+  AT_EACCESS)` resolves the path as open(2) would with the effective ids: ENOENT or ENOTDIR from it is what the open would
+  say, and the Errno the CLR's exception would have become is thrown at once with the same message; anything else (there,
+  EACCES, ELOOP, ENAMETOOLONG) goes on to the open as before. The path is made absolute with `Path.GetFullPath`, as the
+  FileStream makes it. `IR_NATIVE_MISSING=0` is the old code; other platforms keep it. Per call (`ab.rb -r 6`, ns, off/on):
+  a missing file 55,944 / 37,274, one under /tmp 53,435 / 36,996, a path through a regular file (ENOTDIR) 55,783 / 38,316;
+  an open that succeeds 4,721 / 4,705, `File.read` 14,595 / 13,578 (both overlapping). What is left of the 37 us is gap
+  22's: an Errno C# throws is replaced by the prelude's `SystemCallError.new` in `HandleException`, which takes the trace
+  at once. Census: no method changed. Checked: `Util/file-missing-matrix.rb` (new: absolute, relative, empty, under /proc,
+  non-ASCII, a directory, /dev/null, a file, ENOTDIR, `File.read`/`File.new`/`IO.read`, a write that creates, and in a
+  temporary directory a dangling symlink, a symlink loop, a name too long, `./sub/../here`) the same with the switch on
+  and off and on the base build; as `nobody`, a file under an unsearchable directory and one in it unreadable: EACCES, as
+  CRuby, either way. Three differences from CRuby older than this, the same either way: CRuby's messages say
+  "@ rb_sysopen", its backtrace of `File.open` has an `IO.open` frame, and `File.open("./sub/../here")` with no `sub` is
+  ENOENT in CRuby (the kernel resolves `..` after `sub`) and opens in IronRuby (.NET normalizes the path first).
+  ruby/spec core/file, core/io, Kernel#open, core/dir and library/pathname on both builds: 3011 examples, the same one error.
+  IronRuby.Tests in full on Debug: PASSED.
+
+- **perf/unkept3 (round thirty-seven, 2026-11-29) - every library error made and thrown at once defers its catch-site walk;
+  the places that keep an exception clear the mark; `read_nonblock` raises once (gap 22)** - time, not gated. The third round of
+  perf/unkept. (1) `RubyExceptionData.MarkKept`, called where an exception is kept to be handed to Ruby again: a thread's at its
+  exit (re-raised by every `Thread#join` and `#value`), Ractor's, Fiddle's callback error, MessagePack's, MiniSsl's, OpenSSL's
+  verify callback's, the C API's pending one, and StackGuard's two captures. It resolves a pending catch site and clears
+  `RaisedUnkept`, so a later rescue of the same object walks at once. Most of these already took the backtrace as they kept it;
+  now nothing depends on that. Fibers hand exceptions over in Ruby (`raise e`, which clears the mark), Enumerator exposes its kept
+  StopIteration (ExposeCatchSite), and Converter's `last_error` is made with `new` and never marked. (2) Every
+  `throw RubyExceptions.Create...(...)`/`Make...(...)` statement or throw expression in Src/Ruby (but the compiler) and
+  Src/Libraries - 1,367 of them in 149 files, a script's rewrite, one line each - throws `RubyExceptionData.Unkept(...)` of it.
+  (3) IO's `read_nonblock` in the prelude rescued what the primitive raised and raised it again even with `exception: true`: three
+  .NET exceptions and an exposure per call; it now calls the primitive directly then, which raises an IO::EAGAINWaitReadable
+  (`IO.NonBlockingError`, now marked) or an EOFError already. Per rescued raise (us, off/on; CRuby): `read_nonblock` with nothing
+  to read 43.6 / 10.1 (2.3); unchanged by this round, as expected: the earlier rounds' kinds 4.4-6.7, `File.open` of a missing
+  file 56 (3.4, see gap 22). `IR_UNKEPT_LIB=0` restores the old marks (not the prelude's `read_nonblock`). Census: no method
+  changed. Checked: `Util/unkept-matrix.rb` with `read_nonblock`, a thread's error joined twice and read through `value`, and an
+  error raised again with `raise e`, CRuby's output with the switch on and off and the JIT on and off; caller, errinfo, jit-raise,
+  jit-rescue, raise, rescue-light, set-backtrace, thread-backtrace and unkept in the six modes and with the switch off: PASS, 55
+  same; `read_nonblock` against CRuby (the error's class, ancestors, message and backtrace, `exception: false`, a buffer, data,
+  EOF both ways, a bad `exception:`): the same but for one difference older than this round - with a buffer and nothing to
+  read, `exception: false` leaves CRuby's buffer as it was and empties IronRuby's.
+  ruby/spec core/exception, io, kernel, array, hash, string, integer, file, struct and thread on both builds: 13,650 examples, the
+  same 11 errors and the same failing examples; language in full: 2935 examples, the one known error. IronRuby.Tests in full on
+  Debug: PASSED.
+
+- **perf/unkept2 (round thirty-seven, 2026-11-29) - more library errors defer their catch-site walk: division by zero, EOFError,
+  frozen objects, `chr`'s RangeError (gap 22)** - time, not gated. perf/unkept's second round. `1 / 0` and `1 % 0` were not
+  thrown by a site at all: `Integer#/` and `#%` on two Fixnums divided and let the CLR raise its DivideByZeroException. They
+  now test the divisor and throw a marked one with the CRuby message ("divided by 0", as the CLR's was mapped to), as the Float
+  overload already did. And 61 sites that throw what they have just made are marked (`RubyExceptionData.Unkept`, one line
+  each, `IR_UNKEPT_LIB=0` for the old code): every `throw new DivideByZeroException(...)` (Integer, Rational, Complex, Bignum,
+  Float, Time), every `throw new EOFError("end of file reached")` (StringIO, IO, Marshal), every throw of
+  `RubyExceptions.CreateObjectFrozenError` (Array, Hash, Struct, Range, Module, ObjectSpace...) and `chr`'s four RangeErrors.
+  Per rescued raise (`craise2.rb`, best of five of 30,000, us, off/on; CRuby): `1 / 0` 29.9/5.5 (1.1), `1 % 0` 29.4/5.2 (1.1),
+  `StringIO#readline` at the end 27.4/7.0 (1.2), a frozen Array's `<<` 29.3/6.3 (1.7), a frozen Hash's `[]=` 27.6/5.1 (1.7),
+  `300.chr` 27.6/5.7 (1.3). Not done: `read_nonblock` with nothing to read 45.6 (2.3) and `File.open` of a missing file 58.8
+  (3.4), errno errors made by helpers, and the other library throw sites (see gap 22). Census: no method changed. Checked:
+  `Util/unkept-matrix.rb`, now with these six kinds, CRuby's output with the switch on and off and the JIT on and off (two
+  differences older than this, the same either way, left out of the comparison with a comment: CRuby 4.0 shows no frame for
+  the core method that raised a FrozenError, and names StringIO#readline's frame 'IO::generic_readable#readline'); errinfo,
+  jit-raise, jit-rescue, raise, rescue-light, set-backtrace, thread-backtrace and unkept in the six modes and with the switch
+  off: PASS, 55 same; Integer and Float division and modulo of every kind against CRuby (`1/0`, `5 % 0`, `(-2**31)/-1`, a
+  Bignum by 0, `1 % 0.0`, `divmod`, `div`, `modulo`); ruby/spec core/integer, core/rational, core/exception, library/stringio,
+  Array#push and `<<`, Hash#[]=, Float#/ and #%, Kernel#freeze: 1738 examples, the same two errors on both builds (the known
+  `into`/`to` wording in Integer.try_convert); ruby/spec language in full: 2935 examples, the one known error. IronRuby.Tests
+  in full on Debug: PASSED.
+
+- **perf/unkept (round thirty-seven, 2026-11-29) - errors that rules and a few library methods throw defer their catch-site
+  walk, as Kernel#raise's do (gap 22)** - time, not gated. A rescued `[].fetch(1)` cost 23.8-28.8 us against a rescued
+  `raise` in Ruby's 5.4-6.0 (CRuby 1.0 and 0.8). dotnet-trace (sampled thread time): `StackTrace..ctor` and
+  `StackFrameHelper.InitializeSourceInfo` under `CanRescueDeferTrace` -> `CaptureExceptionTrace` -> `CaptureTrace`, the eager
+  catch-site walk of the whole CLR stack. Deferring that walk until the exception is exposed (`TryDeferCatchSite`) is only for an
+  exception nothing can have kept (`RaisedUnkept`), which Kernel#raise and method_missing mark and no library throw site did:
+  C# code may keep an exception and hand it to Ruby later (`Encoding::Converter#last_error`, MiniSsl, Yajl, MessagePack, Fiddle,
+  OpenSSL callbacks, the C API, a thread's pending exception), so the default stays as it is. Now marked
+  (`RubyExceptionData.Unkept`, `IR_UNKEPT_LIB=0` for the old code): every error a call rule throws (`MetaObjectBuilder`'s
+  `SetError`/`SetArityError`, all of them a factory's new exception thrown at once: arity, NoMethodError, private and protected
+  calls, conversions, allocators), and the throw sites of `Array#fetch`'s IndexError, `String`'s index errors (five),
+  `MutableString`'s FrozenError (two) and `Protocols`' coercion TypeError (five) - each throws what it has just made. Per
+  rescued raise (`craise.rb`, best of five of 50,000, us, off/on; CRuby): `[].fetch(1)` 28.8/4.8 (1.2), `S[10, 1] = "x"`
+  27.5/5.5 (1.2), a wrong argument count 26.8/4.8 (7.4), `1 + nil` 26.3/4.9 (1.6), a frozen String's `<<` 27.6/5.2 (1.8);
+  unchanged: `{}.fetch` 5.3, `Integer("zz")` 4.8, `nil.foo` 4.6, `raise` 5.9, `1 / 0` 28.1/28.6 (the CLR's own
+  DivideByZeroException: no throw site to mark). Census: no method changed (runtime only). Checked: `Util/unkept-matrix.rb`
+  (new: each marked kind raised one and three frames deep and through a block, rescued and dropped, rescued with `=> e`, kept
+  and read after its frame returned, read through `$!` in an ensure, re-raised bare, two hundred dropped and then one read)
+  with CRuby's output, the switch on and off, with and without the JIT (CRuby 4.0 leaves `String#<<` out of a frozen error's
+  backtrace and IronRuby shows it, with or without this change: the matrix leaves that frame out); caller, errinfo, jit-raise,
+  jit-rescue, raise, rescue-light, set-backtrace and thread-backtrace in the six modes and with the switch off: PASS, 49 same;
+  ruby/spec core/exception, core/array/fetch, core/string/element_set and append, core/kernel/raise, core/integer/plus,
+  language/rescue and ensure: 516 examples, no failure on either build; ruby/spec language in full: 2935 examples, the one
+  known error. IronRuby.Tests in full on Debug: PASSED.
 
 - **perf/ignoredblock (round thirty-seven, 2026-11-29) - a literal block given to a method whose typed body ignored it is
   left reusable (gap 13)** - allocation, not time; gated 2026-11-29 (round 12's gate entry). `nb { }` to `def nb; 1; end` never parked: the parked slot's

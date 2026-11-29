@@ -63,7 +63,7 @@ namespace IronRuby.Builtins {
             // sliced by the CLR offsets, not through String#[], which counts characters
             MutableString value;
             if (!self.TryGetNamedGroupValue(name, out value)) {
-                throw RubyExceptions.CreateIndexError("undefined group name reference: {0}", name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("undefined group name reference: {0}", name));
             }
             return value;
         }

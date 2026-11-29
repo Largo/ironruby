@@ -346,7 +346,7 @@ namespace IronRuby.Builtins {
                     return encoding.Name;
                 }
                 if (obj == null) {
-                    throw RubyExceptions.CreateTypeError("no implicit conversion of nil into String");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of nil into String"));
                 }
                 return Protocols.CastToString(toStr, obj).ToString();
             }
@@ -606,15 +606,15 @@ namespace IronRuby.Builtins {
                 byte[] existing = destination.ToByteArray();
                 int offset = byteOffset ?? existing.Length;
                 if (offset > existing.Length) {
-                    throw RubyExceptions.CreateArgumentError("output_byteoffset too big");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("output_byteoffset too big"));
                 }
                 if (offset < 0) {
-                    throw RubyExceptions.CreateArgumentError("negative output_byteoffset");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative output_byteoffset"));
                 }
                 // MRI's econv_primitive_convert checks its arguments before it converts anything,
                 // so a finished converter still refuses a negative size
                 if (byteLimit.HasValue && byteLimit.Value < 0) {
-                    throw RubyExceptions.CreateArgumentError("negative output_bytesize");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative output_bytesize"));
                 }
                 if (_finished) {
                     return "finished";
@@ -1418,7 +1418,7 @@ namespace IronRuby.Builtins {
 
             internal MutableString/*!*/ Convert(MutableString/*!*/ str) {
                 if (_finished) {
-                    throw RubyExceptions.CreateArgumentError("converter already finished");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("converter already finished"));
                 }
 
                 var source = MutableString.CreateBinary(str.ToByteArray());
@@ -1461,9 +1461,9 @@ namespace IronRuby.Builtins {
                     return str;
                 }
                 if (obj == null || obj is bool || obj is int) {
-                    throw RubyExceptions.CreateTypeError(String.Format(CultureInfo.InvariantCulture,
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format(CultureInfo.InvariantCulture,
                         "no implicit conversion of {0} into String",
-                        obj == null ? "nil" : toStr.Context.GetClassDisplayName(obj)));
+                        obj == null ? "nil" : toStr.Context.GetClassDisplayName(obj))));
                 }
                 return Protocols.CastToString(toStr, obj);
             }
@@ -1509,7 +1509,7 @@ namespace IronRuby.Builtins {
                     hash = site.Target(site, options);
                 }
                 if (hash == null) {
-                    throw RubyExceptions.CreateTypeError("no implicit conversion into Hash");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion into Hash"));
                 }
 
                 int flags = 0;
@@ -1520,7 +1520,7 @@ namespace IronRuby.Builtins {
                             if (SymbolName(entry.Value) == "replace") {
                                 flags |= InvalidReplaceFlag;
                             } else if (entry.Value != null) {
-                                throw RubyExceptions.CreateArgumentError("unknown value for invalid character option");
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown value for invalid character option"));
                             }
                             break;
 
@@ -1528,7 +1528,7 @@ namespace IronRuby.Builtins {
                             if (SymbolName(entry.Value) == "replace") {
                                 flags |= UndefReplaceFlag;
                             } else if (entry.Value != null) {
-                                throw RubyExceptions.CreateArgumentError("unknown value for undefined character option");
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown value for undefined character option"));
                             }
                             break;
 
@@ -1545,8 +1545,8 @@ namespace IronRuby.Builtins {
                             } else if (SymbolName(entry.Value) == "attr") {
                                 flags |= XmlAttrContentFlag | XmlAttrQuoteFlag | UndefHexCharRefFlag;
                             } else {
-                                throw RubyExceptions.CreateArgumentError("unexpected value for xml option: {0}",
-                                    (object)SymbolName(entry.Value) ?? toHash.Context.Inspect(entry.Value));
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unexpected value for xml option: {0}",
+                                    (object)SymbolName(entry.Value) ?? toHash.Context.Inspect(entry.Value)));
                             }
                             break;
 
@@ -1581,8 +1581,8 @@ namespace IronRuby.Builtins {
                                 case "cr": newlineOption = CrNewlineFlag; break;
                                 case "lf": newlineOption = LfNewlineFlag; break;
                                 default:
-                                    throw RubyExceptions.CreateArgumentError("unexpected value for newline option: {0}",
-                                        (object)SymbolName(entry.Value) ?? toHash.Context.Inspect(entry.Value));
+                                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unexpected value for newline option: {0}",
+                                        (object)SymbolName(entry.Value) ?? toHash.Context.Inspect(entry.Value)));
                             }
                             break;
 
@@ -1633,7 +1633,7 @@ namespace IronRuby.Builtins {
                 if (destination == Missing.Value) {
                     var convpath = source as IList<object>;
                     if (convpath == null) {
-                        throw RubyExceptions.CreateArgumentError("wrong number of arguments (given 1, expected 2..3)");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given 1, expected 2..3)"));
                     }
                     return CreateFromConvPath(toStr, convpath);
                 }
@@ -1694,18 +1694,18 @@ namespace IronRuby.Builtins {
                     var pair = item as IList<object>;
                     if (pair != null) {
                         if (pair.Count != 2) {
-                            throw RubyExceptions.CreateArgumentError("not a 2-element array in convpath");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("not a 2-element array in convpath"));
                         }
                         string sourceName = EncodingName(toStr, pair[0]);
                         string destinationName = EncodingName(toStr, pair[1]);
                         RubyEncoding from = FindEncoding(toStr.Context, pair[0], sourceName);
                         RubyEncoding to = FindEncoding(toStr.Context, pair[1], destinationName);
                         if (from == null || to == null || from == to || from.HasNoTranscoder || to.HasNoTranscoder) {
-                            throw RubyExceptions.CreateArgumentError("adding conversion failed: {0} to {1}", sourceName, destinationName);
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("adding conversion failed: {0} to {1}", sourceName, destinationName));
                         }
                         RubyEncoding[] leg = RubyExceptions.ConversionPath(from, to);
                         if (path.Count != 0 && path[path.Count - 1] != leg[0]) {
-                            throw RubyExceptions.CreateArgumentError("adding conversion failed: {0} to {1}", sourceName, destinationName);
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("adding conversion failed: {0} to {1}", sourceName, destinationName));
                         }
                         for (int i = (path.Count == 0) ? 0 : 1; i < leg.Length; i++) {
                             path.Add(leg[i]);
@@ -1719,7 +1719,7 @@ namespace IronRuby.Builtins {
                     string name = Protocols.CastToString(toStr, item).ToString();
                     int decorator;
                     if (!TryGetDecoratorFlag(name, out decorator)) {
-                        throw RubyExceptions.CreateArgumentError("decoration failed: {0}", name);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("decoration failed: {0}", name));
                     }
                     flags |= decorator;
                     reported.Add(MutableString.CreateBinary(Encoding.ASCII.GetBytes(name)).Freeze());
@@ -1839,7 +1839,7 @@ namespace IronRuby.Builtins {
                 // MRI's econv_primitive_convert reads the source and writes the destination in
                 // place, so the two cannot be one string
                 if (ReferenceEquals(source, destination)) {
-                    throw RubyExceptions.CreateArgumentError("cannot convert into the source string");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("cannot convert into the source string"));
                 }
 
                 int? offset = ToOptionalInt(toInt, byteOffset);

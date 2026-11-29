@@ -105,7 +105,7 @@ namespace IronRuby.Builtins {
             if (optionsOrPermissions != Missing.Value && optionsOrPermissions != null) {
                 int? p = toIntSite.Target(toIntSite, optionsOrPermissions);
                 if (!p.HasValue) {
-                    throw RubyExceptions.CreateImplicitConversionError(context.GetClassName(optionsOrPermissions), "Integer");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError(context.GetClassName(optionsOrPermissions), "Integer"));
                 }
                 permissions = p.Value;
             }
@@ -117,11 +117,11 @@ namespace IronRuby.Builtins {
                 object permOption;
                 if (options.TryGetValue(context.CreateAsciiSymbol("perm"), out permOption) && permOption != null) {
                     if (optionsOrPermissions != Missing.Value && optionsOrPermissions != null) {
-                        throw RubyExceptions.CreateArgumentError("perm specified twice");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("perm specified twice"));
                     }
                     int? p = toIntSite.Target(toIntSite, permOption);
                     if (!p.HasValue) {
-                        throw RubyExceptions.CreateImplicitConversionError(context.GetClassName(permOption), "Integer");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError(context.GetClassName(permOption), "Integer"));
                     }
                     permissions = p.Value;
                 }
@@ -390,7 +390,7 @@ namespace IronRuby.Builtins {
             if (value is int) {
                 return (int)value;
             }
-            throw RubyExceptions.CreateUnexpectedTypeError(context, value, "Integer");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUnexpectedTypeError(context, value, "Integer"));
         }
 
         [RubyMethod("chown")]
@@ -441,7 +441,7 @@ namespace IronRuby.Builtins {
                         throw Posix.Error(errno, strPath, self.Context);
                     }
                 } else if (!Exists(context, Protocols.CastToPath(toPath, path))) {
-                    throw RubyExceptions.CreateENOENT("No such file or directory - {0}", strPath);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT("No such file or directory - {0}", strPath));
                 }
             }
             return paths.Length;
@@ -502,7 +502,7 @@ namespace IronRuby.Builtins {
             }
 
             if (!self.Context.Platform.FileExists(strPath)) {
-                throw RubyExceptions.CreateENOENT("{0}", strPath);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT("{0}", strPath));
             }
 
             Delete(self.Context, strPath);
@@ -513,7 +513,7 @@ namespace IronRuby.Builtins {
             try {
                 context.Platform.DeleteFile(path, true);
             } catch (DirectoryNotFoundException) {
-                throw RubyExceptions.CreateENOENT("No such file or directory - {0}", path);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT("No such file or directory - {0}", path));
             } catch (IOException e) {
                 throw Errno.CreateEACCES(e.Message, e);
             }
@@ -553,7 +553,7 @@ namespace IronRuby.Builtins {
             string strPath = self.Context.DecodePath(Protocols.CastToPath(toPath, path));
             long size = Protocols.CastToInteger(integerConversion, length).ToInt64();
             if (size < 0) {
-                throw RubyExceptions.CreateEINVAL("Invalid argument - {0}", strPath);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL("Invalid argument - {0}", strPath));
             }
             using (RubyFile f = new RubyFile(self.Context, strPath, IOMode.ReadWrite)) {
                 f.Length = size;
@@ -569,7 +569,7 @@ namespace IronRuby.Builtins {
             string strNewPath = context.DecodePath(Protocols.CastToPath(toPath, newPath));
 
             if (strOldPath.Length == 0 || strNewPath.Length == 0) {
-                throw RubyExceptions.CreateENOENT();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT());
             }
 
             // MRI names both ends of a failed rename: "No such file or directory - (old, new)".
@@ -581,13 +581,13 @@ namespace IronRuby.Builtins {
             if (Posix.IsAvailable) {
                 int errno;
                 if (Posix.Rename(strOldPath, strNewPath, out errno) != 0) {
-                    throw RubyExceptions.CreateErrno(context, errno, paths);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateErrno(context, errno, paths));
                 }
                 return 0;
             }
 
             if (!context.Platform.FileExists(strOldPath) && !context.Platform.DirectoryExists(strOldPath)) {
-                throw RubyExceptions.CreateENOENT("No such file or directory - {0}", paths);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT("No such file or directory - {0}", paths));
             }
 
             if (RubyUtils.ExpandPath(context.Platform, strOldPath) == RubyUtils.ExpandPath(context.Platform, strNewPath)) {
@@ -597,10 +597,10 @@ namespace IronRuby.Builtins {
             // win32.c's rename: a directory cannot replace a file, nor a file a directory.
             bool oldIsDirectory = context.Platform.DirectoryExists(strOldPath);
             if (oldIsDirectory && context.Platform.FileExists(strNewPath)) {
-                throw RubyExceptions.CreateErrno(context, RubyErrno.GetNumber("ENOTDIR"), paths);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateErrno(context, RubyErrno.GetNumber("ENOTDIR"), paths));
             }
             if (!oldIsDirectory && context.Platform.DirectoryExists(strNewPath)) {
-                throw RubyExceptions.CreateErrno(context, RubyErrno.GetNumber("EISDIR"), paths);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateErrno(context, RubyErrno.GetNumber("EISDIR"), paths));
             }
 
             if (context.Platform.FileExists(strNewPath)) {
@@ -610,9 +610,9 @@ namespace IronRuby.Builtins {
             try {
                 context.Platform.MoveFileSystemEntry(strOldPath, strNewPath);
             } catch (DirectoryNotFoundException e) {
-                throw RubyExceptions.CreateENOENT(e, "No such file or directory - {0}", paths);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(e, "No such file or directory - {0}", paths));
             } catch (FileNotFoundException e) {
-                throw RubyExceptions.CreateENOENT(e, "No such file or directory - {0}", paths);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(e, "No such file or directory - {0}", paths));
             } catch (IOException e) {
                 throw Errno.CreateEACCES(e.Message, e);
             }
@@ -718,7 +718,7 @@ namespace IronRuby.Builtins {
             [DefaultProtocol]int level) {
 
             if (level < 0) {
-                throw RubyExceptions.CreateArgumentError("negative level: {0}", level);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative level: {0}", level));
             }
 
             MutableString result = Protocols.CastToPath(toPath, path);
@@ -1039,15 +1039,15 @@ namespace IronRuby.Builtins {
                 }
                 if (home == null) {
                     // MRI's rb_default_home_dir names the real uid, whatever it looked up
-                    throw RubyExceptions.CreateArgumentError("couldn't find home for uid '{0}'", Posix.GetUid());
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("couldn't find home for uid '{0}'", Posix.GetUid()));
                 }
                 if (home.Length == 0 || home[0] != DirectorySeparatorChar) {
-                    throw RubyExceptions.CreateArgumentError("non-absolute home");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("non-absolute home"));
                 }
             } else {
                 home = Posix.GetHomeDirectory(userName);
                 if (home == null) {
-                    throw RubyExceptions.CreateArgumentError("user {0} doesn't exist", userName);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("user {0} doesn't exist", userName));
                 }
             }
 
@@ -1067,7 +1067,7 @@ namespace IronRuby.Builtins {
             string rest = (slash < 0) ? null : path.Substring(slash + 1);
 
             if (userName.Length != 0) {
-                throw RubyExceptions.CreateArgumentError("can't find user {0}", userName);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can't find user {0}", userName));
             }
 
             string home = RubyEnvironment.GetVariable(context.Platform, "HOME");
@@ -1082,7 +1082,7 @@ namespace IronRuby.Builtins {
                 }
             }
             if (home == null) {
-                throw RubyExceptions.CreateArgumentError("couldn't find HOME environment -- expanding '~'");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("couldn't find HOME environment -- expanding '~'"));
             }
 
             home = home.Replace(AltDirectorySeparatorChar, DirectorySeparatorChar);
@@ -1098,7 +1098,7 @@ namespace IronRuby.Builtins {
         private static void RequireUsablePathEncoding(RubyContext/*!*/ context, MutableString/*!*/ path) {
             var external = context.DefaultExternalEncoding;
             if (external != null && !external.IsAsciiIdentity) {
-                throw RubyExceptions.CreateEncodingCompatibilityError(path.Encoding, external);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEncodingCompatibilityError(path.Encoding, external));
             }
         }
 
@@ -1239,7 +1239,7 @@ namespace IronRuby.Builtins {
                         Protocols.CheckPath(s);
                     } catch (ArgumentException e) when (e.Message == "path name contains null byte") {
                         // rb_file_join reports a NUL as a plain string problem (StringValueCStr).
-                        throw RubyExceptions.CreateArgumentError("string contains null byte");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string contains null byte"));
                     }
                 }
             }
@@ -1252,7 +1252,7 @@ namespace IronRuby.Builtins {
                     if (nested.Count == 0) {
                         str = MutableString.FrozenEmpty;
                     } else if (ReferenceEquals(nested, list) || (visitedLists != null && visitedLists.ContainsKey(nested))) {
-                        throw RubyExceptions.CreateArgumentError("recursive array");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("recursive array"));
                     } else {
                         if (visitedLists == null) {
                             visitedLists = new Dictionary<object, bool>(ReferenceEqualityComparer<object>.Instance);
@@ -1267,13 +1267,13 @@ namespace IronRuby.Builtins {
                         str = nestedResult ?? MutableString.FrozenEmpty;
                     }
                 } else if (part == null) {
-                    throw RubyExceptions.CreateImplicitConversionError("NilClass", "String");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("NilClass", "String"));
                 } else {
                     try {
                         str = Protocols.CastToPath(toPath, part);
                     } catch (ArgumentException e) when (e.Message == "path name contains null byte") {
                         // rb_file_join reports a NUL as a plain string problem.
-                        throw RubyExceptions.CreateArgumentError("string contains null byte");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string contains null byte"));
                     }
                 }
 
@@ -1358,7 +1358,7 @@ namespace IronRuby.Builtins {
 
             int fd = GetNativeFileDescriptor(self);
             if (fd < 0) {
-                throw RubyExceptions.CreateEBADF();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
             }
 
             int errno;
@@ -1513,7 +1513,7 @@ namespace IronRuby.Builtins {
         private static object WindowsFileLock(RubyIO/*!*/ self, int operation) {
             var fs = self.GetStream().BaseStream as FileStream;
             if (fs == null) {
-                throw RubyExceptions.CreateEBADF();
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
             }
             // Windows locks are mandatory: what is buffered has to reach the file first.
             fs.Flush();
@@ -1524,7 +1524,7 @@ namespace IronRuby.Builtins {
                     int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
                     // Unlocking a file that is not locked is not an error for flock(2).
                     if (error != ERROR_NOT_LOCKED) {
-                        throw RubyExceptions.CreateEINVAL("{0}", FilePathOf(self));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL("{0}", FilePathOf(self)));
                     }
                 }
                 return 0;
@@ -1534,7 +1534,7 @@ namespace IronRuby.Builtins {
             if ((operation & Posix.LOCK_EX) != 0) {
                 flags |= LOCKFILE_EXCLUSIVE_LOCK;
             } else if ((operation & Posix.LOCK_SH) == 0) {
-                throw RubyExceptions.CreateEINVAL("{0}", FilePathOf(self));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL("{0}", FilePathOf(self)));
             }
 
             while (true) {
@@ -1544,7 +1544,7 @@ namespace IronRuby.Builtins {
                 }
                 int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
                 if (error != ERROR_LOCK_VIOLATION && error != ERROR_IO_PENDING) {
-                    throw RubyExceptions.CreateEINVAL("{0}", FilePathOf(self));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL("{0}", FilePathOf(self)));
                 }
                 if ((operation & Posix.LOCK_NB) != 0) {
                     return false;
@@ -1748,7 +1748,7 @@ namespace IronRuby.Builtins {
                 string full = self.Context.DecodePath(expanded).TrimEnd('/', '\\');
                 string mustExist = strict ? full : System.IO.Path.GetDirectoryName(full);
                 if (!String.IsNullOrEmpty(mustExist) && !System.IO.File.Exists(mustExist) && !System.IO.Directory.Exists(mustExist)) {
-                    throw RubyExceptions.CreateENOENT("{0}", strPath);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT("{0}", strPath));
                 }
                 return expanded;
             }
@@ -1874,7 +1874,7 @@ namespace IronRuby.Builtins {
 
                 FileInfo info = new FileInfo(strPath);
                 if (!info.Exists) {
-                    throw RubyExceptions.CreateENOENT("No such file or directory - {0}", strPath);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT("No such file or directory - {0}", strPath));
                 }
                 info.LastAccessTimeUtc = atime.ToUniversalTime();
                 info.LastWriteTimeUtc = mtime.ToUniversalTime();
@@ -1900,7 +1900,7 @@ namespace IronRuby.Builtins {
                 return new RubyTime(RubyTime.ToLocalTime(RubyTime.Epoch.AddSeconds((double)obj)));
             } else {
                 string name = context.GetClassOf(obj).Name;
-                throw RubyExceptions.CreateTypeConversionError(name, "time");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeConversionError(name, "time"));
             }
         }
         
@@ -2156,7 +2156,7 @@ namespace IronRuby.Builtins {
                         case Microsoft.Scripting.Utils.ConsoleStreamType.Input: fd = 0; break;
                         case Microsoft.Scripting.Utils.ConsoleStreamType.Output: fd = 1; break;
                         case Microsoft.Scripting.Utils.ConsoleStreamType.ErrorOutput: fd = 2; break;
-                        default: throw RubyExceptions.CreateEBADF();
+                        default: throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEBADF());
                     }
                 }
 
@@ -2303,7 +2303,7 @@ namespace IronRuby.Builtins {
             // MRI's get_stat: a File::Stat that File::Stat.allocate made and nothing filled in.
             private static StatInfo/*!*/ Initialized(StatInfo/*!*/ self) {
                 if (!self.IsInitialized) {
-                    throw RubyExceptions.CreateTypeError("uninitialized File::Stat");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("uninitialized File::Stat"));
                 }
                 return self;
             }
@@ -2331,11 +2331,11 @@ namespace IronRuby.Builtins {
                     return self;
                 }
                 if (context.IsObjectFrozen(self)) {
-                    throw RubyExceptions.CreateObjectFrozenError(context, self);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(context, self));
                 }
                 var source = other as StatInfo;
                 if (source == null || context.GetClassOf(other) != context.GetClassOf(self)) {
-                    throw RubyExceptions.CreateTypeError("initialize_copy should take same class object");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("initialize_copy should take same class object"));
                 }
                 self.CopyFrom(source);
                 return self;

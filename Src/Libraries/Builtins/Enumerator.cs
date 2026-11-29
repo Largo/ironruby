@@ -1240,7 +1240,7 @@ namespace IronRuby.Builtins {
         private static ExternalCursor GetCursor(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slowStorage, Enumerator/*!*/ self) {
             RubyContext context = slowStorage.Context;
             if (context.IsObjectFrozen(self)) {
-                throw RubyExceptions.CreateObjectFrozenError(context, self);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(context, self));
             }
 
             ExternalCursor cursor = self._cursor;
@@ -1528,10 +1528,10 @@ namespace IronRuby.Builtins {
         [RubyMethod("feed")]
         public static object Feed(RubyContext/*!*/ context, Enumerator/*!*/ self, object value) {
             if (context.IsObjectFrozen(self)) {
-                throw RubyExceptions.CreateObjectFrozenError(context, self);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(context, self));
             }
             if (self._hasFeed) {
-                throw RubyExceptions.CreateTypeError("feed value already set");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("feed value already set"));
             }
             self._feedValue = value;
             self._hasFeed = true;

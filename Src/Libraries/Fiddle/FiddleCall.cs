@@ -98,8 +98,8 @@ namespace IronRuby.StandardLibrary.Fiddle {
                     case FiddleType.Double: return typeof(double);
                     case FiddleType.Bool: return typeof(byte);
                     default:
-                        throw RubyExceptions.CreateTypeError(
-                            "unknown fiddle type " + type.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(
+                            "unknown fiddle type " + type.ToString(System.Globalization.CultureInfo.InvariantCulture)));
                 }
             }
 
@@ -145,7 +145,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
                 for (int i = 0; i < argTypes.Length; i++) {
                     native[i] = ClrType(argTypes[i]);
                     if (native[i] == typeof(void)) {
-                        throw RubyExceptions.CreateTypeError("void is not a valid argument type");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("void is not a valid argument type"));
                     }
                 }
                 Type nativeReturn = ClrType(returnType);
@@ -214,7 +214,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
                 for (int i = 0; i < argTypes.Length; i++) {
                     native[i] = ClrType(argTypes[i]);
                     if (native[i] == typeof(void)) {
-                        throw RubyExceptions.CreateTypeError("void is not a valid argument type");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("void is not a valid argument type"));
                     }
                 }
                 Type nativeReturn = ClrType(returnType);
@@ -331,7 +331,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
                 if (ptr != null) {
                     return (long)ptr.Address;
                 }
-                throw RubyExceptions.CreateTypeError("no implicit conversion into Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion into Integer"));
             }
 
             internal static double ToDouble(object value) {
@@ -347,7 +347,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
                 if (value == null) {
                     return 0.0;
                 }
-                throw RubyExceptions.CreateTypeError("no implicit conversion into Float");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion into Float"));
             }
 
             /// <summary>
@@ -435,7 +435,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
                     }
                 }
 
-                throw RubyExceptions.CreateTypeError("no implicit conversion into Fiddle::Pointer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion into Fiddle::Pointer"));
             }
 
             /// <summary>

@@ -280,7 +280,7 @@ namespace IronRuby.Builtins {
 
         public int[] GetGroupOffsets(string/*!*/ name, bool inBytes) {
             if (!HasNamedGroup(name)) {
-                throw RubyExceptions.CreateIndexError("undefined group name reference: {0}", name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("undefined group name reference: {0}", name));
             }
             return OffsetsOf(GetNamedGroup(name), inBytes);
         }
@@ -498,7 +498,7 @@ namespace IronRuby.Builtins {
 
         public void RequireExistingGroup(int index) {
             if (index >= GroupCount || index < 0) {
-                throw RubyExceptions.CreateIndexError("index {0} out of matches", index);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError("index {0} out of matches", index));
             }
         }
 

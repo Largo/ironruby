@@ -73,7 +73,7 @@ namespace IronRuby.Builtins {
                 if (i >= format.Length) {
                     // MRI: a lone % at the end, or one followed only by flags or a width, is an
                     // error that names the whole format
-                    throw RubyExceptions.CreateArgumentError("invalid format: " + format);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid format: " + format));
                 }
 
                 Modifiers modifiers = new Modifiers();
@@ -108,7 +108,7 @@ namespace IronRuby.Builtins {
                 }
 
                 if (i >= format.Length) {
-                    throw RubyExceptions.CreateArgumentError("invalid format: " + format);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid format: " + format));
                 }
 
                 if (format[i] == 'E' || format[i] == 'O') {
@@ -160,7 +160,7 @@ namespace IronRuby.Builtins {
                     // ERANGE, naming the format, rather than going on: "%2147483647d" would
                     // otherwise ask for a 4 GB string. A %Z with no zone name writes nothing,
                     // so it asks for no room.
-                    throw RubyExceptions.CreateErrno(context, RubyErrno.GetNumber("ERANGE"), format);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateErrno(context, RubyErrno.GetNumber("ERANGE"), format));
                 }
 
                 string piece = FormatDirective(context, time, directive, modifiers, modifiers.Width, depth);

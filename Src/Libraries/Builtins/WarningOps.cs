@@ -66,19 +66,19 @@ namespace IronRuby.Builtins {
 
             MutableString str = message as MutableString;
             if (str == null) {
-                throw RubyExceptions.CreateUnexpectedTypeError(context, message, "String");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUnexpectedTypeError(context, message, "String"));
             }
             // rb_must_asciicompat
             if (!str.Encoding.IsAsciiIdentity) {
-                throw RubyExceptions.CreateAsciiIncompatibleEncodingError(str.Encoding);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateAsciiIncompatibleEncodingError(str.Encoding));
             }
 
             object category;
             if (options != null && options.TryGetValue(context.CreateAsciiSymbol("category"), out category) && category != null) {
                 var symbol = category as RubySymbol;
                 if (symbol == null) {
-                    throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected Symbol)",
-                        context.GetClassDisplayName(category));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected Symbol)",
+                        context.GetClassDisplayName(category)));
                 }
                 if (!context.IsWarningEnabled(CheckCategory(symbol))) {
                     return null;
@@ -94,7 +94,7 @@ namespace IronRuby.Builtins {
         private static string/*!*/ CheckCategory(RubySymbol/*!*/ category) {
             string name = category.ToString();
             if (Array.IndexOf(RubyContext.WarningCategories, name) < 0) {
-                throw RubyExceptions.CreateArgumentError("unknown category: {0}", name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown category: {0}", name));
             }
             return name;
         }
