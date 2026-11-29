@@ -2340,6 +2340,89 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   language in full: 2935 examples, the one known error (send_spec's `into`/`to`). IronRuby.Tests in full on Debug: PASSED.
 
 - **perf/jitsplatlit (2026-11-29, census and timed, gated 2026-11-29 (round 13's gate entry)) - `[*a, x]` Array literals in the method JIT's typed
+
+- **perf/jitcvarcache (2026-11-29, timed, not gated) - the method JIT's class variable sites keep the module they found
+  the variable in** (switch `IR_JIT_CVAR_CACHE`). Built on perf/jitcvar f89b479. No census change: it makes the
+  accesses jitcvar compiled cheaper, which the ledger entry below named as the next step.
+  - **What.** `RubyContext.ClassVariableVersion` moves when a class variable is added to or removed from any module, a
+    module's table is copied (initialize_copy), or a mixin changes the ancestors (include, prepend, extend: where
+    `MixinsChangedConstantsNoLock` already runs). `JitRuntime.ClassVariableSite` keeps the module a lookup found, with
+    the version read before the lookup; while the version holds, an access reads or writes that module's table and
+    skips the hierarchy lock and the ancestor walk. The value is never kept. The pair is one object replaced whole, so
+    threads share a site safely. Frozen, dummy-singleton and Ractor checks stay on every access.
+  - **Found on the way, fixed as its own commit:** the lookup walked `#ancestors` order, so a variable in a class and in
+    a module prepended to it said "@@a of P1 is overtaken by A1" where CRuby 4.0 says "@@a of A1 is overtaken by P1".
+    CRuby's CVAR_LOOKUP walks the superclass chain (the class, its prepends' iclasses, its origin skipped, its
+    mixins); `TryResolveClassVariableNoRaise` now does the same, including an included module ahead of its own
+    prepends. The interpreter and class_variable_get/set share it.
+  - **Census:** 0 methods changed. **app-shapes, traced:** unchanged (specialized 131, declined 28).
+  - **Clock** (ab.rb -r 9, `Util/bench/cvar-shapes.rb`, ns, cache off -> on; CRuby about 45): a read 103.2 -> 69.1
+    (0.67), a subclass's read 106.7 -> 68.3 (0.64), a write 134.1 -> 80.7 (0.60). An earlier run gave 0.56/0.57/0.52.
+    What is left is the table's lock and the Ractor and frozen checks.
+  - **Checks.** `Util/jit-cvar-matrix.rb` grows to 40 rows: a hot site, then an unrelated class gaining the name,
+    include and prepend bringing it above (RuntimeError, from the read, the subclass's read and class_variable_get),
+    writes from four threads, class_variable_set then a hot read; and the prepend order (a class's prepend, a
+    superclass's, an included module's, two prepends, only the prepend has it, written where found). It prints CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls,
+    IR_LIGHT_FRAMES=0 and the cache off; f89b479 differs on the five prepend-order rows only. jit, jit-calls,
+    jit-const, jit-defined and hot-shapes in the same five modes: CRuby's output on both builds (30 runs with jit-cvar).
+    ruby/spec language/class_variable, core/module class_variable_get, _set, _defined, class_variables,
+    remove_class_variable, prepend and include: no failures on either build. IronRuby.Tests (Debug), all 1,441: PASSED.
+
+- **perf/jitcvar (2026-11-29, census and timed, not gated) - `@@x` and `@@x = v` in the method JIT's typed body** (the
+  census's ClassVariable: 44 methods refused by it alone, 197 rows naming it; switch `IR_JIT_CLASS_VARIABLES`). Built
+  on perf/jitsymeq ce6bb18.
+  - **What.** A read goes through `JitRuntime.ClassVariableRead`, a write through `ClassVariableWrite`, from the
+    module the generic body would start from (`RubyScope.GetInnerMostModuleForClassVariableAccess` on the compile-time
+    scope: singleton classes passed over, as `def self.x` and `class << self` need). Both use the lookup the
+    interpreter uses (`RubyModule.TryResolveClassVariable`, split so the JIT gets a no-raise form) and deopt, before any
+    effect, where the generic body would raise or behave differently: a variable not found (NameError), one overtaken
+    by a superclass's (RuntimeError), a write to a frozen class or a dummy singleton, and anything once Ractors have
+    started (their isolation checks stay in the generic path). A write is an effect not on self. Not taken: a
+    define_method body (its owner is the block's), a loop outlined for OSR, `@@x ||=` and `@@x op= v` (still refused).
+  - **Census** (Src/StdLib, Util/bench, AWFY, against ce6bb18): 57 methods up (56 never -> maybe, 1 never ->
+    compiles), none down. The maybes are the census not having a module to start from (52) - at run time they have
+    one - and calls after the variable.
+  - **app-shapes, traced:** specialized 128 -> 131 (Gem::Specification.default_value), rejected 583 -> 582.
+  - **Clock** (ab.rb -r 9, `Util/bench/cvar-shapes.rb`, ns, off -> new; CRuby about 44): read 133.9 -> 108.0 (0.81),
+    a subclass's read 124.6 -> 115.9 and a write 148.2 -> 139.9 (both within the spread). The lookup is the
+    interpreter's dictionary walk on every access; a per-site cache keyed on a class-variable version is the next step.
+  - **Checks.** `Util/jit-cvar-matrix.rb` (new, 23 rows): own class, inherited, from an included module, `def
+    self.x` and `class << self`, toplevel, frozen class, class_variable_set after hot, not defined then defined,
+    overtaken after hot, define_method, a module_eval'd String, `||=` and `+=`. Read after remove_class_variable has no
+    row: CRuby 4.0.10 segfaults there (its class variable cache keeps the removed entry); IronRuby raises NameError
+    in every mode. It prints CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and
+    the switch off. jit, jit-calls, jit-const, jit-objops, jit-defined and hot-shapes in the same five modes: CRuby's output on both builds (35 runs with jit-cvar). ruby/spec language/class_variable and core/module class_variable_get, _set,
+    _defined, class_variables, remove_class_variable: no failures on either build. IronRuby.Tests (Debug), all 1,441: PASSED.
+
+- **perf/jitsymeq (2026-11-29, census and timed, not gated) - a comparison with a Symbol literal in the method JIT's
+  typed body** (the census's SymbolLiteral: 21 methods refused by it alone; switch `IR_JIT_SYMBOL_EQ`). Built on
+  perf/jitsplatlit e34abb3.
+  - **Choosing it, and what was passed over.** The constants left (40 alone) are nearly all dynamic lookups, `self::X`
+    (21) and `self.class::X` (17). The generic lookup reports deprecations with a warning, refuses private
+    constants, autoloads, calls const_missing, wraps values for Ractors and needs a scope: much to reproduce for
+    cold methods, left. Next were the Symbol literals: `:on_nl == tk[:kind]`, `options[:domain] == :both`,
+    `arguments[0] == :args_add_block`. The screen sends a comparison with an element read to the numeric path (to
+    speculate numbers), and refuses a Symbol literal there as an operand.
+  - **What.** `JitCompiler.IsSymbolComparison`: `==`, `!=` or `equal?` with a Symbol literal on either side goes to
+    the identity path (EmitIdentityCall), element reads included. Symbol#== is identity. The other side, when it is
+    the receiver, is taken to be a Symbol, and `JitRuntime.IsIdentical` checks it as before: its class's `==` must
+    be BasicObject's or Symbol's library method, under the method version, else it deopts (a String, a number, an
+    object with its own `==`). Not where a refinement is active.
+  - **Census** (Src/StdLib, Util/bench, AWFY, against e34abb3): 42 methods up (21 maybe -> compiles, 15 never ->
+    compiles, 6 never -> maybe), none down.
+  - **app-shapes, traced:** specialized 124 -> 128 (IO#__decorated__, ruby4.rb's newline-option test, compiled
+    where it was declined), declined 29 -> 28.
+  - **Clock** (ab.rb -r 9, `Util/bench/symeq-shapes.rb`, ns, off -> new; CRuby about 57): `tk[:kind] == :on_nl` 86.6
+    -> 74.6, `:on_nl == tk[:kind]` 86.5 -> 79.8.
+  - **Checks.** `Util/jit-symeq-matrix.rb` (new, 13 rows): both sides, `!=` and `equal?`; the other side a Symbol, a
+    String, nil, an Integer, a Float, an Array, an object with its own `==`, a BasicObject; an attribute reader's
+    Hash; Symbol#== redefined, then restored; refined. It prints CRuby's output with the JIT on, -X:NoJIT
+    -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off. jit, jit-calls, jit-const, jit-isa,
+    jit-objops, jit-aref and hot-shapes in the same five modes: CRuby's output on both builds (40 runs with
+    jit-symeq). ruby/spec core/symbol, basicobject and kernel equal_value: no failures on either build.
+    IronRuby.Tests (Debug), all 1,441: PASSED.
+
+- **perf/jitsplatlit (2026-11-29, census and timed, not gated) - `[*a, x]` Array literals in the method JIT's typed
   body** (the census's SplattedArgument: 42 methods refused by it alone; switch `IR_JIT_SPLAT_LITERAL`). Built on
   perf/jitslice 7e258de.
   - **Choosing it.** The splats left are nearly all in Array literals: `[*@fixed, Type::Builtin::VARARGS]`,
@@ -9549,6 +9632,24 @@ after master (#228 to #233) had been merged into both trees.
   22.7 ns, the Proc made again on top (P3) 30.4 / 28.6, `e1`'s steps 45.1 / 47.8 - nothing. With perf/endpark, perf/ownerpark
   and perf/stagea, every step of the cycle has now been cut or simulated, each at 3-8 ns, none visible end to end; what is left
   of a literal's cost is the cycle as a whole. Census: no change (runtime only).
+- **perf/jitpurecall (2026-11-29) - a typed body calling a pure typed callee on another receiver (stage 4's first
+  piece, without resume): counted, not built** (gap 1). The idea: `o.m(args)` from a typed body, o's class seen by the
+  profile, m's typed body known pure (`JitCode.Pure`: no effect, so a deopt inside it may still restart the caller) but
+  not inlinable (a loop, constants, direct calls), entered directly with unboxed arguments behind a class and method
+  version check. Counted dynamically, with a temporary trace (not committed) of each specialized body's `Pure` and
+  `Inlinable` at bc0d5ac:
+  - **AWFY** (all 14, small iteration counts): 88 specialized bodies, 38 pure and inlinable (already inlined where
+    the screen lets the call through), 43 impure, 7 pure and not inlinable - `Dictionary#at` (a loop),
+    `RedBlackTree#find_node`, `#get`, `Node#successor`, `tree_minimum`, `CollisionDetector#is_in_voxel`,
+    `Vector3D#magnitude`. Callers refused at the screen by one of those calls (`census.rb -u` on the same runs, every
+    refusal listed): 5, and only two have nothing else in the way - DeltaBlue's `Strength.of` and `Strength#initialize`,
+    setup code whose receiver is a constant (`STRENGTH_TABLE.at(sym)`), not a local or instance variable. Richards has
+    no pure non-inlinable callee at all, and `schedule`'s `t.step` is impure; the callers CD and Havlak would need
+    (`put_into_map`, `find_intersection`, `create_node`) also call `new`, `put`, `append`, `at_put`, `dot`, `plus`.
+  - **app-shapes:** 111 specialized, 9 pure and not inlinable; one caller (of `tax_rate`) is refused by such a call first.
+  This confirms the second round's finding above with counts: what keeps AWFY's hot methods out is the effect rule,
+  not a missing call into a pure body. What is next on gap 1 is unchanged: stage 3a's suffix compiler and the resume
+  at a statement, then calls after an effect.
 
 - **perf/ownerpark (round thirty-seven, 2026-11-28) - a parked scope the thread that parked first takes and parks with plain
   loads and stores: measured, not kept** (gap 13). The take of a parked scope is the cycle's one atomic left after

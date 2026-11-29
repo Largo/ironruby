@@ -936,6 +936,7 @@ namespace IronRuby.Builtins {
             } else {
                 _classVariables = null;
             }
+            _context.ClassVariablesChanged();
             _mixins = ArrayUtils.Copy(module._mixins);
             _prepends = ArrayUtils.Copy(module._prepends);
             _inheritedLookups = null;
@@ -1825,6 +1826,8 @@ namespace IronRuby.Builtins {
         /// keyed on the lookups' paths, a constant of that name anywhere else (rminor's epoch move fired for those) does not.
         /// </summary>
         private void MixinsChangedConstantsNoLock() {
+            // the ancestors a class variable is looked up through moved as well
+            _context.ClassVariablesChanged();
             if (_foldedConstantNames != null && (BringsFoldedConstantNoLock(_prepends) || BringsFoldedConstantNoLock(_mixins))) {
                 _context.ConstantReassigned();
             } else {
@@ -3879,9 +3882,13 @@ namespace IronRuby.Builtins {
 
             Mutate();
             var table = _classVariables;
+            bool added;
             lock (table) {
+                added = !table.ContainsKey(name);
                 table[name] = value;
             }
+            // after the variable is in: a site that sees the new version finds it
+            if (added) { _context.ClassVariablesChanged(); }
         }
 
         public bool TryGetClassVariable(string/*!*/ name, out object value) {
@@ -3900,40 +3907,107 @@ namespace IronRuby.Builtins {
             if (table == null) {
                 return false;
             }
+            bool removed;
             lock (table) {
-                return table.Remove(name);
+                removed = table.Remove(name);
             }
+            if (removed) { _context.ClassVariablesChanged(); }
+            return removed;
         }
 
         public RubyModule TryResolveClassVariable(string/*!*/ name, out object value) {
-            Assert.NotNull(name);
-
-            RubyModule front = null, target = null;
-            object targetValue = null;
-
-            // MRI's CVAR_LOOKUP: the variable is the one furthest up the ancestors; one defined
-            // lower down as well is "overtaken" by it, which is an error.
-            using (Context.ClassHierarchyLocker()) {
-                ForEachClassVariableOwner(delegate(RubyModule/*!*/ module) {
-                    object moduleValue;
-                    if (module.TryGetClassVariable(name, out moduleValue)) {
-                        if (front == null) {
-                            front = module;
-                        }
-                        target = module;
-                        targetValue = moduleValue;
-                    }
-                    return false;
-                });
-            }
-
+            RubyModule front;
+            RubyModule target = TryResolveClassVariableNoRaise(name, out value, out front);
             if (front != target) {
                 throw new RuntimeError(String.Format("class variable {0} of {1} is overtaken by {2}",
                     name, Context.GetModuleDisplayName(front), Context.GetModuleDisplayName(target)));
             }
+            return target;
+        }
 
+        /// <summary>
+        /// TryResolveClassVariable without its "overtaken" error: <paramref name="front"/> is the nearest module defining the
+        /// variable, which differs from the result when that error is due (the method JIT's ClassVariableRead deopts then).
+        /// </summary>
+        internal RubyModule TryResolveClassVariableNoRaise(string/*!*/ name, out object value, out RubyModule front) {
+            Assert.NotNull(name);
+
+            RubyModule target = null;
+            RubyModule nearest = null;
+            object targetValue = null;
+
+            // MRI's CVAR_LOOKUP: the variable is the one furthest up the ancestors; one defined
+            // lower down as well is "overtaken" by it, which is an error. The walk is MRI's superclass
+            // chain, where a class (or the module looked up from) comes before the modules prepended to
+            // it - its origin, which they sit above, is skipped - and not the order of #ancestors.
+            // A singleton class of a class or module starts at its own table and goes on with the class or module it
+            // belongs to (cvar_front_klass, as ForEachClassVariableOwner): the modules it was extended with are not
+            // looked in.
+            using (Context.ClassHierarchyLocker()) {
+                RubyModule start = this;
+                var singleton = this as RubyClass;
+                RubyModule attached;
+                if (singleton != null && singleton.IsSingletonClass && (attached = singleton.SingletonClassOf as RubyModule) != null) {
+                    ResolveClassVariableIn(this, name, ref nearest, ref target, ref targetValue);
+                    start = attached;
+                }
+                var cls = start as RubyClass;
+                if (cls == null) {
+                    start.ResolveClassVariableAt(name, ref nearest, ref target, ref targetValue);
+                } else {
+                    for (RubyClass c = cls; c != null; c = c.SuperClass) {
+                        c.ResolveClassVariableAt(name, ref nearest, ref target, ref targetValue);
+                    }
+                }
+            }
+
+            front = nearest;
             value = targetValue;
             return target;
+        }
+
+        // One level of TryResolveClassVariableNoRaise's walk: this module, then its prepended modules, then its mixins.
+        private void ResolveClassVariableAt(string/*!*/ name, ref RubyModule nearest, ref RubyModule target, ref object targetValue) {
+            Context.RequiresClassHierarchyLock();
+            ResolveClassVariableIn(this, name, ref nearest, ref target, ref targetValue);
+            ResolveClassVariableIn(_prepends, name, ref nearest, ref target, ref targetValue);
+            ResolveClassVariableIn(_mixins, name, ref nearest, ref target, ref targetValue);
+        }
+
+        // A list of mixins or prepends in #ancestors order, where a module that has prepends of its own follows them: MRI's
+        // chain has the module's iclass first, so the module is looked at before them.
+        private static void ResolveClassVariableIn(RubyModule/*!*/[]/*!*/ modules, string/*!*/ name, ref RubyModule nearest, ref RubyModule target,
+            ref object targetValue) {
+            int i = 0;
+            while (i < modules.Length) {
+                int owner = -1;
+                for (int k = i + 1; k < modules.Length; k++) {
+                    var prepends = modules[k]._prepends;
+                    if (prepends.Length == k - i && ReferenceEquals(prepends[0], modules[i])) { owner = k; break; }
+                }
+                if (owner < 0) {
+                    ResolveClassVariableIn(modules[i], name, ref nearest, ref target, ref targetValue);
+                    i++;
+                } else {
+                    ResolveClassVariableIn(modules[owner], name, ref nearest, ref target, ref targetValue);
+                    for (int k = i; k < owner; k++) {
+                        ResolveClassVariableIn(modules[k], name, ref nearest, ref target, ref targetValue);
+                    }
+                    i = owner + 1;
+                }
+            }
+        }
+
+        private static void ResolveClassVariableIn(RubyModule/*!*/ module, string/*!*/ name, ref RubyModule nearest, ref RubyModule target,
+            ref object targetValue) {
+            object moduleValue;
+            if (module.TryGetClassVariable(name, out moduleValue)) {
+                if (nearest == null) {
+                    nearest = module;
+                }
+                target = module;
+                targetValue = moduleValue;
+            }
         }
 
         /// <summary>
