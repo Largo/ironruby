@@ -8047,6 +8047,31 @@ p r, $c
         }
 
         /// <summary>
+        /// `defined?' answers with the deduplicated frozen US-ASCII String, the same object every time, made without a call of
+        /// #freeze (rb_iseq_defined_string). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Defined_FrozenUsAsciiString1() {
+            TestOutput(@"
+$c = 0
+module CountFreeze; def freeze; $c += 1; super; end; end
+String.prepend(CountFreeze)
+@a = 1
+x = 1
+r = [defined?(@a), defined?(x), defined?(String), defined?(x.succ), defined?(x ||= 2), defined?([x]), defined?(String.new(""""))]
+p r
+p r.map { |s| [s.encoding.to_s, s.frozen?] }.uniq
+p defined?(@a).equal?(defined?(@a)), defined?(x.succ).equal?(defined?(x.pred))
+p $c
+", @"
+[""instance-variable"", ""local-variable"", ""constant"", ""method"", ""assignment"", ""expression"", ""method""]
+[[""US-ASCII"", true]]
+true
+true
+0
+");
+        }
+
+        /// <summary>
         /// A method whose first statement is `return ... unless defined?(yield)' - Kernel#then, written as CRuby writes it - is
         /// still a light frame (MethodDefinition.IsBlockGuard): given a block it makes no scope, and without one the guard makes
         /// the scope on demand for the enumerator it returns. Expected output is CRuby 4.0's.

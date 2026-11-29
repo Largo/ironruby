@@ -1207,6 +1207,7 @@ namespace IronRuby.Tests {
                 Float_RoundDigitsRange1,
                 Enumerable_SortByOwnPush1,
                 Defined_ConditionNoFreeze1,
+                Defined_FrozenUsAsciiString1,
                 Block_OptionalBeforeRest1,
                 LoweredRaise_IgnoresOwnRaise1,
                 Review212_1,
