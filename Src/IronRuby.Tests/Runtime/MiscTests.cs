@@ -10432,5 +10432,43 @@ t { Process.groups = [""no such group""] * (Process.maxgroups + 1) }
 [ArgumentError, ""too many groups, 65536 max""]
 ");
         }
+
+        /// <summary>
+        /// A redirection whose file cannot be opened is the error, naming the file, as MRI opens it in the parent before it
+        /// forks: spawn leaves $? alone, and system raises it whatever exception: says and leaves $? nil (CRuby's
+        /// TestProcess#test_execopts_open_failure).
+        /// </summary>
+        public void Process_SpawnRedirectOpenFailure1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+system(""exit 3"")
+begin
+  Process.spawn(""true"", in: ""no/such/dir/file"")
+rescue Errno::ENOENT => e
+  p e.message, $?.exitstatus
+end
+[true, false].each do |exception|
+  begin
+    system(""true"", out: [""no/such/dir/file"", ""w""], exception: exception)
+  rescue Errno::ENOENT => e
+    p e.message, $?
+  end
+end
+p system(""no-such-command-anywhere"")
+p $?.exitstatus
+", @"
+""No such file or directory - no/such/dir/file""
+3
+""No such file or directory - no/such/dir/file""
+nil
+""No such file or directory - no/such/dir/file""
+nil
+nil
+127
+");
+        }
     }
 }

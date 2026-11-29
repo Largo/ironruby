@@ -9338,7 +9338,34 @@ module Process
     end
   end
 
+  # MRI opens a redirection's file in the parent (rb_execarg_parent_start), so a file that cannot
+  # be opened is the error, naming the file: Errno::ENOENT "d/notexist", not the command. Here
+  # the child opens it, and a spawn that failed has the files tried in the parent to tell.
+  def self.__spawn_open_failure__(actions)
+    (actions || []).each do |action|
+      next unless action[0] == SPAWN_OPEN
+      _, _, path, flags, perm = action
+      mode = [File::RDONLY, File::WRONLY, File::RDWR][flags & 3] || File::RDONLY
+      mode |= File::CREAT if flags & SPAWN_O_CREAT != 0
+      mode |= File::TRUNC if flags & SPAWN_O_TRUNC != 0
+      mode |= File::APPEND if flags & SPAWN_O_APPEND != 0
+      begin
+        IO.for_fd(IO.sysopen(path, mode, perm), autoclose: true).close
+      rescue SystemCallError => e
+        raise e.class, path.to_s
+      end
+    end
+  end
+
   def self.spawn(*args)
+    __spawn_reporting__(args, nil)
+  end
+
+  # Process.spawn. A file a redirection cannot open is the error MRI meets before it forks, so
+  # $? is left alone and the error is added to parent_failures (when given) for Kernel#system,
+  # which raises it where it reports a command it could not run as nil.
+  def self.__spawn_reporting__(args, parent_failures)
+    parent_failure = nil
     file, argv, envp, actions, pgroup, options = __spawn_setup__(args)
     close_others = options[:close_others] ? true : false
     __with_umask__(options[:umask]) do
@@ -9348,12 +9375,21 @@ module Process
       if result == -8 && !SPAWN_WINDOWS && file != "/bin/sh"
         result = __spawn__("/bin/sh", ["sh", file] + argv[1..-1], envp, actions, pgroup, close_others)
       end
+      if result.is_a?(Integer) && result < 0
+        begin
+          __spawn_open_failure__(actions)
+        rescue SystemCallError => e
+          parent_failure = e
+          parent_failures << e if parent_failures
+          raise
+        end
+      end
       __check__(result, file)
     end
-  rescue SystemCallError
+  rescue SystemCallError => e
     # MRI forks first and only then discovers that the command cannot be run, so the child
     # it already has exits with 127 and $? says so even though spawn itself raises.
-    __set_last_status__(__make_status__(-1, 127 << 8))
+    __set_last_status__(__make_status__(-1, 127 << 8)) unless e.equal?(parent_failure)
     raise
   end
 
@@ -9770,10 +9806,17 @@ module Kernel
       ::Kernel.raise(::ArgumentError, "expected true or false as exception: #{exception.inspect}")
     end
 
+    parent_failures = []
     begin
-      pid = Process.spawn(*args)
-    rescue SystemCallError
-      # MRI reports "could not even start it" as nil rather than as false.
+      pid = Process.__spawn_reporting__(args, parent_failures)
+    rescue SystemCallError => e
+      # MRI reports "could not even start it" as nil rather than as false. A redirection it could
+      # not open is raised whatever exception: says, and leaves $? nil (rb_f_system clears the
+      # status before rb_execarg_parent_start fails).
+      if parent_failures.any? { |failure| failure.equal?(e) }
+        Process.__set_last_status__(nil)
+        raise
+      end
       raise if exception
       return nil
     end
