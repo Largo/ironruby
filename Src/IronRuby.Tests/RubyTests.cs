@@ -1077,6 +1077,7 @@ namespace IronRuby.Tests {
                 Marshal_UserClassStructSize1,
                 Marshal_SymbolInvalidEncoding1,
                 Regexp_RepeatRangeLimits1,
+                Regexp_UndefinedBackreference1,
                 IoConsole_WinsizeOffTerminal1,
                 Ripper_Filter1,
                 Require_ExtensionByLibraryName1,

@@ -11136,5 +11136,47 @@ ok [a{100001}] true
 ok a\{100001} false
 ");
         }
+
+        /// <summary>
+        /// A numbered backreference ahead of its group needs the group somewhere in the pattern, which Onigmo checks once it has
+        /// read the whole of it ("invalid backref number/name"), and digits that follow a backreference after a comment or
+        /// extended-mode space are not part of its number (CRuby's TestRegexp#test_comment_separates_tokens).
+        /// </summary>
+        public void Regexp_UndefinedBackreference1() {
+            TestOutput(@"
+def t(src, opt = nil, subject = ""aa"")
+  r = Regexp.new(src, opt)
+  puts ""ok #{src.inspect} #{(r =~ subject).inspect}""
+rescue RegexpError => e
+  puts e.message
+end
+t(""\\3(?#)43"")
+t(""\\3#c\n43"", Regexp::EXTENDED)
+t(""\\3"")
+t(""(a)\\3"")
+t(""\\1(a)"", nil, ""a"")
+t(""(a)\\1"")
+t(""(a)\\1(?#)2"", nil, ""aa2"")
+t(""(a) \\1 2"", Regexp::EXTENDED, ""aa2"")
+t(""\\2(a)(b)"", nil, ""ab"")
+t(""(a)\\10"")
+t(""(?<n>a)\\1"")
+t(""(a)(?:\\1)+"", nil, ""aaa"")
+", @"
+invalid backref number/name: /\3(?#)43/
+invalid backref number/name: /\3#c
+43/x
+invalid backref number/name: /\3/
+invalid backref number/name: /(a)\3/
+ok ""\\1(a)"" nil
+ok ""(a)\\1"" 0
+ok ""(a)\\1(?#)2"" 0
+ok ""(a) \\1 2"" 0
+ok ""\\2(a)(b)"" nil
+ok ""(a)\\10"" nil
+numbered backref/call is not allowed. (use name): /(?<n>a)\1/
+ok ""(a)(?:\\1)+"" 0
+");
+        }
     }
 }

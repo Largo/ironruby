@@ -104,6 +104,10 @@ namespace IronRuby.Builtins {
             // one of them never matches, as in Onigmo.
             public readonly List<string>/*!*/ OpenGroups = new List<string>();
 
+            // The highest group number a backreference names ahead of the group (\3 before the third group):
+            // past the last group of the pattern it is Onigmo's "invalid backref number/name".
+            public int MaxForwardBackreference;
+
             // Groups some \k<name+level> refers to, and the hidden per-level groups made for them.
             public readonly HashSet<string>/*!*/ LevelReferenced = new HashSet<string>();
             public readonly Dictionary<string, int>/*!*/ LevelGroups = new Dictionary<string, int>();
@@ -280,6 +284,7 @@ namespace IronRuby.Builtins {
             transformer._state.AsciiCtype = asciiCtype;
             transformer._state.Latin1Ctype = latin1Ctype;
             var result = transformer.Transform();
+            transformer.CheckForwardBackreferences();
             hasGAnchor = transformer._hasGAnchor;
             asciiCtypeApplied = transformer._state.AsciiCtypeApplied;
             return result;
@@ -297,8 +302,16 @@ namespace IronRuby.Builtins {
             transformer._state.AstralSafe = true;
             transformer._state.EscapedBytes = true;
             var result = transformer.Transform();
+            transformer.CheckForwardBackreferences();
             hasGAnchor = transformer._hasGAnchor;
             return result;
+        }
+
+        // Onigmo checks a numbered backreference against the groups of the whole pattern once it has parsed it
+        private void CheckForwardBackreferences() {
+            if (_state.MaxForwardBackreference > _state.ByNumber.Count) {
+                throw MakeError("invalid backref number/name");
+            }
         }
 
         private RegexpTransformer(string/*!*/ rubyPattern) {
@@ -2076,11 +2089,12 @@ namespace IronRuby.Builtins {
                 return;
             }
 
-            // A forward reference below 10. .NET accepts these as long as the group eventually
-            // appears; it reports its own error if it does not.
+            // A forward reference below 10: the group has to appear later in the pattern (checked once the
+            // whole pattern is read, CheckForwardBackreferences).
             if (_hasNamedGroup) {
                 throw MakeError("numbered backref/call is not allowed. (use name)");
             }
+            _state.MaxForwardBackreference = Math.Max(_state.MaxForwardBackreference, value);
             AppendBackreference(value, false);
         }
 
@@ -2093,10 +2107,10 @@ namespace IronRuby.Builtins {
             _backrefCount++;
             if (IsOpenGroup("#" + number)) {
                 _sb.Append("(?!)");
-            } else if (bracketed) {
-                _sb.Append("\\k<").Append(number).Append('>');
             } else {
-                _sb.Append('\\').Append(number);
+                // \k<n> rather than \n even for Ruby's \n: a digit that follows in the translation - after a comment
+                // or extended-mode whitespace, as in \3(?#)43 - would make .NET read a longer number
+                _sb.Append("\\k<").Append(number).Append('>');
             }
         }
 
