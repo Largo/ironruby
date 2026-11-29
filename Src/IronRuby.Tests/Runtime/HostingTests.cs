@@ -672,6 +672,21 @@ end
             }
         }
 
+        /// <summary>
+        /// MRI changes directory as it reads each -C, so a second -C is relative to the first (CRuby's
+        /// TestRubyOptions#test_chdir); an absolute one replaces it.
+        /// </summary>
+        public void HostingChdirOption1() {
+            var parser = new IronRuby.Hosting.RubyOptionsParser();
+            parser.Parse(new[] { "-C", "base", "-Csub", "-e", "1" }, new ScriptRuntimeSetup(), Ruby.CreateRubySetup(), PlatformAdaptationLayer.Default);
+            Assert(((IronRuby.Hosting.RubyConsoleOptions)parser.CommonConsoleOptions).ChangeDirectory == System.IO.Path.Combine("base", "sub"));
+
+            string root = System.IO.Path.GetTempPath();
+            parser = new IronRuby.Hosting.RubyOptionsParser();
+            parser.Parse(new[] { "-C", "base", "-C", root, "-e", "1" }, new ScriptRuntimeSetup(), Ruby.CreateRubySetup(), PlatformAdaptationLayer.Default);
+            Assert(((IronRuby.Hosting.RubyConsoleOptions)parser.CommonConsoleOptions).ChangeDirectory == root);
+        }
+
         public void Interactive1() {
             ScriptScope scope = Runtime.CreateScope();
             AssertOutput(() => Engine.CreateScriptSourceFromString("", SourceCodeKind.InteractiveCode).Execute(scope), "");

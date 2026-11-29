@@ -356,6 +356,13 @@ namespace IronRuby.Hosting {
             return PopNextArgOrNull() ?? throw new InvalidOptionException(String.Format("ruby: missing argument for {0} (RuntimeError)", option));
         }
 
+        // MRI changes directory as it reads each -C (-X, -x dir), so a second one is relative to the first:
+        // -C base -C sub enters base/sub.
+        private void ChangeDirectory(string/*!*/ directory) {
+            string current = ConsoleOptions.ChangeDirectory;
+            ConsoleOptions.ChangeDirectory = (current == null) ? directory : Path.Combine(current, directory);
+        }
+
         // -C (and -X) with no directory: MRI tries to chdir to nothing
         private static InvalidOptionException/*!*/ CannotChdir() {
             return new InvalidOptionException("ruby: Can't chdir (fatal)");
@@ -545,7 +552,7 @@ namespace IronRuby.Hosting {
 
             if (arg.StartsWith("-C", StringComparison.Ordinal)) {
                 // -Cdir and -C dir are both valid, as for -r above
-                ConsoleOptions.ChangeDirectory = (arg == "-C") ? PopNextArgOrNull() ?? throw CannotChdir() : arg.Substring(2);
+                ChangeDirectory((arg == "-C") ? PopNextArgOrNull() ?? throw CannotChdir() : arg.Substring(2));
                 return;
             }
 
@@ -587,14 +594,14 @@ namespace IronRuby.Hosting {
             if (arg.StartsWith("-x", StringComparison.Ordinal)) {
                 LanguageSetup.Options["SkipToRubyShebang"] = true;
                 if (arg.Length > 2) {
-                    ConsoleOptions.ChangeDirectory = arg.Substring(2);
+                    ChangeDirectory(arg.Substring(2));
                 }
                 return;
             }
 
             // -X dir / -Xdir is MRI's other spelling of -C. -X:Name stays IronRuby's own option.
             if (arg.StartsWith("-X", StringComparison.Ordinal) && !arg.StartsWith("-X:", StringComparison.Ordinal)) {
-                ConsoleOptions.ChangeDirectory = (arg == "-X") ? PopNextArgOrNull() ?? throw CannotChdir() : arg.Substring(2);
+                ChangeDirectory((arg == "-X") ? PopNextArgOrNull() ?? throw CannotChdir() : arg.Substring(2));
                 return;
             }
 
