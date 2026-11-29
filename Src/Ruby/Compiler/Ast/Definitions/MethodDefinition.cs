@@ -491,7 +491,7 @@ namespace IronRuby.Compiler.Ast {
         private static readonly System.Collections.Generic.HashSet<string> NeverParkedIterators = new System.Collections.Generic.HashSet<string> {
             "new", "upto", "downto", "step", "one?", "count", "delete_if", "keep_if", "each_cons", "each_slice",
             "each_with_index", "each_with_object", "fill", "filter_map", "group_by", "inject",
-            "reduce", "max_by", "min_by", "partition", "reject", "reverse_each", "sort", "sort_by", "take_while", "drop_while",
+            "reduce", "max_by", "min_by", "partition", "reject", "take_while", "drop_while",
             "uniq", "zip", "each_key", "each_value", "each_char", "each_byte", "each_line", "define_method", "lambda", "proc",
             "instance_eval", "instance_exec", "class_eval", "module_eval", "class_exec", "module_exec", "fetch", "tally_by",
         };
@@ -502,6 +502,12 @@ namespace IronRuby.Compiler.Ast {
         // perf/iter2. #downto is parked since perf/permute, whose deeper slots serve a recursion's levels: below.)
         private static readonly bool ParkedFindEnabled = Environment.GetEnvironmentVariable("IR_PARKED_FIND") != "0";
 
+        // Array#reverse_each, #sort, #sort! and #sort_by only yield ([BlockNotKept], perf/aotosr's seventh round): a method
+        // that calls one with a literal may park its scope. Enumerable's of the same names walk #each with a block of their
+        // own and are not [BlockNotKept]: a method calling them on something else fails to park, and its slot gives up (and
+        // tries again now and then, ParkedScopeSlot.Retry). IR_PARKED_SORT=0 counts them never parked again.
+        private static readonly bool ParkedSortEnabled = Environment.GetEnvironmentVariable("IR_PARKED_SORT") != "0";
+
         internal static bool IsNeverParkedIterator(string/*!*/ name) {
             // Integer#downto only yields ([BlockNotKept], as #times): a method that calls it with a literal (Permute's recursive
             // `permute') may park its scope. IR_PARK_DOWNTO=0 counts it among the iterators above, as before.
@@ -510,7 +516,8 @@ namespace IronRuby.Compiler.Ast {
             }
             return NeverParkedIterators.Contains(name) ||
                 !ParkedFindEnabled && (name == "find" || name == "detect" || name == "find_index" || name == "index" ||
-                    name == "any?" || name == "all?" || name == "none?");
+                    name == "any?" || name == "all?" || name == "none?") ||
+                !ParkedSortEnabled && (name == "reverse_each" || name == "sort" || name == "sort_by");
         }
 
         private static readonly bool ParkDownTo = Environment.GetEnvironmentVariable("IR_PARK_DOWNTO") != "0";

@@ -2053,6 +2053,32 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/aotosr, seventh round (2026-11-29) - Array#reverse_each, #sort, #sort! and #sort_by are [BlockNotKept], and a
+  method calling them with a literal may park** (`IR_PARKED_SORT=0` takes the parking out) - not gated. Step 4 of
+  `Docs/block-parameter-calls.md`. Each method audited: `reverse_each` (IListOps) only yields; `sort`/`sort!` (ArrayOps,
+  IListOps) hand the block to `ArrayOps.SortInPlace`, whose comparison lambda yields to it during the merge sort and dies
+  with the call (the other calls - the subclass's allocate, ConvertCompareResult's `>`/`<` on the block's answer, inspect
+  for the error - are not given the block); `sort_by` (IListOps) yields once per element and compares the keys with their
+  `<=>`. Not marked: Enumerable's `each_slice`, `each_cons`, `sort_by` and the like, which hand a block of their own that
+  closes over the caller's to `self.each` - user code that may keep it. The three names were also on
+  MethodDefinition.NeverParkedIterators (a by-name list measured when none of them was [BlockNotKept]), so a method giving
+  them a literal got no parking slot and its Proc was never reused; they come off it (Enumerable's of the same names now
+  fail to park on a non-Array receiver, and the slot gives up and retries, ParkedScopeSlot.Retry).
+  - Bytes a call, R2R, library off, base ace37386 -> new: direct `reverse_each {}` 326 -> 42, `sort {}` 664 -> 368,
+    `dup.sort! {}` 664 -> 368, `sort_by {}` 912 -> 616; through the prelude: a `(&b) = A.sort_by(&b)` wrapper 888 -> 664,
+    `sort_by!` 1,040 -> 816, Enumerable#reverse_each 1,296 -> 1,072. `IR_PARKED_SORT=0` gives back the direct calls' bytes.
+  - Time (`ab.rb -r 4`, core-small, base / `IR_PARKED_SORT=0` / new): `sort_by` 552.2 / 564.6 / 515.0 (0.93 of base),
+    `reverse_each` 211.9 / 219.8 / 184.9 (0.87); Hash and Range `sort_by` (Enumerable's, now failing to park) 0.98-1.00,
+    `min_by`, `each`, `find` 0.98-1.00, overlapping.
+  - Census: not affected (no light-frame or JIT verdict changes).
+  - Checks: the new `Util/sort-block-matrix.rb` (the four methods and the prelude ones over them, called hot: values, the
+    caller's locals, a binding / a lambda / a proc kept from the block, break, raise, re-entrant, recursion, a fiber, four
+    threads, a TracePoint, frames) gives CRuby's output on the R2R host by default, with `IR_PARKED_SORT=0`,
+    `IR_PARKED_SCOPES=0`, `IR_PASSED_BLOCKS=0`, `-X:NoJIT -X:NoOSR` and without the library, and on base. (A backtrace from
+    #sort's block names Array#sort! and #sort_by's Array#sort_by where CRuby's names Array#sort and Array#each: a
+    difference of base, left out of the matrix.) ruby/spec core array, enumerable, hash, range and language (7,537
+    examples): the same as base. IronRuby.Tests (Debug, whole suite): PASSED.
+
 - **perf/aotosr, sixth round (2026-11-29) - a precompiled def with a loop tiers up after 100 calls, not at its first
   call** (`PrecompiledTierStub.LoopCalls`, `IR_AOT_TIER_UP_LOOPS`) - not gated. Round 14's gate found that the first
   round's first-call compile of every library def with a loop cost start-up: `gem list` compiled nine defs from source

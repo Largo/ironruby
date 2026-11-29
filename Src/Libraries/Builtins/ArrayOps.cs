@@ -316,7 +316,9 @@ namespace IronRuby.Builtins {
         private sealed class BreakException : Exception {
         }
 
+        // SortInPlace only yields to the block while it sorts, so #sort and #sort! keep nothing: [BlockNotKept] (see IListOps.Sort).
         [RubyMethod("sort")]
+        [BlockNotKept]
         public static object Sort(ComparisonStorage/*!*/ comparisonStorage, BlockParam block, RubyArray/*!*/ self) {
             // Since Ruby 3.0 #sort hands back a plain Array, not the receiver's subclass.
             RubyArray result = new RubyArray();
@@ -325,6 +327,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("sort!")]
+        [BlockNotKept]
         public static object SortInPlace(ComparisonStorage/*!*/ comparisonStorage, BlockParam block, RubyArray/*!*/ self) {
             // An array with fewer than two elements is already sorted, but MRI still refuses
             // to sort a frozen one.
