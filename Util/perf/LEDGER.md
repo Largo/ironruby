@@ -2043,7 +2043,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
-- **perf/jitcaseeq (2026-11-28, census and timed, not gated; paused before its checks were complete) - `C === x` with
+- **perf/jitcaseeq (2026-11-28, checks finished 2026-11-29, census and timed, not gated) - `C === x` with
   C a class or module constant in the method JIT's typed body** (the census's `MethodCall ===`: 304 methods refused,
   170 by it alone; switch `IR_JIT_CASE_EQ`). Built on happy-gauss fcbc67b.
   - **What.** `C === x`, with C a constant whose name has a lower-case letter (`Integer`, `Foo::Bar`; not `PATTERN`,
@@ -2067,9 +2067,10 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     and to a Regexp; a SCREAMING_CASE Regexp constant setting $~. It prints CRuby's output with the JIT on,
     -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off. ruby/spec core/module/case_compare and
     language/case: the same as the base, no failures.
-  - **Owed** (the round was paused, at the parent's request, while they ran): jit-isa (one mode done, the same),
-    jit-objops, jit, jit-calls, jit-const, unsampled, hot-shapes and case-string matrices in every mode, and
-    IronRuby.Tests on Debug.
+  - **Checks finished after the pause** (on happy-gauss 50b2427 merged): jit-caseeq, jit-isa, jit-objops, jit,
+    jit-calls, jit-const, unsampled, hot-shapes and case-string, each with the JIT on, -X:NoJIT -X:NoOSR,
+    -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off: CRuby's output on both builds, all 45 runs.
+    IronRuby.Tests (Debug), all 1,441: PASSED.
 
 - **Gate of 2026-11-28 for round 10 of round thirty-seven** (perf/crubydiff's eleventh to fifteenth rounds, and
   perf/towersink, the fix for the Towers lean round 9 left open): the branch `claude/happy-gauss-95wm2j` at
