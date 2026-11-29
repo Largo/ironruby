@@ -343,6 +343,14 @@ namespace IronRuby.Runtime {
     }
 
     /// <summary>
+    /// A PlatformAdaptationLayer whose files are the operating system's own, as the DLR's default is: it changes how they are
+    /// shared, perhaps, but not where a path leads. The runtime may then ask the operating system about a path itself (open(2)
+    /// of a path with `..' in it, faccessat(2) before an open: RubyFile), which it does not behind a host's own layer.
+    /// </summary>
+    public interface IOperatingSystemFileSystem {
+    }
+
+    /// <summary>
     /// A library method that MRI runs inside its caller's frame when Ruby code calls it as an operator: opt_ltlt, opt_aref and
     /// opt_aset do the work of String#&lt;&lt;, Array#&lt;&lt;, Array#[], Array#[]=, Hash#[] and Hash#[]= themselves, so an
     /// exception raised there, or a backtrace taken in a Hash's default proc, has no frame for the method. Called any other

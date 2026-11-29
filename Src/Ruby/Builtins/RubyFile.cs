@@ -44,6 +44,9 @@ namespace IronRuby.Builtins {
         }
 
         private const int ENXIO = 6;
+        // The C function MRI names in the message of an error from opening a file (rb_sysopen): "No such file or directory @
+        // rb_sysopen - path". Every Errno OpenFileStream raises carries it.
+        private const string SysOpen = "rb_sysopen";
         private const int HResultInvalidName = unchecked((int)0x8007007B);   // HRESULT of ERROR_INVALID_NAME
 
         // IR_NATIVE_MISSING=0: a missing file is found by the CLR's open, as before perf/enoent.
@@ -66,12 +69,7 @@ namespace IronRuby.Builtins {
         /// own file system (not a host's PlatformAdaptationLayer), and the path is made absolute as the FileStream makes it.
         /// </summary>
         private static void ThrowIfMissing(RubyContext/*!*/ context, string/*!*/ path) {
-            if (!NativeMissingCheck) {
-                return;
-            }
-            var platform = context.DomainManager.Platform;
-            var type = platform.GetType();
-            if (type != typeof(Microsoft.Scripting.PlatformAdaptationLayer) && type != typeof(IronRuby.Hosting.RubyConsoleHost.RubyPlatformAdaptationLayer)) {
+            if (!NativeMissingCheck || !IsOwnFileSystem(context)) {
                 return;
             }
             string full;
@@ -91,10 +89,77 @@ namespace IronRuby.Builtins {
             }
             int errno = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
             if (errno == ENOENT) {
-                throw RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(String.Format("No such file or directory - {0}", path)));
+                throw RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(String.Format("No such file or directory @ rb_sysopen - {0}", path)));
             }
             if (errno == ENOTDIR) {
-                throw RubyExceptionData.Unkept(new DirectoryNotFoundException(String.Format("Not a directory - {0}", path)));
+                throw RubyExceptionData.Unkept(new DirectoryNotFoundException(String.Format("Not a directory @ rb_sysopen - {0}", path)));
+            }
+        }
+
+        // the operating system's own file system, not a host's PlatformAdaptationLayer (see IOperatingSystemFileSystem)
+        private static bool IsOwnFileSystem(RubyContext/*!*/ context) {
+            var platform = context.DomainManager.Platform;
+            return platform.GetType() == typeof(Microsoft.Scripting.PlatformAdaptationLayer) || platform is IOperatingSystemFileSystem;
+        }
+
+        private static bool HasParentComponent(string/*!*/ path) {
+            int i = path.IndexOf("..", StringComparison.Ordinal);
+            while (i >= 0) {
+                if ((i == 0 || path[i - 1] == '/') && (i + 2 == path.Length || path[i + 2] == '/')) {
+                    return true;
+                }
+                i = path.IndexOf("..", i + 1, StringComparison.Ordinal);
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// A path with a `..' component, opened by open(2) as it is written (Unix, the operating system's own file system), as
+        /// MRI's rb_sysopen opens every path. The kernel resolves `a/..' by going into a and out again: a missing a is ENOENT,
+        /// a file a is ENOTDIR, and a symbolic link a leads out of the directory it points at. The CLR's FileStream normalizes
+        /// the path as text first (Path.GetFullPath), which opened ./here for "./sub/../here" with no sub, created ./new for
+        /// File.write("sub/../new"), and ./x where "link/../x" means the link target's parent's x. One call resolves and opens,
+        /// so nothing can change between the two. The flags are the ones the FileStream would have been opened with (the
+        /// caller truncates afterwards, as for any other path); the errno is the Errno, named by the path. A directory opened
+        /// for reading is a DescriptorStream, as OpenFileStream makes one. Null where this does not apply (Windows, whose
+        /// paths fold `..' as text in CRuby too; a path without `..'; a host's PlatformAdaptationLayer).
+        /// </summary>
+        private static Stream TryOpenWithParentComponents(RubyContext/*!*/ context, string/*!*/ path, FileMode fileMode, FileAccess access) {
+            if (System.IO.Path.DirectorySeparatorChar != '/' || !HasParentComponent(path) || !IsOwnFileSystem(context) || path.IndexOf('\0') >= 0) {
+                return null;
+            }
+            int flags = (access == FileAccess.Read ? 0 : access == FileAccess.Write ? 1 : 2) | IOModeNative.CloseOnExec;
+            if (fileMode == FileMode.OpenOrCreate) {
+                flags |= IOModeNative.CreateIfNotExists;
+            } else if (fileMode == FileMode.CreateNew) {
+                flags |= IOModeNative.CreateIfNotExists | IOModeNative.ErrorIfExists;
+            }
+            IntPtr cpath = System.Runtime.InteropServices.Marshal.StringToCoTaskMemUTF8(path);
+            int fd, errno;
+            try {
+                // 0666, less the umask, as MRI's rb_sysopen creates a file
+                fd = LibcVariadic.Open(cpath, flags, 0x1b6);
+                errno = (fd < 0) ? System.Runtime.InteropServices.Marshal.GetLastWin32Error() : 0;
+            } finally {
+                System.Runtime.InteropServices.Marshal.FreeCoTaskMem(cpath);
+            }
+            if (fd < 0) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateErrno(context, errno, path, SysOpen));
+            }
+            var handle = new Microsoft.Win32.SafeHandles.SafeFileHandle((IntPtr)fd, true);
+            try {
+                return new FileStream(handle, access);
+            } catch (UnauthorizedAccessException) {
+                // a directory, which a FileStream does not take
+                handle.Dispose();
+                Stream directory = (access == FileAccess.Read) ? DescriptorStream.TryOpenDirectory(path) : null;
+                if (directory != null) {
+                    return directory;
+                }
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEISDIR("Is a directory @ rb_sysopen - " + path));
+            } catch {
+                handle.Dispose();
+                throw;
             }
         }
 
@@ -126,12 +191,14 @@ namespace IronRuby.Builtins {
 
             if (String.IsNullOrEmpty(path)) {
                 // MRI treats the empty path as a missing file, not a bad argument.
-                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT("No such file or directory - {0}", path));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT("No such file or directory @ rb_sysopen - {0}", path));
             }
 
             Stream stream;
             if (path == "NUL") {
                 stream = Stream.Null;
+            } else if ((stream = TryOpenWithParentComponents(context, path, fileMode, access)) != null) {
+                // opened as written, the kernel resolving `sub/..'; what follows is as for any other path
             } else {
                 if (fileMode == FileMode.Open) {
                     ThrowIfMissing(context, path);
@@ -139,7 +206,7 @@ namespace IronRuby.Builtins {
                 try {
                     stream = context.DomainManager.Platform.OpenInputFileStream(path, fileMode, access, FileShare.ReadWrite);
                 } catch (FileNotFoundException) {
-                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(String.Format("No such file or directory - {0}", path)));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(String.Format("No such file or directory @ rb_sysopen - {0}", path)));
                 } catch (DirectoryNotFoundException e) {
                     // The CLR says this for a missing directory on the way to the file and for a
                     // file standing where a directory should be alike; MRI names the path, and
@@ -147,40 +214,40 @@ namespace IronRuby.Builtins {
                     // DirectoryNotFoundException surfaces as in Ruby, so it is rethrown as one).
                     for (string parent = System.IO.Path.GetDirectoryName(path); !String.IsNullOrEmpty(parent); parent = System.IO.Path.GetDirectoryName(parent)) {
                         if (File.Exists(parent)) {
-                            throw new DirectoryNotFoundException(String.Format("Not a directory - {0}", path), e);
+                            throw new DirectoryNotFoundException(String.Format("Not a directory @ rb_sysopen - {0}", path), e);
                         }
                         if (Directory.Exists(parent)) {
                             break;
                         }
                     }
-                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(e, "No such file or directory - {0}", path));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(e, "No such file or directory @ rb_sysopen - {0}", path));
                 } catch (PathTooLongException e) {
                     // open(2) says ENAMETOOLONG; win32.c maps ERROR_FILENAME_EXCED_RANGE to ENOENT.
                     if (System.IO.Path.DirectorySeparatorChar == '/') {
-                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateErrno(context, RubyErrno.GetNumber("ENAMETOOLONG"), path));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateErrno(context, RubyErrno.GetNumber("ENAMETOOLONG"), path, SysOpen));
                     }
-                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(e, "No such file or directory - {0}", path));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(e, "No such file or directory @ rb_sysopen - {0}", path));
                 } catch (IOException e) {
                     if ((mode & IOMode.ErrorIfExists) != 0) {
-                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEEXIST(path));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEEXIST("File exists @ rb_sysopen - {0}", path));
                     }
                     // On Unix the CLR puts the raw errno in HResult (Interop.GetExceptionForIoErrno);
                     // on Windows HResult is an HRESULT and is negative. ENXIO is what open(2) answers
                     // for /dev/tty without a controlling terminal, and MRI raises Errno::ENXIO there -
                     // a bare IOException would have surfaced as IOError.
                     if (e.HResult == ENXIO && System.IO.Path.DirectorySeparatorChar == '/') {
-                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENXIO(path));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENXIO("No such device or address @ rb_sysopen - " + path));
                     }
                     // Windows: a name with a character no file name may hold (<, |, ? ...) is
                     // ERROR_INVALID_NAME, which MRI raises as Errno::EINVAL. method_source opens the
                     // path of a method defined in "<internal:kernel>" and expects a SystemCallError.
                     if (e.HResult == HResultInvalidName) {
-                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL(e, "{0}", path));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL(e, "Invalid argument @ rb_sysopen - {0}", path));
                     }
                     // Any other errno open(2) gave (ELOOP for a symbolic link loop, ...) is its Errno,
                     // not the IOError a bare IOException surfaces as.
                     if (e.HResult > 0 && System.IO.Path.DirectorySeparatorChar == '/') {
-                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateErrno(context, e.HResult, path));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateErrno(context, e.HResult, path, SysOpen));
                     }
                     throw;
                 } catch (UnauthorizedAccessException e) {
@@ -195,11 +262,11 @@ namespace IronRuby.Builtins {
                                 return directory;
                             }
                         }
-                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEISDIR(path));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEISDIR("Is a directory @ rb_sysopen - " + path));
                     }
-                    // Named by the path, as MRI's rb_sysopen does ("Permission denied - /etc/x"),
+                    // Named by the path, as MRI's rb_sysopen does ("Permission denied @ rb_sysopen - /etc/x"),
                     // rather than by the CLR's own sentence about it.
-                    throw new UnauthorizedAccessException("Permission denied - " + path, e);
+                    throw new UnauthorizedAccessException("Permission denied @ rb_sysopen - " + path, e);
                 } catch (ArgumentException e) {
                     throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL(e.Message, e));
                 }
