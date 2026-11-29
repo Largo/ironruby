@@ -1098,28 +1098,52 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("_dump", RubyMethodAttributes.PrivateInstance)]
         public static MutableString/*!*/ Dump(RubyContext/*!*/ context, RubyTime/*!*/ self, [Optional]int depth) {
-            DateTime value = self.UtcDateTime;
-            if (value.Year < 1900 || value.Year > 2038) {
-                throw RubyExceptions.CreateTypeError("unable to marshal time");
+            // The UTC reading, from the seconds themselves: DateTime knows neither year 0 nor a year
+            // past 9999, and MRI's time_mdump takes any year.
+            long seconds = self.Seconds;
+            long days = RubyTime.FloorDiv(seconds, 86400);
+            int secondOfDay = (int)(seconds - days * 86400);
+            long year;
+            int month, day;
+            RubyTime.CivilFromDays(days, out year, out month, out day);
+
+            // The sixteen bits of the year hold 1900 to 1900+0xffff. A year outside them is written
+            // as the nearer end, and the distance from it follows the eight bytes: its length as a
+            // Marshal long, then its bytes, little-endian, as time_mdump appends them.
+            const long maxYear = 1900 + 0xffff;
+            long fieldYear = year;
+            long yearExtend = 0;
+            if (year > maxYear) {
+                yearExtend = year - maxYear;
+                fieldYear = maxYear;
+            } else if (year < 1900) {
+                yearExtend = 1900 - year;
+                fieldYear = 1900;
             }
 
             // Little Endian
             //            32            |                32                  |
             // minute:6|second:6|usec:20|1|utc:1|year:16|month:4|day:5|hour:5|
             uint dword1 = self.IsUtc ? 0xC0000000 : 0x80000000;
-            dword1 |= (unchecked((uint)(value.Year - 1900)) << 14);
-            dword1 |= (unchecked((uint)(value.Month - 1)) << 10);
-            dword1 |= ((uint)value.Day << 5);
-            dword1 |= ((uint)value.Hour);
+            dword1 |= (unchecked((uint)(fieldYear - 1900)) << 14);
+            dword1 |= (unchecked((uint)(month - 1)) << 10);
+            dword1 |= ((uint)day << 5);
+            dword1 |= ((uint)(secondOfDay / 3600));
 
             uint dword2 = 0;
-            dword2 |= ((uint)value.Minute << 26);
-            dword2 |= ((uint)value.Second << 20);
+            dword2 |= ((uint)((secondOfDay / 60) % 60) << 26);
+            dword2 |= ((uint)(secondOfDay % 60) << 20);
             dword2 |= ((uint)self.Microseconds);
 
             MemoryStream buf = new MemoryStream(8);
             RubyEncoder.Write(buf, dword1, !BitConverter.IsLittleEndian);
             RubyEncoder.Write(buf, dword2, !BitConverter.IsLittleEndian);
+            if (yearExtend != 0) {
+                byte[] extend = new BigInteger(yearExtend).ToByteArray(isUnsigned: true, isBigEndian: false);
+                // a length under 123 is one byte, the length plus 5 (ruby_marshal_write_long)
+                buf.WriteByte((byte)(extend.Length + 5));
+                buf.Write(extend, 0, extend.Length);
+            }
             var result = MutableString.CreateBinary(buf.ToArray());
 
             // The time's own instance variables travel on the string as well: Marshal writes the
@@ -1284,7 +1308,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("_load", RubyMethodAttributes.PrivateSingleton)]
         public static RubyTime/*!*/ Load(RubyContext/*!*/ context, RubyClass/*!*/ self, [NotNull]MutableString/*!*/ time) {
             byte[] data = time.ConvertToBytes();
-            if (data.Length != 8) {
+            if (data.Length < 8) {
                 throw RubyExceptions.CreateTypeError("marshaled time format differ");
             }
 
@@ -1323,7 +1347,23 @@ namespace IronRuby.Builtins {
                         hasOffset, offsetSeconds, zoneName)));
             } else {
                 bool isUtc = (data[3] & 0x40) != 0;
-                int year = 1900 + (int)((dword1 >> 14) & 0xffff);
+                long longYear = 1900 + (long)((dword1 >> 14) & 0xffff);
+                // past the eight bytes: the distance of a year outside 1900...1900+0xffff from the end
+                // the field names (time_mload), its length a Marshal long and then its bytes
+                if (data.Length > 8) {
+                    int length = data[8];
+                    if (length < 6 || length - 5 > data.Length - 9) {
+                        throw RubyExceptions.CreateTypeError("marshaled time format differ");
+                    }
+                    length -= 5;
+                    var extend = new BigInteger(new ReadOnlySpan<byte>(data, 9, length), isUnsigned: true, isBigEndian: false);
+                    BigInteger extended = longYear == 1900 ? longYear - extend : longYear + extend;
+                    if (extended < Int32.MinValue || extended > Int32.MaxValue) {
+                        throw RubyExceptions.CreateTypeError("marshaled time format differ");
+                    }
+                    longYear = (long)extended;
+                }
+                int year = (int)longYear;
                 int month = 1 + (int)((dword1 >> 10) & 0x0f);
                 // the four bits hold 0...15; MRI's time_mload carries a month past December into
                 // the next year (and a dump of Time.utc(2022, 4, 1) by Ruby 3.1 has one)

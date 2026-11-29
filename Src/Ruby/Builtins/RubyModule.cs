@@ -1939,7 +1939,12 @@ namespace IronRuby.Builtins {
         public MutableString GetAutoloadedConstantPath(string/*!*/ name, bool inherit) {
             using (Context.ClassHierarchyLocker()) {
                 MutableString result = null;
-                ForEachConstantAncestor(inherit, (module) => {
+                // autoload?(name, false) is this module's own table and nothing else (rb_autoload_at_p
+                // with inherit false), not the modules it includes, which ForEachAncestor(false) visits.
+                Func<Func<RubyModule/*!*/, bool>, bool> walk = inherit
+                    ? (Func<Func<RubyModule/*!*/, bool>, bool>)(action => ForEachConstantAncestor(true, action))
+                    : (action => action(this));
+                walk((module) => {
                     ConstantStorage storage;
                     AutoloadedConstant autoloaded;
                     if (module.TryGetConstantNoAutoloadCheck(name, out storage)) {
@@ -2365,7 +2370,16 @@ namespace IronRuby.Builtins {
             RubyMemberInfo method;
             using (Context.ClassHierarchyLocker()) {
                 // MRI: aliases a super-forwarder not the real method.
-                method = ResolveMethodNoLock(oldName, VisibilityContext.AllVisible, MethodLookup.FallbackToObject | MethodLookup.ReturnForwarder).Info;
+                var resolved = ResolveMethodNoLock(oldName, VisibilityContext.AllVisible, MethodLookup.FallbackToObject | MethodLookup.ReturnForwarder);
+                method = resolved.Info;
+
+                // ... but only one that leads somewhere: rb_alias follows a ZSUPER entry up from the module
+                // that holds it, without the fallback to Object, so `Module.new { private :class }' (whose
+                // `private' found Kernel#class through Object) has no #class to alias.
+                if (method != null && method.IsSuperForwarder &&
+                    !resolved.Owner.ResolveSuperMethodNoLock(((SuperForwarderInfo)method).SuperName, resolved.Owner).Found) {
+                    throw RubyExceptions.CreateUndefinedMethodError(this, oldName);
+                }
 
                 // `alias b a' inside a refinement means "the a of the module being refined": the refinement
                 // starts empty, so its own lookup would find nothing.

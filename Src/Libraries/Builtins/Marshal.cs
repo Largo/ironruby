@@ -795,7 +795,15 @@ namespace IronRuby.Builtins {
                 }
             }
 
+            // MRI's arg->userdefs: the objects whose _dump string's instance variables are being written.
+            // Meeting one of them again among those - a Time whose @v is itself - is a recursion
+            // MRI refuses, where it would otherwise call _dump without end.
+            private HashSet<object> _userDefs;
+
             private void WriteUsingDump(object/*!*/ obj) {
+                if (_userDefs != null && _userDefs.Contains(obj)) {
+                    throw RubyExceptions.CreateRuntimeError("can't dump recursive object using _dump()");
+                }
                 MutableString dumpResult = _sites.Dump.Target(_sites.Dump, obj, _recursionLimit) as MutableString;
                 if (dumpResult == null) {
                     throw RubyExceptions.CreateTypeError("_dump() must return string");
@@ -818,7 +826,15 @@ namespace IronRuby.Builtins {
                 WriteModuleName(theClass);
                 WriteStringValue(dumpResult);
                 if (hasIVars) {
-                    WriteIVars(dumpResult, resultIVars, resultEncoding);
+                    if (_userDefs == null) {
+                        _userDefs = new HashSet<object>(ReferenceEqualityComparer<object>.Instance);
+                    }
+                    _userDefs.Add(obj);
+                    try {
+                        WriteIVars(dumpResult, resultIVars, resultEncoding);
+                    } finally {
+                        _userDefs.Remove(obj);
+                    }
                 }
             }
 
@@ -2266,7 +2282,14 @@ namespace IronRuby.Builtins {
                         SetIVar(obj, ivar.Key, ivar.Value);
                     }
                 } else {
+                    // MRI's partial_objects: what an 'I' record wraps is not finished until its instance
+                    // variables are read, so a reference to it among them - a string whose @v is itself -
+                    // is not handed to the proc, which would freeze it before they are set.
+                    bool wasFinished = objectRef >= 0 && _finished.Remove(objectRef);
                     ReadIVars(obj);
+                    if (wasFinished) {
+                        _finished.Add(objectRef);
+                    }
                 }
                 return obj;
             }

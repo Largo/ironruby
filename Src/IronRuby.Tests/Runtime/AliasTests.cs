@@ -351,5 +351,33 @@ end
 [:d]
 ");
         }
+
+        /// <summary>
+        /// alias_method of a name a module only made private (a super forwarder) needs a method above the module to lead
+        /// to: rb_alias follows the ZSUPER entry without falling back to Object, so Module.new { private :class } has no
+        /// #class to alias (CRuby's TestAlias#test_undef_method_error_message_with_zsuper_method).
+        /// </summary>
+        public void Alias_SuperForwarderWithoutTarget1() {
+            TestOutput(@"
+class A; def x; :ax; end; end
+class B < A; private :x; alias y x; public :y; end
+p B.new.y, B.private_method_defined?(:x)
+class Foo; private :inspect; alias_method :insp, :inspect; end
+p Foo.private_method_defined?(:insp)
+m = Module.new { private :class }
+begin; m.alias_method :xyz, :class; rescue NameError => e; p e.class; end
+m2 = Module.new { prepend Module.new { private :class } }
+begin; m2.alias_method :xyz, :class; rescue NameError => e; p e.class; end
+c = Class.new { private :class; alias_method :klass, :class }
+p c.private_method_defined?(:klass)
+", @"
+:ax
+true
+true
+NameError
+NameError
+true
+");
+        }
     }
 }

@@ -1074,6 +1074,61 @@ nil
 :k
 ");
         }
+
+        /// <summary>
+        /// super(args, &blk) evaluates the arguments - #to_a of a splat, #to_hash of a ** - before the block argument's
+        /// #to_proc, as a method call does (CRuby's TestCall#test_kwsplat_block_order_super).
+        /// </summary>
+        public void Super_ArgumentsBeforeBlockArgument1() {
+            TestOutput(@"
+class P; def t(...) end; def u(...) end; end
+class C < P
+  def t(splat)
+    o = Object.new
+    ary = []
+    o.define_singleton_method(:to_a) {ary << :to_a; []}
+    o.define_singleton_method(:to_hash) {ary << :to_hash; {}}
+    o.define_singleton_method(:to_proc) {ary << :to_proc; lambda{}}
+    if splat
+      super(*o, **o, &o)
+    else
+      super(**o, &o)
+    end
+    ary
+  end
+  def u(splat)
+    o = Object.new
+    ary = []
+    o.define_singleton_method(:to_a) {ary << :to_a; []}
+    o.define_singleton_method(:to_hash) {ary << :to_hash; {}}
+    o.define_singleton_method(:to_proc) {ary << :to_proc; lambda{}}
+    splat ? P.new.u(*o, **o, &o) : P.new.u(**o, &o)
+    ary
+  end
+end
+p C.new.t(false), C.new.t(true), C.new.u(false), C.new.u(true)
+class P2; def m(*a, **k, &b) = [a, k, b&.call]; end
+class C2 < P2
+  def m(x)
+    log = []
+    o = Object.new
+    o.define_singleton_method(:to_proc) { log << :to_proc; -> { :blk } }
+    r = super(log << :arg1 && 1, *(log << :splat; [2]), &o)
+    r2 = super(x, k: (log << :kw; 3), &o)
+    r3 = super(&o)
+    r4 = super { :lit }
+    [r, r2, r3, r4, log]
+  end
+end
+p C2.new.m(9)
+", @"
+[:to_hash, :to_proc]
+[:to_a, :to_hash, :to_proc]
+[:to_hash, :to_proc]
+[:to_a, :to_hash, :to_proc]
+[[[1, 2], {}, :blk], [[9], {k: 3}, :blk], [[], {}, :blk], [[9], {}, :lit], [:arg1, :splat, :to_proc, :kw, :to_proc, :to_proc]]
+");
+        }
     }
 
 }
