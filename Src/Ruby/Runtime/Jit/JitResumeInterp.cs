@@ -40,6 +40,12 @@ namespace IronRuby.Runtime.Jit {
         /// <summary>IR_JIT_RESUME_INTERP=1. Settable for IronRuby.Tests, before the code it is for is compiled.</summary>
         internal static bool Enabled = Environment.GetEnvironmentVariable("IR_JIT_RESUME_INTERP") == "1";
 
+        /// <summary>IR_JIT_RESUME_VERBOSE=1: each body compiled to resume, and the first resume of each, on stderr.</summary>
+        internal static readonly bool Verbose = Environment.GetEnvironmentVariable("IR_JIT_RESUME_VERBOSE") == "1";
+
+        /// <summary>How many calls have resumed in the interpreter (IR_JIT_VERBOSE=1's summary).</summary>
+        internal static int Resumes;
+
         // The resume points of each generic delegate, and of the delegate the method JIT put in front of it, if any.
         private static readonly ConditionalWeakTable<Delegate, ResumeTable> _tables = new ConditionalWeakTable<Delegate, ResumeTable>();
 
@@ -104,6 +110,77 @@ namespace IronRuby.Runtime.Jit {
             var generic = point.Table.Generic;
             var light = (generic != null) ? generic.Target as LightLambda : null;
             return light != null && light.CanInterpret && point.CanJump;
+        }
+
+        /// <summary>
+        /// The handler of a typed body that resumes (JitCompiler.WrapInterpResume): the rest of the call from the start of the
+        /// statement of point <paramref name="point"/>, with the body's locals (<paramref name="values"/>, boxed, in the order
+        /// of <see cref="JitInterpResumeInfo"/>). Answers the call's value.
+        /// </summary>
+        public static object ResumeTyped(JitInterpResumeInfo/*!*/ info, int point, object self, object[]/*!*/ values) {
+            Interlocked.Increment(ref Resumes);
+            var target = info.Points[point];
+            if (Verbose && Interlocked.Increment(ref info.Resumes) == 1) {
+                Console.Error.WriteLine("[resume] {0}: first resume, at the statement of line {1}", info.Name, target.Statement.Location.Start.Line);
+            }
+            var locals = new object[info.SlotCount];
+            foreach (int i in info.Live[point]) {
+                int slot = info.Slots[i];
+                if (slot >= 0) {
+                    locals[slot] = values[i];
+                }
+            }
+            // the parameters as the call passed them (the dispatch writes every local over them anyway); no block: a body
+            // that may resume runs only for calls without one (JitCode.AssumesNoBlock), as code reached through a binding
+            // could see it
+            var arguments = new object[2 + info.Parameters.Length];
+            arguments[0] = self;
+            for (int i = 0; i < info.Parameters.Length; i++) {
+                arguments[2 + i] = values[info.Parameters[i]];
+            }
+            return Resume(target, arguments, locals);
+        }
+
+        // The resumed call's value as the typed body's return type: what does not fit leaves as a JitResumeResult, which the
+        // entry takes as the call's value (JitStub, CatchResumeResult) and a caller that called the body directly lets go on
+        // to its own entry or drops (JitCompiler.ResumeCallSite).
+        public static int FitInt(object value) {
+            if (value is int) { return (int)value; }
+            throw new JitResumeResult(value);
+        }
+
+        public static long FitLong(object value) {
+            if (value is int) { return (int)value; }
+            if (value is long) { return (long)value; }
+            throw new JitResumeResult(value);
+        }
+
+        public static double FitDouble(object value) {
+            if (value is double) { return (double)value; }
+            throw new JitResumeResult(value);
+        }
+
+        public static bool FitBool(object value) {
+            if (value is bool) { return (bool)value; }
+            throw new JitResumeResult(value);
+        }
+
+        internal static System.Reflection.MethodInfo/*!*/ FitMethod(Type/*!*/ type) {
+            string name = (type == typeof(int)) ? nameof(FitInt) : (type == typeof(long)) ? nameof(FitLong) :
+                (type == typeof(double)) ? nameof(FitDouble) : (type == typeof(bool)) ? nameof(FitBool) : null;
+            return (name != null) ? typeof(JitResumeInterp).GetMethod(name) : null;
+        }
+
+        /// <summary>
+        /// A typed body's call through its entry: a resumed call whose value did not fit the body's type is the call's value
+        /// (FitInt and the others). <paramref name="call"/> is the call, its value boxed.
+        /// </summary>
+        internal static MSA.Expression/*!*/ CatchResumeResult(JitCode/*!*/ code, MSA.Expression/*!*/ call) {
+            if (!code.InterpResumes || code.ReturnType == JT.Obj) {
+                return call;
+            }
+            var result = Ast.Variable(typeof(JitResumeResult), "#resumed");
+            return Ast.TryCatch(call, Ast.Catch(result, Ast.Field(result, nameof(JitResumeResult.Value))));
         }
 
         internal sealed class ResumeRequest {
@@ -298,5 +375,35 @@ namespace IronRuby.Runtime.Jit {
 
             public override string InstructionName { get { return "Ruby:ResumeJump"; } }
         }
+    }
+
+    /// <summary>
+    /// A typed body that resumed in the interpreter got a value its type cannot hold (an Integer past Int32 for a body typed
+    /// Int, say): the value leaves the typed code this way (JitResumeInterp.FitInt). Not a deopt: the call is done.
+    /// </summary>
+    public sealed class JitResumeResult : Exception {
+        public readonly object Value;
+
+        internal JitResumeResult(object value)
+            : base("a resumed call's value") {
+            Value = value;
+        }
+    }
+
+    /// <summary>What a typed body that resumes in the interpreter needs (a constant in it; JitCompiler.WrapInterpResume).</summary>
+    public sealed class JitInterpResumeInfo {
+        internal string Name;
+        // point -> the statement's resume point in the generic body
+        internal ResumePoint[] Points;
+        // point -> the indexes into the handler's values of the typed locals live there
+        internal int[][] Live;
+        // value index -> the generic body's slot of that local, or -1
+        internal int[] Slots;
+        internal int SlotCount;
+        // parameter -> its value index
+        internal int[] Parameters;
+        internal int Resumes;
+        // the specialization whose entry runs the body (JitStub): a resume counts as its deopt
+        internal object Specialization;
     }
 }

@@ -267,6 +267,74 @@ end
         }
 
         /// <summary>
+        /// The typed side: a method the old rule declines (an attribute write on another object, then an operation that can
+        /// deopt) is compiled to resume, run hot, then made to deopt after its effect - in the body, in a while loop and in a
+        /// begin block - and to come back with a value its Integer type cannot hold. Each output is CRuby's; the effects run
+        /// once.
+        /// </summary>
+        public void ResumeInterp_TypedBody1() {
+            int resumes = JitResumeInterp.Resumes;
+            WithResumeInterp(() => TestOutput(@"
+class RIe
+  attr_accessor :v
+end
+class RIf
+  def initialize(o); @o = o; @a = [1, 2, 3, 4]; @n = 0; end
+  attr_accessor :a, :n
+
+  def put(x)
+    @o.v = x
+    x + @a[0]
+  end
+
+  def sum(k)
+    i = 0
+    s = 0
+    while i < k
+      @n += 1
+      s = s + @a[i]
+      i += 1
+    end
+    s
+  end
+
+  def guarded(i)
+    @n += 1
+    begin
+      @n += 10
+      @y = @a[i] + 1
+    rescue NoMethodError
+      @n += 100
+    end
+    @n
+  end
+end
+o = RIe.new
+f = RIf.new(o)
+# what printing these loads first: a method defined after the warm-up takes the typed entries down
+p 0, 2**62, 2.5, :a
+2000.times { |i| f.put(i); f.sum(4); f.guarded(1) }
+f.n = 0
+f.a = [2**62, 2.5, 3, nil]
+p f.put(2**62), o.v
+p f.sum(3), f.n
+p f.guarded(3), f.guarded(1)
+", @"
+0
+4611686018427387904
+2.5
+:a
+9223372036854775808
+4611686018427387904
+4.611686018427388e+18
+3
+114
+125
+"));
+            Assert(JitResumeInterp.Resumes > resumes, "no call resumed");
+        }
+
+        /// <summary>
         /// Statements that are no resume points: in a rescue clause, in an else clause, in an ensure clause, in a block; and
         /// points that are not of the method's own code (a block's body) are not the method's.
         /// </summary>
