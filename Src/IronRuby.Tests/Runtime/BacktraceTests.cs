@@ -1114,7 +1114,7 @@ p labels { m(s) }
         }
 
         /// <summary>
-        /// Range#each and a sent String#&lt;&lt; keep their frames although each calls last what yields or raises: optimized code (the
+        /// Range#each, Array#sort and a sent String#&lt;&lt; keep their frames although each calls last what yields or raises: optimized code (the
         /// ReadyToRun image, a tiered-up method) made those tail calls, and the library frame went. This test runs the Debug JIT build, where
         /// the frames were there before too; block-loop-matrix and the R2R host check the rest. Expected output is CRuby 4.0's.
         /// </summary>
@@ -1135,11 +1135,13 @@ begin
 rescue => e
   p labels(e)
 end
+p labels(begin; [3, 1, 2].sort { |x, y| raise ""x"" }; rescue => e; e; end)
 ", @"
 [""block (3 levels) in <main>"", ""Array#each"", ""block (2 levels) in <main>"", ""Range#each"", ""block in <main>"", ""Integer#times""]
 [""block (3 levels) in <main>"", ""Array#each"", ""block (2 levels) in <main>"", ""Range#each"", ""block in <main>"", ""Integer#times""]
 [""block (3 levels) in <main>"", ""Array#each"", ""block (2 levels) in <main>"", ""Range#each"", ""block in <main>"", ""Integer#times""]
 [""String#<<""]
+[""block in <main>"", ""Array#sort""]
 ");
         }
 
