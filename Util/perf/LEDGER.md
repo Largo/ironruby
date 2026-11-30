@@ -2196,6 +2196,28 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     examples). check-startup.sh: as base (its thread-backtrace rows fail on both). IronRuby.Tests (Debug, whole suite):
     PASSED.
 
+- **perf/jit-guards (2026-11-30) - type tests the .NET JIT turns into a method-table compare** (gap analysis rank 4,
+  "cheaper guards and constants"). Measured first: the LBR call targets of Towers, Permute and DeltaBlue had
+  `Object.GetType` at 12%, 14% and 5% of all calls and `CastHelpers.IsInstanceOfClass` at 5-8%. None came from a guard
+  the method JIT emits (its own guards are inline `cmp [obj], MT` already, `DOTNET_JitDisasm` of `jitentry$pop_disk_from`
+  and `osrjit$61`): the callers were `JitRuntime.IndexInt`/`IndexStoreInt` and `RubyObjectMethodDispatcherWithScope`*`.Invoke`
+  (GetType), and the inlined ivar fast paths in compiled code (`self is RubyObject`, a call of the cast helper since
+  RubyObject is not sealed). What RyuJIT does with each shape (net10.0, FullOpts DynamicMethod and Tier-1 C#):
+  `x.GetType() == typeof(T)` is one `cmp [x], MT`; `Type t = x.GetType(); t == typeof(A) ... t == typeof(B)` is a real
+  call of Object.GetType (the Type is materialized once and kept); `t == _field` likewise; `is`/`as` of a non-sealed class
+  is `CORINFO_HELP_ISINSTANCEOFCLASS`, a call, except where late cast expansion put the exact-class test inline (NBody's
+  outlined loop); a cast after a proved test is `CHKCASTCLASS_SPECIAL` unless written `Unsafe.As`. The change: every
+  `Type t` local in JitIntrinsics and MethodDispatcher.IsCurrentFor became direct `GetType() == typeof(T)` tests with
+  `Unsafe.As`, and RubyOps.AsRubyObject (exact type, then `as`) in RubyOps.Get/SetInstanceVariable and JitRuntime's
+  GetIVar, SetIVar, ReadSelfAttr and WriteAttr. Not in the Float ivar helpers: there it cost NBody 3% instructions.
+  Counts per unit (main-thread counters, least of 7 sections after 300 warm-up iterations; `awfycount.rb` in the session
+  scratchpad), master -> branch: Towers 22.71 M -> 21.92 M instructions (-3.5%), 403 K -> 321 K calls (-20%); Permute
+  15.40 M -> 14.62 M (-5.1%), 369 K -> 302 K (-18%); NBody 27.8 K -> 27.3 K (-1.6%), 428 -> 395; DeltaBlue 418 K -> 418 K,
+  8566 -> 7206 calls (-16%). GetType after: under 1% of calls on all three. Gate: IronRuby.Tests 1,511 passed (one test,
+  Fiber_ThreadRaiseReachesRunningFiber1, flaky on both trees at load 40-50: master 5 of 12 alone, branch 3 of 12);
+  gate-matrices on the 15 matrices for JIT, calls, ivars, OSR and Integer ops in 6 modes: 377 same, 7 baseline, no DIFF;
+  AWFY all fourteen verify; ruby/spec, all five suites at ci.yml's pins (32,680 examples): no failure the known list
+  does not name. Not timed: the machine was at load 40-70 throughout (`ab.rb -i` on core-small did not finish in 2 h).
 - **Gate of 2026-11-29 for round 14 of round thirty-seven** (perf/crubydiff's twenty-third and twenty-fourth rounds -
   defined?'s interned String, Array#sum and Enumerable#sum without a redefined Integer#+ reconciled with perf/yieldloop3's
   front loop, operator frames, chilled literals at every frozen check, read_nonblock's buffer; claude/cruby-test's
@@ -9926,6 +9948,19 @@ after master (#228 to #233) had been merged into both trees.
 
 ## Rejected
 
+- **perf/jit-guards, constants hoisted to locals (2026-11-30) - counted, not kept.** A compiled body's closure constants
+  (sites, classes, symbols) cost a load of `Closure.Constants`, a bounds check, the element load and a cast check per use,
+  repeated after every call. A rewrite before `Compile()` read each constant used twice or more into a typed local at the
+  top of the body (`JitConstants.Hoist`, applied to typed bodies, entries and OSR loops); the disassembly of
+  `jitentry$pop_disk_from` went from 12 bounds checks to 5. Counts per unit against the guards change: Towers -0.1%,
+  Permute -0.15%, DeltaBlue -1.4%, NBody +0.5%. The loads were never the cost; not worth a tree pass on every compile.
+- **-X:JITMethods measured for constants and tiering (2026-11-30) - not adopted here.** The same counts with the existing
+  prototype (Util/bench/jit-methods.md), on top of perf/jit-guards: `run,entry,readonly` (static readonly fields, FullOpts)
+  Towers -2.3%, Permute -4.7%, DeltaBlue -4.5%; `run,entry,tiered` -3.7%, -10.6%, -6.5% with 5-17% fewer calls;
+  `run,entry,tiered,readonly` -4.2%, -11.7%, -6.8%; NBody 0 (its loops are OSR DynamicMethods, not emitted). So most of
+  what a runtime assembly gives is tiering and PGO, and static readonly constants add 1-2%. Its costs are the ones
+  jit-methods.md lists (26 ms at the first emission, Tier-0 code for the first 100 ms, a non-collectible assembly that
+  roots its constants); adopting it is its second-tier promotion design, not a guard change.
 - **perf/nblcost (round thirty-seven, 2026-11-29) - where `nb { }`'s 75 ns over `nb0` go, and a parked scope reinitialized
   with fewer stores: attributed, the experiment not kept** (gap 13). Shapes that differ in one thing (`ab.rb -r 6`, ns per call,
   CRuby in brackets): `nb0` 47 (40), `nbp` (`nb(&P)`) 64 (48), `nbl` (`nb { }`) 120 (43); in a body that reads a global, `nbg`
