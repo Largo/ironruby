@@ -737,12 +737,65 @@ ErrorMessages.rb:37: warning: Float -1e-400 out of range
         }
 
         /// <summary>
+        /// A respond_to? that takes one parameter, asked by an implicit conversion or by #inspect (for #instance_variables_to_inspect),
+        /// is warned about in the :deprecated category, with where it is defined (MRI's vm_respond_to); and #inspect does not call an
+        /// #instance_variables_to_inspect the object's respond_to? says it lacks (rb_check_funcall). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Protocol_OneParameterRespondTo1() {
+            TestOutput(@"
+require 'ruby4'
+Warning[:deprecated] = true
+module Warning
+  def self.warn(message, category: nil)
+    print ""#{category}: "", message.sub(/\A.*?warning: /, """").gsub(/0x\h+/, ""0x"")
+  end
+end
+class A
+  def respond_to?(m)
+    super
+  end
+end
+a = A.new
+p Array(a).size
+puts a.inspect.sub(/0x\h+/, ""0x"")
+o = Object.new
+def o.respond_to?(m) = super
+p [o].flatten.size
+class Z
+  def initialize
+    @a = 1
+    @b = 2
+  end
+
+  def respond_to?(m, include_all = false) = (m == :instance_variables_to_inspect ? false : super)
+
+  private def instance_variables_to_inspect = [:@a]
+end
+puts Z.new.inspect.sub(/0x\h+/, ""0x"")
+", @"
+deprecated: A#respond_to?(:to_ary) uses the deprecated method signature, which takes one parameter
+deprecated: respond_to? is defined here
+deprecated: A#respond_to?(:to_a) uses the deprecated method signature, which takes one parameter
+deprecated: respond_to? is defined here
+1
+deprecated: A#respond_to?(:instance_variables_to_inspect) uses the deprecated method signature, which takes one parameter
+deprecated: respond_to? is defined here
+#<A:0x>
+deprecated: #<Object:0x>.respond_to?(:to_ary) uses the deprecated method signature, which takes one parameter
+deprecated: respond_to? is defined here
+1
+#<Z:0x @a=1, @b=2>
+");
+        }
+
+        /// <summary>
         /// A respond_to? that claims a conversion method the object does not have, with the default method_missing: no conversion
         /// (try_convert is nil, Array() wraps, + raises the conversion's TypeError), as MRI's rb_check_funcall has it, not a
         /// NoMethodError; a method_missing that answers the conversion still does. Util/array2-matrix.rb's NoAry.
         /// </summary>
         public void Protocol_RespondToWithoutMethod1() {
             TestOutput(@"
+require 'ruby4'
 class NoAry
   def respond_to?(name, priv = false) = name == :to_ary || name == :to_str || name == :to_hash
   def inspect = ""NoAry""

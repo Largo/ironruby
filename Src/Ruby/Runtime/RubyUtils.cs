@@ -243,6 +243,11 @@ namespace IronRuby.Runtime {
             }
             vars = visible;
 
+            // MRI asks for it through rb_check_funcall: a respond_to? of the object's own is asked first (and warned about if it
+            // takes one parameter), whatever the hook is, and saying no leaves it uncalled
+            if (!Protocols.CheckRespondTo(context, obj, "instance_variables_to_inspect")) {
+                return vars;
+            }
             // Kernel's own answers nil:
             var hook = context.ResolveMethod(obj, "instance_variables_to_inspect", VisibilityContext.AllVisible);
             if (!hook.Found || hook.Info is RubyLibraryMethodInfo && hook.Info.DeclaringModule == context.KernelModule) {

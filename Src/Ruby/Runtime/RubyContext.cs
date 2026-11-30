@@ -4280,6 +4280,17 @@ namespace IronRuby.Runtime {
                 GetModuleDisplayName(owner), name));
         }
 
+        /// <summary>
+        /// A warning of <paramref name="category"/> that points at another place than the running line (MRI's
+        /// rb_category_compile_warn): "respond_to? is defined here".
+        /// </summary>
+        public void ReportCategoryWarningAt(string/*!*/ category, string/*!*/ path, int line, string/*!*/ message) {
+            if (Verbose == null || !IsWarningEnabled(category)) {
+                return;
+            }
+            DispatchWarning(MutableString.Create(FormatWarning(message, path, line), RubyEncoding.UTF8), category);
+        }
+
         public void ReportCategoryWarning(string/*!*/ category, string/*!*/ message) {
             if (Verbose == null || !IsWarningEnabled(category)) {
                 return;

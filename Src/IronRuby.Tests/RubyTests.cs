@@ -1368,6 +1368,8 @@ namespace IronRuby.Tests {
                 ToIntToStrConversion1,
                 ConvertToFixnum1,
                 ProtocolCaching1,
+                Protocol_RespondToWithoutMethod1,
+                Protocol_OneParameterRespondTo1,
                 ProtocolCaching2,
                 ProtocolCaching3,
                 ProtocolCaching4,
