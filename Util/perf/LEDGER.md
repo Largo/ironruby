@@ -2057,6 +2057,35 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/mega (round thirty-seven, 2026-11-30) - a site past its dispatcher chain finds the dispatcher by the receiver's class
+  version (gap 12, from app-shapes' `prism_walk`)** - time, not gated. Of csv_parse (2.7 of CRuby) and prism_walk (1.8), csv_parse
+  is gap 22's floor (`Integer(f) rescue f` in CSV's converters raises for every field that is not a number: 4.6 us a rescued
+  `Integer("item 3")` against 1.5, the CLR's throw most of it), prism_walk had one site: `node.accept(self)` in Prism::Visitor's
+  blocks, whose receivers are of more classes than a chain holds (MemberDispatcher.MaxChainDepth, 8). Each call of a class past
+  the chain went through the site's update, the DLR's rules and its binder-wide cache under a lock (`CallSiteBinder.GetRuleCache`,
+  a quarter of the sampled walk, part of that the sampler's bias towards the lock). Now such a site's target is the entry of a
+  `MegamorphicSite<T>` (`Src/Ruby/Runtime/Calls/MegamorphicSite.cs`): a DynamicMethod per delegate type and receiver position
+  (the only static cache, keyed by CLR type), closed over the site's table, finds the dispatcher by `ImmediateClass.Version.Method`
+  (unique in the process) in an open-addressed copy-on-write table, and learns a class it has none for from
+  `RubyMetaBinder.BindPrecompiled` - the binder's own resolution - or, if that gives none, sends it to the chain the site held
+  (which ends at the site's update), remembering either. Only dispatchers whose test is that version are keyed (Ruby methods,
+  attribute accessors, Struct readers); a library dispatcher, or a receiver that is not a Ruby object, goes on as before. Two
+  first tries failed and are kept out: keying the library dispatchers of EqualityComparer's `hash` site (their version is not
+  the class's) made every call bind again - a hang; and taking in only what the site's binds made did nothing, since past the
+  first calls the DLR's caches answer the misses and the binder is not asked. `IR_MEGAMORPHIC=0` is the old path.
+  `Util/bench/mega-shapes.rb` (new), ab.rb -r 6, ns, CRuby / base / new, each shape in its own processes: a Ruby method over 60
+  classes from a light method 102 / 284 / 132 (0.46), from a block 84 / 266 / 113 (0.42); over 12 classes 82 / 208 / 131,
+  an attribute reader over 60, a library method, a mix with non-objects and 4 classes overlapping (the DLR's path is bimodal
+  there, 80 or 260 ns by process, the CLR's PGO as in gap 12's `neq2`; the table's ~110-130 is steady). App-shapes -r 6:
+  `prism_walk` 712 -> 674 us (0.95, overlapping; CRuby 408), `rules`, `render`, `invoice_build` level. Census: no Ruby
+  changed. Checked: `Util/megamorphic-matrix.rb` (new: methods, arguments, keywords, blocks, splats and readers over 40 classes;
+  redefinition, remove_method, undef_method, a singleton method, extend, include, prepend, method_missing, private and
+  protected, a subclass with super, non-object receivers, modules and Structs, backtrace and caller through the entry,
+  refinements, 300 more classes past the table's size, threads redefining while calling) CRuby's output on both builds, with
+  the switch off and without the JIT; gate-matrices with block-pass, callable-parameters, caller, jit-calls, jit-construct,
+  kwrest-call, neq-share, hot-shapes, refinement-binding, refinement, sdef, shared-rule-light, struct and super-light in the
+  six modes and the switch off: PASS, 98 same, 7 baseline. ruby/spec language: 2935 examples, the same one error on both.
+  IronRuby.Tests on Debug: PASSED.
 - **perf/erbesc (round thirty-seven, 2026-11-29) - ERB::Escape.html_escape reads the String in place and fills one
   buffer (from app-shapes' `erb_result`)** - time, not gated. On round 14 the slow app-shapes against CRuby were ostruct
   5.6, erb_result 3.7, csv_parse 2.7, prism_walk 1.8, optparse 1.1. ostruct's cost is spread over the singleton classes
