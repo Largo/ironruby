@@ -155,7 +155,12 @@ namespace IronRuby.Runtime.Jit {
             return point;
         }
 
-        /// <summary>The point at the start of <paramref name="statement"/>, or null if it has none.</summary>
+        /// <summary>
+        /// The point at the start of <paramref name="statement"/>, or null if it has none. Only a statement of a list in statement
+        /// position is a place to carry on from (JitCompiler.ResumeLists): one in a list that is an operand of an expression (a
+        /// begin block as an argument) has a point too, where the stack is as empty as at a statement, but the operands
+        /// evaluated before it are in temporaries the dispatch does not write.
+        /// </summary>
         internal ResumePoint Find(Node/*!*/ statement) {
             ResumePoint point;
             return _points.TryGetValue(statement, out point) ? point : null;

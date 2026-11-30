@@ -286,10 +286,12 @@ namespace IronRuby.Compiler.Ast {
 
             // IR_JIT_RESUME_INTERP: the body's resume points, and the dispatch that jumps to one, first in the frame after its
             // prologue (Runtime/Jit/JitResumeInterp.cs); finished below, once the rewrites have made the variables final. Not in
-            // code compiled ahead of time, which has no interpreted form, nor where the generic body is not the method JIT's.
+            // code compiled ahead of time, which has no interpreted form, nor where the generic body is not the method JIT's. Not
+            // in a method with optional parameters: the dispatch comes after their defaults, which a resumed call would
+            // evaluate again.
             ResumeTable resumeTable = null;
             if (JitResumeInterp.Enabled && allowLightFrame && gen.Profiler == null && !gen.TraceEnabled && !gen.CompilerOptions.IsEval &&
-                gen.Coverage == null) {
+                gen.Coverage == null && _parameters.Optional.Length == 0) {
                 gen.CurrentMethod.Resume = resumeTable = new ResumeTable(scope);
             }
             MSA.Expression statements = methodBody.TransformResult(gen, ResultOperation.Return);

@@ -302,9 +302,6 @@ namespace IronRuby.Compiler.Ast {
             gen.CurrentLoop.LoopLineVariable = loopLineVariable;
             gen.CurrentLoop.LoopLineScope = gen.CurrentScope;
             MSA.Expression transformedBody = gen.TransformStatements(_statements, ResultOperation.Ignore);
-            if (resumeTable != null) {
-                resumeTable.Leave(resumeEntries);
-            }
             // The statements after the yield once more, which the generic loop runs when the copy hands an iteration back after
             // its yield (OsrYieldOutcome): the same code, with the same line markers and :line hooks.
             MSA.Expression transformedTail = null;
@@ -320,6 +317,10 @@ namespace IronRuby.Compiler.Ast {
             }
             MSA.Expression transformedCondition = _condition.TransformCondition(gen, true);
             gen.LeaveLoop();
+            // (the condition runs after the entry code too: a point in it - an `if' in the condition - is inside the loop)
+            if (resumeTable != null) {
+                resumeTable.Leave(resumeEntries);
+            }
 
             MSA.Expression conditionPositiveStmt, conditionNegativeStmt;
             if (_isWhileLoop) {

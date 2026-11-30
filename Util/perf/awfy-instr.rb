@@ -23,9 +23,9 @@ if ARGV[0] == '--run'
     c0 = counter.read
     raise 'Benchmark failed with incorrect result' unless bench.inner_benchmark_loop(inner)
     c1 = counter.read
-    counts << (c1 - c0) if c0 && c1
+    counts << ((c0 && c1) ? c1 - c0 : nil)
   end
-  late = counts.drop(counts.size / 2)
+  late = counts.drop(counts.size / 2).compact
   abort 'the counter was lost' if late.empty?
   puts "instr #{late.min.to_f / inner}"
   exit
@@ -52,6 +52,7 @@ benches.each do |bench, inner|
     order = r.even? ? engines : engines.reverse
     order.each do |name, cmd|
       out = `IR_SERVER=0 #{cmd} #{Shellwords.escape(__FILE__)} --run #{bench} #{iterations} #{inner} 2>&1`
+      abort "#{bench} under #{name} failed (#{$?}):\n#{out}" unless $?.success?
       value = out[/^instr ([\d.]+)/, 1] or abort "#{bench} under #{name} failed:\n#{out}"
       least[name] = [least[name], Float(value)].min
     end

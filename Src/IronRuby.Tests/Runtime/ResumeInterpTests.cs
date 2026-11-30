@@ -48,6 +48,24 @@ namespace IronRuby.Tests {
             return method.GetSyntaxTree().Body.Statements;
         }
 
+        /// <summary>
+        /// Whether method bodies have an interpreted form here: a run that compiles them to IL at once (/debug, /noadaptive)
+        /// has nothing to resume in, and the tests below have nothing to test.
+        /// </summary>
+        private bool ResumesHere() {
+            bool enabled = JitResumeInterp.Enabled;
+            JitResumeInterp.Enabled = true;
+            try {
+                var probe = (RubyModule)Engine.Execute("class RIProbe; def m; 1; end; self; end");
+                var method = ResumeMethod(probe, "m");
+                method.GetDelegate();
+                var table = JitResumeInterp.FindTable(method.GetSyntaxTree());
+                return table != null && table.Generic.Target is Microsoft.Scripting.Interpreter.LightLambda;
+            } finally {
+                JitResumeInterp.Enabled = enabled;
+            }
+        }
+
         private void WithResumeInterp(Action/*!*/ test) {
             bool enabled = JitResumeInterp.Enabled;
             JitResumeInterp.Enabled = true;
@@ -64,6 +82,7 @@ namespace IronRuby.Tests {
         /// its head, a rescue clause takes what the resumed statement raises and the ensure clause runs once.
         /// </summary>
         public void ResumeInterp_Statements1() {
+            if (!ResumesHere()) { return; }
             var results = new List<string>();
             WithResumeInterp(() => AssertOutput(() => {
                 var c = (RubyClass)Engine.Execute(@"
@@ -165,6 +184,7 @@ after
         /// entered through its entry code (EnterLoop marks the scope).
         /// </summary>
         public void ResumeInterp_FullFrame1() {
+            if (!ResumesHere()) { return; }
             var results = new List<string>();
             WithResumeInterp(() => AssertOutput(() => {
                 var c = (RubyClass)Engine.Execute(@"
@@ -215,6 +235,7 @@ end
         /// rescue clause is done (a method called from a rescue clause of its caller).
         /// </summary>
         public void ResumeInterp_EntryException1() {
+            if (!ResumesHere()) { return; }
             var results = new List<string>();
             WithResumeInterp(() => AssertOutput(() => {
                 var c = (RubyClass)Engine.Execute(@"
