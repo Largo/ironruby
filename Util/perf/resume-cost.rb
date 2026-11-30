@@ -1,0 +1,44 @@
+# What a call costs that resumes in the interpreter (IR_JIT_RESUME_INTERP=1, Src/Ruby/Runtime/Jit/JitResumeInterp.cs):
+# W#run(o, 8) typed with no deopt, then with a Float at index 5 (the iteration's `s = s + @a[i]' fails its guard after
+# `@count += 1' of the same iteration, and the call resumes at that statement in the loop) and at index 0. Resumes count
+# as deopts, and a body that resumes on every call retires: IR_JIT_RESUME_RETIRE=0 keeps it, to time the resume.
+#
+#   IR_JIT_RESUME_INTERP=1 IR_JIT_RESUME_RETIRE=0 IR_CONFIG=Release ./ir.sh Util/perf/resume-cost.rb
+#   ruby Util/perf/resume-cost.rb                  # CRuby's (--yjit) for the same calls
+#
+# ns per call, wall clock and the thread's CPU time (the least of three rounds; CPU time moves less on a loaded machine).
+class Acc; attr_accessor :v; def initialize; @v = 0; end; end
+class W
+  def initialize(a); @count = 0; @a = a; end
+  attr_accessor :a
+  def run(o, n)
+    i = 0
+    s = 0
+    while i < n
+      @count += 1
+      s = s + @a[i]
+      o.v = s
+      i += 1
+    end
+    s
+  end
+end
+w = W.new([1, 2, 3, 4, 5, 6, 7, 8]); o = Acc.new
+200_000.times { w.run(o, 8) }
+best = Hash.new { |h, k| h[k] = [Float::INFINITY, Float::INFINITY] }
+def time(n)
+  w0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  c0 = Process.clock_gettime(Process::CLOCK_THREAD_CPUTIME_ID)
+  n.times { yield }
+  [(Process.clock_gettime(Process::CLOCK_MONOTONIC) - w0) * 1e9 / n, (Process.clock_gettime(Process::CLOCK_THREAD_CPUTIME_ID) - c0) * 1e9 / n]
+end
+cases = [['no deopt', [1, 2, 3, 4, 5, 6, 7, 8], 500_000], ['deopt at iteration 6', [1, 2, 3, 4, 5, 6.5, 7, 8], 100_000],
+         ['deopt at iteration 1', [1.5, 2, 3, 4, 5, 6, 7, 8], 100_000]]
+3.times do
+  cases.each do |label, a, n|
+    w.a = a
+    wall, cpu = time(n) { w.run(o, 8) }
+    best[label] = [[best[label][0], wall].min, [best[label][1], cpu].min]
+  end
+end
+cases.each { |label, _, _| printf "%-24s %8.0f ns/call wall %8.0f ns/call cpu\n", label, *best[label] }
