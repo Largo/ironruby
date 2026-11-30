@@ -11284,5 +11284,42 @@ end
 ""mon out of range""
 ");
         }
+
+        /// <summary>
+        /// A signal name is read as MRI's signm2signo reads it, for SignalException.new and Process.kill alike: a String or what
+        /// #to_str makes one, no NUL ("signal name with null byte"), and a leading '-' is "negative signal name" where none is taken
+        /// (CRuby's TestSignal#test_signal_exception and #test_signal2).
+        /// </summary>
+        public void Signal_NameConversion1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+p((SignalException.new(""-SIGEXIT"") rescue $!))
+p((SignalException.new(""SIGFOO"") rescue $!))
+p((SignalException.new(:""-INT"") rescue $!))
+p((SignalException.new(""SIG\0INT"") rescue $!))
+o = Object.new
+def o.to_str = ""INT""
+p SignalException.new(o).signo
+p((SignalException.new(Object.new) rescue $!))
+w = Object.new
+def w.to_str = ""SIGWINCH""
+trap(""WINCH"") { puts ""winch"" }
+Process.kill(w, $$)
+sleep 0.2
+p((Process.kill(Object.new, $$) rescue $!))
+", @"
+#<ArgumentError: negative signal name: -SIGEXIT>
+#<ArgumentError: unsupported signal 'SIGFOO'>
+#<ArgumentError: negative signal name: -INT>
+#<ArgumentError: signal name with null byte>
+2
+#<ArgumentError: bad signal type Object>
+winch
+#<ArgumentError: bad signal type Object>
+");
+        }
     }
 }

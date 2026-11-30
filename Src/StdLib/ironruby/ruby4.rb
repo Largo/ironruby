@@ -9425,6 +9425,10 @@ module Process
       alias :__clr_kill__ :kill
 
       def kill(signal, *pids)
+        # signm2signo takes what #to_str makes a String as a signal name
+        if !(signal.is_a?(::Integer) || signal.is_a?(::String) || signal.is_a?(::Symbol)) && signal.respond_to?(:to_str)
+          signal = signal.to_str
+        end
         Process.__check__(__clr_kill__(signal, *pids))
       end
     end
@@ -9875,11 +9879,15 @@ class SignalException
       name = ::Signal.list.key(signal) || signal
       @__signo__ = signal
       @__signm__ = no_message ? "SIG#{name}" : message.to_s
-    when ::String, ::Symbol
+    when ::String, ::Symbol, ->(o) { !o.is_a?(::Integer) && o.respond_to?(:to_str) }
       unless no_message
         ::Kernel.raise(::ArgumentError, "wrong number of arguments (given 2, expected 1)")
       end
-      name = signal.to_s.sub(/\ASIG/, "")
+      # signm2signo: a name is a String or what #to_str makes one, without a NUL, and not negative
+      signal = signal.is_a?(::Symbol) ? signal.to_s : (signal.is_a?(::String) ? signal : signal.to_str)
+      ::Kernel.raise(::ArgumentError, "signal name with null byte") if signal.include?("\0")
+      ::Kernel.raise(::ArgumentError, "negative signal name: #{signal}") if signal.start_with?("-")
+      name = signal.sub(/\ASIG/, "")
       number = ::Signal.list[name]
       unless number
         ::Kernel.raise(::ArgumentError, "unsupported signal 'SIG#{name}'")
