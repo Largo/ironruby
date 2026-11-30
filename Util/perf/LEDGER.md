@@ -685,7 +685,8 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
    and each a way on: Integer instance variables are boxed as before (`@x += 1` on a
    value past the small-integer cache allocates 24 bytes; `ivar-float-shapes.rb` has
    the rows); a Float variable is only raw once typed code has overwritten it, so one
-   that is written once in `initialize` and read from typed code stays a box; and the
+   that is written once in `initialize` and read from typed code stays a box (which costs
+   nothing: perf/ivarwriters under Rejected, 2026-11-30); and the
    generic read of a raw object is a call (about 3 ns) because putting it into the
    inlined read cost every program 2-4% (see "Caught by the measurement (round
    sixteen)").
@@ -2052,6 +2053,22 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     fixed order. Undecided: a matter of what IronRuby promises under threads, as gap 20 is.
 
 ## Landed
+
+- **perf/floatlit ff6441b (2026-11-30) - a Float literal argument is passed as the literal's one box** (found
+  while counting for perf/ivarwriters, see Rejected; no gap of its own). A call site takes its parameter types from
+  its arguments' static types, a Float literal's is double, and the rule of a method written in Ruby boxed it at
+  every call, with the tiers on or off: `id3(1.5, 2.5, 3.5)` 119 B a call against 23 for `id3(1, 2, 3)`,
+  `Vec.new(1.5, 2.5, 3.5)` 223 against 151 (CD's and NBody's `Vector3D.new(0.0, 0.0, 0.0)` kind). The literal goes
+  as an object constant now (`Arguments.TransformArgument`). `Util/bench/float-literal-shapes.rb` (new), base ->
+  new, Release net10.0, four cores at load 1.3-1.5, `ab.rb -r 6`: arg3 119 -> 47 B and 0.64 of its time (48.9 ->
+  31.5 ns; CRuby 22.5), new3 223 -> 151 B and 0.81 (97.2 -> 79.2; CRuby 74.1), arg1 71 -> 47 B and 0.82
+  overlapping, `h[1.5]` 47 -> 23 B and 0.84 overlapping; with `-X:NoJIT -X:NoOSR` arg3 0.65, new3 0.90. What it
+  could cost, an operator whose rule took the double as it was: `x * 1.5`, `x < 1.5`, `i + 0.5` allocate what
+  they did and are 1.00, 1.07 and 1.00 with overlapping ranges in typed loops (which never reach the site),
+  1.03, 1.03 and 1.02 overlapping with the tiers off. jit-matrix (1,277 lines) and jit-calls-matrix print the
+  same on both builds and on CRuby 4.0.6. Not measured: instructions (no counter in the container), the AWFY
+  bytes (no `ironruby-perf` checkout), the census (the change is in the generic call's arguments, which it does
+  not see). **Bytes and `ab.rb` only, not gated.**
 
 - **Gate of 2026-11-29 for round 14 of round thirty-seven** (perf/crubydiff's twenty-third and twenty-fourth rounds -
   defined?'s interned String, Array#sum and Enumerable#sum without a redefined Integer#+ reconciled with perf/yieldloop3's
@@ -9656,6 +9673,28 @@ after master (#228 to #233) had been merged into both trees.
   See "Caught by the review and by the measurement (round twenty-one)".
 
 ## Rejected
+
+- **perf/ivarwriters (2026-11-30) - a Float instance variable predicted from its writers and stored raw from its
+  first write (Spinel's "ivar types from writers"): counted, not built** (gap 2). Spinel (matz/spinel, an
+  ahead-of-time compiler) types each instance variable from every assignment in the class and lays it out as a
+  struct field; the idea here was a pass over a class's writers that picks the raw location at the first write,
+  for the variable gap 2 lists as left over: written once in `initialize`, read from typed code. Counted on
+  9c5785c before building (bytes per operation, typed loops): a read of such a variable allocates nothing (`s +=
+  a.x` 0.0 B), so the box is paid once, where the object is made: `V.new(f + 1.0, f + 2.0, f + 3.0)` 222 B against
+  150 for three Integers, 24 a Float. A raw variable is a `FloatLocation` of 32 bytes in the slot array, so
+  storing these raw from birth costs 8 bytes more a variable than the box, and 32 more wherever the value arrives
+  boxed (a generic `new`), and saves nothing after. The prediction is not what is missing: perf/unboxed's rule (a
+  class whose Float is overwritten by typed code has its later instances born raw) already finds the variables
+  for which raw pays. What Spinel's layout has and this one has not is the field inside the object: a Float
+  variable that costs 8 bytes and no object, which here means slots that are not an `object[]` (a `double[]`
+  beside it, or a class per layout) - a redesign of perf/unboxed, to be weighed against what an object costs
+  already (150 B for three variables: the object, its RubyInstanceData and the slot array; Spinel's struct is 40),
+  which is the larger part and has no entry in this ledger. Of Spinel's other techniques: return types by
+  fixpoint (for gap 1's sites without a profile), self calls bound statically inside the prelude (gap 17's 56
+  methods) and value-type promotion of small objects are untried; typed arrays are `daloze-lessons.md`'s idea 4;
+  Integers that raise on overflow and a closed world are not CRuby. Fluxpinel (amatsuda/fluxpinel, an AST walker
+  linked beside Spinel's code) has no guards - compiled code that calls a method directly keeps the old one
+  after a redefinition - and runs optcarrot at 9 fps against CRuby's 41-56: nothing to take.
 
 - **perf/nblcost (round thirty-seven, 2026-11-29) - where `nb { }`'s 75 ns over `nb0` go, and a parked scope reinitialized
   with fewer stores: attributed, the experiment not kept** (gap 13). Shapes that differ in one thing (`ab.rb -r 6`, ns per call,
