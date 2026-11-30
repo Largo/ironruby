@@ -10680,7 +10680,7 @@ require 'ruby4'
 require 'tmpdir'
 Dir.mktmpdir do |d|
   files = [%w[1 2], %w[3 4], %w[5 6]].each_with_index.map do |lines, i|
-    File.join(d, ""f#{i}"").tap { |f| File.write(f, lines.map { |l| ""#{l}\n"" }.join) }
+    File.join(d, ""f#{i}"").tap { |f| File.binwrite(f, lines.map { |l| ""#{l}\n"" }.join) }
   end
   a = ARGF.class.new(*files)
   a.seek(4)

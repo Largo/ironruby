@@ -5922,6 +5922,17 @@ namespace IronRuby.Runtime {
         
         #region Instance variable support
 
+        /// <summary>
+        /// self as RubyObject, tested first by its method table: RubyObject is not sealed, so `is'/`as' alone is a call to
+        /// the cast helper, while `GetType() == typeof(RubyObject)' is one compare RyuJIT inlines (a subclass takes the call).
+        /// JitRuntime's Float instance-variable helpers keep the plain `is': in NBody's outlined loop the compare
+        /// added to what RyuJIT had already expanded there, and the loop ran 3% more instructions.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static RubyObject AsRubyObject(object self) {
+            return (self != null && self.GetType() == typeof(RubyObject)) ? Unsafe.As<RubyObject>(self) : self as RubyObject;
+        }
+
         // `@x`: a Ruby object whose shape the site has seen is a reference compare and an array
         // load. See RubyInstanceData for the layout and why no lock is needed.
         //
@@ -5934,7 +5945,7 @@ namespace IronRuby.Runtime {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static object GetInstanceVariable(RubyScope/*!*/ scope, object self, InstanceVariableSite/*!*/ site) {
             object value;
-            if (self is RubyObject obj && TryReadCached(obj._instanceData, site, out value)) {
+            if (AsRubyObject(self) is RubyObject obj && TryReadCached(obj._instanceData, site, out value)) {
                 return value;
             }
             return GetInstanceVariableUncached(scope, self, site);
@@ -6200,7 +6211,7 @@ namespace IronRuby.Runtime {
         [Emitted]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static object SetInstanceVariable(object self, object value, RubyScope/*!*/ scope, InstanceVariableSite/*!*/ site) {
-            if (self is RubyObject obj && TryWriteCached(obj._instanceData, value, site)) {
+            if (AsRubyObject(self) is RubyObject obj && TryWriteCached(obj._instanceData, value, site)) {
                 return value;
             }
             return SetInstanceVariableUncached(self, value, scope, site);
