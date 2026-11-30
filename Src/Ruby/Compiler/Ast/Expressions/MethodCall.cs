@@ -100,6 +100,11 @@ namespace IronRuby.Compiler.Ast {
             bool hasImplicitSelf;
             if (_target != null) {
                 transformedTarget = _target.TransformRead(gen);
+                // `b.call(args)' of a method that only passes its block b on or calls it: the call keeps the Proc reusable only if
+                // it is the built-in Proc#call (RubyOps.CheckCalledBlock, JitStub.BlockParameterOnlyPassedByFrame)
+                if (Block == null && IronRuby.Runtime.Jit.JitStub.IsBlockCallName(_methodName) && IsPassedBlock(gen, _target)) {
+                    transformedTarget = Ast.Call(_CheckCalledBlock, AstUtils.Box(transformedTarget));
+                }
                 // `self.foo` may call a private method, just like a receiverless call does
                 hasImplicitSelf = _target is SelfReference;
             } else {
@@ -286,6 +291,7 @@ namespace IronRuby.Compiler.Ast {
         }
 
         private static readonly System.Reflection.MethodInfo/*!*/ _HoldPassedBlock = typeof(RubyOps).GetMethod("HoldPassedBlock");
+        private static readonly System.Reflection.MethodInfo/*!*/ _CheckCalledBlock = typeof(RubyOps).GetMethod("CheckCalledBlock");
         private static readonly System.Reflection.MethodInfo/*!*/ _EndPassedBlock = typeof(RubyOps).GetMethod("EndPassedBlock");
 
         // `&b' where b is the block parameter of a method that only passes it on (AstGenerator.MethodScope.PassedBlock)

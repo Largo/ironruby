@@ -546,6 +546,43 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
+        /// The receiver of `b.call(...)' or `b.yield(...)' in a method that only passes its block b on or calls it
+        /// (JitStub.BlockParameterOnlyPassedByFrame, IR_PASSED_BLOCK_CALLS): the built-in Proc#call runs the block as `yield'
+        /// would and keeps nothing, so the caller's literal stays reusable; a call that is not the built-in one may keep the
+        /// Proc - a Proc#call or #yield redefined from Ruby, a singleton method on this Proc, a subclass of Proc (`&obj' passes
+        /// whatever Proc obj.to_proc makes) - and the Proc is then made never to be reused. The call itself is the site's, as
+        /// before. Returns <paramref name="block"/>.
+        /// </summary>
+        public static object CheckCalledBlock(object block) {
+            var proc = block as Proc;
+            if (proc != null && proc.IsReusable) {
+                // checked once per method version: a loop of `b.call' pays a compare (whatever changes the answer - a
+                // redefined, aliased or singleton #call, a module extended into the Proc - moves the version on)
+                int version = RubyModule.GlobalMethodVersion + 1;
+                if (proc.CalledCheckVersion != version) {
+                    if (IsBuiltinProcCall(proc)) {
+                        proc.CalledCheckVersion = version;
+                    } else {
+                        proc.ClearReusable();
+                    }
+                }
+            }
+            return block;
+        }
+
+        // A plain Proc (a Ruby subclass's instance is a Proc.Subclass) whose class is Proc - asked of the instance data only once
+        // some Proc has had a class of its own (a singleton class) - while Proc#call and #yield are the built-in ones. It runs at
+        // every such call, so the common answer costs a type test, a flag and two version reads.
+        private static bool IsBuiltinProcCall(Proc/*!*/ proc) {
+            if (proc.GetType() != typeof(Proc)) {
+                return false;
+            }
+            var context = proc.LocalScope.RubyContext;
+            var procClass = context.ProcClass;
+            return (!procClass.HasInstancesWithOwnClass || context.GetImmediateClassOf(proc) == procClass) && context.AreProcCallsBuiltin();
+        }
+
+        /// <summary>
         /// The block argument `&b' of a call in a method that only passes its block b on: held until the receiver confirms that it
         /// keeps nothing (Proc.PassHeldFlag).
         /// </summary>

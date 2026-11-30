@@ -1867,20 +1867,33 @@ namespace IronRuby.Runtime.Jit {
         /// condition of an if, unless, elsif or `?:' (not `!b', a call of BasicObject#!, which may be redefined). Uses inside a
         /// nested block are not seen here: such a block reads the parameter from the method's scope, so the method is never a
         /// light frame (Docs/block-parameter-calls.md). IR_PASSED_BLOCK_TESTS=0 takes tests out.
+        /// With <paramref name="allowCalls"/> (no refinement where the method is defined), also a block parameter called:
+        /// `b.call(args)', `b.(args)', `b.yield(args)' with no block argument and arguments that do not read it, each call
+        /// guarded by RubyOps.CheckCalledBlock (MethodCall). IR_PASSED_BLOCK_CALLS=0 takes calls out.
         /// </summary>
         internal static bool BlockParameterOnlyPassedByFrame(MethodDeclaration/*!*/ ast) {
+            return BlockParameterOnlyPassedByFrame(ast, false);
+        }
+
+        internal static bool BlockParameterOnlyPassedByFrame(MethodDeclaration/*!*/ ast, bool allowCalls) {
             var ps = ast.Parameters;
             if (!_passedBlockAnyParameters) {
                 return BlockParameterOnlyPassed(ast);
             }
             if (ps.Block == null || ast.Body == null) { return false; }
-            var finder = new BlockPassFinder(ps.Block) { AllowTests = _passedBlockTests };
+            var finder = new BlockPassFinder(ps.Block) { AllowTests = _passedBlockTests, AllowCalls = allowCalls && PassedBlockCallsEnabled };
             foreach (var optional in ps.Optional) {
                 optional.Right.Walk(finder);
             }
             ast.Body.Walk(finder);
             return !finder.Refused;
         }
+
+        // IR_PASSED_BLOCK_CALLS=0: the frame's test takes no call of the block parameter (BlockParameterOnlyPassedByFrame)
+        internal static readonly bool PassedBlockCallsEnabled = Environment.GetEnvironmentVariable("IR_PASSED_BLOCK_CALLS") != "0";
+
+        // `b.call(args)', `b.(args)' (a call of #call) and `b.yield(args)' (BlockParameterOnlyPassedByFrame, MethodCall)
+        internal static bool IsBlockCallName(string/*!*/ name) => name == "call" || name == "yield";
 
         // IR_PASSED_BLOCK_TESTS=0: the frame's test takes no truth test of the block parameter (BlockParameterOnlyPassedByFrame)
         private static readonly bool _passedBlockTests = Environment.GetEnvironmentVariable("IR_PASSED_BLOCK_TESTS") != "0";
@@ -1891,6 +1904,8 @@ namespace IronRuby.Runtime.Jit {
             internal bool Refused;
             // the parameter may be the condition of an if, unless, elsif or `?:' (BlockParameterOnlyPassedByFrame)
             internal bool AllowTests;
+            // the parameter may be called: `b.call(args)', `b.yield(args)' (BlockParameterOnlyPassedByFrame)
+            internal bool AllowCalls;
 
             internal BlockPassFinder(LocalVariable/*!*/ parameter) {
                 _name = parameter.Name;
@@ -1905,6 +1920,18 @@ namespace IronRuby.Runtime.Jit {
             public override bool Enter(BlockReference/*!*/ node) {
                 // `&k': the parameter passed on, and not otherwise read
                 return !IsParameter(node.Expression);
+            }
+
+            // a call of the parameter: its arguments are walked (one that reads the parameter refuses it), its receiver is not
+            public override bool Enter(MethodCall/*!*/ node) {
+                if (!AllowCalls || node.Target == null || !IsParameter(node.Target) || !IsBlockCallName(node.MethodName) ||
+                    node.Block != null) {
+                    return true;
+                }
+                if (node.Arguments != null) {
+                    VisitList(node.Arguments.Expressions);
+                }
+                return false;
             }
 
             // a truth test of the parameter: the rest of the node is walked, its condition is not

@@ -2053,6 +2053,31 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/aotosr, tenth round (2026-11-30) - `b.call` of a block parameter keeps the caller's literal reusable, behind a
+  guard on Proc's methods** (`IR_PASSED_BLOCK_CALLS=0` takes it out; step 2 of `Docs/block-parameter-calls.md`) - not
+  gated. The frame's test (`BlockParameterOnlyPassedByFrame`) takes `b.call(args)`, `b.(args)` and `b.yield(args)` with
+  no block argument and arguments that do not read b, where no refinement is active; the receiver goes through
+  `RubyOps.CheckCalledBlock`, which leaves the Proc reusable only while it is a plain Proc of class Proc and Proc#call and
+  #yield are the library's own (`RubyContext.AreProcCallsBuiltin`, against RubyModule.GlobalMethodVersion; the answer is
+  kept on the Proc per version, `Proc.CalledCheckVersion`). The call is today's site.
+  - Bytes a call, R2R, library off, switch off -> on: `def m(x, &b) = b.call(x)` 296 -> 24, `b.()` 296 -> 24,
+    `b ? b.call(x) : x` 296 -> 24, `block_given? ? b.call(x) : x` 298 -> 24 (yield: 25); `b&.call` and `b[x]` not taken
+    (296 both ways).
+  - Time (`ab.rb -r 4`, `Util/bench/passed-block-shapes.rb`, off / on): `call_b` 109.0 / 86.7 (0.80), `call_tern` 0.79,
+    `call_each` (four `b.call` in a loop) 227.8 / 224.2 (0.98, overlapping), `yield_ctl` 0.94. A first guard that checked
+    at every call made `call_each` 1.30, then 1.10 with a cheaper check; the per-Proc version cache took it to 0.98.
+  - Census: 0 methods changed (switch off against on).
+  - Checks: `Util/passed-block-matrix.rb` gains fourteen rows (call, (), yield, a test, keywords, a splat, b&.call, b[];
+    break/next/return through b.call; a binding and a proc kept by the block; no block; a lambda with &; Proc#call
+    redefined to keep its receiver; a Proc subclass and a singleton #call that keep it; a module with a keeping #call
+    extended into the Proc between two calls; a refinement of Proc#call, in the new
+    `Util/passed-block-matrix-refined.rb`; four threads): its 50 rows give CRuby's output on the R2R host by default, with
+    `IR_PASSED_BLOCK_CALLS=0`, `IR_PASSED_BLOCKS=0`, `-X:NoJIT -X:NoOSR` and without the library. With the guard
+    switched off the redefinition row fails (1,160 different Procs kept of 3,000), so the rows bite. block-pass,
+    held-block, block-given, jit-blockparam, parked-scope, literal-block-light, block-nest-reuse, sort-block, aot-tier and
+    jit matrices: CRuby's output. Not finished when the session wound down: IronRuby.Tests (Debug) ran 385 tests with
+    0 failures and was stopped; ruby/spec (core proc, kernel, enumerable, language) was not run. Both are owed to the gate.
+
 - **perf/aotosr, ninth round (2026-11-30) - a precompiled frame's line from its frame record, where it has one** - not
   gated; a correctness fix, perf/crubydiff's second AOT item. With the startup library, `Time.parse("garbage!!")`
   reported `Time.make_time` at time.rb:202 (CRuby: 203, the raise in the if's branch) and `Time.strptime("x", "%Y")` at
