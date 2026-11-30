@@ -296,8 +296,12 @@ namespace IronRuby.Runtime.Jit {
             return a / b;
         }
 
-        /// <summary>Ruby Float#% takes the sign of the divisor (IEEE remainder does not).</summary>
+        /// <summary>
+        /// Ruby Float#% takes the sign of the divisor (IEEE remainder does not). A zero divisor (0.0 or -0.0) raises
+        /// ZeroDivisionError whatever the receiver (flodivmod); IEEE would answer NaN, so it deopts and the generic call raises.
+        /// </summary>
         public static double ModDouble(double a, double b) {
+            if (b == 0.0) { throw Deopt(); }
             double m = a % b;
             if (m != 0.0 && ((m < 0.0) != (b < 0.0))) { m += b; }
             return m;
