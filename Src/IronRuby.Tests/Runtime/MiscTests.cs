@@ -11321,5 +11321,57 @@ winch
 #<ArgumentError: bad signal type Object>
 ");
         }
+
+        /// <summary>
+        /// defined?(m) and defined?(m()) for a method the receiver lacks ask respond_to_missing?(:m, true), private ones counting,
+        /// as MRI's vm_defined does for DEFINED_FUNC - and defined?(obj.m) asks it with false (CRuby's
+        /// TestDefined#test_method_by_respond_to_missing).
+        /// </summary>
+        public void Defined_RespondToMissingSelf1() {
+            TestOutput(@"
+class E
+  attr_reader :called
+  def initialize = @called = false
+  def respond_to_missing?(*args)
+    @called = true
+    false
+  end
+  def existing_method; end
+  def fe = defined?(existing_method())
+  def fn = defined?(non_existing_method())
+  def fn2 = defined?(non_existing_method)
+end
+o = E.new
+p o.fe, o.called, o.fn, o.called
+o = E.new
+p o.fn2, o.called
+class F
+  def respond_to_missing?(n, priv) = (p [n, priv]; n == :zz)
+  def a = defined?(zz())
+  def b = defined?(zz)
+  def c = defined?(self.zz)
+  def d = defined?(yy)
+end
+p F.new.a, F.new.b, F.new.c, F.new.d
+p defined?(puts), defined?(xxyyzz)
+", @"
+""method""
+false
+nil
+true
+nil
+true
+[:zz, true]
+[:zz, true]
+[:zz, false]
+[:yy, true]
+""method""
+""method""
+""method""
+nil
+""method""
+nil
+");
+        }
     }
 }

@@ -1082,6 +1082,7 @@ namespace IronRuby.Tests {
                 Time_NewStringSignedYear1,
                 Time_NewStringFieldRange1,
                 Signal_NameConversion1,
+                Defined_RespondToMissingSelf1,
                 IoConsole_WinsizeOffTerminal1,
                 Ripper_Filter1,
                 Require_ExtensionByLibraryName1,
