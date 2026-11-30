@@ -3651,7 +3651,13 @@ namespace IronRuby.Runtime.Jit {
             _directCalls = true;
 
             type = code.ReturnType;
-            return Ast.Invoke(callee.Target, callArgs);
+            var invoke = Ast.Invoke(callee.Target, callArgs);
+            // A body that resumes its own deopts: its stub counts the calls of it a deopt window looks at (OnDeopt), these
+            // as well as its entry's, since none of its deopts comes back here.
+            if (code.InterpResumes && callee.Spec != null) {
+                return Ast.Block(invoke.Type, JitStub.CountEntry(callee.Spec), invoke);
+            }
+            return invoke;
         }
 
         /// <summary>

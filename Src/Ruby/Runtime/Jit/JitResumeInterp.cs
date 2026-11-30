@@ -138,8 +138,22 @@ namespace IronRuby.Runtime.Jit {
             for (int i = 0; i < info.Parameters.Length; i++) {
                 arguments[2 + i] = values[info.Parameters[i]];
             }
-            return Resume(target, arguments, locals);
+            // A resume counts as the specialization's deopt (JitStub.OnDeopt), with what the rest of the call cost in the
+            // interpreter, against the generic body's whole call: a body that resumes often retires, whether its calls come
+            // through its entry or directly from a caller's body (which then profiles again, JitStub.CallersLeave).
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            try {
+                return Resume(target, arguments, locals);
+            } finally {
+                var spec = info.Specialization as JitStub.Specialization;
+                if (spec != null && Accounting) {
+                    spec.Stub.OnDeopt(spec, System.Diagnostics.Stopwatch.GetTimestamp() - start);
+                }
+            }
         }
+
+        /// <summary>IR_JIT_RESUME_RETIRE=0: resumes are not counted as deopts (to time a resumed call, which then never retires).</summary>
+        internal static readonly bool Accounting = Environment.GetEnvironmentVariable("IR_JIT_RESUME_RETIRE") != "0";
 
         // The resumed call's value as the typed body's return type: what does not fit leaves as a JitResumeResult, which the
         // entry takes as the call's value (JitStub, CatchResumeResult) and a caller that called the body directly lets go on

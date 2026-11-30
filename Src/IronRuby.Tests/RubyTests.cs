@@ -116,6 +116,7 @@ namespace IronRuby.Tests {
                 ResumeInterp_FullFrame1,
                 ResumeInterp_EntryException1,
                 ResumeInterp_TypedBody1,
+                ResumeInterp_Retires1,
                 ResumeInterp_NoPoints1,
                 Interpreter2,
                 Interpreter5,

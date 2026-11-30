@@ -335,6 +335,46 @@ p f.guarded(3), f.guarded(1)
         }
 
         /// <summary>
+        /// A body that resumes on every call, called only directly by another typed body: its resumes count as its deopts, it
+        /// retires, and its caller profiles again (JitStub.CallersLeave) rather than call a body its stub has given up on.
+        /// Without that every one of the calls below resumed.
+        /// </summary>
+        public void ResumeInterp_Retires1() {
+            int resumes = JitResumeInterp.Resumes;
+            WithResumeInterp(() => TestOutput(@"
+class RIg; attr_accessor :v; end
+class RIh
+  def initialize; @peer = RIg.new; @a = [1, 2, 3]; @hits = 0; end
+  attr_accessor :a
+
+  def find(k)
+    @peer.v = k
+    @a[k] + 1
+  end
+
+  def get(k)
+    @hits += 1
+    find(k)
+    @hits
+  end
+end
+t = RIh.new
+p 0, 2.5
+20000.times { t.get(1) }
+t.a = [1, 2.5, 3]
+s = 0
+50000.times { s += t.get(1) }
+p s
+", @"
+0
+2.5
+2250025000
+"));
+            int resumed = JitResumeInterp.Resumes - resumes;
+            Assert(resumed > 0 && resumed < 10000, "resumed " + resumed + " times");
+        }
+
+        /// <summary>
         /// Statements that are no resume points: in a rescue clause, in an else clause, in an ensure clause, in a block; and
         /// points that are not of the method's own code (a block's body) are not the method's.
         /// </summary>
