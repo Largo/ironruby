@@ -2053,6 +2053,33 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Landed
 
+- **perf/aotosr, ninth round (2026-11-30) - a precompiled frame's line from its frame record, where it has one** - not
+  gated; a correctness fix, perf/crubydiff's second AOT item. With the startup library, `Time.parse("garbage!!")`
+  reported `Time.make_time` at time.rb:202 (CRuby: 203, the raise in the if's branch) and `Time.strptime("x", "%Y")` at
+  463 (464). A precompiled frame's line came from its IL offset through the library's line table, and optimized code
+  keeps no IL offset at a statement nested in an expression whose IL stack is not empty: the frame reported the enclosing
+  statement's line.
+  - Option (b), tried first: a nop at each recorded sequence point (a NOP boundary), in the AOT LambdaCompiler. Neither the
+    JIT nor crossgen2 kept it in optimized code: the lines did not move, and the library grew 41.33 -> 41.53 MB of IL.
+    Reverted.
+  - What landed: a method that runs a block or a loop has a PrecompiledFrames record of its own, its line set at each
+    statement (ThreadFrameAdder, working again since the eighth round); RubyStackTraceBuilder now takes that record's line
+    for such a frame (TakeCompiledFrameLine, as for runtime-compiled lambdas) and the line table only for the others. No
+    cost on calls; methods without a block or a loop keep the line table's answer, imprecise where the frame's call sits
+    in a nested expression (none of the rows below).
+  - Lines, R2R, library with `IR_AOT_TIER_UP=0`: make_time 202 -> 203, strptime 463 -> 464; Gem::Version#initialize,
+    Time.xmlschema, Set#initialize, Gem::Requirement.parse as before (already CRuby's).
+  - Time, against the merged head without it (87c00837), R2R: AWFY `--quick`, 10 s: geomean 1.004 (single benchmarks
+    both ways, noise for a change off the call path); start-up medians `ir -e 1` 418 -> 396, `gem list` 860 -> 850; a
+    raise rescued through Time.make_time with its backtrace read, 143 -> 149-163 us (the exception path only).
+  - Checks: check-startup.sh passes entirely (all 25 lines of startup-checks.rb the same with and without the library),
+    with a new row for Time.strptime (base: 463). ruby/spec core exception, kernel, thread and language (5,810 examples):
+    as base. IronRuby.Tests (Debug, whole suite): PASSED.
+  - Also this round: master 2371c46e (#303 with #305 and #306) merged; on it the aot-tier, passed-block, sort-block,
+    yield-loop, array-sum, osr-array, jit, parked-iterator and parked-scope matrices and all 22 jit-* matrices give CRuby's
+    output on the R2R host (block-loop's two Range#each frame rows as before). passed-block-matrix differed in one row
+    once, on the first run after the build, and not in 31 runs since (18 of them three at a time): not reproduced.
+
 - **perf/aotosr, eighth round (2026-11-29) - the AOT compiler reads frame names with the runtime's parser: the startup
   library's methods have their frames for other threads' backtraces again** - not gated; a correctness fix, from
   perf/crubydiff's diagnosis. `AotCompiler.IsMethodOrBlock` and ThreadFrameAdder still looked for the frame-name format of
