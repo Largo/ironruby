@@ -97,6 +97,20 @@ namespace IronRuby.Compiler.Ast {
         }
 
         /// <summary>
+        /// An argument of a call site. A Float literal is passed as the one box the literal has: its static type would
+        /// make the site's parameter a double, which the rule of a method written in Ruby boxes again at every call
+        /// (`Vector.new(0.0, 0.0, 0.0)' allocated three boxes a call). An Integer literal has no such cost, since the
+        /// rule boxes an int through the small-integer cache.
+        /// </summary>
+        private static MSA.Expression/*!*/ TransformArgument(AstGenerator/*!*/ gen, Expression/*!*/ argument) {
+            var literal = argument as Literal;
+            if (literal != null && literal.Value is double) {
+                return MSA.Expression.Constant(literal.Value, typeof(object));
+            }
+            return argument.TransformRead(gen);
+        }
+
+        /// <summary>
         /// Adds arguments to the given collection (result) and returns a transformed splatted argument.
         /// </summary>
         /// <param name="fresh">The splatted argument is an array made for the call, which nothing else refers to.</param>
@@ -106,7 +120,7 @@ namespace IronRuby.Compiler.Ast {
             int firstSplatted = IndexOfSplatted(out splattedCount);
 
             for (int i = 0; i < (firstSplatted != -1 ? firstSplatted : _expressions.Length); i++) {
-                result.Add(_expressions[i].TransformRead(gen));
+                result.Add(TransformArgument(gen, _expressions[i]));
             }
 
             // A call site splats one trailing array, so from the first splat on the arguments go into
