@@ -2068,7 +2068,9 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   1.03, 1.03 and 1.02 overlapping with the tiers off. jit-matrix (1,277 lines) and jit-calls-matrix print the
   same on both builds and on CRuby 4.0.6. Not measured: instructions (no counter in the container), the AWFY
   bytes (no `ironruby-perf` checkout), the census (the change is in the generic call's arguments, which it does
-  not see). **Bytes and `ab.rb` only, not gated.**
+  not see). On the merge (568bbe0, Debug net10.0): IronRuby.Tests 1,511 executed, none failed; ruby/spec's language
+  suite at ci.yml's pins 2,935 examples, 0 failures, 1 error, the known `into`/`to` one in `send_spec`. **Not
+  through `/perf-gate`** (its matrices in every mode and the self-verifying benchmarks).
 
 - **Gate of 2026-11-29 for round 14 of round thirty-seven** (perf/crubydiff's twenty-third and twenty-fourth rounds -
   defined?'s interned String, Array#sum and Enumerable#sum without a redefined Integer#+ reconciled with perf/yieldloop3's
