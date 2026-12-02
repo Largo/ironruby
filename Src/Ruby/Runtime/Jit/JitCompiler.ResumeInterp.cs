@@ -181,16 +181,43 @@ namespace IronRuby.Runtime.Jit {
             if (!first) { _interpRestarts = true; }
 
             var deoptLabel = Ast.Label("#deopt");
+            _interpUnguardedBody = body;
             body = new BranchingGuards(deoptLabel).Visit(body);
             var resultType = body.Type;
             var result = Ast.Variable(resultType, "#result");
             var deopt = Ast.Variable(typeof(JitDeoptException), "#deopt");
             var end = Ast.Label("#end");
 
-            MSA.Expression resume = Ast.Call(typeof(JitResumeInterp).GetMethod("ResumeTyped"), Ast.Constant(info), _stmtVar, _self,
+            MSA.Expression resumed = Ast.Call(typeof(JitResumeInterp).GetMethod("ResumeTyped"), Ast.Constant(info), _stmtVar, _self,
                 Ast.NewArrayInit(typeof(object), values));
             var fit = JitResumeInterp.FitMethod(resultType);
-            resume = (fit != null) ? Ast.Call(fit, resume) : (MSA.Expression)Ast.Convert(resume, resultType);
+            var resume = (fit != null) ? Ast.Call(fit, resumed) : (MSA.Expression)Ast.Convert(resumed, resultType);
+
+            // The body as its entry calls it (JitCode.EntryLambda): its value boxed, as the entry would box it, so that a resumed
+            // value its type cannot hold is simply the call's value - no JitResumeResult, which is a CLR exception more.
+            if (resultType != typeof(object)) {
+                var boxed = Ast.Variable(typeof(object), "#boxed");
+                var boxedEnd = Ast.Label("#boxed-end");
+                var boxedDeopt = Ast.Label("#boxed-deopt");
+                var entryBody = new BranchingGuards(boxedDeopt).Visit(_interpUnguardedBody);
+                _interpEntryBody = Ast.Block(typeof(object), new[] { boxed },
+                    Ast.Assign(_stmtVar, Ast.Constant(first ? 0 : -1)),
+                    Ast.TryCatch(
+                        Ast.Block(Ast.Assign(boxed, (resultType == typeof(long)) ? Ast.Call(JitRuntime.M("NarrowLong"), entryBody) : JitRuntime.BoxResult(entryBody)), Ast.Empty()),
+                        Ast.Catch(deopt, Ast.Block(
+                            Ast.IfThen(Ast.LessThan(_stmtVar, Ast.Constant(0)), Ast.Rethrow()),
+                            Ast.Assign(boxed, resumed),
+                            Ast.Empty()
+                        ))
+                    ),
+                    Ast.Goto(boxedEnd),
+                    Ast.Label(boxedDeopt),
+                    Ast.IfThen(Ast.LessThan(_stmtVar, Ast.Constant(0)), Ast.Call(JitRuntime.M("RaiseDeopt"))),
+                    Ast.Assign(boxed, resumed),
+                    Ast.Label(boxedEnd),
+                    boxed
+                );
+            }
 
             return Ast.Block(resultType, new[] { result },
                 Ast.Assign(_stmtVar, Ast.Constant(first ? 0 : -1)),
@@ -248,6 +275,9 @@ namespace IronRuby.Runtime.Jit {
                 return base.VisitMethodCall(node);
             }
         }
+
+        // the body before its guards branch (each wrapping has labels of its own), and the wrapping the entry calls
+        private MSA.Expression _interpUnguardedBody, _interpEntryBody;
 
         // ---- calls of bodies that resume -----------------------------------------------------
 
