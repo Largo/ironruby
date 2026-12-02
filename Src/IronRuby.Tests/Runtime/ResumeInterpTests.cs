@@ -273,6 +273,7 @@ end
         /// once.
         /// </summary>
         public void ResumeInterp_TypedBody1() {
+            if (!ResumesHere()) { return; }
             int resumes = JitResumeInterp.Resumes;
             WithResumeInterp(() => TestOutput(@"
 class RIe
@@ -314,9 +315,9 @@ f = RIf.new(o)
 # what printing these loads first: a method defined after the warm-up takes the typed entries down
 p 0, 2**62, 2.5, :a
 2000.times { |i| f.put(i); f.sum(4); f.guarded(1) }
+f.a = [2**64, 2.5, 3, nil]
+p f.put(5), o.v
 f.n = 0
-f.a = [2**62, 2.5, 3, nil]
-p f.put(2**62), o.v
 p f.sum(3), f.n
 p f.guarded(3), f.guarded(1)
 ", @"
@@ -324,14 +325,15 @@ p f.guarded(3), f.guarded(1)
 4611686018427387904
 2.5
 :a
-9223372036854775808
-4611686018427387904
-4.611686018427388e+18
+18446744073709551621
+5
+1.8446744073709552e+19
 3
 114
 125
 "));
-            Assert(JitResumeInterp.Resumes > resumes, "no call resumed");
+            // put (at `x + @a[0]', after `@o.v = x'), sum (in the loop, after `@n += 1') and guarded (in the begin block)
+            Assert(JitResumeInterp.Resumes - resumes >= 3, "fewer calls resumed than the three methods");
         }
 
         /// <summary>

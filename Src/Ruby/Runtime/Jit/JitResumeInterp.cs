@@ -172,11 +172,19 @@ namespace IronRuby.Runtime.Jit {
         }
 
         /// <summary>
+        /// Whether a call of the body can leave it as a JitResumeResult: it resumes and is typed other than Obj, or it lets one
+        /// through from a body it called directly (JitCode.PassesResumeResult).
+        /// </summary>
+        internal static bool ThrowsResumeResult(JitCode/*!*/ code) {
+            return (code.InterpResumes && code.ReturnType != JT.Obj) || code.PassesResumeResult;
+        }
+
+        /// <summary>
         /// A typed body's call through its entry: a resumed call whose value did not fit the body's type is the call's value
         /// (FitInt and the others). <paramref name="call"/> is the call, its value boxed.
         /// </summary>
         internal static MSA.Expression/*!*/ CatchResumeResult(JitCode/*!*/ code, MSA.Expression/*!*/ call) {
-            if (!code.InterpResumes || code.ReturnType == JT.Obj) {
+            if (!ThrowsResumeResult(code)) {
                 return call;
             }
             var result = Ast.Variable(typeof(JitResumeResult), "#resumed");

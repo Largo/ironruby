@@ -182,7 +182,7 @@ namespace IronRuby.Runtime.Jit {
 
             var deoptLabel = Ast.Label("#deopt");
             _interpUnguardedBody = body;
-            body = new BranchingGuards(deoptLabel).Visit(body);
+            body = new BranchingGuards(deoptLabel, _selfCalls).Visit(body);
             var resultType = body.Type;
             var result = Ast.Variable(resultType, "#result");
             var deopt = Ast.Variable(typeof(JitDeoptException), "#deopt");
@@ -199,16 +199,24 @@ namespace IronRuby.Runtime.Jit {
                 var boxed = Ast.Variable(typeof(object), "#boxed");
                 var boxedEnd = Ast.Label("#boxed-end");
                 var boxedDeopt = Ast.Label("#boxed-deopt");
-                var entryBody = new BranchingGuards(boxedDeopt).Visit(_interpUnguardedBody);
+                var entryBody = new BranchingGuards(boxedDeopt, _selfCalls).Visit(_interpUnguardedBody);
+                var handlers = new List<MSA.CatchBlock> {
+                    Ast.Catch(deopt, Ast.Block(
+                        Ast.IfThen(Ast.LessThan(_stmtVar, Ast.Constant(0)), Ast.Rethrow()),
+                        Ast.Assign(boxed, resumed),
+                        Ast.Empty()
+                    ))
+                };
+                if (_passesResumeResult) {
+                    // the resumed value of a body this one called directly and returns, which this one's type could not hold
+                    var passed = Ast.Variable(typeof(JitResumeResult), "#passed");
+                    handlers.Add(Ast.Catch(passed, Ast.Block(Ast.Assign(boxed, Ast.Field(passed, nameof(JitResumeResult.Value))), Ast.Empty())));
+                }
                 _interpEntryBody = Ast.Block(typeof(object), new[] { boxed },
                     Ast.Assign(_stmtVar, Ast.Constant(first ? 0 : -1)),
                     Ast.TryCatch(
                         Ast.Block(Ast.Assign(boxed, (resultType == typeof(long)) ? Ast.Call(JitRuntime.M("NarrowLong"), entryBody) : JitRuntime.BoxResult(entryBody)), Ast.Empty()),
-                        Ast.Catch(deopt, Ast.Block(
-                            Ast.IfThen(Ast.LessThan(_stmtVar, Ast.Constant(0)), Ast.Rethrow()),
-                            Ast.Assign(boxed, resumed),
-                            Ast.Empty()
-                        ))
+                        handlers.ToArray()
                     ),
                     Ast.Goto(boxedEnd),
                     Ast.Label(boxedDeopt),
@@ -254,13 +262,23 @@ namespace IronRuby.Runtime.Jit {
             };
 
             private readonly MSA.LabelTarget/*!*/ _deopt;
+            private readonly HashSet<MSA.Expression>/*!*/ _selfCalls;
 
-            internal BranchingGuards(MSA.LabelTarget/*!*/ deopt) {
+            // selfCalls: the self-calls, which StackCheckPlacer finds by identity; one rebuilt here (a guard in its arguments) is
+            // added, so that the check is still placed before it
+            internal BranchingGuards(MSA.LabelTarget/*!*/ deopt, HashSet<MSA.Expression>/*!*/ selfCalls) {
                 _deopt = deopt;
+                _selfCalls = selfCalls;
             }
 
             protected override MSA.Expression/*!*/ VisitLambda<T>(MSA.Expression<T>/*!*/ node) {
                 return node;
+            }
+
+            protected override MSA.Expression/*!*/ VisitInvocation(MSA.InvocationExpression/*!*/ node) {
+                var result = base.VisitInvocation(node);
+                if (result != node && _selfCalls.Contains(node)) { _selfCalls.Add(result); }
+                return result;
             }
 
             protected override MSA.Expression/*!*/ VisitMethodCall(MSA.MethodCallExpression/*!*/ node) {
@@ -283,6 +301,8 @@ namespace IronRuby.Runtime.Jit {
 
         // The statements whose value nothing takes, and those whose value is the method's (see ResumeCallSite).
         private HashSet<Node> _valueDropped, _valueReturned;
+        // a call whose JitResumeResult leaves this body as its own value (ResumeCallSite)
+        private bool _passesResumeResult;
 
         private void ClassifyResultUses() {
             _valueDropped = new HashSet<Node>();
@@ -350,6 +370,8 @@ namespace IronRuby.Runtime.Jit {
                     value
                 );
             }
+            // this body's value: its entry, or a caller that called it directly, takes the JitResumeResult (JitCode.PassesResumeResult)
+            _passesResumeResult = true;
             return call;
         }
 
