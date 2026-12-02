@@ -5,7 +5,7 @@
 #
 #   ruby Util/resume-matrix.rb > /tmp/mri.txt
 #   IR_JIT_RESUME_INTERP=1 ./ir.sh Util/resume-matrix.rb > /tmp/on.txt
-#   ./ir.sh Util/resume-matrix.rb > /tmp/off.txt
+#   IR_JIT_RESUME_INTERP=0 ./ir.sh Util/resume-matrix.rb > /tmp/off.txt
 #
 # Every method is called past the JIT's thresholds with what it is specialized for, then made to deopt after an
 # effect: in the method body, in a while loop (iteration 1, a middle one, the last), in a begin block with rescue
@@ -469,6 +469,22 @@ end
 rd = RmDeep.new
 WARM.times { rd.deep(5) }
 p [:deep, (begin; rd.deep(10_000_000); rescue SystemStackError => e; e.class; end)]
+
+# a raise whose message reads a local assigned in a branch that has ended, after an effect: the resumed raise sees it
+class RmBranchLocal
+  def initialize; @o = RmAcc.new; end
+  def m(flag, n)
+    @o.v = n
+    if flag
+      x = 42
+    end
+    raise x.to_s if n == 0
+    1
+  end
+end
+rbl = RmBranchLocal.new
+WARM.times { |q| rbl.m(q.odd?, 1) }
+p [:branch_local, (begin; rbl.m(true, 0); rescue => e; e.message; end)]
 
 # ---------------------------------------------------------------- 6. last: Array#[]= redefined for good
 

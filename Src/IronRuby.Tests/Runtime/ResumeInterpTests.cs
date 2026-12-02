@@ -53,14 +53,18 @@ namespace IronRuby.Tests {
         /// has nothing to resume in, and the tests below have nothing to test.
         /// </summary>
         private bool ResumesHere() {
+            if (_driver.IsDebug || _driver.NoAdaptiveCompilation) { return false; }
             bool enabled = JitResumeInterp.Enabled;
             JitResumeInterp.Enabled = true;
             try {
                 var probe = (RubyModule)Engine.Execute("class RIProbe; def m; 1; end; self; end");
                 var method = ResumeMethod(probe, "m");
                 method.GetDelegate();
+                // in any other mode the probe has its points table and an interpreted form: a missing one is a failure, not a skip
                 var table = JitResumeInterp.FindTable(method.GetSyntaxTree());
-                return table != null && table.Generic.Target is Microsoft.Scripting.Interpreter.LightLambda;
+                Assert(table != null, "the probe method has no resume points table");
+                Assert(table.Generic.Target is Microsoft.Scripting.Interpreter.LightLambda, "the probe method has no interpreted form");
+                return true;
             } finally {
                 JitResumeInterp.Enabled = enabled;
             }
@@ -256,8 +260,13 @@ end
                 Engine.Execute("begin; raise 'outer'; rescue; p RId.new.gx(0); end");
                 var gx = ResumeMethod(c, "gx");
                 var begin = (Body)ResumeBody(gx)[0];
+                var saved = Context.CurrentExceptionNoExpose;
                 Context.CurrentException = new RuntimeError("outer");
-                results.Add(Context.Inspect(ResumeAt(gx, begin.Statements[0], self, new object[] { 0 }, "x", 0)).ToString());
+                try {
+                    results.Add(Context.Inspect(ResumeAt(gx, begin.Statements[0], self, new object[] { 0 }, "x", 0)).ToString());
+                } finally {
+                    Context.CurrentException = saved;
+                }
             }, @"
 #<RuntimeError: outer>
 0

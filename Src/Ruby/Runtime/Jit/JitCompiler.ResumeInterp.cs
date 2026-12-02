@@ -297,6 +297,16 @@ namespace IronRuby.Runtime.Jit {
         // the body before its guards branch (each wrapping has labels of its own), and the wrapping the entry calls
         private MSA.Expression _interpUnguardedBody, _interpEntryBody;
 
+        // The local variables a node reads (EmitRaise).
+        private sealed class LocalReads : Walker {
+            internal readonly HashSet<string>/*!*/ Names = new HashSet<string>();
+
+            public override bool Enter(LocalVariable/*!*/ node) {
+                Names.Add(node.Name);
+                return false;
+            }
+        }
+
         // ---- calls of bodies that resume -----------------------------------------------------
 
         // The statements whose value nothing takes, and those whose value is the method's (see ResumeCallSite).
