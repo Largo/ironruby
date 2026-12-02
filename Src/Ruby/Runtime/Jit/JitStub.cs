@@ -1506,7 +1506,8 @@ namespace IronRuby.Runtime.Jit {
                 }
             }
 
-            MSA.Expression fast = Ast.Invoke(callee, typedArgs);
+            // a body that resumes and is typed: the wrapping that boxes its value, a resumed one too (JitCode.EntryLambda)
+            MSA.Expression fast = Ast.Invoke((code.EntryLambda != null) ? code.EntryLambda : callee, typedArgs);
             if (keywordValues != null && _keywords.HasRest) {
                 // The **rest, now that the typed body is going to run: the call's own hash taken over, as the generic body
                 // takes it, unless the body can deopt into the generic body, which binds the parameters from that hash again.
@@ -1516,14 +1517,15 @@ namespace IronRuby.Runtime.Jit {
                     fast
                 );
             }
-            if (code.ReturnType == JT.Lng) {
+            if (fast.Type == typeof(object)) {
+            } else if (code.ReturnType == JT.Lng) {
                 // The one place a specialized method's value becomes a Ruby object: it leaves
                 // through the representation funnel, so a result that fits in an Int32 is one.
                 fast = Ast.Call(JitRuntime.M("NarrowLong"), fast);
             } else if (fast.Type != typeof(object)) {
                 fast = JitRuntime.BoxResult(fast);
             }
-            fast = JitResumeInterp.CatchResumeResult(code, fast);
+            if (code.EntryLambda == null) { fast = JitResumeInterp.CatchResumeResult(code, fast); }
 
             if (code.CanDeopt) {
                 // The generic body runs after the handler, not inside it: an exception it raises
@@ -1635,13 +1637,15 @@ namespace IronRuby.Runtime.Jit {
                 if (PassedBoxed(i)) { typedArgs[i + 1] = values[i]; }
             }
 
-            MSA.Expression fast = Ast.Invoke(callee, typedArgs);
-            if (code.ReturnType == JT.Lng) {
+            // a body that resumes and is typed: the wrapping that boxes its value, a resumed one too (JitCode.EntryLambda)
+            MSA.Expression fast = Ast.Invoke((code.EntryLambda != null) ? code.EntryLambda : callee, typedArgs);
+            if (fast.Type == typeof(object)) {
+            } else if (code.ReturnType == JT.Lng) {
                 fast = Ast.Call(JitRuntime.M("NarrowLong"), fast);
             } else if (fast.Type != typeof(object)) {
                 fast = JitRuntime.BoxResult(fast);
             }
-            fast = JitResumeInterp.CatchResumeResult(code, fast);
+            if (code.EntryLambda == null) { fast = JitResumeInterp.CatchResumeResult(code, fast); }
             var noDirect = Ast.Field(null, typeof(JitKeywordCall).GetField("NoDirect"));
             if (code.CanDeopt) {
                 fast = Ast.Block(
@@ -1743,13 +1747,15 @@ namespace IronRuby.Runtime.Jit {
                 }
             }
 
-            MSA.Expression fast = Ast.Invoke(callee, typedArgs);
-            if (code.ReturnType == JT.Lng) {
+            // a body that resumes and is typed: the wrapping that boxes its value, a resumed one too (JitCode.EntryLambda)
+            MSA.Expression fast = Ast.Invoke((code.EntryLambda != null) ? code.EntryLambda : callee, typedArgs);
+            if (fast.Type == typeof(object)) {
+            } else if (code.ReturnType == JT.Lng) {
                 fast = Ast.Call(JitRuntime.M("NarrowLong"), fast);
             } else if (fast.Type != typeof(object)) {
                 fast = JitRuntime.BoxResult(fast);
             }
-            fast = JitResumeInterp.CatchResumeResult(code, fast);
+            if (code.EntryLambda == null) { fast = JitResumeInterp.CatchResumeResult(code, fast); }
 
             if (code.CanDeopt) {
                 // as in BuildEntry: the generic body runs after the handler, not inside it, and the

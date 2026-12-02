@@ -90,6 +90,9 @@ namespace IronRuby.Runtime.Jit {
         // IR_JIT_RESUME_INTERP: the body resumes its deopts in the interpreter (JitCompiler.ResumeInterp.cs)
         internal bool InterpResumes;
         internal JitInterpResumeInfo InterpInfo;
+        // The body as its entry calls it, its value boxed, when it resumes and is typed other than Obj: a resumed value its type
+        // cannot hold is then the call's value (JitCompiler.WrapInterpResume). Null otherwise.
+        internal MSA.LambdaExpression EntryLambda;
         // The ordinary globals the body reads and the ones it assigns, with those of the bodies it calls
         // directly; null when there are none. A caller's are checked against them (JitCompiler.TakeGlobals).
         internal HashSet<GlobalVariable> GlobalsRead, GlobalsWritten;
@@ -850,9 +853,14 @@ namespace IronRuby.Runtime.Jit {
                 }
 
                 // the stack check a method's scope would make (#128), where the method calls itself
+                var entryBody = c._interpEntryBody;
                 if (c._selfCall) {
                     body = new StackCheckPlacer(c._selfCalls).Visit(body);
                     body = KeepOutOfTailPosition(body, c._self);
+                    if (entryBody != null) {
+                        entryBody = new StackCheckPlacer(c._selfCalls).Visit(entryBody);
+                        entryBody = KeepOutOfTailPosition(entryBody, c._self);
+                    }
                 }
 
                 var parameters = new List<MSA.ParameterExpression>(paramTypes.Length + 1);
@@ -870,6 +878,7 @@ namespace IronRuby.Runtime.Jit {
                 if (c._interp && c._undoLog != null) {
                     // stores are made in place: a deopt after one resumes after its statement
                     body = new ReplaceVariable(c._undoLog, Ast.Constant(null, typeof(JitUndoLog))).Visit(body);
+                    if (entryBody != null) { entryBody = new ReplaceVariable(c._undoLog, Ast.Constant(null, typeof(JitUndoLog))).Visit(entryBody); }
                     c._undoLog = null;
                     c._hashWrite = false;
                 }
@@ -887,11 +896,17 @@ namespace IronRuby.Runtime.Jit {
                         functionScope.Add(load.Key);
                         loads.Add(Ast.Assign(load.Key, load.Value));
                     }
+                    if (entryBody != null) {
+                        var entryLoads = new List<MSA.Expression>(loads);
+                        entryLoads.Add(entryBody);
+                        entryBody = Ast.Block(entryBody.Type, entryLoads);
+                    }
                     loads.Add(body);
                     body = Ast.Block(body.Type, loads);
                 }
                 if (functionScope.Count > 0) {
                     body = Ast.Block(functionScope, body);
+                    if (entryBody != null) { entryBody = Ast.Block(functionScope, entryBody); }
                 }
                 // A body that can deopt and has a loop is pure (or it was declined above), and one that logs its
                 // element writes takes them back: either may deopt at its loop's safe point when a method it was
@@ -934,6 +949,9 @@ namespace IronRuby.Runtime.Jit {
                     AssumesNoBlock = c._passedBlock != null || c._blockGivenFalse || c._interpWrapped,
                     InterpResumes = c._interpWrapped,
                     InterpInfo = c._interpInfo,
+                    EntryLambda = (entryBody != null && c._fallbackSites == 0)
+                        ? Ast.Lambda(DelegateType(LambdaParameterTypes(paramTypes, keywords, ast), JT.Obj), entryBody, "jit$" + ast.Name, parameters)
+                        : null,
                 };
             }
             return Declined("the return type did not settle");
