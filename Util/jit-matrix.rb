@@ -484,6 +484,64 @@ t('-Float / 0.0') { sp_fdiv(-1.0, 0.0) }
 t('0.0 / 0.0 is NaN') { sp_fdiv(0.0, 0.0).nan? }
 t('Float / Integer 0') { sp_fdiv(1.0, 0) }
 
+# Float#% by a zero (0.0, -0.0, an Integer 0) raises ZeroDivisionError whatever the receiver
+# (flodivmod); IEEE fmod answers NaN, which the typed body returned until it deopted on it
+def sp_fmod(a, b)
+  return a % b
+end
+
+def sp_imod_f(a, b)
+  return a % b
+end
+
+def sp_fmod_after_effect(a, b)
+  @fmod_calls = (@fmod_calls || 0) + 1
+  return a % b
+end
+
+def sp_fmod_loop(n, d)
+  s = 0.0
+  i = 0
+  while i < n
+    s += (i * 1.5) % d
+    i += 1
+  end
+  s
+end
+
+warm { |i| sp_fmod(i * 0.37 + 1.0, (i % 13) + 0.5) }
+t('Float % 0.0') { sp_fmod(1.5, 0.0) }
+t('Float % -0.0') { sp_fmod(1.5, -0.0) }
+t('0.0 % 0.0') { sp_fmod(0.0, 0.0) }
+t('-0.0 % 0.0') { sp_fmod(-0.0, 0.0) }
+t('NaN % 0.0') { sp_fmod(Float::NAN, 0.0) }
+t('Infinity % 0.0') { sp_fmod(Float::INFINITY, 0.0) }
+t('Float % Integer 0') { sp_fmod(1.5, 0) }
+t('Float % NaN is NaN') { sp_fmod(1.5, Float::NAN).nan? }
+t('Float % Infinity') { [sp_fmod(1.5, Float::INFINITY), sp_fmod(-1.5, Float::INFINITY), sp_fmod(1.5, -Float::INFINITY)] }
+t('Float % 0.0, then fine') { [(sp_fmod(2.5, 0.0) rescue $!.class), sp_fmod(7.5, 2.0), sp_fmod(-7.5, 2.0)] }
+warm { |i| sp_imod_f(i * 7 + 1, (i % 5) + 0.5) }
+t('Integer % 0.0') { sp_imod_f(5, 0.0) }
+t('Integer % -0.0') { sp_imod_f(5, -0.0) }
+warm { |i| sp_fmod_after_effect(i * 0.5, (i % 7) + 1.5) }
+t('Float % 0.0 after an effect') { [(sp_fmod_after_effect(1.5, 0.0) rescue $!.class), @fmod_calls] }
+warm { |i| sp_fmod_loop(50, (i % 3) + 1.0) }
+t('Float % 0.0 in a while loop') { sp_fmod_loop(200, 0.0) }
+t('Float % 0.0 in a while loop, then fine') { [(sp_fmod_loop(200, 0.0) rescue $!.class), sp_fmod_loop(200, 7.0)] }
+# the same in a loop compiled on stack (OSR): the zero divisor arrives after the loop is specialized
+def osr_fmod(d)
+  s = 0.0
+  i = 0
+  while i < 200_000
+    s += (i * 1.5) % (i < 150_000 ? 7.0 : d)
+    i += 1
+  end
+  s
+end
+t('OSR: Float % 0.0') { osr_fmod(0.0) }
+t('OSR: Float % -0.0') { osr_fmod(-0.0) }
+t('OSR: Float % 3.0') { osr_fmod(3.0) }
+
 # ---------------------------------------------------------------- 5. redefinition
 
 def sp_redef(n)

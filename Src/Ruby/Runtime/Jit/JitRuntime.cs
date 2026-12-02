@@ -297,8 +297,12 @@ namespace IronRuby.Runtime.Jit {
             return a / b;
         }
 
-        /// <summary>Ruby Float#% takes the sign of the divisor (IEEE remainder does not).</summary>
+        /// <summary>
+        /// Ruby Float#% takes the sign of the divisor (IEEE remainder does not). A zero divisor (0.0 or -0.0) raises
+        /// ZeroDivisionError whatever the receiver (flodivmod); IEEE would answer NaN, so it deopts and the generic call raises.
+        /// </summary>
         public static double ModDouble(double a, double b) {
+            if (b == 0.0) { throw Deopt(); }
             double m = a % b;
             if (m != 0.0 && ((m < 0.0) != (b < 0.0))) { m += b; }
             return m;
@@ -564,7 +568,7 @@ namespace IronRuby.Runtime.Jit {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static object GetIVar(RubyContext/*!*/ context, object self, InstanceVariableSite/*!*/ site) {
             object value;
-            if (self is RubyObject obj && RubyOps.TryReadCached(obj._instanceData, site, out value)) {
+            if (RubyOps.AsRubyObject(self) is RubyObject obj && RubyOps.TryReadCached(obj._instanceData, site, out value)) {
                 return value;
             }
             return GetIVarUncached(context, self, site);
@@ -736,7 +740,7 @@ namespace IronRuby.Runtime.Jit {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static object ReadSelfAttr(RubyContext/*!*/ context, object self, SelfAttrSite/*!*/ site) {
             object value;
-            if (self is RubyObject obj && site.IsBoundTo(obj.ImmediateClass) && RubyOps.TryReadCached(obj._instanceData, site.Variable, out value)) {
+            if (RubyOps.AsRubyObject(self) is RubyObject obj && site.IsBoundTo(obj.ImmediateClass) && RubyOps.TryReadCached(obj._instanceData, site.Variable, out value)) {
                 return value;
             }
             return ReadSelfAttrUncached(context, self, site);
@@ -788,7 +792,7 @@ namespace IronRuby.Runtime.Jit {
         // RubyInstanceData's write protocol.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void WriteAttr(RubyContext/*!*/ context, object self, object value, SelfAttrSite/*!*/ site) {
-            if (self is RubyObject obj && site.IsBoundTo(obj.ImmediateClass) && RubyOps.TryWriteCached(obj._instanceData, value, site.Variable)) {
+            if (RubyOps.AsRubyObject(self) is RubyObject obj && site.IsBoundTo(obj.ImmediateClass) && RubyOps.TryWriteCached(obj._instanceData, value, site.Variable)) {
                 return;
             }
             WriteAttrUncached(context, self, value, site);
@@ -954,7 +958,7 @@ namespace IronRuby.Runtime.Jit {
         // seen, is inlined into the body (RubyOps.TryWriteCached keeps RubyInstanceData's protocol).
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static object SetIVar(RubyContext/*!*/ context, object self, object value, InstanceVariableSite/*!*/ site) {
-            if (self is RubyObject obj && RubyOps.TryWriteCached(obj._instanceData, value, site)) {
+            if (RubyOps.AsRubyObject(self) is RubyObject obj && RubyOps.TryWriteCached(obj._instanceData, value, site)) {
                 return value;
             }
             return SetIVarUncached(context, self, value, site);

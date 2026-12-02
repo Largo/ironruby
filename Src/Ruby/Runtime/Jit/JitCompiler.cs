@@ -3968,7 +3968,7 @@ namespace IronRuby.Runtime.Jit {
                     case "-": type = JT.Dbl; return Ast.Subtract(l, r);
                     case "*": type = JT.Dbl; return Ast.Multiply(l, r);
                     case "/": type = JT.Dbl; return Ast.Call(JitRuntime.M("DivDouble"), l, r);
-                    case "%": type = JT.Dbl; return Ast.Call(JitRuntime.M("ModDouble"), l, r);
+                    case "%": type = JT.Dbl; _canDeopt = true; return Ast.Call(JitRuntime.M("ModDouble"), l, r);
                     default: return EmitCompare(op, l, r, out type);
                 }
             }
