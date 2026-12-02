@@ -186,17 +186,16 @@ namespace IronRuby.Runtime.Jit {
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public static int CaseKind(object value) {
             if (value == null) { return KindNil; }
-            Type t = value.GetType();
-            if (t == typeof(int)) { return KindFixnum; }
-            if (t == typeof(MutableString)) { return KindString; }
-            if (t == typeof(RubySymbol)) { return KindSymbol; }
-            if (t == typeof(double)) { return KindFloat; }
-            if (t == typeof(bool)) { return (bool)value ? KindTrue : KindFalse; }
-            if (t == typeof(long)) { return KindLong; }
-            if (t == typeof(RubyArray)) { return KindArray; }
-            if (t == typeof(Hash)) { return KindHash; }
-            if (t == typeof(BigInteger)) { return KindBignum; }
-            if (t == typeof(IronRuby.Builtins.Range)) { return KindRange; }
+            if (value.GetType() == typeof(int)) { return KindFixnum; }
+            if (value.GetType() == typeof(MutableString)) { return KindString; }
+            if (value.GetType() == typeof(RubySymbol)) { return KindSymbol; }
+            if (value.GetType() == typeof(double)) { return KindFloat; }
+            if (value.GetType() == typeof(bool)) { return (bool)value ? KindTrue : KindFalse; }
+            if (value.GetType() == typeof(long)) { return KindLong; }
+            if (value.GetType() == typeof(RubyArray)) { return KindArray; }
+            if (value.GetType() == typeof(Hash)) { return KindHash; }
+            if (value.GetType() == typeof(BigInteger)) { return KindBignum; }
+            if (value.GetType() == typeof(IronRuby.Builtins.Range)) { return KindRange; }
             return KindOther;
         }
 
@@ -543,8 +542,7 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         public static bool CollectionEqualsNil(RubyContext/*!*/ context, object value, IdentityCallSite/*!*/ site, bool arrays, bool hashes) {
             if (value != null) {
-                Type t = value.GetType();
-                if (t == typeof(RubyArray) && arrays || t == typeof(Hash) && hashes) { return false; }
+                if (value.GetType() == typeof(RubyArray) && arrays || value.GetType() == typeof(Hash) && hashes) { return false; }
             }
             return IsIdentical(context, value, null, site);
         }
@@ -624,16 +622,18 @@ namespace IronRuby.Runtime.Jit {
         // of a subclass. A singleton method on one Array or Hash is ruled out when compiling
         // (JitCompiler.HasPlainInstances): `arrays' and `hashes' say for which of the two the
         // method is the library one there, and a receiver of the other deopts.
+        //
+        // Each test is `recv.GetType() == typeof(T)', written out every time: RyuJIT folds that shape into one compare of
+        // the method table, while a Type kept in a local (`Type t = recv.GetType()') is a real call to Object.GetType.
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public static object IndexInt(object recv, int index, bool arrays, bool hashes) {
             if (recv != null) {
-                Type t = recv.GetType();
-                if (t == typeof(RubyArray) && arrays) {
-                    return ((RubyArray)recv).JitElementOrNil(index);
+                if (recv.GetType() == typeof(RubyArray) && arrays) {
+                    return Unsafe.As<RubyArray>(recv).JitElementOrNil(index);
                 }
-                if (t == typeof(Hash) && hashes) {
-                    var hash = (Hash)recv;
+                if (recv.GetType() == typeof(Hash) && hashes) {
+                    var hash = Unsafe.As<Hash>(recv);
                     int hashCode;
                     int i = hash.JitFindFixnum(index, out hashCode);
                     if (i >= 0) { return hash.JitValueAt(i); }
@@ -777,12 +777,11 @@ namespace IronRuby.Runtime.Jit {
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static bool TryFetchInt(object recv, int key, bool arrays, bool hashes, out object value) {
             if (recv != null) {
-                Type t = recv.GetType();
-                if (t == typeof(RubyArray) && arrays) {
-                    return ((RubyArray)recv).JitTryGetElement(key, out value);
+                if (recv.GetType() == typeof(RubyArray) && arrays) {
+                    return Unsafe.As<RubyArray>(recv).JitTryGetElement(key, out value);
                 }
-                if (t == typeof(Hash) && hashes) {
-                    var hash = (Hash)recv;
+                if (recv.GetType() == typeof(Hash) && hashes) {
+                    var hash = Unsafe.As<Hash>(recv);
                     int hashCode;
                     int i = hash.JitFindFixnum(key, out hashCode);
                     if (i >= 0) {
@@ -801,9 +800,8 @@ namespace IronRuby.Runtime.Jit {
         /// <summary>Array#size / #length, Hash#size / #length.</summary>
         public static int SizeOf(object recv, bool arrays, bool hashes) {
             if (recv != null) {
-                Type t = recv.GetType();
-                if (t == typeof(RubyArray) && arrays) { return ((RubyArray)recv).Count; }
-                if (t == typeof(Hash) && hashes) { return ((Hash)recv).Count; }
+                if (recv.GetType() == typeof(RubyArray) && arrays) { return Unsafe.As<RubyArray>(recv).Count; }
+                if (recv.GetType() == typeof(Hash) && hashes) { return Unsafe.As<Hash>(recv).Count; }
             }
             throw Deopt();
         }
@@ -828,18 +826,17 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         public static object RangeSlice(object recv, long begin, long end, bool exclusive, bool strings, bool arrays) {
             if (recv != null) {
-                Type t = recv.GetType();
                 try {
-                    if (t == typeof(MutableString) && strings) {
-                        var self = ((MutableString)recv).PrepareForCharacterRead();
+                    if (recv.GetType() == typeof(MutableString) && strings) {
+                        var self = Unsafe.As<MutableString>(recv).PrepareForCharacterRead();
                         int length = self.KnowsCharIndexIsClrIndex ? self.GetCharCount() : self.GetCharacterCount();
                         int start, count;
                         if (!RangeStartLength(begin, end, exclusive, length, out start, out count)) { return null; }
                         self.ToClrRange(ref start, ref count);
                         return self.GetSlice(start, count);
                     }
-                    if (t == typeof(RubyArray) && arrays) {
-                        var array = (RubyArray)recv;
+                    if (recv.GetType() == typeof(RubyArray) && arrays) {
+                        var array = Unsafe.As<RubyArray>(recv);
                         int start, count;
                         if (!RangeStartLength(begin, end, exclusive, array.Count, out start, out count)) { return null; }
                         return new RubyArray(array, start, count);
@@ -962,9 +959,8 @@ namespace IronRuby.Runtime.Jit {
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public static void IndexStoreInt(object recv, int index, object value, bool arrays, bool hashes, JitUndoLog log) {
             if (recv != null) {
-                Type t = recv.GetType();
-                if (t == typeof(RubyArray) && arrays) {
-                    var array = (RubyArray)recv;
+                if (recv.GetType() == typeof(RubyArray) && arrays) {
+                    var array = Unsafe.As<RubyArray>(recv);
                     int position;
                     object old;
                     // an index out of range grows the array or raises, which the generic code does
@@ -972,7 +968,7 @@ namespace IronRuby.Runtime.Jit {
                     if (log != null) { log.Replaced(array, position, old); }
                     return;
                 }
-                if (t == typeof(Hash) && hashes) {
+                if (recv.GetType() == typeof(Hash) && hashes) {
                     HashStoreInt(recv, index, value, log);
                     return;
                 }
