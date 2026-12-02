@@ -822,6 +822,12 @@ namespace IronRuby.Runtime.Jit {
                 // already done is observable (see _deoptAfterEffect).
                 // A body that resumes may deopt after an effect in an earlier statement: its handler carries on from the
                 // statement that failed (WrapInterpResume).
+                // A body that passes a resumed callee's value on (JitCode.PassesResumeResult) and calls itself: an inner call's
+                // JitResumeResult would leave the outer one from the middle of it. In resume mode a self-call whose value is
+                // dropped catches it, and one whose value is used is not made (ResumeCallSite).
+                if (c._passesResumeResult && c._selfCall && !(c._interp && !c._deoptAfterEffect)) {
+                    return Declined("a self-call in a body that passes a resumed value on");
+                }
                 if (c._interp && !c._deoptAfterEffect) {
                     body = c.WrapInterpResume(body, ast);
                     c._interpWrapped = true;
