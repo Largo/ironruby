@@ -40,7 +40,10 @@ while (opt = ARGV.first) && opt.start_with?('-') && opt != '--'
   case opt
   when '-n' then iterations = Integer(ARGV.shift)
   when '-r' then rounds = Integer(ARGV.shift)
-  when '-e' then ENV['AWFY_EVENT'] = ARGV.shift
+  when '-e'
+    event = ARGV.shift
+    abort "-e takes instructions or calls, not #{event.inspect}" unless %w[instructions calls].include?(event)
+    ENV['AWFY_EVENT'] = event
   else abort "unknown option #{opt}"
   end
 end

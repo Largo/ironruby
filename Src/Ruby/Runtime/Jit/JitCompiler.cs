@@ -89,6 +89,9 @@ namespace IronRuby.Runtime.Jit {
         internal bool WritesElements, Construction;
         // IR_JIT_RESUME_INTERP: the body resumes its deopts in the interpreter (JitCompiler.ResumeInterp.cs)
         internal bool InterpResumes;
+        // A call of the body can leave it as a JitResumeResult that a body it called directly let through as its own value
+        // (JitCompiler.ResumeCallSite), whether or not the body resumes itself.
+        internal bool PassesResumeResult;
         internal JitInterpResumeInfo InterpInfo;
         // The body as its entry calls it, its value boxed, when it resumes and is typed other than Obj: a resumed value its type
         // cannot hold is then the call's value (JitCompiler.WrapInterpResume). Null otherwise.
@@ -948,6 +951,7 @@ namespace IronRuby.Runtime.Jit {
                     // (a body that resumes hands the generic body no block: it runs for calls without one)
                     AssumesNoBlock = c._passedBlock != null || c._blockGivenFalse || c._interpWrapped,
                     InterpResumes = c._interpWrapped,
+                    PassesResumeResult = c._passesResumeResult,
                     InterpInfo = c._interpInfo,
                     EntryLambda = (entryBody != null && c._fallbackSites == 0)
                         ? Ast.Lambda(DelegateType(LambdaParameterTypes(paramTypes, keywords, ast), JT.Obj), entryBody, "jit$" + ast.Name, parameters)
@@ -2400,6 +2404,10 @@ namespace IronRuby.Runtime.Jit {
             _breakValue = null;
             var test = EmitCondition(node.Condition);
             if (!node.IsWhileLoop) { test = Ast.Not(test); }
+            // The safe point after the test resumes at the start of the statement the loop is part of, which runs the test
+            // again: a test that writes something (`while (i += 1) < n') would write it twice. The safe point is then a
+            // deopt after an effect of its statement.
+            if (_interp && (!_pure || _stmtLocalWrite)) { _canDeopt = true; }
             int whilePoint;
             if (_interp && _pointOf.TryGetValue(node, out whilePoint)) {
                 // a deopt in the condition or at the safe point resumes at the loop's own statement, which enters it again
@@ -3283,7 +3291,7 @@ namespace IronRuby.Runtime.Jit {
                 var callee = _callees(node.MethodName, argc);
                 if (callee != null) {
                     // a callee that resumes and is typed: where its value does not fit, only where it is dropped or returned
-                    if (!callee.Code.InterpResumes || callee.Code.ReturnType == JT.Obj) { return EmitDirectCall(node, callee, argc, out type); }
+                    if (!JitResumeInterp.ThrowsResumeResult(callee.Code)) { return EmitDirectCall(node, callee, argc, out type); }
                     if (TakesResumeResult(node)) { return ResumeCallSite(node, EmitDirectCall(node, callee, argc, out type)); }
                 }
             }

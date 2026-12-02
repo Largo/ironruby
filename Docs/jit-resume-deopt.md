@@ -34,8 +34,8 @@ two: the generic body both back ends already run.
   `JitResumeResult`, which the entry returns, and a direct caller takes where it drops the value or returns it.
   `GuardInt`, `GuardLong`, `GuardDouble`, `SpeculateLong` and `SpeculateDouble` branch to the handler instead of throwing.
 
-Measured (Towers, per disk move, thread instructions): 2,766 instructions and 49 calls on master, 1,148 and 27.4 with
-the switch on, the chain `push_disk`/`pop_disk_from`/`move_top_disk`/`move_disks` specialized. `Util/resume-matrix.rb`
+Measured (Towers, per disk move, thread counters, `Util/perf/awfy-instr.rb`, against master at 2371c46e): 2,669
+instructions and 39.0 near calls on master, 1,082 and 16.4 with the switch on, the chain `push_disk`/`pop_disk_from`/`move_top_disk`/`move_disks` specialized. `Util/resume-matrix.rb`
 is the differential matrix; IronRuby.Tests `Resume_*` (the jump) and `ResumeInterp_*` (both halves).
 
 ## The rule, and why it costs so much

@@ -10,11 +10,13 @@
 # Every method is called past the JIT's thresholds with what it is specialized for, then made to deopt after an
 # effect: in the method body, in a while loop (iteration 1, a middle one, the last), in a begin block with rescue
 # and ensure clauses, in an if branch, on a receiver of another class, with a method redefined, a singleton method
-# added, a TracePoint enabled and a binding taken half way, with a value its typed return cannot hold, and from a
-# callee called directly. What a resume must not do is run an effect twice or skip one, report another backtrace
-# line than CRuby's, or miss a TracePoint event. To see that the probes reach the resumes:
+# added, a TracePoint enabled and a binding taken half way, with a value its typed return cannot hold, from a
+# callee called directly (its value dropped, returned, and returned on by a body that does not resume), in a deep
+# self-recursion, and at a loop's safe point after a condition that writes a local. What a resume must not do is run an effect twice or skip one, report another backtrace
+# line than CRuby's, or miss a TracePoint event. To see that the probes reach the resumes - a line per method, with the
+# line of the statement it first resumed at:
 #
-#   IR_JIT_VERBOSE=1 IR_JIT_RESUME_VERBOSE=1 IR_JIT_RESUME_INTERP=1 ./ir.sh Util/resume-matrix.rb 2>&1 >/dev/null | grep -a 'resum'
+#   IR_JIT_RESUME_VERBOSE=1 IR_JIT_RESUME_INTERP=1 ./ir.sh Util/resume-matrix.rb 2>&1 >/dev/null | grep -a 'first resume'
 #
 # Report values with inspect: lines are compared as text.
 $stdout.sync = true
@@ -316,7 +318,9 @@ tr.push_disk(RmTracingDisk.new(4), 1)
 $tp.disable
 p [:trace, $events]
 
-# a binding taken by the code the resumed statement calls: it sees the locals of the resumed frame
+# a binding taken by the code the resumed statement calls, in the generic body's call: the callee's locals are what the
+# resumed statement passed (a binding of the resumed frame itself would need the frame from its callee, which Ruby has no
+# way to ask for)
 class RmBindingDisk < RmDisk
   def next=(v)
     $b = binding
@@ -336,8 +340,8 @@ class RmBind
 end
 rb = RmBind.new
 WARM.times { rb.piles = Array.new(3); rb.push_disk(RmDisk.new(2), 0) }
-rb.piles = Array.new(3)
-p [:binding, rb.push_disk(RmBindingDisk.new(1), 2), $b.local_variable_get(:v).inspect]
+rb.piles = [nil, nil, RmDisk.new(7)]
+p [:binding, rb.push_disk(RmBindingDisk.new(1), 2), $b.local_variable_get(:v).size, $b.receiver.size]
 
 # a singleton method on the receiver added half way, by the code the typed body runs
 class RmSingletonDisk < RmDisk
@@ -365,7 +369,7 @@ class RmCalls
   # back with a Bignum
   def bump(d)
     @peer.v = d
-    @x * d
+    @x * d * d
   end
 
   # its value dropped, then returned, then used
@@ -382,15 +386,27 @@ class RmCalls
   def used(d)
     bump(d) + 1
   end
+
+  # a body that does not resume itself, returning bump's value, and one returning that body's
+  def plain(d)
+    bump(d)
+  end
+
+  def chained(d)
+    plain(d)
+  end
 end
 
 rc = RmCalls.new
-WARM.times { |q| rc.dropped(2); rc.returned(3); rc.used(4); rc.bump(5) }
-rc.x = 2**40
-# `@x * d' past Int64 (@x 2**40, d 2**30) after `@peer.v = d': the callee resumes and its value is a Bignum
+WARM.times { |q| rc.dropped(2); rc.returned(3); rc.used(4); rc.bump(5); rc.plain(6); rc.chained(7) }
+rc.x = 2**30
+# `@x * d * d' past Int64 (@x and d Integers of 31 bits, which every guard before the multiplication takes) after
+# `@peer.v = d': the callee resumes and its value is a Bignum, which its Integer type cannot hold
 p [:dropped, rc.dropped(2**30), rc.peer.v]
-p [:returned, rc.returned(2**30), rc.peer.v]
-p [:used, rc.used(2**30), rc.peer.v]
+p [:returned, rc.returned(2**30 - 1), rc.peer.v]
+p [:used, rc.used(2**30 - 2), rc.peer.v]
+p [:plain, rc.plain(2**30 - 3), rc.peer.v]
+p [:chained, rc.chained(2**30 - 4), rc.peer.v]
 p [:direct, rc.bump(2**29), rc.peer.v]
 
 # ---------------------------------------------------------------- 5. threads
@@ -425,11 +441,13 @@ spinner = Thread.new do
     rs.spin(10**9)
     :finished
   rescue => e
-    e.message
+    # where the raise was delivered: in the loop (perhaps in a method it calls), or before it
+    [e.message, e.backtrace_locations.any? { |l| l.label == "RmSpin#spin" }]
   end
 end
 ready.pop
-sleep 0.05
+# the loop has run past its third iteration, where the Float sends it to the interpreter
+Thread.pass until rs.n > 1000
 spinner.raise('stopped')
 p [:thread_raise, spinner.value]
 
@@ -437,6 +455,21 @@ p [:thread_raise, spinner.value]
 rq = (1..4).map { |q| RmSpin.new([1, 2, 3, q + 0.5]) }
 th = rq.map { |o| Thread.new(o) { |rq_o| rq_o.spin(40) } }
 p [:threads, th.map(&:value)]
+
+# a self-call whose argument is guarded (`n - @step' reads an ivar), in a body that resumes: deep recursion is a
+# SystemStackError, not the end of the process
+class RmDeep
+  def initialize; @peer = RmAcc.new; @step = 1; end
+  def deep(n)
+    @peer.v = n
+    return 0 if n == 0
+    deep(n - @step)
+  end
+end
+rd = RmDeep.new
+WARM.times { rd.deep(5) }
+p [:deep, (begin; rd.deep(10_000_000); rescue SystemStackError => e; e.class; end)]
+
 # ---------------------------------------------------------------- 6. last: Array#[]= redefined for good
 
 # a method redefined between the effect and the store, by the disk's own writer
@@ -452,5 +485,36 @@ towers.push_disk(RmDisk.new(7), 0)
 towers.push_disk(RmRedefDisk.new(6), 0)
 towers.push_disk(RmDisk.new(5), 0)
 show(:redefined, towers)
+
+# a loop whose condition writes a local, and a method its body was compiled under (Integer#<=) redefined by another
+# thread while it runs: the loop's safe point leaves the typed body after the condition, which must not run again
+class RmCondition
+  def initialize; @count = 0; @stop = false; end
+  attr_reader :count
+  attr_accessor :stop
+
+  def run(n)
+    i = 0
+    s = 0
+    while (i += 1) <= n
+      @count += 1
+      s += 1
+      break if @stop
+    end
+    [i, s]
+  end
+end
+rcond = RmCondition.new
+WARM.times { rcond.run(8) }
+rcond = RmCondition.new
+redefiner = Thread.new do
+  Thread.pass until rcond.count > 100_000
+  Integer.class_eval { alias_method :__rm_le, :<=; def <=(o) = __rm_le(o) }
+  sleep 0.05
+  rcond.stop = true
+end
+i, s = rcond.run(2_000_000_000)
+redefiner.join
+p [:while_condition, s == rcond.count, i - s]
 
 p :done
