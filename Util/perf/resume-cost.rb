@@ -1,6 +1,8 @@
 # What a call costs that resumes in the interpreter (IR_JIT_RESUME_INTERP=1, Src/Ruby/Runtime/Jit/JitResumeInterp.cs):
 # W#run(o, 8) typed with no deopt, then with a Float at index 5 (the iteration's `s = s + @a[i]' fails its guard after
-# `@count += 1' of the same iteration, and the call resumes at that statement in the loop) and at index 0. Resumes count
+# `@count += 1' of the same iteration, and the call resumes at that statement in the loop) and at index 0 - the call's
+# value is then a Float, which the body's Integer type cannot hold (JitResumeInterp.FitInt: a CLR exception more) - and
+# with an `o' of another class (`o.v = s' fails in the first iteration and the value stays an Integer). Resumes count
 # as deopts, and a body that resumes on every call retires: IR_JIT_RESUME_RETIRE=0 keeps it, to time the resume.
 #
 #   IR_JIT_RESUME_INTERP=1 IR_JIT_RESUME_RETIRE=0 IR_CONFIG=Release ./ir.sh Util/perf/resume-cost.rb
@@ -23,7 +25,8 @@ class W
     s
   end
 end
-w = W.new([1, 2, 3, 4, 5, 6, 7, 8]); o = Acc.new
+class Other; attr_reader :sets; def initialize; @sets = 0; end; def v=(x); @sets += 1; end; end
+w = W.new([1, 2, 3, 4, 5, 6, 7, 8]); o = Acc.new; other = Other.new
 200_000.times { w.run(o, 8) }
 best = Hash.new { |h, k| h[k] = [Float::INFINITY, Float::INFINITY] }
 def time(n)
@@ -32,13 +35,14 @@ def time(n)
   n.times { yield }
   [(Process.clock_gettime(Process::CLOCK_MONOTONIC) - w0) * 1e9 / n, (Process.clock_gettime(Process::CLOCK_THREAD_CPUTIME_ID) - c0) * 1e9 / n]
 end
-cases = [['no deopt', [1, 2, 3, 4, 5, 6, 7, 8], 500_000], ['deopt at iteration 6', [1, 2, 3, 4, 5, 6.5, 7, 8], 100_000],
-         ['deopt at iteration 1', [1.5, 2, 3, 4, 5, 6, 7, 8], 100_000]]
+cases = [['no deopt', [1, 2, 3, 4, 5, 6, 7, 8], o, 500_000], ['deopt at iteration 6', [1, 2, 3, 4, 5, 6.5, 7, 8], o, 100_000],
+         ['deopt at iteration 1', [1.5, 2, 3, 4, 5, 6, 7, 8], o, 100_000],
+         ['deopt at 1, value fits', [1, 2, 3, 4, 5, 6, 7, 8], other, 100_000]]
 3.times do
-  cases.each do |label, a, n|
+  cases.each do |label, a, receiver, n|
     w.a = a
-    wall, cpu = time(n) { w.run(o, 8) }
+    wall, cpu = time(n) { w.run(receiver, 8) }
     best[label] = [[best[label][0], wall].min, [best[label][1], cpu].min]
   end
 end
-cases.each { |label, _, _| printf "%-24s %8.0f ns/call wall %8.0f ns/call cpu\n", label, *best[label] }
+cases.each { |label, _, _, _| printf "%-24s %8.0f ns/call wall %8.0f ns/call cpu\n", label, *best[label] }
