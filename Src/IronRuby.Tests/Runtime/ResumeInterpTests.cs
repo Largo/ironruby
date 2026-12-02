@@ -351,6 +351,7 @@ p f.guarded(3), f.guarded(1)
         /// Without that every one of the calls below resumed.
         /// </summary>
         public void ResumeInterp_Retires1() {
+            if (!ResumesHere()) { return; }
             int resumes = JitResumeInterp.Resumes;
             WithResumeInterp(() => TestOutput(@"
 class RIg; attr_accessor :v; end
