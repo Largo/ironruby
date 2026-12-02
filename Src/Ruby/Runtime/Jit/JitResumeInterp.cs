@@ -119,6 +119,8 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         public static object ResumeTyped(JitInterpResumeInfo/*!*/ info, int point, object self, object[]/*!*/ values) {
             Interlocked.Increment(ref Resumes);
+            // the deopt is taken here (its cost is the resume's, below): a later one on this thread times itself
+            JitRuntime.ForgetDeoptThrown();
             var target = info.Points[point];
             if (Verbose && Interlocked.Increment(ref info.Resumes) == 1) {
                 Console.Error.WriteLine("[resume] {0}: first resume, at the statement of line {1}", info.Name, target.Statement.Location.Start.Line);
