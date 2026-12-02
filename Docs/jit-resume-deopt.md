@@ -30,8 +30,11 @@ two: the generic body both back ends already run.
   after an effect or logs element writes for a restart to undo (`TryCompile`); others stay as they were. The effect
   rule holds per statement, and a local the statement has written counts as an effect; stores are made in place, with
   no undo log; `#stmt` names the statement for the handler, which boxes the live locals and calls
-  `JitResumeInterp.ResumeTyped`. The typed return type is kept: a resumed value that does not fit it leaves as
-  `JitResumeResult`, which the entry returns, and a direct caller takes where it drops the value or returns it.
+  `JitResumeInterp.ResumeTyped`. The typed return type is kept. The entry calls a second wrapping of the body whose
+  value is boxed (`JitCode.EntryLambda`), so a resumed value of any class is simply the call's value there. A direct
+  caller calls the typed wrapping, where a resumed value that does not fit leaves as `JitResumeResult`; the caller
+  binds such a body only where it drops the value or returns it as its own, and one that returns it passes the
+  `JitResumeResult` on to its own entry and callers (`JitCode.PassesResumeResult`).
   `GuardInt`, `GuardLong`, `GuardDouble`, `SpeculateLong` and `SpeculateDouble` branch to the handler instead of throwing.
 
 Measured (Towers, per disk move, thread counters, `Util/perf/awfy-instr.rb`, against master at 2371c46e): 2,669

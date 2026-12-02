@@ -2989,6 +2989,17 @@ namespace IronRuby.Runtime.Jit {
             if (sample != null && !IsBuiltinMethod(JitRuntime.ClassOf(_context, sample), node.MethodName)) {
                 throw Bail(node.MethodName + " is not Kernel#" + node.MethodName);
             }
+            if (_interp) {
+                // The generic body evaluates the arguments where it resumes, with the locals the handler hands it: those in
+                // scope here. A local the typed body no longer names (one of a branch that has ended) would reach it as nil.
+                var reads = new LocalReads();
+                reads.Walk(node);
+                foreach (var name in reads.Names) {
+                    MSA.ParameterExpression unused;
+                    JT unusedType;
+                    if (!TryLookup(name, out unused, out unusedType)) { throw Bail(node.MethodName + " reads " + name + ", which the resume does not carry"); }
+                }
+            }
             _canDeopt = true;
             _raises = true;
             type = JT.Never;
