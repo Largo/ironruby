@@ -409,6 +409,27 @@ p [:plain, rc.plain(2**30 - 3), rc.peer.v]
 p [:chained, rc.chained(2**30 - 4), rc.peer.v]
 p [:direct, rc.bump(2**29), rc.peer.v]
 
+# a body that returns bump's value from one branch and calls itself in the other, its value dropped: the inner call's
+# resumed value must not leave the outer call from the middle
+class RmWalk < RmCalls
+  attr_accessor :log
+  def walk(n, d)
+    if n == 0
+      bump(d)
+    else
+      walk(n - 1, d)
+      @log += 1
+      n
+    end
+  end
+end
+rw = RmWalk.new
+rw.log = 0
+WARM.times { rw.walk(2, 3) }
+rw.x = 2**30
+rw.log = 0
+p [:self_pass, rw.walk(2, 2**30), rw.log]
+
 # ---------------------------------------------------------------- 5. threads
 
 class RmSpin
