@@ -6,6 +6,7 @@
 #   ruby Util/perf/awfy-instr.rb "master=env IR_CONFIG=Release ../ironruby/ir.sh" "new=env IR_CONFIG=Release ./ir.sh" -- Towers:60 NBody:250000
 #   ruby Util/perf/awfy-instr.rb -n 80 -r 2 ...      # 80 iterations per process, 2 processes per engine (taken in turns)
 #   ./ir.sh Util/perf/awfy-instr.rb --run Towers 60 60     # one process: prints `instr <least per inner iteration>`
+#   ruby Util/perf/awfy-instr.rb -e calls ...             # near calls instead (Intel's BR_INST_RETIRED.NEAR_CALL)
 #
 # Every engine's runs are taken in turns, and a row shows each engine's least and the last over the first.
 ROOT = File.expand_path('../..', __dir__)
@@ -16,7 +17,8 @@ if ARGV[0] == '--run'
   require_relative 'instructions'
   bench_name, iterations, inner = ARGV[1], Integer(ARGV[2]), Integer(ARGV[3])
   require File.join(HARNESS_DIR, 'run')
-  counter = Instructions.open or abort 'no instruction counter (perf_event_paranoid, a container?)'
+  counter = (ENV['AWFY_EVENT'] == 'calls' ? Instructions.open(4, 0x02c4) : Instructions.open) or
+    abort 'no counter (perf_event_paranoid, a container?)'
   bench = Run.new(bench_name).benchmark_suite.new
   counts = []
   iterations.times do
@@ -38,6 +40,10 @@ while (opt = ARGV.first) && opt.start_with?('-') && opt != '--'
   case opt
   when '-n' then iterations = Integer(ARGV.shift)
   when '-r' then rounds = Integer(ARGV.shift)
+  when '-e'
+    event = ARGV.shift
+    abort "-e takes instructions or calls, not #{event.inspect}" unless %w[instructions calls].include?(event)
+    ENV['AWFY_EVENT'] = event
   else abort "unknown option #{opt}"
   end
 end

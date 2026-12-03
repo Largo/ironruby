@@ -53,14 +53,18 @@ namespace IronRuby.Tests {
         /// has nothing to resume in, and the tests below have nothing to test.
         /// </summary>
         private bool ResumesHere() {
+            if (_driver.IsDebug || _driver.NoAdaptiveCompilation) { return false; }
             bool enabled = JitResumeInterp.Enabled;
             JitResumeInterp.Enabled = true;
             try {
                 var probe = (RubyModule)Engine.Execute("class RIProbe; def m; 1; end; self; end");
                 var method = ResumeMethod(probe, "m");
                 method.GetDelegate();
+                // in any other mode the probe has its points table and an interpreted form: a missing one is a failure, not a skip
                 var table = JitResumeInterp.FindTable(method.GetSyntaxTree());
-                return table != null && table.Generic.Target is Microsoft.Scripting.Interpreter.LightLambda;
+                Assert(table != null, "the probe method has no resume points table");
+                Assert(table.Generic.Target is Microsoft.Scripting.Interpreter.LightLambda, "the probe method has no interpreted form");
+                return true;
             } finally {
                 JitResumeInterp.Enabled = enabled;
             }
@@ -256,14 +260,89 @@ end
                 Engine.Execute("begin; raise 'outer'; rescue; p RId.new.gx(0); end");
                 var gx = ResumeMethod(c, "gx");
                 var begin = (Body)ResumeBody(gx)[0];
+                var saved = Context.CurrentExceptionNoExpose;
                 Context.CurrentException = new RuntimeError("outer");
-                results.Add(Context.Inspect(ResumeAt(gx, begin.Statements[0], self, new object[] { 0 }, "x", 0)).ToString());
+                try {
+                    results.Add(Context.Inspect(ResumeAt(gx, begin.Statements[0], self, new object[] { 0 }, "x", 0)).ToString());
+                } finally {
+                    Context.CurrentException = saved;
+                }
             }, @"
 #<RuntimeError: outer>
 0
 #<RuntimeError: outer>
 "));
             AreEqual(String.Join(" ", results), "0");
+        }
+
+        /// <summary>
+        /// The typed side: a method the old rule declines (an attribute write on another object, then an operation that can
+        /// deopt) is compiled to resume, run hot, then made to deopt after its effect - in the body, in a while loop and in a
+        /// begin block - and to come back with a value its Integer type cannot hold. Each output is CRuby's; the effects run
+        /// once.
+        /// </summary>
+        public void ResumeInterp_TypedBody1() {
+            if (!ResumesHere()) { return; }
+            int resumes = JitResumeInterp.Resumes;
+            WithResumeInterp(() => TestOutput(@"
+class RIe
+  attr_accessor :v
+end
+class RIf
+  def initialize(o); @o = o; @a = [1, 2, 3, 4]; @n = 0; end
+  attr_accessor :a, :n
+
+  def put(x)
+    @o.v = x
+    x + @a[0]
+  end
+
+  def sum(k)
+    i = 0
+    s = 0
+    while i < k
+      @n += 1
+      s = s + @a[i]
+      i += 1
+    end
+    s
+  end
+
+  def guarded(i)
+    @n += 1
+    begin
+      @n += 10
+      @y = @a[i] + 1
+    rescue NoMethodError
+      @n += 100
+    end
+    @n
+  end
+end
+o = RIe.new
+f = RIf.new(o)
+# what printing these loads first: a method defined after the warm-up takes the typed entries down
+p 0, 2**62, 2.5, :a
+2000.times { |i| f.put(i); f.sum(4); f.guarded(1) }
+f.a = [2**64, 2.5, 3, nil]
+p f.put(5), o.v
+f.n = 0
+p f.sum(3), f.n
+p f.guarded(3), f.guarded(1)
+", @"
+0
+4611686018427387904
+2.5
+:a
+18446744073709551621
+5
+1.8446744073709552e+19
+3
+114
+125
+"));
+            // put (at `x + @a[0]', after `@o.v = x'), sum (in the loop, after `@n += 1') and guarded (in the begin block)
+            Assert(JitResumeInterp.Resumes - resumes >= 3, "fewer calls resumed than the three methods");
         }
 
         /// <summary>
