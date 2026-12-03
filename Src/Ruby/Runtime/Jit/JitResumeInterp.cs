@@ -232,6 +232,10 @@ namespace IronRuby.Runtime.Jit {
         // > 0 while statements that cannot be resume points are transformed (rescue, else and ensure clauses, a loop's tail copy)
         internal int Excluded;
 
+        // the method keeps state in a hidden variable of its scope (a flip-flop's), which the dispatch does not restore: no point
+        // of it can be jumped to (ResumePoint.CanJump)
+        internal bool HiddenState;
+
         internal ResumeDispatch Dispatch;
 
         // the generic delegate compiled from the body (JitResumeInterp.Attach)
@@ -296,7 +300,7 @@ namespace IronRuby.Runtime.Jit {
         internal bool CanJump {
             get {
                 var dispatch = Table.Dispatch;
-                return Target != null && dispatch != null && dispatch.Source != null && Target.CanJumpFrom(dispatch.Source);
+                return !Table.HiddenState && Target != null && dispatch != null && dispatch.Source != null && Target.CanJumpFrom(dispatch.Source);
             }
         }
 

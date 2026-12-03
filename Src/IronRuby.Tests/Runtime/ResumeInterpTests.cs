@@ -421,5 +421,48 @@ end
                 Assert(ResumePointOf(r, each) != null && ResumePointOf(r, ((BlockDefinition)each.Block).Body[0]) == null);
             });
         }
+
+        /// <summary>
+        /// A method with a flip-flop keeps its state in a hidden variable of its scope, which a resume's dispatch does not
+        /// restore: none of its points can be jumped to, though its statements still have them.
+        /// </summary>
+        public void ResumeInterp_FlipFlop1() {
+            if (!ResumesHere()) { return; }
+            WithResumeInterp(() => {
+                var c = (RubyClass)Engine.Execute(@"
+class RIf
+  def f(a)
+    i = 0
+    n = 0
+    while i < a.size
+      n += 1 if (a[i] == 2)..(a[i] == 4)
+      i += 1
+    end
+    n
+  end
+
+  def g(a)
+    i = 0
+    n = 0
+    while i < a.size
+      n += a[i]
+      i += 1
+    end
+    n
+  end
+  self
+end
+");
+                AssertEquals(Engine.Execute("RIf.new.f([1, 2, 3, 4, 5])"), 3);
+                AssertEquals(Engine.Execute("RIf.new.g([1, 2, 3])"), 6);
+                var f = ResumeMethod(c, "f");
+                var fBody = ResumeBody(f);
+                Assert(ResumePointOf(f, fBody[0]) != null && !JitResumeInterp.CanResume(ResumePointOf(f, fBody[0])));
+                Assert(ResumePointOf(f, fBody[3]) != null && !JitResumeInterp.CanResume(ResumePointOf(f, fBody[3])));
+                // the same method without one resumes
+                var g = ResumeMethod(c, "g");
+                Assert(JitResumeInterp.CanResume(ResumePointOf(g, ResumeBody(g)[3])));
+            });
+        }
     }
 }

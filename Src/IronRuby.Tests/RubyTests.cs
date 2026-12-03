@@ -118,6 +118,7 @@ namespace IronRuby.Tests {
                 ResumeInterp_TypedBody1,
                 ResumeInterp_Retires1,
                 ResumeInterp_NoPoints1,
+                ResumeInterp_FlipFlop1,
                 Interpreter2,
                 Interpreter5,
                 Interpreter6,

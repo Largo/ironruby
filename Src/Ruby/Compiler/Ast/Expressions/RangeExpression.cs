@@ -140,6 +140,13 @@ namespace IronRuby.Compiler.Ast {
         ///   end  
         /// </code>
         internal override MSA.Expression/*!*/ TransformReadCore(AstGenerator/*!*/ gen) {
+            // IR_JIT_RESUME_INTERP: the state is a hidden variable of the method's scope, which a resume's dispatch does not
+            // restore (it writes the visible locals only), so a method with a flip-flop is not resumed anywhere
+            var resume = gen.CurrentMethod.Resume;
+            if (resume != null) {
+                resume.HiddenState = true;
+            }
+
             var begin = AstUtils.Box(_range.Begin.TransformRead(gen));
             var end = AstUtils.Box(_range.End.TransformRead(gen));
 
