@@ -14,7 +14,7 @@ ROOT="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
 PERF_HOME="${PERF_HOME:-$(dirname "$ROOT")/ironruby-perf}"
 NAME="${1:?usage: lbr.sh Benchmark inner [tree]}"; INNER="${2:?inner}"; TREE="${3:-$ROOT}"
 # the perf that matches the kernel, as profile.sh picks it (PERF= overrides)
-PERF="${PERF:-$(ls /usr/lib/linux-tools-*/perf 2>/dev/null | tail -n 1)}"; PERF="${PERF:-$(command -v perf)}"
+PERF="${PERF:-$(ls /usr/lib/linux-tools-*/perf 2>/dev/null | tail -n 1 || true)}"; PERF="${PERF:-$(command -v perf || true)}"
 [ -x "$PERF" ] || { echo "no perf: apt-get install -y linux-tools-generic" >&2; exit 1; }
 OUT="$PERF_HOME/profiles"; mkdir -p "$OUT"
 IR_SERVER=0 DOTNET_PerfMapEnabled=1 DOTNET_EnableWriteXorExecute=0 IR_CONFIG=Release \

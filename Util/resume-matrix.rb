@@ -487,6 +487,8 @@ ready = Queue.new
 Thread.new { }.join
 rs = RmSpin.new([1, 2, 3, 4])
 WARM.times { rs.spin(8) }
+# the count the warm-up left: the worker's own iterations are counted from here
+warmed = rs.n
 # a Thread#raise into a loop that resumed in the interpreter: delivered at a safe point of the generic loop
 rs.a = [1, 2, 3.5, 4]
 spinner = Thread.new do
@@ -500,10 +502,17 @@ spinner = Thread.new do
   end
 end
 ready.pop
-# the loop has run past its third iteration, where the Float sends it to the interpreter
-Thread.pass until rs.n > 1000
-spinner.raise('stopped')
-p [:thread_raise, spinner.value]
+# the loop has run past its third iteration, where the Float sends it to the interpreter: 1,000 iterations of the
+# worker's own, waited for no longer than 30 seconds (a worker that never gets there fails the row)
+deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
+Thread.pass until rs.n > warmed + 1000 || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+if rs.n > warmed + 1000
+  spinner.raise('stopped')
+  p [:thread_raise, spinner.value]
+else
+  spinner.kill
+  p [:thread_raise, :worker_never_ran]
+end
 
 # four threads, each with its own receiver, resuming at once
 rq = (1..4).map { |q| RmSpin.new([1, 2, 3, q + 0.5]) }
