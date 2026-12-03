@@ -224,6 +224,8 @@ namespace IronRuby.Runtime.Jit {
         // The body ends in a construction (EmitConstruction), which runs an initialize: arbitrary Ruby code.
         private bool _construction;
         private bool _selfCall;
+        // in resume mode, a self-call of an Obj body whose value is used, which no JitResumeResult is caught at (see EmitCall)
+        private bool _selfCallValueUsed;
         // The body has a `raise' (EmitRaise).
         private bool _raises;
         // How many operands of conditions were values tested for truth rather than booleans (EmitCondition);
@@ -825,7 +827,10 @@ namespace IronRuby.Runtime.Jit {
                 // A body that passes a resumed callee's value on (JitCode.PassesResumeResult) and calls itself: an inner call's
                 // JitResumeResult would leave the outer one from the middle of it. In resume mode a self-call whose value is
                 // dropped catches it, and one whose value is used is not made (ResumeCallSite).
-                if (c._passesResumeResult && c._selfCall && !(c._interp && !c._deoptAfterEffect)) {
+                // An Obj body's self-call is caught only where its value is dropped: one whose value is used declines it.
+                if (c._passesResumeResult && c._selfCall && !(c._interp && !c._deoptAfterEffect && !c._selfCallValueUsed)) {
+                    // resume mode may take it (its self-calls catch what they are passed)
+                    if (!c._interp) { resumeWouldHelp = true; }
                     return Declined("a self-call in a body that passes a resumed value on");
                 }
                 if (c._interp && !c._deoptAfterEffect) {
@@ -933,8 +938,9 @@ namespace IronRuby.Runtime.Jit {
                     UsesConstants = c._usesConstants,
                     FoldedConstants = (c._usesConstants && c._foldedConstants != null) ? c._foldedConstants.ToArray() : null,
                     UsesUndoLog = c._hashWrite,
-                    // a body that resumes from its first statement on lets no deopt out to its caller
-                    Deopts = c._canDeopt && !(c._interpWrapped && !c._interpRestarts),
+                    // a body that resumes from its first statement on lets no deopt out to its caller, but for one of the loads
+                    // of its Array parameters, which come before the statement handler (MethodArray)
+                    Deopts = c._canDeopt && (!(c._interpWrapped && !c._interpRestarts) || c._arrayLoads != null),
                     IvarWrite = c._ivarWrite,
                     Pure = c._pure,
                     LoopGuard = c._loopGuard,
@@ -3290,6 +3296,15 @@ namespace IronRuby.Runtime.Jit {
                         var site = ResumeCallSite(node, selfCall);
                         if (site == null) { throw Bail("a self-call whose typed value is used, in a body that resumes"); }
                         return site;
+                    }
+                    // An Obj body may still pass a resumed callee's value on (ResumeCallSite): a dropped self-call catches
+                    // the inner call's, which would otherwise leave this call from the middle of it. One whose value is the
+                    // body's own passes it on as this call's; one whose value is used otherwise is declined below if the body
+                    // passes values on (_selfCallValueUsed).
+                    if (TakesResumeResult(node)) {
+                        if (_valueDropped.Contains(node)) { return ResumeCallSite(node, selfCall); }
+                    } else {
+                        _selfCallValueUsed = true;
                     }
                 }
                 return selfCall;

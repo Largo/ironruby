@@ -430,6 +430,39 @@ rw.x = 2**30
 rw.log = 0
 p [:self_pass, rw.walk(2, 2**30), rw.log]
 
+# the same in a body whose value is an object (bump's Integer on one branch, nil on the other): its dropped self-call
+# catches the inner call's resumed value too; one whose value the body uses is not specialized so
+class RmWalkObj < RmCalls
+  attr_accessor :log
+  def walk_obj(n, d)
+    if n == 0
+      bump(d)
+    else
+      walk_obj(n - 1, d)
+      @log += 1
+      nil
+    end
+  end
+
+  def walk_used(n, d)
+    if n == 0
+      bump(d)
+    else
+      r = walk_used(n - 1, d)
+      @log += 1
+      r
+    end
+  end
+end
+ro = RmWalkObj.new
+ro.log = 0
+WARM.times { ro.walk_obj(2, 3); ro.walk_used(2, 3) }
+ro.x = 2**30
+ro.log = 0
+p [:self_pass_obj, ro.walk_obj(2, 2**30), ro.log]
+ro.log = 0
+p [:self_pass_used, ro.walk_used(2, 2**30), ro.log]
+
 # ---------------------------------------------------------------- 5. threads
 
 class RmSpin
@@ -506,6 +539,22 @@ end
 rbl = RmBranchLocal.new
 WARM.times { |q| rbl.m(q.odd?, 1) }
 p [:branch_local, (begin; rbl.m(true, 0); rescue => e; e.message; end)]
+
+# the same local read on the right side of a parallel assignment in the raise's message
+class RmBranchMasgn
+  def initialize; @o = RmAcc.new; end
+  def m(flag, n)
+    @o.v = n
+    if flag
+      x = 42
+    end
+    raise((a, b = [x, 1]).inspect) if n == 0
+    1
+  end
+end
+rbm = RmBranchMasgn.new
+WARM.times { |q| rbm.m(q.odd?, 1) }
+p [:branch_masgn, (begin; rbm.m(true, 0); rescue => e; e.message; end)]
 
 # ---------------------------------------------------------------- 6. last: Array#[]= redefined for good
 

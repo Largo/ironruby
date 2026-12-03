@@ -66,6 +66,15 @@ namespace IronRuby.Runtime.Jit {
                 Found = true;
                 return false;
             }
+
+            // the right side too, which Walker.Walk(ParallelAssignmentExpression) leaves out: `@a, @b = (x = 1), x'
+            public override bool Enter(ParallelAssignmentExpression/*!*/ node) {
+                foreach (var value in node.Right) {
+                    if (Found) { break; }
+                    value.Walk(this);
+                }
+                return !Found;
+            }
         }
 
         /// <summary>

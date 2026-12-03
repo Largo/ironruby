@@ -305,6 +305,14 @@ namespace IronRuby.Runtime.Jit {
                 Names.Add(node.Name);
                 return false;
             }
+
+            // the right side too, which Walker.Walk(ParallelAssignmentExpression) leaves out: `raise((a, b = [x, 1]).inspect)' reads x
+            public override bool Enter(ParallelAssignmentExpression/*!*/ node) {
+                foreach (var value in node.Right) {
+                    value.Walk(this);
+                }
+                return true;
+            }
         }
 
         // ---- calls of bodies that resume -----------------------------------------------------
