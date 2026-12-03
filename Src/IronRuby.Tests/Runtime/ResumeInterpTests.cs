@@ -293,7 +293,7 @@ class RIf
   attr_accessor :a, :n
 
   def put(x)
-    @o.v = x
+    @o.v = @o.v + 1
     x + @a[0]
   end
 
@@ -320,6 +320,7 @@ class RIf
   end
 end
 o = RIe.new
+o.v = 0
 f = RIf.new(o)
 # what printing these loads first: a method defined after the warm-up takes the typed entries down
 p 0, 2**62, 2.5, :a
@@ -335,13 +336,13 @@ p f.guarded(3), f.guarded(1)
 2.5
 :a
 18446744073709551621
-5
+2001
 1.8446744073709552e+19
 3
 114
 125
 "));
-            // put (at `x + @a[0]', after `@o.v = x'), sum (in the loop, after `@n += 1') and guarded (in the begin block)
+            // put (at `x + @a[0]', after `@o.v = @o.v + 1', which a repeat would show in o.v), sum (in the loop, after `@n += 1') and guarded (in the begin block)
             Assert(JitResumeInterp.Resumes - resumes >= 3, "fewer calls resumed than the three methods");
         }
 
@@ -351,7 +352,8 @@ p f.guarded(3), f.guarded(1)
         /// Without that every one of the calls below resumed.
         /// </summary>
         public void ResumeInterp_Retires1() {
-            if (!ResumesHere()) { return; }
+            // IR_JIT_RESUME_RETIRE=0 turns off the accounting this test is about: every call then resumes
+            if (!ResumesHere() || !JitResumeInterp.Accounting) { return; }
             int resumes = JitResumeInterp.Resumes;
             WithResumeInterp(() => TestOutput(@"
 class RIg; attr_accessor :v; end
