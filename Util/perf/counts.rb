@@ -9,10 +9,11 @@
 # A unit is one inner iteration of the benchmark; divide by what one inner iteration does (Towers: a
 # benchmark of 8191 moves) for a per-operation count.
 require 'shellwords'
+require_relative 'awfy_dir'
 
-ROOT = File.expand_path('../..', __dir__)
-PERF_HOME = ENV['PERF_HOME'] || File.join(File.dirname(ROOT), 'ironruby-perf')
-HARNESS = File.join(PERF_HOME, 'awfy/benchmarks/Ruby/harness.rb')
+# Run from the copy Util/perf/awfy_dir.rb makes, as awfy.rb and alloc.rb do: in the checkout itself
+# CRuby 4.0 fails Havlak.
+HARNESS = File.join(awfy_dir(File.expand_path('../..', __dir__)), 'harness.rb')
 LO = Integer(ENV['LO'] || 20)
 HI = Integer(ENV['HI'] || 60)
 EVENTS = %w[instructions:u br_inst_retired.near_call:u br_inst_retired.all_branches:u cycles:u]
@@ -20,8 +21,8 @@ EVENTS = %w[instructions:u br_inst_retired.near_call:u br_inst_retired.all_branc
 split = ARGV.index('--') or abort 'usage: counts.rb NAME=CMD... -- Bench:inner...'
 engines = ARGV[0...split].map { |s| s.split('=', 2) }
 benches = ARGV[split + 1..].map { |s| b, n = s.split(':'); [b, Integer(n)] }
-abort "no harness at #{HARNESS} (PERF_HOME, see Util/perf/setup.sh)" unless File.exist?(HARNESS)
-abort "LO (#{LO}) must be less than HI (#{HI})" unless LO < HI
+# a negative LO runs no iterations, so the difference would be divided by iterations that never ran
+abort "LO (#{LO}) must be at least 0 and less than HI (#{HI})" unless LO >= 0 && LO < HI
 benches.each { |b, n| abort "#{b}: the inner count must be positive" unless n > 0 }
 
 # CMD is a command prefix as written (env assignments and the launcher), so it is not quoted.
