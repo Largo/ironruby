@@ -88,7 +88,9 @@ def show(label, t)
   $log.clear
 end
 
-# deopt in statement 3 (`@piles[pile] = disk' on an Array subclass with its own []=) after statement 2's effect
+# piles of an Array subclass with its own []=: the typed read in statement 1 (`@piles[pile]') takes only an exact
+# Array, so the call resumes there, before statement 2's effect - a check that the subclass's []= runs once per push
+# (the frozen piles below are the deopt at the store itself)
 towers.piles = RmPiles.new(3)
 towers.push_disk(RmCountingDisk.new(5), 1)
 towers.push_disk(RmCountingDisk.new(4), 1)
@@ -430,6 +432,39 @@ rw.x = 2**30
 rw.log = 0
 p [:self_pass, rw.walk(2, 2**30), rw.log]
 
+# the same in a body whose value is an object (bump's Integer on one branch, nil on the other): its dropped self-call
+# catches the inner call's resumed value too; one whose value the body uses is not specialized so
+class RmWalkObj < RmCalls
+  attr_accessor :log
+  def walk_obj(n, d)
+    if n == 0
+      bump(d)
+    else
+      walk_obj(n - 1, d)
+      @log += 1
+      nil
+    end
+  end
+
+  def walk_used(n, d)
+    if n == 0
+      bump(d)
+    else
+      r = walk_used(n - 1, d)
+      @log += 1
+      r
+    end
+  end
+end
+ro = RmWalkObj.new
+ro.log = 0
+WARM.times { ro.walk_obj(2, 3); ro.walk_used(2, 3) }
+ro.x = 2**30
+ro.log = 0
+p [:self_pass_obj, ro.walk_obj(2, 2**30), ro.log]
+ro.log = 0
+p [:self_pass_used, ro.walk_used(2, 2**30), ro.log]
+
 # ---------------------------------------------------------------- 5. threads
 
 class RmSpin
@@ -454,6 +489,8 @@ ready = Queue.new
 Thread.new { }.join
 rs = RmSpin.new([1, 2, 3, 4])
 WARM.times { rs.spin(8) }
+# the count the warm-up left: the worker's own iterations are counted from here
+warmed = rs.n
 # a Thread#raise into a loop that resumed in the interpreter: delivered at a safe point of the generic loop
 rs.a = [1, 2, 3.5, 4]
 spinner = Thread.new do
@@ -467,10 +504,23 @@ spinner = Thread.new do
   end
 end
 ready.pop
-# the loop has run past its third iteration, where the Float sends it to the interpreter
-Thread.pass until rs.n > 1000
-spinner.raise('stopped')
-p [:thread_raise, spinner.value]
+# the loop has run past its third iteration, where the Float sends it to the interpreter: 1,000 iterations of the
+# worker's own, waited for no longer than 30 seconds (a worker that never gets there fails the row)
+deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
+Thread.pass until rs.n > warmed + 1000 || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+if rs.n > warmed + 1000
+  spinner.raise('stopped')
+  # a raise that is never delivered would leave the worker on its billion iterations
+  if spinner.join(30)
+    p [:thread_raise, spinner.value]
+  else
+    spinner.kill
+    p [:thread_raise, :raise_never_delivered]
+  end
+else
+  spinner.kill
+  p [:thread_raise, :worker_never_ran]
+end
 
 # four threads, each with its own receiver, resuming at once
 rq = (1..4).map { |q| RmSpin.new([1, 2, 3, q + 0.5]) }
@@ -507,6 +557,53 @@ rbl = RmBranchLocal.new
 WARM.times { |q| rbl.m(q.odd?, 1) }
 p [:branch_local, (begin; rbl.m(true, 0); rescue => e; e.message; end)]
 
+# the same local read on the right side of a parallel assignment in the raise's message
+class RmBranchMasgn
+  def initialize; @o = RmAcc.new; end
+  def m(flag, n)
+    @o.v = n
+    if flag
+      x = 42
+    end
+    raise((a, b = [x, 1]).inspect) if n == 0
+    1
+  end
+end
+rbm = RmBranchMasgn.new
+WARM.times { |q| rbm.m(q.odd?, 1) }
+p [:branch_masgn, (begin; rbm.m(true, 0); rescue => e; e.message; end)]
+
+# a while loop that is an operand (its body statements have no points of their own): a deopt in its second iteration
+# would resume at the start of the enclosing statement and evaluate `i' again after the first iteration wrote it, so
+# the method is not specialized to resume
+class RmOperandLoop
+  def initialize; @seen = 0; end
+  def m(a)
+    @seen = 1
+    i = 0
+    [i, (while i < 2; 10 / a[i]; i += 1; end)]
+  end
+end
+rol = RmOperandLoop.new
+WARM.times { rol.m([1, 1]) }
+p [:operand_loop, rol.m([1, 1.0])]
+
+# a raise whose rescue clause reads a local assigned in a branch that has ended
+class RmRescueLocal
+  def initialize; @seen = 0; end
+  def m(n, flag)
+    if flag; x = 42; end
+    @seen = 1
+    raise "boom" if n == 0
+    1
+  rescue RuntimeError
+    x
+  end
+end
+rrl = RmRescueLocal.new
+WARM.times { |q| rrl.m(1, q.odd?) }
+p [:rescue_local, rrl.m(0, true)]
+
 # ---------------------------------------------------------------- 6. last: Array#[]= redefined for good
 
 # a method redefined between the effect and the store, by the disk's own writer
@@ -524,7 +621,9 @@ towers.push_disk(RmDisk.new(5), 0)
 show(:redefined, towers)
 
 # a loop whose condition writes a local, and a method its body was compiled under (Integer#<=) redefined by another
-# thread while it runs: the loop's safe point leaves the typed body after the condition, which must not run again
+# thread while it runs. A deopt at the loop's safe point would resume before the condition and run it again, so the
+# method is not specialized (declined: a local written earlier in the statement): a check of that fallback, not of a
+# resume
 class RmCondition
   def initialize; @count = 0; @stop = false; end
   attr_reader :count

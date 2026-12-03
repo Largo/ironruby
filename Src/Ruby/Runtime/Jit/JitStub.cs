@@ -324,6 +324,20 @@ namespace IronRuby.Runtime.Jit {
             // calls itself, or when the first caller asks.
             internal Delegate Typed;
 
+            // IR_JIT_RESUME_INTERP: the specializations of the callers that call this one's body directly, when it resumes
+            // its own deopts (JitCode.InterpResumes): such a deopt never reaches their entries, so this one's retirement is
+            // what tells them (CallersLeave). Locked on itself.
+            internal List<Specialization> Callers;
+
+            internal void AddCaller(Specialization/*!*/ caller) {
+                var callers = Callers;
+                if (callers == null) {
+                    System.Threading.Interlocked.CompareExchange(ref Callers, new List<Specialization>(), null);
+                    callers = Callers;
+                }
+                lock (callers) { callers.Add(caller); }
+            }
+
             internal Specialization(JitStub/*!*/ stub) {
                 Stub = stub;
             }
@@ -640,7 +654,7 @@ namespace IronRuby.Runtime.Jit {
         private const int WarmProbeIntervalMs = 10;
         private const int MaxWarmProbes = 16;
 
-        private static MSA.Expression/*!*/ CountEntry(Specialization/*!*/ spec) {
+        internal static MSA.Expression/*!*/ CountEntry(Specialization/*!*/ spec) {
             var countdown = Ast.Field(Ast.Constant(spec), Specialization.CountdownField);
             return Ast.IfThen(Ast.GreaterThan(countdown, Ast.Constant(0)), Ast.PreDecrementAssign(countdown));
         }
@@ -680,8 +694,10 @@ namespace IronRuby.Runtime.Jit {
                 // Time the generic body: it has not been yet, or it may have got faster since - the
                 // runtime methods it calls start out in the CLR's quick first-tier code, which is
                 // replaced some 100 ms on.
-                if (_probes < MaxProbes && Stopwatch.GetTimestamp() >= _probeAfter && (_genericCompiled || ++_probeDelays > MaxProbeDelays)) {
-                    Probe(spec, entries, deopt);
+                if (_probes < MaxProbes && Stopwatch.GetTimestamp() >= _probeAfter && (_genericCompiled || ++_probeDelays > MaxProbeDelays) &&
+                    Probe(spec, entries, deopt)) {
+                    // the probe times calls through the entry: those a caller makes directly come there while it profiles
+                    CallersLeave(spec);
                 }
                 return;
             }
@@ -700,14 +716,16 @@ namespace IronRuby.Runtime.Jit {
                     }
                     settled = Respecialize(spec);
                 }
+                CallersLeave(spec);
                 if (settled) { NotifyOwner(); }
                 return;
             }
 
+            bool final;
             lock (_sync) {
                 if (_state != Specialized || spec != _current) { return; }
                 JitRuntime.DeoptRetired++;
-                bool final = ++_retirements > MaxRetirements;
+                final = ++_retirements > MaxRetirements;
                 if (JitRuntime.Verbose) {
                     Console.Error.WriteLine("[jit] retired {0}/{1} arity {2}: {3} deopts in {4} calls ({5}){6}",
                         _declaringModule.Name ?? "main", _ast.Name, _arity, spec.WindowDeopts, entries, Costs(deopt, generic),
@@ -720,11 +738,38 @@ namespace IronRuby.Runtime.Jit {
                         StartCooling(Stopwatch.GetTimestamp() + (Stopwatch.Frequency * CoolDownMs / 1000) * (1L << (_retirements - 1)),
                             CoolCheckCalls, CoolSampleMask);
                     }
-                    return;
+                    final = false;
+                } else {
+                    Settle();
                 }
-                Settle();
             }
-            NotifyOwner();
+            CallersLeave(spec);
+            if (final) { NotifyOwner(); }
+        }
+
+        /// <summary>
+        /// IR_JIT_RESUME_INTERP: a specialization whose body resumes its own deopts has left (retired, profiled again): the
+        /// callers that call that body directly are profiled again too, as the entry of each would be had the deopts reached
+        /// it (they do not: they resume where they happen). Otherwise a caller goes on calling a body its own stub has given
+        /// up on, and resuming in it on every call.
+        /// </summary>
+        private static void CallersLeave(Specialization/*!*/ spec) {
+            var callers = spec.Callers;
+            if (callers == null) { return; }
+            Specialization[] all;
+            lock (callers) {
+                all = callers.ToArray();
+                callers.Clear();
+            }
+            foreach (var caller in all) {
+                if (caller.Stub.IsCurrent(caller)) {
+                    if (JitRuntime.Verbose) {
+                        Console.Error.WriteLine("[jit] profiling {0}/{1} arity {2} again: a body it calls directly left",
+                            caller.Stub._declaringModule.Name ?? "main", caller.Stub._ast.Name, caller.Stub._arity);
+                    }
+                    caller.Stub.VersionChanged(caller);
+                }
+            }
         }
 
         /// <summary>
@@ -732,9 +777,9 @@ namespace IronRuby.Runtime.Jit {
         /// A probe costs what the typed body would have saved on those calls; there are at most
         /// MaxProbes, ProbeIntervalMs apart and then twice as far each time.
         /// </summary>
-        private void Probe(Specialization/*!*/ spec, int entries, long deopt) {
+        private bool Probe(Specialization/*!*/ spec, int entries, long deopt) {
             lock (_sync) {
-                if (_state != Specialized || spec != _current || _probes >= MaxProbes) { return; }
+                if (_state != Specialized || spec != _current || _probes >= MaxProbes) { return false; }
                 // While the generic body is not compiled, or compiled WarmMs ago or less - its first calls run the CLR's
                 // quick first-tier code - a probe reads it high, which keeps an entry that deopts on every other call
                 // (1.75 us a generic call 2 ms after the compile, 0.12 at 100 ms; perf/jitprobe). Such a probe takes
@@ -756,6 +801,7 @@ namespace IronRuby.Runtime.Jit {
                         _genericCompiled ? "" : ", not known to be compiled");
                 }
                 StartCooling(0, ProbeCalls, 0);
+                return true;
             }
         }
 
@@ -1007,6 +1053,11 @@ namespace IronRuby.Runtime.Jit {
             spec.Typed = typed;
             if (code.Resume != null) { code.Resume.Specialization = spec; }
             if (code.InterpInfo != null) { code.InterpInfo.Specialization = spec; }
+            if (code.BoundCallees != null) {
+                foreach (var bound in code.BoundCallees) {
+                    if (bound.Code != null && bound.Code.InterpResumes) { bound.AddCaller(spec); }
+                }
+            }
             spec.Entry = CompileEntry(BuildEntry(code, callee, version, needsClassGuard ? _receiverClass : null, spec));
             if (_keywords != null && !needsClassGuard && _positional <= JitKeywordCall.MaxPositional &&
                 _keywords.Count <= JitKeywordCall.MaxKeywords && !_keywords.HasRest) {

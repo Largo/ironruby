@@ -3,9 +3,11 @@
 # `@count += 1' of the same iteration, and the call resumes at that statement in the loop) and at index 0 - the call's
 # value is then a Float, which the body's Integer type cannot hold; the entry calls the wrapping whose value is boxed
 # (JitCode.EntryLambda), so it is the call's value without more - and with an `o' of another class (`o.v = s' fails
-# inside the attribute write's helper, which throws, in the first iteration, and the value stays an Integer).
+# inside the attribute write's helper, which throws, in the first iteration, and the value stays an Integer). Resumes
+# count as deopts of the body (JitResumeInterp.ResumeTyped), and a body that resumes on every call retires to its
+# generic body: IR_JIT_RESUME_RETIRE=0 keeps it, to time the resume.
 #
-#   IR_JIT_RESUME_INTERP=1 IR_CONFIG=Release ./ir.sh Util/perf/resume-cost.rb
+#   IR_JIT_RESUME_INTERP=1 IR_JIT_RESUME_RETIRE=0 IR_CONFIG=Release ./ir.sh Util/perf/resume-cost.rb
 #   ruby Util/perf/resume-cost.rb                  # CRuby's (--yjit) for the same calls
 #
 # ns per call, wall clock and the thread's CPU time (the least of three rounds; CPU time moves less on a loaded machine).

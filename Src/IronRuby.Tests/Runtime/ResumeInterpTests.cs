@@ -293,7 +293,7 @@ class RIf
   attr_accessor :a, :n
 
   def put(x)
-    @o.v = x
+    @o.v = @o.v + 1
     x + @a[0]
   end
 
@@ -320,6 +320,7 @@ class RIf
   end
 end
 o = RIe.new
+o.v = 0
 f = RIf.new(o)
 # what printing these loads first: a method defined after the warm-up takes the typed entries down
 p 0, 2**62, 2.5, :a
@@ -335,14 +336,56 @@ p f.guarded(3), f.guarded(1)
 2.5
 :a
 18446744073709551621
-5
+2001
 1.8446744073709552e+19
 3
 114
 125
 "));
-            // put (at `x + @a[0]', after `@o.v = x'), sum (in the loop, after `@n += 1') and guarded (in the begin block)
+            // put (at `x + @a[0]', after `@o.v = @o.v + 1', which a repeat would show in o.v), sum (in the loop, after `@n += 1') and guarded (in the begin block)
             Assert(JitResumeInterp.Resumes - resumes >= 3, "fewer calls resumed than the three methods");
+        }
+
+        /// <summary>
+        /// A body that resumes on every call, called only directly by another typed body: its resumes count as its deopts, it
+        /// retires, and its caller profiles again (JitStub.CallersLeave) rather than call a body its stub has given up on.
+        /// Without that every one of the calls below resumed.
+        /// </summary>
+        public void ResumeInterp_Retires1() {
+            // IR_JIT_RESUME_RETIRE=0 turns off the accounting this test is about: every call then resumes
+            if (!ResumesHere() || !JitResumeInterp.Accounting) { return; }
+            int resumes = JitResumeInterp.Resumes;
+            WithResumeInterp(() => TestOutput(@"
+class RIg; attr_accessor :v; end
+class RIh
+  def initialize; @peer = RIg.new; @a = [1, 2, 3]; @hits = 0; end
+  attr_accessor :a
+
+  def find(k)
+    @peer.v = k
+    @a[k] + 1
+  end
+
+  def get(k)
+    @hits += 1
+    find(k)
+    @hits
+  end
+end
+t = RIh.new
+p 0, 2.5
+20000.times { t.get(1) }
+t.a = [1, 2.5, 3]
+s = 0
+50000.times { s += t.get(1) }
+p s
+", @"
+0
+2.5
+2250025000
+"));
+            int resumed = JitResumeInterp.Resumes - resumes;
+            Assert(resumed > 0 && resumed < 10000, "resumed " + resumed + " times");
         }
 
         /// <summary>
@@ -378,6 +421,49 @@ end
                 Assert(ResumePointOf(r, begin.EnsureStatements[0]) == null);
                 var each = (MethodCall)ResumeBody(r)[1];
                 Assert(ResumePointOf(r, each) != null && ResumePointOf(r, ((BlockDefinition)each.Block).Body[0]) == null);
+            });
+        }
+
+        /// <summary>
+        /// A method with a flip-flop keeps its state in a hidden variable of its scope, which a resume's dispatch does not
+        /// restore: none of its points can be jumped to, though its statements still have them.
+        /// </summary>
+        public void ResumeInterp_FlipFlop1() {
+            if (!ResumesHere()) { return; }
+            WithResumeInterp(() => {
+                var c = (RubyClass)Engine.Execute(@"
+class RIf
+  def f(a)
+    i = 0
+    n = 0
+    while i < a.size
+      n += 1 if (a[i] == 2)..(a[i] == 4)
+      i += 1
+    end
+    n
+  end
+
+  def g(a)
+    i = 0
+    n = 0
+    while i < a.size
+      n += a[i]
+      i += 1
+    end
+    n
+  end
+  self
+end
+");
+                AssertEquals(Engine.Execute("RIf.new.f([1, 2, 3, 4, 5])"), 3);
+                AssertEquals(Engine.Execute("RIf.new.g([1, 2, 3])"), 6);
+                var f = ResumeMethod(c, "f");
+                var fBody = ResumeBody(f);
+                Assert(ResumePointOf(f, fBody[0]) != null && !JitResumeInterp.CanResume(ResumePointOf(f, fBody[0])));
+                Assert(ResumePointOf(f, fBody[3]) != null && !JitResumeInterp.CanResume(ResumePointOf(f, fBody[3])));
+                // the same method without one resumes
+                var g = ResumeMethod(c, "g");
+                Assert(JitResumeInterp.CanResume(ResumePointOf(g, ResumeBody(g)[3])));
             });
         }
     }

@@ -323,6 +323,11 @@ namespace IronRuby.Runtime.Jit {
         [ThreadStatic]
         private static long _deoptThrown;
 
+        // A deopt a typed body resumed itself (JitResumeInterp.ResumeTyped) is taken there, not by an entry.
+        internal static void ForgetDeoptThrown() {
+            _deoptThrown = 0;
+        }
+
         // ---- safe points -----------------------------------------------------------------
 
         /// <summary>

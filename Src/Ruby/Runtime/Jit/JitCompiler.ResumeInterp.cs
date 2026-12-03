@@ -297,6 +297,44 @@ namespace IronRuby.Runtime.Jit {
         // the body before its guards branch (each wrapping has labels of its own), and the wrapping the entry calls
         private MSA.Expression _interpUnguardedBody, _interpEntryBody;
 
+        // The locals the method's rescue, else and ensure clauses read, anywhere in it (EmitRaise); computed once.
+        private HashSet<string> _clauseReads;
+
+        private HashSet<string>/*!*/ ClauseReads {
+            get {
+                if (_clauseReads == null) {
+                    var walker = new ClauseWalker();
+                    if (_ast != null) { _ast.Body.Walk(walker); }
+                    _clauseReads = walker.Reads.Names;
+                }
+                return _clauseReads;
+            }
+        }
+
+        private sealed class ClauseWalker : Walker {
+            internal readonly LocalReads/*!*/ Reads = new LocalReads();
+
+            public override bool Enter(Body/*!*/ node) {
+                WalkStatements(node.ElseStatements);
+                WalkStatements(node.EnsureStatements);
+                return true;
+            }
+
+            // the clause's statements, not its target (`=> e' is written, not read)
+            public override bool Enter(RescueClause/*!*/ node) {
+                WalkStatements(node.Statements);
+                return false;
+            }
+
+            public override bool Enter(BlockDefinition/*!*/ node) { return false; }
+            public override bool Enter(MethodDefinition/*!*/ node) { return false; }
+
+            private void WalkStatements(Statements statements) {
+                if (statements == null) { return; }
+                foreach (var statement in statements) { statement.Walk(Reads); }
+            }
+        }
+
         // The local variables a node reads (EmitRaise).
         private sealed class LocalReads : Walker {
             internal readonly HashSet<string>/*!*/ Names = new HashSet<string>();
@@ -304,6 +342,14 @@ namespace IronRuby.Runtime.Jit {
             public override bool Enter(LocalVariable/*!*/ node) {
                 Names.Add(node.Name);
                 return false;
+            }
+
+            // the right side too, which Walker.Walk(ParallelAssignmentExpression) leaves out: `raise((a, b = [x, 1]).inspect)' reads x
+            public override bool Enter(ParallelAssignmentExpression/*!*/ node) {
+                foreach (var value in node.Right) {
+                    value.Walk(this);
+                }
+                return true;
             }
         }
 

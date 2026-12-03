@@ -119,6 +119,8 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         public static object ResumeTyped(JitInterpResumeInfo/*!*/ info, int point, object self, object[]/*!*/ values) {
             Interlocked.Increment(ref Resumes);
+            // the deopt is taken here (its cost is the resume's, below): a later one on this thread times itself
+            JitRuntime.ForgetDeoptThrown();
             var target = info.Points[point];
             if (Verbose && Interlocked.Increment(ref info.Resumes) == 1) {
                 Console.Error.WriteLine("[resume] {0}: first resume, at the statement of line {1}", info.Name, target.Statement.Location.Start.Line);
@@ -138,8 +140,22 @@ namespace IronRuby.Runtime.Jit {
             for (int i = 0; i < info.Parameters.Length; i++) {
                 arguments[2 + i] = values[info.Parameters[i]];
             }
-            return Resume(target, arguments, locals);
+            // A resume counts as the specialization's deopt (JitStub.OnDeopt), with what the rest of the call cost in the
+            // interpreter, against the generic body's whole call: a body that resumes often retires, whether its calls come
+            // through its entry or directly from a caller's body (which then profiles again, JitStub.CallersLeave).
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            try {
+                return Resume(target, arguments, locals);
+            } finally {
+                var spec = info.Specialization as JitStub.Specialization;
+                if (spec != null && Accounting) {
+                    spec.Stub.OnDeopt(spec, System.Diagnostics.Stopwatch.GetTimestamp() - start);
+                }
+            }
         }
+
+        /// <summary>IR_JIT_RESUME_RETIRE=0: resumes are not counted as deopts (to time a resumed call, which then never retires).</summary>
+        internal static readonly bool Accounting = Environment.GetEnvironmentVariable("IR_JIT_RESUME_RETIRE") != "0";
 
         // The resumed call's value as the typed body's return type: what does not fit leaves as a JitResumeResult, which the
         // entry takes as the call's value (JitStub, CatchResumeResult) and a caller that called the body directly lets go on
@@ -216,6 +232,10 @@ namespace IronRuby.Runtime.Jit {
         // > 0 while statements that cannot be resume points are transformed (rescue, else and ensure clauses, a loop's tail copy)
         internal int Excluded;
 
+        // the method keeps state in a hidden variable of its scope (a flip-flop's), which the dispatch does not restore: no point
+        // of it can be jumped to (ResumePoint.CanJump)
+        internal bool HiddenState;
+
         internal ResumeDispatch Dispatch;
 
         // the generic delegate compiled from the body (JitResumeInterp.Attach)
@@ -280,7 +300,7 @@ namespace IronRuby.Runtime.Jit {
         internal bool CanJump {
             get {
                 var dispatch = Table.Dispatch;
-                return Target != null && dispatch != null && dispatch.Source != null && Target.CanJumpFrom(dispatch.Source);
+                return !Table.HiddenState && Target != null && dispatch != null && dispatch.Source != null && Target.CanJumpFrom(dispatch.Source);
             }
         }
 
