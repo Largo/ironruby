@@ -2428,6 +2428,12 @@ namespace IronRuby.Runtime.Jit {
             JT ignored;
             int yieldIndex = (node == _loop && _yieldBlock != null) ? node.GetYieldIndex() : -1;
             var body = (yieldIndex >= 0) ? EmitYieldLoopBody(node.Statements, yieldIndex) : EmitRegion(node.Statements, out ignored);
+            // A loop whose body statements have no points of their own (an operand: `[i, (while ...; end)]'): the next
+            // iteration's test and safe point run after what this iteration's body did, and a deopt there resumes at the start
+            // of the enclosing statement, which would run the iterations before it again.
+            if (_interp && !(_resumeLists.Contains(node.Statements) && HasResumePoints(node.Statements)) && (!_pure || _stmtLocalWrite)) {
+                _canDeopt = true;
+            }
             var result = _breakValue;
             _breakLabel = savedBreak;
             _continueLabel = savedContinue;
@@ -3006,6 +3012,8 @@ namespace IronRuby.Runtime.Jit {
                 // scope here. A local the typed body no longer names (one of a branch that has ended) would reach it as nil.
                 var reads = new LocalReads();
                 reads.Walk(node);
+                // and so do the rescue, else and ensure clauses the raise may reach, which the typed body does not run for it
+                reads.Names.UnionWith(ClauseReads);
                 foreach (var name in reads.Names) {
                     MSA.ParameterExpression unused;
                     JT unusedType;
