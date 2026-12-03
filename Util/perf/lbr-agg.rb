@@ -16,7 +16,18 @@ name_of = lambda do |addr|
   next name[/IR\|[^|]+/] if name.include?('IR|')
   # `ret [Assembly] Namespace.Type::Method(args)[tier]' -> `Type::Method'
   name = name.sub(/\(.*/, '').split(/\s/).last || name
-  name.sub(/^\[[^\]]*\]/, '').sub(/^.*\.(?=[^.]*::)/, '')
+  name = name.sub(/^\[[^\]]*\]/, '')
+  # the namespace before the type, not the dots inside its generic arguments (List`1[System.__Canon]::get_Count)
+  type, member = name.split('::', 2)
+  next name unless member
+  depth = 0
+  cut = 0
+  type.each_char.with_index do |ch, i|
+    depth += 1 if ch == '['
+    depth -= 1 if ch == ']'
+    cut = i + 1 if ch == '.' && depth == 0
+  end
+  "#{type[cut..]}::#{member}"
 end
 counts = Hash.new(0)
 total = 0

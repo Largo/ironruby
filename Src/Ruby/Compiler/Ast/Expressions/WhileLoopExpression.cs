@@ -20,6 +20,7 @@ using System.Collections.Generic;
 using Microsoft.Scripting;
 using Microsoft.Scripting.Utils;
 using IronRuby.Runtime;
+using IronRuby.Runtime.Jit;
 using IronRuby.Runtime.Osr;
 using IronRuby.Runtime.Precompiled;
 
@@ -284,6 +285,19 @@ namespace IronRuby.Compiler.Ast {
             // whose yields answer the block's or the eval's post-yield test.
             int yieldIndex = (osr && gen.CurrentBlock == null && !gen.CompilerOptions.IsEval && gen.CurrentMethod != null) ? GetYieldIndex() : -1;
 
+            // IR_JIT_RESUME_INTERP: a jump into the loop's body runs what entering the loop runs - its OSR budget, EnterLoop
+            // (Runtime/Jit/JitResumeInterp.cs)
+            var resumeTable = gen.CurrentResumeTable;
+            ResumeEntry osrEntry = null, enterEntry = null;
+            ResumeEntry[] resumeEntries = null;
+            if (resumeTable != null) {
+                osrEntry = osr ? new ResumeEntry() : null;
+                enterEntry = !isInnerLoop ? new ResumeEntry() : null;
+                resumeEntries = (osrEntry != null && enterEntry != null) ? new[] { osrEntry, enterEntry } :
+                    (osrEntry != null) ? new[] { osrEntry } : (enterEntry != null) ? new[] { enterEntry } : new ResumeEntry[0];
+                resumeTable.Enter(resumeEntries);
+            }
+
             gen.EnterLoop(redoVariable, resultVariable, breakLabel, continueLabel);
             gen.CurrentLoop.LoopLineVariable = loopLineVariable;
             gen.CurrentLoop.LoopLineScope = gen.CurrentScope;
@@ -296,10 +310,17 @@ namespace IronRuby.Compiler.Ast {
                 for (int i = yieldIndex + 1; i < _statements.Count; i++) {
                     tail.Add(_statements[i], _statements.GetStartLine(i));
                 }
+                // the same statements twice: no resume point in the copy (Runtime/Jit/JitResumeInterp.cs)
+                if (resumeTable != null) { resumeTable.Excluded++; }
                 transformedTail = (tail.Count > 0) ? gen.TransformStatements(tail, ResultOperation.Ignore) : AstUtils.Empty();
+                if (resumeTable != null) { resumeTable.Excluded--; }
             }
             MSA.Expression transformedCondition = _condition.TransformCondition(gen, true);
             gen.LeaveLoop();
+            // (the condition runs after the entry code too: a point in it - an `if' in the condition - is inside the loop)
+            if (resumeTable != null) {
+                resumeTable.Leave(resumeEntries);
+            }
 
             MSA.Expression conditionPositiveStmt, conditionNegativeStmt;
             if (_isWhileLoop) {
@@ -436,7 +457,7 @@ namespace IronRuby.Compiler.Ast {
             // wrap it to try finally that updates RFC state:
             if (!isInnerLoop) {
                 loop = AstUtils.Try(
-                    Methods.EnterLoop.OpCall(gen.CurrentScopeVariable),
+                    WithResumeEntry(enterEntry, Methods.EnterLoop.OpCall(gen.CurrentScopeVariable)),
                     loop
                 ).Finally(
                     Methods.LeaveLoop.OpCall(gen.CurrentScopeVariable)
@@ -451,7 +472,7 @@ namespace IronRuby.Compiler.Ast {
             // loop entered many times for a few iterations each still adds up to a compilation.
             var site = Ast.Constant(osrSite, typeof(OsrLoopSite));
             return Ast.Block(
-                Ast.Assign(osrCountdown, Ast.Field(site, OsrLoopSite.CountdownField)),
+                WithResumeEntry(osrEntry, Ast.Assign(osrCountdown, Ast.Field(site, OsrLoopSite.CountdownField))),
                 loop,
                 AstUtils.IfThen(
                     Ast.AndAlso(
@@ -462,6 +483,11 @@ namespace IronRuby.Compiler.Ast {
                 ),
                 resultVariable
             );
+        }
+
+        // code a jump into the loop runs on its way (IR_JIT_RESUME_INTERP), between its entry's two markers
+        internal static MSA.Expression/*!*/ WithResumeEntry(ResumeEntry entry, MSA.Expression/*!*/ code) {
+            return (entry != null) ? Ast.Block(SourceLineMarker.CreateEntryStart(entry), code, SourceLineMarker.CreateEntryEnd(entry)) : code;
         }
 
         internal override MSA.Expression/*!*/ Transform(AstGenerator/*!*/ gen) {

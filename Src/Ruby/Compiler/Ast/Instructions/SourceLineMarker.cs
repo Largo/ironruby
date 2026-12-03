@@ -28,6 +28,7 @@ using MSA = System.Linq.Expressions;
 
 using System;
 using IronRuby.Runtime;
+using IronRuby.Runtime.Jit;
 using IronRuby.Runtime.Precompiled;
 using Microsoft.Scripting.Interpreter;
 
@@ -40,6 +41,9 @@ namespace IronRuby.Compiler.Ast {
     /// compiled Ruby lambda is a CompiledFrameExpression, and saved code drops it), kept for the interpreted frame the loop
     /// runs in: in the frame's line record, which a statement of a loop has in a variable of the frame (a null check and a
     /// store per statement, the record looked up once per run of the loop), or through PrecompiledFrames.SetLoopLine.
+    /// A marker made for a resume in the interpreter (IR_JIT_RESUME_INTERP, Runtime/Jit/JitResumeInterp.cs) carries no line: the
+    /// start of a statement a resume can jump to, an end of a region's entry code, or the dispatch's place. The interpreter
+    /// records where it stands (or, for the dispatch, compiles it); compiled code drops it.
     /// </summary>
     internal sealed class SourceLineMarker : ReducibleEmptyExpression, IInstructionProvider {
         private static readonly SourceLineMarker[]/*!*/ _cache = new SourceLineMarker[4096];
@@ -48,10 +52,45 @@ namespace IronRuby.Compiler.Ast {
         private readonly MSA.Expression _loopLineVariable;
         private readonly bool _inEnsure;
 
+        // a resume marker (see above): one of these, and no line
+        private readonly ResumePoint _resumePoint;
+        private readonly ResumeEntry _entry;
+        private readonly bool _entryEnd;
+        private readonly ResumeDispatch _dispatch;
+
         private SourceLineMarker(int line, MSA.Expression loopLineVariable, bool inEnsure) {
             _line = line;
             _loopLineVariable = loopLineVariable;
             _inEnsure = inEnsure;
+        }
+
+        private SourceLineMarker(ResumePoint resumePoint, ResumeEntry entry, bool entryEnd, ResumeDispatch dispatch) {
+            _line = -1;
+            _resumePoint = resumePoint;
+            _entry = entry;
+            _entryEnd = entryEnd;
+            _dispatch = dispatch;
+        }
+
+        internal static SourceLineMarker/*!*/ CreateResumePoint(ResumePoint/*!*/ point) {
+            return new SourceLineMarker(point, null, false, null);
+        }
+
+        internal static SourceLineMarker/*!*/ CreateEntryStart(ResumeEntry/*!*/ entry) {
+            return new SourceLineMarker(null, entry, false, null);
+        }
+
+        internal static SourceLineMarker/*!*/ CreateEntryEnd(ResumeEntry/*!*/ entry) {
+            return new SourceLineMarker(null, entry, true, null);
+        }
+
+        internal static SourceLineMarker/*!*/ CreateDispatch(ResumeDispatch/*!*/ dispatch) {
+            return new SourceLineMarker(null, null, false, dispatch);
+        }
+
+        /// <summary>Whether the marker carries a line: false for the markers of a resume in the interpreter.</summary>
+        internal bool IsLine {
+            get { return _resumePoint == null && _entry == null && _dispatch == null; }
         }
 
         internal static SourceLineMarker/*!*/ Create(int line) {
@@ -81,10 +120,24 @@ namespace IronRuby.Compiler.Ast {
         }
 
         public void AddInstructions(LightCompiler/*!*/ compiler) {
-            // the interpreter has the sequence point
+            // the interpreter has the sequence point; a resume marker records where it stands
+            if (_resumePoint != null) {
+                _resumePoint.Target = compiler.MarkResumeTarget();
+            } else if (_entry != null) {
+                if (_entryEnd) {
+                    _entry.End = compiler.Instructions.Count;
+                } else {
+                    _entry.Start = compiler.Instructions.Count;
+                }
+            } else if (_dispatch != null) {
+                _dispatch.AddInstructions(compiler);
+            }
         }
 
         public override MSA.Expression/*!*/ Reduce() {
+            if (!IsLine) {
+                return Ast.Empty();
+            }
             if (_loopLineVariable == null) {
                 return Ast.Call(_SetLoopLine, Ast.Constant(_line));
             }
@@ -201,6 +254,9 @@ namespace IronRuby.Compiler.Ast {
             protected override MSA.Expression/*!*/ VisitExtension(MSA.Expression/*!*/ node) {
                 var marker = node as SourceLineMarker;
                 if (marker != null) {
+                    if (!marker.IsLine) {
+                        return Ast.Empty();
+                    }
                     return Ast.Call(_frames, _SetLine, _depth, Ast.Constant(marker.InEnsure ? -marker.Line : marker.Line));
                 }
                 if (node is CompiledFrameExpression) {

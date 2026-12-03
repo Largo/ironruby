@@ -565,6 +565,7 @@ namespace IronRuby.Runtime.Calls {
                 PhaseTimer.Exit(timed);
             }
             var result = RubyScriptCode.CompileLambda(lambda, declaringScope.RubyContext);
+            var generic = result;
 
             // -X:JIT: hand the generic body to the method JIT, which may put a profiling
             // trampoline of the same delegate type in front of it. Off by default, and this is
@@ -574,6 +575,10 @@ namespace IronRuby.Runtime.Calls {
             if (context.RubyOptions.Jit && _coverage == null) {
                 result = IronRuby.Runtime.Jit.JitStub.Wrap(result, ast, context, declaringModule, declaringScope, definitionRefinements, lambda.Name);
                 IronRuby.Runtime.Jit.JitStub.SetOwner(result, this);
+            }
+            // IR_JIT_RESUME_INTERP: the body's resume points, for the typed body that resumes in the generic one
+            if (gen.ResumeTable != null) {
+                IronRuby.Runtime.Jit.JitResumeInterp.Attach(generic, result, ast, gen.ResumeTable);
             }
             return result;
         }

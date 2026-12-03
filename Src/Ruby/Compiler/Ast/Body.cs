@@ -21,6 +21,7 @@ using Microsoft.Scripting;
 using Microsoft.Scripting.Ast;
 using Microsoft.Scripting.Utils;
 using IronRuby.Runtime;
+using IronRuby.Runtime.Jit;
 using AstUtils = Microsoft.Scripting.Ast.Utils;
 
 namespace IronRuby.Compiler.Ast {
@@ -283,15 +284,32 @@ namespace IronRuby.Compiler.Ast {
                 );
             }
 
+            // IR_JIT_RESUME_INTERP: a jump into the statements runs what entering the block runs - $! as the block found it, the
+            // flags the clauses go by - and there is no resume point in the else and rescue clauses, which run only after the
+            // statements (Runtime/Jit/JitResumeInterp.cs)
+            var resumeTable = gen.CurrentResumeTable;
+            ResumeEntry entryEntry = null, flagsEntry = null, passingEntry = null;
+            ResumeEntry[] resumeEntries = null;
+            if (resumeTable != null) {
+                entryEntry = new ResumeEntry();
+                flagsEntry = new ResumeEntry();
+                passingEntry = new ResumeEntry();
+                resumeEntries = new[] { entryEntry, flagsEntry, passingEntry };
+            }
+
             if (_elseStatements != null) {
+                if (resumeTable != null) { resumeTable.Excluded++; }
                 transformedElse = gen.TransformStatements(_elseStatements, resultOperation);
+                if (resumeTable != null) { resumeTable.Excluded--; }
             } else {
                 transformedElse = AstUtils.Empty();
             }
 
             // body should do return, but else-clause is present => we cannot do return from the guarded statements: 
             // (the value of the last expression in the body cannot be the last executed expression statement => we can ignore it):
+            if (resumeTable != null) { resumeTable.Enter(resumeEntries); }
             transformedBody = gen.TransformStatements(_statements, (_elseStatements != null) ? ResultOperation.Ignore : resultOperation);
+            if (resumeTable != null) { resumeTable.Leave(resumeEntries); }
             if (SafePointFirst) {
                 transformedBody = Ast.Block(gen.AddDebugInfo(Ast.Call(RubyUtils.SafePointMethod), _statements.First.Location), transformedBody);
             }
@@ -337,6 +355,7 @@ namespace IronRuby.Compiler.Ast {
                 }
 
                 gen.EnterRescueClause(retryingVariable, retryLabel);
+                if (resumeTable != null) { resumeTable.Excluded++; }
 
                 var handlers = new IfStatementTest[_rescueClauses.Count];
                 var clauseSites = new ConstantSiteCache[_rescueClauses.Count][];
@@ -371,6 +390,7 @@ namespace IronRuby.Compiler.Ast {
                     );
                 
 
+                if (resumeTable != null) { resumeTable.Excluded--; }
                 gen.LeaveRescueClause();
 
             } else {
@@ -466,18 +486,21 @@ namespace IronRuby.Compiler.Ast {
             }
 
             var protectedBody = Ast.Block(
-                Ast.Assign(exceptionThrownVariable, AstUtils.Constant(false)),
-                Ast.Assign(exceptionRethrowVariable, AstUtils.Constant(false)),
-                Ast.Assign(retryingVariable, AstUtils.Constant(false)),
+                WhileLoopExpression.WithResumeEntry(flagsEntry, Ast.Block(
+                    Ast.Assign(exceptionThrownVariable, AstUtils.Constant(false)),
+                    Ast.Assign(exceptionRethrowVariable, AstUtils.Constant(false)),
+                    Ast.Assign(retryingVariable, AstUtils.Constant(false)),
 
-                // save exception (old_$! is not used unless there is a rescue clause):
-                (_rescueClauses == null) ? (MSA.Expression)AstUtils.Empty() :
-                    Ast.Assign(oldExceptionVariable, Methods.GetCurrentException.OpCall(gen.CurrentScopeVariable)),
-                // no rescue clause has run yet, also after a retry: the else clause's exceptions have $! as their cause
-                (_rescueClauses == null) ? (MSA.Expression)AstUtils.Empty() :
-                    Ast.Assign(handledVariable, AstUtils.Constant(null, typeof(Exception))),
-                (completedVariable == null) ? (MSA.Expression)AstUtils.Empty() :
-                    Ast.Assign(completedVariable, AstUtils.Constant(false)),
+                    // save exception (old_$! is not used unless there is a rescue clause):
+                    (_rescueClauses == null) ? (MSA.Expression)AstUtils.Empty() :
+                        Ast.Assign(oldExceptionVariable, Methods.GetCurrentException.OpCall(gen.CurrentScopeVariable)),
+                    // no rescue clause has run yet, also after a retry: the else clause's exceptions have $! as their cause
+                    (_rescueClauses == null) ? (MSA.Expression)AstUtils.Empty() :
+                        Ast.Assign(handledVariable, AstUtils.Constant(null, typeof(Exception))),
+                    (completedVariable == null) ? (MSA.Expression)AstUtils.Empty() :
+                        Ast.Assign(completedVariable, AstUtils.Constant(false)),
+                    AstUtils.Empty()
+                )),
 
                 guarded,
 
@@ -487,7 +510,7 @@ namespace IronRuby.Compiler.Ast {
             );
 
             MSA.Expression saveEntryException = (entryExceptionVariable != null) ?
-                (MSA.Expression)Ast.Assign(entryExceptionVariable, Methods.GetCurrentException.OpCall(gen.CurrentScopeVariable)) :
+                WhileLoopExpression.WithResumeEntry(entryEntry, Ast.Assign(entryExceptionVariable, Methods.GetCurrentException.OpCall(gen.CurrentScopeVariable))) :
                 AstUtils.Empty();
 
             if (passingVariable != null) {
@@ -497,7 +520,7 @@ namespace IronRuby.Compiler.Ast {
                     saveEntryException,
                     Ast.Label(retryLabel),
                     AstUtils.Try(
-                        Ast.Assign(passingVariable, AstUtils.Constant(null, typeof(Exception))),
+                        WhileLoopExpression.WithResumeEntry(passingEntry, Ast.Assign(passingVariable, AstUtils.Constant(null, typeof(Exception)))),
                         new RubyFilterExpression(
                             protectedBody,
                             exceptionVariable,
