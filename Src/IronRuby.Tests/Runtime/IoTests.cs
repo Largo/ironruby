@@ -1352,12 +1352,53 @@ true
         }
 
         /// <summary>
+        /// Unix: a directory opened through a path with a '..' component reads as any directory does, Errno::EISDIR,
+        /// as MRI's io_fread and io_fillbuf say, not the IOError of a FileStream around its descriptor.
+        /// </summary>
+        public void File_OpenDirectoryParentComponents1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+dir = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_dotdot_dir_#{$$}"")
+Dir.mkdir(dir)
+begin
+  Dir.chdir(dir) do
+    Dir.mkdir(""real"")
+    %w[real real/.. real/../real].each do |path|
+      File.open(path) do |f|
+        [:read, :gets].each do |m|
+          begin
+            f.send(m)
+          rescue SystemCallError => e
+            puts ""#{path} #{m}: #{e.class}: #{e.message.sub(/ @ \w+ - (fd:\d+ )?/, ' - ')}""
+          end
+        end
+      end
+    end
+  end
+ensure
+  Dir.rmdir(""#{dir}/real"")
+  Dir.rmdir(dir)
+end
+", @"
+real read: Errno::EISDIR: Is a directory - real
+real gets: Errno::EISDIR: Is a directory - real
+real/.. read: Errno::EISDIR: Is a directory - real/..
+real/.. gets: Errno::EISDIR: Is a directory - real/..
+real/../real read: Errno::EISDIR: Is a directory - real/../real
+real/../real gets: Errno::EISDIR: Is a directory - real/../real
+");
+        }
+
+        /// <summary>
         /// Unix: File.realpath takes `..' where it stands, after what comes before it is resolved (MRI's realpath(3), then
         /// realpath_rec): `link/..' leaves the directory the link points at, `sub/..' needs a sub, and `file/../file' resolves.
         /// Expected output is CRuby 4.0's.
         /// </summary>
         public void File_RealpathParentComponents1() {
-            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+            // (macOS has no Posix.IsAvailable: realpath there expands the path as text and resolves no link)
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT || OperatingSystem.IsMacOS()) {
                 return;
             }
             TestOutput(@"

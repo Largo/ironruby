@@ -414,14 +414,24 @@ namespace IronRuby.Runtime.Conversions {
         /// MRI's vm_respond_to, before it calls a respond_to? that takes only the name: "A#respond_to?(:to_ary) uses the deprecated
         /// method signature, which takes one parameter" (the receiver and `.' where its class is a singleton one), and "respond_to?
         /// is defined here" at the method's definition, both in the :deprecated category - shown under -w and -W:deprecated - at
-        /// every such call.
+        /// every such call. The second is MRI's rb_category_compile_warn, which does not ask whether the category is enabled:
+        /// with $VERBOSE set and :deprecated off, an overridden Warning.warn still gets it, alone.
         /// </summary>
         internal static void WarnOneParameterRespondTo(RubyContext/*!*/ context, object target, string/*!*/ methodName,
             string definedPath, int definedLine) {
 
-            if (context.Verbose == null || !context.IsWarningEnabled("deprecated")) {
+            if (context.Verbose == null) {
                 return;
             }
+            if (context.IsWarningEnabled("deprecated")) {
+                WarnDeprecatedRespondToSignature(context, target, methodName);
+            }
+            if (definedPath != null) {
+                context.ReportCategoryWarningAt("deprecated", definedPath, definedLine, "respond_to? is defined here");
+            }
+        }
+
+        private static void WarnDeprecatedRespondToSignature(RubyContext/*!*/ context, object target, string/*!*/ methodName) {
             RubyClass cls = context.GetImmediateClassOf(target);
             // %PRIsVALUE: #to_s, not #inspect (which asks respond_to? itself, for #instance_variables_to_inspect)
             object named = cls.IsSingletonClass ? target : cls;
@@ -431,9 +441,6 @@ namespace IronRuby.Runtime.Conversions {
                 (cls.IsSingletonClass ? "." : "#");
             context.ReportCategoryWarning("deprecated",
                 receiver + "respond_to?(:" + methodName + ") uses the deprecated method signature, which takes one parameter");
-            if (definedPath != null) {
-                context.ReportCategoryWarningAt("deprecated", definedPath, definedLine, "respond_to? is defined here");
-            }
         }
 
         private static bool IsOverridden(RubyMemberInfo method, RubyModule builtinOwner) {

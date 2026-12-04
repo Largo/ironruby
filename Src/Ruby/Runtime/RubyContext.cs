@@ -4330,10 +4330,12 @@ namespace IronRuby.Runtime {
 
         /// <summary>
         /// A warning of <paramref name="category"/> that points at another place than the running line (MRI's
-        /// rb_category_compile_warn): "respond_to? is defined here".
+        /// rb_category_compile_warn): "respond_to? is defined here". As that one, it asks only $VERBOSE, not whether the
+        /// category is enabled: Warning.warn gets it with category: either way, and the default one drops it when the
+        /// category is off, where an override of it sees it.
         /// </summary>
         public void ReportCategoryWarningAt(string/*!*/ category, string/*!*/ path, int line, string/*!*/ message) {
-            if (Verbose == null || !IsWarningEnabled(category)) {
+            if (Verbose == null) {
                 return;
             }
             DispatchWarning(MutableString.Create(FormatWarning(message, path, line), RubyEncoding.UTF8), category);
@@ -4388,7 +4390,7 @@ namespace IronRuby.Runtime {
                 object value;
                 warningModule = ObjectClass.TryGetConstant(null, "Warning", out value) ? value as RubyModule : null;
                 if (warningModule == null) {
-                    _runtimeErrorSink.WriteMessage(message);
+                    WriteWarningMessageIfEnabled(message, category);
                     return;
                 }
                 _warningModule = warningModule;
@@ -4398,7 +4400,7 @@ namespace IronRuby.Runtime {
             // Until the prelude's `extend self' has run - the main script is parsed before that - the
             // lookup falls through to Kernel#warn, which would add a newline of its own.
             if (!resolved.Found || resolved.Info.DeclaringModule == KernelModule) {
-                _runtimeErrorSink.WriteMessage(message);
+                WriteWarningMessageIfEnabled(message, category);
                 return;
             }
 
@@ -4426,6 +4428,14 @@ namespace IronRuby.Runtime {
                 );
             }
             _warnCategorySite.Target(_warnCategorySite, warningModule, message, keywords);
+        }
+
+        // What the default Warning.warn does: drops a warning whose category is off (only a warning that does not ask
+        // whether it is on, as ReportCategoryWarningAt's, gets here with one).
+        private void WriteWarningMessageIfEnabled(MutableString/*!*/ message, string category) {
+            if (category == null || IsWarningEnabled(category)) {
+                _runtimeErrorSink.WriteMessage(message);
+            }
         }
 
         #endregion

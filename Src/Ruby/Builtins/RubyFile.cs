@@ -125,7 +125,9 @@ namespace IronRuby.Builtins {
         /// paths fold `..' as text in CRuby too; a path without `..'; a host's PlatformAdaptationLayer).
         /// </summary>
         private static Stream TryOpenWithParentComponents(RubyContext/*!*/ context, string/*!*/ path, FileMode fileMode, FileAccess access) {
-            if (System.IO.Path.DirectorySeparatorChar != '/' || !HasParentComponent(path) || !IsOwnFileSystem(context) || path.IndexOf('\0') >= 0) {
+            // (browser-wasm has '/' and no libc to P/Invoke: the platform layer opens its files)
+            if (System.IO.Path.DirectorySeparatorChar != '/' || OperatingSystem.IsBrowser() || !HasParentComponent(path) || !IsOwnFileSystem(context)
+                || path.IndexOf('\0') >= 0) {
                 return null;
             }
             int flags = (access == FileAccess.Read ? 0 : access == FileAccess.Write ? 1 : 2) | IOModeNative.CloseOnExec;
@@ -148,15 +150,14 @@ namespace IronRuby.Builtins {
             }
             var handle = new Microsoft.Win32.SafeHandles.SafeFileHandle((IntPtr)fd, true);
             try {
-                return new FileStream(handle, access);
-            } catch (UnauthorizedAccessException) {
-                // a directory, which a FileStream does not take
-                handle.Dispose();
-                Stream directory = (access == FileAccess.Read) ? DescriptorStream.TryOpenDirectory(path) : null;
-                if (directory != null) {
-                    return directory;
+                // A directory, which open(2) gives only for reading: a FileStream takes its descriptor as it takes any other
+                // (only its path constructors refuse one) and its reads then fail with an IOError; a DescriptorStream's say
+                // EISDIR, as MRI's do, as for a directory opened without `..'.
+                if ((File.GetAttributes(handle) & FileAttributes.Directory) != 0) {
+                    handle.SetHandleAsInvalid();
+                    return DescriptorStream.ForDirectory(fd, path);
                 }
-                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEISDIR("Is a directory @ rb_sysopen - " + path));
+                return new FileStream(handle, access);
             } catch {
                 handle.Dispose();
                 throw;
