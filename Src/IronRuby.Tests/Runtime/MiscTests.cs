@@ -10978,5 +10978,400 @@ p (1..3).max { |a, b| b <=> a }
 1
 ");
         }
+
+        /// <summary>
+        /// A pattern in parentheses is the pattern it groups - an alternation, an array or hash pattern, a value - wherever
+        /// patterns go (CRuby's TestSyntax#test_syntax_sample parses sample/prism/find_calls.rb, which groups an alternation).
+        /// </summary>
+        public void Pattern_Parenthesized1() {
+            TestOutput(@"
+require 'ruby4'
+def t(x)
+  case x
+  in (Integer | Float) then :num
+  in ([a, (String | Symbol) => b]) then [:pair, a, b]
+  in {k: (1 | 2) => v} then [:k, v]
+  in (1..) then :never
+  in (nil) then :nil
+  else :other
+  end
+end
+p t(1), t(2.5), t([1, ""x""]), t([1, :y]), t([1, 2]), t({k: 2}), t({k: 3}), t(nil)
+r = ({a: [1]} in {a: [(Integer | String)]})
+p r
+", @"
+:num
+:num
+[:pair, 1, ""x""]
+[:pair, 1, :y]
+:other
+[:k, 2]
+:other
+:nil
+true
+");
+        }
+
+        /// <summary>
+        /// public in a refine block finds the method in the refined class or its superclass, as MRI's rb_export_method searches
+        /// on from the refinement into the class it refines, and makes the refinement a public forwarder to it, seen only where the
+        /// refinement is used (CRuby's TestRefinement#test_public_in_refine and #test_public_in_refine_for_method_in_superclass).
+        /// </summary>
+        public void Refinement_PublicRefinedMethod1() {
+            TestOutput(@"
+class CowSuper
+  private
+  def moo = ""Moo super""
+end
+class Cow < CowSuper
+  private
+  def baa = ""Baa""
+end
+module PublicCows
+  refine(Cow) do
+    public :moo, :baa
+  end
+end
+module Outside
+  def self.call = [(Cow.new.moo rescue $!.class), (Cow.new.baa rescue $!.class)]
+end
+using PublicCows
+p Cow.new.moo, Cow.new.baa, Outside.call
+p Cow.private_instance_methods(false)
+begin
+  Module.new { refine(Cow) { public :nonexistent_xyz } }
+rescue NameError => e
+  p e.message[/undefined method '\w+'/]
+end
+", @"
+""Moo super""
+""Baa""
+[NoMethodError, NoMethodError]
+[:baa]
+""undefined method 'nonexistent_xyz'""
+");
+        }
+
+        /// <summary>
+        /// A "C" record around a struct (or a link to one) relabels it with its class, which must have as many members, as
+        /// MRI's r_object does for TYPE_UCLASS: "struct W not compatible (struct size differs)"; a struct of the right size is
+        /// the relabelled one (CRuby's TestMarshal#test_user_class_struct_size).
+        /// </summary>
+        public void Marshal_UserClassStructSize1() {
+            TestOutput(@"
+W = Struct.new(:a, :b, :c, :d, :e)
+N = Struct.new(:a)
+M = Struct.new(:x)
+wide = Marshal.dump(W.new(1, 2, 3, 4, 5)).byteslice(2..)
+narrow = Marshal.dump(N.new(6)).byteslice(2..)
+data = ""\x04\b[\b"".b + wide + narrow + ""C;\0@\a"".b
+begin; p Marshal.load(data); rescue TypeError => e; p e; end
+s = Marshal.dump(N.new(7)).byteslice(2..)
+begin; p Marshal.load(""\x04\bC:\x06W"".b + s); rescue TypeError => e; p e; end
+x = Marshal.load(""\x04\bC:\x06M"".b + s)
+p x, x.class
+", @"
+#<TypeError: struct W not compatible (struct size differs)>
+#<TypeError: struct W not compatible (struct size differs)>
+#<struct M x=7>
+M
+");
+        }
+
+        /// <summary>
+        /// A dumped Symbol whose bytes are not valid in the encoding its record names is an ArgumentError naming them, as
+        /// MRI's r_symreal raises it ("invalid byte sequence in UTF-16LE: "\x4B""), though String#to_sym would make one
+        /// (CRuby's TestMarshal#test_invalid_byte_sequence_symbol).
+        /// </summary>
+        public void Marshal_SymbolInvalidEncoding1() {
+            TestOutput(@"
+def t(enc, bytes)
+  data = Marshal.dump(:K).sub(/:\x06K/n, ""I:"".b + [bytes.bytesize + 5].pack(""C"") + bytes + ""\x06:\x0dencoding\"""".b + [enc.bytesize + 5].pack(""C"") + enc)
+  p Marshal.load(data)
+rescue => e
+  p e
+end
+t(""UTF-16LE"", ""K"")
+t(""UTF-16LE"", ""KL"")
+t(""UTF-8"", ""\xC3\xC3"".b)
+t(""Shift_JIS"", ""\x81"".b)
+p((""K"".dup.force_encoding(""UTF-16LE"").to_sym rescue $!))
+", @"
+#<ArgumentError: invalid byte sequence in UTF-16LE: ""\x4B"">
+:""\u4C4B""
+#<ArgumentError: invalid byte sequence in UTF-8: ""\xC3\xC3"">
+#<ArgumentError: invalid byte sequence in Shift_JIS: ""\x81"">
+:""\x4B""
+");
+        }
+
+        /// <summary>
+        /// The numbers of an interval are read as Onigmo's fetch_range_quantifier reads them, before it knows they make one: past
+        /// 100000 is "too big number for repeat range" (a{100001, too), and an upper bound below the lower "upper is smaller than
+        /// lower in repeat range" (CRuby's TestRegexp#test_parse_curly_brace and #test_too_big_number_for_repeat_range).
+        /// </summary>
+        public void Regexp_RepeatRangeLimits1() {
+            TestOutput(@"
+[""a{3,2}"", ""a{100000}"", ""a{100001}"", ""a{,100001}"", ""a{99999999999999}"", ""a{1,100000}"", ""a{2,}"", ""a{100001,"", ""a{2,3}"", ""a{3,3}"", ""x{,}"", ""x{}"", ""a{1,2,3}"", ""[a{100001}]"", ""a\\{100001}""].each do |s|
+  r = Regexp.new(s)
+  puts ""ok #{s} #{r.match?(""aaa"")}""
+rescue RegexpError => e
+  puts e.message
+end
+", @"
+upper is smaller than lower in repeat range: /a{3,2}/
+ok a{100000} false
+too big number for repeat range: /a{100001}/
+too big number for repeat range: /a{,100001}/
+too big number for repeat range: /a{99999999999999}/
+ok a{1,100000} true
+ok a{2,} true
+too big number for repeat range: /a{100001,/
+ok a{2,3} true
+ok a{3,3} true
+ok x{,} false
+ok x{} false
+ok a{1,2,3} false
+ok [a{100001}] true
+ok a\{100001} false
+");
+        }
+
+        /// <summary>
+        /// A numbered backreference ahead of its group needs the group somewhere in the pattern, which Onigmo checks once it has
+        /// read the whole of it ("invalid backref number/name"), and digits that follow a backreference after a comment or
+        /// extended-mode space are not part of its number (CRuby's TestRegexp#test_comment_separates_tokens).
+        /// </summary>
+        public void Regexp_UndefinedBackreference1() {
+            TestOutput(@"
+def t(src, opt = nil, subject = ""aa"")
+  r = Regexp.new(src, opt)
+  puts ""ok #{src.inspect} #{(r =~ subject).inspect}""
+rescue RegexpError => e
+  puts e.message
+end
+t(""\\3(?#)43"")
+t(""\\3#c\n43"", Regexp::EXTENDED)
+t(""\\3"")
+t(""(a)\\3"")
+t(""\\1(a)"", nil, ""a"")
+t(""(a)\\1"")
+t(""(a)\\1(?#)2"", nil, ""aa2"")
+t(""(a) \\1 2"", Regexp::EXTENDED, ""aa2"")
+t(""\\2(a)(b)"", nil, ""ab"")
+t(""(a)\\10"")
+t(""(?<n>a)\\1"")
+t(""(a)(?:\\1)+"", nil, ""aaa"")
+", @"
+invalid backref number/name: /\3(?#)43/
+invalid backref number/name: /\3#c
+43/x
+invalid backref number/name: /\3/
+invalid backref number/name: /(a)\3/
+ok ""\\1(a)"" nil
+ok ""(a)\\1"" 0
+ok ""(a)\\1(?#)2"" 0
+ok ""(a) \\1 2"" 0
+ok ""\\2(a)(b)"" nil
+ok ""(a)\\10"" nil
+numbered backref/call is not allowed. (use name): /(?<n>a)\1/
+ok ""(a)(?:\\1)+"" 0
+");
+        }
+
+        /// <summary>
+        /// A Time takes a year past the range of an int - MRI keeps any Integer, and the instant here is seconds in a long - and
+        /// gives it back from #year, #to_a, #strftime, #deconstruct_keys and a Marshal round trip (CRuby's TestTime#test_utc_or_local,
+        /// #test_marshal_distant_past and #test_marshal_distant_future).
+        /// </summary>
+        public void Time_YearBeyondInt1() {
+            TestOutput(@"
+require 'ruby4'
+[-4427700000, 5670000000].each do |y|
+  t = Time.utc(y, 12, 31, 23, 59, 59)
+  p t, t.year, t.to_i, t.yday, t.wday, t.strftime(""%Y %C %y %F""), t.to_a[5], t.deconstruct_keys([:year])
+  p Marshal.load(Marshal.dump(t)) == t
+end
+p Time.new(-4427700000, 1, 1, 0, 0, 0, ""+00:00"").year
+", @"
+-4427700000-12-31 23:59:59 UTC
+-4427700000
+-139724778505996801
+366
+0
+""-4427700000 -44277000 00 -4427700000-12-31""
+-4427700000
+{year: -4427700000}
+true
+5670000000-12-31 23:59:59 UTC
+5670000000
+178927855704403199
+366
+0
+""5670000000 56700000 00 5670000000-12-31""
+5670000000
+{year: 5670000000}
+true
+-4427700000
+");
+        }
+
+        /// <summary>
+        /// Time.new reads the year of a string as MRI's parse_int does, with a sign that counts among its "4 or more digits"
+        /// (+000 is year 0, "+00" too short) and a sign alone as no number at all (CRuby's TestTime#test_new_from_string).
+        /// </summary>
+        public void Time_NewStringSignedYear1() {
+            TestOutput(@"
+require 'ruby4'
+[""+00"", ""-00"", ""+2020-01-02 03:04:05"", ""-2020-01-02 03:04:05 UTC"", ""+12345-01-01 00:00:00"", ""-0001-01-01 00:00:00 UTC"",
+ ""+"", ""-"", ""+0000"", ""--2020"", ""+000"", ""+x"", ""-1"", ""-000 UTC"", ""+ 1"", ""x"", ""+-1"", ""-4427700000-01-01 00:00:00 UTC""].each do |s|
+  t = Time.new(s)
+  p [t.year, t.month]
+rescue ArgumentError => e
+  p e.message
+end
+", @"
+""year must be 4 or more digits: +00""
+""year must be 4 or more digits: -00""
+[2020, 1]
+[-2020, 1]
+[12345, 1]
+[-1, 1]
+""can't parse: \""+\""""
+""can't parse: \""-\""""
+[0, 1]
+""year must be 4 or more digits: -""
+[0, 1]
+""year must be 4 or more digits: +""
+""year must be 4 or more digits: -1""
+[0, 1]
+""year must be 4 or more digits: +""
+""can't parse: \""x\""""
+""year must be 4 or more digits: +""
+[-4427700000, 1]
+");
+        }
+
+        /// <summary>
+        /// Time.new checks each two-digit field of a string against the bits its broken-down form has as it reads it, as MRI's
+        /// expect_two_digits does: a month past 15, a day or hour past 31, a minute or second past 63 is "mon (mday, hour, min,
+        /// sec) out of range" (CRuby's TestTime#test_new_from_string).
+        /// </summary>
+        public void Time_NewStringFieldRange1() {
+            TestOutput(@"
+require 'ruby4'
+[""2020-12-25 00:00:60 UTC"", ""2020-12-25 00:00:61 UTC"", ""2020-12-25 00:56:64 +0900"", ""2020-12-25 00:00:99"", ""2020-12-25 00:60:00"", ""2020-12-25 00:64:00"", ""2020-12-25 24:00:00 UTC"", ""2020-12-25 25:00:00"", ""2020-12-25 32:00:00"", ""2020-12-32"", ""2020-12-32 00:00:00"", ""2020-13-01"", ""2020-16-01"", ""2020-13-01 00:00:00"", ""2020-00-01 00:00:00""].each do |s|
+  t = Time.new(s)
+  p t.utc.to_a[0, 6]
+rescue ArgumentError => e
+  p e.message
+end
+", @"
+[0, 1, 0, 25, 12, 2020]
+""sec out of range""
+""sec out of range""
+""sec out of range""
+""min out of range""
+""min out of range""
+[0, 0, 0, 26, 12, 2020]
+""hour out of range""
+""hour out of range""
+""mday out of range""
+""mday out of range""
+""no time information""
+""mon out of range""
+""mon out of range""
+""mon out of range""
+");
+        }
+
+        /// <summary>
+        /// A signal name is read as MRI's signm2signo reads it, for SignalException.new and Process.kill alike: a String or what
+        /// #to_str makes one, no NUL ("signal name with null byte"), and a leading '-' is "negative signal name" where none is taken
+        /// (CRuby's TestSignal#test_signal_exception and #test_signal2).
+        /// </summary>
+        public void Signal_NameConversion1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+p((SignalException.new(""-SIGEXIT"") rescue $!))
+p((SignalException.new(""SIGFOO"") rescue $!))
+p((SignalException.new(:""-INT"") rescue $!))
+p((SignalException.new(""SIG\0INT"") rescue $!))
+o = Object.new
+def o.to_str = ""INT""
+p SignalException.new(o).signo
+p((SignalException.new(Object.new) rescue $!))
+w = Object.new
+def w.to_str = ""SIGWINCH""
+trap(""WINCH"") { puts ""winch"" }
+Process.kill(w, $$)
+sleep 0.2
+p((Process.kill(Object.new, $$) rescue $!))
+", @"
+#<ArgumentError: negative signal name: -SIGEXIT>
+#<ArgumentError: unsupported signal 'SIGFOO'>
+#<ArgumentError: negative signal name: -INT>
+#<ArgumentError: signal name with null byte>
+2
+#<ArgumentError: bad signal type Object>
+winch
+#<ArgumentError: bad signal type Object>
+");
+        }
+
+        /// <summary>
+        /// defined?(m) and defined?(m()) for a method the receiver lacks ask respond_to_missing?(:m, true), private ones counting,
+        /// as MRI's vm_defined does for DEFINED_FUNC - and defined?(obj.m) asks it with false (CRuby's
+        /// TestDefined#test_method_by_respond_to_missing).
+        /// </summary>
+        public void Defined_RespondToMissingSelf1() {
+            TestOutput(@"
+class E
+  attr_reader :called
+  def initialize = @called = false
+  def respond_to_missing?(*args)
+    @called = true
+    false
+  end
+  def existing_method; end
+  def fe = defined?(existing_method())
+  def fn = defined?(non_existing_method())
+  def fn2 = defined?(non_existing_method)
+end
+o = E.new
+p o.fe, o.called, o.fn, o.called
+o = E.new
+p o.fn2, o.called
+class F
+  def respond_to_missing?(n, priv) = (p [n, priv]; n == :zz)
+  def a = defined?(zz())
+  def b = defined?(zz)
+  def c = defined?(self.zz)
+  def d = defined?(yy)
+end
+p F.new.a, F.new.b, F.new.c, F.new.d
+p defined?(puts), defined?(xxyyzz)
+", @"
+""method""
+false
+nil
+true
+nil
+true
+[:zz, true]
+[:zz, true]
+[:zz, false]
+[:yy, true]
+""method""
+""method""
+""method""
+nil
+""method""
+nil
+");
+        }
     }
 }
