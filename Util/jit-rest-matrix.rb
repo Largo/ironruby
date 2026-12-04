@@ -148,4 +148,17 @@ t("the rest only stored")                          { warm { |i| o.store_rest(i, 
 t("an optional returned, the rest empty")          { warm { |i| o.ret_opt(i, i) }; [o.ret_opt(1), o.ret_opt(1, 2), o.ret_opt(1, 2, 3), o.ret_opt(1, :s)] }
 t("two nil optionals and *")                       { warm { |i| o.ret_opt_nil(i, i) }; [o.ret_opt_nil, o.ret_opt_nil(1), o.ret_opt_nil(1, 2, 3)] }
 t("redefined after hot")                           { warm { o.size(1) }; RS.class_eval { def size(*r) = -r.size }; o.size(1, 2) }
+
+# A caller bound to a callee's typed body (-X:JITCalls), the callee then redefined with a rest: the rebound caller must
+# not pass its argument as the rest (JitStub.BindCallee)
+class RSB
+  def take(x) = x + 1
+  def wrap(x) = take(x)
+end
+rb = RSB.new
+t("bound callee, before")                          { warm { |i| rb.wrap(i) }; rb.wrap(7) }
+class RSB
+  def take(*r) = r
+end
+t("bound callee redefined with a rest")            { warm { |i| rb.wrap(i); rb.take(i) }; warm { |i| rb.wrap(i) }; [rb.wrap(7), rb.take(1, 2)] }
 puts "end"

@@ -2246,6 +2246,15 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     either side of the switch (send_spec's one known `into`/`to` error). IronRuby.Tests (Debug), all 1,478: PASSED, with JitCensus1 updated (its
     `log(*messages)` became `log(level = 0, *messages)`, still refused for its rest, and `rest(a, *r)` was added, which
     compiles).
+  - **Review (CodeRabbit on PR #311, 2026-12-04): two faults, fixed in perf/jitrestfix.** (1) A wrong result: a
+    caller bound to its callee's typed body (-X:JITCalls), the callee then redefined with a rest - `take(x)` becoming
+    `take(*r)` under a hot `wrap(x) = take(x)` - was bound again, since `JitStub.BindCallee` compared the call's
+    argument count with an `_arity` that counts the rest's slot, and passed `x` as the rest: `wrap(7)` gave 7, not
+    `[7]`. BindCallee now refuses a callee with a rest. (2) Wasted work: `JitScreen` took a rest method's self-call
+    with its arity without the rest (`def again(n, *r) = ... again(n - 1)`), which the emitter refuses, so such a
+    method was wrapped and profiled only to be declined; the screen now refuses it too. The stored-only fault the same
+    review names (ProfiledTypes past the end of storedOnly) is perf/jitrestopt's fix. `Util/jit-rest-matrix.rb` gets
+    the redefinition rows, which print `7` for `[7]` without the fix.
 
 - **perf/lightmread, second round (2026-11-29, measured, not gated) - `$~` itself, guarded on the global: both
   still off (`IR_LIGHT_MATCH_READ=1`)** (gap 16). Asked of the parent: add `$~`, then flip both on only if the two
