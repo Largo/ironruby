@@ -565,6 +565,22 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 
 ## Gaps, worst first
 
+Ranked from the 2026-11-29 micro table (16dd2a9e), IronRuby/CRuby above 1.3; the numbered gaps below keep their notes:
+
+- `s_any1` 1.79 - gap 13 (an iterator called with a small block: Integer#times, Array#each/map/any?)
+- `yield` 1.70 - gap 13 (calling an iterator), 18
+- `s_each1` 1.52 - gap 13 (an iterator called with a small block: Integer#times, Array#each/map/any?)
+- `s_any2` 1.51 - gap 13 (an iterator called with a small block: Integer#times, Array#each/map/any?)
+- `nil?` 1.45 - gap 1 (a call from a hot body; its notes on `nil?` there)
+- `s_each2` 1.41 - gap 13 (an iterator called with a small block: Integer#times, Array#each/map/any?)
+- `veach1` 1.38 - gaps 14 and 18 (a Ruby `each` yielding in a `while`)
+- `s_map1` 1.34 - gap 13 (an iterator called with a small block: Integer#times, Array#each/map/any?)
+- `veach2` 1.33 - gaps 14 and 18 (a Ruby `each` yielding in a `while`)
+- `s_times1` 1.32 - gap 13 (an iterator called with a small block: Integer#times, Array#each/map/any?)
+- `veach4` 1.31 - gaps 14 and 18 (a Ruby `each` yielding in a `while`)
+
+AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
+
 1. **Calls of other methods from hot bodies** (`CallSite.Target` 24-32% of every
    benchmark; `abs` 1.77 and 1.35 in two runs, `ivar_rw` 1.63, `nil?` 1.45, `getter` 1.37,
    `yield` 1.22 and 1.40 on this branch's host; `yield` 1.57, `ivar_rw` 1.55, `abs` 1.51,
