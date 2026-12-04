@@ -48,6 +48,13 @@ namespace IronRuby.Runtime {
         // The CLR frame the walk last went by, and whether the compiled frame record matched with it was in an ensure clause.
         private MethodBase _previousMethod;
         private bool _previousInEnsure;
+        // The CLR frame right above the one the walk is at: the callee that tells a typed body's frame its line (JitFrames).
+        private MethodBase _calleeMethod;
+
+        // The walk has gone by JitResumeInterp.ResumeTyped: the rest of a typed body's call runs in the interpreter, whose frame
+        // the walk has reported, and the frame right below is the typed body's own, of the same call: it is left out.
+        private bool _afterResumeTyped;
+        private static readonly MethodBase/*!*/ ResumeTypedMethod = typeof(Jit.JitResumeInterp).GetMethod(nameof(Jit.JitResumeInterp.ResumeTyped));
         // Frames reported with the source info of the next frame out that has its own: a library
         // method's, and a core method written in Ruby (see IsInternalFile). Innermost first.
         private readonly List<string>/*!*/ _deferredMethodNames = new List<string>();
@@ -713,8 +720,12 @@ namespace IronRuby.Runtime {
                     MethodBase previousMethod = _previousMethod;
                     bool previousInEnsure = _previousInEnsure;
                     _previousMethod = frame.GetMethod();
+                    _calleeMethod = previousMethod;
                     _previousInEnsure = false;
                     if (_isExceptionTrace && previousInEnsure && IsFuncletParent(previousMethod, _previousMethod)) {
+                        continue;
+                    }
+                    if (SkipResumedTypedFrame(_previousMethod)) {
                         continue;
                     }
 
@@ -864,6 +875,25 @@ namespace IronRuby.Runtime {
         private static bool IsFuncletParent(MethodBase funclet, MethodBase method) {
             return funclet != null && method != null && method.Name.StartsWith(RubyMethodPrefix, StringComparison.Ordinal) &&
                 (funclet == method || String.Equals(funclet.Name, method.Name, StringComparison.Ordinal) && funclet.DeclaringType == method.DeclaringType);
+        }
+
+        /// <summary>
+        /// Whether <paramref name="method"/> is the frame of a typed body whose call has resumed in the interpreter: the frame
+        /// right below ResumeTyped, if it is a Ruby method's. Only that one: the frame below it may be the same method's, of the
+        /// call that called this one (a recursion), and is reported - with the handler in a catch block too, whose method an
+        /// exception's trace does not show a second time below it here (Util/resume-matrix.rb, backtraces of recursions). A typed
+        /// body made part of its entry has a frame no backtrace reports.
+        /// </summary>
+        private bool SkipResumedTypedFrame(MethodBase method) {
+            if (method == ResumeTypedMethod) {
+                _afterResumeTyped = true;
+                return true;
+            }
+            if (_afterResumeTyped) {
+                _afterResumeTyped = false;
+                return method != null && method.Name.StartsWith(RubyMethodPrefix, StringComparison.Ordinal);
+            }
+            return false;
         }
 
         private static bool IsRubyMethodFrame(StackFrame/*!*/ frame) {
@@ -1021,6 +1051,13 @@ namespace IronRuby.Runtime {
 
             if (TryParseRubyMethodName(ref methodName, ref fileName, ref line)) {
                 Precompiled.PrecompiledCode.RebaseFrameFile(method, ref fileName);
+                // a typed body compiled on its own, under a call of its that may run Ruby code: the line of that call
+                string jitName;
+                int jitLine;
+                if (Jit.JitFrames.TryGetFrame(method, _calleeMethod, out jitName, out jitLine)) {
+                    line = jitLine;
+                    return true;
+                }
                 if (sourceLine == 0) {
                     RubyMethodDebugInfo debugInfo;
                     int mappedLine = 0;
@@ -1039,6 +1076,19 @@ namespace IronRuby.Runtime {
 
                 return true;
             } else {
+                // An entry a typed body was made part of (JitStub.BuildEntry), under a call of the body's that may run Ruby
+                // code: the body's frame, at the line of that call. Under anything else - the generic body its slow path
+                // calls, the interpreter running the rest of a call that resumed - it is not reported, as any entry.
+                string jitName;
+                int jitLine;
+                if ((method.DeclaringType == null || Jit.JitMethodEmitter.IsEmitted(method.DeclaringType)) &&
+                    Jit.JitFrames.TryGetFrame(method, _calleeMethod, out jitName, out jitLine)) {
+                    methodName = jitName;
+                    fileName = null;
+                    TryParseRubyMethodName(ref methodName, ref fileName, ref line);
+                    line = jitLine;
+                    return true;
+                }
                 FrameAttributes frameAttributes = GetFrameAttributes(method);
                 if (frameAttributes.Hidden) {
                     _isHiddenFrame = true;
@@ -1267,6 +1317,10 @@ namespace IronRuby.Runtime {
             // a lambda System.Linq.Expressions compiled without a name: a wrapper the runtime made (a fiber's body run
             // from compiled code put "0:in 'lambda_method66'" under the fiber's block), never a frame of Ruby code
             if (dynamicMethod && method.Name.StartsWith("lambda_method", StringComparison.Ordinal)) {
+                return false;
+            }
+            // the trampoline a typed body calls a helper through, which tells a backtrace the line of the call (JitFrames)
+            if (dynamicMethod && method.Name.StartsWith(Jit.JitStub.LineTrampolinePrefix, StringComparison.Ordinal)) {
                 return false;
             }
             if (type != null) {

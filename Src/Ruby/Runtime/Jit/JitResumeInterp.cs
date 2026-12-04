@@ -1,6 +1,6 @@
 /* ****************************************************************************
  *
- * IR_JIT_RESUME_INTERP=1: a typed body that gives up after it has done something observable hands the rest of
+ * Resume in the interpreter (on by default, IR_JIT_RESUME_INTERP=0 turns it off): a typed body that gives up after it has done something observable hands the rest of
  * the call to the DLR interpreter running the method's own generic lambda, at the statement it had reached,
  * instead of starting the call again (which is what forces the method JIT's effect rule and its undo log).
  * One program: the generic body both back ends already run. See Build/dlr-patches/0113 for the jump itself.
@@ -37,8 +37,8 @@ namespace IronRuby.Runtime.Jit {
     using Ast = MSA.Expression;
 
     public static class JitResumeInterp {
-        /// <summary>IR_JIT_RESUME_INTERP=1. Settable for IronRuby.Tests, before the code it is for is compiled.</summary>
-        internal static bool Enabled = Environment.GetEnvironmentVariable("IR_JIT_RESUME_INTERP") == "1";
+        /// <summary>On by default; IR_JIT_RESUME_INTERP=0 turns it off. Settable for IronRuby.Tests, before the code it is for is compiled.</summary>
+        internal static bool Enabled = Environment.GetEnvironmentVariable("IR_JIT_RESUME_INTERP") != "0";
 
         /// <summary>IR_JIT_RESUME_VERBOSE=1: each body compiled to resume, and the first resume of each, on stderr.</summary>
         internal static readonly bool Verbose = Environment.GetEnvironmentVariable("IR_JIT_RESUME_VERBOSE") == "1";
@@ -115,14 +115,21 @@ namespace IronRuby.Runtime.Jit {
         /// <summary>
         /// The handler of a typed body that resumes (JitCompiler.WrapInterpResume): the rest of the call from the start of the
         /// statement of point <paramref name="point"/>, with the body's locals (<paramref name="values"/>, boxed, in the order
-        /// of <see cref="JitInterpResumeInfo"/>). Answers the call's value.
+        /// of <see cref="JitInterpResumeInfo"/>; or, after a call made with a scope of the body's locals, <paramref name="made"/>,
+        /// those of that scope: JitSelfCallSite.Invoke). Answers the call's value.
         /// </summary>
-        public static object ResumeTyped(JitInterpResumeInfo/*!*/ info, int point, object self, object[]/*!*/ values) {
+        // (not inlined: a backtrace leaves out the typed body's frame below this one's, RubyStackTraceBuilder.SkipResumedTypedFrame)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static object ResumeTyped(JitInterpResumeInfo/*!*/ info, int point, object self, object[]/*!*/ values, JitCallScope made) {
+            // a `return' that call ran in the scope (eval("return x")) is the method's
+            if (made != null && made.Returned) {
+                return made.ReturnValue;
+            }
             Interlocked.Increment(ref Resumes);
             // the deopt is taken here (its cost is the resume's, below): a later one on this thread times itself
             JitRuntime.ForgetDeoptThrown();
             var target = info.Points[point];
-            if (Verbose && Interlocked.Increment(ref info.Resumes) == 1) {
+            if (Interlocked.Increment(ref info.Resumes) == 1 && Verbose) {
                 Console.Error.WriteLine("[resume] {0}: first resume, at the statement of line {1}", info.Name, target.Statement.Location.Start.Line);
             }
             var locals = new object[info.SlotCount];
@@ -130,6 +137,14 @@ namespace IronRuby.Runtime.Jit {
                 int slot = info.Slots[i];
                 if (slot >= 0) {
                     locals[slot] = values[i];
+                }
+            }
+            // a call the statement before made with a scope of the locals (JitSelfCallSite.Invoke): what it left in them, eval's
+            // writes too, rather than the typed locals it was made from
+            var scope = (made != null) ? made.Scope : null;
+            if (scope != null) {
+                for (int slot = 0; slot < locals.Length; slot++) {
+                    locals[slot] = scope.ResolveLocalVariable(info.SlotNames[slot]);
                 }
             }
             // the parameters as the call passed them (the dispatch writes every local over them anyway); no block: a body
@@ -428,8 +443,11 @@ namespace IronRuby.Runtime.Jit {
         // value index -> the generic body's slot of that local, or -1
         internal int[] Slots;
         internal int SlotCount;
+        // slot -> the name of the generic body's local in it
+        internal string[] SlotNames;
         // parameter -> its value index
         internal int[] Parameters;
+        // how many calls of the body have resumed (read by Util/resume-matrix.rb)
         internal int Resumes;
         // the specialization whose entry runs the body (JitStub): a resume counts as its deopt
         internal object Specialization;
@@ -437,21 +455,36 @@ namespace IronRuby.Runtime.Jit {
 }
 
 namespace IronRuby.Runtime.Jit {
+    using IronRuby.Builtins;
     using IronRuby.Runtime.Calls;
+    using Microsoft.Scripting;
 
     /// <summary>
     /// The call `m(a, ...)' (self implicit) as the generic body makes it, for a typed body's direct call of m made after an
     /// argument's call that may have run Ruby code changed what the body was compiled under (JitCompiler.EmitDirectCall): the
     /// body it bound may not be m's any more. Through a site with a light scope and the declaring scope, as a light frame calls;
-    /// when that asks for the scope, through the full site with the declaring scope (the typed body has no scope of its own,
-    /// and resumes in the interpreter at its next statement).
+    /// when that asks for the scope (a method that reads the caller's locals, such as eval, or a protected one), through the
+    /// full site with a scope made of the typed body's locals, as a light frame makes its own on demand (MakeScope). The body
+    /// resumes in the interpreter at its next statement, with the locals as that scope has them then.
     /// </summary>
     public sealed class JitSelfCallSite {
         private readonly CallSite _light, _full;
         private readonly int _argc;
+        // the generic body's frame: its locals by slot, for the scope a call asks for (MakeScope)
+        private readonly MethodFrameShape/*!*/ _shape;
+        private readonly RubyModule/*!*/ _declaringModule;
+        // the slot of each typed local Invoke is given the value of, or -1
+        private readonly int[]/*!*/ _liveSlots;
+        // `x = m(...)': the slot of x, which the call's value is stored in; -1 for a call whose value is not a local's
+        private readonly int _assignedSlot;
 
-        internal JitSelfCallSite(RubyContext/*!*/ context, string/*!*/ name, int argc) {
+        internal JitSelfCallSite(RubyContext/*!*/ context, string/*!*/ name, int argc, MethodFrameShape/*!*/ shape,
+            RubyModule/*!*/ declaringModule, int[]/*!*/ liveSlots, int assignedSlot) {
             _argc = argc;
+            _shape = shape;
+            _declaringModule = declaringModule;
+            _liveSlots = liveSlots;
+            _assignedSlot = assignedSlot;
             var flags = RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf;
             var full = RubyCallAction.Make(context, name, new RubyCallSignature(argc, flags));
             var light = RubyCallAction.Make(context, name, new RubyCallSignature(argc, flags | RubyCallFlags.HasLightScope));
@@ -488,14 +521,60 @@ namespace IronRuby.Runtime.Jit {
             }
         }
 
-        /// <summary>The call, on the arguments the typed body has evaluated (boxed).</summary>
-        public static object Invoke(JitSelfCallSite/*!*/ site, RubyScope/*!*/ scope, object self, object[]/*!*/ args) {
+        /// <summary>
+        /// The call, on the arguments the typed body has evaluated (boxed), with the declaring scope. If the call asks for the
+        /// scope, with one of the typed locals (<paramref name="live"/>, boxed), which is left in <paramref name="made"/> for
+        /// the resume at the next statement (JitResumeInterp.ResumeTyped), and so is the value of a `return' run in it: the
+        /// method's, which the call answers too, for a call that is the body's value.
+        /// </summary>
+        // (not inlined: the frame above a typed body tells a backtrace the line of its call, JitFrames)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static object Invoke(JitSelfCallSite/*!*/ site, RubyScope/*!*/ scope, object self, object[]/*!*/ args, object[]/*!*/ live,
+            JitCallScope/*!*/ made) {
             RubyOps.RequireSufficientStack();
             object result = site.Call(site._light, scope, self, args);
             if (result == RubyOps.LightScopeRequired) {
-                result = site.Call(site._full, scope, self, args);
+                var rfc = RubyOps.EnterLightMethod(null);
+                var own = site.MakeScope(scope, self, live, rfc);
+                made.Scope = own;
+                try {
+                    result = site.Call(site._full, own, self, args);
+                } catch (MethodUnwinder unwinder) when (RubyOps.IsMethodUnwinderTargetFrame(own, unwinder)) {
+                    made.Returned = true;
+                    return made.ReturnValue = unwinder.ReturnValue;
+                } finally {
+                    RubyOps.LeaveLightMethodFrame(rfc, own);
+                }
+                if (site._assignedSlot >= 0) {
+                    own.ResolveAndSetLocalVariable(site._shape.VariableNames[site._assignedSlot], result);
+                }
             }
             return result;
         }
+
+        // The scope the generic body would have here: its locals with the typed body's values, self, no block (a body that
+        // resumes runs only for calls without one).
+        private RubyMethodScope/*!*/ MakeScope(RubyScope/*!*/ declaringScope, object self, object[]/*!*/ live, RuntimeFlowControl/*!*/ rfc) {
+            var names = _shape.VariableNames;
+            MutableTuple locals = null;
+            if (names.Length > 0) {
+                var values = new object[names.Length];
+                for (int i = 0; i < live.Length; i++) {
+                    if (_liveSlots[i] >= 0) { values[_liveSlots[i]] = live[i]; }
+                }
+                locals = MutableTuple.MakeTuple(RubyOps.MakeObjectTupleType(names.Length), values);
+            }
+            return RubyOps.CreateMethodScopeLazy(_shape, declaringScope, _declaringModule, locals, self, null, null, rfc, null);
+        }
+    }
+
+    /// <summary>
+    /// What a typed body's call through its site made with a scope of the body's locals leaves for the resume at the next
+    /// statement (JitSelfCallSite.Invoke, JitResumeInterp.ResumeTyped): the scope, and the value of a `return' run in it.
+    /// </summary>
+    public sealed class JitCallScope {
+        internal RubyScope Scope;
+        internal bool Returned;
+        internal object ReturnValue;
     }
 }

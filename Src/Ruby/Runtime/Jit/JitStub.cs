@@ -323,6 +323,8 @@ namespace IronRuby.Runtime.Jit {
             // -X:JITCalls: the body as a delegate, for a caller to call (BindCallee). Made when the method
             // calls itself, or when the first caller asks.
             internal Delegate Typed;
+            // Trampolines to Typed by line, for the callers that call it from more than one line (LineTrampoline).
+            internal Dictionary<int, Delegate> LineTrampolines;
 
             // IR_JIT_RESUME_INTERP: the specializations of the callers that call this one's body directly, when it resumes
             // its own deopts (JitCode.InterpResumes): such a deopt never reaches their entries, so this one's retirement is
@@ -1059,9 +1061,13 @@ namespace IronRuby.Runtime.Jit {
                 }
             }
             spec.Entry = CompileEntry(BuildEntry(code, callee, version, needsClassGuard ? _receiverClass : null, spec));
+            // a body made part of its entry has its frame there (JitFrames)
+            bool embedded = EmbedsBody(code, callee);
+            if (embedded) { JitFrames.Register(spec.Entry, code); }
             if (_keywords != null && !needsClassGuard && _positional <= JitKeywordCall.MaxPositional &&
                 _keywords.Count <= JitKeywordCall.MaxKeywords && !_keywords.HasRest) {
                 spec.Direct = BuildDirectEntry(code, callee, version, spec).Compile();
+                if (embedded) { JitFrames.Register(spec.Direct, code); }
             }
 
             lock (_sync) {
@@ -1189,8 +1195,42 @@ namespace IronRuby.Runtime.Jit {
             var emitter = JitMethodEmitter.For(_context);
             Delegate typed = (emitter != null) ? emitter.EmitTyped(code) : null;
             if (typed == null) { typed = code.Lambda.Compile(); }
+            JitFrames.Register(typed, code);
+            // the self-calls on lines past the first go through trampolines, so that a backtrace can tell them apart (JitFrames)
+            if (code.ExtraSelfCells != null) {
+                foreach (var cell in code.ExtraSelfCells) {
+                    if (cell.Value.Value == null) { cell.Value.Value = JitCompiler.LineTrampoline(typed, cell.Key); }
+                }
+            }
             code.SelfCell.Value = typed;
             return typed;
+        }
+
+        /// <summary>
+        /// Whether an entry that calls <paramref name="callee"/> for <paramref name="code"/> runs the body in its own frame: the
+        /// body's lambda, or the wrapping of a typed body that resumes (JitCode.EntryLambda), which the entry runs instead of
+        /// the typed delegate. That frame is the method's outermost activation in a backtrace (JitFrames).
+        /// </summary>
+        private static bool EmbedsBody(JitCode/*!*/ code, MSA.Expression/*!*/ callee) {
+            return callee is MSA.LambdaExpression || code.EntryLambda != null;
+        }
+
+        /// <summary>The name of a trampoline a typed body calls a helper through (JitCompiler.HelperCall); no backtrace shows it.</summary>
+        internal const string LineTrampolinePrefix = "jitline$";
+
+        /// <summary>
+        /// The trampoline a caller that calls the typed body of <paramref name="spec"/> (<paramref name="typed"/>) from several
+        /// lines calls on <paramref name="line"/>, past the first (JitCompiler.CalleeFor), shared by every such caller.
+        /// </summary>
+        internal Delegate/*!*/ LineTrampoline(Specialization/*!*/ spec, Delegate/*!*/ typed, int line) {
+            lock (spec) {
+                if (spec.LineTrampolines == null) { spec.LineTrampolines = new Dictionary<int, Delegate>(); }
+                Delegate trampoline;
+                if (!spec.LineTrampolines.TryGetValue(line, out trampoline)) {
+                    spec.LineTrampolines.Add(line, trampoline = JitCompiler.LineTrampoline(typed, line));
+                }
+                return trampoline;
+            }
         }
 
         private Delegate/*!*/ CompileEntry(MSA.LambdaExpression/*!*/ entry) {
@@ -1330,6 +1370,11 @@ namespace IronRuby.Runtime.Jit {
             spec.ConstantVersion = constantVersion;
             FoldedBy(spec, codes);
             spec.Entry = CompileEntry(BuildPerCountEntry(codes, callees, version, pinned ? _receiverClass : null, spec));
+            var inEntry = new JitCode[codes.Length];
+            for (int k = 0; k < codes.Length; k++) {
+                if (EmbedsBody(codes[k], callees[k])) { inEntry[k] = codes[k]; }
+            }
+            JitFrames.Register(spec.Entry, inEntry);
 
             lock (_sync) {
                 // as in TrySpecialize
