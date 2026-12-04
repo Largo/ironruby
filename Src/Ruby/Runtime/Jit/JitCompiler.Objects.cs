@@ -1821,20 +1821,37 @@ namespace IronRuby.Runtime.Jit {
             internal Dictionary<string, RExpr>/*!*/ Sources() {
                 foreach (var name in _many) {
                     RExpr first;
-                    if (_sources.TryGetValue(name, out first)) { _first[name] = first; _sources.Remove(name); }
+                    if (_sources.TryGetValue(name, out first)) {
+                        RExpr next;
+                        _first[name] = (IsNil(first) && _afterNil.TryGetValue(name, out next)) ? next : first;
+                        _sources.Remove(name);
+                    }
                 }
                 return _sources;
             }
 
+            private static bool IsNil(RExpr/*!*/ e) {
+                var literal = e as Literal;
+                return literal != null && literal.GetType() == typeof(Literal) && literal.Value == null;
+            }
+
             // the right side of the first plain `x = v' of each local assigned more than once, if the first
-            // assignment is one (after Sources)
+            // assignment is one, or of the second if the first is `x = nil' (after Sources)
             internal Dictionary<string, RExpr>/*!*/ FirstSources() {
                 return _first;
             }
 
+            // the right side of the second plain `x = v' of a local whose first is `x = nil' (`y = nil' before a loop that
+            // assigns `y = x': CD's tree_insert), for FirstSources
+            private readonly Dictionary<string, RExpr>/*!*/ _afterNil = new Dictionary<string, RExpr>();
+
             public override bool Enter(SimpleAssignmentExpression/*!*/ node) {
                 var target = node.Left as LocalVariable;
                 if (target != null) {
+                    RExpr first;
+                    if (node.Operation == null && _sources.TryGetValue(target.Name, out first) && IsNil(first) && !_afterNil.ContainsKey(target.Name)) {
+                        _afterNil[target.Name] = node.Right;
+                    }
                     if (node.Operation != null || _sources.ContainsKey(target.Name)) {
                         _many.Add(target.Name);
                     } else {
