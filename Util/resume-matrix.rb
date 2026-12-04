@@ -1339,8 +1339,9 @@ end
 end
 
 # A direct call through its site after its argument's call redefined it as a method that reads the caller's scope: eval and
-# instance_eval of a String see the typed body's locals and the parameters, a local eval writes is the next statement's, and
-# `y = m(...)' and the body's value are the call's (JitSelfCallSite.MakeScope)
+# instance_eval of a String see the typed body's locals and the parameters, a local eval writes is the next statement's,
+# `y = m(...)' and the body's value are the call's, and a `return' in the String returns from the method
+# (JitSelfCallSite.MakeScope)
 class BtEvalHook < BtAcc
   def initialize(k, target); @k = k; @target = target; end
   def v=(x); @k.send(:alias_method, :capture, @target); end
@@ -1351,6 +1352,8 @@ BT_EVAL_CASES = [
   [:instance_eval, :dropped, '$bt_eval = [x, d, self.class.name]'],
   [:eval, :assigned, 'binding.local_variable_get(:x) * 10'],
   [:eval, :returned, 'x + d'],
+  [:eval, :dropped, 'return [:from_eval, x]'],
+  [:eval, :returned, 'return [:from_eval, x]'],
 ]
 BT_EVAL_CASES.each_index do |i|
   eval <<~RUBY, binding, __FILE__, __LINE__ + 1
@@ -1391,8 +1394,8 @@ BT_EVAL_CASES.each_with_index do |(target, m, code), i|
   WARM.times { |q| o.send(m, q % 50) }
   o.peer = BtEvalHook.new(k, target)
   $bt_eval = nil
-  # (the body's value: its entry goes stale in the call, and nothing comes after it to resume)
-  resumed = (m == :returned) ? [[k, :change]] : [[k, :change], [k, m]]
+  # (the body's value, or a return: its entry goes stale in the call, and nothing comes after it to resume)
+  resumed = (m == :returned || code.start_with?('return')) ? [[k, :change]] : [[k, :change], [k, m]]
   r = begin
     jit_check([:fallback_eval, target, m], resumed: resumed) { o.send(m, 100) }
   rescue NameError => e

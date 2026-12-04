@@ -25,7 +25,6 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using IronRuby.Compiler.Ast;
 
 namespace IronRuby.Runtime.Jit {
@@ -195,7 +194,7 @@ namespace IronRuby.Runtime.Jit {
             var end = Ast.Label("#end");
 
             MSA.Expression resumed = Ast.Call(typeof(JitResumeInterp).GetMethod("ResumeTyped"), Ast.Constant(info), _stmtVar, _self,
-                Ast.NewArrayInit(typeof(object), values), (MSA.Expression)_madeScope ?? Ast.Constant(null, typeof(StrongBox<RubyScope>)));
+                Ast.NewArrayInit(typeof(object), values), (MSA.Expression)_madeScope ?? Ast.Constant(null, typeof(JitCallScope)));
             var fit = JitResumeInterp.FitMethod(resultType);
             var resume = (fit != null) ? Ast.Call(fit, resumed) : (MSA.Expression)Ast.Convert(resumed, resultType);
 
@@ -530,9 +529,9 @@ namespace IronRuby.Runtime.Jit {
             var site = new JitSelfCallSite(_context, node.MethodName, argc,
                 new MethodFrameShape(slotNames, _ast.Parameters.Mandatory.Length << 2, _ast.Name), _constantScope.GetMethodDefinitionOwner(),
                 liveSlots, (assigned != null) ? Array.IndexOf(slotNames, assigned) : -1);
-            if (_madeScope == null) { _madeScope = Ast.Variable(typeof(StrongBox<RubyScope>), "#madeScope"); }
+            if (_madeScope == null) { _madeScope = Ast.Variable(typeof(JitCallScope), "#madeScope"); }
             MSA.Expression generic = Ast.Block(
-                Ast.Assign(_madeScope, Ast.New(typeof(StrongBox<RubyScope>))),
+                Ast.Assign(_madeScope, Ast.New(typeof(JitCallScope))),
                 HelperCall(node, typeof(JitSelfCallSite).GetMethod("Invoke"), Ast.Constant(site), Ast.Constant(_constantScope, typeof(RubyScope)), _self,
                     Ast.NewArrayInit(typeof(object), boxed), Ast.NewArrayInit(typeof(object), liveValues), _madeScope)
             );
