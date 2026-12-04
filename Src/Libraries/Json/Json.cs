@@ -17,8 +17,10 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Buffers;
 using System.Numerics;
 using System.Text;
+using System.Text.Unicode;
 using IronRuby.Builtins;
 using IronRuby.Runtime;
 using Microsoft.Scripting.Runtime;
@@ -36,6 +38,16 @@ namespace IronRuby.StandardLibrary.Json {
 
         [RubyClass("ParserError", Extends = typeof(JsonParserError), Inherits = typeof(JsonError))]
         public static class JsonParserErrorOps {
+            // json/common.rb: attr_reader :line, :column - nil on an error the parser did not raise
+            [RubyMethod("line")]
+            public static object GetLine(JsonParserError/*!*/ self) {
+                return self.Line.HasValue ? ScriptingRuntimeHelpers.Int32ToObject(self.Line.Value) : null;
+            }
+
+            [RubyMethod("column")]
+            public static object GetColumn(JsonParserError/*!*/ self) {
+                return self.Column.HasValue ? ScriptingRuntimeHelpers.Int32ToObject(self.Column.Value) : null;
+            }
         }
 
         // json/common.rb: what a max_nesting that is exceeded raises, from the generator as from the parser
@@ -475,11 +487,11 @@ namespace IronRuby.StandardLibrary.Json {
 
         [RubyMethod("parse", RubyMethodAttributes.PublicSingleton)]
         [RubyMethod("load", RubyMethodAttributes.PublicSingleton)]
-        public static object Parse(DecimalHookStorage/*!*/ decimalHook, object self, [DefaultProtocol, NotNull]MutableString/*!*/ source,
-            [DefaultParameterValue(null)]Hash options) {
+        public static object Parse(DecimalHookStorage/*!*/ decimalHook, BinaryOpStorage/*!*/ encodeStorage, object self,
+            [DefaultProtocol, NotNull]MutableString/*!*/ source, [DefaultParameterValue(null)]Hash options) {
 
             var context = decimalHook.Context;
-            var parser = new JsonParser(SourceText(source), context);
+            var parser = new JsonParser(SourceBytes(encodeStorage, source), context);
             parser.SymbolizeNames = TruthyOption(context, options, "symbolize_names");
             parser.AllowControlCharacters = TruthyOption(context, options, "allow_control_characters");
             parser.AllowNan = TruthyOption(context, options, "allow_nan");
@@ -498,24 +510,24 @@ namespace IronRuby.StandardLibrary.Json {
                 parser.DecimalClass = text => site.Target(site, self, decimalClass, MutableString.CreateAscii(text));
             }
 
-            object result = parser.ParseValue(0);
-            parser.SkipWhitespace();
-            if (!parser.AtEnd) {
-                throw new JsonParserError("unexpected token at '" + parser.Rest + "'");
-            }
-            return result;
+            return parser.Parse();
         }
 
         /// <summary>
-        /// The characters of a document. A BINARY String is read as UTF-8, as the json gem reads it:
-        /// that is what Net::HTTP hands over for a response body, and its bytes used to be taken for
-        /// Latin-1, so "Zürich" came out of a parsed API response as "ZÃ¼rich".
+        /// The document as the parser reads it, UTF-8 bytes: the json gem's convert_encoding. A UTF-8
+        /// String is read as it is, valid or not. So is a BINARY one - that is what Net::HTTP hands
+        /// over for a response body, and its bytes used to be taken for Latin-1, so "Zürich" came out
+        /// of a parsed API response as "ZÃ¼rich". A String in any other encoding is converted with
+        /// String#encode, which raises for bytes its encoding does not have: "\xFF" tagged US-ASCII
+        /// is an Encoding::InvalidByteSequenceError, where it used to be parsed.
         /// </summary>
-        private static string/*!*/ SourceText(MutableString/*!*/ source) {
-            if (source.Encoding == RubyEncoding.Binary && !source.IsAscii()) {
-                return MutableString.CreateBinary(source.ToByteArray(), RubyEncoding.UTF8).ConvertToString();
+        private static byte[]/*!*/ SourceBytes(BinaryOpStorage/*!*/ encodeStorage, MutableString/*!*/ source) {
+            var encoding = source.Encoding;
+            if (encoding != RubyEncoding.UTF8 && encoding != RubyEncoding.Binary) {
+                var site = encodeStorage.GetCallSite("encode");
+                source = (MutableString)site.Target(site, source, RubyEncoding.UTF8);
             }
-            return source.ConvertToString();
+            return source.ToByteArray();
         }
 
         /// <summary>The call site of JSON.__ir_decimal__(decimal_class, text), in json.rb.</summary>
@@ -553,6 +565,15 @@ namespace IronRuby.StandardLibrary.Json {
     public class JsonParserError : JsonError {
         public JsonParserError(string message) : base(message) { }
         public JsonParserError() : this("parser error") { }
+
+        /// <summary>Where in the document the parser stopped: JSON::ParserError#line and #column.</summary>
+        internal JsonParserError(string message, int line, int column) : base(message) {
+            Line = line;
+            Column = column;
+        }
+
+        internal int? Line { get; private set; }
+        internal int? Column { get; private set; }
     }
 
     public class JsonNestingError : JsonParserError {
@@ -568,13 +589,34 @@ namespace IronRuby.StandardLibrary.Json {
     #endregion
 
     /// <summary>
-    /// A straightforward recursive-descent JSON reader. Produces IronRuby values
-    /// directly (Hash, RubyArray, MutableString, int/BigInteger, double, bool, null).
+    /// The json gem's parser (ext/json/ext/parser/parser.c of json 2.18.3, the one CRuby 4.0 ships), ported
+    /// function by function: it reads the document's UTF-8 bytes and produces IronRuby values directly
+    /// (Hash, RubyArray, MutableString, int/long/BigInteger, double, bool, null). What it takes, what
+    /// it rejects and the message, line and column of each JSON::ParserError are the gem's, down to its
+    /// oddities - positions are counted in bytes and from the gem's own cursor, and the fragment an
+    /// error quotes loses a multibyte character at its end. They were this parser's own: it read
+    /// "01", "1.", ".5" and "+1" as numbers and a lone "\uD800" as a character, and said
+    /// "unexpected token at 'x'" where the gem says "unexpected character: 'x' at line 1 column 2".
     /// </summary>
     internal sealed class JsonParser {
-        private readonly string/*!*/ _source;
+        private readonly byte[]/*!*/ _source;
+        private readonly int _end;
         private readonly RubyContext/*!*/ _context;
-        private int _position;
+        private int _cursor;
+        private int _currentNesting;
+
+        // string_scan_table: what ends a run of plain string content - the quote, a backslash, a control character
+        private static readonly SearchValues<byte> StringStops = SearchValues.Create(StringStopBytes());
+
+        private static byte[]/*!*/ StringStopBytes() {
+            var stops = new byte[34];
+            for (int i = 0; i < 32; i++) {
+                stops[i] = (byte)i;
+            }
+            stops[32] = (byte)'"';
+            stops[33] = (byte)'\\';
+            return stops;
+        }
 
         /// <summary>
         /// JSON.parse(source, symbolize_names: true) answers Symbol keys.
@@ -623,277 +665,670 @@ namespace IronRuby.StandardLibrary.Json {
             return key;
         }
 
-        internal JsonParser(string/*!*/ source, RubyContext/*!*/ context) {
+        /// <param name="source">The document as UTF-8 bytes, valid or not.</param>
+        internal JsonParser(byte[]/*!*/ source, RubyContext/*!*/ context) {
             _source = source;
+            _end = source.Length;
             _context = context;
         }
 
-        internal bool AtEnd {
-            get { return _position >= _source.Length; }
+        /// <summary>cParser_parse: one value, then nothing but whitespace and comments.</summary>
+        internal object Parse() {
+            object result = ParseAny();
+            EatWhitespace();
+            if (_cursor < _end) {
+                throw Error("unexpected token at end of stream %s");
+            }
+            return result;
         }
 
-        internal string Rest {
-            get { return _position < _source.Length ? _source.Substring(_position, Math.Min(10, _source.Length - _position)) : ""; }
+        #region cursor, errors
+
+        // peek: the byte at the cursor, 0 at the end - so a NUL in the document reads as its end
+        private byte Peek() {
+            return _cursor < _end ? _source[_cursor] : (byte)0;
         }
 
-        internal void SkipWhitespace() {
-            while (_position < _source.Length) {
-                char c = _source[_position];
-                if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-                    _position++;
-                } else if (c == '/' && _position + 1 < _source.Length && _source[_position + 1] == '/') {
-                    while (_position < _source.Length && _source[_position] != '\n') _position++;
-                } else if (c == '/' && _position + 1 < _source.Length && _source[_position + 1] == '*') {
-                    _position += 2;
-                    while (_position + 1 < _source.Length &&
-                           !(_source[_position] == '*' && _source[_position + 1] == '/')) {
-                        _position++;
+        // What the C reads at an address: past the last byte is the String's terminating NUL.
+        private byte ByteAt(int index) {
+            return index < _end ? _source[index] : (byte)0;
+        }
+
+        private bool Matches(int at, string/*!*/ word) {
+            if (_end - at < word.Length) {
+                return false;
+            }
+            for (int i = 0; i < word.Length; i++) {
+                if (_source[at + i] != word[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// cursor_position. The column is the count of bytes from the cursor back to the line's start,
+        /// the cursor's own included (0 when the cursor is on a newline); the line is the count of
+        /// newlines up to the cursor, and 1 on the first two lines alike - json 2.18 does not count
+        /// the newline that ends its walk back.
+        /// </summary>
+        private void CursorPosition(out int line, out int column) {
+            int cursor = _cursor;
+            column = 0;
+            line = 1;
+
+            while (cursor >= 0) {
+                if (ByteAt(cursor--) == '\n') {
+                    break;
+                }
+                column++;
+            }
+
+            while (cursor >= 0) {
+                if (ByteAt(cursor--) == '\n') {
+                    line++;
+                }
+            }
+        }
+
+        /// <summary>
+        /// raise_parse_error: <paramref name="format"/> with its %s, if it has one, replaced by what is
+        /// at the cursor, then " at line L column C".
+        /// </summary>
+        private Exception/*!*/ Error(string/*!*/ format) {
+            int line, column;
+            CursorPosition(out line, out column);
+
+            string message = format;
+            int at = format.IndexOf("%s", StringComparison.Ordinal);
+            if (at >= 0) {
+                message = format.Substring(0, at) + Fragment() + format.Substring(at + 2);
+            }
+            return new JsonParserError(
+                message + " at line " + line.ToString(CultureInfo.InvariantCulture) + " column " + column.ToString(CultureInfo.InvariantCulture),
+                line, column
+            );
+        }
+
+        // raise_parse_error_at
+        private Exception/*!*/ ErrorAt(string/*!*/ format, int at) {
+            _cursor = at;
+            return Error(format);
+        }
+
+        private const int ErrorFragmentLength = 32;
+
+        /// <summary>
+        /// What an error message quotes: up to 32 bytes from the cursor, to the first whitespace or NUL,
+        /// in quotes; EOF at the end of the document. The gem drops a multibyte character from the end
+        /// of the quoted bytes, whole or cut ('ü' is quoted as ''), and when the cursor is on
+        /// whitespace it prints the rest of the document unquoted.
+        /// </summary>
+        private string/*!*/ Fragment() {
+            if (_cursor >= _end) {
+                return "EOF";
+            }
+
+            int length = 0;
+            while (length < ErrorFragmentLength) {
+                byte ch = ByteAt(_cursor + length);
+                if (ch == 0 || ch == '\n' || ch == ' ' || ch == '\t' || ch == '\r') {
+                    break;
+                }
+                length++;
+            }
+
+            if (length == 0) {
+                int nul = Array.IndexOf(_source, (byte)0, _cursor, _end - _cursor);
+                return Text(_cursor, (nul < 0 ? _end : nul) - _cursor);
+            }
+
+            while (length > 0 && _source[_cursor + length - 1] >= 0x80 && _source[_cursor + length - 1] < 0xC0) { // continuation byte
+                length--;
+            }
+            if (length > 0 && _source[_cursor + length - 1] >= 0xC0) { // multibyte character start
+                length--;
+            }
+            return "'" + Text(_cursor, length) + "'";
+        }
+
+        // bytes of the document as message text; bytes that are not UTF-8 go the way MutableString takes them
+        private string/*!*/ Text(int start, int length) {
+            var span = new ReadOnlySpan<byte>(_source, start, length);
+            if (Utf8.IsValid(span)) {
+                return Encoding.UTF8.GetString(span);
+            }
+            return MutableString.CreateBinary(length, RubyEncoding.UTF8).Append(_source, start, length).ConvertToString();
+        }
+
+        #endregion
+
+        #region whitespace, comments
+
+        // json_eat_comments
+        private void EatComments() {
+            int start = _cursor;
+            _cursor++;
+
+            switch (Peek()) {
+                case (byte)'/': {
+                        int newline = Array.IndexOf(_source, (byte)'\n', _cursor, _end - _cursor);
+                        _cursor = newline < 0 ? _end : newline + 1;
+                        break;
                     }
-                    _position = Math.Min(_position + 2, _source.Length);
-                } else {
-                    break;
-                }
-            }
-        }
-
-        private void EnterLevel(int depth) {
-            if (MaxNesting > 0 && depth + 1 > MaxNesting) {
-                throw new JsonNestingError(String.Format("nesting of {0} is too deep", depth + 1));
-            }
-        }
-
-        internal object ParseValue(int depth) {
-            SkipWhitespace();
-            if (AtEnd) {
-                throw new JsonParserError("unexpected end of input");
-            }
-
-            char c = _source[_position];
-            switch (c) {
-                case '{': return ParseObject(depth);
-                case '[': return ParseArray(depth);
-                case '"': return MutableString.Create(ParseString(), RubyEncoding.UTF8);
-                case 't': Expect("true"); return ScriptingRuntimeHelpers.True;
-                case 'f': Expect("false"); return ScriptingRuntimeHelpers.False;
-                case 'n': Expect("null"); return null;
-                case 'N':
-                    if (AllowNan) { Expect("NaN"); return Double.NaN; }
-                    break;
-                case 'I':
-                    if (AllowNan) { Expect("Infinity"); return Double.PositiveInfinity; }
-                    break;
-                case '-':
-                    if (AllowNan && String.CompareOrdinal(_source, _position, "-Infinity", 0, 9) == 0) {
-                        _position += 9;
-                        return Double.NegativeInfinity;
-                    }
-                    break;
-            }
-            if (c == 'N' || c == 'I') {
-                throw new JsonParserError("unexpected token at '" + Rest + "'");
-            }
-            return ParseNumber();
-        }
-
-        private void Expect(string/*!*/ word) {
-            if (_position + word.Length > _source.Length || String.CompareOrdinal(_source, _position, word, 0, word.Length) != 0) {
-                throw new JsonParserError("unexpected token at '" + Rest + "'");
-            }
-            _position += word.Length;
-        }
-
-        private object ParseObject(int depth) {
-            _position++; // '{'
-            var hash = new Hash(_context);
-            SkipWhitespace();
-            if (!AtEnd && _source[_position] == '}') {
-                _position++;
-                return hash;
-            }
-
-            while (true) {
-                SkipWhitespace();
-                if (AllowTrailingComma && hash.Count > 0 && !AtEnd && _source[_position] == '}') {
-                    _position++;
-                    return hash;
-                }
-                if (AtEnd || _source[_position] != '"') {
-                    throw new JsonParserError("expected object key at '" + Rest + "'");
-                }
-                if (hash.Count == 0) {
-                    EnterLevel(depth);
-                }
-                string name = ParseString();
-                object key = SymbolizeNames ? (object)_context.CreateSymbol(name, RubyEncoding.UTF8) : KeyString(name);
-                SkipWhitespace();
-                if (AtEnd || _source[_position] != ':') {
-                    throw new JsonParserError("expected ':' at '" + Rest + "'");
-                }
-                _position++;
-                hash[key] = ParseValue(depth + 1);
-
-                SkipWhitespace();
-                if (AtEnd) {
-                    throw new JsonParserError("unexpected end of input");
-                }
-                if (_source[_position] == ',') {
-                    _position++;
-                    continue;
-                }
-                if (_source[_position] == '}') {
-                    _position++;
-                    return hash;
-                }
-                throw new JsonParserError("expected ',' or '}' at '" + Rest + "'");
-            }
-        }
-
-        private object ParseArray(int depth) {
-            _position++; // '['
-            var array = new RubyArray();
-            SkipWhitespace();
-            if (!AtEnd && _source[_position] == ']') {
-                _position++;
-                return array;
-            }
-            EnterLevel(depth);
-
-            while (true) {
-                if (AllowTrailingComma && array.Count > 0) {
-                    SkipWhitespace();
-                    if (!AtEnd && _source[_position] == ']') {
-                        _position++;
-                        return array;
-                    }
-                }
-                array.Add(ParseValue(depth + 1));
-                SkipWhitespace();
-                if (AtEnd) {
-                    throw new JsonParserError("unexpected end of input");
-                }
-                if (_source[_position] == ',') {
-                    _position++;
-                    continue;
-                }
-                if (_source[_position] == ']') {
-                    _position++;
-                    return array;
-                }
-                throw new JsonParserError("expected ',' or ']' at '" + Rest + "'");
-            }
-        }
-
-        private string/*!*/ ParseString() {
-            _position++; // opening quote
-
-            // most strings have no escape and no control character: take them as they are
-            int start = _position;
-            for (int i = start; i < _source.Length; i++) {
-                char ch = _source[i];
-                if (ch == '"') {
-                    _position = i + 1;
-                    return _source.Substring(start, i - start);
-                }
-                if (ch == '\\' || ch < ' ') {
-                    break;
-                }
-            }
-
-            var builder = new StringBuilder();
-            while (true) {
-                if (AtEnd) {
-                    throw new JsonParserError("unterminated string");
-                }
-                char c = _source[_position++];
-                if (c == '"') {
-                    return builder.ToString();
-                }
-                if (c != '\\') {
-                    // RFC 8259: U+0000 through U+001F must be escaped inside a string. The json gem
-                    // rejects them unless asked not to (2.18.0's allow_control_characters).
-                    if (c < ' ' && !AllowControlCharacters) {
-                        _position--;
-                        throw new JsonParserError("invalid ASCII control character in string: '" + Rest + "'");
-                    }
-                    builder.Append(c);
-                    continue;
-                }
-
-                if (AtEnd) {
-                    throw new JsonParserError("unterminated escape");
-                }
-                char escape = _source[_position++];
-                switch (escape) {
-                    case '"': builder.Append('"'); break;
-                    case '\\': builder.Append('\\'); break;
-                    case '/': builder.Append('/'); break;
-                    case 'n': builder.Append('\n'); break;
-                    case 'r': builder.Append('\r'); break;
-                    case 't': builder.Append('\t'); break;
-                    case 'b': builder.Append('\b'); break;
-                    case 'f': builder.Append('\f'); break;
-                    case 'u':
-                        if (_position + 4 > _source.Length) {
-                            throw new JsonParserError("invalid \\u escape");
+                case (byte)'*': {
+                        _cursor++;
+                        while (true) {
+                            int next = Array.IndexOf(_source, (byte)'*', _cursor, _end - _cursor);
+                            if (next < 0) {
+                                throw ErrorAt("unterminated comment, expected closing '*/'", start);
+                            }
+                            _cursor = next + 1;
+                            if (Peek() == '/') {
+                                _cursor++;
+                                break;
+                            }
                         }
-                        builder.Append((char)Int32.Parse(_source.Substring(_position, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture));
-                        _position += 4;
+                        break;
+                    }
+                default:
+                    throw ErrorAt("unexpected token %s", start);
+            }
+        }
+
+        // json_eat_whitespace
+        private void EatWhitespace() {
+            while (true) {
+                switch (Peek()) {
+                    case (byte)' ':
+                    case (byte)'\n':
+                    case (byte)'\t':
+                    case (byte)'\r':
+                        _cursor++;
+                        break;
+                    case (byte)'/':
+                        EatComments();
                         break;
                     default:
-                        throw new JsonParserError("invalid escape '\\" + escape + "'");
+                        return;
                 }
             }
         }
 
-        private object ParseNumber() {
-            int start = _position;
-            if (!AtEnd && (_source[_position] == '-' || _source[_position] == '+')) {
-                _position++;
+        #endregion
+
+        #region strings
+
+        // string_scan: to the next quote, backslash or control character; false at the end of the document
+        private bool StringScan() {
+            if (_cursor >= _end) {
+                return false;
             }
-            bool isFloat = false;
-            while (!AtEnd) {
-                char c = _source[_position];
-                if (c >= '0' && c <= '9') {
-                    _position++;
-                } else if (c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-') {
-                    isFloat = true;
-                    _position++;
-                } else {
+            int stop = new ReadOnlySpan<byte>(_source, _cursor, _end - _cursor).IndexOfAny(StringStops);
+            if (stop < 0) {
+                _cursor = _end;
+                return false;
+            }
+            _cursor += stop;
+            return true;
+        }
+
+        /// <summary>
+        /// json_parse_string and json_parse_escaped_string: the content of the string at the cursor,
+        /// as a range of the document when it has no escape and of a buffer of its own when it has.
+        /// </summary>
+        private void ParseString(out byte[]/*!*/ bytes, out int start, out int length) {
+            _cursor++;
+            int stringStart = _cursor;
+
+            if (!StringScan()) {
+                throw Error("unexpected end of input, expected closing \"");
+            }
+
+            if (_source[_cursor] == '"') {
+                bytes = _source;
+                start = stringStart;
+                length = _cursor - stringStart;
+                _cursor++;
+                return;
+            }
+
+            do {
+                switch (_source[_cursor]) {
+                    case (byte)'"':
+                        bytes = Unescape(stringStart, _cursor, out length);
+                        start = 0;
+                        _cursor++;
+                        return;
+                    case (byte)'\\':
+                        _cursor++;
+                        break;
+                    default:
+                        if (!AllowControlCharacters) {
+                            throw Error("invalid ASCII control character in string: %s");
+                        }
+                        break;
+                }
+                _cursor++;
+            } while (StringScan());
+
+            throw Error("unexpected end of input, expected closing \"");
+        }
+
+        private static int HexDigit(byte b) {
+            if (b >= '0' && b <= '9') return b - '0';
+            if (b >= 'a' && b <= 'f') return b - 'a' + 10;
+            if (b >= 'A' && b <= 'F') return b - 'A' + 10;
+            return -1;
+        }
+
+        // unescape_unicode: the four hex digits at p, which the string must have before it ends
+        private uint UnescapeUnicode(int p, int stringEnd) {
+            if (p > stringEnd - 4) {
+                throw ErrorAt("incomplete unicode character escape sequence at %s", p - 2);
+            }
+            uint result = 0;
+            for (int i = 0; i < 4; i++) {
+                int digit = HexDigit(_source[p + i]);
+                if (digit < 0) {
+                    throw ErrorAt("incomplete unicode character escape sequence at %s", p - 2);
+                }
+                result = (result << 4) | (uint)digit;
+            }
+            return result;
+        }
+
+        // convert_UTF32_to_UTF8; half a surrogate pair is written as the three bytes its number makes
+        private static int WriteUtf8(byte[]/*!*/ buffer, int at, uint ch) {
+            if (ch <= 0x7F) {
+                buffer[at] = (byte)ch;
+                return 1;
+            } else if (ch <= 0x07FF) {
+                buffer[at] = (byte)((ch >> 6) | 0xC0);
+                buffer[at + 1] = (byte)((ch & 0x3F) | 0x80);
+                return 2;
+            } else if (ch <= 0xFFFF) {
+                buffer[at] = (byte)((ch >> 12) | 0xE0);
+                buffer[at + 1] = (byte)(((ch >> 6) & 0x3F) | 0x80);
+                buffer[at + 2] = (byte)((ch & 0x3F) | 0x80);
+                return 3;
+            } else {
+                buffer[at] = (byte)((ch >> 18) | 0xF0);
+                buffer[at + 1] = (byte)(((ch >> 12) & 0x3F) | 0x80);
+                buffer[at + 2] = (byte)(((ch >> 6) & 0x3F) | 0x80);
+                buffer[at + 3] = (byte)((ch & 0x3F) | 0x80);
+                return 4;
+            }
+        }
+
+        /// <summary>
+        /// json_string_unescape: the content between <paramref name="str"/> and <paramref name="stringEnd"/>
+        /// with its escapes resolved. An error is reported where the gem reports it: at the backslash,
+        /// but for a surrogate pair that is not one, at the start of the text since the previous escape.
+        /// </summary>
+        private byte[]/*!*/ Unescape(int str, int stringEnd, out int length) {
+            var buffer = new byte[stringEnd - str];
+            int n = 0;
+            int p = str, pe = str;
+
+            while (pe < stringEnd) {
+                int backslash = Array.IndexOf(_source, (byte)'\\', pe, stringEnd - pe);
+                if (backslash < 0) {
                     break;
                 }
+                pe = backslash;
+                if (pe > p) {
+                    Buffer.BlockCopy(_source, p, buffer, n, pe - p);
+                    n += pe - p;
+                }
+
+                byte escaped = _source[++pe];
+                switch (escaped) {
+                    case (byte)'"':
+                    case (byte)'/':
+                        p = pe; // nothing to unescape, just skip the backslash
+                        break;
+                    case (byte)'\\': buffer[n++] = (byte)'\\'; p = ++pe; break;
+                    case (byte)'n': buffer[n++] = (byte)'\n'; p = ++pe; break;
+                    case (byte)'r': buffer[n++] = (byte)'\r'; p = ++pe; break;
+                    case (byte)'t': buffer[n++] = (byte)'\t'; p = ++pe; break;
+                    case (byte)'b': buffer[n++] = (byte)'\b'; p = ++pe; break;
+                    case (byte)'f': buffer[n++] = (byte)'\f'; p = ++pe; break;
+                    case (byte)'u': {
+                            uint ch = UnescapeUnicode(++pe, stringEnd);
+                            pe += 3;
+                            // A \uD800..\uDBFF takes the \uDC00..\uDFFF after it: the two make one
+                            // character above U+FFFF.
+                            if ((ch & 0xFC00) == 0xD800) {
+                                pe++;
+                                if (pe <= stringEnd - 6 && _source[pe] == '\\' && _source[pe + 1] == 'u') {
+                                    uint sur = UnescapeUnicode(pe + 2, stringEnd);
+                                    if ((sur & 0xFC00) != 0xDC00) {
+                                        throw ErrorAt("invalid surrogate pair at %s", p);
+                                    }
+                                    ch = ((ch & 0x3F) << 10) | ((((ch >> 6) & 0xF) + 1) << 16) | (sur & 0x3FF);
+                                    pe += 5;
+                                } else {
+                                    throw ErrorAt("incomplete surrogate pair at %s", p);
+                                }
+                            }
+                            n += WriteUtf8(buffer, n, ch);
+                            p = ++pe;
+                            break;
+                        }
+                    default:
+                        // a backslash before a control character is no escape even where control
+                        // characters are allowed
+                        if (escaped < 0x20 && !AllowControlCharacters) {
+                            if (escaped == '\n') {
+                                throw ErrorAt("Invalid unescaped newline character (\\n) in string: %s", pe - 1);
+                            }
+                            throw ErrorAt("invalid ASCII control character in string: %s", pe - 1);
+                        }
+                        throw ErrorAt("invalid escape character in string: %s", pe - 1);
+                }
             }
 
-            string text = _source.Substring(start, _position - start);
-            if (text.Length == 0) {
-                throw new JsonParserError("unexpected token at '" + Rest + "'");
+            if (stringEnd > p) {
+                Buffer.BlockCopy(_source, p, buffer, n, stringEnd - p);
+                n += stringEnd - p;
+            }
+            length = n;
+            return buffer;
+        }
+
+        // A String of the document: characters when its bytes are UTF-8, as everywhere else in the
+        // runtime, and the bytes themselves, tagged UTF-8, when they are not.
+        private static MutableString/*!*/ MakeString(byte[]/*!*/ bytes, int start, int length) {
+            var span = new ReadOnlySpan<byte>(bytes, start, length);
+            if (Utf8.IsValid(span)) {
+                return MutableString.Create(Encoding.UTF8.GetString(span), RubyEncoding.UTF8);
+            }
+            return MutableString.CreateBinary(length, RubyEncoding.UTF8).Append(bytes, start, length);
+        }
+
+        private object/*!*/ ParseName() {
+            byte[] bytes;
+            int start, length;
+            ParseString(out bytes, out start, out length);
+
+            var span = new ReadOnlySpan<byte>(bytes, start, length);
+            if (Utf8.IsValid(span)) {
+                string name = Encoding.UTF8.GetString(span);
+                return SymbolizeNames ? (object)_context.CreateSymbol(name, RubyEncoding.UTF8) : KeyString(name);
             }
 
-            if (isFloat && DecimalClass != null) {
+            MutableString key = MutableString.CreateBinary(length, RubyEncoding.UTF8).Append(bytes, start, length);
+            if (SymbolizeNames) {
+                return MutableStringOps.ToSymbol(_context, key); // an EncodingError, as rb_str_intern's
+            }
+            key.Freeze();
+            return key;
+        }
+
+        #endregion
+
+        #region numbers
+
+        // json_parse_digits
+        private int ParseDigits(ref ulong accumulator) {
+            int start = _cursor;
+            while (_cursor < _end) {
+                int digit = _source[_cursor] - '0';
+                if ((uint)digit > 9) {
+                    break;
+                }
+                accumulator = unchecked(accumulator * 10 + (ulong)digit);
+                _cursor++;
+            }
+            return _cursor - start;
+        }
+
+        // MAX_FAST_INTEGER_SIZE: an Integer of fewer digits fits in 64 bits
+        private const int MaxFastIntegerSize = 18;
+
+        /// <summary>
+        /// json_parse_number: JSON's grammar and nothing more - no leading zero, a digit on each side of
+        /// the point, a digit in the exponent - with the whole number quoted when it is not one.
+        /// </summary>
+        private object ParseNumber(bool negative, int start) {
+            bool integer = true;
+            byte firstDigit = ByteAt(_cursor);
+
+            ulong mantissa = 0;
+            int mantissaDigits = ParseDigits(ref mantissa);
+
+            if ((firstDigit == '0' && mantissaDigits > 1) || (negative && mantissaDigits == 0)) {
+                throw ErrorAt("invalid number: %s", start);
+            }
+
+            if (Peek() == '.') {
+                integer = false;
+                _cursor++;
+
+                ulong ignored = 0;
+                if (ParseDigits(ref ignored) == 0) {
+                    throw ErrorAt("invalid number: %s", start);
+                }
+            }
+
+            byte next = Peek();
+            if (next == 'e' || next == 'E') {
+                integer = false;
+                _cursor++;
+
+                next = Peek();
+                if (next == '-' || next == '+') {
+                    _cursor++;
+                }
+
+                ulong ignored = 0;
+                if (ParseDigits(ref ignored) == 0) {
+                    throw ErrorAt("invalid number: %s", start);
+                }
+            }
+
+            if (integer && mantissaDigits < MaxFastIntegerSize) {
+                // an Integer that fits in 64 bits is an int or a long, as everywhere else in the runtime: a
+                // BigInteger of the same value is a different Hash key - {3000000000 => 1}[JSON.parse("[3000000000]")[0]]
+                // was nil
+                long value = negative ? -(long)mantissa : (long)mantissa;
+                if (value >= Int32.MinValue && value <= Int32.MaxValue) {
+                    return ScriptingRuntimeHelpers.Int32ToObject((int)value);
+                }
+                return value;
+            }
+
+            string text = Encoding.ASCII.GetString(_source, start, _cursor - start);
+            if (integer) {
+                return Protocols.Normalize(BigInteger.Parse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture));
+            }
+            if (DecimalClass != null) {
                 return DecimalClass(text);
             }
-
-            if (isFloat) {
-                double result;
-                if (!Double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out result)) {
-                    throw new JsonParserError("invalid number '" + text + "'");
-                }
-                return result;
-            }
-
-            int intResult;
-            if (Int32.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out intResult)) {
-                return ScriptingRuntimeHelpers.Int32ToObject(intResult);
-            }
-
-            // an Integer that fits in 64 bits is a long, as everywhere else in the runtime: a BigInteger
-            // of the same value is a different Hash key - {3000000000 => 1}[JSON.parse("[3000000000]")[0]]
-            // was nil
-            BigInteger bigResult;
-            if (BigInteger.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out bigResult)) {
-                return Protocols.Normalize(bigResult);
-            }
-
-            throw new JsonParserError("invalid number '" + text + "'");
+            return Double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);
         }
+
+        #endregion
+
+        #region values
+
+        private void EnterLevel() {
+            _currentNesting++;
+            if (MaxNesting != 0 && MaxNesting < _currentNesting) {
+                throw new JsonNestingError(String.Format(CultureInfo.InvariantCulture, "nesting of {0} is too deep", _currentNesting));
+            }
+        }
+
+        // json_parse_any
+        internal object ParseAny() {
+            EatWhitespace();
+
+            switch (Peek()) {
+                case (byte)'n':
+                    if (Matches(_cursor, "null")) {
+                        _cursor += 4;
+                        return null;
+                    }
+                    throw Error("unexpected token %s");
+
+                case (byte)'t':
+                    if (Matches(_cursor, "true")) {
+                        _cursor += 4;
+                        return ScriptingRuntimeHelpers.True;
+                    }
+                    throw Error("unexpected token %s");
+
+                case (byte)'f':
+                    if (Matches(_cursor, "false")) {
+                        _cursor += 5;
+                        return ScriptingRuntimeHelpers.False;
+                    }
+                    throw Error("unexpected token %s");
+
+                case (byte)'N':
+                    if (AllowNan && Matches(_cursor, "NaN")) {
+                        _cursor += 3;
+                        return Double.NaN;
+                    }
+                    throw Error("unexpected token %s");
+
+                case (byte)'I':
+                    if (AllowNan && Matches(_cursor, "Infinity")) {
+                        _cursor += 8;
+                        return Double.PositiveInfinity;
+                    }
+                    throw Error("unexpected token %s");
+
+                case (byte)'-': {
+                        if (Matches(_cursor, "-Infinity")) {
+                            if (AllowNan) {
+                                _cursor += 9;
+                                return Double.NegativeInfinity;
+                            }
+                            throw Error("unexpected token %s");
+                        }
+                        int start = _cursor;
+                        _cursor++;
+                        return ParseNumber(true, start);
+                    }
+
+                case (byte)'0': case (byte)'1': case (byte)'2': case (byte)'3': case (byte)'4':
+                case (byte)'5': case (byte)'6': case (byte)'7': case (byte)'8': case (byte)'9':
+                    return ParseNumber(false, _cursor);
+
+                case (byte)'"': {
+                        byte[] bytes;
+                        int start, length;
+                        ParseString(out bytes, out start, out length);
+                        return MakeString(bytes, start, length);
+                    }
+
+                case (byte)'[': {
+                        _cursor++;
+                        EatWhitespace();
+                        var array = new RubyArray();
+
+                        if (Peek() == ']') {
+                            _cursor++;
+                            return array;
+                        }
+                        EnterLevel();
+                        array.Add(ParseAny());
+
+                        while (true) {
+                            EatWhitespace();
+
+                            byte next = Peek();
+                            if (next == ',') {
+                                _cursor++;
+                                if (AllowTrailingComma) {
+                                    EatWhitespace();
+                                    if (Peek() == ']') {
+                                        continue;
+                                    }
+                                }
+                                array.Add(ParseAny());
+                                continue;
+                            }
+
+                            if (next == ']') {
+                                _cursor++;
+                                _currentNesting--;
+                                return array;
+                            }
+
+                            throw Error("expected ',' or ']' after array value");
+                        }
+                    }
+
+                case (byte)'{': {
+                        _cursor++;
+                        EatWhitespace();
+                        var hash = new Hash(_context);
+
+                        if (Peek() == '}') {
+                            _cursor++;
+                            return hash;
+                        }
+                        EnterLevel();
+
+                        if (Peek() != '"') {
+                            throw Error("expected object key, got %s");
+                        }
+                        object key = ParseName();
+
+                        EatWhitespace();
+                        if (Peek() != ':') {
+                            throw Error("expected ':' after object key");
+                        }
+                        _cursor++;
+                        hash[key] = ParseAny();
+
+                        while (true) {
+                            EatWhitespace();
+
+                            byte next = Peek();
+                            if (next == '}') {
+                                _cursor++;
+                                _currentNesting--;
+                                return hash;
+                            }
+
+                            if (next == ',') {
+                                _cursor++;
+                                EatWhitespace();
+
+                                if (AllowTrailingComma && Peek() == '}') {
+                                    continue;
+                                }
+
+                                if (Peek() != '"') {
+                                    throw Error("expected object key, got: %s");
+                                }
+                                key = ParseName();
+
+                                EatWhitespace();
+                                if (Peek() != ':') {
+                                    throw Error("expected ':' after object key, got: %s");
+                                }
+                                _cursor++;
+                                hash[key] = ParseAny();
+                                continue;
+                            }
+
+                            throw Error("expected ',' or '}' after object value, got: %s");
+                        }
+                    }
+
+                case 0:
+                    throw Error("unexpected end of input");
+
+                default:
+                    throw Error("unexpected character: %s");
+            }
+        }
+
+        #endregion
     }
 }

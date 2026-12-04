@@ -1096,6 +1096,7 @@ namespace IronRuby.Tests {
                 File_PlatformConstants1,
                 Json_ControlCharacters1,
                 Json_ParseBinaryAsUtf8_1,
+                Json_ParserErrors1,
                 NetHttp_Tls1,
                 NetHttp_TlsVerifyCallback1,
                 NetHttp_PlainNoOpenSsl1,

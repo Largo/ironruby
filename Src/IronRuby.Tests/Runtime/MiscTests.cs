@@ -2018,6 +2018,136 @@ true
         }
 
         /// <summary>
+        /// What JSON.parse rejects and how it says so are the json gem's (2.18.3, the one CRuby 4.0
+        /// ships): the message, the line and the column of each ParserError, counted the gem's way.
+        /// The parser had messages of its own ("unexpected token at 'x'"), no line or column, read
+        /// "01", "1.", ".5" and "+1" as numbers and half a surrogate pair as a character, and parsed
+        /// a US-ASCII source with a byte that is not ASCII where String#encode raises.
+        /// </summary>
+        public void Json_ParserErrors1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+def err(doc, opts = nil)
+  p JSON.parse(doc, opts)
+rescue JSON::ParserError => e
+  p [e.class, e.message, e.line, e.column]
+end
+
+# what is expected, what was found, and where
+['', '[', '[1', '[1,]', '[1 2]', '{', '{""a"" 1}', '{""a"":1', '{""a"":1,}', '{""a"":1 ""b"":2}', '{a:1}',
+ 'nul', 'null x', '[tru]', 'NaN', '-Infinity', ""'a'"", '[1]]'].each { |doc| err(doc) }
+
+# numbers are JSON's: no leading zero or plus sign, a digit on each side of the point and in the exponent
+['01', '-01', '1.', '.5', '+1', '-', '1e', '1e+', '[1.e5]', '0x10', '-0', '0.5e1', '1E-2'].each { |doc| err(doc) }
+
+# strings
+['""abc', '""a\qb""', '""\u12""', '""abc\uzzzz""', '""\uD800""', '""\uD800\u0041""', '""\uD800x""', '""\uDC00""', '""\uD83D\uDE00""', '""a\u00e9\n\/""'].each do |doc|
+  r = begin; JSON.parse(doc); rescue JSON::ParserError => e; e; end
+  p r.is_a?(String) ? r.unpack('C*') : [r.message, r.line, r.column]
+end
+err('[""a' + 9.chr + 'b""]')
+err('[""a\\' + 9.chr + 'b""]', :allow_control_characters => true)
+
+# the line is counted from 1 but not past the first newline; the column is in bytes
+err(""[\n  1,\n  x\n]"")
+err(""[1,\n\n   @]"")
+err(""[1,\n"")
+# a multibyte character at the end of what is quoted is dropped: '[' + u-umlaut, '[x' + u-umlaut
+err([91, 195, 188].pack('C*'))
+err([91, 120, 195, 188].pack('C*'))
+err('[' + 'x' * 40)
+
+# comments are whitespace
+err(""/* a */ [1, // b\n 2] // c"")
+err('[1, /* c')
+err('[1] /')
+
+# a NUL ends the document
+err('[1' + 0.chr + ']')
+
+# options
+err('[NaN, -Infinity]', :allow_nan => true)
+err('[1,]', :allow_trailing_comma => true)
+err('{""a"":1,}', :allow_trailing_comma => true)
+err('[[[1]]]', :max_nesting => 2)
+p JSON::ParserError.new('x').line
+
+# a source that is neither UTF-8 nor BINARY is converted, and must be valid
+p JSON.parse('[""a"", 1]'.encode('UTF-16LE'))
+p JSON.parse([91, 34, 252, 34, 93].pack('C*').force_encoding('ISO-8859-1'))[0].unpack('C*')
+begin
+  JSON.parse([91, 34, 255, 34, 93].pack('C*').force_encoding('US-ASCII'))
+rescue EncodingError => e
+  p e.class, e.message
+end
+", @"
+[JSON::ParserError, ""unexpected end of input at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected end of input at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""expected ',' or ']' after array value at line 1 column 3"", 1, 3]
+[JSON::ParserError, ""unexpected character: ']' at line 1 column 4"", 1, 4]
+[JSON::ParserError, ""expected ',' or ']' after array value at line 1 column 4"", 1, 4]
+[JSON::ParserError, ""expected object key, got EOF at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""expected ':' after object key at line 1 column 6"", 1, 6]
+[JSON::ParserError, ""expected ',' or '}' after object value, got: EOF at line 1 column 7"", 1, 7]
+[JSON::ParserError, ""expected object key, got: '}' at line 1 column 8"", 1, 8]
+[JSON::ParserError, ""expected ',' or '}' after object value, got: '\""b\"":2}' at line 1 column 8"", 1, 8]
+[JSON::ParserError, ""expected object key, got 'a:1}' at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""unexpected token 'nul' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected token at end of stream 'x' at line 1 column 6"", 1, 6]
+[JSON::ParserError, ""unexpected token 'tru]' at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""unexpected token 'NaN' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected token '-Infinity' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected character: ''a'' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected token at end of stream ']' at line 1 column 4"", 1, 4]
+[JSON::ParserError, ""invalid number: '01' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '-01' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '1.' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected character: '.5' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected character: '+1' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '-' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '1e' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '1e+' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '1.e5]' at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""unexpected token at end of stream 'x10' at line 1 column 2"", 1, 2]
+0
+5.0
+0.01
+[""unexpected end of input, expected closing \"" at line 1 column 5"", 1, 5]
+[""invalid escape character in string: '\\qb\""' at line 1 column 3"", 1, 3]
+[""incomplete unicode character escape sequence at '\\u12\""' at line 1 column 2"", 1, 2]
+[""incomplete unicode character escape sequence at '\\uzzzz\""' at line 1 column 5"", 1, 5]
+[""incomplete surrogate pair at '\\uD800\""' at line 1 column 2"", 1, 2]
+[""invalid surrogate pair at '\\uD800\\u0041\""' at line 1 column 2"", 1, 2]
+[""incomplete surrogate pair at '\\uD800x\""' at line 1 column 2"", 1, 2]
+[237, 176, 128]
+[240, 159, 152, 128]
+[97, 195, 169, 10, 47]
+[JSON::ParserError, ""invalid ASCII control character in string: \tb\""] at line 1 column 4"", 1, 4]
+[JSON::ParserError, ""invalid escape character in string: '\\' at line 1 column 4"", 1, 4]
+[JSON::ParserError, ""unexpected character: 'x' at line 2 column 3"", 2, 3]
+[JSON::ParserError, ""unexpected character: '@]' at line 2 column 4"", 2, 4]
+[JSON::ParserError, ""unexpected end of input at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected character: '' at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""unexpected character: 'x' at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""unexpected character: 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' at line 1 column 2"", 1, 2]
+[1, 2]
+[JSON::ParserError, ""unterminated comment, expected closing '*/' at line 1 column 5"", 1, 5]
+[JSON::ParserError, ""unexpected token '/' at line 1 column 5"", 1, 5]
+[JSON::ParserError, ""expected ',' or ']' after array value at line 1 column 3"", 1, 3]
+[NaN, -Infinity]
+[1]
+{""a"" => 1}
+[JSON::NestingError, ""nesting of 3 is too deep"", nil, nil]
+nil
+[""a"", 1]
+[195, 188]
+Encoding::InvalidByteSequenceError
+""\""\\xFF\"" on US-ASCII""
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a
