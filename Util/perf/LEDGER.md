@@ -5536,6 +5536,10 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   heredoc's `#{x}`) reports its own line when its conversion raises: the bridge records the part's line
   (StringConstructor.PartLines) and the conversion is marked as a call on a later line is (AstGenerator.AddCallLine).
   Backtrace_InterpolatedLocalLine1. For the gate: backtrace lines of such parts.
+  PR 311's round-15 review (on 3f1f5d2): a directory opened through `..` (File.open("real/..")) now reads as any
+  directory does, Errno::EISDIR, not a FileStream's IOError (File_OpenDirectoryParentComponents1); that opener no
+  longer reaches libc on browser-wasm; File_RealpathParentComponents1 skips macOS, where realpath resolves no link.
+  Dir.exist? not asking a custom PAL is as meant: it is File.directory?, which on Linux never asked one.
 - **perf/json (2026-11-27) - `case` over String literals looks its subject up once while String#===
   is the library's (gap 7)** - gated 2026-11-28 (round 6's gate entry). Commit 0a78877 on `claude/perf-strsearch`, based on
   claude/happy-gauss-95wm2j 15285eb with 0518f08 merged in. Measured first: a perf profile of AWFY
