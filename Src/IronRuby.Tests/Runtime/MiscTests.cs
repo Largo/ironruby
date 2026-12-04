@@ -1987,6 +1987,37 @@ true
         }
 
         /// <summary>
+        /// JSON.parse read a BINARY String's bytes as Latin-1, so the UTF-8 body Net::HTTP hands over
+        /// for an API response came out double-encoded. The json gem reads BINARY as UTF-8.
+        /// </summary>
+        public void Json_ParseBinaryAsUtf8_1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+# '[""Z\u00fc""]' as a socket hands it over: UTF-8 bytes in a BINARY String
+doc = [91, 34, 90, 195, 188, 34, 93].pack('C*')
+s = JSON.parse(doc)[0]
+p s.encoding == Encoding::UTF_8, s.unpack('C*'), s.length
+# the argument is left as it was
+p doc.encoding == Encoding::BINARY, doc.unpack('C*').length
+# a key, and JSON.load
+p JSON.parse([123, 34, 195, 188, 34, 58, 49, 125].pack('C*')).keys[0].unpack('C*')
+p JSON.load(doc)[0].unpack('C*')
+# bytes that are not UTF-8 come through as they are
+p JSON.parse([91, 34, 97, 255, 98, 34, 93].pack('C*'))[0].unpack('C*')
+", @"
+true
+[90, 195, 188]
+2
+true
+7
+[195, 188]
+[90, 195, 188]
+[97, 255, 98]
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

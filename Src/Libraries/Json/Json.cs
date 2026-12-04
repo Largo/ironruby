@@ -479,7 +479,7 @@ namespace IronRuby.StandardLibrary.Json {
             [DefaultParameterValue(null)]Hash options) {
 
             var context = decimalHook.Context;
-            var parser = new JsonParser(source.ConvertToString(), context);
+            var parser = new JsonParser(SourceText(source), context);
             parser.SymbolizeNames = TruthyOption(context, options, "symbolize_names");
             parser.AllowControlCharacters = TruthyOption(context, options, "allow_control_characters");
             parser.AllowNan = TruthyOption(context, options, "allow_nan");
@@ -504,6 +504,18 @@ namespace IronRuby.StandardLibrary.Json {
                 throw new JsonParserError("unexpected token at '" + parser.Rest + "'");
             }
             return result;
+        }
+
+        /// <summary>
+        /// The characters of a document. A BINARY String is read as UTF-8, as the json gem reads it:
+        /// that is what Net::HTTP hands over for a response body, and its bytes used to be taken for
+        /// Latin-1, so "Zürich" came out of a parsed API response as "ZÃ¼rich".
+        /// </summary>
+        private static string/*!*/ SourceText(MutableString/*!*/ source) {
+            if (source.Encoding == RubyEncoding.Binary && !source.IsAscii()) {
+                return MutableString.CreateBinary(source.ToByteArray(), RubyEncoding.UTF8).ConvertToString();
+            }
+            return source.ConvertToString();
         }
 
         /// <summary>The call site of JSON.__ir_decimal__(decimal_class, text), in json.rb.</summary>
