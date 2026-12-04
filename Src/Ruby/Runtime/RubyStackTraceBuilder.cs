@@ -48,6 +48,13 @@ namespace IronRuby.Runtime {
         // The CLR frame the walk last went by, and whether the compiled frame record matched with it was in an ensure clause.
         private MethodBase _previousMethod;
         private bool _previousInEnsure;
+
+        // The walk has gone by JitResumeInterp.ResumeTyped: the rest of a typed body's call runs in the interpreter, whose frame
+        // the walk has reported, and the frame below is the typed body's own, of the same call: it is left out (with the
+        // frame of the method whose funclet it is). Null once a frame of another kind has come.
+        private MethodBase _resumedTyped;
+        private bool _afterResumeTyped;
+        private static readonly MethodBase/*!*/ ResumeTypedMethod = typeof(Jit.JitResumeInterp).GetMethod(nameof(Jit.JitResumeInterp.ResumeTyped));
         // Frames reported with the source info of the next frame out that has its own: a library
         // method's, and a core method written in Ruby (see IsInternalFile). Innermost first.
         private readonly List<string>/*!*/ _deferredMethodNames = new List<string>();
@@ -717,6 +724,9 @@ namespace IronRuby.Runtime {
                     if (_isExceptionTrace && previousInEnsure && IsFuncletParent(previousMethod, _previousMethod)) {
                         continue;
                     }
+                    if (SkipResumedTypedFrame(_previousMethod)) {
+                        continue;
+                    }
 
                     if (_interpretedFrames != null && _interpretedFrameIndex < _interpretedFrames.Count
                         && InterpretedFrame.IsInterpretedFrame(frame.GetMethod())) {
@@ -864,6 +874,33 @@ namespace IronRuby.Runtime {
         private static bool IsFuncletParent(MethodBase funclet, MethodBase method) {
             return funclet != null && method != null && method.Name.StartsWith(RubyMethodPrefix, StringComparison.Ordinal) &&
                 (funclet == method || String.Equals(funclet.Name, method.Name, StringComparison.Ordinal) && funclet.DeclaringType == method.DeclaringType);
+        }
+
+        /// <summary>
+        /// Whether <paramref name="method"/> is the frame of a typed body whose call has resumed in the interpreter (see
+        /// _resumedTyped): the frame right below ResumeTyped, if it is a Ruby method's, and the frame of the same method below that
+        /// one (the method a catch funclet is of). A typed body made part of its entry has a frame no backtrace reports.
+        /// </summary>
+        private bool SkipResumedTypedFrame(MethodBase method) {
+            if (method == ResumeTypedMethod) {
+                _afterResumeTyped = true;
+                _resumedTyped = null;
+                return true;
+            }
+            if (_afterResumeTyped) {
+                _afterResumeTyped = false;
+                if (method != null && method.Name.StartsWith(RubyMethodPrefix, StringComparison.Ordinal)) {
+                    _resumedTyped = method;
+                    return true;
+                }
+                return false;
+            }
+            if (_resumedTyped != null) {
+                var skipped = _resumedTyped;
+                _resumedTyped = null;
+                return method != null && String.Equals(method.Name, skipped.Name, StringComparison.Ordinal) && method.DeclaringType == skipped.DeclaringType;
+            }
+            return false;
         }
 
         private static bool IsRubyMethodFrame(StackFrame/*!*/ frame) {

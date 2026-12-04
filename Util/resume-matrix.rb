@@ -828,6 +828,32 @@ p [:branch_add, ra.add(1), ra.mul(4), ra.n]
 ra.big = -2**63
 p [:branch_sub, ra.sub(1), ra.n]
 
+# a body called directly that resumes and raises: its call has one frame in the backtrace, the interpreter's, at the
+# line that raised (not also the typed body's, at the line of its def). (The typed caller's own frame is missing, as a
+# typed body's that makes a construction is without the switch: see Docs/jit-resume-deopt.md.)
+class RbtRaise; def v=(x); raise "boom #{x}"; end; end
+class RbtCallee
+  def initialize; @peer = RsAcc.new; @x = 3; @n = 0; end
+  attr_accessor :peer
+  def bump(d)
+    @peer.v = d
+    @x * d
+  end
+  def outer(d)
+    @n += 1
+    bump(d)
+    @n += 1
+  end
+end
+rbt = RbtCallee.new
+WARM.times { |q| rbt.outer(q) }
+rbt.peer = RbtRaise.new
+begin
+  rbt.outer(5)
+rescue => e
+  p [:resumed_raise, e.message, e.backtrace.count { |l| l.include?("'RbtCallee#bump'") }, e.backtrace_locations[1].label]
+end
+
 # ---------------------------------------------------------------- 6. last: Array#[]= redefined for good
 
 # a method redefined between the effect and the store, by the disk's own writer

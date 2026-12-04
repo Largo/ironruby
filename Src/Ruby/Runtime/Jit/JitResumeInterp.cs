@@ -117,6 +117,8 @@ namespace IronRuby.Runtime.Jit {
         /// statement of point <paramref name="point"/>, with the body's locals (<paramref name="values"/>, boxed, in the order
         /// of <see cref="JitInterpResumeInfo"/>). Answers the call's value.
         /// </summary>
+        // (not inlined: a backtrace leaves out the typed body's frame below this one's, RubyStackTraceBuilder.SkipResumedTypedFrame)
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object ResumeTyped(JitInterpResumeInfo/*!*/ info, int point, object self, object[]/*!*/ values) {
             Interlocked.Increment(ref Resumes);
             // the deopt is taken here (its cost is the resume's, below): a later one on this thread times itself
