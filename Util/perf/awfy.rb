@@ -95,7 +95,9 @@ if warmup
   printf fmt, 'benchmark', *interps.map(&:first)
   warm_rows.each { |b, *w| printf fmt, b, *w.map { |v| v ? format('%.2f', v) : '-' } }
   interps.each_with_index do |(name, _), k|
-    w = warm_rows.map { |r| r[k + 1] }.compact
-    printf "total %s = %.1f s\n", name, w.sum unless w.empty?
+    w = warm_rows.map { |r| r[k + 1] }
+    n = w.compact.size
+    # a total of fewer benchmarks than the others' is not comparable with them: say so
+    printf "total %s = %.1f s%s\n", name, w.compact.sum, (n < w.size ? " (only #{n} of #{w.size}: not comparable)" : '') unless n == 0
   end
 end

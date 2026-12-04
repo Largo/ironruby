@@ -33,7 +33,7 @@ tens of percent: wait, or note the load next to the numbers.
 
 ```sh
 P=${PERF_HOME:-../ironruby-perf}
-Util/publish-r2r.sh      # the production host, from the tree as it is now
+Util/publish-r2r.sh || exit 1   # the production host, from the tree as it is now; never measure an older one
 ruby Util/perf/awfy.rb 12 --warmup cruby=ruby "yjit=ruby --yjit" "ir=env IR_CONFIG=R2R ./ir.sh" \
      "truffle=$P/truffleruby/bin/truffleruby"
 ruby Util/perf/micro-table.rb cruby=ruby "ir=env IR_CONFIG=Release ./ir.sh"
