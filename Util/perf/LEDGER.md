@@ -2231,6 +2231,12 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     parked-iterator and jit matrices: CRuby's output, as base. ruby/spec language, core proc, enumerable, enumerator,
     array, hash, kernel and method (10,039 examples): the same with the switch on and off. IronRuby.Tests (Debug, whole
     suite): PASSED.
+  - Fixed after review (CodeRabbit on #311): `BlockPassFinder` did not see a read of the block parameter on the right of a
+    parallel assignment, which `Walker` leaves out, so `def keep(x = nil, &b); a, c = b, nil; a; end` took the passing
+    entry and returned a Proc that stayed reusable: the caller's next call made the same Proc again (3,000 calls kept one
+    Proc, against CRuby's 3,000; the matrix row threw NullReferenceException). The JIT's `BlockParameterOnlyPassed` asks
+    the same finder, so `(&b)` alone had it too, since perf/passedblock. The finder now walks the right-hand values. A
+    matrix row for both forms: CRuby's output on R2R and Release, with each switch off and with the tiers off.
 
 - **perf/aotosr, third round (2026-11-29) - measured only: Ruby code compiled at run time has no tiered PGO**
   (`Docs/tiered-ruby-code.md`, `Util/perf/pgoprobe`; nothing in the runtime changed). Why `filter_map` and some hash
