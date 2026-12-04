@@ -1,3 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework Condition="'$(TargetFramework)' == ''">net10.0</TargetFramework><Nullable>disable</Nullable><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
+  <!-- `-p:ProbeTfm=net11.0' picks the framework: `-f' alone fails on a clean checkout, since NuGet's restore leaves
+       TargetFramework out and writes assets for the default only (NETSDK1005) -->
+  <PropertyGroup><ProbeTfm Condition="'$(ProbeTfm)' == ''">net10.0</ProbeTfm></PropertyGroup>
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>$(ProbeTfm)</TargetFramework><Nullable>disable</Nullable><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
 </Project>

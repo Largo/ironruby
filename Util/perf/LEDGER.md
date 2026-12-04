@@ -2471,6 +2471,12 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     parked-iterator and jit matrices: CRuby's output, as base. ruby/spec language, core proc, enumerable, enumerator,
     array, hash, kernel and method (10,039 examples): the same with the switch on and off. IronRuby.Tests (Debug, whole
     suite): PASSED.
+  - Fixed after review (CodeRabbit on #311): `BlockPassFinder` did not see a read of the block parameter on the right of a
+    parallel assignment, which `Walker` leaves out, so `def keep(x = nil, &b); a, c = b, nil; a; end` took the passing
+    entry and returned a Proc that stayed reusable: the caller's next call made the same Proc again (3,000 calls kept one
+    Proc, against CRuby's 3,000; the matrix row threw NullReferenceException). The JIT's `BlockParameterOnlyPassed` asks
+    the same finder, so `(&b)` alone had it too, since perf/passedblock. The finder now walks the right-hand values. A
+    matrix row for both forms: CRuby's output on R2R and Release, with each switch off and with the tiers off.
 
 - **perf/aotosr, third round (2026-11-29) - measured only: Ruby code compiled at run time has no tiered PGO**
   (`Docs/tiered-ruby-code.md`, `Util/perf/pgoprobe`; nothing in the runtime changed). Why `filter_map` and some hash
@@ -2492,6 +2498,9 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     constants stay in a closure argument; and a compiler, since `System.Linq.Expressions` cannot target a
     MethodBuilder - the AOT tool's port (about 11,300 lines) can. The note orders the work: .NET 11 probe, a prototype
     of the tier-up's compile into a per-runtime module on its own branch after #303, then LightLambda's with a cap.
+  - Fixed after review (CodeRabbit on #311): the note's `dotnet run --project Util/perf/pgoprobe -f net11.0` fails on a
+    clean checkout (NETSDK1005): NuGet's restore leaves the global TargetFramework out and writes the default's assets
+    only (seen with `-f net8.0` on the 10.0 SDK). The probe takes `-p:ProbeTfm=net11.0` instead, which restore keeps.
 
 - **perf/aotosr, second round (2026-11-29) - the startup library's methods are compiled from source once hot
   (`PrecompiledTierStub`, `IR_AOT_TIER_UP`)** - gated 2026-12-04 (round 15's gate entry). A precompiled body is never a light frame

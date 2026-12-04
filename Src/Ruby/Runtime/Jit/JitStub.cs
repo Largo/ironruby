@@ -2022,6 +2022,15 @@ namespace IronRuby.Runtime.Jit {
                 return !IsParameter(node.Expression);
             }
 
+            // the right side too, which Walker.Walk(ParallelAssignmentExpression) leaves out: `a, c = b, nil' reads the
+            // parameter, and `a' may then keep it
+            public override bool Enter(ParallelAssignmentExpression/*!*/ node) {
+                foreach (var value in node.Right) {
+                    value.Walk(this);
+                }
+                return true;
+            }
+
             // a call of the parameter: its arguments are walked (one that reads the parameter refuses it), its receiver is not
             public override bool Enter(MethodCall/*!*/ node) {
                 if (!AllowCalls || node.Target == null || !IsParameter(node.Target) || !IsBlockCallName(node.MethodName) ||

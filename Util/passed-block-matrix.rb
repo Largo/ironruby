@@ -207,6 +207,8 @@ class PassP
   def given(x = nil, &b) = @s.given?(&b)
   def chain(x = 0, *r, k: 2, &b) = PassP.new(@s).each(x, &b)
   def chain_keep(x = 0, &b) = PassP.new(@s).keep(x, &b)
+  def masgn(x = nil, &b); a, _c = b, @s.each_yield(&b); a; end      # read on the right of a parallel assignment, and returned
+  def masgn_req(&b); a, _c = b, nil; a; end                          # the same with no other parameter
 end
 
 class CallerP
@@ -224,6 +226,8 @@ class CallerP
   def given; @p.given { 1 }; end
   def chain; c = 0; @p.chain { |x| c += x }; c; end
   def chain_keep(n); @p.chain_keep { n * 3 }; end
+  def masgn(n); @p.masgn { |*x| [n, :masgn] }; end
+  def masgn_req(n); @p.masgn_req { [n, :masgn_req] }; end
   def brk; @p.each { |x| break x * 100 if x == 2 }; end
 end
 
@@ -264,6 +268,12 @@ t('kept through such a chain') {
   c = CallerP.new(PassP.new(s))
   N.times { |n| c.chain_keep(n) if n % 500 == 0; c.chain }
   s.saved.map(&:call)
+}
+t('read on the right of a parallel assignment and returned') {
+  c = CallerP.new(PassP.new(Store.new))
+  ks = Array.new(N) { |n| c.masgn(n) }
+  ms = Array.new(N) { |n| c.masgn_req(n) }
+  [ks, ms].map { |a| a.map(&:call).values_at(0, 1, 1500, -1) + [a.map(&:object_id).uniq.size] }
 }
 t('break out of a block passed through an optional-parameter method') { c = CallerP.new(PassP.new(Store.new)); r = nil; N.times { r = c.brk }; r }
 t('called without a block') { p = PassP.new(Store.new); [p.unused(nil), (p.each rescue $!.class), p.keep, Store.new.tap { |s| PassP.new(s).keep }.saved] }
