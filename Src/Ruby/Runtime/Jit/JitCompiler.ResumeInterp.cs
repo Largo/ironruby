@@ -439,6 +439,10 @@ namespace IronRuby.Runtime.Jit {
                             if (assign != null && assign.Operation == null && assign.Left is LocalVariable && assign.Right is MethodCall) {
                                 _statementEnds.Add(assign.Right);
                             }
+                            // `@x = m(...)': the store after the call does not deopt (JitRuntime.SetIVarAfterCall)
+                            if (assign != null && assign.Operation == null && assign.Left is InstanceVariable && assign.Right is MethodCall) {
+                                _statementEnds.Add(assign.Right);
+                            }
                         }
                     }
                 }

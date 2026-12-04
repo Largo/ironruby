@@ -1127,6 +1127,30 @@ namespace IronRuby.Runtime.Jit {
         }
 
         /// <summary>
+        /// `@x = m(...)' after a call that may have run Ruby code (JitCompiler.EmitAssignment): SetIVar, but a frozen self raises
+        /// FrozenError here, as the generic store does, instead of deopting, which would make the call again. Not inlined: its
+        /// frame is above the typed body's while it raises (JitFrames).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static object SetIVarAfterCall(RubyContext/*!*/ context, object self, object value, InstanceVariableSite/*!*/ site) {
+            if (RubyOps.AsRubyObject(self) is RubyObject obj && RubyOps.TryWriteCached(obj._instanceData, value, site)) {
+                return value;
+            }
+            var robj = self as RubyObject;
+            if (robj != null) {
+                var data = robj._instanceData ?? RubyOps.GetInstanceData(ref robj._instanceData);
+                if (!data._frozen && data.TrySetCached(site.Cache, value, robj)) {
+                    return value;
+                }
+            } else if (RubyOps.TrySetRubyObjectInstanceVariable(self, value, site)) {
+                return value;
+            }
+            RequireIsolationCheckFree(context, self, site);
+            context.SetInstanceVariable(self, value, site);
+            return value;
+        }
+
+        /// <summary>
         /// The opening run of instance variable writes of a specialized method (JitCompiler.
         /// EmitInitialIVars): the shape a fresh object has after all of them.
         /// </summary>

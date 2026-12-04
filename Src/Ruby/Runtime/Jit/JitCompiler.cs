@@ -2223,7 +2223,17 @@ namespace IronRuby.Runtime.Jit {
                         throw Bail("instance variable op-assign on " + ct + ", " + vt);
                     }
                 } else {
+                    int rubyCalls = _rubyCalls;
                     v = Emit(node.Right, out vt);
+                    if (_rubyCalls != rubyCalls && _interp && node.Right is MethodCall) {
+                        // `@x = m(...)' after a call that may run Ruby code (RubyCall): the store must not deopt, which would run the
+                        // statement, call and all, again; a frozen self raises FrozenError from here, at the call's line.
+                        _pure = false;
+                        _ivarWrite = true;
+                        type = JT.Obj;
+                        return HelperCall((MethodCall)node.Right, JitRuntime.M("SetIVarAfterCall"), Ast.Constant(_context), _self,
+                            Coerce(v, vt, JT.Obj), Ast.Constant(new InstanceVariableSite(ivarTarget.Name)));
+                    }
                 }
                 var sunk = TrySinkIVarWrite(node, ivarTarget.Name, v, vt, conditional, out type);
                 if (sunk != null) { return sunk; }

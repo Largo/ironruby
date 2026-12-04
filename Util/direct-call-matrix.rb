@@ -521,6 +521,40 @@ t('new: initialize redefines Integer#+ mid-loop') {
 }
 t('new: in a loop, hot after') { hot { LN.run(5) } }
 
+class DcmCounted
+  attr_reader :x
+  def initialize(x) = ($dcm_inits += 1; @x = x)
+end
+class DcmFactory
+  def make(x) = DcmCounted.new(x)
+end
+class DcmHolder
+  def initialize(f) = (@f = f; @last = nil)
+  def pull(x)
+    @last = @f.make(x)
+    @last.x
+  end
+  def build(x)
+    @made = DcmCounted.new(x)
+    x
+  end
+end
+$dcm_inits = 0
+HF = DcmFactory.new
+t('ivar = call: hot') { h = DcmHolder.new(HF); hot { h.pull(1) + h.build(2) } }
+typed('ivar = call: hot', DcmHolder, :pull, DcmHolder, :build, DcmFactory, :make)
+t('ivar = call: frozen self') {
+  h = DcmHolder.new(HF); h.freeze; n = $dcm_inits
+  r = begin; h.pull(1); rescue => e; [e.class, bt(e, 2)]; end
+  [r, $dcm_inits - n]
+}
+t('ivar = construction: frozen self') {
+  h = DcmHolder.new(HF); h.freeze; n = $dcm_inits
+  r = begin; h.build(1); rescue => e; [e.class, bt(e, 2)]; end
+  [r, $dcm_inits - n]
+}
+t('ivar = call: hot after') { h = DcmHolder.new(HF); hot { h.pull(1) + h.build(2) } }
+
 DcmS = Struct.new(:a, :b)
 class DcmStr < String; end
 class DcmStructMaker
