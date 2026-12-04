@@ -87,6 +87,15 @@ namespace IronRuby.Runtime.Jit {
         // The body writes Hash or Array elements, logged or not, or ends in a construction, which runs an
         // initialize: neither is called directly (JitStub.BindCallee).
         internal bool WritesElements, Construction;
+        // IR_JIT_RESUME_INTERP: the body resumes its deopts in the interpreter (JitCompiler.ResumeInterp.cs)
+        internal bool InterpResumes;
+        // A call of the body can leave it as a JitResumeResult that a body it called directly let through as its own value
+        // (JitCompiler.ResumeCallSite), whether or not the body resumes itself.
+        internal bool PassesResumeResult;
+        internal JitInterpResumeInfo InterpInfo;
+        // The body as its entry calls it, its value boxed, when it resumes and is typed other than Obj: a resumed value its type
+        // cannot hold is then the call's value (JitCompiler.WrapInterpResume). Null otherwise.
+        internal MSA.LambdaExpression EntryLambda;
         // The ordinary globals the body reads and the ones it assigns, with those of the bodies it calls
         // directly; null when there are none. A caller's are checked against them (JitCompiler.TakeGlobals).
         internal HashSet<GlobalVariable> GlobalsRead, GlobalsWritten;
@@ -164,8 +173,35 @@ namespace IronRuby.Runtime.Jit {
                     _deoptAfterEffect = true;
                 }
                 if (value && _unloggedStoreBefore) { _deoptAfterUnloggedStore = true; }
+                // a resume runs the statement again with the locals as they are, so nothing may deopt after a local
+                // the statement itself has written (JitCompiler.ResumeInterp.cs)
+                if (value && _interp && _stmtLocalWrite && !_deoptAfterEffect) {
+                    if (JitRuntime.Verbose) { _firstDeoptAfterEffect = "a local written earlier in the statement: " + (_emitting ?? "?"); }
+                    _deoptAfterEffect = true;
+                }
             }
         }
+
+        // ---- IR_JIT_RESUME_INTERP (JitCompiler.ResumeInterp.cs) -----------------------------
+        // A deopt resumes in the interpreter at the start of the statement it happened in: the rule that nothing that
+        // can deopt follows an effect holds per statement (EmitResumeList), and the body keeps the statement's index
+        // in #stmt for its handler (WrapInterpResume).
+        private bool _interp;
+        private ResumeTable _interpTable;
+        private MSA.ParameterExpression _stmtVar;
+        private readonly List<ResumePoint> _interpPoints = new List<ResumePoint>();
+        private readonly List<List<KeyValuePair<string, MSA.ParameterExpression>>> _interpLive = new List<List<KeyValuePair<string, MSA.ParameterExpression>>>();
+        private readonly List<List<JT>> _interpLiveTypes = new List<List<JT>>();
+        private readonly Dictionary<Node, int> _pointOf = new Dictionary<Node, int>();
+        private HashSet<Statements> _resumeLists;
+        private bool _stmtLocalWrite;
+        private bool _effectSeen;
+        private int _currentPoint = -1;
+        private Dictionary<string, string> _attrReadVariables;
+        private bool _interpWrapped;
+        private JitInterpResumeInfo _interpInfo;
+        // a statement that is no resume point restarts the body on a deopt, which then leaves the body
+        private bool _interpRestarts;
         // A deopting operation was emitted after something observable. Emission follows evaluation
         // order in a body with no loop and no self-call (a branch's effect emitted before the other
         // branch's deopt only errs towards declining), so in such a body a deopt that is not after
@@ -188,6 +224,8 @@ namespace IronRuby.Runtime.Jit {
         // The body ends in a construction (EmitConstruction), which runs an initialize: arbitrary Ruby code.
         private bool _construction;
         private bool _selfCall;
+        // in resume mode, a self-call of an Obj body whose value is used, which no JitResumeResult is caught at (see EmitCall)
+        private bool _selfCallValueUsed;
         // The body has a `raise' (EmitRaise).
         private bool _raises;
         // How many operands of conditions were values tested for truth rather than booleans (EmitCondition);
@@ -548,6 +586,8 @@ namespace IronRuby.Runtime.Jit {
             PushScope();
             var e = EmitStatements(statements, out type);
             var declared = PopScope();
+            // a body that resumes declares them in the function's scope, where its handler reaches them (the name stays the region's)
+            if (_interp) { _declared[0].AddRange(declared); return e; }
             return declared.Count > 0 ? Ast.Block(ClrType(type), declared, e) : e;
         }
 
@@ -555,6 +595,7 @@ namespace IronRuby.Runtime.Jit {
             PushScope();
             var e = Emit(node, out type);
             var declared = PopScope();
+            if (_interp) { _declared[0].AddRange(declared); return e; }
             return declared.Count > 0 ? Ast.Block(ClrType(type), declared, e) : e;
         }
 
@@ -606,6 +647,28 @@ namespace IronRuby.Runtime.Jit {
         internal static JitCode TryCompile(MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, JT[]/*!*/ paramTypes, JitKeywords keywords,
             RefinementActivation/*!*/ refinements, int supplied, RubyScope constantScope, ReceiverHints hints,
             Func<string, int, JitCallee> callees, long epoch = 0) {
+            bool resumeWouldHelp = false;
+            var code = TryCompileMode(ast, context, paramTypes, keywords, refinements, supplied, constantScope, hints, callees, epoch, false,
+                ref resumeWouldHelp);
+            // IR_JIT_RESUME_INTERP: a body the old rule declines for a deopt after an effect, or that logs its element writes for
+            // a restart to undo, is compiled again to resume in the interpreter instead (JitCompiler.ResumeInterp.cs); the others
+            // stay as they are
+            if (!resumeWouldHelp || hints == null || hints.InterpTable == null || keywords != null || supplied >= 0 ||
+                ast.Parameters.Optional.Length != 0 || ast.Parameters.Unsplat != null || ast.Parameters.Block != null) {
+                return code;
+            }
+            string decline = LastDecline;
+            bool ignored = false;
+            var resumed = TryCompileMode(ast, context, paramTypes, keywords, refinements, supplied, constantScope, hints, callees, epoch, true,
+                ref ignored);
+            if (resumed != null) { return resumed; }
+            if (JitRuntime.Verbose) { LastDecline = (decline ?? "?") + "; resuming: " + (LastDecline ?? "?"); }
+            return code;
+        }
+
+        private static JitCode TryCompileMode(MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, JT[]/*!*/ paramTypes, JitKeywords keywords,
+            RefinementActivation/*!*/ refinements, int supplied, RubyScope constantScope, ReceiverHints hints,
+            Func<string, int, JitCallee> callees, long epoch, bool interp, ref bool resumeWouldHelp) {
             // The self-recursive call needs the method's return type before the body has been
             // typed. Guess, compile, and re-run once if the guess was wrong.
             // Rounds: each retry widens the guess (Int -> Lng -> Dbl/Obj), so the lattice bounds
@@ -623,6 +686,10 @@ namespace IronRuby.Runtime.Jit {
             HashSet<string> sinkWide = null;
             HashSet<string> sinkBoxed = null;
             bool initialIVarsOff = false;
+            // A body that resumes stores in place: what holding its writes back is for, a restart that finds nothing done, it
+            // does not need (and bodies that can hold them back are compiled to restart, TryCompile); nor the opening run of
+            // writes made at once, which is no statement of its own.
+            if (interp) { sinkStores = false; initialIVarsOff = true; }
             for (int round = 0; round < 5; round++) {
                 var c = new JitCompiler(ast, context, paramTypes, keywords, supplied, constantScope);
                 c._compileEpoch = epoch;
@@ -638,6 +705,12 @@ namespace IronRuby.Runtime.Jit {
                 c._sinkWide = sinkWide;
                 c._sinkBoxed = sinkBoxed;
                 c._noInitialIVars = initialIVarsOff;
+                if (interp) {
+                    c._interp = true;
+                    c._interpTable = hints.InterpTable;
+                    c._stmtVar = Ast.Variable(typeof(int), "#stmt");
+                    c._resumeLists = ResumeLists(ast);
+                }
                 c._firstRound = (guess == JT.None);
                 c._selfReturn = c._firstRound ? JT.Int : guess;
                 c._selfDelegateType = DelegateType(LambdaParameterTypes(paramTypes, keywords, ast), c._selfReturn);
@@ -648,6 +721,7 @@ namespace IronRuby.Runtime.Jit {
                 try {
                     body = c.EmitBody(out actual);
                 } catch (JitBailout) {
+                    if (!interp && c._bailWouldResume) { resumeWouldHelp = true; }
                     // a body that held writes back and bailed is tried again storing them where they are
                     if (c._sunk != null && sinkStores) {
                         if (JitRuntime.Verbose) { Console.Error.WriteLine("[jit] stores not held back in {0}: it bailed out ({1})", ast.Name, c._bailReason ?? "unsupported construct"); }
@@ -713,7 +787,7 @@ namespace IronRuby.Runtime.Jit {
 
                 // A self-call runs the body nested in this one, under this one's undo log: a deopt here
                 // after it returns re-runs it, so the store it ends with has to be logged after all.
-                if (c._unloggedWrite && c._selfCall) {
+                if (c._unloggedWrite && c._selfCall && !c._interp) {
                     unloggedWrites = false;
                     round--;
                     continue;
@@ -723,7 +797,7 @@ namespace IronRuby.Runtime.Jit {
                 // deopts (EmitIndexWrite): if something does, a loop could run a deopt emitted before it again, or an
                 // instance variable write could deopt on a frozen self (SetIVar),
                 // compile it logged.
-                if (c._unloggedStoreBefore && (c._deoptAfterUnloggedStore || c._hasLoop || c._ivarWrite)) {
+                if (c._unloggedStoreBefore && !c._interp && (c._deoptAfterUnloggedStore || c._hasLoop || c._ivarWrite)) {
                     unloggedEarlyWrites = false;
                     round--;
                     continue;
@@ -751,6 +825,21 @@ namespace IronRuby.Runtime.Jit {
 
                 // A body that can deopt mid-flight is only safe to restart if nothing it has
                 // already done is observable (see _deoptAfterEffect).
+                // A body that resumes may deopt after an effect in an earlier statement: its handler carries on from the
+                // statement that failed (WrapInterpResume).
+                // A body that passes a resumed callee's value on (JitCode.PassesResumeResult) and calls itself: an inner call's
+                // JitResumeResult would leave the outer one from the middle of it. In resume mode a self-call whose value is
+                // dropped catches it, and one whose value is used is not made (ResumeCallSite).
+                // An Obj body's self-call is caught only where its value is dropped: one whose value is used declines it.
+                if (c._passesResumeResult && c._selfCall && !(c._interp && !c._deoptAfterEffect && !c._selfCallValueUsed)) {
+                    // resume mode may take it (its self-calls catch what they are passed)
+                    if (!c._interp) { resumeWouldHelp = true; }
+                    return Declined("a self-call in a body that passes a resumed value on");
+                }
+                if (c._interp && !c._deoptAfterEffect) {
+                    body = c.WrapInterpResume(body, ast);
+                    c._interpWrapped = true;
+                } else
                 if (c._canDeopt && !c._pure && (c._deoptAfterEffect || c._hasLoop || c._selfCall)) {
                     // the opening run of writes made at once is an effect the deopt comes after: try holding them back
                     if (c._initialIVars && sinkStores && !initialIVarsOff) {
@@ -758,6 +847,7 @@ namespace IronRuby.Runtime.Jit {
                         round--;
                         continue;
                     }
+                    resumeWouldHelp = true;
                     return Declined(c._deoptAfterEffect ? "a deopt after an effect (" + c._firstDeoptAfterEffect + ")" :
                         c._hasLoop ? "a loop in a body that can deopt and has an effect" : "a self-call in a body that can deopt and has an effect");
                 }
@@ -769,7 +859,7 @@ namespace IronRuby.Runtime.Jit {
 
                 // A loop of a body called directly has a safe point that runs what is waiting where it
                 // is; this body's own deopt instead once it writes logged elements (MethodLoopSafePointSlow).
-                if (c._hashWrite && c._calleeLoop) { return Declined("logged element writes and a callee with a loop"); }
+                if (c._hashWrite && c._calleeLoop) { resumeWouldHelp = true; return Declined("logged element writes and a callee with a loop"); }
 
                 // -X:JITResume: a body with fallbacks is a light frame (WrapResumeBody), whose value is an object
                 if (c._fallbackSites > 0) {
@@ -780,9 +870,14 @@ namespace IronRuby.Runtime.Jit {
                 }
 
                 // the stack check a method's scope would make (#128), where the method calls itself
+                var entryBody = c._interpEntryBody;
                 if (c._selfCall) {
                     body = new StackCheckPlacer(c._selfCalls).Visit(body);
                     body = KeepOutOfTailPosition(body, c._self);
+                    if (entryBody != null) {
+                        entryBody = new StackCheckPlacer(c._selfCalls).Visit(entryBody);
+                        entryBody = KeepOutOfTailPosition(entryBody, c._self);
+                    }
                 }
 
                 var parameters = new List<MSA.ParameterExpression>(paramTypes.Length + 1);
@@ -795,6 +890,16 @@ namespace IronRuby.Runtime.Jit {
                 }
                 // the block, last (JitStub.BuildEntry)
                 if (c._fallbackSites > 0) { parameters.Add(c._blockVariable); }
+                // logged element writes: a body that resumes would make them in place
+                if (!c._interp && c._undoLog != null) { resumeWouldHelp = true; }
+                if (c._interp && c._undoLog != null) {
+                    // stores are made in place: a deopt after one resumes after its statement
+                    body = new ReplaceVariable(c._undoLog, Ast.Constant(null, typeof(JitUndoLog))).Visit(body);
+                    if (entryBody != null) { entryBody = new ReplaceVariable(c._undoLog, Ast.Constant(null, typeof(JitUndoLog))).Visit(entryBody); }
+                    c._undoLog = null;
+                    c._hashWrite = false;
+                }
+                if (c._interp) { functionScope.Add(c._stmtVar); }
                 if (c._undoLog != null) {
                     // the element writes are logged where the entry's mark says (JitStub.WithUndoLog)
                     c._safePointDeopts.Value = true;
@@ -808,11 +913,17 @@ namespace IronRuby.Runtime.Jit {
                         functionScope.Add(load.Key);
                         loads.Add(Ast.Assign(load.Key, load.Value));
                     }
+                    if (entryBody != null) {
+                        var entryLoads = new List<MSA.Expression>(loads);
+                        entryLoads.Add(entryBody);
+                        entryBody = Ast.Block(entryBody.Type, entryLoads);
+                    }
                     loads.Add(body);
                     body = Ast.Block(body.Type, loads);
                 }
                 if (functionScope.Count > 0) {
                     body = Ast.Block(functionScope, body);
+                    if (entryBody != null) { entryBody = Ast.Block(functionScope, entryBody); }
                 }
                 // A body that can deopt and has a loop is pure (or it was declined above), and one that logs its
                 // element writes takes them back: either may deopt at its loop's safe point when a method it was
@@ -830,7 +941,9 @@ namespace IronRuby.Runtime.Jit {
                     UsesConstants = c._usesConstants,
                     FoldedConstants = (c._usesConstants && c._foldedConstants != null) ? c._foldedConstants.ToArray() : null,
                     UsesUndoLog = c._hashWrite,
-                    Deopts = c._canDeopt,
+                    // a body that resumes from its first statement on lets no deopt out to its caller, but for one of the loads
+                    // of its Array parameters, which come before the statement handler (MethodArray)
+                    Deopts = c._canDeopt && (!(c._interpWrapped && !c._interpRestarts) || c._arrayLoads != null),
                     IvarWrite = c._ivarWrite,
                     Pure = c._pure,
                     LoopGuard = c._loopGuard,
@@ -842,7 +955,7 @@ namespace IronRuby.Runtime.Jit {
                     GlobalsWritten = c._globalsWritten,
                     DirectCalls = c._directCalls,
                     BoundCallees = (c._boundCallees != null) ? c._boundCallees.ToArray() : null,
-                    Inlinable = c._pure && !c._selfCall && !c._directCalls && !c._hasLoop && !c._construction && !c._ivarWrite && !c._usesConstants &&
+                    Inlinable = !c._interpWrapped && c._pure && !c._selfCall && !c._directCalls && !c._hasLoop && !c._construction && !c._ivarWrite && !c._usesConstants &&
                         !c._hashWrite && c._undoLog == null && c._arrayLoads == null && keywords == null && supplied < 0 &&
                         ast.Parameters.Optional.Length == 0 && ast.Parameters.Unsplat == null && ast.Parameters.Block == null &&
                         ast.Parameters.Mandatory.Length == paramTypes.Length,
@@ -850,7 +963,14 @@ namespace IronRuby.Runtime.Jit {
                     InlinedOnArgumentClass = c._inlinedOnArgumentClass,
                     Resume = (c._fallbackSites > 0) ? c._resume : null,
                     FallbackSites = c._fallbackSites,
-                    AssumesNoBlock = c._passedBlock != null || c._blockGivenFalse,
+                    // (a body that resumes hands the generic body no block: it runs for calls without one)
+                    AssumesNoBlock = c._passedBlock != null || c._blockGivenFalse || c._interpWrapped,
+                    InterpResumes = c._interpWrapped,
+                    PassesResumeResult = c._passesResumeResult,
+                    InterpInfo = c._interpInfo,
+                    EntryLambda = (entryBody != null && c._fallbackSites == 0)
+                        ? Ast.Lambda(DelegateType(LambdaParameterTypes(paramTypes, keywords, ast), JT.Obj), entryBody, "jit$" + ast.Name, parameters)
+                        : null,
                 };
             }
             return Declined("the return type did not settle");
@@ -1161,10 +1281,17 @@ namespace IronRuby.Runtime.Jit {
         }
 
         private void RequireRaiseFree(MSA.Expression/*!*/ code, string/*!*/ part) {
-            var checker = new RaiseFreeChecker();
+            var checker = new RaiseFreeChecker { Interp = _interp };
             checker.Visit(code);
-            if (checker.Obstacle != null) { throw Bail(part + " may raise: " + checker.Obstacle); }
+            if (checker.Obstacle != null) {
+                // what only deopts in a body that resumes (RaiseFreeChecker.Interp): such a body may take it (TryCompile)
+                if (!_interp && new RaiseFreeChecker { Interp = true }.Check(code)) { _bailWouldResume = true; }
+                throw Bail(part + " may raise: " + checker.Obstacle);
+            }
         }
+
+        // The body bailed out on something a body that resumes may do (RequireRaiseFree).
+        private bool _bailWouldResume;
 
         // return, break, next, redo or retry in the statements, else or ensure clause of a begin (not in its rescue clauses,
         // which the typed body does not emit)
@@ -1206,9 +1333,17 @@ namespace IronRuby.Runtime.Jit {
         private sealed class RaiseFreeChecker : MSA.ExpressionVisitor {
             internal string Obstacle;
 
+            internal bool Check(MSA.Expression/*!*/ code) {
+                Visit(code);
+                return Obstacle == null;
+            }
+            // In a body that resumes, an instance variable write deopts where it would raise (a frozen self) and a speculated
+            // Integer where it is none, and the generic body runs the begin block's statement again, rescue clauses and all.
+            internal bool Interp;
+
             protected override MSA.Expression VisitMethodCall(MSA.MethodCallExpression node) {
                 var m = node.Method;
-                if (Obstacle == null && !IsRaiseFree(m)) {
+                if (Obstacle == null && !IsRaiseFree(m) && !(Interp && m.DeclaringType == typeof(JitRuntime) && (m.Name == "SetIVar" || m.Name == "SpeculateLong"))) {
                     Obstacle = "a call of " + m.DeclaringType.Name + "." + m.Name;
                 }
                 return base.VisitMethodCall(node);
@@ -1269,6 +1404,9 @@ namespace IronRuby.Runtime.Jit {
             if (statements == null || statements.Count == 0) {
                 type = JT.Obj;
                 return Ast.Constant(null, typeof(object));
+            }
+            if (_interp && _resumeLists.Contains(statements) && HasResumePoints(statements)) {
+                return EmitResumeList(statements, out type);
             }
             if (_resume != null && statements != null && statements == MethodStatements) {
                 // the method's own statements, which may carry :line hooks (EmitTopStatement)
@@ -1978,6 +2116,8 @@ namespace IronRuby.Runtime.Jit {
             if (vt == JT.Never || vt == JT.None) { throw Bail("instance variable write of a value that jumps away"); }
             _canDeopt = true;
             _hashWrite = true;
+            // a body that resumes makes the store in place: it is an effect (no undo log takes it back)
+            if (_interp) { _pure = false; }
             if (_undoLog == null) {
                 // in loop mode the entry sets both up
                 _undoLog = Ast.Variable(typeof(JitUndoLog), "#undo");
@@ -2133,6 +2273,7 @@ namespace IronRuby.Runtime.Jit {
                 p = Declare(target.Name, rhsType);
             }
             type = rhsType;
+            if (_interp) { _stmtLocalWrite = true; }
             return (_loop != null) ? StoreLoopSlot(p, rhs) : (MSA.Expression)Ast.Assign(p, rhs);
         }
 
@@ -2278,9 +2419,24 @@ namespace IronRuby.Runtime.Jit {
             _breakValue = null;
             var test = EmitCondition(node.Condition);
             if (!node.IsWhileLoop) { test = Ast.Not(test); }
+            // The safe point after the test resumes at the start of the statement the loop is part of, which runs the test
+            // again: a test that writes something (`while (i += 1) < n') would write it twice. The safe point is then a
+            // deopt after an effect of its statement.
+            if (_interp && (!_pure || _stmtLocalWrite)) { _canDeopt = true; }
+            int whilePoint;
+            if (_interp && _pointOf.TryGetValue(node, out whilePoint)) {
+                // a deopt in the condition or at the safe point resumes at the loop's own statement, which enters it again
+                test = Ast.Block(typeof(bool), Ast.Assign(_stmtVar, Ast.Constant(whilePoint)), test);
+            }
             JT ignored;
             int yieldIndex = (node == _loop && _yieldBlock != null) ? node.GetYieldIndex() : -1;
             var body = (yieldIndex >= 0) ? EmitYieldLoopBody(node.Statements, yieldIndex) : EmitRegion(node.Statements, out ignored);
+            // A loop whose body statements have no points of their own (an operand: `[i, (while ...; end)]'): the next
+            // iteration's test and safe point run after what this iteration's body did, and a deopt there resumes at the start
+            // of the enclosing statement, which would run the iterations before it again.
+            if (_interp && !(_resumeLists.Contains(node.Statements) && HasResumePoints(node.Statements)) && (!_pure || _stmtLocalWrite)) {
+                _canDeopt = true;
+            }
             var result = _breakValue;
             _breakLabel = savedBreak;
             _continueLabel = savedContinue;
@@ -2854,6 +3010,19 @@ namespace IronRuby.Runtime.Jit {
             if (sample != null && !IsBuiltinMethod(JitRuntime.ClassOf(_context, sample), node.MethodName)) {
                 throw Bail(node.MethodName + " is not Kernel#" + node.MethodName);
             }
+            if (_interp) {
+                // The generic body evaluates the arguments where it resumes, with the locals the handler hands it: those in
+                // scope here. A local the typed body no longer names (one of a branch that has ended) would reach it as nil.
+                var reads = new LocalReads();
+                reads.Walk(node);
+                // and so do the rescue, else and ensure clauses the raise may reach, which the typed body does not run for it
+                reads.Names.UnionWith(ClauseReads);
+                foreach (var name in reads.Names) {
+                    MSA.ParameterExpression unused;
+                    JT unusedType;
+                    if (!TryLookup(name, out unused, out unusedType)) { throw Bail(node.MethodName + " reads " + name + ", which the resume does not carry"); }
+                }
+            }
             _canDeopt = true;
             _raises = true;
             type = JT.Never;
@@ -3130,6 +3299,26 @@ namespace IronRuby.Runtime.Jit {
                     callArgs
                 );
                 _selfCalls.Add(selfCall);
+                if (_interp) {
+                    // The nested call may restart (a deopt before its first statement) through this one's handler, which
+                    // runs the statement again from its start, and it has done what it did once it returns.
+                    _canDeopt = true;
+                    _pure = false;
+                    if (_selfReturn != JT.Obj) {
+                        var site = ResumeCallSite(node, selfCall);
+                        if (site == null) { throw Bail("a self-call whose typed value is used, in a body that resumes"); }
+                        return site;
+                    }
+                    // An Obj body may still pass a resumed callee's value on (ResumeCallSite): a dropped self-call catches
+                    // the inner call's, which would otherwise leave this call from the middle of it. One whose value is the
+                    // body's own passes it on as this call's; one whose value is used otherwise is declined below if the body
+                    // passes values on (_selfCallValueUsed).
+                    if (TakesResumeResult(node)) {
+                        if (_valueDropped.Contains(node)) { return ResumeCallSite(node, selfCall); }
+                    } else {
+                        _selfCallValueUsed = true;
+                    }
+                }
                 return selfCall;
             }
 
@@ -3144,7 +3333,11 @@ namespace IronRuby.Runtime.Jit {
             // a typed body which could not be made part of this one.
             if (_callees != null && (node.Target == null || node.Target is SelfReference)) {
                 var callee = _callees(node.MethodName, argc);
-                if (callee != null) { return EmitDirectCall(node, callee, argc, out type); }
+                if (callee != null) {
+                    // a callee that resumes and is typed: where its value does not fit, only where it is dropped or returned
+                    if (!JitResumeInterp.ThrowsResumeResult(callee.Code)) { return EmitDirectCall(node, callee, argc, out type); }
+                    if (TakesResumeResult(node)) { return ResumeCallSite(node, EmitDirectCall(node, callee, argc, out type)); }
+                }
             }
 
             // `x' or `self.x' in an outlined loop, where x is an attr_reader on the loop's self: the
@@ -3248,6 +3441,27 @@ namespace IronRuby.Runtime.Jit {
             }
 
             // Hash#key? and #fetch, Array/Hash #size on an object (JitCompiler.Objects.cs).
+            // IR_JIT_RESUME_INTERP: `disk.size' on an object of a Ruby class whose `size' is an attr_reader (Towers) is the
+            // attribute's read, not Array#size: ReadSelfAttr checks the receiver's class resolves the name to that reader,
+            // and deopts otherwise
+            if (JitResumeInterp.Enabled && node.Target != null && IsHashQuery(node.MethodName, argc) && argc == 0 && _loop == null &&
+                _refinements.IsEmpty &&
+                ObservedType(node.Target) != typeof(RubyArray) && ObservedType(node.Target) != typeof(Hash) &&
+                ObservedType(node.Target) != typeof(MutableString)) {
+                var attr = EmitMethodAttrRead(node, out type);
+                if (attr != null) { return attr; }
+                // the reader the body already read the name with on another object (`disk.size >= top.size'): the same
+                // variable on this one, which ReadSelfAttr checks against the object's class
+                string seenVariable;
+                if (_attrReadVariables != null && _attrReadVariables.TryGetValue(node.MethodName, out seenVariable)) {
+                    JT st;
+                    var receiver = Coerce(Emit(node.Target, out st), st, JT.Obj);
+                    _canDeopt = true;
+                    type = JT.Obj;
+                    return Ast.Call(JitRuntime.M("ReadSelfAttr"), Ast.Constant(_context), receiver,
+                        Ast.Constant(new JitRuntime.SelfAttrSite(node.MethodName, seenVariable, true)));
+                }
+            }
             if (node.Target != null && IsHashQuery(node.MethodName, argc)) {
                 return EmitHashQuery(node, out type);
             }
@@ -3494,7 +3708,8 @@ namespace IronRuby.Runtime.Jit {
                 // The callee's self is this body's, so its first instance variable write is still
                 // the first one that could meet a frozen object - unless this body has already done
                 // something elsewhere, as for a write of its own (EmitAssignment).
-                if (_effectNotOnSelf) { _canDeopt = true; }
+                // (Not a callee that resumes its own deopts: its frozen-self deopt never reaches this body.)
+                if (_effectNotOnSelf && !(code.InterpResumes && !code.Deopts)) { _canDeopt = true; }
                 _ivarWrite = true;
             }
             if (!code.Pure) { _pure = false; }
@@ -3506,7 +3721,13 @@ namespace IronRuby.Runtime.Jit {
             _directCalls = true;
 
             type = code.ReturnType;
-            return Ast.Invoke(callee.Target, callArgs);
+            var invoke = Ast.Invoke(callee.Target, callArgs);
+            // A body that resumes its own deopts: its stub counts the calls of it a deopt window looks at (OnDeopt), these
+            // as well as its entry's, since none of its deopts comes back here.
+            if (code.InterpResumes && callee.Spec != null) {
+                return Ast.Block(invoke.Type, JitStub.CountEntry(callee.Spec), invoke);
+            }
+            return invoke;
         }
 
         /// <summary>

@@ -1,0 +1,656 @@
+# Differential matrix for a typed body's deopt resumed in the interpreter (IR_JIT_RESUME_INTERP=1,
+# Src/Ruby/Runtime/Jit/JitResumeInterp.cs, JitCompiler.ResumeInterp.cs): a typed body that fails a guard after an
+# effect hands the rest of the call to the generic body at the statement that failed. Run under CRuby and IronRuby
+# with the switch on and off; all must print the same:
+#
+#   ruby Util/resume-matrix.rb > /tmp/mri.txt
+#   IR_JIT_RESUME_INTERP=1 ./ir.sh Util/resume-matrix.rb > /tmp/on.txt
+#   IR_JIT_RESUME_INTERP=0 ./ir.sh Util/resume-matrix.rb > /tmp/off.txt
+#
+# Every method is called past the JIT's thresholds with what it is specialized for, then made to deopt after an
+# effect: in the method body, in a while loop (iteration 1, a middle one, the last), in a begin block with rescue
+# and ensure clauses, in an if branch, on a receiver of another class, with a method redefined, a singleton method
+# added, a TracePoint enabled and a binding taken half way, with a value its typed return cannot hold, from a
+# callee called directly (its value dropped, returned, and returned on by a body that does not resume), in a deep
+# self-recursion, and at a loop's safe point after a condition that writes a local. What a resume must not do is run an effect twice or skip one, report another backtrace
+# line than CRuby's, or miss a TracePoint event. To see that the probes reach the resumes - a line per method, with the
+# line of the statement it first resumed at:
+#
+#   IR_JIT_RESUME_VERBOSE=1 IR_JIT_RESUME_INTERP=1 ./ir.sh Util/resume-matrix.rb 2>&1 >/dev/null | grep -a 'first resume'
+#
+# Report values with inspect: lines are compared as text.
+$stdout.sync = true
+WARM = 20000
+
+def bt(e, n)
+  e.backtrace.first(n).map { |l| l.sub(/^.*\//, '') }
+end
+
+# ---------------------------------------------------------------- 1. Towers' push_disk
+
+class RmDisk
+  attr_accessor :next
+  attr_reader   :size
+  def initialize(size)
+    @size = size
+    @next = nil
+  end
+end
+
+# a disk whose `next=' counts its calls: a resume must not run statement 2 twice
+class RmCountingDisk < RmDisk
+  @@sets = 0
+  def self.sets; @@sets; end
+  def next=(v); @@sets += 1; super; end
+end
+
+class RmPiles < Array
+  def []=(i, v)
+    $log << "RmPiles#[]=(#{i}) from #{caller(1, 1)[0].sub(/^.*\//, "")}"
+    super
+  end
+end
+
+class RmTowers
+  def initialize; @piles = Array.new(3); end
+  attr_accessor :piles
+
+  def push_disk(disk, pile)
+    top = @piles[pile]
+    if top && disk.size >= top.size
+      raise 'Cannot put a big disk on a smaller one'
+    end
+
+    disk.next = top
+    @piles[pile] = disk
+  end
+
+  def pop_disk_from(pile)
+    top = @piles[pile]
+    raise 'Attempting to remove a disk from an empty pile' unless top
+
+    @piles[pile] = top.next
+    top.next = nil
+    top
+  end
+end
+
+$log = []
+towers = RmTowers.new
+WARM.times do |k|
+  towers.piles = Array.new(3)
+  3.downto(0) { |s| towers.push_disk(RmDisk.new(s), k % 3) }
+  4.times { towers.pop_disk_from(k % 3) }
+end
+
+def show(label, t)
+  p [label, t.piles.map { |d| d && [d.class, d.size, d.next && d.next.size] }, $log]
+  $log.clear
+end
+
+# piles of an Array subclass with its own []=: the typed read in statement 1 (`@piles[pile]') takes only an exact
+# Array, so the call resumes there, before statement 2's effect - a check that the subclass's []= runs once per push
+# (the frozen piles below are the deopt at the store itself)
+towers.piles = RmPiles.new(3)
+towers.push_disk(RmCountingDisk.new(5), 1)
+towers.push_disk(RmCountingDisk.new(4), 1)
+show(:subclass, towers)
+p [:sets, RmCountingDisk.sets]
+
+# deopt in statement 1: a Float size where an Integer was speculated, then a Bignum (before any effect)
+towers.piles = Array.new(3)
+towers.push_disk(RmDisk.new(3), 0)
+towers.push_disk(RmDisk.new(2.5), 0)
+show(:float, towers)
+towers.push_disk(RmDisk.new(-(2**70)), 0)
+show(:bignum, towers)
+
+# frozen piles: statement 3 raises FrozenError in the resumed code, after statement 2's write
+towers.piles = Array.new(3)
+towers.push_disk(RmDisk.new(9), 2)
+towers.piles.freeze
+d = RmCountingDisk.new(1)
+before = RmCountingDisk.sets
+begin
+  towers.push_disk(d, 2)
+rescue => e
+  p [:frozen, e.class, d.next && d.next.size, RmCountingDisk.sets - before]
+  puts bt(e, 2)
+end
+
+# frozen piles with a plain disk: statement 2 typed, statement 3 deopts after it
+towers.piles = Array.new(3)
+towers.push_disk(RmDisk.new(9), 2)
+towers.piles.freeze
+d = RmDisk.new(1)
+begin
+  towers.push_disk(d, 2)
+rescue => e
+  p [:frozen_plain, e.class, d.next && d.next.size]
+  puts bt(e, 2)
+end
+
+# the raise in statement 1, from the generic code: the backtrace of the method
+t2 = RmTowers.new
+t2.push_disk(RmDisk.new(1), 0)
+begin
+  t2.push_disk(RmDisk.new(3), 0)
+rescue => e
+  p [:raise, e.message]
+  puts bt(e, 2)
+end
+
+# pop_disk_from: a nil `next' is fine, a frozen pile raises after nothing was done
+t3 = RmTowers.new
+t3.push_disk(RmDisk.new(2), 1)
+p [:pop, t3.pop_disk_from(1).size, t3.piles.map { |x| x && x.size }]
+begin
+  t3.pop_disk_from(1)
+rescue => e
+  p [:pop_empty, e.message]
+  puts bt(e, 2)
+end
+
+# ---------------------------------------------------------------- 2. while loops and begin blocks
+
+class RmAcc
+  attr_accessor :v
+  def initialize; @v = 0; end
+end
+
+class RmOther
+  attr_reader :sets
+  def initialize; @sets = []; end
+  def v=(x); @sets << x; end
+end
+
+class RmLoop
+  def initialize(a); @count = 0; @a = a; @n = 0; @ens = 0; @log = nil; @k = 1; end
+  attr_reader :count, :n, :ens, :log
+  attr_accessor :a, :k
+
+  # an iteration with an effect, then something that can deopt, then another effect
+  def run(o, n)
+    i = 0
+    s = 0
+    while i < n
+      @count += 1
+      s = s + @a[i]
+      o.v = s
+      i += 1
+    end
+    s
+  end
+
+  # the deopt inside a begin with rescue and ensure clauses
+  def guarded(x)
+    @n += 1
+    begin
+      @n += 10
+      @y = @a[x] + @k
+      @n += 100
+    rescue NoMethodError => e
+      @log = e.class
+    ensure
+      @ens = @n
+    end
+    @n
+  end
+
+  # the deopt in a branch of a conditional, after an effect in the branch and before it
+  def branch(x, flag)
+    @n += 1
+    if flag
+      @n += 2
+      @y = @a[x] + 1
+      @n += 4
+    else
+      @n += 8
+      @y = @a[x] + 2
+      @n += 16
+    end
+    @n
+  end
+end
+
+rl = RmLoop.new([1, 2, 3, 4, 5, 6, 7, 8])
+acc = RmAcc.new
+PLAIN = [1, 2, 3, 4, 5, 6, 7, 8]
+def warm_loop(w, o)
+  a, k = w.a, w.k
+  w.a = PLAIN; w.k = 1
+  WARM.times { |q| w.run(o, 8); w.guarded(3); w.branch(2, q.even?) }
+  w.a, w.k = a, k
+end
+warm_loop(rl, acc)
+p [:warm, rl.count, acc.v, rl.n, rl.ens, rl.log]
+
+# a Float in the 1st, a middle and the last iteration: `s = s + @a[i]' deopts after `@count += 1' of that iteration
+[0, 5, 7].each do |at|
+  warm_loop(rl, acc)
+  rl.a = PLAIN.dup.tap { |a| a[at] = a[at] + 0.5 }
+  c0 = rl.count
+  p [:loop_float, at, rl.run(acc, 8), rl.count - c0, acc.v]
+end
+
+warm_loop(rl, acc)
+# a Bignum sum on iteration 3: the typed Integer value of the method no longer fits
+rl.a = [1, 2, 2**62, 2**62, 5, 6, 7, 8]
+c0 = rl.count
+p [:loop_bignum, rl.run(acc, 8), rl.count - c0, acc.v]
+
+warm_loop(rl, acc)
+# a receiver of another class for `o.v = s' on the 1st iteration (an attribute write that deopts after @count += 1)
+rl.a = PLAIN
+other = RmOther.new
+c0 = rl.count
+p [:loop_other, rl.run(other, 8), rl.count - c0, other.sets]
+
+warm_loop(rl, acc)
+# begin/rescue/ensure: @a[x] is nil, and the resumed code raises NoMethodError inside the begin: the rescue clause
+# takes it and the ensure clause runs once
+rl.a = [1, 2, 3, nil]
+n0 = rl.n
+p [:rescue, rl.guarded(3) - n0, rl.ens - n0, rl.log]
+
+warm_loop(rl, acc)
+# a Bignum @k: the same statement deopts with no exception, and the rest of the begin runs generically
+rl.a = [1, 2, 3, 4]
+rl.k = 2**64
+n0 = rl.n
+p [:bignum_in_begin, rl.guarded(3) - n0, rl.ens - n0]
+
+warm_loop(rl, acc)
+# an exception the rescue clause does not take: the ensure runs, the backtrace is the method's
+rl.k = "str"
+n0 = rl.n
+begin
+  rl.guarded(3)
+rescue TypeError => e
+  p [:typeerror, rl.n - n0, rl.ens - n0]
+  puts bt(e, 3)
+end
+
+warm_loop(rl, acc)
+# an if branch: a Float element in each branch, after the effects before and in it
+rl.a = [1, 2, 3.5, 4]
+n0 = rl.n
+p [:branch_then, rl.branch(2, true) - n0]
+n0 = rl.n
+p [:branch_else, rl.branch(2, false) - n0]
+rl.a = [1, 2, nil, 4]
+n0 = rl.n
+begin
+  rl.branch(2, true)
+rescue NoMethodError => e
+  p [:branch_raise, rl.n - n0]
+  puts bt(e, 2)
+end
+
+# ---------------------------------------------------------------- 3. TracePoint, binding, singleton methods
+
+class RmTracingDisk < RmDisk
+  def next=(v)
+    $tp = TracePoint.new(:line, :return) { |t| $events << [t.event, t.lineno - $base, t.method_id] if t.path == __FILE__ }
+    $tp.enable
+    super
+  end
+end
+
+class RmTrace
+  def initialize; @piles = Array.new(3); end
+  attr_accessor :piles
+  def push_disk(disk, pile)
+    top = @piles[pile]
+    if top && disk.size >= top.size
+      raise 'big'
+    end
+
+    disk.next = top
+    @piles[pile] = disk
+  end
+end
+$base = __LINE__ - 10
+tr = RmTrace.new
+WARM.times { tr.piles = Array.new(3); tr.push_disk(RmDisk.new(2), 0); tr.push_disk(RmDisk.new(1), 0) }
+$events = []
+tr.piles = Array.new(3)
+tr.push_disk(RmDisk.new(5), 1)
+tr.push_disk(RmTracingDisk.new(4), 1)
+$tp.disable
+p [:trace, $events]
+
+# a binding taken by the code the resumed statement calls, in the generic body's call: the callee's locals are what the
+# resumed statement passed (a binding of the resumed frame itself would need the frame from its callee, which Ruby has no
+# way to ask for)
+class RmBindingDisk < RmDisk
+  def next=(v)
+    $b = binding
+    super
+  end
+end
+class RmBind
+  def initialize; @piles = Array.new(3); end
+  attr_accessor :piles
+  def push_disk(disk, pile)
+    top = @piles[pile]
+    marker = pile * 10
+    disk.next = top
+    @piles[pile] = disk
+    marker
+  end
+end
+rb = RmBind.new
+WARM.times { rb.piles = Array.new(3); rb.push_disk(RmDisk.new(2), 0) }
+rb.piles = [nil, nil, RmDisk.new(7)]
+p [:binding, rb.push_disk(RmBindingDisk.new(1), 2), $b.local_variable_get(:v).size, $b.receiver.size]
+
+# a singleton method on the receiver added half way, by the code the typed body runs
+class RmSingletonDisk < RmDisk
+  def next=(v)
+    super
+    def $sg_piles.[]=(i, v); $log << "singleton []=(#{i})"; super; end
+  end
+end
+sg = RmTowers.new
+WARM.times { sg.piles = Array.new(3); sg.push_disk(RmDisk.new(2), 0) }
+$sg_piles = Array.new(3)
+sg.piles = $sg_piles
+sg.push_disk(RmSingletonDisk.new(1), 0)
+sg.push_disk(RmDisk.new(0), 0)
+show(:singleton, sg)
+
+# ---------------------------------------------------------------- 4. callees called directly
+
+class RmCalls
+  def initialize; @peer = RmAcc.new; @x = 3; end
+  attr_reader :peer
+  attr_accessor :x
+
+  # an Integer typed body that resumes (a write to another object, then an operation that can deopt), and can come
+  # back with a Bignum
+  def bump(d)
+    @peer.v = d
+    @x * d * d
+  end
+
+  # its value dropped, then returned, then used
+  def dropped(d)
+    bump(d)
+    @x
+  end
+
+  def returned(d)
+    @x += 0
+    bump(d)
+  end
+
+  def used(d)
+    bump(d) + 1
+  end
+
+  # a body that does not resume itself, returning bump's value, and one returning that body's
+  def plain(d)
+    bump(d)
+  end
+
+  def chained(d)
+    plain(d)
+  end
+end
+
+rc = RmCalls.new
+WARM.times { |q| rc.dropped(2); rc.returned(3); rc.used(4); rc.bump(5); rc.plain(6); rc.chained(7) }
+rc.x = 2**30
+# `@x * d * d' past Int64 (@x and d Integers of 31 bits, which every guard before the multiplication takes) after
+# `@peer.v = d': the callee resumes and its value is a Bignum, which its Integer type cannot hold
+p [:dropped, rc.dropped(2**30), rc.peer.v]
+p [:returned, rc.returned(2**30 - 1), rc.peer.v]
+p [:used, rc.used(2**30 - 2), rc.peer.v]
+p [:plain, rc.plain(2**30 - 3), rc.peer.v]
+p [:chained, rc.chained(2**30 - 4), rc.peer.v]
+p [:direct, rc.bump(2**29), rc.peer.v]
+
+# a body that returns bump's value from one branch and calls itself in the other, its value dropped: the inner call's
+# resumed value must not leave the outer call from the middle
+class RmWalk < RmCalls
+  attr_accessor :log
+  def walk(n, d)
+    if n == 0
+      bump(d)
+    else
+      walk(n - 1, d)
+      @log += 1
+      n
+    end
+  end
+end
+rw = RmWalk.new
+rw.log = 0
+WARM.times { rw.walk(2, 3) }
+rw.x = 2**30
+rw.log = 0
+p [:self_pass, rw.walk(2, 2**30), rw.log]
+
+# the same in a body whose value is an object (bump's Integer on one branch, nil on the other): its dropped self-call
+# catches the inner call's resumed value too; one whose value the body uses is not specialized so
+class RmWalkObj < RmCalls
+  attr_accessor :log
+  def walk_obj(n, d)
+    if n == 0
+      bump(d)
+    else
+      walk_obj(n - 1, d)
+      @log += 1
+      nil
+    end
+  end
+
+  def walk_used(n, d)
+    if n == 0
+      bump(d)
+    else
+      r = walk_used(n - 1, d)
+      @log += 1
+      r
+    end
+  end
+end
+ro = RmWalkObj.new
+ro.log = 0
+WARM.times { ro.walk_obj(2, 3); ro.walk_used(2, 3) }
+ro.x = 2**30
+ro.log = 0
+p [:self_pass_obj, ro.walk_obj(2, 2**30), ro.log]
+ro.log = 0
+p [:self_pass_used, ro.walk_used(2, 2**30), ro.log]
+
+# ---------------------------------------------------------------- 5. threads
+
+class RmSpin
+  def initialize(a); @a = a; @n = 0; end
+  attr_reader :n
+  attr_accessor :a
+
+  def spin(limit)
+    i = 0
+    s = 0
+    while i < limit
+      @n += 1
+      s = s + @a[i % 4]
+      i += 1
+    end
+    s
+  end
+end
+
+# (the Queue and a Thread first: what they load would take the typed entries down after the warm-up)
+ready = Queue.new
+Thread.new { }.join
+rs = RmSpin.new([1, 2, 3, 4])
+WARM.times { rs.spin(8) }
+# the count the warm-up left: the worker's own iterations are counted from here
+warmed = rs.n
+# a Thread#raise into a loop that resumed in the interpreter: delivered at a safe point of the generic loop
+rs.a = [1, 2, 3.5, 4]
+spinner = Thread.new do
+  begin
+    ready << true
+    rs.spin(10**9)
+    :finished
+  rescue => e
+    # where the raise was delivered: in the loop (perhaps in a method it calls), or before it
+    [e.message, e.backtrace_locations.any? { |l| l.label == "RmSpin#spin" }]
+  end
+end
+ready.pop
+# the loop has run past its third iteration, where the Float sends it to the interpreter: 1,000 iterations of the
+# worker's own, waited for no longer than 30 seconds (a worker that never gets there fails the row)
+deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
+Thread.pass until rs.n > warmed + 1000 || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+if rs.n > warmed + 1000
+  spinner.raise('stopped')
+  # a raise that is never delivered would leave the worker on its billion iterations
+  if spinner.join(30)
+    p [:thread_raise, spinner.value]
+  else
+    spinner.kill
+    p [:thread_raise, :raise_never_delivered]
+  end
+else
+  spinner.kill
+  p [:thread_raise, :worker_never_ran]
+end
+
+# four threads, each with its own receiver, resuming at once
+rq = (1..4).map { |q| RmSpin.new([1, 2, 3, q + 0.5]) }
+th = rq.map { |o| Thread.new(o) { |rq_o| rq_o.spin(40) } }
+p [:threads, th.map(&:value)]
+
+# a self-call whose argument is guarded (`n - @step' reads an ivar), in a body that resumes: deep recursion is a
+# SystemStackError, not the end of the process
+class RmDeep
+  def initialize; @peer = RmAcc.new; @step = 1; end
+  def deep(n)
+    @peer.v = n
+    return 0 if n == 0
+    deep(n - @step)
+  end
+end
+rd = RmDeep.new
+WARM.times { rd.deep(5) }
+p [:deep, (begin; rd.deep(10_000_000); rescue SystemStackError => e; e.class; end)]
+
+# a raise whose message reads a local assigned in a branch that has ended, after an effect: the resumed raise sees it
+class RmBranchLocal
+  def initialize; @o = RmAcc.new; end
+  def m(flag, n)
+    @o.v = n
+    if flag
+      x = 42
+    end
+    raise x.to_s if n == 0
+    1
+  end
+end
+rbl = RmBranchLocal.new
+WARM.times { |q| rbl.m(q.odd?, 1) }
+p [:branch_local, (begin; rbl.m(true, 0); rescue => e; e.message; end)]
+
+# the same local read on the right side of a parallel assignment in the raise's message
+class RmBranchMasgn
+  def initialize; @o = RmAcc.new; end
+  def m(flag, n)
+    @o.v = n
+    if flag
+      x = 42
+    end
+    raise((a, b = [x, 1]).inspect) if n == 0
+    1
+  end
+end
+rbm = RmBranchMasgn.new
+WARM.times { |q| rbm.m(q.odd?, 1) }
+p [:branch_masgn, (begin; rbm.m(true, 0); rescue => e; e.message; end)]
+
+# a while loop that is an operand (its body statements have no points of their own): a deopt in its second iteration
+# would resume at the start of the enclosing statement and evaluate `i' again after the first iteration wrote it, so
+# the method is not specialized to resume
+class RmOperandLoop
+  def initialize; @seen = 0; end
+  def m(a)
+    @seen = 1
+    i = 0
+    [i, (while i < 2; 10 / a[i]; i += 1; end)]
+  end
+end
+rol = RmOperandLoop.new
+WARM.times { rol.m([1, 1]) }
+p [:operand_loop, rol.m([1, 1.0])]
+
+# a raise whose rescue clause reads a local assigned in a branch that has ended
+class RmRescueLocal
+  def initialize; @seen = 0; end
+  def m(n, flag)
+    if flag; x = 42; end
+    @seen = 1
+    raise "boom" if n == 0
+    1
+  rescue RuntimeError
+    x
+  end
+end
+rrl = RmRescueLocal.new
+WARM.times { |q| rrl.m(1, q.odd?) }
+p [:rescue_local, rrl.m(0, true)]
+
+# ---------------------------------------------------------------- 6. last: Array#[]= redefined for good
+
+# a method redefined between the effect and the store, by the disk's own writer
+class RmRedefDisk < RmDisk
+  def next=(v)
+    super
+    Array.prepend(Module.new { def []=(i, v); $log << "redefined []=(#{i})"; super; end }) unless $redefined
+    $redefined = true
+  end
+end
+towers.piles = Array.new(3)
+towers.push_disk(RmDisk.new(7), 0)
+towers.push_disk(RmRedefDisk.new(6), 0)
+towers.push_disk(RmDisk.new(5), 0)
+show(:redefined, towers)
+
+# a loop whose condition writes a local, and a method its body was compiled under (Integer#<=) redefined by another
+# thread while it runs. A deopt at the loop's safe point would resume before the condition and run it again, so the
+# method is not specialized (declined: a local written earlier in the statement): a check of that fallback, not of a
+# resume
+class RmCondition
+  def initialize; @count = 0; @stop = false; end
+  attr_reader :count
+  attr_accessor :stop
+
+  def run(n)
+    i = 0
+    s = 0
+    while (i += 1) <= n
+      @count += 1
+      s += 1
+      break if @stop
+    end
+    [i, s]
+  end
+end
+rcond = RmCondition.new
+WARM.times { rcond.run(8) }
+rcond = RmCondition.new
+redefiner = Thread.new do
+  Thread.pass until rcond.count > 100_000
+  Integer.class_eval { alias_method :__rm_le, :<=; def <=(o) = __rm_le(o) }
+  sleep 0.05
+  rcond.stop = true
+end
+i, s = rcond.run(2_000_000_000)
+redefiner.join
+p [:while_condition, s == rcond.count, i - s]
+
+p :done

@@ -394,6 +394,43 @@ namespace IronRuby.Compiler.Ast {
         }
 
         /// <summary>
+        /// IR_JIT_RESUME_INTERP: the writes of every local of the scope, slot by slot, from <paramref name="value"/> - into the
+        /// register variables while a body that uses them has no tuple (<see cref="TryUseRegisterLocals"/>), into the tuple
+        /// otherwise - for a resume's dispatch, which is built once the body's variables are final (JitResumeInterp.cs).
+        /// </summary>
+        internal MSA.Expression/*!*/ AssignLocals(Func<int, MSA.Expression>/*!*/ value) {
+            int count = LiftedVisibleVariableCount;
+            if (count == 0) {
+                return AstUtils.Empty();
+            }
+            var toTuple = new AstExpressions();
+            for (int i = 0; i < count; i++) {
+                toTuple.Add(Ast.Assign(GetVariableAccessor(_localsTuple, i), value(i)));
+            }
+            toTuple.Add(AstUtils.Empty());
+            if (_registers == null) {
+                return Ast.Block(toTuple);
+            }
+            var toRegisters = new AstExpressions();
+            for (int i = 0; i < count; i++) {
+                toRegisters.Add(Ast.Assign(_registers[i], value(i)));
+            }
+            toRegisters.Add(AstUtils.Empty());
+            return Ast.IfThenElse(Ast.Equal(_localsTuple, Ast.Constant(null, _localsTuple.Type)), Ast.Block(toRegisters), Ast.Block(toTuple));
+        }
+
+        /// <summary>The name of the local in each slot of the scope's locals tuple.</summary>
+        internal string/*!*/[]/*!*/ SlotNames {
+            get {
+                var names = new string[LiftedVisibleVariableCount];
+                foreach (var entry in _lexicalScope) {
+                    names[entry.Value.ClosureIndex] = entry.Value.Name;
+                }
+                return names;
+            }
+        }
+
+        /// <summary>
         /// The locals tuple of a body that uses register locals, made from the variables the first time it is asked for.
         /// </summary>
         internal MSA.Expression/*!*/ MaterializeLocals() {

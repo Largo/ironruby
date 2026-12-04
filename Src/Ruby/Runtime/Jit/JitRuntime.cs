@@ -94,9 +94,10 @@ namespace IronRuby.Runtime.Jit {
         internal static void HookStats() {
             if (!Verbose || System.Threading.Interlocked.Exchange(ref _statsHooked, 1) != 0) { return; }
             AppDomain.CurrentDomain.ProcessExit += (s, e) => {
-                Console.Error.WriteLine("[jit] specialized={0} rejected={1} screen-rejected={2} deopts={3} invalidations={4} retired={5} retried={6} direct-calls={8} resume-bodies={9} fallbacks={10} compile={7:F1}ms",
+                Console.Error.WriteLine("[jit] specialized={0} rejected={1} screen-rejected={2} deopts={3} invalidations={4} retired={5} retried={6} direct-calls={8} resume-bodies={9} fallbacks={10} compile={7:F1}ms{11}",
                     Specialized, Rejected, ScreenRejected, Deopts, Invalidations, DeoptRetired, DeoptRetried,
-                    CompileTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, DirectCallBodies, ResumeBodies, FallbackCount);
+                    CompileTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, DirectCallBodies, ResumeBodies, FallbackCount,
+                    JitResumeInterp.Enabled ? " resumed=" + JitResumeInterp.Resumes : "");
                 PrintScreenReasons();
             };
         }
@@ -321,6 +322,11 @@ namespace IronRuby.Runtime.Jit {
         // the exception cost (EntryDeopted). Zero once taken.
         [ThreadStatic]
         private static long _deoptThrown;
+
+        // A deopt a typed body resumed itself (JitResumeInterp.ResumeTyped) is taken there, not by an entry.
+        internal static void ForgetDeoptThrown() {
+            _deoptThrown = 0;
+        }
 
         // ---- safe points -----------------------------------------------------------------
 
@@ -841,7 +847,7 @@ namespace IronRuby.Runtime.Jit {
 
         private static void WriteLoggedIVar(RubyObject/*!*/ obj, object value, InstanceVariableSite/*!*/ variable, JitUndoLog/*!*/ log) {
             var data = obj._instanceData;
-            if (data == null || data._frozen || log.IsFull) {
+            if (data == null || data._frozen || log != null && log.IsFull) {
                 throw Deopt();
             }
             object[] slots = data._ivars;
@@ -869,7 +875,7 @@ namespace IronRuby.Runtime.Jit {
                 // make the write again where they are now; the variable exists, so it is a store
                 data.SetInstanceVariable(variable.Name, value);
             }
-            log.Replaced(data, variable.Name, old);
+            log?.Replaced(data, variable.Name, old);
         }
 
         /// <summary>
@@ -1219,7 +1225,7 @@ namespace IronRuby.Runtime.Jit {
                 throw Deopt();
             }
             var data = obj._instanceData;
-            if (data == null || data._frozen || log.IsFull) {
+            if (data == null || data._frozen || log != null && log.IsFull) {
                 throw Deopt();
             }
             object[] slots = data._ivars;
@@ -1246,16 +1252,16 @@ namespace IronRuby.Runtime.Jit {
                 if (location != null) {
                     // read and written by this thread alone here; another thread's store in between is
                     // a race the generic code has too (the rollback would then undo it)
-                    log.ReplacedFloat(data, variable.Name, location.Value);
+                    log?.ReplacedFloat(data, variable.Name, location.Value);
                 } else {
-                    log.Replaced(data, variable.Name, old);
+                    log?.Replaced(data, variable.Name, old);
                 }
                 if (RubyInstanceData.TryWriteFloat(slots, shape, index, value)) {
                     return;
                 }
             } else {
                 // a boxed store, or the object's promotion (RubyInstanceData.TryWriteFloatPlain)
-                log.Replaced(data, variable.Name, old);
+                log?.Replaced(data, variable.Name, old);
                 var now = data.TryWriteFloatPlain(slots, plain, index, value, obj.ImmediateClass);
                 if (now != null) {
                     if (now != plain) {
@@ -1454,6 +1460,39 @@ namespace IronRuby.Runtime.Jit {
         public static double GuardDouble(object value) {
             if (value is double) { return (double)value; }
             return ThrowDeopt<double>();
+        }
+
+        // The guards above as tests, for a typed body that resumes in the interpreter: where one fails, the body branches to
+        // its handler instead of throwing a deopt (JitCompiler.BranchingGuards), which costs some 3 us a resume.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryGuardInt(object value, out int result) {
+            if (value is int) { result = (int)value; return true; }
+            result = 0;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryGuardLong(object value, out long result) {
+            if (value is int) { result = (int)value; return true; }
+            if (value is long) { result = (long)value; return true; }
+            result = 0;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryGuardDouble(object value, out double result) {
+            if (value is double) { result = (double)value; return true; }
+            result = 0;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TrySpeculateDouble(object value, out double result) {
+            if (value is double) { result = (double)value; return true; }
+            if (value is int) { result = (int)value; return true; }
+            if (value is long) { result = (long)value; return true; }
+            result = 0;
+            return false;
         }
 
         /// <summary>The receiver of an inlined call (JitCompiler.TryInlineCall) is of the class the call was resolved on.</summary>

@@ -8,6 +8,39 @@ is design only, including a second look at stage 2 (round thirty-seven: the slic
 and Richards, Towers, DeltaBlue, Bounce and CD's `tree_insert` all wait on one rule of the
 method JIT.
 
+## Built: resume in the interpreter (`IR_JIT_RESUME_INTERP=1`, off by default)
+
+Neither A nor B below, but the alternative the gap analysis named: the typed body hands the rest of the call to the
+DLR interpreter running the method's own generic lambda, at the start of the statement that failed. One program, not
+two: the generic body both back ends already run.
+
+- **The jump** (DLR patch 0113, `Build/dlr-patches/README.md`): `LightCompiler.MarkResumeTarget` marks a point while the
+  lambda is light-compiled (refused in a catch or fault handler or a finally block), `LightLambda.Interpret` runs the
+  lambda interpreted with a state on its frame, and `InterpretedFrame.GotoResume` jumps, entering the regions on the way
+  as running into them would have: the `EnterTryFinally` of each try region with a finally block that holds the target,
+  the initializers of the blocks on the way, and the language's region entry code, in instruction order. Expression
+  trees forbid a jump into a try; the interpreter finds handlers by instruction index, so it needs no per-region dispatch.
+- **The generic body** (`JitResumeInterp.cs`): a resume point at the start of each statement of the method's own
+  statement lists (method body, `while` and `begin` bodies, `if` branches; not blocks, rescue, else or ensure clauses),
+  as a `SourceLineMarker` without a line, so no pass meets a new node and compiled code is unchanged; the entry code
+  of `while` (EnterLoop, the OSR budget) and `begin` ($! as found, the clause flags), marked as ranges; and a dispatch,
+  first in the frame after its prologue, built after the light-frame and register-locals rewrites, that writes every
+  local in slot order and jumps.
+- **The typed body** (`JitCompiler.ResumeInterp.cs`): compiled to resume only where the old rule declines it for a deopt
+  after an effect or logs element writes for a restart to undo (`TryCompile`); others stay as they were. The effect
+  rule holds per statement, and a local the statement has written counts as an effect; stores are made in place, with
+  no undo log; `#stmt` names the statement for the handler, which boxes the live locals and calls
+  `JitResumeInterp.ResumeTyped`. The typed return type is kept. The entry calls a second wrapping of the body whose
+  value is boxed (`JitCode.EntryLambda`), so a resumed value of any class is simply the call's value there. A direct
+  caller calls the typed wrapping, where a resumed value that does not fit leaves as `JitResumeResult`; the caller
+  binds such a body only where it drops the value or returns it as its own, and one that returns it passes the
+  `JitResumeResult` on to its own entry and callers (`JitCode.PassesResumeResult`).
+  `GuardInt`, `GuardLong`, `GuardDouble`, `SpeculateLong` and `SpeculateDouble` branch to the handler instead of throwing.
+
+Measured (Towers, per disk move, thread counters, `Util/perf/awfy-instr.rb`, against master at 2371c46e): 2,669
+instructions and 39.0 near calls on master, 1,082 and 16.4 with the switch on, the chain `push_disk`/`pop_disk_from`/`move_top_disk`/`move_disks` specialized. `Util/resume-matrix.rb`
+is the differential matrix; IronRuby.Tests `Resume_*` (the jump) and `ResumeInterp_*` (both halves).
+
 ## The rule, and why it costs so much
 
 A typed body (`JitCompiler`) has exactly one way out when a speculation fails: it throws

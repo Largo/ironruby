@@ -417,6 +417,8 @@ namespace IronRuby.Compiler.Ast {
         }
 
         public sealed class MethodScope : FrameScope {
+            // IR_JIT_RESUME_INTERP: the resume points of the body (Runtime/Jit/JitResumeInterp.cs); null when it has none
+            internal IronRuby.Runtime.Jit.ResumeTable Resume;
             private readonly MSA.Expression _blockVariable;
             private readonly string _methodName;
             private readonly Parameters _parameters;
@@ -1047,11 +1049,13 @@ namespace IronRuby.Compiler.Ast {
                 }
 
                 if (resultOperation.IsIgnore) {
+                    var mark = ResumeMark(statements, 0);
                     var trace = TraceLine(statements, 0);
-                    return Traced(trace, statements.First.Transform(this));
+                    return Marked(mark, Traced(trace, statements.First.Transform(this)));
                 } else {
+                    var mark = ResumeMark(statements, 0);
                     var trace = TraceLine(statements, 0);
-                    return Traced(trace, statements.First.TransformResult(this, resultOperation));
+                    return Marked(mark, Traced(trace, statements.First.TransformResult(this, resultOperation)));
                 }
 
             } else {
@@ -1064,16 +1068,18 @@ namespace IronRuby.Compiler.Ast {
                 // transform all but the last statement if it is an expression stmt:
                 int last = statements.Count - 1;
                 for (int i = 0; i < last; i++) {
+                    var mark = ResumeMark(statements, i);
                     var trace = TraceLine(statements, i);
-                    result.Add(Traced(trace, statements[i].Transform(this)));
+                    result.Add(Marked(mark, Traced(trace, statements[i].Transform(this))));
                 }
 
                 if (statements.Count > 0) {
+                    var mark = ResumeMark(statements, last);
                     var trace = TraceLine(statements, last);
                     if (resultOperation.IsIgnore) {
-                        result.Add(Traced(trace, statements.Last.Transform(this)));
+                        result.Add(Marked(mark, Traced(trace, statements.Last.Transform(this))));
                     } else {
-                        result.Add(Traced(trace, statements.Last.TransformResult(this, resultOperation)));
+                        result.Add(Marked(mark, Traced(trace, statements.Last.TransformResult(this, resultOperation))));
                     }
                 }
 
@@ -1106,20 +1112,23 @@ namespace IronRuby.Compiler.Ast {
 
             int lastIndex = statements.Count - 1;
             if (statements.Count == 1) {
+                var only = toBoolean ? null : ResumeMark(statements, 0);
                 var trace = TraceLine(statements, 0);
-                return Traced(trace, toBoolean ? statements.Last.TransformCondition(this, positive) : statements.Last.TransformReadStep(this));
+                return Marked(only, Traced(trace, toBoolean ? statements.Last.TransformCondition(this, positive) : statements.Last.TransformReadStep(this)));
             }
 
             // the last statement is transformed first (as it always has been), but its hook is
             // claimed after the others', in source order
+            var lastMark = toBoolean ? null : ResumeMark(statements, lastIndex);
             var last = toBoolean ? statements.Last.TransformCondition(this, positive) : statements.Last.TransformReadStep(this);
 
             var result = new AstBlock();
             for (int i = 0; i < lastIndex; i++) {
+                var mark = toBoolean ? null : ResumeMark(statements, i);
                 var trace = TraceLine(statements, i);
-                result.Add(Traced(trace, statements[i].Transform(this)));
+                result.Add(Marked(mark, Traced(trace, statements[i].Transform(this))));
             }
-            result.Add(Traced(TraceLine(statements, lastIndex), last));
+            result.Add(Marked(lastMark, Traced(TraceLine(statements, lastIndex), last)));
 
             return result;
         }
@@ -1182,6 +1191,12 @@ namespace IronRuby.Compiler.Ast {
         internal MethodCoverage MethodCoverage { get; set; }
 
         /// <summary>
+        /// IR_JIT_RESUME_INTERP: the resume points of the last method body this generator transformed, for the generic delegate
+        /// compiled from it (RubyMethodBody.CompileFromSyntaxTree, JitResumeInterp.Attach); null if it has none.
+        /// </summary>
+        internal IronRuby.Runtime.Jit.ResumeTable ResumeTable { get; set; }
+
+        /// <summary>
         /// The census (JitCensus) this generator transforms one method body for: it is told why the body is not a light
         /// frame, if it is not, and which of the body's blocks run without a scope. Null wherever code is compiled to run.
         /// </summary>
@@ -1189,6 +1204,35 @@ namespace IronRuby.Compiler.Ast {
 
         private static MSA.Expression/*!*/ Traced(MSA.Expression trace, MSA.Expression/*!*/ transformed) {
             return trace != null ? Ast.Block(trace, transformed) : transformed;
+        }
+
+        /// <summary>
+        /// IR_JIT_RESUME_INTERP: the resume point at the start of a statement of the method's own code - not of a block's, not
+        /// in a rescue, else or ensure clause (ResumeTable.Excluded) - or null (Runtime/Jit/JitResumeInterp.cs). Every statement
+        /// list of a body comes through TransformStatements or TransformStatementsToExpression, and so through here.
+        /// </summary>
+        private MSA.Expression ResumeMark(Statements/*!*/ statements, int index) {
+            var table = CurrentResumeTable;
+            if (table == null || table.Excluded > 0 || CurrentScope.EnsureDepth > 0) {
+                return null;
+            }
+            var point = table.MakePoint(statements[index]);
+            return (point != null) ? SourceLineMarker.CreateResumePoint(point) : null;
+        }
+
+        /// <summary>
+        /// IR_JIT_RESUME_INTERP: the resume points of the method whose own code is being transformed, or null: in a block, in a
+        /// singleton class body, or in a method without them.
+        /// </summary>
+        internal IronRuby.Runtime.Jit.ResumeTable CurrentResumeTable {
+            get {
+                var table = (_currentMethod != null) ? _currentMethod.Resume : null;
+                return (table != null && _currentBlock == null && CurrentScope == table.Scope) ? table : null;
+            }
+        }
+
+        private static MSA.Expression/*!*/ Marked(MSA.Expression mark, MSA.Expression/*!*/ transformed) {
+            return mark != null ? Ast.Block(mark, transformed) : transformed;
         }
 
         internal AstExpressions/*!*/ TransformMapletsToExpressions(IList<Maplet>/*!*/ maplets) {

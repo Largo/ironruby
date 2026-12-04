@@ -1090,6 +1090,8 @@ namespace IronRuby.Runtime.Jit {
             internal bool LongRuns;
             // -X:JITResume: the body may fall back to an attribute operation's call after its first effect (JitResume.cs).
             internal JitResumeInfo Resume;
+            // IR_JIT_RESUME_INTERP: the resume points of the generic body, which a body that resumes hands the rest of a call to.
+            internal ResumeTable InterpTable;
         }
 
         /// <summary>The CLR type a ReceiverHints entry has once two different ones were seen.</summary>
@@ -1596,10 +1598,14 @@ namespace IronRuby.Runtime.Jit {
             MSA.Expression log;
             if (last || early) {
                 _unloggedWrite = true;
+                // a body that resumes makes the store in place: it is an effect (no undo log takes it back)
+                if (_interp) { _pure = false; }
                 log = Ast.Constant(null, typeof(JitUndoLog));
                 if (early) { _unloggedStoreBefore = true; }
             } else {
                 _hashWrite = true;
+                // a body that resumes makes the store in place: it is an effect (no undo log takes it back)
+                if (_interp) { _pure = false; }
                 if (_undoLog == null) {
                     // in loop mode the entry sets both up; in a method the body reads the log on entry
                     _undoLog = Ast.Variable(typeof(JitUndoLog), "#undo");
@@ -1670,6 +1676,8 @@ namespace IronRuby.Runtime.Jit {
             var valueTemp = Ast.Variable(ClrType(valueType), "#value");
             _canDeopt = true;
             _hashWrite = true;
+            // a body that resumes makes the store in place: it is an effect (no undo log takes it back)
+            if (_interp) { _pure = false; }
             if (_undoLog == null) {
                 _undoLog = Ast.Variable(typeof(JitUndoLog), "#undo");
                 _undoMark = Ast.Variable(typeof(int), "#undo-mark");
@@ -1851,6 +1859,11 @@ namespace IronRuby.Runtime.Jit {
             string variableName = JitRuntime.SelfAttrSite.ReaderVariable(JitRuntime.ClassOf(_context, sample), node.MethodName, explicitReceiver);
             if (variableName == null) {
                 return (sample is RubyStruct) ? EmitStructMemberRead(node, sample, explicitReceiver, out type) : null;
+            }
+            // the variable a reader name read on one object, for the same name on another the profile has no sample of (EmitCall)
+            if (JitResumeInterp.Enabled && explicitReceiver) {
+                if (_attrReadVariables == null) { _attrReadVariables = new Dictionary<string, string>(); }
+                _attrReadVariables[node.MethodName] = variableName;
             }
 
             MSA.Expression receiver;
@@ -2306,6 +2319,8 @@ namespace IronRuby.Runtime.Jit {
             var valueTemp = Ast.Variable(ClrType(valueType), "#value");
             _canDeopt = true;
             _hashWrite = true;
+            // a body that resumes makes the store in place: it is an effect (no undo log takes it back)
+            if (_interp) { _pure = false; }
             if (_undoLog == null) {
                 _undoLog = Ast.Variable(typeof(JitUndoLog), "#undo");
                 _undoMark = Ast.Variable(typeof(int), "#undo-mark");
