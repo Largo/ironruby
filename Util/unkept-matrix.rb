@@ -66,3 +66,21 @@ end
 def errno_dropped; deep3(:k_enoent); rescue SystemCallError; :dropped; end
 p errno_dropped
 p [$kept_errnos.size, bt($kept_errnos.last), $kept_errnos.last.errno, $kept_errnos.last.message.sub(" @ rb_sysopen", "").sub(/ - .*/, "")]
+
+# A StandardError#initialize that keeps self: the prelude's SystemCallError#initialize reaches it with `super', so an Errno
+# HandleException makes again is kept there too, and its catch-site walk has to be taken at once (perf/errnodefer looked
+# only at the #new and #initialize the calls resolve to, and let it wait: read once the rescuing frame was gone, the backtrace
+# lost the frames above it). A bare rescue (SystemCallError.=== is the prelude's, which takes the walk), in a frame that runs
+# compiled (hot), read later from elsewhere.
+class StandardError
+  alias __matrix_std_init__ initialize
+  def initialize(*a) = (__matrix_std_init__(*a); $kept_std = self if is_a?(Errno::ENOTDIR))
+end
+def errno_dropped2; deep3(:k_enotdir); rescue; :dropped; end
+def outer_a = errno_dropped2
+def outer_b = outer_a
+300.times { outer_b }
+def reader = $kept_std.backtrace.map { |l| l.sub(/^.*\//, "") }.reject { |l| l.include?("in 'IO.open'") }
+def reader2 = reader
+p reader2
+class StandardError; alias initialize __matrix_std_init__; end

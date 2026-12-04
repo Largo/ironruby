@@ -1009,9 +1009,26 @@ namespace IronRuby.Runtime {
 
         // HandleException's #new of the class and the #initialize it runs are IronRuby's own (SystemCallError.new is the prelude's):
         // what they make is handed to nothing else, as an exception Kernel#raise makes from a class whose methods are built in.
+        // Not only the two methods the calls resolve to: the prelude's SystemCallError.new and #initialize go on with `super', so
+        // every #new the class's singleton ancestors define and every #initialize its ancestors define has to be IronRuby's own
+        // too - a program's StandardError#initialize that keeps self would otherwise keep an exception whose catch-site walk waits.
         private static bool MakesUnkeptHandledException(RubyClass/*!*/ exceptionClass) {
-            return IsOwnMethod(exceptionClass.ImmediateClass.ResolveMethod("new", VisibilityContext.AllVisible).Info) &&
-                IsOwnMethod(exceptionClass.ResolveMethod("initialize", VisibilityContext.AllVisible).Info);
+            using (exceptionClass.Context.ClassHierarchyLocker()) {
+                return AllDefinitionsOwn(exceptionClass.ImmediateClass, "new") && AllDefinitionsOwn(exceptionClass, "initialize");
+            }
+        }
+
+        private static bool AllDefinitionsOwn(RubyModule/*!*/ module, string/*!*/ name) {
+            bool own = true;
+            module.ForEachAncestor(true, m => {
+                RubyMemberInfo method;
+                if (m.TryGetDefinedMethod(name, out method) && !method.IsHidden && !IsOwnMethod(method)) {
+                    own = false;
+                    return true;
+                }
+                return false;
+            });
+            return own;
         }
 
         internal static Exception/*!*/ HandleException(RubyScope/*!*/ scope, Exception/*!*/ exception) {

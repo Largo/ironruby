@@ -1605,7 +1605,8 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     perf/ivars (design only, see Landed) took the next lead, the `Object[]`: every object with variables is a
     `RubyObject`, a `RubyInstanceData` and a slot array, 128 bytes for three variables (CRuby 40).
     `Docs/embedded-ivars.md` puts the shape and the first slots in the object (sized sealed variants a class's allocator
-    chooses by its capacity hint): 72 bytes and 18-24 ns to make against 40 ns, reads level.
+    chooses by its capacity hint): 72 bytes and 18-24 ns to make against 40 ns, reads level - the times a prototype's
+    bounds (no `RubyObject` constructor, no move path), the implementation's to be measured in stage 1.
 26. **Start-up: `gem` and `irb` answer in 0.7 to 2.2 s, CRuby in 0.1 to 0.2** (the one
     thing that has to stay fast while the tiers stay on by default, and it is not fast).
     2026-11-18, a7060a27, the ReadyToRun host (`IR_CONFIG=R2R`, what `ir.sh` runs when
@@ -2882,7 +2883,9 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   slot array whose element 0 is the shape (56 for three variables): 128 bytes, CRuby's 40. Harness, best of five of
   10,000,000, making an object with three variables: today 39-43 ns and 128 B; the instance data merged into the object
   with the array kept 31-32 ns, 96 B; the shape and four slots embedded in one object 23.5-24 ns published by a
-  compare-exchange, 17.4-18 by a release write, 72 B. A cached read 1.4-1.5 ns today, 1.1 embedded. End to end `P3.new`
+  compare-exchange, 17.4-18 by a release write, 72 B. A cached read 1.4-1.5 ns today, 1.1 embedded (the embedded
+  times are a prototype's bounds: it runs no `RubyObject` constructor and has no move or retry path; stage 1 measures the
+  real thing). End to end `P3.new`
   89.6 ns against CRuby's 93.7, `P6.new` 98.5 against 117, an `attr_reader` 7.6 against 23.9: time is not the gap, bytes
   are (Havlak's `Object[]` is 20% of what it allocates). The design: sealed `RubyObject4`/`RubyObject8` variants with a
   `_shape` field and an inline slot array, chosen per allocation from the class's existing capacity hint; overflow, removal,
@@ -2915,6 +2918,12 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   ruby/spec core/exception, io, file, dir, kernel and library/pathname on both builds: 5474 examples, the same 5 errors
   and the same failing examples (core/process hangs on both builds in this container, at the same point, and was left out).
   IronRuby.Tests in full on Debug: PASSED.
+  Review of PR 311: the check took only the #new and #initialize the calls resolve to, while the prelude's
+  SystemCallError.new and #initialize go on with `super' - a program's StandardError#initialize that kept self left a
+  pending walk on an exception it kept, whose backtrace, read after the rescuing frame was gone, lost the frames above it.
+  `MakesUnkeptHandledException` now requires every #new the class's singleton ancestors define and every #initialize its
+  ancestors define to be IronRuby's own (about 1.2 us more per Errno made again: 17.7 -> 19.0); `Util/unkept-matrix.rb`'s
+  last row is that case.
 
 - **perf/enoent (round thirty-seven, 2026-11-29) - on Linux, `File.open` of a path that is not there asks faccessat(2) before
   the CLR's open (gap 22)** - time, gated 2026-11-29 (round 14's gate entry). A rescued `File.open("/nonexistent/zz")` cost 56 us against CRuby's 3.4: the
