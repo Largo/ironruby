@@ -414,6 +414,26 @@ namespace IronRuby.Runtime.Jit {
             return RubyModule.GlobalMethodVersion == snapshot;
         }
 
+        /// <summary>
+        /// After a call of a body that may have run Ruby code (JitCompiler.RubyCall), at the next statement: whether a method or a
+        /// constant the caller was compiled under changed meanwhile (the code epoch moved past the one last found current, and
+        /// <paramref name="guard"/> says it matters), or a TracePoint is on. The caller then resumes in the interpreter.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static bool CallReturnStale(JitLoopGuard/*!*/ guard) {
+            if (TracePoint.ActiveEvents != 0) { return true; }
+            // read before the versions: a change after this read moves the word past it again
+            long epoch = RubyUtils.CodeEpoch;
+            if (guard.Stale && !guard.ConstantsStillHold()) { return true; }
+            System.Threading.Volatile.Write(ref guard.Epoch, epoch);
+            return false;
+        }
+
+        /// <summary>CallReturnStale said so: a deopt at the start of a statement, which a body that resumes takes as a jump.</summary>
+        public static void CallReturnDeopt() {
+            throw Deopt();
+        }
+
         /// <summary>A method entry's VersionOk failed, or its ConstantsCurrent: it is stale for good (see JitStub.VersionChanged).</summary>
         public static void EntryStale(object/*!*/ specialization) {
             var spec = (JitStub.Specialization)specialization;

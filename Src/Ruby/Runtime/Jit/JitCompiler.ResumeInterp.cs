@@ -100,11 +100,15 @@ namespace IronRuby.Runtime.Jit {
                 _pure = true;
                 _stmtLocalWrite = false;
                 _currentPoint = point;
+                // after a call that may have run Ruby code: nothing of this statement is done yet, so a resume here is exact
+                var check = _worldCheck ? CallReturnCheck() : null;
                 JT t;
                 var e = Emit(statement, out t);
                 if (!_pure) { listImpure = true; _effectSeen = true; }
                 if (_stmtLocalWrite) { listLocal = true; }
-                parts.Add(Ast.Block(e.Type, Ast.Assign(_stmtVar, Ast.Constant(point)), e));
+                parts.Add((check != null)
+                    ? Ast.Block(e.Type, Ast.Assign(_stmtVar, Ast.Constant(point)), check, e)
+                    : Ast.Block(e.Type, Ast.Assign(_stmtVar, Ast.Constant(point)), e));
                 type = t;
             }
             _currentPoint = outer;
@@ -261,6 +265,8 @@ namespace IronRuby.Runtime.Jit {
                 { JitRuntime.M("SpeculateDouble"), JitRuntime.M("TrySpeculateDouble") },
             };
 
+            private static readonly MethodInfo/*!*/ _callReturnDeopt = JitRuntime.M("CallReturnDeopt");
+
             private readonly MSA.LabelTarget/*!*/ _deopt;
             private readonly HashSet<MSA.Expression>/*!*/ _selfCalls;
 
@@ -283,6 +289,7 @@ namespace IronRuby.Runtime.Jit {
 
             protected override MSA.Expression/*!*/ VisitMethodCall(MSA.MethodCallExpression/*!*/ node) {
                 MethodInfo test;
+                if (node.Method == _callReturnDeopt) { return Ast.Goto(_deopt); }
                 if (node.Object == null && _tests.TryGetValue(node.Method, out test)) {
                     var value = Ast.Variable(node.Type, "#guarded");
                     return Ast.Block(node.Type, new[] { value },
@@ -351,6 +358,146 @@ namespace IronRuby.Runtime.Jit {
                 }
                 return true;
             }
+        }
+
+        // ---- calls that may run Ruby code ----------------------------------------------------
+        // A body called directly that resumes in the interpreter runs the rest of its call as generic code, which may redefine a
+        // method, reassign a constant or enable a TracePoint; so may a body that calls one, and a self-call of a body that
+        // resumes (JitCode.RunsRuby). The caller was compiled under what its entry checked: what it inlined, folded or bound
+        // may be stale once such a call returns. So the call must end its statement - the statement itself, or the value of
+        // `x = call' - or be the body's value; and every statement after it (in emission order, and the head of a loop whose
+        // body makes one) starts by checking that nothing the body was compiled under changed and that nothing is traced
+        // (CallReturnCheck), and resumes there in the interpreter if not. A body that does not resume takes such a call only
+        // as its value: it is tried again in resume mode.
+
+        // the body calls a body that may run Ruby code (JitCode.RunsRuby); how many such calls it has emitted (EmitWhile)
+        private bool _runsRuby;
+        private int _rubyCalls;
+        // one has been emitted: every resume point from here on starts with CallReturnCheck
+        private bool _worldCheck;
+        // the calls that end a statement of a resume list (RubyCall)
+        private HashSet<Node> _statementEnds;
+
+        /// <summary>A call of a body that may run Ruby code (see above) at <paramref name="node"/>: bails out where it may not be made.</summary>
+        private void RubyCall(MethodCall/*!*/ node) {
+            _runsRuby = true;
+            _rubyCalls++;
+            // an argument of a direct call that ends its statement (EmitDirectCall, FallbackAfterRubyArgument)
+            if (node == _rubyArgumentAllowed) {
+                if (_interp) { _worldCheck = true; }
+                return;
+            }
+            if (_valueReturned == null) { ClassifyResultUses(); }
+            if (_valueReturned.Contains(node)) { return; }
+            bool ends = _ast != null && StatementEnds.Contains(node);
+            if (ends && _interp) {
+                _worldCheck = true;
+                return;
+            }
+            if (ends) { _bailWouldResume = true; }
+            throw Bail("a call of " + node.MethodName + ", which may run Ruby code, " +
+                (ends ? "followed by more of a body that does not resume" : "with more of its statement after it"));
+        }
+
+        private HashSet<Node>/*!*/ StatementEnds {
+            get {
+                if (_statementEnds == null) {
+                    _statementEnds = new HashSet<Node>();
+                    foreach (var list in _resumeLists ?? ResumeLists(_ast)) {
+                        foreach (var statement in list) {
+                            if (statement is MethodCall) { _statementEnds.Add(statement); }
+                            var assign = statement as SimpleAssignmentExpression;
+                            if (assign != null && assign.Operation == null && assign.Left is LocalVariable && assign.Right is MethodCall) {
+                                _statementEnds.Add(assign.Right);
+                            }
+                        }
+                    }
+                }
+                return _statementEnds;
+            }
+        }
+
+        // the argument of the direct call being emitted that may be a call that may run Ruby code (EmitDirectCall)
+        private RExpr _rubyArgumentAllowed;
+
+        // What evaluating the arguments from <paramref name="start"/> on assumes of the world: nothing, for a local, a literal, self.
+        private static bool AssumesNothing(RExpr[]/*!*/ arguments, int start) {
+            for (int i = start; i < arguments.Length; i++) {
+                var a = arguments[i];
+                if (!(a is LocalVariable || a is SelfReference || a is Literal)) { return false; }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// A direct call `m(..., c(...), x, ...)' whose argument c may have run Ruby code (RubyCall): if what the body was compiled
+        /// under moved, the body bound for m may not be m's, so the call is made through its site, on the arguments evaluated
+        /// (JitSelfCallSite), and the body resumes at its next statement (CallReturnCheck finds the same move there). Only where
+        /// nothing of the body comes after the call in its statement: the statement itself, the value of `x = m(...)', or the
+        /// body's value.
+        /// </summary>
+        private MSA.Expression/*!*/ FallbackAfterRubyArgument(MethodCall/*!*/ node, JitCallee/*!*/ callee, MSA.Expression[]/*!*/ callArgs) {
+            var code = callee.Code;
+            int argc = callArgs.Length - 1;
+            if (_valueReturned == null) { ClassifyResultUses(); }
+            bool returned = _valueReturned.Contains(node);
+            bool ends = _ast != null && StatementEnds.Contains(node);
+            if (!returned && !(ends && _interp)) {
+                if (ends) { _bailWouldResume = true; }
+                throw Bail("a call of " + node.MethodName + " after an argument that may run Ruby code, with more of the body after it");
+            }
+            if (node.Target != null || argc > JitSelfCallSite.MaxArity || _constantScope == null) {
+                throw Bail("a call of " + node.MethodName + " after an argument that may run Ruby code, which it cannot make through a site");
+            }
+            if (code.ReturnType != JT.Obj && !_valueDropped.Contains(node)) {
+                throw Bail("a call of " + node.MethodName + " typed " + code.ReturnType + " after an argument that may run Ruby code");
+            }
+            var temps = new MSA.ParameterExpression[argc];
+            var body = new List<MSA.Expression>();
+            var typedArgs = new MSA.Expression[argc + 1];
+            var boxed = new MSA.Expression[argc];
+            typedArgs[0] = callArgs[0];
+            for (int i = 0; i < argc; i++) {
+                temps[i] = Ast.Variable(callArgs[i + 1].Type, "#arg" + i);
+                body.Add(Ast.Assign(temps[i], callArgs[i + 1]));
+                typedArgs[i + 1] = temps[i];
+                boxed[i] = Coerce(temps[i], code.ParameterTypes[i], JT.Obj);
+            }
+            MSA.Expression invoke = Ast.Invoke(callee.Target, typedArgs);
+            if (code.InterpResumes && callee.Spec != null) {
+                invoke = Ast.Block(invoke.Type, JitStub.CountEntry(callee.Spec), invoke);
+            }
+            MSA.Expression generic = Ast.Call(typeof(JitSelfCallSite).GetMethod("Invoke"), Ast.Constant(new JitSelfCallSite(_context, node.MethodName, argc)),
+                Ast.Constant(_constantScope, typeof(RubyScope)), _self, Ast.NewArrayInit(typeof(object), boxed));
+            if (invoke.Type != typeof(object)) {
+                generic = Ast.Block(invoke.Type, generic, Ast.Default(invoke.Type));
+            }
+            body.Add(Ast.Condition(WorldMoved(), generic, invoke));
+            return Ast.Block(invoke.Type, temps, body);
+        }
+
+        /// <summary>
+        /// Whether what the body was compiled under moved, or a TracePoint is on (CallReturnStale): the fast test is the safe-point
+        /// word against the epoch the body was compiled at, an immediate, and the tracing flag.
+        /// </summary>
+        private MSA.Expression/*!*/ WorldMoved() {
+            var word = Ast.Property(null, typeof(RubyUtils).GetProperty("SafePointWord"));
+            var guard = Ast.Constant(_loopGuard);
+            var moved = Ast.OrElse(
+                Ast.AndAlso(Ast.NotEqual(word, Ast.Constant(_compileEpoch)), Ast.NotEqual(word, Ast.Field(guard, JitLoopGuard.EpochField))),
+                Ast.NotEqual(Ast.Field(null, typeof(IronRuby.Builtins.TracePoint).GetField("ActiveEvents")), Ast.Constant(0))
+            );
+            return Ast.AndAlso(moved, Ast.Call(JitRuntime.M("CallReturnStale"), guard));
+        }
+
+        /// <summary>
+        /// At the start of a statement after a call that may have run Ruby code: if what the body was compiled under moved, or a
+        /// TracePoint is on, a deopt there, which resumes at the statement (BranchingGuards makes it a jump). The fast test is the
+        /// safe-point word against the epoch the body was compiled at, an immediate, and the tracing flag.
+        /// </summary>
+        /// (Not a deopt the body's callers see, nor one after an effect: it is at a resume point, always taken as a jump.)
+        private MSA.Expression/*!*/ CallReturnCheck() {
+            return Ast.IfThen(WorldMoved(), Ast.Call(JitRuntime.M("CallReturnDeopt")));
         }
 
         // ---- calls of bodies that resume -----------------------------------------------------

@@ -89,6 +89,9 @@ namespace IronRuby.Runtime.Jit {
         internal bool WritesElements, Construction;
         // IR_JIT_RESUME_INTERP: the body resumes its deopts in the interpreter (JitCompiler.ResumeInterp.cs)
         internal bool InterpResumes;
+        // A call of the body may run Ruby code before it returns: it resumes in the interpreter, or calls a body that may
+        // (JitCompiler.RubyCall).
+        internal bool RunsRuby;
         // A call of the body can leave it as a JitResumeResult that a body it called directly let through as its own value
         // (JitCompiler.ResumeCallSite), whether or not the body resumes itself.
         internal bool PassesResumeResult;
@@ -853,6 +856,12 @@ namespace IronRuby.Runtime.Jit {
                 // which may have redefined an operator the body has inlined. The self-call does not check the
                 // method version again, so such a body stays generic.
                 if (c._construction && c._selfCall) { return Declined("a construction in a self-recursive body"); }
+                // A body that does not resume and calls one that may run Ruby code takes the call only as its value (RubyCall); its
+                // self-call is such a call too, after which the outer invocation goes on.
+                if (!c._interp && c._runsRuby && c._selfCall) {
+                    resumeWouldHelp = true;
+                    return Declined("a self-call in a body that calls a body that may run Ruby code");
+                }
 
                 // A loop of a body called directly has a safe point that runs what is waiting where it
                 // is; this body's own deopt instead once it writes logged elements (MethodLoopSafePointSlow).
@@ -963,6 +972,7 @@ namespace IronRuby.Runtime.Jit {
                     // (a body that resumes hands the generic body no block: it runs for calls without one)
                     AssumesNoBlock = c._passedBlock != null || c._blockGivenFalse || c._interpWrapped,
                     InterpResumes = c._interpWrapped,
+                    RunsRuby = c._interpWrapped || c._runsRuby,
                     PassesResumeResult = c._passesResumeResult,
                     InterpInfo = c._interpInfo,
                     EntryLambda = (entryBody != null && c._fallbackSites == 0)
@@ -2420,14 +2430,21 @@ namespace IronRuby.Runtime.Jit {
             // again: a test that writes something (`while (i += 1) < n') would write it twice. The safe point is then a
             // deopt after an effect of its statement.
             if (_interp && (!_pure || _stmtLocalWrite)) { _canDeopt = true; }
-            int whilePoint;
-            if (_interp && _pointOf.TryGetValue(node, out whilePoint)) {
-                // a deopt in the condition or at the safe point resumes at the loop's own statement, which enters it again
-                test = Ast.Block(typeof(bool), Ast.Assign(_stmtVar, Ast.Constant(whilePoint)), test);
-            }
+            int whilePoint = -1;
+            bool loopPoint = _interp && _pointOf.TryGetValue(node, out whilePoint);
             JT ignored;
             int yieldIndex = (node == _loop && _yieldBlock != null) ? node.GetYieldIndex() : -1;
+            int rubyCalls = _rubyCalls;
             var body = (yieldIndex >= 0) ? EmitYieldLoopBody(node.Statements, yieldIndex) : EmitRegion(node.Statements, out ignored);
+            if (loopPoint) {
+                // a deopt in the condition or at the safe point resumes at the loop's own statement, which enters it again; the
+                // next iteration's condition comes after a call in the body that may have run Ruby code (RubyCall)
+                test = (_rubyCalls != rubyCalls)
+                    ? Ast.Block(typeof(bool), Ast.Assign(_stmtVar, Ast.Constant(whilePoint)), CallReturnCheck(), test)
+                    : Ast.Block(typeof(bool), Ast.Assign(_stmtVar, Ast.Constant(whilePoint)), test);
+            } else if (_rubyCalls != rubyCalls) {
+                throw Bail("a loop with no resume point of its own around a call that may run Ruby code");
+            }
             // A loop whose body statements have no points of their own (an operand: `[i, (while ...; end)]'): the next
             // iteration's test and safe point run after what this iteration's body did, and a deopt there resumes at the start
             // of the enclosing statement, which would run the iterations before it again.
@@ -3297,9 +3314,11 @@ namespace IronRuby.Runtime.Jit {
                 _selfCalls.Add(selfCall);
                 if (_interp) {
                     // The nested call may restart (a deopt before its first statement) through this one's handler, which
-                    // runs the statement again from its start, and it has done what it did once it returns.
+                    // runs the statement again from its start, and it has done what it did once it returns. It may have
+                    // resumed in the interpreter and run Ruby code (RubyCall).
                     _canDeopt = true;
                     _pure = false;
+                    RubyCall(node);
                     if (_selfReturn != JT.Obj) {
                         var site = ResumeCallSite(node, selfCall);
                         if (site == null) { throw Bail("a self-call whose typed value is used, in a body that resumes"); }
@@ -3683,9 +3702,18 @@ namespace IronRuby.Runtime.Jit {
 
             var callArgs = new MSA.Expression[argc + 1];
             callArgs[0] = _self;
+            // An argument that is a call that may run Ruby code (RubyCall), followed only by arguments that assume nothing (locals,
+            // literals): this call is then made through its site if what the body was compiled under moved (FallbackAfterRubyArgument).
+            int rubyArgument = -1;
             for (int i = 0; i < argc; i++) {
                 JT at;
-                var a = Emit(node.Arguments.Expressions[i], out at);
+                int rubyCalls = _rubyCalls;
+                var argument = node.Arguments.Expressions[i];
+                var savedAllowed = _rubyArgumentAllowed;
+                _rubyArgumentAllowed = (rubyArgument < 0 && argument is MethodCall && AssumesNothing(node.Arguments.Expressions, i + 1)) ? argument : null;
+                var a = Emit(argument, out at);
+                _rubyArgumentAllowed = savedAllowed;
+                if (_rubyCalls != rubyCalls) { rubyArgument = i; }
                 callArgs[i + 1] = CoerceArgument(a, at, code.ParameterTypes[i], node.MethodName);
             }
 
@@ -3716,7 +3744,13 @@ namespace IronRuby.Runtime.Jit {
             TakeGlobals(code, node.MethodName);
             _directCalls = true;
 
+            // the callee may run Ruby code that changes what this body was compiled under (RubyCall)
+            if (code.RunsRuby) { RubyCall(node); }
+
             type = code.ReturnType;
+            if (rubyArgument >= 0) {
+                return FallbackAfterRubyArgument(node, callee, callArgs);
+            }
             var invoke = Ast.Invoke(callee.Target, callArgs);
             // A body that resumes its own deopts: its stub counts the calls of it a deopt window looks at (OnDeopt), these
             // as well as its entry's, since none of its deopts comes back here.
