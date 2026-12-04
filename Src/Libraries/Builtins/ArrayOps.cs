@@ -319,7 +319,9 @@ namespace IronRuby.Builtins {
         // The frame of Array#sort is what a backtrace in its block shows (MRI's, sort_2 under rb_ary_sort): the call of #sort!'s
         // method is not the last thing it does (optimized code - the ReadyToRun image - made `return SortInPlace(...)' a tail
         // call, and the frame was Array#sort!'s), and it is not inlined into the rule that calls it.
+        // SortInPlace only yields to the block while it sorts, so #sort and #sort! keep nothing: [BlockNotKept] (see IListOps.Sort).
         [RubyMethod("sort")]
+        [BlockNotKept]
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static object Sort(ComparisonStorage/*!*/ comparisonStorage, BlockParam block, RubyArray/*!*/ self) {
             // Since Ruby 3.0 #sort hands back a plain Array, not the receiver's subclass.
@@ -331,6 +333,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("sort!")]
+        [BlockNotKept]
         public static object SortInPlace(ComparisonStorage/*!*/ comparisonStorage, BlockParam block, RubyArray/*!*/ self) {
             // An array with fewer than two elements is already sorted, but MRI still refuses
             // to sort a frozen one.

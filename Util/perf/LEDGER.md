@@ -2155,6 +2155,105 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   now runs nine of them (rubygems' Version#<=> and #release, optparse's parse_in_order, the prelude's
   __array_select_bang__, each_line, rstrip, to_h, uniq...), about 50 ms. Level with master rather than worse; perf/dmethjit
   is to fold the from-source compile into its tier-up (counted calls, not the first one).
+- **perf/aotosr, tenth round (2026-11-30) - `b.call` of a block parameter keeps the caller's literal reusable, behind a
+  guard on Proc's methods** (`IR_PASSED_BLOCK_CALLS=0` takes it out; step 2 of `Docs/block-parameter-calls.md`) - not
+  gated. The frame's test (`BlockParameterOnlyPassedByFrame`) takes `b.call(args)`, `b.(args)` and `b.yield(args)` with
+  no block argument and arguments that do not read b, where no refinement is active; the receiver goes through
+  `RubyOps.CheckCalledBlock`, which leaves the Proc reusable only while it is a plain Proc of class Proc and Proc#call and
+  #yield are the library's own (`RubyContext.AreProcCallsBuiltin`, against RubyModule.GlobalMethodVersion; the answer is
+  kept on the Proc per version, `Proc.CalledCheckVersion`). The call is today's site.
+  - Bytes a call, R2R, library off, switch off -> on: `def m(x, &b) = b.call(x)` 296 -> 24, `b.()` 296 -> 24,
+    `b ? b.call(x) : x` 296 -> 24, `block_given? ? b.call(x) : x` 298 -> 24 (yield: 25); `b&.call` and `b[x]` not taken
+    (296 both ways).
+  - Time (`ab.rb -r 4`, `Util/bench/passed-block-shapes.rb`, off / on): `call_b` 109.0 / 86.7 (0.80), `call_tern` 0.79,
+    `call_each` (four `b.call` in a loop) 227.8 / 224.2 (0.98, overlapping), `yield_ctl` 0.94. A first guard that checked
+    at every call made `call_each` 1.30, then 1.10 with a cheaper check; the per-Proc version cache took it to 0.98.
+  - Census: 0 methods changed (switch off against on).
+  - Checks: `Util/passed-block-matrix.rb` gains fourteen rows (call, (), yield, a test, keywords, a splat, b&.call, b[];
+    break/next/return through b.call; a binding and a proc kept by the block; no block; a lambda with &; Proc#call
+    redefined to keep its receiver; a Proc subclass and a singleton #call that keep it; a module with a keeping #call
+    extended into the Proc between two calls; a refinement of Proc#call, in the new
+    `Util/passed-block-matrix-refined.rb`; four threads): its 50 rows give CRuby's output on the R2R host by default, with
+    `IR_PASSED_BLOCK_CALLS=0`, `IR_PASSED_BLOCKS=0`, `-X:NoJIT -X:NoOSR` and without the library. With the guard
+    switched off the redefinition row fails (1,160 different Procs kept of 3,000), so the rows bite. block-pass,
+    held-block, block-given, jit-blockparam, parked-scope, literal-block-light, block-nest-reuse, sort-block, aot-tier and
+    jit matrices: CRuby's output. Not finished when the session wound down: IronRuby.Tests (Debug) ran 385 tests with
+    0 failures and was stopped; ruby/spec (core proc, kernel, enumerable, language) was not run. Both are owed to the gate.
+
+- **perf/aotosr, ninth round (2026-11-30) - a precompiled frame's line from its frame record, where it has one** - not
+  gated; a correctness fix, perf/crubydiff's second AOT item. With the startup library, `Time.parse("garbage!!")`
+  reported `Time.make_time` at time.rb:202 (CRuby: 203, the raise in the if's branch) and `Time.strptime("x", "%Y")` at
+  463 (464). A precompiled frame's line came from its IL offset through the library's line table, and optimized code
+  keeps no IL offset at a statement nested in an expression whose IL stack is not empty: the frame reported the enclosing
+  statement's line.
+  - Option (b), tried first: a nop at each recorded sequence point (a NOP boundary), in the AOT LambdaCompiler. Neither the
+    JIT nor crossgen2 kept it in optimized code: the lines did not move, and the library grew 41.33 -> 41.53 MB of IL.
+    Reverted.
+  - What landed: a method that runs a block or a loop has a PrecompiledFrames record of its own, its line set at each
+    statement (ThreadFrameAdder, working again since the eighth round); RubyStackTraceBuilder now takes that record's line
+    for such a frame (TakeCompiledFrameLine, as for runtime-compiled lambdas) and the line table only for the others. No
+    cost on calls; methods without a block or a loop keep the line table's answer, imprecise where the frame's call sits
+    in a nested expression (none of the rows below).
+  - Lines, R2R, library with `IR_AOT_TIER_UP=0`: make_time 202 -> 203, strptime 463 -> 464; Gem::Version#initialize,
+    Time.xmlschema, Set#initialize, Gem::Requirement.parse as before (already CRuby's).
+  - Time, against the merged head without it (87c00837), R2R: AWFY `--quick`, 10 s: geomean 1.004 (single benchmarks
+    both ways, noise for a change off the call path); start-up medians `ir -e 1` 418 -> 396, `gem list` 860 -> 850; a
+    raise rescued through Time.make_time with its backtrace read, 143 -> 149-163 us (the exception path only).
+  - Checks: check-startup.sh passes entirely (all 25 lines of startup-checks.rb the same with and without the library),
+    with a new row for Time.strptime (base: 463). ruby/spec core exception, kernel, thread and language (5,810 examples):
+    as base. IronRuby.Tests (Debug, whole suite): PASSED.
+  - Also this round: master 2371c46e (#303 with #305 and #306) merged; on it the aot-tier, passed-block, sort-block,
+    yield-loop, array-sum, osr-array, jit, parked-iterator and parked-scope matrices and all 22 jit-* matrices give CRuby's
+    output on the R2R host (block-loop's two Range#each frame rows as before). passed-block-matrix differed in one row
+    once, on the first run after the build, and not in 31 runs since (18 of them three at a time): not reproduced.
+
+- **perf/aotosr, eighth round (2026-11-29) - the AOT compiler reads frame names with the runtime's parser: the startup
+  library's methods have their frames for other threads' backtraces again** - not gated; a correctness fix, from
+  perf/crubydiff's diagnosis. `AotCompiler.IsMethodOrBlock` and ThreadFrameAdder still looked for the frame-name format of
+  before #246 (`ℑℜ:label∶line∶...`); the runtime has encoded `IR|label|line|id|file` since 2026-11-20, so no lambda
+  passed: no def or block got its PrecompiledFrames frame (Thread#backtrace of a thread in Kernel#loop, Set#each,
+  mon_synchronize, then lacked them: check-startup.sh, on master too), and no method with a loop was left to the JIT
+  (`LoopMethodsJitted`). Both now go through `RubyStackTraceBuilder.TryParseRubyMethodName`.
+  - The loop-JIT rule, working again, made `gem list` take 10-11 s instead of 0.84 (`IR_PHASE_TIMES`: the JIT 10,488 ms
+    for 351 methods, against 146 ms; optparse's parse_in_order block, 21 KB of IL, and three of about 10 KB compiled FullOpts
+    at their first call). It is off by default now (`IR_AOT_LOOP_JIT=1` turns it on), as it was in effect since #246; a hot
+    library method is compiled from source by the tier-up anyway.
+  - Start-up, R2R, the library before / after, 12 rounds alternating, median (least): `ir -e 1` 397 / 372 (376 / 339),
+    `gem list` 822 / 827 (760 / 774), `require "irb"` 898 / 851 (814 / 799): the same within noise. The frames cost a
+    precompiled body's calls only, before it tiers up.
+  - Checks: check-startup.sh - the library matches its sources, the tree copy and the fixtures pass, and startup-checks.rb's
+    thread-backtrace rows (Kernel#loop, Set#each, mon_synchronize, then, backtrace_locations) are now the same with and
+    without the library. Still differing: `Time.make_time`'s line (time.rb:202 against 203), which the loop-JIT rule had
+    made right (the method then ran as JIT code): perf/crubydiff's second item, next. aot-tier, yield-loop, array-sum,
+    sort-block and passed-block matrices on the new library, with the tier-up on and off: CRuby's output. IronRuby.Tests
+    not run: the change is in the AOT compiler, which the suite does not use.
+
+- **perf/aotosr, seventh round (2026-11-29) - Array#reverse_each, #sort, #sort! and #sort_by are [BlockNotKept], and a
+  method calling them with a literal may park** (`IR_PARKED_SORT=0` takes the parking out) - not gated. Step 4 of
+  `Docs/block-parameter-calls.md`. Each method audited: `reverse_each` (IListOps) only yields; `sort`/`sort!` (ArrayOps,
+  IListOps) hand the block to `ArrayOps.SortInPlace`, whose comparison lambda yields to it during the merge sort and dies
+  with the call (the other calls - the subclass's allocate, ConvertCompareResult's `>`/`<` on the block's answer, inspect
+  for the error - are not given the block); `sort_by` (IListOps) yields once per element and compares the keys with their
+  `<=>`. Not marked: Enumerable's `each_slice`, `each_cons`, `sort_by` and the like, which hand a block of their own that
+  closes over the caller's to `self.each` - user code that may keep it. The three names were also on
+  MethodDefinition.NeverParkedIterators (a by-name list measured when none of them was [BlockNotKept]), so a method giving
+  them a literal got no parking slot and its Proc was never reused; they come off it (Enumerable's of the same names now
+  fail to park on a non-Array receiver, and the slot gives up and retries, ParkedScopeSlot.Retry).
+  - Bytes a call, R2R, library off, base ace37386 -> new: direct `reverse_each {}` 326 -> 42, `sort {}` 664 -> 368,
+    `dup.sort! {}` 664 -> 368, `sort_by {}` 912 -> 616; through the prelude: a `(&b) = A.sort_by(&b)` wrapper 888 -> 664,
+    `sort_by!` 1,040 -> 816, Enumerable#reverse_each 1,296 -> 1,072. `IR_PARKED_SORT=0` gives back the direct calls' bytes.
+  - Time (`ab.rb -r 4`, core-small, base / `IR_PARKED_SORT=0` / new): `sort_by` 552.2 / 564.6 / 515.0 (0.93 of base),
+    `reverse_each` 211.9 / 219.8 / 184.9 (0.87); Hash and Range `sort_by` (Enumerable's, now failing to park) 0.98-1.00,
+    `min_by`, `each`, `find` 0.98-1.00, overlapping.
+  - Census: not affected (no light-frame or JIT verdict changes).
+  - Checks: the new `Util/sort-block-matrix.rb` (the four methods and the prelude ones over them, called hot: values, the
+    caller's locals, a binding / a lambda / a proc kept from the block, break, raise, re-entrant, recursion, a fiber, four
+    threads, a TracePoint, frames) gives CRuby's output on the R2R host by default, with `IR_PARKED_SORT=0`,
+    `IR_PARKED_SCOPES=0`, `IR_PASSED_BLOCKS=0`, `-X:NoJIT -X:NoOSR` and without the library, and on base. (A backtrace from
+    #sort's block names Array#sort! and #sort_by's Array#sort_by where CRuby's names Array#sort and Array#each: a
+    difference of base, left out of the matrix.) ruby/spec core array, enumerable, hash, range and language (7,537
+    examples): the same as base. IronRuby.Tests (Debug, whole suite): PASSED.
+
 - **perf/aotosr, sixth round (2026-11-29) - a precompiled def with a loop tiers up after 100 calls, not at its first
   call** (`PrecompiledTierStub.LoopCalls`, `IR_AOT_TIER_UP_LOOPS`) - not gated. Round 14's gate found that the first
   round's first-call compile of every library def with a loop cost start-up: `gem list` compiled nine defs from source

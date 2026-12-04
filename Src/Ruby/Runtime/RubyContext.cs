@@ -2433,6 +2433,54 @@ namespace IronRuby.Runtime {
             return null;
         }
 
+        // RubyModule.GlobalMethodVersion << 1 | answer of the last AreProcCallsBuiltin that resolved the methods; -1 before
+        private long _procCallsBuiltin = -1;
+
+        private RubyClass _procClass;
+
+        /// <summary>The class of Procs (RubyOps.CheckCalledBlock asks it at every call of a block parameter).</summary>
+        internal RubyClass/*!*/ ProcClass {
+            get { return _procClass ?? (_procClass = GetClass(typeof(Proc))); }
+        }
+
+        /// <summary>
+        /// Proc#call and Proc#yield are the library's own (ProcOps.Call), declared on Proc under those names: nothing has
+        /// redefined, aliased over or overridden them from Ruby (RubyOps.CheckCalledBlock). Cached against
+        /// RubyModule.GlobalMethodVersion, as IListOps.IsBuiltinMethod is; per runtime.
+        /// </summary>
+        internal bool AreProcCallsBuiltin() {
+            long version = RubyModule.GlobalMethodVersion;
+            long cached = System.Threading.Interlocked.Read(ref _procCallsBuiltin);
+            if (cached >= 0 && (cached >> 1) == version) {
+                return (cached & 1) != 0;
+            }
+            var procClass = ProcClass;
+            bool builtin = IsLibraryProcCall(procClass, "call") && IsLibraryProcCall(procClass, "yield");
+            System.Threading.Interlocked.Exchange(ref _procCallsBuiltin, (version << 1) | (builtin ? 1L : 0L));
+            return builtin;
+        }
+
+        private static bool IsLibraryProcCall(RubyClass/*!*/ procClass, string/*!*/ name) {
+            var resolved = procClass.ResolveMethod(name, VisibilityContext.AllVisible);
+            var info = resolved.Found ? resolved.Info as RubyLibraryMethodInfo : null;
+            if (info == null || !ReferenceEquals(info.DeclaringModule, procClass)) {
+                return false;
+            }
+            foreach (var member in info.GetMembers()) {
+                bool named = false;
+                foreach (RubyMethodAttribute attribute in member.GetCustomAttributes(typeof(RubyMethodAttribute), false)) {
+                    if (attribute.Name == name) {
+                        named = true;
+                        break;
+                    }
+                }
+                if (!named) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         /// <summary>
         /// Gets a singleton or class for <c>obj</c>.
         /// Might return a class object from a foreign runtime (if obj is a runtime bound object).

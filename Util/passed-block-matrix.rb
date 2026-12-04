@@ -313,3 +313,98 @@ t('!b with a Proc#! that keeps the Proc') {
   [$bang_procs.size, $bang_procs.map(&:call).values_at(0, 1500, -1), $bang_procs.map(&:object_id).uniq.size, s.saved.size]
 }
 t('tested, called without a block') { p = PassT.new(Store.new); [p.each_unless, p.each_if, p.each_tern, p.each_mod, p.each_elsif(false), p.bang] }
+
+# The block parameter called (IR_PASSED_BLOCK_CALLS=0 takes that out; RubyOps.CheckCalledBlock): `b.call(args)', `b.(args)' and
+# `b.yield(args)' keep the caller's literal reusable while they are the built-in Proc#call; a Proc#call redefined to keep its
+# receiver, a singleton call, a Proc subclass and a refinement must each leave every kept Proc its own call's.
+class PassC
+  def initialize(s); @s = s; end
+  def call1(x, &b) = b.call(x)
+  def paren(x, &b) = b.(x)
+  def yld(x, &b) = b.yield(x, x)
+  def tern(x, &b) = b ? b.call(x) : :none
+  def both(x, &b) = [b.call(x), @s.each_yield(&b)]
+  def kw(x, &b) = b.call(x, k: x)
+  def splat(x, &b) = b.call(*[x, x + 1])
+  def safe(x, &b) = b&.call(x)
+  def idx(x, &b) = b[x]
+end
+
+class CallerC
+  def initialize(p); @p = p; end
+  def call1(n) = @p.call1(n) { |x| x + 1 }
+  def paren(n) = @p.paren(n) { |x| x * 2 }
+  def yld(n) = @p.yld(n) { |x, y| x + y }
+  def tern(n) = @p.tern(n) { |x| -x }
+  def both(n); c = 0; r = @p.both(n) { |x| c += x }; [r, c]; end
+  def kw(n) = @p.kw(n) { |x, k:| x + k }
+  def splat(n) = @p.splat(n) { |a, b| a * b }
+  def safe(n) = @p.safe(n) { |x| x }
+  def idx(n) = @p.idx(n) { |x| x }
+  def brk(n) = @p.call1(n) { |x| break [:broke, x] if x.odd?; x }
+  def nxt(n) = @p.call1(n) { |x| next :next if x.even?; x }
+  def ret(n); @p.call1(n) { |x| return [:returned, x] if x % 3 == 0; x }; :fell; end
+  def keep_binding(n, st) = @p.call1(n) { |x| st << binding if n % 500 == 0; x }
+  def keep_proc(n, st) = @p.call1(n) { |x| st << proc { x + n } if n % 500 == 0; x }
+end
+
+t('called: call, (), yield, a test, with a pass too, keywords, a splat, hot') {
+  c = CallerC.new(PassC.new(Store.new))
+  %i[call1 paren yld tern kw splat safe idx].map { |m| r = nil; N.times { |i| r = c.send(m, i) }; r } + [c.both(4)]
+}
+t('called: break, next, return through b.call') {
+  c = CallerC.new(PassC.new(Store.new))
+  [:brk, :nxt, :ret].map { |m| (0...N).map { |i| c.send(m, i) }.values_at(0, 1, 2, 3, -1) }
+}
+t('called: a binding and a proc kept by the block') {
+  c = CallerC.new(PassC.new(Store.new))
+  sb = []; sp = []
+  N.times { |i| c.keep_binding(i, sb); c.keep_proc(i, sp) }
+  [sb.map { |b| b.local_variable_get(:n) }, sp.map(&:call), sb.map(&:object_id).uniq.size]
+}
+t('called without a block') { p = PassC.new(Store.new); [(p.call1(1) rescue $!.class), p.tern(1), p.safe(1), (p.idx(1) rescue $!.class)] }
+t('called: a lambda passed with &') { p = PassC.new(Store.new); l = ->(x) { x * 3 }; [p.call1(2, &l), (p.yld(2, &l) rescue $!.class)] }
+# a caller and a passer of their own, which no other row calls: the row needs a literal that has been made again
+class PassR; def call1(x, &b) = b.call(x); end
+class CallerR; def initialize(p) = (@p = p); def call1(n) = @p.call1(n) { |x| x + 1 }; end
+t('called: Proc#call redefined to keep its receiver (last: it stays redefined until the end of the row)') {
+  kept = []
+  c = CallerR.new(PassR.new)
+  N.times { |i| c.call1(i) }
+  Proc.class_eval { alias_method :__pbm_call, :call; define_method(:call) { |*a, **k, &b| kept << self; __pbm_call(*a, **k, &b) } }
+  r = (0...N).map { |i| c.call1(i) }
+  Proc.class_eval { alias_method :call, :__pbm_call; remove_method :__pbm_call }
+  [r.values_at(0, -1), kept.size, kept.map(&:object_id).uniq.size, kept.values_at(0, 1, -1).map { |b| b.(7) }]
+}
+# a module with a keeping #call extended into a Proc after its #call was checked (RubyOps.CheckCalledBlock caches per method version)
+module KeepCallMod; def call(*a) = ($ext_kept << self; super); end
+$ext_kept = []
+class PassE; def twice(x, &b) = [b.call(x), (b.extend(KeepCallMod) if x == 7), b.call(x)]; end
+class CallerE; def initialize(p) = (@p = p); def go(n) = @p.twice(n) { |x| x + 1 }; end
+t('called: a module with a keeping #call extended into the Proc between two calls') {
+  c = CallerE.new(PassE.new)
+  r = (0...N).map { |i| c.go(i % 10) }
+  kept = $ext_kept.dup; [r.values_at(0, 7, -1).map { |a| a.values_at(0, 2) }, [kept.size, kept.map(&:object_id).uniq.size, kept.map { |b| b.call(1) }.uniq]].flatten(1)
+}
+t('called: a Proc subclass that keeps its receiver') {
+  kept = []
+  kls = Class.new(Proc) { define_method(:call) { |*a| kept << self; super(*a) } }
+  o = Object.new
+  o.define_singleton_method(:to_proc) { kls.new { |x| x + 1 } }
+  p = PassC.new(Store.new)
+  r = (1..N).map { |i| p.call1(i, &o) }
+  [r.values_at(0, -1), kept.size, kept.map(&:object_id).uniq.size]
+}
+t('called: a singleton call on the Proc that keeps it') {
+  kept = []
+  p = PassC.new(Store.new)
+  c = CallerC.new(p)
+  N.times { |i| c.call1(i) }
+  pr = proc { |x| x + 10 }
+  pr.define_singleton_method(:call) { |*a| kept << self; super(*a) }
+  [p.call1(1, &pr), p.call1(2, &pr), kept.size, kept.uniq.size]
+}
+t('threads calling it') { 4.times.map { |t| Thread.new { c = CallerC.new(PassC.new(Store.new)); (1..2000).all? { |i| c.call1(i) == i + 1 && c.tern(i) == -i && c.paren(t) == 2 * t } } }.map(&:value) }
+# last, and from a file of its own: a file that refines or uses a refinement is compiled with them in mind, and none of its
+# literals is made again - the rows above need theirs to be
+require_relative "passed-block-matrix-refined"

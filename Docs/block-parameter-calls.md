@@ -1,7 +1,8 @@
 # A named block parameter that is used but not kept: design
 
-Status: step 1 built (perf/aotosr's fifth round, 2026-11-29, `IR_PASSED_BLOCK_TESTS`); steps 2-4 designed, not
-built. The prelude and stdlib counts come from `Util/perf/block-param-uses.rb` (Prism, CRuby: run it on any files).
+Status: step 1 built (perf/aotosr's fifth round, 2026-11-29, `IR_PASSED_BLOCK_TESTS`); step 4 for Array#reverse_each,
+#sort, #sort! and #sort_by (seventh round); step 2 built (tenth round, 2026-11-30, `IR_PASSED_BLOCK_CALLS`, see "As
+built" below); step 3 designed, not built. The prelude and stdlib counts come from `Util/perf/block-param-uses.rb` (Prism, CRuby: run it on any files).
 
 ## What it costs
 
@@ -71,6 +72,25 @@ A refinement of Proc anywhere in the method's file keeps the method out (`defini
 already do. The guard costs a type compare and a version compare per call; the site and the Proc's behaviour (lambda
 arity, `break`, `return`, `next`) are those of today, since the call is the same call. Reach: 5 prelude methods, 26 in the
 stdlib, and user code of the `def each(&block) = @items.each { |x| block.call(x) }` kind belongs to step 3, not here.
+
+### As built
+
+- The test (`BlockPassFinder.AllowCalls`) takes `b.call(args)`, `b.(args)` (a call of `call`) and `b.yield(args)`; not
+  `b[x]` (its own AST node) nor `b&.call` (the receiver is read for the nil test), which stay as before.
+- The guard is `RubyOps.CheckCalledBlock`, put in front of the receiver by `MethodCall`. A Proc that is not reusable is
+  left alone; otherwise the Proc must be a plain `Proc` (a Ruby subclass's instance is a `Proc.Subclass`), of class
+  Proc (its immediate class asked only once some Proc has had a class of its own, `HasInstancesWithOwnClass`), and Proc's
+  `call` and `yield` the library's own on Proc itself (`RubyContext.AreProcCallsBuiltin`, cached against
+  `RubyModule.GlobalMethodVersion`). The answer is kept on the Proc for the method version it was found at
+  (`Proc.CalledCheckVersion`): a first version checked at every call made a method calling `b.call` four times in a loop
+  1.10 times slower than without the change; the cache took it to 0.98. Anything that changes the answer - a method
+  redefined, aliased or defined on a singleton class, a module included or extended - moves the global version on.
+- `Util/passed-block-matrix.rb`'s rows for it were checked against the guard switched off (always "built-in"): the row
+  with a Proc#call redefined to keep its receiver then kept 1,160 different Procs for 3,000 calls. Two lessons from making
+  that row bite: a file that refines or uses a refinement is compiled with them in mind and none of its literals is made
+  again (the refinement row is in `Util/passed-block-matrix-refined.rb`, required last), and the rows with a Proc subclass
+  and a singleton `call` (together, not either alone) leave later literals of the run not made again either, so the
+  redefinition row comes before them.
 
 ## Step 3: uses inside a nested block
 
