@@ -1,6 +1,6 @@
 /* ****************************************************************************
  *
- * IR_JIT_RESUME_INTERP=1: the typed body's half of a resume in the interpreter (JitResumeInterp.cs has the generic
+ * Resume in the interpreter (IR_JIT_RESUME_INTERP=0 turns it off): the typed body's half of a resume in the interpreter (JitResumeInterp.cs has the generic
  * body's). A body that the old rule declines - something that can deopt comes after something observable - or that
  * logs its element writes so that a restart can undo them, is compiled again to resume instead (TryCompile):
  *

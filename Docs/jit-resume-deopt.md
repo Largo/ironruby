@@ -8,7 +8,7 @@ is design only, including a second look at stage 2 (round thirty-seven: the slic
 and Richards, Towers, DeltaBlue, Bounce and CD's `tree_insert` all wait on one rule of the
 method JIT.
 
-## Built: resume in the interpreter (`IR_JIT_RESUME_INTERP=1`, off by default)
+## Built: resume in the interpreter (on by default; `IR_JIT_RESUME_INTERP=0` turns it off)
 
 Neither A nor B below, but the alternative the gap analysis named: the typed body hands the rest of the call to the
 DLR interpreter running the method's own generic lambda, at the start of the statement that failed. One program, not

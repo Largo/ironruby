@@ -1,6 +1,6 @@
 /* ****************************************************************************
  *
- * IR_JIT_RESUME_INTERP=1: a typed body that gives up after it has done something observable hands the rest of
+ * Resume in the interpreter (on by default, IR_JIT_RESUME_INTERP=0 turns it off): a typed body that gives up after it has done something observable hands the rest of
  * the call to the DLR interpreter running the method's own generic lambda, at the statement it had reached,
  * instead of starting the call again (which is what forces the method JIT's effect rule and its undo log).
  * One program: the generic body both back ends already run. See Build/dlr-patches/0113 for the jump itself.
@@ -37,8 +37,8 @@ namespace IronRuby.Runtime.Jit {
     using Ast = MSA.Expression;
 
     public static class JitResumeInterp {
-        /// <summary>IR_JIT_RESUME_INTERP=1. Settable for IronRuby.Tests, before the code it is for is compiled.</summary>
-        internal static bool Enabled = Environment.GetEnvironmentVariable("IR_JIT_RESUME_INTERP") == "1";
+        /// <summary>On by default; IR_JIT_RESUME_INTERP=0 turns it off. Settable for IronRuby.Tests, before the code it is for is compiled.</summary>
+        internal static bool Enabled = Environment.GetEnvironmentVariable("IR_JIT_RESUME_INTERP") != "0";
 
         /// <summary>IR_JIT_RESUME_VERBOSE=1: each body compiled to resume, and the first resume of each, on stderr.</summary>
         internal static readonly bool Verbose = Environment.GetEnvironmentVariable("IR_JIT_RESUME_VERBOSE") == "1";

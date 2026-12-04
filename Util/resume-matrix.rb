@@ -1,10 +1,10 @@
-# Differential matrix for a typed body's deopt resumed in the interpreter (IR_JIT_RESUME_INTERP=1,
+# Differential matrix for a typed body's deopt resumed in the interpreter (on by default, IR_JIT_RESUME_INTERP=0 off,
 # Src/Ruby/Runtime/Jit/JitResumeInterp.cs, JitCompiler.ResumeInterp.cs): a typed body that fails a guard after an
 # effect hands the rest of the call to the generic body at the statement that failed. Run under CRuby and IronRuby
 # with the switch on and off; all must print the same:
 #
 #   ruby Util/resume-matrix.rb > /tmp/mri.txt
-#   IR_JIT_RESUME_INTERP=1 ./ir.sh Util/resume-matrix.rb > /tmp/on.txt
+#   ./ir.sh Util/resume-matrix.rb > /tmp/on.txt
 #   IR_JIT_RESUME_INTERP=0 ./ir.sh Util/resume-matrix.rb > /tmp/off.txt
 #
 # Every method is called past the JIT's thresholds with what it is specialized for, then made to deopt after an
@@ -16,7 +16,7 @@
 # line than CRuby's, or miss a TracePoint event. To see that the probes reach the resumes - a line per method, with the
 # line of the statement it first resumed at:
 #
-#   IR_JIT_RESUME_VERBOSE=1 IR_JIT_RESUME_INTERP=1 ./ir.sh Util/resume-matrix.rb 2>&1 >/dev/null | grep -a 'first resume'
+#   IR_JIT_RESUME_VERBOSE=1 ./ir.sh Util/resume-matrix.rb 2>&1 >/dev/null | grep -a 'first resume'
 #
 # Report values with inspect: lines are compared as text.
 $stdout.sync = true
