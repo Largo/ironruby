@@ -1907,15 +1907,28 @@ namespace IronRuby.Runtime.Jit {
         /// <summary>
         /// A rest parameter the typed body takes as one more parameter, the last: `def m(a, *r)'. The generic delegate has it there
         /// already, the Array the call made for this method (RubyMethodInfo binds `*r' to a fresh Array, which the callee may
-        /// change), so the entry hands it over as it does a mandatory argument and the typed body has it as an object. Only after
-        /// leading mandatory parameters - no optional, post, keyword or block parameter, which the delegate orders and lowers
-        /// differently (PrismAstBridge.LowerGeneralParameters) - and only a named one the body may read.
+        /// change), so the entry hands it over as it does a mandatory argument and the typed body has it as an object. After
+        /// leading mandatory parameters and optional ones whose defaults are literals the entry fills in (Screen: nil, true,
+        /// false, a Fixnum, a Float; a call that leaves one out passes RubyOps.DefaultArgument for it and an empty rest) - not
+        /// after one with any other default, whose per-count bodies (TrySpecializePerCount) count every parameter past the
+        /// mandatory ones as optional, nor with a post, keyword or block parameter, which the delegate orders and lowers
+        /// differently (PrismAstBridge.LowerGeneralParameters); and only a named one the body may read.
         /// </summary>
         internal static bool IsTypedRest(MethodDeclaration/*!*/ ast) {
             var ps = ast.Parameters;
             var rest = ps.Unsplat as LocalVariable;
-            return TypedRest && rest != null && ps.Optional.Length == 0 && ps.Block == null && !ast.UsesBlock && ps.SuperSplat == null &&
-                ps.LeadingMandatoryCount == ps.Mandatory.Length && ps.Mandatory.Length + 1 <= MaxArity;
+            if (!TypedRest || rest == null || ps.Block != null || ast.UsesBlock || ps.SuperSplat != null ||
+                ps.LeadingMandatoryCount != ps.Mandatory.Length || ps.Mandatory.Length + ps.Optional.Length + 1 > MaxArity) {
+                return false;
+            }
+            foreach (var optional in ps.Optional) {
+                var literal = optional.Right as Literal;
+                object v = (literal != null) ? literal.Value : null;
+                if (!(optional.Left is LocalVariable) || literal == null || !(v == null || v is bool || v is int || v is double)) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         // IR_JIT_BLOCK_PARAM=0 turns it off
@@ -2110,6 +2123,8 @@ namespace IronRuby.Runtime.Jit {
                     defaults[mandatoryCount + i] = keywords.OptionalDefaults[i];
                 }
             }
+            // a rest is taken only with no keywords (JitStub.IsTypedRest): their lowering beside a rest is a splat the body reads
+            if (ps.Unsplat != null && (keywords != null || perCount)) { return false; }
             // A method whose keywords follow optional positionals is only taken as a keyword method:
             // the entry has to move a misplaced keyword hash first, which only that kind does.
             if (ps.KeywordsAfterOptionals && keywords == null) { return false; }
@@ -2127,13 +2142,15 @@ namespace IronRuby.Runtime.Jit {
                 return false;
             }
 
-            // over the typed body's parameters: the positionals, then a keyword method's keyword locals
+            // over the typed body's parameters: the positionals, then a keyword method's keyword locals, or a rest (IsTypedRest)
             int positionalCount = mandatoryCount + ((keywords != null) ? keywords.OptionalPositionals : 0);
-            int typedCount = positionalCount + ((keywords != null) ? keywords.Count : ps.Optional.Length);
+            var rest = (keywords == null) ? ps.Unsplat as LocalVariable : null;
+            int typedCount = positionalCount + ((keywords != null) ? keywords.Count : ps.Optional.Length) + ((rest != null) ? 1 : 0);
             for (int i = 0; i < typedCount; i++) {
                 string name = (i < mandatoryCount) ? ((LocalVariable)ps.Mandatory[i]).Name
                     : (i < positionalCount) ? ((LocalVariable)ps.Optional[i - mandatoryCount].Left).Name
                     : (keywords != null) ? keywords.LocalNames[i - positionalCount]
+                    : (rest != null && i == typedCount - 1) ? rest.Name
                     : ((LocalVariable)ps.Optional[i - mandatoryCount].Left).Name;
                 if (!otherUses.Contains(name)) {
                     if (storedOnly == null) { storedOnly = new bool[typedCount]; }

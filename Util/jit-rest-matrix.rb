@@ -10,6 +10,8 @@
 #
 # Which ones are specialized:
 #   IR_JIT_VERBOSE=1 ./ir.sh Util/jit-rest-matrix.rb 2>&1 >/dev/null | grep -a 'jit\]' | grep RS
+# After optional parameters with literal defaults too (`def m(a, b = 1, *r)'): left out, the entry fills in the default
+# and the rest is empty; a default that is not a literal keeps the method out (its per-count bodies), as do keywords.
 # The traps: the rest is the callee's own Array (a change to it is not the caller's, a splatted Array is copied, an Array
 # subclass splatted in arrives as a plain Array); empty, one, many; the arity checks (too few arguments); a call by
 # send, by Method#call, by a block's &method; self-recursion with a rest; a deopt after it is read (an Integer
@@ -68,6 +70,26 @@ class RS
   def cls(*r) = r.class
   def anon(a, *) = a
   def ident(*r) = r.object_id
+  def store_lead(a, *r)
+    @kept = a
+    r.size
+  end
+  def store_rest(a, *r)
+    @kept = r
+    a
+  end
+  def ret_opt(a, val = 0, *r) = val
+  def ret_opt_nil(opt = nil, val = nil, *) = val
+  attr_reader :kept
+  def opt1(a, b = 1, *r) = [a, b, r]
+  def opt_sum(a, b = 10, *r) = a + b + r.size
+  def opt_nil(a = nil, *r) = a.nil? ? r.size : a
+  def opt_float(x = 1.5, *r) = x * 2 + r.size
+  def opt_true(f = true, *r) = f ? r : r.size
+  def opt2(a, b = 2, c = 3, *r) = a * 100 + b * 10 + c + r.size
+  def opt_expr(a, b = a + 1, *r) = [a, b, r]
+  def opt_kw(a, b = 1, *r, k: 0) = [a, b, r, k]
+  def opt_big(a, b = 2, *r) = a * b * 3_000_000_000 + r.size
 end
 
 o = RS.new
@@ -107,5 +129,23 @@ t("send")                                          { warm { o.send(:size, 1, 2) 
 t("Method#call")                                   { m = o.method(:lead); warm { m.call(1, 2) }; m.call(5, 6, 7) }
 t("&method")                                       { [[1, 2], [3]].map(&o.method(:all)) }
 t("public_send with a splat of a Hash")            { o.public_send(:all, *{a: 1}) }
+t("opt1, hot")                                     { warm { |i| o.opt1(i, i, i) }; [o.opt1(1), o.opt1(1, 2), o.opt1(1, 2, 3, 4)] }
+t("opt1, too few")                                 { o.opt1 }
+t("opt_sum")                                       { warm { |i| o.opt_sum(i) }; [o.opt_sum(1), o.opt_sum(1, 2), o.opt_sum(1, 2, :x, :y)] }
+t("opt_sum, mixed calls hot")                      { warm { |i| i.odd? ? o.opt_sum(i, 1, 2) : o.opt_sum(i) }; o.opt_sum(5) }
+t("opt_sum, Float")                                { o.opt_sum(1.5, 2) }
+t("opt_nil")                                       { warm { |i| o.opt_nil }; [o.opt_nil, o.opt_nil(7), o.opt_nil(nil, 1, 2)] }
+t("opt_float")                                     { warm { |i| o.opt_float }; [o.opt_float, o.opt_float(2), o.opt_float(2.5, :a)] }
+t("opt_true")                                      { warm { o.opt_true }; [o.opt_true, o.opt_true(false, 1, 2), o.opt_true(nil, 1)] }
+t("opt2")                                          { warm { |i| o.opt2(i) }; [o.opt2(1), o.opt2(1, 5), o.opt2(1, 5, 6), o.opt2(1, 5, 6, 7, 8)] }
+t("opt_expr (not a literal)")                      { warm { |i| o.opt_expr(i) }; [o.opt_expr(1), o.opt_expr(1, 5, 6)] }
+t("opt_kw (keywords)")                             { warm { |i| o.opt_kw(i) }; [o.opt_kw(1), o.opt_kw(1, 2, 3, k: 4)] }
+t("opt_big: overflow after a default")             { warm { |i| o.opt_big(i) }; [o.opt_big(1), o.opt_big(2**62), o.opt_big(1, 3, :x)] }
+t("opt via send and splat")                        { warm { o.send(:opt1, *[1, 2, 3]) }; [o.send(:opt1, *[1]), o.method(:opt2).call(1, *[2, 3, 4])] }
+t("opt arity and parameters")                      { [o.method(:opt1).arity, o.method(:opt1).parameters] }
+t("a parameter only stored")                        { warm { |i| o.store_lead(i, 1) }; [o.store_lead(:a, 1, 2), o.kept] }
+t("the rest only stored")                          { warm { |i| o.store_rest(i, 1) }; [o.store_rest(:a, 1, 2), o.kept] }
+t("an optional returned, the rest empty")          { warm { |i| o.ret_opt(i, i) }; [o.ret_opt(1), o.ret_opt(1, 2), o.ret_opt(1, 2, 3), o.ret_opt(1, :s)] }
+t("two nil optionals and *")                       { warm { |i| o.ret_opt_nil(i, i) }; [o.ret_opt_nil, o.ret_opt_nil(1), o.ret_opt_nil(1, 2, 3)] }
 t("redefined after hot")                           { warm { o.size(1) }; RS.class_eval { def size(*r) = -r.size }; o.size(1, 2) }
 puts "end"

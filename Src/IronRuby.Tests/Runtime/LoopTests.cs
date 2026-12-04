@@ -978,7 +978,7 @@ $census_ran = true
 class Point
   def add(a, b) = a + b
   def each; yield @x; end
-  def log(level = 0, *messages) = messages
+  def log(level = :info, *messages) = messages
   def safe
     @x.fetch
   rescue StandardError

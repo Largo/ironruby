@@ -6,6 +6,128 @@ old ones; the history is in git.
 
 ## Current numbers
 
+2026-11-29, origin/claude/happy-gauss-95wm2j at **16dd2a9e** (round 14, gated) against master **c4719ea**,
+CRuby 4.0.10 and TruffleRuby 40.0.0 (native), Release net10.0, 4 cores, both IronRuby trees clean worktrees built
+for this. Load average 2.0 at the start of the AWFY run (another session was finishing), 1.1-1.6 for the rest: the
+ratios between the two IronRuby builds are the steadier numbers.
+
+Are-We-Fast-Yet, all fourteen, us per iteration, one run of the four (`awfy.rb 12`), worst IronRuby/CRuby first. No
+FAIL; every checksum CRuby's.
+
+| benchmark | CRuby | IronRuby r14 | IronRuby master | TruffleRuby | r14/CRuby | r14/master | r14/TruffleRuby |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Permute | 126404 | 158032 | 157089 | 6698 | 1.25 | 1.01 | 23.6 |
+| Havlak | 2751300 | 3318017 | 3700400 | 160567 | 1.21 | 0.90 | 20.7 |
+| DeltaBlue | 45695 | 48448 | 50879 | 1823 | 1.06 | 0.95 | 26.6 |
+| Towers | 118103 | 119349 | 130693 | 5219 | 1.01 | 0.91 | 22.9 |
+| Richards | 327999 | 314974 | 335706 | 17858 | 0.96 | 0.94 | 17.6 |
+| Queens | 100806 | 96781 | 100050 | 7002 | 0.96 | 0.97 | 13.8 |
+| Json | 93594 | 59092 | 66269 | 7810 | 0.63 | 0.89 | 7.6 |
+| Storage | 159592 | 98162 | 100344 | 18519 | 0.62 | 0.98 | 5.3 |
+| CD | 818680 | 482680 | 456110 | 36126 | 0.59 | 1.06 | 13.4 |
+| Bounce | 96924 | 49856 | 51368 | 2558 | 0.51 | 0.97 | 19.5 |
+| Sieve | 177256 | 75150 | 138556 | 7884 | 0.42 | 0.54 | 9.5 |
+| NBody | 2012976 | 587455 | 656322 | 17843 | 0.29 | 0.90 | 32.9 |
+| List | 120562 | 29507 | 30864 | 7622 | 0.24 | 0.96 | 3.9 |
+| Mandelbrot | 1119428 | 57548 | 58796 | 51699 | 0.05 | 0.98 | 1.1 |
+
+Geomean r14/CRuby **0.556**, master/CRuby 0.608, r14/master **0.915**, TruffleRuby/CRuby 0.047 (r14/TruffleRuby
+11.8). The rounds since master bought most in Sieve (0.54 of master: the outlined loops' Integer arrays), NBody,
+Havlak and Json (0.89-0.90), Towers (0.91); CD is the one row behind master (1.06, inside CRuby's own spread here).
+
+Micro table (`micro-table.rb`, ns per operation; r14/master is the run's, the alternating check below):
+
+| op | CRuby | r14 | master | r14/CRuby |
+|---|---:|---:|---:|---:|
+| empty | 25.8 | 32.8 | 28.9 | 1.27 |
+| ivar_rw | 39.1 | 45.5 | 54.3 | 1.16 |
+| getter | 37.2 | 36.4 | 33.7 | 0.98 |
+| attr | 20.9 | 4.3 | 4.1 | 0.21 |
+| cmp | 29.2 | 36.1 | 32.0 | 1.24 |
+| abs | 42.7 | 41.2 | 38.2 | 0.96 |
+| arr | 45.5 | 51.5 | 46.3 | 1.13 |
+| nil? | 27.7 | 40.2 | 40.0 | 1.45 |
+| == | 31.1 | 35.8 | 30.6 | 1.15 |
+| yield | 43.3 | 73.6 | 62.6 | 1.70 |
+| each4 | 204.3 | 228.1 | 239.5 | 1.12 |
+| while10 | 216.4 | 41.6 | 36.2 | 0.19 |
+| new2 | 105.0 | 88.5 | 77.2 | 0.84 |
+| symcase | 37.4 | 41.4 | 33.4 | 1.11 |
+| str== | 114.3 | 64.6 | 58.3 | 0.57 |
+| poly2 | 65.4 | 46.7 | 42.5 | 0.71 |
+| blockeach | 65.5 | 51.2 | 55.8 | 0.78 |
+| lit== | 226.9 | 73.9 | 67.8 | 0.33 |
+| swap | 71.6 | 75.5 | 72.5 | 1.05 |
+| locattr | 96.2 | 48.5 | 44.6 | 0.50 |
+| sqrtw | 53.9 | 2.8 | 2.7 | 0.05 |
+| rangeeach | 57.7 | 0.8 | 0.8 | 0.01 |
+| blkattr | 120.4 | 57.0 | 48.0 | 0.47 |
+| selfcall | 120.6 | 41.9 | 35.3 | 0.35 |
+| veach1 | 223.0 | 308.8 | 326.6 | 1.38 |
+| veach2 | 287.9 | 382.6 | 426.3 | 1.33 |
+| veach4 | 423.1 | 552.2 | 548.7 | 1.31 |
+| veach100 | 5720.6 | 7282.1 | 6656.1 | 1.27 |
+| rangelit | 177.4 | 72.9 | 97.4 | 0.41 |
+| short4 | 361.2 | 355.3 | 365.9 | 0.98 |
+| s_each1 | 86.5 | 131.2 | 151.1 | 1.52 |
+| s_times1 | 104.4 | 138.0 | 160.1 | 1.32 |
+| s_map1 | 118.6 | 158.9 | 176.2 | 1.34 |
+| s_any1 | 74.1 | 132.7 | 177.7 | 1.79 |
+| s_each2 | 116.7 | 165.0 | 180.4 | 1.41 |
+| s_times2 | 134.2 | 170.4 | 182.5 | 1.27 |
+| s_map2 | 162.6 | 193.0 | 199.4 | 1.19 |
+| s_any2 | 105.0 | 159.0 | 193.9 | 1.51 |
+| s_each4 | 198.5 | 211.6 | 248.0 | 1.07 |
+| s_times4 | 204.0 | 213.3 | 237.3 | 1.05 |
+| s_map4 | 268.3 | 229.2 | 262.5 | 0.85 |
+| s_any4 | 173.2 | 180.5 | 244.9 | 1.04 |
+| listwalk | 166.8 | 60.9 | 62.8 | 0.37 |
+| treefind | 1560.4 | 550.3 | 568.1 | 0.35 |
+
+In that run r14 was 8-24% slower than master on ten cheap operations (`symcase`, `yield`, `selfcall`, `blkattr`,
+`new2`, `==`, `empty`, `cmp`, `arr`, `getter`). Alternating (`ab.rb -r 9`, the ten alone): 0.98-1.11, every one
+overlapping (`empty` 1.11, `symcase`, `blkattr` 1.07, `new2` 1.06, `==`, `selfcall` 1.05, the rest 0.98-1.03). Not a
+regression by this ledger's rule (none holds above 10%); a 3-7% tendency on the cheapest shapes, worth a look if it
+persists in the next measure.
+
+app-shapes (`Util/bench/app-shapes.rb`, us per unit, one process each, the same checksums on all three). Geomean
+r14/CRuby **1.389**, master/CRuby 1.504, r14/master **0.923**:
+
+| shape | CRuby | r14 | master | r14/CRuby | r14/master |
+|---|---:|---:|---:|---:|---:|
+| gem_version | 264 | 323 | 402 | 1.22 | 0.80 |
+| gem_requirement | 184 | 242 | 256 | 1.32 | 0.95 |
+| gem_spec | 198 | 225 | 241 | 1.13 | 0.93 |
+| optparse | 299 | 546 | 497 | 1.83 | 1.10 |
+| erb_result | 299 | 645 | 616 | 2.16 | 1.05 |
+| erb_compile | 284 | 505 | 538 | 1.78 | 0.94 |
+| uri | 147 | 223 | 294 | 1.52 | 0.76 |
+| set | 80 | 103 | 105 | 1.29 | 0.98 |
+| csv_parse | 462 | 1033 | 1149 | 2.24 | 0.90 |
+| csv_generate | 325 | 500 | 638 | 1.54 | 0.78 |
+| pp | 350 | 508 | 538 | 1.45 | 0.94 |
+| shellwords | 152 | 138 | 150 | 0.91 | 0.92 |
+| time | 173 | 286 | 285 | 1.66 | 1.01 |
+| forwardable | 98 | 145 | 186 | 1.49 | 0.78 |
+| delegate | 366 | 377 | 465 | 1.03 | 0.81 |
+| ostruct | 169 | 400 | 549 | 2.36 | 0.73 |
+| strscan | 646 | 807 | 766 | 1.25 | 1.05 |
+| json_generate | 120 | 182 | 195 | 1.51 | 0.93 |
+| json_parse | 118 | 143 | 141 | 1.22 | 1.02 |
+| prism_walk | 412 | 802 | 884 | 1.95 | 0.91 |
+| invoice_build | 202 | 221 | 240 | 1.09 | 0.92 |
+| invoice_render | 198 | 179 | 197 | 0.90 | 0.91 |
+| render | 228 | 206 | 194 | 0.90 | 1.06 |
+| rules | 293 | 502 | 475 | 1.71 | 1.06 |
+| query_aggregate | 239 | 231 | 248 | 0.97 | 0.93 |
+| query_lazy | 415 | 468 | 485 | 1.13 | 0.96 |
+
+Worst against CRuby: ostruct 2.36, csv_parse 2.24, erb_result 2.16, prism_walk 1.95, optparse 1.83, erb_compile 1.78,
+rules 1.71, time 1.66. Better than CRuby: shellwords, invoice_render, render, query_aggregate. Most moved since master:
+ostruct 0.73, uri 0.76, csv_generate 0.78, forwardable 0.78, delegate 0.81, gem_version 0.80.
+
+Earlier entries follow.
+
 2026-11-19 evening, c99c2ef6 (rounds twenty-two, twenty-four and twenty-five merged: `Array.new`
 in typed bodies, `@x ||= v`, constants looked up again), Release net10.0, the same host as
 below, load 0.6-1.1 throughout, `git status` clean. This is the timing half those three
@@ -2486,6 +2608,36 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     identical between the two (array-sum's two Integer#+ rows and block-loop's two `Range#each` frame rows differ from
     CRuby on base as well). ruby/spec core array, enumerable, hash, range, integer, string, kernel, struct and set on
     the R2R host: 11,733 examples, the same counts on both. IronRuby.Tests (Debug, the whole suite): PASSED.
+
+- **perf/jitrestopt (2026-11-29, census and timed, not gated) - a rest after optional parameters, `def m(a, b = 1,
+  *r)`, and a fix to perf/jitrest's stored-only parameters** (switch `IR_JIT_REST`, as before). Built on perf/jitrest
+  3e6b4cb6.
+  - **What.** `JitStub.IsTypedRest` takes optional parameters before the rest when every default is a literal the
+    entry fills in (nil, true, false, a Fixnum, a Float): a call that leaves one out passes RubyOps.DefaultArgument
+    for it and an empty rest, which the entry already handles. Not after any other default: its per-count bodies
+    (TrySpecializePerCount) count every parameter past the mandatory ones as optional. Screen refuses a rest beside
+    keywords or per-count bodies outright.
+  - **Fixed on the way** (it was in perf/jitrest too): Screen's stored-only array (a parameter the body only stores,
+    taken as an object whatever the profile saw) was sized for the mandatory and optional parameters, not the rest,
+    so ProfiledTypes read past its end at the rest's index whenever any parameter was stored only, and the method
+    was declined with "no reason recorded" - `def m(a, *r); @x = a; ...`, OptionParser::Completion#convert
+    `(opt = nil, val = nil, *) = val`. It now counts the rest too.
+  - **Census** (against the same switch-off baseline as perf/jitrest): 133 methods up (95 never -> compiles, 38 never
+    -> maybe; perf/jitrest alone was 131), none down; "rest parameter" at the parameter stage 467 -> 448.
+  - **app-shapes, traced** (switch off -> on): specialized 131 -> 133 (`incompatible_argument_styles` and, with the
+    fix, `OptionParser::Completion#convert`), declined 28 -> 28.
+  - **Clock** (ab.rb -r 9, `Util/bench/rest-shapes.rb`, ns, off -> new; CRuby 85-113): `opt(a, b = 1, *r)` called with
+    one argument 113.6 -> 83.9 (0.74), with three 120.3 -> 94.1 (0.78); perf/jitrest's shapes again: lead 0.84, opts
+    0.87, first 0.91, size 0.95 (within the spread).
+  - **Checks.** `Util/jit-rest-matrix.rb` grows to 51 rows: optionals left out, given, given with a rest, mixed calls
+    hot; nil, true, a Fixnum and a Float as defaults; two optionals; a default that is not a literal and keywords (not
+    taken); an overflow after a default; send and Method#call with splats; arity and parameters; a parameter only
+    stored, the rest only stored, an optional returned with the rest empty, `(opt = nil, val = nil, *)`. CRuby's
+    output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off; jit, jit-calls,
+    jit-objops, jit-splatlit, jit-blockparam, light-rest and hot-shapes in the same five modes (40 runs). ruby/spec
+    language/def, method, send, core/method arity and parameters, library/optionparser: the same on either side of
+    the switch. IronRuby.Tests (Debug), all 1,478: PASSED (JitCensus1's refused rest now has a Symbol default,
+    `log(level = :info, *messages)`, since a literal one compiles).
 
 - **perf/jitrest (2026-11-29, census and timed, gated 2026-12-04 (round 15's gate entry)) - a rest parameter in the method JIT's typed body: `def
   m(a, *r)`** (the census's "rest parameter": 1,163 methods refused at the parameter stage; switch `IR_JIT_REST`).

@@ -25,3 +25,9 @@ t("size", N)      { |n| i = 0; r = 0; while i < n; r += o.size(i, i); i += 1; en
 t("first", N)     { |n| i = 0; r = 0; while i < n; r += o.first(i & 7, 1); i += 1; end; r }
 t("lead", N)      { |n| i = 0; r = 0; while i < n; r += o.lead(i & 7, 1, 2); i += 1; end; r }
 t("opts", N)      { |n| i = 0; r = 0; while i < n; r += o.opts(i & 7); i += 1; end; r }
+# after an optional parameter (`def m(a, b = 1, *r)'), called with it left out and with a rest
+class RSS
+  def opt(a, b = 1, *r) = a + b + r.size
+end
+t("opt_none", N)  { |n| i = 0; r = 0; while i < n; r += o.opt(i & 7); i += 1; end; r }
+t("opt_rest", N)  { |n| i = 0; r = 0; while i < n; r += o.opt(i & 7, 2, 3); i += 1; end; r }
