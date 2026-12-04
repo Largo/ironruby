@@ -55,6 +55,12 @@ def iv_read(o, n); i = 0; s = 0; while i < n; s += o.b; i += 1; end; s; end
 
         internal static void Run(string[] args) {
             int n = (args.Length > 1) ? Int32.Parse(args[1]) : 10_000_000;
+            if (n < 10) {
+                // the end-to-end lines run n / 10 iterations, and each line divides by its count
+                Console.Error.WriteLine("/ivarcost N: N is the number of iterations, at least 10 (default 10000000)");
+                Environment.ExitCode = 1;
+                return;
+            }
             var engine = IronRuby.Ruby.CreateEngine();
             engine.Execute(Source);
             var p3 = (RubyObject)(object)engine.Execute("P3.new");
