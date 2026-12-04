@@ -1029,6 +1029,79 @@ WARM.times { |q| btm.make(q % 50); btm.make2(q % 50) }
   p [:construction, m, r]
 end
 
+# a call over two lines is at the line of its method's name, as in CRuby: a receiver above the name, the name below a
+# trailing dot, arguments on the next line; of a callee, a self-call, an attribute write and a construction
+class BtSplit
+  def initialize; @peer = BtAcc.new; @x = 3; @n = 0; end
+  attr_accessor :peer
+  def bump(d)
+    @peer.v = d
+    @x * d
+  end
+  def bump2(d)
+    @peer.v = d
+    @x * d
+  end
+  def recv(d)
+    @n += 1
+    self
+      .bump(d)
+    self.
+      bump2(d - 1)
+    self
+      .bump(d - 2)
+    @n
+  end
+  def args(d)
+    @n += 1
+    bump(
+      d)
+    bump(d +
+      1)
+    bump2(
+      d - 2
+    )
+    @n
+  end
+  def rec(k, d)
+    return bump(d) if k == 0
+    rec(k - 1,
+      d) if d.odd?
+    rec(
+      k - 1, d - 1) if d.even?
+    @n += 1
+  end
+  def make(d)
+    BtThing
+      .new(d)
+  end
+  def make2(d)
+    if d.odd?
+      BtThing.
+        new(d)
+    else
+      BtThing.new(
+        d + 2)
+    end
+  end
+end
+bts = BtSplit.new
+WARM.times { |q| bts.recv(q % 50); bts.args(q % 50); bts.rec(2, q % 50); bts.make(q % 50); bts.make2(q % 50) }
+%i[raise caller locations].each do |mode|
+  bt_row(:split_recv_first, bts, mode) { bts.recv(100) }
+  bt_row(:split_recv_second, bts, mode) { bts.recv(101) }
+  bt_row(:split_recv_third, bts, mode) { bts.recv(102) }
+  bt_row(:split_args_first, bts, mode) { bts.args(100) }
+  bt_row(:split_args_second, bts, mode) { bts.args(99) }
+  bt_row(:split_args_third, bts, mode) { bts.args(102) }
+  bt_row(:split_rec_odd, bts, mode) { bts.rec(2, 101) }
+  bt_row(:split_rec_even, bts, mode) { bts.rec(2, 100) }
+end
+[[:make, 100], [:make2, 101], [:make2, 100]].each do |m, d|
+  r = begin; bts.send(m, d); rescue ArgumentError => e; [e.message, e.backtrace.first(4).map { |l| bt_line(l) }]; end
+  p [:split_construction, m, r]
+end
+
 # TracePoint and set_trace_func while a caller resumes: a :call hook turned on by the resumed callee sees no :call of
 # the caller (it began before), and the caller's :return, :line and :c_call events are CRuby's
 class BtTrace

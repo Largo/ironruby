@@ -56,9 +56,9 @@ namespace IronRuby.Runtime.Jit {
         internal JitStub.Specialization[] BoundCallees;
         internal MSA.LambdaExpression/*!*/ Lambda;
         internal StrongBox<Delegate>/*!*/ SelfCell;
-        // The cells the self-calls on lines past the first go through, each holding a copy of the body; null if there are
-        // none (JitCompiler.SelfCellFor).
-        internal StrongBox<Delegate>[] ExtraSelfCells;
+        // The cells the self-calls on lines past the first go through, by line, each holding a trampoline to the body once it
+        // is compiled; null if there are none (JitCompiler.SelfCallTarget).
+        internal KeyValuePair<int, StrongBox<Delegate>>[] ExtraSelfCells;
         // The calls that may run Ruby code and their lines, for the body's frame in a backtrace (JitFrames); null if none.
         internal JitLinePoint[] LinePoints;
         internal JT ReturnType;
@@ -3315,7 +3315,7 @@ namespace IronRuby.Runtime.Jit {
                 type = _selfReturn;
                 _selfCall = true;
                 var selfCall = Ast.Invoke(
-                    Ast.Convert(Ast.Field(Ast.Constant(SelfCellFor(node)), "Value"), _selfDelegateType),
+                    SelfCallTarget(node),
                     callArgs
                 );
                 _selfCalls.Add(selfCall);

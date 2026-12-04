@@ -9,10 +9,10 @@
  * on the stack, and CRuby reports it with the line of that call.
  *
  * The runtime keeps no IL offsets for a DynamicMethod, so the line is not found from the frame's own position. It
- * is found from the frame above it, the callee's: each call that may run Ruby code calls a method that no other such
- * call of the same body on another line calls (a copy of the callee's typed body, a cell of its own for a self-call,
- * a trampoline for a helper), and the body records which method each line calls. Nothing is paid on the fast path:
- * the walk looks the frame up when a backtrace is taken.
+ * is found from the frame above it: each call that may run Ruby code calls a method that no other such call of the
+ * same body on another line calls (the first line the callee itself, every other line a trampoline named for it), and
+ * the body records which method each line calls. The walk looks the frame up when a backtrace is taken; a call through
+ * a trampoline pays for one more call and return.
  *
  * ***************************************************************************/
 
@@ -24,7 +24,8 @@ namespace IronRuby.Runtime.Jit {
 
     /// <summary>A call of a typed body that may run Ruby code: what it calls, and its line.</summary>
     internal sealed class JitLinePoint {
-        // a Delegate (the callee's typed body, a trampoline), the StrongBox<Delegate> a self-call goes through, or a MethodBase
+        // a Delegate (the callee's typed body, a trampoline), the StrongBox<Delegate> a self-call goes through (holding the
+        // body or a trampoline to it), or a MethodBase
         internal readonly object/*!*/ Key;
         internal readonly int Line;
 

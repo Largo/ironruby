@@ -53,13 +53,19 @@ two: the generic body both back ends already run.
   (a direct callee or a self-call that resumed, a construction's `initialize`, the site fallback above) sees the body's frame
   in a backtrace, `caller` and `caller_locations`, at the line of the call, as CRuby does. The body's frame is a CLR frame,
   of the typed delegate or of the entry it was made part of, and a DynamicMethod has no IL offsets to map to a line. So
-  each such call calls a method that no such call of the same body on another line calls: a second line calling the same
-  callee calls a copy of its typed delegate (`JitStub.TypedCopy`), a second self-call line goes through a cell of its own
-  holding a copy of the body (`JitCode.ExtraSelfCells`), a second construction or fallback line goes through a
-  trampoline (`jitline$`). The body records which method each line calls (`JitCode.LinePoints`), and the walk looks up
+  each such call calls a method that no such call of the same body on another line calls. The first line a body calls a
+  callee, itself or a helper from calls it as before; every further line calls a trampoline named for its line
+  (`jitline$<line>`, hidden from backtraces), which calls the same body: for a callee, a delegate closed over its typed
+  delegate (`JitStub.LineTrampoline`, one per callee and line); for a self-call, a cell of the line's own that holds such a
+  delegate once the body is compiled (`JitCode.ExtraSelfCells`); for a construction or a fallback, a compiled stub per helper
+  and line. A trampoline's method is emitted once per delegate type and line and shared by every body; no body is copied.
+  The line is the line of the method's name, CRuby's (`recv\n  .name(args)` is at `name`). The body records which method
+  each line calls (`JitCode.LinePoints`), and the walk looks up
   the frame above a typed frame when a backtrace is taken. An entry frame under anything else (its generic body, the
-  interpreter of its own resume) is left out as before. Nothing runs on the fast path: Towers, Bounce and Richards
-  execute the same instruction counts with it. The `:call` event of a call that resumes is not fired again by the
+  interpreter of its own resume) is left out as before. The first line pays nothing; a call through a trampoline pays
+  one more call and return, about 7 instructions (`ab.rb -i`). No body is compiled twice: a 60-statement callee called from
+  100 lines and a self-call on 100 lines take 0.14 s of JIT time, 0.12 s with no line identity at all (a copy of the body per
+  line took 2.6 s). The `:call` event of a call that resumes is not fired again by the
   generic body's entry (`TracePoint.OnMethodCall` reads the interpreted frame's `ResumeState`). Rows: `Util/resume-matrix.rb`
   section 9.
 

@@ -323,8 +323,8 @@ namespace IronRuby.Runtime.Jit {
             // -X:JITCalls: the body as a delegate, for a caller to call (BindCallee). Made when the method
             // calls itself, or when the first caller asks.
             internal Delegate Typed;
-            // Copies of Typed, for the callers that call it from more than one line (TypedCopy).
-            internal List<Delegate> TypedCopies;
+            // Trampolines to Typed by line, for the callers that call it from more than one line (LineTrampoline).
+            internal Dictionary<int, Delegate> LineTrampolines;
 
             // IR_JIT_RESUME_INTERP: the specializations of the callers that call this one's body directly, when it resumes
             // its own deopts (JitCode.InterpResumes): such a deopt never reaches their entries, so this one's retirement is
@@ -1195,36 +1195,31 @@ namespace IronRuby.Runtime.Jit {
             Delegate typed = (emitter != null) ? emitter.EmitTyped(code) : null;
             if (typed == null) { typed = code.Lambda.Compile(); }
             JitFrames.Register(typed, code);
-            // the self-calls on lines past the first call copies of the body, so that a backtrace can tell them apart (JitFrames)
+            // the self-calls on lines past the first go through trampolines, so that a backtrace can tell them apart (JitFrames)
             if (code.ExtraSelfCells != null) {
                 foreach (var cell in code.ExtraSelfCells) {
-                    if (cell.Value == null) { cell.Value = CompileCopy(code); }
+                    if (cell.Value.Value == null) { cell.Value.Value = JitCompiler.LineTrampoline(typed, cell.Key); }
                 }
             }
             code.SelfCell.Value = typed;
             return typed;
         }
 
-        private static Delegate/*!*/ CompileCopy(JitCode/*!*/ code) {
-            var copy = code.Lambda.Compile();
-            JitFrames.Register(copy, code);
-            return copy;
-        }
-
         /// <summary>The name of a trampoline a typed body calls a helper through (JitCompiler.HelperCall); no backtrace shows it.</summary>
         internal const string LineTrampolinePrefix = "jitline$";
 
         /// <summary>
-        /// The <paramref name="index"/>-th copy of the typed body of <paramref name="spec"/>: what a caller that calls it directly
-        /// from several lines calls from the lines past its first (JitCompiler.CalleeFor). The same code as spec.Typed.
+        /// The trampoline a caller that calls the typed body of <paramref name="spec"/> (<paramref name="typed"/>) from several
+        /// lines calls on <paramref name="line"/>, past the first (JitCompiler.CalleeFor), shared by every such caller.
         /// </summary>
-        internal Delegate/*!*/ TypedCopy(Specialization/*!*/ spec, int index) {
+        internal Delegate/*!*/ LineTrampoline(Specialization/*!*/ spec, Delegate/*!*/ typed, int line) {
             lock (spec) {
-                if (spec.TypedCopies == null) { spec.TypedCopies = new List<Delegate>(); }
-                while (spec.TypedCopies.Count <= index) {
-                    spec.TypedCopies.Add(CompileCopy(spec.Code));
+                if (spec.LineTrampolines == null) { spec.LineTrampolines = new Dictionary<int, Delegate>(); }
+                Delegate trampoline;
+                if (!spec.LineTrampolines.TryGetValue(line, out trampoline)) {
+                    spec.LineTrampolines.Add(line, trampoline = JitCompiler.LineTrampoline(typed, line));
                 }
-                return spec.TypedCopies[index];
+                return trampoline;
             }
         }
 
