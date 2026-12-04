@@ -764,6 +764,70 @@ p [:traced, rt.traced(5)]
 rs_tp.disable
 p [:traced_lines, rs_lines.first(3)]
 
+# ---------------------------------------------------------------- 8. helpers that branch to the handler
+
+# Each body writes @n and an attribute of another object, then makes one operation whose helper answers "deopt" by a branch to the handler in a body that
+# resumes (BranchingGuards): on a receiver or operand it does not take, the call resumes at the operation's statement,
+# @n written once.
+RbStruct = Struct.new(:a)
+class RbArr < Array; def [](i); [:sub, i]; end; def []=(i, v); super(i, [:sub, v]); end; def size; -1; end; end
+class RbOdd; def nil?; :odd_nil; end; def ==(o); :odd_eq; end; end
+class RbOps
+  def initialize; @n = 0; @peer = RsAcc.new; end
+  attr_reader :n
+  def attr_read(o); @n += 1; @peer.v = @n; o.v; end
+  def attr_write(o, x); @n += 1; @peer.v = @n; o.v = x; end
+  def struct_read(s); @n += 1; @peer.v = @n; s.a; end
+  def struct_write(s, x); @n += 1; @peer.v = @n; s.a = x; end
+  def idx(a, i); @n += 1; @peer.v = @n; a[i]; end
+  def idx_store(a, i, x); @n += 1; @peer.v = @n; a[i] = x; end
+  def size(a); @n += 1; @peer.v = @n; a.size; end
+  def nil_q(x); @n += 1; @peer.v = @n; x.nil?; end
+  def eq(x, y); @n += 1; @peer.v = @n; x == y; end
+end
+rb = RbOps.new
+rb_acc = RsAcc.new
+rb_s = RbStruct.new(1)
+rb_a = [1, 2, 3]
+# (made before the warm-up: a class made after it moves the method version, and the calls below would be generic)
+rb_sv = Struct.new(:v).new(7)
+rb_sa = Class.new { def a; :plain_a; end }.new
+rb_frozen_s = RbStruct.new(1).freeze
+WARM.times do |q|
+  rb.attr_read(rb_acc); rb.attr_write(rb_acc, q); rb.struct_read(rb_s); rb.struct_write(rb_s, q); rb.idx(rb_a, 1)
+  rb.idx_store(rb_a, 0, q); rb.size(rb_a); rb.nil_q(rb_acc); rb.eq(rb_acc, rb_acc);
+end
+rb = RbOps.new
+rb_hook = RsHook.new { }
+rb_h = Hash.new { |h, k| [:default, k] }
+p [:branch_attr_read, rb.attr_read(rb_sv), rb.n]
+p [:branch_attr_write, rb.attr_write(rb_hook, 8), rb_hook.v, rb.n]
+p [:branch_attr_write_frozen, (begin; rb.attr_write(RsAcc.new.freeze, 9); rescue => e; e.class; end), rb.n]
+p [:branch_struct_read, rb.struct_read(rb_sa), rb.n]
+p [:branch_struct_write, (begin; rb.struct_write(rb_frozen_s, 11); rescue => e; e.class; end), rb.n]
+p [:branch_idx, rb.idx(RbArr.new([1, 2]), 1), rb.idx(rb_h, 5), rb.idx([1, 2], 2**40), rb.n]
+p [:branch_idx_store, rb.idx_store(rb_b = RbArr.new([1, 2]), 1, 3), rb_b.to_a, rb.idx_store(rb_c = [1], 3, 4), rb_c, rb.n]
+p [:branch_size, rb.size(RbArr.new([1])), rb.size("abc"), rb.n]
+p [:branch_nil, rb.nil_q(RbOdd.new), rb.nil_q(nil), rb.n]
+p [:branch_eq, rb.eq(RbOdd.new, 1), rb.eq("a", "a"), rb.n]
+
+# Integer arithmetic past Int64, on an Integer instance variable the body reads as a long
+class RbArith
+  def initialize; @n = 0; @peer = RsAcc.new; @big = 2**40; end
+  attr_reader :n
+  attr_accessor :big
+  def add(b); @n += 1; @peer.v = @n; @big + b; end
+  def sub(b); @n += 1; @peer.v = @n; @big - b; end
+  def mul(b); @n += 1; @peer.v = @n; @big * b; end
+end
+ra = RbArith.new
+WARM.times { |q| ra.add(q); ra.sub(q); ra.mul(q) }
+# (the argument of the class it was profiled as, an Integer within Int32: the instance variable takes the sum past Int64)
+ra.big = 2**63 - 1
+p [:branch_add, ra.add(1), ra.mul(4), ra.n]
+ra.big = -2**63
+p [:branch_sub, ra.sub(1), ra.n]
+
 # ---------------------------------------------------------------- 6. last: Array#[]= redefined for good
 
 # a method redefined between the effect and the store, by the disk's own writer

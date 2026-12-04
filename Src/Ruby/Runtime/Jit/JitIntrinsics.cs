@@ -375,6 +375,11 @@ namespace IronRuby.Runtime.Jit {
         // rather than the CLR type lookup of RubyContext.GetImmediateClassOfNonRubyObject.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void RequireIdentityMethod(RubyContext/*!*/ context, object value, IdentityCallSite/*!*/ site) {
+            if (!HasIdentityMethod(context, value, site)) { throw Deopt(); }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool HasIdentityMethod(RubyContext/*!*/ context, object value, IdentityCallSite/*!*/ site) {
             RubyClass cls;
             if (value == null) {
                 cls = context.NilClass;
@@ -385,17 +390,12 @@ namespace IronRuby.Runtime.Jit {
                 } else if (value is bool) {
                     cls = (bool)value ? context.TrueClass : context.FalseClass;
                 } else if (value is RubySymbol) {
-                    if (!site.IsSymbolBound() && !site.BindSymbol(ClassOf(context, value))) {
-                        throw Deopt();
-                    }
-                    return;
+                    return site.IsSymbolBound() || site.BindSymbol(ClassOf(context, value));
                 } else {
                     cls = ClassOf(context, value);
                 }
             }
-            if (!site.IsBoundTo(cls) && !site.Bind(cls)) {
-                throw Deopt();
-            }
+            return site.IsBoundTo(cls) || site.Bind(cls);
         }
 
         /// <summary>
@@ -407,12 +407,29 @@ namespace IronRuby.Runtime.Jit {
             return value == null;
         }
 
+        /// <summary>IsNil, answering false where it deopts (JitCompiler.BranchingGuards).</summary>
+        public static bool IsNilBranch(RubyContext/*!*/ context, object value, IdentityCallSite/*!*/ site, out bool result) {
+            result = value == null;
+            return HasIdentityMethod(context, value, site);
+        }
+
         /// <summary>
         /// `v == w', `v.equal?(w)', `v != w' (BasicObject#!= is !(v == w), and the site checks == too):
         /// BasicObject's methods are identity (rb_obj_equal) for a plain object, nil, true, false and
         /// a Symbol. BasicObject#== of any other CLR type is its Equals (a String's or an exception's
         /// may compare contents), so that deopts.
         /// </summary>
+        /// <summary>IsIdentical, answering false where it deopts (JitCompiler.BranchingGuards).</summary>
+        public static bool IsIdenticalBranch(RubyContext/*!*/ context, object value, object other, IdentityCallSite/*!*/ site, out bool result) {
+            result = false;
+            if (value != null && !(value is RubySymbol) && !(value is bool) && value.GetType() != typeof(RubyObject) ||
+                !HasIdentityMethod(context, value, site)) {
+                return false;
+            }
+            result = (value is bool) ? value.Equals(other) : ReferenceEquals(value, other);
+            return true;
+        }
+
         public static bool IsIdentical(RubyContext/*!*/ context, object value, object other, IdentityCallSite/*!*/ site) {
             if (value != null && !(value is RubySymbol) && !(value is bool) && value.GetType() != typeof(RubyObject)) {
                 throw Deopt();
@@ -644,6 +661,69 @@ namespace IronRuby.Runtime.Jit {
             throw Deopt();
         }
 
+        /// <summary>
+        /// IndexInt, answering false where it deopts (JitCompiler.BranchingGuards): an Array's element read is made in the
+        /// body, and the rest out of line.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IndexIntBranch(object recv, int index, bool arrays, bool hashes, out object value) {
+            if (arrays && recv != null && recv.GetType() == typeof(RubyArray)) {
+                value = Unsafe.As<RubyArray>(recv).JitElementOrNil(index);
+                return true;
+            }
+            value = IndexIntOrMissed(recv, index, arrays, hashes);
+            return value != Missed;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static object IndexIntOrMissed(object recv, int index, bool arrays, bool hashes) {
+            if (recv != null) {
+                if (recv.GetType() == typeof(RubyArray) && arrays) {
+                    return Unsafe.As<RubyArray>(recv).JitElementOrNil(index);
+                }
+                if (recv.GetType() == typeof(Hash) && hashes) {
+                    var hash = Unsafe.As<Hash>(recv);
+                    int hashCode;
+                    int i = hash.JitFindFixnum(index, out hashCode);
+                    if (i >= 0) { return hash.JitValueAt(i); }
+                    if (i == Hash.JitUndecided || hash.DefaultProc != null) { return Missed; }
+                    return hash.DefaultValue;
+                }
+            }
+            return Missed;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IndexLongBranch(object recv, long index, bool arrays, bool hashes, out object value) {
+            if (index >= Int32.MinValue && index <= Int32.MaxValue) {
+                return IndexIntBranch(recv, (int)index, arrays, hashes, out value);
+            }
+            value = null;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IndexObjBranch(object recv, object index, bool arrays, bool hashes, out object value) {
+            if (index is int) {
+                return IndexIntBranch(recv, (int)index, arrays, hashes, out value);
+            }
+            value = IndexObjOrMissed(recv, index, hashes);
+            return value != Missed;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static object IndexObjOrMissed(object recv, object index, bool hashes) {
+            if (hashes && recv != null && recv.GetType() == typeof(Hash) && index != null) {
+                var hash = (Hash)recv;
+                int hashCode;
+                int i = hash.JitFind(index, out hashCode);
+                if (i >= 0) { return hash.JitValueAt(i); }
+                if (i == Hash.JitUndecided || hash.DefaultProc != null) { return Missed; }
+                return hash.DefaultValue;
+            }
+            return Missed;
+        }
+
         // `a[i]' once some Array has had a singleton `[]' or `method_missing' (JitCompiler.EmitIndexRead): Array#[] for an
         // Array without a singleton class, the test the generic site makes (RubyOps.IsClrNonSingletonRuleValid); an Array
         // with one deopts, and the generic body dispatches to its method.
@@ -795,6 +875,16 @@ namespace IronRuby.Runtime.Jit {
                 }
             }
             throw Deopt();
+        }
+
+        /// <summary>SizeOf, answering false where it deopts (JitCompiler.BranchingGuards).</summary>
+        public static bool SizeOfBranch(object recv, bool arrays, bool hashes, out int result) {
+            if (recv != null) {
+                if (recv.GetType() == typeof(RubyArray) && arrays) { result = Unsafe.As<RubyArray>(recv).Count; return true; }
+                if (recv.GetType() == typeof(Hash) && hashes) { result = Unsafe.As<Hash>(recv).Count; return true; }
+            }
+            result = 0;
+            return false;
         }
 
         /// <summary>Array#size / #length, Hash#size / #length.</summary>
@@ -1019,6 +1109,45 @@ namespace IronRuby.Runtime.Jit {
                 return;
             }
             site.Fallback.Target(site.Fallback, recv, index, value);
+        }
+
+        /// <summary>
+        /// IndexStoreInt, answering false where it deopts, before it stores (JitCompiler.BranchingGuards). A Hash's store is
+        /// HashStoreInt's, which throws.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IndexStoreIntBranch(object recv, int index, object value, bool arrays, bool hashes, JitUndoLog log) {
+            int position;
+            object old;
+            if (arrays && log == null && recv != null && recv.GetType() == typeof(RubyArray) &&
+                Unsafe.As<RubyArray>(recv).JitReplaceElement(index, value, out position, out old)) {
+                return true;
+            }
+            return IndexStoreIntSlowBranch(recv, index, value, arrays, hashes, log);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IndexStoreIntSlowBranch(object recv, int index, object value, bool arrays, bool hashes, JitUndoLog log) {
+            if (recv != null) {
+                if (recv.GetType() == typeof(RubyArray) && arrays) {
+                    var array = Unsafe.As<RubyArray>(recv);
+                    int position;
+                    object old;
+                    if (log != null && log.IsFull || !array.JitReplaceElement(index, value, out position, out old)) { return false; }
+                    if (log != null) { log.Replaced(array, position, old); }
+                    return true;
+                }
+                if (recv.GetType() == typeof(Hash) && hashes) {
+                    HashStoreInt(recv, index, value, log);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IndexStoreLongBranch(object recv, long index, object value, bool arrays, bool hashes, JitUndoLog log) {
+            return index >= Int32.MinValue && index <= Int32.MaxValue && IndexStoreIntBranch(recv, (int)index, value, arrays, hashes, log);
         }
 
         public static void IndexStoreLong(object recv, long index, object value, bool arrays, bool hashes, JitUndoLog log) {

@@ -252,18 +252,37 @@ namespace IronRuby.Runtime.Jit {
         }
 
         /// <summary>
-        /// The type guards as tests that branch to the handler when they fail (JitRuntime.TryGuardInt and the others): the
-        /// same test the helper makes, and the jump the handler is at instead of a CLR exception. Not into the lambdas nested
-        /// in the body (a bound callee's own body), whose deopts are their own.
+        /// The type guards and the helpers the body calls most as tests that branch to the handler when they fail
+        /// (JitRuntime.TryGuardInt, AddIntBranch and the others): the same test the helper makes, and the jump the handler is
+        /// at instead of a CLR exception, which is most of what a deopt costs. A helper's branching form answers false where
+        /// it would throw, with its value, if it has one, in a last out parameter; its fast path is inlined and answers true,
+        /// which the CLR JIT folds into the test. Not into the
+        /// lambdas nested in the body (a bound callee's own body), whose deopts are their own.
         /// </summary>
         private sealed class BranchingGuards : MSA.ExpressionVisitor {
-            private static readonly Dictionary<MethodInfo, MethodInfo>/*!*/ _tests = new Dictionary<MethodInfo, MethodInfo> {
-                { JitRuntime.M("GuardInt"), JitRuntime.M("TryGuardInt") },
-                { JitRuntime.M("GuardLong"), JitRuntime.M("TryGuardLong") },
-                { JitRuntime.M("SpeculateLong"), JitRuntime.M("TryGuardLong") },
-                { JitRuntime.M("GuardDouble"), JitRuntime.M("TryGuardDouble") },
-                { JitRuntime.M("SpeculateDouble"), JitRuntime.M("TrySpeculateDouble") },
-            };
+            private enum Form { Out, Done }
+
+            private static readonly Dictionary<MethodInfo, KeyValuePair<MethodInfo, Form>>/*!*/ _tests = MakeTests();
+
+            private static Dictionary<MethodInfo, KeyValuePair<MethodInfo, Form>>/*!*/ MakeTests() {
+                var result = new Dictionary<MethodInfo, KeyValuePair<MethodInfo, Form>>();
+                Action<string, string> add = (name, branch) => {
+                    MethodInfo helper = JitRuntime.M(name), test = JitRuntime.M(branch);
+                    Form form = (helper.ReturnType == typeof(void)) ? Form.Done : Form.Out;
+                    result.Add(helper, new KeyValuePair<MethodInfo, Form>(test, form));
+                };
+                add("GuardInt", "TryGuardInt");
+                add("GuardLong", "TryGuardLong");
+                add("SpeculateLong", "TryGuardLong");
+                add("GuardDouble", "TryGuardDouble");
+                add("SpeculateDouble", "TrySpeculateDouble");
+                foreach (var name in new[] { "AddInt", "SubInt", "MulInt", "AddLong", "SubLong", "MulLong", "ReadSelfAttr", "WriteAttr",
+                    "ReadStructMember", "WriteStructMember", "IndexInt", "IndexLong", "IndexObj", "IndexStoreInt", "IndexStoreLong",
+                    "SizeOf", "IsNil", "IsIdentical" }) {
+                    add(name, name + "Branch");
+                }
+                return result;
+            }
 
             private static readonly MethodInfo/*!*/ _callReturnDeopt = JitRuntime.M("CallReturnDeopt");
 
@@ -288,14 +307,23 @@ namespace IronRuby.Runtime.Jit {
             }
 
             protected override MSA.Expression/*!*/ VisitMethodCall(MSA.MethodCallExpression/*!*/ node) {
-                MethodInfo test;
+                KeyValuePair<MethodInfo, Form> test;
                 if (node.Method == _callReturnDeopt) { return Ast.Goto(_deopt); }
                 if (node.Object == null && _tests.TryGetValue(node.Method, out test)) {
-                    var value = Ast.Variable(node.Type, "#guarded");
-                    return Ast.Block(node.Type, new[] { value },
-                        Ast.IfThen(Ast.Not(Ast.Call(test, Visit(node.Arguments[0]), value)), Ast.Goto(_deopt)),
-                        value
-                    );
+                    var arguments = new List<MSA.Expression>(node.Arguments.Count + 1);
+                    foreach (var argument in node.Arguments) { arguments.Add(Visit(argument)); }
+                    switch (test.Value) {
+                        case Form.Done:
+                            return Ast.IfThen(Ast.Not(Ast.Call(test.Key, arguments)), Ast.Goto(_deopt));
+                        default: {
+                            var value = Ast.Variable(node.Type, "#guarded");
+                            arguments.Add(value);
+                            return Ast.Block(node.Type, new[] { value },
+                                Ast.IfThen(Ast.Not(Ast.Call(test.Key, arguments)), Ast.Goto(_deopt)),
+                                value
+                            );
+                        }
+                    }
                 }
                 return base.VisitMethodCall(node);
             }

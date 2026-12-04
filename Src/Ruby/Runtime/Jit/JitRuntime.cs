@@ -139,6 +139,51 @@ namespace IronRuby.Runtime.Jit {
             return i;
         }
 
+        // The branching forms of the helpers a body that resumes makes most (JitCompiler.BranchingGuards): the same test,
+        // answering false - or Missed, for a value - where the helper throws a deopt, so that the body jumps to its handler
+        // instead of throwing a CLR exception, which is most of what a deopt costs.
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool AddIntBranch(int a, int b, out int result) {
+            long r = (long)a + b;
+            result = (int)r;
+            return result == r;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool SubIntBranch(int a, int b, out int result) {
+            long r = (long)a - b;
+            result = (int)r;
+            return result == r;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool MulIntBranch(int a, int b, out int result) {
+            long r = (long)a * b;
+            result = (int)r;
+            return result == r;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool AddLongBranch(long a, long b, out long result) {
+            result = unchecked(a + b);
+            return ((a ^ result) & (b ^ result)) >= 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool SubLongBranch(long a, long b, out long result) {
+            result = unchecked(a - b);
+            return ((a ^ b) & (a ^ result)) >= 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool MulLongBranch(long a, long b, out long result) {
+            long low;
+            long high = Math.BigMul(a, b, out low);
+            result = low;
+            return high == (low >> 63);
+        }
+
         /// <summary>
         /// What a JIT-compiled method does before it calls itself (JitCompiler.StackCheckPlacer): a recursion too deep
         /// is a SystemStackError (RubyOps.RequireSufficientStack). A JIT method makes no scope, so the check the
@@ -610,9 +655,13 @@ namespace IronRuby.Runtime.Jit {
         /// generic code does what RactorIsolation says about it, raising from a frame of its own.
         /// </summary>
         private static void RequireIsolationCheckFree(RubyContext/*!*/ context, object self, InstanceVariableSite/*!*/ site) {
-            if (context.RactorsStarted && !(self is RubyObject) && !site.IsCoreLibrary && RactorIsolation.IsNonMain(context)) {
+            if (IsolationCheckApplies(context, self, site)) {
                 throw Deopt();
             }
+        }
+
+        private static bool IsolationCheckApplies(RubyContext/*!*/ context, object self, InstanceVariableSite/*!*/ site) {
+            return context.RactorsStarted && !(self is RubyObject) && !site.IsCoreLibrary && RactorIsolation.IsNonMain(context);
         }
 
         /// <summary>
@@ -773,10 +822,27 @@ namespace IronRuby.Runtime.Jit {
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static object ReadSelfAttrUncached(RubyContext/*!*/ context, object self, SelfAttrSite/*!*/ site) {
+            object result = ReadSelfAttrUncachedOrMissed(context, self, site);
+            if (result == Missed) { throw Deopt(); }
+            return result;
+        }
+
+        /// <summary>ReadSelfAttr, answering false where it deopts (BranchingGuards).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool ReadSelfAttrBranch(RubyContext/*!*/ context, object self, SelfAttrSite/*!*/ site, out object value) {
+            if (RubyOps.AsRubyObject(self) is RubyObject obj && site.IsBoundTo(obj.ImmediateClass) && RubyOps.TryReadCached(obj._instanceData, site.Variable, out value)) {
+                return true;
+            }
+            value = ReadSelfAttrUncachedOrMissed(context, self, site);
+            return value != Missed;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static object ReadSelfAttrUncachedOrMissed(RubyContext/*!*/ context, object self, SelfAttrSite/*!*/ site) {
             var obj = self as RubyObject;
             RubyClass cls = (obj != null) ? obj.ImmediateClass : ClassOf(context, self);
             if (!site.IsBoundTo(cls) && !site.Bind(cls)) {
-                throw Deopt();
+                return Missed;
             }
             if (obj != null) {
                 var data = obj._instanceData;
@@ -801,7 +867,7 @@ namespace IronRuby.Runtime.Jit {
                 }
                 return data.GetInstanceVariable(site.Variable);
             }
-            RequireIsolationCheckFree(context, self, site.Variable);
+            if (IsolationCheckApplies(context, self, site.Variable)) { return Missed; }
             return RubyOps.ReadInstanceVariable(context, self, site.Variable);
         }
 
@@ -825,15 +891,30 @@ namespace IronRuby.Runtime.Jit {
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void WriteAttrUncached(RubyContext/*!*/ context, object self, object value, SelfAttrSite/*!*/ site) {
+            if (!WriteAttrUncachedBranch(context, self, value, site)) { throw Deopt(); }
+        }
+
+        /// <summary>WriteAttr, answering false where it deopts, before it writes (BranchingGuards).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool WriteAttrBranch(RubyContext/*!*/ context, object self, object value, SelfAttrSite/*!*/ site) {
+            if (RubyOps.AsRubyObject(self) is RubyObject obj && site.IsBoundTo(obj.ImmediateClass) && RubyOps.TryWriteCached(obj._instanceData, value, site.Variable)) {
+                return true;
+            }
+            return WriteAttrUncachedBranch(context, self, value, site);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool WriteAttrUncachedBranch(RubyContext/*!*/ context, object self, object value, SelfAttrSite/*!*/ site) {
             var obj = self as RubyObject;
             if (obj == null || (!site.IsBoundTo(obj.ImmediateClass) && !site.Bind(obj.ImmediateClass))) {
-                throw Deopt();
+                return false;
             }
             var data = obj._instanceData;
             if (data != null && data._frozen) {
-                throw Deopt();
+                return false;
             }
             SetIVar(context, self, value, site.Variable);
+            return true;
         }
 
         /// <summary>
@@ -954,9 +1035,27 @@ namespace IronRuby.Runtime.Jit {
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static object ReadStructMemberUncached(object self, StructMemberSite/*!*/ site) {
+            object result = ReadStructMemberUncachedOrMissed(self, site);
+            if (result == Missed) { throw Deopt(); }
+            return result;
+        }
+
+        /// <summary>ReadStructMember, answering false where it deopts (BranchingGuards).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool ReadStructMemberBranch(object self, StructMemberSite/*!*/ site, out object value) {
+            if (self is RubyStruct s && site.IsBoundTo(s.ImmediateClass)) {
+                value = RubyStruct.GetValue(s, site.Index);
+                return true;
+            }
+            value = ReadStructMemberUncachedOrMissed(self, site);
+            return value != Missed;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static object ReadStructMemberUncachedOrMissed(object self, StructMemberSite/*!*/ site) {
             var s = self as RubyStruct;
             if (s == null || (!site.IsBoundTo(s.ImmediateClass) && !site.Bind(s.ImmediateClass))) {
-                throw Deopt();
+                return Missed;
             }
             return RubyStruct.GetValue(s, site.Index);
         }
@@ -972,11 +1071,27 @@ namespace IronRuby.Runtime.Jit {
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void WriteStructMemberUncached(object self, object value, StructMemberSite/*!*/ site) {
+            if (!WriteStructMemberUncachedBranch(self, value, site)) { throw Deopt(); }
+        }
+
+        /// <summary>WriteStructMember, answering false where it deopts, before it writes (BranchingGuards).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool WriteStructMemberBranch(object self, object value, StructMemberSite/*!*/ site) {
+            if (self is RubyStruct s && site.IsBoundTo(s.ImmediateClass) && !s.IsFrozen) {
+                RubyStruct.SetValue(s, site.Index, value);
+                return true;
+            }
+            return WriteStructMemberUncachedBranch(self, value, site);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool WriteStructMemberUncachedBranch(object self, object value, StructMemberSite/*!*/ site) {
             var s = self as RubyStruct;
             if (s == null || (!site.IsBoundTo(s.ImmediateClass) && !site.Bind(s.ImmediateClass)) || s.IsFrozen) {
-                throw Deopt();
+                return false;
             }
             RubyStruct.SetValue(s, site.Index, value);
+            return true;
         }
 
         // The store into an existing variable of a plain Ruby object, at the slot the site has
