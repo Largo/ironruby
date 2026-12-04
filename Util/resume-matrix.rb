@@ -22,6 +22,97 @@
 $stdout.sync = true
 WARM = 20000
 
+# A row about typed bodies tests something only if the bodies it names are typed when it runs: a method defined after their
+# warm-up moves the method version, their next call fails its entry's guard and runs the generic body, and the row prints
+# CRuby's output having tested nothing. jit_check makes sure of it on IronRuby with the switch on, through JitStub and
+# JitInterpResumeInfo (internal, read by reflection): each method of `typed' has the same specialization before the probe
+# and after it, and each of `resumed' resumed in the interpreter during it. A failed check writes to stderr and makes the
+# exit status 1, so stdout is the same on every engine. Nothing is checked on CRuby, with -X:NoJIT, -X:NoJITCalls (the
+# bodies are other ones there) or with the switch off. The reflection calls only methods of the reflection types, each
+# made once here, before any warm-up: the first call of a CLR type's method in a program defines its methods, which moves
+# the method version as a definition does.
+if RUBY_ENGINE == 'ironruby'
+  JIT_I = System::Reflection::BindingFlags.NonPublic | System::Reflection::BindingFlags.Public | System::Reflection::BindingFlags.Instance
+  jit_type = ->(name, assembly = 'IronRuby') { System::Type.get_type("#{name}, #{assembly}") }
+  JIT_ON = jit_type['IronRuby.Runtime.Jit.JitResumeInterp'].get_field('Enabled', System::Reflection::BindingFlags.NonPublic |
+    System::Reflection::BindingFlags.Static).get_value(nil)
+  JIT_STUB = jit_type['IronRuby.Runtime.Jit.JitStub']
+  JIT_METHOD_INFO = jit_type['IronRuby.Runtime.Calls.RubyMethodInfo']
+  JIT_INFO = jit_type['IronRuby.Builtins.UnboundMethod', 'IronRuby.Libraries'].get_property('Info', JIT_I)
+  JIT_BODY = JIT_METHOD_INFO.get_property('Body', JIT_I)
+  JIT_DELEGATE = jit_type['IronRuby.Runtime.Calls.RubyMethodBody'].get_field('_delegate', JIT_I)
+  JIT_TARGET = System::Delegate.to_clr_type.get_property('Target')
+  JIT_STATE = JIT_STUB.get_field('_state', JIT_I)
+  JIT_CURRENT = JIT_STUB.get_field('_current', JIT_I)
+  JIT_DIRECT_CALLS = JIT_STUB.get_field('_directCalls', JIT_I)
+  JIT_CODE = jit_type['IronRuby.Runtime.Jit.JitStub+Specialization'].get_field('Code', JIT_I)
+  JIT_INTERP_INFO = jit_type['IronRuby.Runtime.Jit.JitCode'].get_field('InterpInfo', JIT_I)
+  JIT_RESUMES = jit_type['IronRuby.Runtime.Jit.JitInterpResumeInfo'].get_field('Resumes', JIT_I)
+
+  # mod#name's JitStub, or nil when the method is not wrapped (the JIT is off, or the screen turned it away)
+  def jit_stub(mod, name)
+    info = JIT_INFO.get_value(mod.instance_method(name), nil)
+    return nil unless JIT_METHOD_INFO.is_instance_of_type(info)
+    d = JIT_DELEGATE.get_value(JIT_BODY.get_value(info, nil))
+    stub = d && JIT_TARGET.get_value(d, nil)
+    stub if JIT_STUB.is_instance_of_type(stub)
+  end
+
+  # the specialization mod#name's calls run now, or nil
+  def jit_current(mod, name)
+    stub = jit_stub(mod, name)
+    stub && JIT_STATE.get_value(stub) == 1 ? JIT_CURRENT.get_value(stub) : nil
+  end
+
+  def jit_interp_info(spec) = spec && JIT_INTERP_INFO.get_value(JIT_CODE.get_value(spec))
+  JIT_REFERENCE_EQUALS = System::Object.to_clr_type.get_method('ReferenceEquals')
+  def jit_same(a, b) = JIT_REFERENCE_EQUALS.invoke(nil, System::Array[System::Object].new([a, b]))
+
+  # (each reflection method once, before the first warm-up)
+  jit_stub(Object, :inspect)
+  JIT_STATE.get_value(nil) rescue nil
+  JIT_TARGET.get_value(nil, nil) rescue nil
+  jit_same(nil, nil)
+end
+$jit_check_failed = false
+at_exit { exit!(1) if $jit_check_failed }
+
+def jit_check(label, typed: [], resumed: [])
+  before = jit_before(typed, resumed) if RUBY_ENGINE == 'ironruby' && JIT_ON && jit_checking?
+  # (one line that yields, so that a backtrace taken in the block is the same on every engine)
+  yield
+ensure
+  jit_after(label, typed, resumed, *before) if before
+end
+
+if RUBY_ENGINE == 'ironruby'
+  def jit_checking?
+    if $jit_checking.nil?
+      stub = jit_stub(RmTowers, :push_disk)
+      $jit_checking = !!(stub && JIT_DIRECT_CALLS.get_value(stub))
+    end
+    $jit_checking
+  end
+
+  def jit_before(typed, resumed)
+    infos = resumed.map { |m, n| jit_interp_info(jit_current(m, n)) }
+    [typed.map { |m, n| jit_current(m, n) }, infos, infos.map { |info| info && JIT_RESUMES.get_value(info) }]
+  end
+
+  def jit_after(label, typed, resumed, specs, infos, counts)
+    typed.each_with_index do |(m, n), i|
+      next if specs[i] && jit_same(specs[i], jit_current(m, n))
+      warn "resume-matrix: #{label}: #{m}##{n} was #{specs[i] ? 'dropped during the probe' : 'not typed'}: the row tests its generic body"
+      $jit_check_failed = true
+    end
+    resumed.each_with_index do |(m, n), i|
+      next if infos[i] && JIT_RESUMES.get_value(infos[i]) > counts[i]
+      warn "resume-matrix: #{label}: #{m}##{n} #{infos[i] ? 'did not resume' : 'is not a typed body that resumes'}: the row tests its generic body"
+      $jit_check_failed = true
+    end
+  end
+end
+
 def bt(e, n)
   e.backtrace.first(n).map { |l| l.sub(/^.*\//, '') }
 end
@@ -943,14 +1034,12 @@ class BtChain
   end
 end
 
-btc = BtChain.new
-WARM.times { |q| btc.c4(q % 50); btc.twice_caller(q % 50); btc.rec(3, q % 50) }
-
-def bt_row(name, chain, mode)
+# (defined before the warm-ups below: a method defined after them would move the method version, jit_check)
+def bt_row(name, chain, mode, typed: [], resumed: [])
   chain.peer = BtProbe.new(mode)
   $bt_seen = nil
   begin
-    yield
+    jit_check("#{name} #{mode}", typed: typed, resumed: resumed) { yield }
   rescue ArgumentError => e
     $bt_seen = [e.message, e.backtrace.first(9).map { |l| bt_line(l) }, e.backtrace_locations.first(9).map(&:label)]
   end
@@ -959,18 +1048,25 @@ ensure
   chain.peer = BtAcc.new
 end
 
+btc = BtChain.new
+WARM.times { |q| btc.c4(q % 50); btc.twice_caller(q % 50); btc.rec(3, q % 50) }
+
+# (c2, c3, c4 and twice_caller are not typed: a call of a body that may run Ruby code followed by more of their statement)
+c1 = { typed: [[BtChain, :c1]], resumed: [[BtChain, :bump]] }
+twice = { typed: [[BtChain, :twice]], resumed: [[BtChain, :bump]] }
+rec = { typed: [[BtChain, :rec]], resumed: [[BtChain, :bump]] }
 %i[raise caller locations].each do |mode|
-  bt_row(:depth1, btc, mode) { btc.c1(100) }
-  bt_row(:depth2, btc, mode) { btc.c2(100) }
-  bt_row(:depth3, btc, mode) { btc.c3(100) }
-  bt_row(:depth4, btc, mode) { btc.c4(100) }
-  bt_row(:twice_first, btc, mode) { btc.twice_caller(100) }
-  bt_row(:twice_second, btc, mode) { btc.twice_caller(99) }
-  bt_row(:rec_leaf, btc, mode) { btc.rec(2, 100) }
-  bt_row(:rec_middle, btc, mode) { btc.rec(2, 101) }
-  bt_row(:rec_second, btc, mode) { btc.rec(2, 102) }
-  bt_row(:block, btc, mode) { [1].each { btc.c2(100) } }
-  bt_row(:map_block, btc, mode) { [100].map { |d| btc.c3(d) } }
+  bt_row(:depth1, btc, mode, **c1) { btc.c1(100) }
+  bt_row(:depth2, btc, mode, **c1) { btc.c2(100) }
+  bt_row(:depth3, btc, mode, **c1) { btc.c3(100) }
+  bt_row(:depth4, btc, mode, **c1) { btc.c4(100) }
+  bt_row(:twice_first, btc, mode, **twice) { btc.twice_caller(100) }
+  bt_row(:twice_second, btc, mode, **twice) { btc.twice_caller(99) }
+  bt_row(:rec_leaf, btc, mode, **rec) { btc.rec(2, 100) }
+  bt_row(:rec_middle, btc, mode, **rec) { btc.rec(2, 101) }
+  bt_row(:rec_second, btc, mode, **rec) { btc.rec(2, 102) }
+  bt_row(:block, btc, mode, **c1) { [1].each { btc.c2(100) } }
+  bt_row(:map_block, btc, mode, **c1) { [100].map { |d| btc.c3(d) } }
 end
 
 # the fallback of a direct call through its site, after its argument's callee resumed and redefined the method
@@ -993,11 +1089,14 @@ class BtFallback
   end
 end
 btf = BtFallback.new
-WARM.times { btf.nested(4) }
-btf.peer = Class.new(BtAcc) {
+# (made before the warm-up, as every class and method of a row: jit_check)
+bt_redefiner = Class.new(BtAcc) {
   def v=(x); BtFallback.class_eval { def put(a, b); $bt_seen = caller(0, 4).map { |l| bt_line(l) }; :put; end }; end
 }.new
-btf.nested(5)
+WARM.times { btf.nested(4) }
+btf.peer = bt_redefiner
+# (nested's entry goes stale in the call, which redefines put: it resumes at its statement after the fallback)
+jit_check(:fallback, resumed: [[BtFallback, :bumpo], [BtFallback, :nested]]) { btf.nested(5) }
 p [:fallback, $bt_seen]
 
 # a typed body that ends in a construction, whose initialize raises (as on master with the switch off), from two lines
@@ -1025,7 +1124,11 @@ end
 btm = BtMaker.new
 WARM.times { |q| btm.make(q % 50); btm.make2(q % 50) }
 [[:make, 100], [:make2, 101], [:make2, 100]].each do |m, d|
-  r = begin; btm.send(m, d); rescue ArgumentError => e; [e.message, e.backtrace.first(4).map { |l| bt_line(l) }]; end
+  r = begin
+    jit_check([:construction, m, d], typed: (m == :make) ? [[BtMaker, :make]] : []) { btm.send(m, d) }
+  rescue ArgumentError => e
+    [e.message, e.backtrace.first(4).map { |l| bt_line(l) }]
+  end
   p [:construction, m, r]
 end
 
@@ -1087,19 +1190,215 @@ class BtSplit
 end
 bts = BtSplit.new
 WARM.times { |q| bts.recv(q % 50); bts.args(q % 50); bts.rec(2, q % 50); bts.make(q % 50); bts.make2(q % 50) }
+# (rec and make2 are not typed: a self-call with more of its statement after it, a construction that is not the value)
+recv = { typed: [[BtSplit, :recv]], resumed: [[BtSplit, :bump]] }
+args = { typed: [[BtSplit, :args]], resumed: [[BtSplit, :bump]] }
 %i[raise caller locations].each do |mode|
-  bt_row(:split_recv_first, bts, mode) { bts.recv(100) }
-  bt_row(:split_recv_second, bts, mode) { bts.recv(101) }
-  bt_row(:split_recv_third, bts, mode) { bts.recv(102) }
-  bt_row(:split_args_first, bts, mode) { bts.args(100) }
-  bt_row(:split_args_second, bts, mode) { bts.args(99) }
-  bt_row(:split_args_third, bts, mode) { bts.args(102) }
-  bt_row(:split_rec_odd, bts, mode) { bts.rec(2, 101) }
-  bt_row(:split_rec_even, bts, mode) { bts.rec(2, 100) }
+  bt_row(:split_recv_first, bts, mode, **recv) { bts.recv(100) }
+  bt_row(:split_recv_second, bts, mode, **recv) { bts.recv(101) }
+  bt_row(:split_recv_third, bts, mode, **recv) { bts.recv(102) }
+  bt_row(:split_args_first, bts, mode, **args) { bts.args(100) }
+  bt_row(:split_args_second, bts, mode, **args) { bts.args(99) }
+  bt_row(:split_args_third, bts, mode, **args) { bts.args(102) }
+  bt_row(:split_rec_odd, bts, mode, resumed: [[BtSplit, :bump]]) { bts.rec(2, 101) }
+  bt_row(:split_rec_even, bts, mode, resumed: [[BtSplit, :bump]]) { bts.rec(2, 100) }
 end
 [[:make, 100], [:make2, 101], [:make2, 100]].each do |m, d|
-  r = begin; bts.send(m, d); rescue ArgumentError => e; [e.message, e.backtrace.first(4).map { |l| bt_line(l) }]; end
+  r = begin
+    jit_check([:split_construction, m, d], typed: (m == :make) ? [[BtSplit, :make]] : []) { bts.send(m, d) }
+  rescue ArgumentError => e
+    [e.message, e.backtrace.first(4).map { |l| bt_line(l) }]
+  end
   p [:split_construction, m, r]
+end
+
+# A self-recursive typed body that resumes, then has Ruby code take a backtrace, at depths 0 to 5: every activation is there,
+# the outermost one (the entry that runs the body itself, JitStub.EmbedsBody) and the recursive callers below the one that
+# resumed (RubyStackTraceBuilder.SkipResumedTypedFrame leaves out only the resumed call's typed frame). The body resumes at
+# its own attribute write (a branching guard's jump to its handler), or at the call of a callee that deopts (a deopt thrown
+# into its catch block), or not itself: a callee it calls resumes.
+class BtRecProbe
+  attr_reader :v
+  def initialize(mode); @mode = mode; end
+  def v=(x); take(x); end
+  def size = take(100)
+  def take(x)
+    @v = x
+    return 1 unless x == 100
+    case @mode
+    when :raise then raise ArgumentError, "probe"
+    when :caller then $bt_seen ||= caller(0, 12).map { |l| bt_line(l) }.select { |l| l.include?('BtRec') }
+    when :locations then $bt_seen ||= caller_locations(0, 12).map { |l| [l.label, l.lineno] }.select { |l, _| l.include?('BtRec') }
+    end
+    1
+  end
+end
+class BtRecWrite
+  def initialize; @peer = BtAcc.new; @n = 0; end
+  attr_accessor :peer
+  def two; 2; end
+  def rec(k, d)
+    @n += 1
+    rec(k - 1, d) if k > 0
+    @peer.v = d
+    two + k
+  end
+end
+class BtRecThrown
+  def initialize; @peer = [1, 2]; @n = 0; end
+  attr_accessor :peer
+  def two; 2; end
+  # (a loop: not inlined, so that its deopt is its own, thrown into the caller)
+  def look(o)
+    i = 0
+    while i < 1
+      i += 1
+    end
+    o.size
+  end
+  def rec(k, d)
+    @n += 1
+    rec(k - 1, d) if k > 0
+    look(@peer)
+    two + k
+  end
+end
+class BtRecCallee
+  def initialize; @peer = BtAcc.new; @x = 3; @n = 0; end
+  attr_accessor :peer
+  def two; 2; end
+  def bump(d)
+    @peer.v = d
+    @x * d
+  end
+  def rec(k, d)
+    @n += 1
+    rec(k - 1, d) if k > 0
+    bump(d)
+    two + k
+  end
+end
+[[BtRecWrite.new, BtAcc.new, :rec], [BtRecThrown.new, [1, 2], :rec], [BtRecCallee.new, BtAcc.new, :bump]].each do |o, plain, resumer|
+  WARM.times { |q| o.rec(q % 5, q % 50) }
+  (0..5).each do |depth|
+    %i[raise caller locations].each do |mode|
+      o.peer = BtRecProbe.new(mode)
+      $bt_seen = nil
+      begin
+        jit_check([o.class, depth, mode], typed: [[o.class, :rec]], resumed: [[o.class, resumer]]) { o.rec(depth, 100) }
+      rescue ArgumentError => e
+        $bt_seen = e.backtrace.first(12).map { |l| bt_line(l) }.select { |l| l.include?('BtRec') }
+      end
+      p [:recursion, o.class, depth, mode, $bt_seen]
+      o.peer = plain
+    end
+  end
+end
+
+# The fallback of a direct call through its site from either of two lines of one body: a backtrace taken in the call has the
+# body's frame at the line of the call that fell back (the second line's call goes through a trampoline of its own, which a
+# tail call would take off the stack: JitCompiler.KeepOutOfTailPosition)
+class BtLinesHook < BtAcc
+  def initialize(at, k); @at = at; @k = k; end
+  def v=(x)
+    @v = x
+    return unless x == @at
+    @k.class_eval { def put(a, b); $bt_seen ||= caller(0, 3).map { |l| bt_line(l) }; :put; end }
+  end
+end
+2.times do |i|
+  eval <<~RUBY, binding, __FILE__, __LINE__ + 1
+    class BtLines#{i}
+      def initialize; @peer = BtAcc.new; @box = BtAcc.new; @box.v = 1; @x = 3; end
+      attr_accessor :peer
+      def bumpo(d)
+        @peer.v = d
+        @x * d
+        @box
+      end
+      def put(a, b)
+        a.v = b
+        @x * b
+      end
+      def lines(d)
+        @x += 0
+        put(bumpo(d), d)
+        put(bumpo(d + 1), d)
+        @box.v
+      end
+    end
+  RUBY
+end
+[[BtLines0, 100], [BtLines1, 101]].each do |k, at|
+  o = k.new
+  WARM.times { |q| o.lines(q % 50) }
+  o.peer = BtLinesHook.new(at, k)
+  $bt_seen = nil
+  jit_check([:fallback_lines, at], resumed: [[k, :bumpo], [k, :lines]]) { o.lines(100) }
+  p [:fallback_lines, at, $bt_seen]
+end
+
+# A direct call through its site after its argument's call redefined it as a method that reads the caller's scope: eval and
+# instance_eval of a String see the typed body's locals and the parameters, a local eval writes is the next statement's, and
+# `y = m(...)' and the body's value are the call's (JitSelfCallSite.MakeScope)
+class BtEvalHook < BtAcc
+  def initialize(k, target); @k = k; @target = target; end
+  def v=(x); @k.send(:alias_method, :capture, @target); end
+end
+BT_EVAL_CASES = [
+  [:eval, :dropped, '$bt_eval = [x, d, local_variables]'],
+  [:eval, :dropped, 'x = 7'],
+  [:instance_eval, :dropped, '$bt_eval = [x, d, self.class.name]'],
+  [:eval, :assigned, 'binding.local_variable_get(:x) * 10'],
+  [:eval, :returned, 'x + d'],
+]
+BT_EVAL_CASES.each_index do |i|
+  eval <<~RUBY, binding, __FILE__, __LINE__ + 1
+    class BtEval#{i}
+      def initialize(code); @peer = BtAcc.new; @peer2 = BtAcc.new; @code = code; @x = 3; end
+      attr_accessor :peer
+      def change(d)
+        @peer.v = d
+        @x * d
+        @code
+      end
+      # (an object: a body typed otherwise is not called through its site where its value is used)
+      def capture(s)
+        @peer2.v = s
+        @x * 2
+        @peer2
+      end
+      def dropped(d)
+        x = d + 1
+        capture(change(d))
+        [x, d]
+      end
+      def assigned(d)
+        x = d + 1
+        y = capture(change(d))
+        [x, y]
+      end
+      def returned(d)
+        x = d + 1
+        capture(change(d))
+      end
+    end
+  RUBY
+end
+BT_EVAL_CASES.each_with_index do |(target, m, code), i|
+  k = Object.const_get("BtEval#{i}")
+  o = k.new(code)
+  WARM.times { |q| o.send(m, q % 50) }
+  o.peer = BtEvalHook.new(k, target)
+  $bt_eval = nil
+  # (the body's value: its entry goes stale in the call, and nothing comes after it to resume)
+  resumed = (m == :returned) ? [[k, :change]] : [[k, :change], [k, m]]
+  r = begin
+    jit_check([:fallback_eval, target, m], resumed: resumed) { o.send(m, 100) }
+  rescue NameError => e
+    [e.class, e.name]
+  end
+  p [:fallback_eval, target, m, code, r, $bt_eval]
 end
 
 # TracePoint and set_trace_func while a caller resumes: a :call hook turned on by the resumed callee sees no :call of
