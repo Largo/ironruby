@@ -105,10 +105,32 @@ new is keyed by one runtime's objects.
   `RubyOps.cs` 5915-6200) read `obj._instanceData._ivars`. Each gains a first test: `self is RubyObject4 o &&
   Volatile.Read(ref o._shape) == entry.Shape` -> `o._slots[i]`; then today's path for a plain or moved object. The site's
   cache stays `(shape, index)`: a shape is the same object whether its slots are inline or in an array.
-- **The method JIT** (jitbody's area): its typed bodies do not read the layout - they call `JitRuntime.GetIVar`,
-  `SetIVar`, the `*Double` variants and the constructor pair `BeginInitialIVars`/`CommitInitialIVars`
-  (`JitRuntime.cs` 740-1210), and the sink (`JitCompiler.Sink.cs`) calls the same helpers. So the change is in those
-  helpers, and no emitted code changes. The exception: guards that test `GetType() == typeof(RubyObject)` (see below).
+- **The method JIT** (jitbody's area): its typed bodies read the layout through `JitRuntime.GetIVar`, `SetIVar`, the
+  `*Double` variants and the constructor pair `BeginInitialIVars`/`CommitInitialIVars` (`JitRuntime.cs` 740-1210), and the
+  sink (`JitCompiler.Sink.cs`) calls the same helpers - with the exceptions jitbody found, below.
+- **What jitbody found on the JIT side** (its review of this section, at 4ff6769b), four places that assume more than the
+  helpers do:
+  1. *Emitted code writes the slot array.* The initial-ivars run of a compiled `initialize` (`JitCompiler.cs` ~1036-1060)
+     emits `slots[i + 1] = #ivI` into the `object[]` that `BeginInitialIVars` returns, laid out as `_ivars`, and
+     `CommitInitialIVars` publishes that array. Either `BeginInitialIVars` keeps handing out a scratch array of that layout and
+     `CommitInitialIVars` copies it into the inline slots (no emitter change, one copy and one short-lived array more, which
+     gives back part of the 128 -> 72 bytes on exactly the objects a compiled `initialize` makes), or the emitter learns the
+     variants and stores into the object. Stage 1 takes the scratch array first and measures what the copy costs.
+  2. *The undo log keeps the instance data.* `JitUndoLog.Replaced` and `ReplacedFloat` (`JitIntrinsics.cs` ~43-160) store the
+     `RubyInstanceData` as an entry's target and roll back with `data.SetInstanceVariable(name, old)`; they are called from
+     `JitRuntime.WriteSelfAttr` and `WriteSelfAttrDouble` (an `attr_writer`'s store in an outlined loop). With the variables in
+     the object the entry keeps the object and rolls back through the shape-aware setter.
+  3. *Observed types.* `JitStub.ObserveType` (`JitStub.cs`:394) records `value.GetType()` for self and every argument, two
+     CLR types making MixedTypes, and `JitCompiler.cs` ~3409 and ~3443 compare the observed type with `typeof(RubyObject)`
+     (the identity path of `==`/`!=`/`equal?`, and the unsampled local). A `RubyObject4` receiver would bail, and a parameter
+     that sees a `RubyObject4` and a `RubyObject8` would become MixedTypes. The cheapest fix is for ObserveType to map the
+     variants to `typeof(RubyObject)`; the other tests are `is RubyObject`, which the variants pass.
+  4. *Shapes in the helpers* (`JitRuntime.cs` ~1016-1170) take the slot array as an `object[]`; their cached entries key on
+     the shape object, so only the helpers change.
+  Nothing else on the JIT side reads `_instanceData`, `_ivars` or a slot index across calls: the OSR loops, the sink and the
+  inliner go through `GetIVar`/`SetIVar` and the `*Double` helpers. The JIT matrices for stage 1: `Util/jit-matrix.rb` (its
+  ivar sections), `Util/jit-objops-matrix.rb`, `Util/perf/hot-shapes-matrix.rb`, and the outlined-loop ivar rows
+  (`Util/perf/inline-matrix.rb`, loopivar).
 - **Exact type tests**: `MethodDispatcher` (four places), `DispatchIntrinsics` (two, among them the shared `!=` rule
   for plain objects), `JitIntrinsics.cs:418`, `RubyTypeDispenser`. Each has to accept the variants: a
   `RubyObject.IsPlainType(Type)` (three reference compares), or the variants recorded on the class. Missing one is

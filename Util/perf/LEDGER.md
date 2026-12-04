@@ -2512,6 +2512,85 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   360 -> 347, `gem --version` 449 -> 443 and 454 -> 438, `gem list` 802 -> 695 and 819 -> 679, `require "irb"`
   856 -> 727 and 817 -> 726, irb 1+1 894 -> 807 and 954 -> 828: 0.83-0.98.
 
+- **perf/mega (round thirty-seven, 2026-11-30) - a site past its dispatcher chain finds the dispatcher by the receiver's class
+  version (gap 12, from app-shapes' `prism_walk`)** - time, not gated. Of csv_parse (2.7 of CRuby) and prism_walk (1.8), csv_parse
+  is gap 22's floor (`Integer(f) rescue f` in CSV's converters raises for every field that is not a number: 4.6 us a rescued
+  `Integer("item 3")` against 1.5, the CLR's throw most of it), prism_walk had one site: `node.accept(self)` in Prism::Visitor's
+  blocks, whose receivers are of more classes than a chain holds (MemberDispatcher.MaxChainDepth, 8). Each call of a class past
+  the chain went through the site's update, the DLR's rules and its binder-wide cache under a lock (`CallSiteBinder.GetRuleCache`,
+  a quarter of the sampled walk, part of that the sampler's bias towards the lock). Now such a site's target is the entry of a
+  `MegamorphicSite<T>` (`Src/Ruby/Runtime/Calls/MegamorphicSite.cs`): a DynamicMethod per delegate type and receiver position
+  (the only static cache, keyed by CLR type), closed over the site's table, finds the dispatcher by `ImmediateClass.Version.Method`
+  (unique in the process) in an open-addressed copy-on-write table, and learns a class it has none for from
+  `RubyMetaBinder.BindPrecompiled` - the binder's own resolution - or, if that gives none, sends it to the chain the site held
+  (which ends at the site's update), remembering either. Only dispatchers whose test is that version are keyed (Ruby methods,
+  attribute accessors, Struct readers); a library dispatcher, or a receiver that is not a Ruby object, goes on as before. Two
+  first tries failed and are kept out: keying the library dispatchers of EqualityComparer's `hash` site (their version is not
+  the class's) made every call bind again - a hang; and taking in only what the site's binds made did nothing, since past the
+  first calls the DLR's caches answer the misses and the binder is not asked. `IR_MEGAMORPHIC=0` is the old path.
+  `Util/bench/mega-shapes.rb` (new), ab.rb -r 6, ns, CRuby / base / new, each shape in its own processes: a Ruby method over 60
+  classes from a light method 102 / 284 / 132 (0.46), from a block 84 / 266 / 113 (0.42); over 12 classes 82 / 208 / 131,
+  an attribute reader over 60, a library method, a mix with non-objects and 4 classes overlapping (the DLR's path is bimodal
+  there, 80 or 260 ns by process, the CLR's PGO as in gap 12's `neq2`; the table's ~110-130 is steady). App-shapes -r 6:
+  `prism_walk` 712 -> 674 us (0.95, overlapping; CRuby 408), `rules`, `render`, `invoice_build` level. Census: no Ruby
+  changed. Checked: `Util/megamorphic-matrix.rb` (new: methods, arguments, keywords, blocks, splats and readers over 40 classes;
+  redefinition, remove_method, undef_method, a singleton method, extend, include, prepend, method_missing, private and
+  protected, a subclass with super, non-object receivers, modules and Structs, backtrace and caller through the entry,
+  refinements, 300 more classes past the table's size, threads redefining while calling) CRuby's output on both builds, with
+  the switch off and without the JIT; gate-matrices with block-pass, callable-parameters, caller, jit-calls, jit-construct,
+  kwrest-call, neq-share, hot-shapes, refinement-binding, refinement, sdef, shared-rule-light, struct and super-light in the
+  six modes and the switch off: PASS, 98 same, 7 baseline. ruby/spec language: 2935 examples, the same one error on both.
+  IronRuby.Tests on Debug: PASSED.
+- **perf/erbesc (round thirty-seven, 2026-11-29) - ERB::Escape.html_escape reads the String in place and fills one
+  buffer (from app-shapes' `erb_result`)** - time, not gated. On round 14 the slow app-shapes against CRuby were ostruct
+  5.6, erb_result 3.7, csv_parse 2.7, prism_walk 1.8, optparse 1.1. ostruct's cost is spread over the singleton classes
+  of perf/singleton's rounds; a sampled profile of erb_result put most of its own time under `EscapeOps.Escape`
+  (MutableString appends and array copies), where `html_escape` of `"Task <12> & more"` took 370-916 ns against CRuby's
+  140-160 and of 1300 bytes 7.5 us against 1.8. It copied the String's bytes out (encoding them first, for a String held
+  as characters), then appended each run and each entity to a MutableString made as characters, which switched to bytes
+  at the first run and grew at the appends. Now `MutableString.GetRawData` (public, new: the data in place, as bytes or
+  as characters, whichever the String holds) is scanned with `IndexOfAny` over a `SearchValues` of the five; a String
+  with none of them is handed back unread further, unconverted and uncopied; otherwise a copy of the data (another
+  thread may change the String between the two passes: no GVL) is measured, then one array of the result's length
+  filled, bytes or characters as the String held them, and taken over by `CreateDerived`. Going from one special to the
+  next with IndexOfAny and copying the runs between whole was tried and was slower on the escaped text of a template
+  (5.1 us against 3.9 for 1300 bytes with a special every four). `ab.rb -r 6`, ns per call with `send` and `bytesize`,
+  CRuby / base / new: held as characters 277 / 370 / 289, as bytes 275 / 369 / 202, nothing to escape 159 / 143 / 106
+  (overlap), 1300 bytes 1757 / 7498 / 4077, an Integer level. App-shapes, `-r 12`: `erb_result` 1179 -> 699 us (0.59;
+  CRuby 282), `erb_compile` (no escaping, the control) overlapping; `render`, `invoice_build` level. Census: no Ruby
+  changed, none changed. Checked: `Util/erb-escape-matrix.rb` (new rows: Strings held as characters and as bytes, one
+  with invalid bytes, a slice, astral characters, the five alone and at the edges, ASCII-8BIT and ISO-8859-1, the result
+  a String of its own and not frozen, a subclass, and a thread setting bytes while another escapes) CRuby's output on
+  both builds, with and without the JIT; gate-matrices with binding-lvar, eval, eval-locals, inspect-own-encoding and
+  string-race in the six modes: same or baseline, except string-race, whose rows (none of them html_escape) fail at
+  random on both builds (base 51-56 of them a run, new 50-52, a different set each run). ruby/spec library/erb and
+  library/cgi: 96 examples, 0 failures on both. IronRuby.Tests on Debug: PASSED.
+- **perf/sumblock (round thirty-seven, 2026-11-29; on round 14 the same day) - Array#sum with a block adds its Integers
+  in C# (from app-shapes' `rules`)** - time, not gated. A pass over `Util/bench/app-shapes.rb` against CRuby (three
+  rounds) put `rules` at 1.58, a shape no round had looked at: its `passed(app).sum { |k| WEIGHTS.fetch(k, 0) }` was 3
+  times CRuby, and `Array#sum` with a block over four Integers 4.2 times (780-823 ns against 186-188) where `inject` and
+  `each` over the same Array are at CRuby's time. First built on the prelude's old loop; round 14 then gave
+  `__array_sum__` perf/yieldloop3's Integer front loop (compiled with its yield) and perf/crubydiff's exact adds, which
+  brought it to 640 ns, and this was rebuilt on that. Now #sum's block path is `__int_block_sum__` (C#,
+  `ArrayOps.IntBlockSum`, `[BlockNotKept]`): the block called per element as #each calls it, and what it gives added in a
+  long (a BigInteger past it) while that and the sum are Integers - with the built-in arithmetic, as MRI's rb_ary_sum and
+  `__exact_add__`, so a redefined Integer#+ is not called and needs no guard here; at the first other value the sum so far,
+  that value and the next index go to `__array_sum_from__`, `__array_sum__`'s general loop split off unchanged (exact
+  Integers and Rationals, the compensated sum from the first Float, `__sum_rest__`). `__array_sum__` keeps its front loop
+  for the call without a block and for `IR_INT_BLOCK_SUM=0`, which is round 14's path. `ab.rb`, ns, CRuby / round 14 /
+  switch off / on, a loaded machine (CRuby's own cells 10-15% spread): four Integers 327 / 638 / 588 / 306 (-r 6);
+  Symbols through `Hash#fetch` 445 / 703 / 658 / 378; 100 Integers 3617 / 5528 / 7177 / 2483; `[1, 2, 0.5, 3]` (hands
+  over at the Float) - / 961 / 851 / 572 (-r 10); #sum without a block and #each level (overlap). App-shapes, us, -r 6:
+  `rules` 288 / 432 / 406 / 332, `query_aggregate` 243 / 232 / 229 / 222, `invoice_build` level (all overlap: spreads
+  to 50%, and 300% on invoice_build's GC). Census against round 14: one method more (`__array_sum_from__`, light), none
+  changed. Checked: `Util/array-sum-matrix.rb` (with "hand-over" rows added: a long overflowing down, Bignums cancelling,
+  Integers before a Float with compensation, Rationals then a Float, a Float initial value with Rational block values,
+  a Symbol's TypeError, Strings and Arrays with initial values, empty with one) prints CRuby's output as built, with
+  `IR_INT_BLOCK_SUM=0`, with `IR_OSR_YIELD=0` and without the JIT; the redefined Integer#+ rows (CRuby's 1006 where the
+  prelude's old loop said 12) too.
+  Against round 14, with `IR_INT_BLOCK_SUM=0` as a seventh mode: array-sum, block-pass, enum, enumerable2,
+  literal-block-light, osr-array, parked-iterator, hot-shapes and yield-loop: PASS, 63 same. ruby/spec core/array and
+  core/enumerable: 3434 examples, the same one error as round 14 (Array.try_convert). IronRuby.Tests on Debug: PASSED.
 - **perf/ivars (round thirty-seven, 2026-11-29, design only) - instance variables in the object (gap 25)** - no runtime
   change. `Docs/embedded-ivars.md` and the harness `IronRuby.Tests /ivarcost` (`Src/IronRuby.Tests/Perf/IvarCostHarness.cs`).
   Today an object's variables are three allocations - the `RubyObject` (32 bytes), its `RubyInstanceData` (40) and the

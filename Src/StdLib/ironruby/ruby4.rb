@@ -1469,7 +1469,7 @@ class Array
   # A Float initial value is MRI 4.0's init_is_float: see __float_init_sum__. Without a block
   # NumericSum does that too, for Integers and Floats.
   def sum(init = 0, &block)
-    return __array_sum__(init, &block) if block
+    return __int_block_sum__(init, &block) if block
     result = __numeric_sum__(init)
     return result unless result.nil?
     return __float_init_sum__(init, __ary_at__(0), 1) if ::Float === init
@@ -1483,7 +1483,6 @@ class Array
   def __array_sum__(init, &block)
     acc = init
     i = 0
-    pending = false
     if ::Integer === acc && __builtin_exact_plus__?
       # Integers all along, the common case, in a loop of its own that a compiled copy can run with its yield
       # (Docs/jit-resume-deopt.md, stage 3a). It leaves at the first value that is not an Integer, or once acc is not
@@ -1499,8 +1498,19 @@ class Array
         j = i
       end
       return acc if j == i
-      pending = true
+      return __array_sum_from__(acc, x, i, &block)
     end
+    return acc unless i < __ary_size__
+    __array_sum_from__(acc, yield(__ary_at__(0)), 1, &block)
+  end
+  private :__array_sum__
+
+  # __array_sum__'s general loop, from the sum so far acc, the value x (through the block) and the
+  # index i after its element. #sum with a block comes here from C# (ArrayOps.IntBlockSum, perf/sumblock),
+  # which calls the block and adds the Integers itself, as MRI's rb_ary_sum does, until the first value
+  # that is not an Integer.
+  def __array_sum_from__(acc, x, i, &block)
+    pending = true
     while pending || i < __ary_size__
       if pending
         pending = false
@@ -1532,7 +1542,7 @@ class Array
     end
     acc
   end
-  private :__array_sum__
+  private :__array_sum_from__
 
   # Array#sum from a Float initial value, with or without a block: MRI 4.0's init_is_float in
   # rb_ary_sum. The initial value counts as an exact 0 to begin with. Integers and Rationals
