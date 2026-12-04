@@ -54,7 +54,8 @@ lists what the JIT made of it:
 
 So a collectible assembly does not help: its methods are not tiered, as `DynamicMethod`s are not. Only code in an
 assembly that is never unloaded gets PGO. .NET 11 was not available in this session (only the 10.0 SDK and runtime);
-`dotnet run --project Util/perf/pgoprobe -f net11.0 -- collectible` with the JIT listing above answers it there, and is
+`dotnet run --project Util/perf/pgoprobe -p:ProbeTfm=net11.0 -- collectible` (not `-f net11.0`, whose restore writes
+net10.0's assets only) with the JIT listing above answers it there, and is
 the first thing to check before any building.
 
 ## What compiling hot bodies into a non-collectible assembly would cost

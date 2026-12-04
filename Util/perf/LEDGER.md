@@ -2258,6 +2258,9 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     constants stay in a closure argument; and a compiler, since `System.Linq.Expressions` cannot target a
     MethodBuilder - the AOT tool's port (about 11,300 lines) can. The note orders the work: .NET 11 probe, a prototype
     of the tier-up's compile into a per-runtime module on its own branch after #303, then LightLambda's with a cap.
+  - Fixed after review (CodeRabbit on #311): the note's `dotnet run --project Util/perf/pgoprobe -f net11.0` fails on a
+    clean checkout (NETSDK1005): NuGet's restore leaves the global TargetFramework out and writes the default's assets
+    only (seen with `-f net8.0` on the 10.0 SDK). The probe takes `-p:ProbeTfm=net11.0` instead, which restore keeps.
 
 - **perf/aotosr, second round (2026-11-29) - the startup library's methods are compiled from source once hot
   (`PrecompiledTierStub`, `IR_AOT_TIER_UP`)** - not gated. A precompiled body is never a light frame
