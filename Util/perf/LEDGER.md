@@ -2175,6 +2175,12 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   ruby/spec core/exception, io, file, dir, kernel and library/pathname on both builds: 5474 examples, the same 5 errors
   and the same failing examples (core/process hangs on both builds in this container, at the same point, and was left out).
   IronRuby.Tests in full on Debug: PASSED.
+  Review of PR 311: the check took only the #new and #initialize the calls resolve to, while the prelude's
+  SystemCallError.new and #initialize go on with `super' - a program's StandardError#initialize that kept self left a
+  pending walk on an exception it kept, whose backtrace, read after the rescuing frame was gone, lost the frames above it.
+  `MakesUnkeptHandledException` now requires every #new the class's singleton ancestors define and every #initialize its
+  ancestors define to be IronRuby's own (about 1.2 us more per Errno made again: 17.7 -> 19.0); `Util/unkept-matrix.rb`'s
+  last row is that case.
 
 - **perf/jit-guards (2026-11-30) - type tests the .NET JIT turns into a method-table compare** (gap analysis rank 4,
   "cheaper guards and constants"). Measured first: the LBR call targets of Towers, Permute and DeltaBlue had
