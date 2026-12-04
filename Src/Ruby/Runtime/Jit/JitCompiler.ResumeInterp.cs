@@ -595,6 +595,12 @@ namespace IronRuby.Runtime.Jit {
         private void ClassifyResultUse(RExpr/*!*/ node, bool used, bool returned) {
             if (!used) { _valueDropped.Add(node); }
             if (returned) { _valueReturned.Add(node); }
+            // `return m(...)' (or `return C.new(...)'), wherever the statement is: the call's value is the method's
+            var jump = node as ReturnStatement;
+            if (jump != null && jump.Arguments != null && jump.Arguments.Expressions.Length == 1 && jump.Arguments.Expressions[0] is MethodCall) {
+                _valueReturned.Add(jump.Arguments.Expressions[0]);
+                return;
+            }
             var ifs = node as IfExpression;
             if (ifs != null) {
                 ClassifyResultUses(ifs.Body, used, returned);

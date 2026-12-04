@@ -524,15 +524,30 @@ namespace IronRuby.Runtime.Jit {
             var statements = body.Statements;
             if (statements == null || statements.Count == 0) { return null; }
             var call = statements.Last as MethodCall;
-            if (call == null || call.MethodName != "new" || call.Block != null || !(call.Target is ConstantVariable)) { return null; }
+            return (call != null && IsConstructionShape(call)) ? call : null;
+        }
+
+        /// <summary>
+        /// `C.new(a, ...)' anywhere in a method body: the initialize it runs is Ruby code, so the call is one that may run Ruby
+        /// code (RubyCall) - it ends its statement, is the value of `x = C.new(...)', is an argument of a direct call that ends
+        /// one, or is the body's value; anywhere else the body is declined. IR_JIT_NEW_ANYWHERE=0: only the tail construction.
+        /// </summary>
+        internal static bool IsConstruction(MethodCall/*!*/ node) {
+            return _constructionsAnywhere && IsConstructionShape(node);
+        }
+
+        private static readonly bool _constructionsAnywhere = Environment.GetEnvironmentVariable("IR_JIT_NEW_ANYWHERE") != "0";
+
+        private static bool IsConstructionShape(MethodCall/*!*/ call) {
+            if (call.MethodName != "new" || call.Block != null || !(call.Target is ConstantVariable)) { return false; }
             var args = call.Arguments;
             if (args != null) {
-                if (args.Expressions.Length > JitRuntime.MaxConstructionArity) { return null; }
+                if (args.Expressions.Length > JitRuntime.MaxConstructionArity) { return false; }
                 foreach (var arg in args.Expressions) {
-                    if (arg is SplattedArgument || arg is HashConstructor) { return null; }
+                    if (arg is SplattedArgument || arg is HashConstructor) { return false; }
                 }
             }
-            return call;
+            return true;
         }
 
         /// <summary>
@@ -576,6 +591,8 @@ namespace IronRuby.Runtime.Jit {
             _pure = false;
             _effectNotOnSelf = true;
             _construction = true;
+            // the initialize may redefine a method or reassign a constant this body was compiled under, or enable a TracePoint
+            RubyCall(node);
             type = JT.Obj;
             return HelperCall(node, JitRuntime.M("Construct" + argc), callArgs.ToArray());
         }
