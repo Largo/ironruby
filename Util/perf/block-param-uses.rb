@@ -1,0 +1,59 @@
+require "prism"
+# Methods with a block parameter, classified by how the body uses it.
+CALLS = %i[call yield [] ===].freeze
+stats = Hash.new(0)
+examples = Hash.new { |h, k| h[k] = [] }
+ARGV.each do |path|
+  Prism.parse_file(path).value.breadth_first_search { false } rescue nil
+  walk = lambda do |node, &blk|
+    blk.(node)
+    node.compact_child_nodes.each { |c| walk.(c, &blk) }
+  end
+  walk.(Prism.parse_file(path).value) do |d|
+    next unless d.is_a?(Prism::DefNode) && d.parameters&.block&.name
+    name = d.parameters.block.name
+    kinds = []
+    uses_yield = false
+    walk.(d.body) do |n|
+      next unless n
+      uses_yield ||= n.is_a?(Prism::YieldNode) || n.is_a?(Prism::SuperNode) || n.is_a?(Prism::ForwardingSuperNode)
+    end if d.body
+    parents = {}
+    walk2 = lambda do |n, parent|
+      return unless n
+      parents[n] = parent
+      n.compact_child_nodes.each { |c| walk2.(c, n) }
+    end
+    walk2.(d.body, d)
+    parents.each_key do |n|
+      next unless n.is_a?(Prism::LocalVariableReadNode) && n.name == name
+      p = parents[n]
+      kind =
+        if p.is_a?(Prism::BlockArgumentNode) then :pass
+        elsif p.is_a?(Prism::CallNode) && p.receiver.equal?(n) && CALLS.include?(p.name) && p.block.nil? then :call
+        elsif (p.is_a?(Prism::IfNode) || p.is_a?(Prism::UnlessNode)) && p.predicate.equal?(n) then :test
+        elsif p.is_a?(Prism::CallNode) && p.name == :! && p.receiver.equal?(n) then :test
+        else :other
+        end
+      # inside a nested block literal (a closure read: the method keeps its scope)
+      q = p; nested = false
+      while q && !q.equal?(d)
+        nested = true if q.is_a?(Prism::BlockNode) || q.is_a?(Prism::LambdaNode)
+        q = parents[q]
+      end
+      kinds << (nested && kind != :other ? :"#{kind}_nested" : kind)
+    end
+    parents.each_key { |n| kinds << :assign if n.is_a?(Prism::LocalVariableWriteNode) && n.name == name }
+    k = if uses_yield then "yields/super"
+        elsif kinds.empty? then "unused"
+        elsif (kinds - [:pass]).empty? then "only passed (taken since perf/passedblock)"
+        elsif (kinds - [:pass, :test]).empty? then "passed and tested only, in the body itself (step 1: no guard)"
+        elsif (kinds - [:pass, :call, :test]).empty? then "also called, in the body itself (step 2: the Proc guard)"
+        elsif (kinds - [:pass, :call, :test, :pass_nested, :call_nested, :test_nested]).empty? then "passed/called/tested, some inside a nested block (keeps its scope)"
+        else "escapes (other use)"
+        end
+    stats[k] += 1
+    examples[k] << "#{File.basename(path)}:#{d.location.start_line} #{d.name}" if examples[k].size < (ENV["ALL"] ? 999 : 6)
+  end
+end
+stats.sort_by { -_2 }.each { |k, v| puts "%5d  %s" % [v, k]; puts "         " + examples[k].join(", ") }

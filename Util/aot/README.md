@@ -473,10 +473,13 @@ How it stays correct:
   off: an OSR site is a runtime object), so a compiled `while` or `until` ran in generic code for good,
   and the prelude's loops that have compiled copies were slower with the library than without it
   (`Array#sum` with a block 1.37 times, `take_while` 1.16, `drop_while` 1.12, four elements). A def
-  with such a loop (in its body or in a block in it) is marked, and where OSR is on `RubyMethodBody`
-  compiles it from its source at its first call, the same way as above; its compiled body serves
-  `-X:NoOSR` and a source that no longer matches. `ir -e 1` compiles none of them; requiring set and
-  json, three. `IR_STARTUP_DLL_TRACE=1` names them ("it has a loop, and OSR is on").
+  with such a loop (in its body or in a block in it) is marked, and where OSR is on it is compiled from
+  its source after `IR_AOT_TIER_UP_LOOPS` calls (default 100; see the next point for how), sooner than
+  other defs; its compiled body serves the calls before, `-X:NoOSR` and a source that no longer
+  matches. It was compiled at its first call at first, which compiled nine such defs during `gem list`
+  (about 50 ms: 0.98-1.02 of master's start-up against 0.86 with `-X:NoOSR`); at 100, `gem list` and
+  `require "irb"` compile two defs from source in all, `ir -e 1` none. A def that is called a few times
+  but loops long stays in its precompiled body.
 - Hot methods. A precompiled body is never a light frame either (`MethodDefinition.TransformBody`'s
   `allowLightFrame`: a light frame's shape and sites are object constants), so every call makes its
   scope: `[1, 2].tap { }` allocated 518 bytes a call against 51 without the library, and a quarter of

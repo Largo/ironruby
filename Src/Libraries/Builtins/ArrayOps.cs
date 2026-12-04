@@ -316,12 +316,18 @@ namespace IronRuby.Builtins {
         private sealed class BreakException : Exception {
         }
 
+        // The frame of Array#sort is what a backtrace in its block shows (MRI's, sort_2 under rb_ary_sort): the call of #sort!'s
+        // method is not the last thing it does (optimized code - the ReadyToRun image - made `return SortInPlace(...)' a tail
+        // call, and the frame was Array#sort!'s), and it is not inlined into the rule that calls it.
         [RubyMethod("sort")]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static object Sort(ComparisonStorage/*!*/ comparisonStorage, BlockParam block, RubyArray/*!*/ self) {
             // Since Ruby 3.0 #sort hands back a plain Array, not the receiver's subclass.
             RubyArray result = new RubyArray();
             IListOps.Replace(result, self);
-            return SortInPlace(comparisonStorage, block, result);
+            object sorted = SortInPlace(comparisonStorage, block, result);
+            GC.KeepAlive(result);
+            return sorted;
         }
 
         [RubyMethod("sort!")]

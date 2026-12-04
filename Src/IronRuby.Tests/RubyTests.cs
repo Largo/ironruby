@@ -1387,6 +1387,8 @@ namespace IronRuby.Tests {
                 ToIntToStrConversion1,
                 ConvertToFixnum1,
                 ProtocolCaching1,
+                Protocol_RespondToWithoutMethod1,
+                Protocol_OneParameterRespondTo1,
                 ProtocolCaching2,
                 ProtocolCaching3,
                 ProtocolCaching4,
@@ -1496,6 +1498,8 @@ namespace IronRuby.Tests {
                 Backtrace_LibraryErrors1,
                 Backtrace_PreludeCallerSkip1,
                 Backtrace_OperatorFrames1,
+                Backtrace_TailCalledLibraryFrames1,
+                Backtrace_FileInitializeFrames1,
 
                 Dlr_RubySnippet,
                 Dlr_ClrSubtype,

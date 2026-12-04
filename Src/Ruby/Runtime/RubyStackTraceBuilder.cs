@@ -897,7 +897,14 @@ namespace IronRuby.Runtime {
             // methods of Enumerable and the like, which call #each and #<=> as methods, so MRI reports those (Array#each below
             // Enumerable#min_by).
             if (!IsGenericModule(owner)) {
-                _deferredMethodNames.Clear();
+                // ... except the #initialize a method that MRI makes the object with rb_class_new_instance runs, which calls it as a
+                // method (rb_obj_call_init): IO.new and Kernel#open, written in Ruby here, report the File#initialize they run as
+                // MRI's do. (IO.read opens its File directly in MRI, and has no File#initialize below it.)
+                if (CallsInitialize(methodName)) {
+                    _deferredMethodNames.RemoveAll(name => !IsInitializeFrame(name));
+                } else {
+                    _deferredMethodNames.Clear();
+                }
             } else if (_deferredMethodNames.Count > 0 && HaveSameOwner(_deferredMethodNames[_deferredMethodNames.Count - 1], methodName)) {
                 // a method of its own module it is written with (Enumerator#next with #next_values), or the library method it
                 // wraps (Enumerable#each_with_index): one method to MRI
@@ -922,6 +929,14 @@ namespace IronRuby.Runtime {
                 _deferredMethodNames.RemoveAt(_deferredMethodNames.Count - 1);
             }
             _operatorFrameLast = false;
+        }
+
+        private static bool IsInitializeFrame(string/*!*/ label) {
+            return label.EndsWith("#initialize", StringComparison.Ordinal);
+        }
+        // a core method written in Ruby whose MRI counterpart makes its object with rb_class_new_instance: a singleton new, Kernel#open
+        private static bool CallsInitialize(string/*!*/ label) {
+            return label.EndsWith(".new", StringComparison.Ordinal) || label == "Kernel#open";
         }
 
         // "Enumerable#map" -> ("Enumerable", "map"); "Math.sqrt" -> ("Math", "sqrt"); "foo" -> (null, "foo")

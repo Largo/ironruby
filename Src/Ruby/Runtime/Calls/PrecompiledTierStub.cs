@@ -43,10 +43,22 @@ namespace IronRuby.Runtime.Calls {
         /// <summary>IR_AOT_TIER_UP=N: the calls a precompiled body takes before it is compiled from source; 0 never.</summary>
         internal static readonly int Calls = ReadCalls();
 
-        private static int ReadCalls() {
+        internal const int DefaultLoopCalls = 100;
+
+        /// <summary>
+        /// IR_AOT_TIER_UP_LOOPS=N: the same for a def with a `while' or `until' loop (in its body or a block in it), where OSR
+        /// is on: its precompiled body runs its loops without their compiled copies (code saved to disk outlines no loop), so it
+        /// is compiled from source sooner. It used to be at its first call, which compiled nine defs during `gem list' (about
+        /// 50 ms of a start-up). 0 leaves such bodies precompiled; with IR_AOT_TIER_UP=0 nothing is compiled from source.
+        /// </summary>
+        internal static readonly int LoopCalls = ReadCalls("IR_AOT_TIER_UP_LOOPS", DefaultLoopCalls);
+
+        private static int ReadCalls() => ReadCalls("IR_AOT_TIER_UP", DefaultCalls);
+
+        private static int ReadCalls(string name, int defaultCalls) {
             int n;
-            string value = Environment.GetEnvironmentVariable("IR_AOT_TIER_UP");
-            return (value != null && Int32.TryParse(value, out n)) ? Math.Max(n, 0) : DefaultCalls;
+            string value = Environment.GetEnvironmentVariable(name);
+            return (value != null && Int32.TryParse(value, out n)) ? Math.Max(n, 0) : defaultCalls;
         }
 
         private RubyMethodBody _body;
@@ -69,16 +81,24 @@ namespace IronRuby.Runtime.Calls {
         protected abstract Type/*!*/ DelegateType { get; }
         protected abstract void Publish(Delegate/*!*/ compiled);
 
-        /// <summary>A stub over <paramref name="precompiled"/>, a Ruby method's body delegate; null for a type it has no stub for.</summary>
-        internal static Delegate Create(Delegate/*!*/ precompiled, RubyMethodBody/*!*/ body, RubyScope/*!*/ scope, RubyModule/*!*/ module) {
-            if (precompiled is Func<object, Proc, object> f0) { return (Func<object, Proc, object>)new PrecompiledTierStub0(f0, body, scope, module).Call; }
-            if (precompiled is Func<object, Proc, object, object> f1) { return (Func<object, Proc, object, object>)new PrecompiledTierStub1(f1, body, scope, module).Call; }
-            if (precompiled is Func<object, Proc, object, object, object> f2) { return (Func<object, Proc, object, object, object>)new PrecompiledTierStub2(f2, body, scope, module).Call; }
-            if (precompiled is Func<object, Proc, object, object, object, object> f3) { return (Func<object, Proc, object, object, object, object>)new PrecompiledTierStub3(f3, body, scope, module).Call; }
-            if (precompiled is Func<object, Proc, object, object, object, object, object> f4) { return (Func<object, Proc, object, object, object, object, object>)new PrecompiledTierStub4(f4, body, scope, module).Call; }
-            if (precompiled is Func<object, Proc, object, object, object, object, object, object> f5) { return (Func<object, Proc, object, object, object, object, object, object>)new PrecompiledTierStub5(f5, body, scope, module).Call; }
-            if (precompiled is Func<object, Proc, object[], object> fn) { return (Func<object, Proc, object[], object>)new PrecompiledTierStubN(fn, body, scope, module).Call; }
+        /// <summary>
+        /// A stub over <paramref name="precompiled"/>, a Ruby method's body delegate, that compiles the def from source after
+        /// <paramref name="calls"/> calls; null for a type it has no stub for.
+        /// </summary>
+        internal static Delegate Create(Delegate/*!*/ precompiled, RubyMethodBody/*!*/ body, RubyScope/*!*/ scope, RubyModule/*!*/ module, int calls) {
+            if (precompiled is Func<object, Proc, object> f0) { return (Func<object, Proc, object>)Counted(new PrecompiledTierStub0(f0, body, scope, module), calls).Call; }
+            if (precompiled is Func<object, Proc, object, object> f1) { return (Func<object, Proc, object, object>)Counted(new PrecompiledTierStub1(f1, body, scope, module), calls).Call; }
+            if (precompiled is Func<object, Proc, object, object, object> f2) { return (Func<object, Proc, object, object, object>)Counted(new PrecompiledTierStub2(f2, body, scope, module), calls).Call; }
+            if (precompiled is Func<object, Proc, object, object, object, object> f3) { return (Func<object, Proc, object, object, object, object>)Counted(new PrecompiledTierStub3(f3, body, scope, module), calls).Call; }
+            if (precompiled is Func<object, Proc, object, object, object, object, object> f4) { return (Func<object, Proc, object, object, object, object, object>)Counted(new PrecompiledTierStub4(f4, body, scope, module), calls).Call; }
+            if (precompiled is Func<object, Proc, object, object, object, object, object, object> f5) { return (Func<object, Proc, object, object, object, object, object, object>)Counted(new PrecompiledTierStub5(f5, body, scope, module), calls).Call; }
+            if (precompiled is Func<object, Proc, object[], object> fn) { return (Func<object, Proc, object[], object>)Counted(new PrecompiledTierStubN(fn, body, scope, module), calls).Call; }
             return null;
+        }
+
+        private static T Counted<T>(T stub, int calls) where T : PrecompiledTierStub {
+            stub._countdown = calls;
+            return stub;
         }
 
         /// <summary>Counts a call; true once the delegate compiled from source has been published (by this call or another).</summary>

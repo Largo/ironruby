@@ -733,6 +733,28 @@ namespace IronRuby.Runtime {
             return missing.Found && missing.Info.DeclaringModule == context.BasicObjectClass && missing.Info is RubyLibraryMethodInfo;
         }
 
+        /// <summary>
+        /// MRI's rb_check_funcall, the respond_to? half: false when <paramref name="obj"/> has a respond_to? of its own that says
+        /// it does not respond to <paramref name="methodName"/>, asked with include_all true - or, a respond_to? taking only the
+        /// name, with that alone, after the deprecation warning about it (vm_respond_to). True when respond_to? is Kernel's.
+        /// </summary>
+        internal static bool CheckRespondTo(RubyContext/*!*/ context, object obj, string/*!*/ methodName) {
+            var method = context.GetImmediateClassOf(obj).ResolveMethod("respond_to?", VisibilityContext.AllVisible);
+            if (!method.Found || method.Info.DeclaringModule == context.KernelModule && method.Info is RubyLibraryMethodInfo) {
+                return true;
+            }
+            var symbol = context.CreateSymbol(methodName, RubyEncoding.Binary);
+            if (method.Info.GetArity() == 1) {
+                var rubyMethod = method.Info as RubyMethodInfo;
+                Conversions.ProtocolConversionAction.WarnOneParameterRespondTo(context, obj, methodName,
+                    rubyMethod?.Document.FileName, rubyMethod != null ? rubyMethod.SourceSpan.Start.Line : 0);
+                var site1 = context.GetOrCreateSendSite<Func<CallSite, object, object, object>>("respond_to?", RubyCallSignature.WithImplicitSelf(1));
+                return IsTrue(site1.Target(site1, obj, symbol));
+            }
+            var site2 = context.GetOrCreateSendSite<Func<CallSite, object, object, object, object>>("respond_to?", RubyCallSignature.WithImplicitSelf(2));
+            return IsTrue(site2.Target(site2, obj, symbol, true));
+        }
+
         private static bool HasUserDefinedRespondTo(RubyContext/*!*/ context, object obj) {
             var method = context.GetImmediateClassOf(obj).ResolveMethod("respond_to?", VisibilityContext.AllVisible);
             return method.Found &&
