@@ -15,6 +15,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using IronRuby.Builtins;
 using IronRuby.Compiler.Ast;
@@ -911,6 +913,7 @@ namespace IronRuby.Runtime.Jit {
                     c._hashWrite = false;
                 }
                 if (c._interp) { functionScope.Add(c._stmtVar); }
+                if (c._madeScope != null) { functionScope.Add(c._madeScope); }
                 if (c._undoLog != null) {
                     // the element writes are logged where the entry's mark says (JitStub.WithUndoLog)
                     c._safePointDeopts.Value = true;
@@ -4259,20 +4262,38 @@ namespace IronRuby.Runtime.Jit {
         }
 
         /// <summary>
-        /// Makes the body end with something after its value, so no self-call is the last thing the method does
-        /// (#165). RyuJIT turns a call followed by `ret' into a jump when it can (an implicit tail call), and a
-        /// self-call made so reuses the frame: `def d(n) = d(n + 1)' became a loop that never ran out of stack and
-        /// never raised SystemStackError. The decision is made when the call's IL is read, by looking at the next
-        /// instruction, so a GC.KeepAlive in between rules it out on every runtime; the JIT emits no code for it.
+        /// Makes <paramref name="body"/> - a method's body, or the call a frame exists to make - end with something after
+        /// its value, so that no call is the last thing the method does. RyuJIT turns a call followed by `ret' into a jump
+        /// when it can (an implicit tail call, depending on the tier: not at tier 0), and the method's frame is then gone
+        /// from the stack while the call runs: a self-call made so reused the frame, and `def d(n) = d(n + 1)' became a loop
+        /// that never raised SystemStackError (#165); a line trampoline (JitCompiler.Lines.cs) or the frame a fallback is
+        /// made from (JitResumeInfo.Slow) would be missing from a backtrace. The decision is made when the call's IL is read,
+        /// by looking at the next instruction, so a GC.KeepAlive of <paramref name="keptAlive"/> in between
+        /// rules it out on every runtime; the JIT emits no code for it. Every such frame is made through this method or
+        /// <see cref="EmitKeepOutOfTailPosition"/>, its form in IL.
         /// </summary>
-        private static MSA.Expression/*!*/ KeepOutOfTailPosition(MSA.Expression/*!*/ body, MSA.ParameterExpression/*!*/ self) {
-            var keepAlive = Ast.Call(typeof(GC).GetMethod("KeepAlive"), self);
+        internal static MSA.Expression/*!*/ KeepOutOfTailPosition(MSA.Expression/*!*/ body, MSA.Expression/*!*/ keptAlive) {
+            var keepAlive = Ast.Call(_keepAlive, Ast.Convert(keptAlive, typeof(object)));
             if (body.Type == typeof(void)) {
                 return Ast.Block(body, keepAlive);
             }
             var result = Ast.Variable(body.Type, "#result");
             return Ast.Block(body.Type, new[] { result }, Ast.Assign(result, body), keepAlive, result);
         }
+
+        /// <summary>
+        /// <see cref="KeepOutOfTailPosition"/> in IL, right after a call whose value, of <paramref name="returnType"/>, is on the
+        /// stack: argument 0 (an object) is kept alive after it.
+        /// </summary>
+        internal static void EmitKeepOutOfTailPosition(ILGenerator/*!*/ il, Type/*!*/ returnType) {
+            var result = (returnType != typeof(void)) ? il.DeclareLocal(returnType) : null;
+            if (result != null) { il.Emit(OpCodes.Stloc, result); }
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, _keepAlive);
+            if (result != null) { il.Emit(OpCodes.Ldloc, result); }
+        }
+
+        private static readonly MethodInfo/*!*/ _keepAlive = typeof(GC).GetMethod("KeepAlive");
 
         /// <summary>
         /// Puts the stack check a method's scope would make (#128) before the self-calls of a JIT-compiled body. A JIT

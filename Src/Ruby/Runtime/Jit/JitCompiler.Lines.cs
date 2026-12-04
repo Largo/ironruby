@@ -123,12 +123,9 @@ namespace IronRuby.Runtime.Jit {
             for (int i = 0; i < ps.Length; i++) {
                 ps[i] = Ast.Parameter(parameters[i].ParameterType, parameters[i].Name);
             }
-            // Not a call in tail position, which the CLR may make a tail call: the trampoline's frame would then not be on
-            // the stack while the call runs.
-            var call = body(ps);
-            var result = Ast.Variable(call.Type, "#result");
-            return Ast.Lambda(delegateType, Ast.Block(call.Type, new[] { result }, Ast.Assign(result, call), result),
-                JitStub.LineTrampolinePrefix + line, ps).Compile();
+            // (not a tail call, or the trampoline's frame would not be on the stack while the call runs)
+            var kept = Array.Find(ps, p => !p.Type.IsValueType) ?? (MSA.Expression)Ast.Constant(null);
+            return Ast.Lambda(delegateType, KeepOutOfTailPosition(body(ps), kept), JitStub.LineTrampolinePrefix + line, ps).Compile();
         }
 
         // the methods of the trampolines to delegates, by the delegate's type and the line (LineTrampoline)
@@ -155,15 +152,8 @@ namespace IronRuby.Runtime.Jit {
                     var il = method.GetILGenerator();
                     for (int i = 0; i < types.Length; i++) { il.Emit(OpCodes.Ldarg, (short)i); }
                     il.Emit(OpCodes.Callvirt, invoke);
-                    // not a call in tail position, which the CLR may make a tail call: the trampoline's frame would then
-                    // not be on the stack while the call runs
-                    if (invoke.ReturnType != typeof(void)) {
-                        var result = il.DeclareLocal(invoke.ReturnType);
-                        il.Emit(OpCodes.Stloc, result);
-                        il.Emit(OpCodes.Ldloc, result);
-                    } else {
-                        il.Emit(OpCodes.Nop);
-                    }
+                    // (not a tail call, or the trampoline's frame would not be on the stack while the call runs)
+                    EmitKeepOutOfTailPosition(il, invoke.ReturnType);
                     il.Emit(OpCodes.Ret);
                     _trampolineMethods.Add(key, method);
                 }

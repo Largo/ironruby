@@ -1062,11 +1062,12 @@ namespace IronRuby.Runtime.Jit {
             }
             spec.Entry = CompileEntry(BuildEntry(code, callee, version, needsClassGuard ? _receiverClass : null, spec));
             // a body made part of its entry has its frame there (JitFrames)
-            if (typed == null) { JitFrames.Register(spec.Entry, code); }
+            bool embedded = EmbedsBody(code, callee);
+            if (embedded) { JitFrames.Register(spec.Entry, code); }
             if (_keywords != null && !needsClassGuard && _positional <= JitKeywordCall.MaxPositional &&
                 _keywords.Count <= JitKeywordCall.MaxKeywords && !_keywords.HasRest) {
                 spec.Direct = BuildDirectEntry(code, callee, version, spec).Compile();
-                if (typed == null) { JitFrames.Register(spec.Direct, code); }
+                if (embedded) { JitFrames.Register(spec.Direct, code); }
             }
 
             lock (_sync) {
@@ -1203,6 +1204,15 @@ namespace IronRuby.Runtime.Jit {
             }
             code.SelfCell.Value = typed;
             return typed;
+        }
+
+        /// <summary>
+        /// Whether an entry that calls <paramref name="callee"/> for <paramref name="code"/> runs the body in its own frame: the
+        /// body's lambda, or the wrapping of a typed body that resumes (JitCode.EntryLambda), which the entry runs instead of
+        /// the typed delegate. That frame is the method's outermost activation in a backtrace (JitFrames).
+        /// </summary>
+        private static bool EmbedsBody(JitCode/*!*/ code, MSA.Expression/*!*/ callee) {
+            return callee is MSA.LambdaExpression || code.EntryLambda != null;
         }
 
         /// <summary>The name of a trampoline a typed body calls a helper through (JitCompiler.HelperCall); no backtrace shows it.</summary>
@@ -1362,7 +1372,7 @@ namespace IronRuby.Runtime.Jit {
             spec.Entry = CompileEntry(BuildPerCountEntry(codes, callees, version, pinned ? _receiverClass : null, spec));
             var inEntry = new JitCode[codes.Length];
             for (int k = 0; k < codes.Length; k++) {
-                if (callees[k] is MSA.LambdaExpression) { inEntry[k] = codes[k]; }
+                if (EmbedsBody(codes[k], callees[k])) { inEntry[k] = codes[k]; }
             }
             JitFrames.Register(spec.Entry, inEntry);
 

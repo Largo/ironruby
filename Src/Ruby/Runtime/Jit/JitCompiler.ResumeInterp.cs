@@ -25,6 +25,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using IronRuby.Compiler.Ast;
 
 namespace IronRuby.Runtime.Jit {
@@ -170,7 +171,8 @@ namespace IronRuby.Runtime.Jit {
                 slots[i] = Array.IndexOf(slotNames, names[i]);
             }
             var info = new JitInterpResumeInfo {
-                Name = ast.Name, Points = _interpPoints.ToArray(), Live = live, Slots = slots, SlotCount = slotNames.Length, Parameters = parameters,
+                Name = ast.Name, Points = _interpPoints.ToArray(), Live = live, Slots = slots, SlotCount = slotNames.Length, SlotNames = slotNames,
+                Parameters = parameters,
             };
             _interpInfo = info;
             if (JitRuntime.Verbose || JitResumeInterp.Verbose) {
@@ -193,7 +195,7 @@ namespace IronRuby.Runtime.Jit {
             var end = Ast.Label("#end");
 
             MSA.Expression resumed = Ast.Call(typeof(JitResumeInterp).GetMethod("ResumeTyped"), Ast.Constant(info), _stmtVar, _self,
-                Ast.NewArrayInit(typeof(object), values));
+                Ast.NewArrayInit(typeof(object), values), (MSA.Expression)_madeScope ?? Ast.Constant(null, typeof(StrongBox<RubyScope>)));
             var fit = JitResumeInterp.FitMethod(resultType);
             var resume = (fit != null) ? Ast.Call(fit, resumed) : (MSA.Expression)Ast.Convert(resumed, resultType);
 
@@ -448,6 +450,22 @@ namespace IronRuby.Runtime.Jit {
         // the argument of the direct call being emitted that may be a call that may run Ruby code (EmitDirectCall)
         private RExpr _rubyArgumentAllowed;
 
+        // The scope a call through a site made of the typed locals (JitSelfCallSite.Invoke), for the resume at the next
+        // statement; null until one has. A variable of the function's scope; null if the body makes no such call.
+        private MSA.ParameterExpression _madeScope;
+
+        // `x = m(...)': x, for the call m; null for a call whose value is no local's
+        private string AssignedLocal(MethodCall/*!*/ node) {
+            foreach (var list in _resumeLists ?? ResumeLists(_ast)) {
+                foreach (var statement in list) {
+                    var assign = statement as SimpleAssignmentExpression;
+                    var local = (assign != null && assign.Operation == null && assign.Right == node) ? assign.Left as LocalVariable : null;
+                    if (local != null) { return local.Name; }
+                }
+            }
+            return null;
+        }
+
         // What evaluating the arguments from <paramref name="start"/> on assumes of the world: nothing, for a local, a literal, self.
         private static bool AssumesNothing(RExpr[]/*!*/ arguments, int start) {
             for (int i = start; i < arguments.Length; i++) {
@@ -495,8 +513,29 @@ namespace IronRuby.Runtime.Jit {
             if (code.InterpResumes && callee.Spec != null) {
                 invoke = Ast.Block(invoke.Type, JitStub.CountEntry(callee.Spec), invoke);
             }
-            MSA.Expression generic = HelperCall(node, typeof(JitSelfCallSite).GetMethod("Invoke"), Ast.Constant(new JitSelfCallSite(_context, node.MethodName, argc)),
-                Ast.Constant(_constantScope, typeof(RubyScope)), _self, Ast.NewArrayInit(typeof(object), boxed));
+            // the typed locals, for the scope a call that asks for it is made with (JitSelfCallSite.MakeScope)
+            var slotNames = (_interpTable != null) ? _interpTable.SlotNames : null;
+            var liveNames = new List<string>();
+            var liveValues = new List<MSA.Expression>();
+            for (int v = 0; v < _vars.Count; v++) {
+                foreach (var entry in _vars[v]) {
+                    liveNames.Add(entry.Key);
+                    liveValues.Add(Coerce(entry.Value, _types[v][entry.Key], JT.Obj));
+                }
+            }
+            if (slotNames == null) { slotNames = liveNames.ToArray(); }
+            var liveSlots = new int[liveNames.Count];
+            for (int i = 0; i < liveSlots.Length; i++) { liveSlots[i] = Array.IndexOf(slotNames, liveNames[i]); }
+            string assigned = AssignedLocal(node);
+            var site = new JitSelfCallSite(_context, node.MethodName, argc,
+                new MethodFrameShape(slotNames, _ast.Parameters.Mandatory.Length << 2, _ast.Name), _constantScope.GetMethodDefinitionOwner(),
+                liveSlots, (assigned != null) ? Array.IndexOf(slotNames, assigned) : -1);
+            if (_madeScope == null) { _madeScope = Ast.Variable(typeof(StrongBox<RubyScope>), "#madeScope"); }
+            MSA.Expression generic = Ast.Block(
+                Ast.Assign(_madeScope, Ast.New(typeof(StrongBox<RubyScope>))),
+                HelperCall(node, typeof(JitSelfCallSite).GetMethod("Invoke"), Ast.Constant(site), Ast.Constant(_constantScope, typeof(RubyScope)), _self,
+                    Ast.NewArrayInit(typeof(object), boxed), Ast.NewArrayInit(typeof(object), liveValues), _madeScope)
+            );
             if (invoke.Type != typeof(object)) {
                 generic = Ast.Block(invoke.Type, generic, Ast.Default(invoke.Type));
             }
