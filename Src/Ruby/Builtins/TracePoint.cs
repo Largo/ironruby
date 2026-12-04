@@ -412,7 +412,9 @@ namespace IronRuby.Builtins {
         #region Hooks called from the runtime and emitted code
 
         internal static void OnMethodCall(RubyMethodScope/*!*/ scope) {
-            if (_currentEvent != null) {
+            // A call that resumes in the interpreter (JitResumeInterp) runs its generic body's entry again to jump to the
+            // statement its typed body had reached: the call began there, and its :call was due then, not now.
+            if (_currentEvent != null || scope.InterpretedFrame != null && scope.InterpretedFrame.ResumeState != null) {
                 return;
             }
 

@@ -8,7 +8,7 @@ is design only, including a second look at stage 2 (round thirty-seven: the slic
 and Richards, Towers, DeltaBlue, Bounce and CD's `tree_insert` all wait on one rule of the
 method JIT.
 
-## Built: resume in the interpreter (`IR_JIT_RESUME_INTERP=1`, off by default)
+## Built: resume in the interpreter (on by default; `IR_JIT_RESUME_INTERP=0` turns it off)
 
 Neither A nor B below, but the alternative the gap analysis named: the typed body hands the rest of the call to the
 DLR interpreter running the method's own generic lambda, at the start of the statement that failed. One program, not
@@ -48,6 +48,26 @@ two: the generic body both back ends already run.
   ends the statement, followed only by locals and literals (Towers' `push_disk(pop_disk_from(f), t)`): when the argument's
   call moved the world, the outer call is made through its site (`JitSelfCallSite`) on the evaluated arguments, since the
   body it bound may no longer be the method's. Rows: `Util/resume-matrix.rb` section 7.
+
+- **Backtraces through typed callers** (`JitFrames.cs`, `JitCompiler.Lines.cs`): Ruby code that runs under a typed body
+  (a direct callee or a self-call that resumed, a construction's `initialize`, the site fallback above) sees the body's frame
+  in a backtrace, `caller` and `caller_locations`, at the line of the call, as CRuby does. The body's frame is a CLR frame,
+  of the typed delegate or of the entry it was made part of, and a DynamicMethod has no IL offsets to map to a line. So
+  each such call calls a method that no such call of the same body on another line calls. The first line a body calls a
+  callee, itself or a helper from calls it as before; every further line calls a trampoline named for its line
+  (`jitline$<line>`, hidden from backtraces), which calls the same body: for a callee, a delegate closed over its typed
+  delegate (`JitStub.LineTrampoline`, one per callee and line); for a self-call, a cell of the line's own that holds such a
+  delegate once the body is compiled (`JitCode.ExtraSelfCells`); for a construction or a fallback, a compiled stub per helper
+  and line. A trampoline's method is emitted once per delegate type and line and shared by every body; no body is copied.
+  The line is the line of the method's name, CRuby's (`recv\n  .name(args)` is at `name`). The body records which method
+  each line calls (`JitCode.LinePoints`), and the walk looks up
+  the frame above a typed frame when a backtrace is taken. An entry frame under anything else (its generic body, the
+  interpreter of its own resume) is left out as before. The first line pays nothing; a call through a trampoline pays
+  one more call and return, about 7 instructions (`ab.rb -i`). No body is compiled twice: a 60-statement callee called from
+  100 lines and a self-call on 100 lines take 0.14 s of JIT time, 0.12 s with no line identity at all (a copy of the body per
+  line took 2.6 s). The `:call` event of a call that resumes is not fired again by the
+  generic body's entry (`TracePoint.OnMethodCall` reads the interpreted frame's `ResumeState`). Rows: `Util/resume-matrix.rb`
+  section 9.
 
 Measured (Towers, per disk move, thread counters, `Util/perf/awfy-instr.rb`, against master at 2371c46e): 2,669
 instructions and 39.0 near calls on master, 1,082 and 16.4 with the switch on, the chain `push_disk`/`pop_disk_from`/`move_top_disk`/`move_disks` specialized. `Util/resume-matrix.rb`

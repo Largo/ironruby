@@ -33,11 +33,18 @@ tens of percent: wait, or note the load next to the numbers.
 
 ```sh
 P=${PERF_HOME:-../ironruby-perf}
-ruby Util/perf/awfy.rb 12 cruby=ruby "ir=env IR_CONFIG=Release ./ir.sh" \
+Util/publish-r2r.sh || exit 1   # the production host, from the tree as it is now; never measure an older one
+ruby Util/perf/awfy.rb 12 --warmup cruby=ruby "yjit=ruby --yjit" "ir=env IR_CONFIG=R2R ./ir.sh" \
      "truffle=$P/truffleruby/bin/truffleruby"
 ruby Util/perf/micro-table.rb cruby=ruby "ir=env IR_CONFIG=Release ./ir.sh"
 ```
 
+- The recorded numbers are the production host's (`IR_CONFIG=R2R`, what a release ships), not
+  the Release build's. Their steady times are the same (geomean 0.636 and 0.630 of CRuby in one
+  run), but the Release build starts a second later, and that second is in every warm-up figure:
+  14 benchmarks reached their steady time after 17 s in all on the production host and 32 s on
+  the Release build (YJIT 1.7 s, TruffleRuby 22 s). Comparing two trees (`/perf-gate`,
+  `/perf-ab`) stays on Release builds, which need no publish.
 - That is all fourteen AWFY benchmarks (about 11 minutes on three interpreters: 12 s
   each, a minute for Havlak; CRuby runs Havlak too since awfy.rb renames som.rb's Set), and it is what goes into the ledger: the first five rounds measured only
   the five object-oriented ones (`-- Bounce Richards Json DeltaBlue Towers`), which left

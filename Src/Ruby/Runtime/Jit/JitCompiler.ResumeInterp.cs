@@ -1,6 +1,6 @@
 /* ****************************************************************************
  *
- * IR_JIT_RESUME_INTERP=1: the typed body's half of a resume in the interpreter (JitResumeInterp.cs has the generic
+ * Resume in the interpreter (IR_JIT_RESUME_INTERP=0 turns it off): the typed body's half of a resume in the interpreter (JitResumeInterp.cs has the generic
  * body's). A body that the old rule declines - something that can deopt comes after something observable - or that
  * logs its element writes so that a restart can undo them, is compiled again to resume instead (TryCompile):
  *
@@ -170,7 +170,8 @@ namespace IronRuby.Runtime.Jit {
                 slots[i] = Array.IndexOf(slotNames, names[i]);
             }
             var info = new JitInterpResumeInfo {
-                Name = ast.Name, Points = _interpPoints.ToArray(), Live = live, Slots = slots, SlotCount = slotNames.Length, Parameters = parameters,
+                Name = ast.Name, Points = _interpPoints.ToArray(), Live = live, Slots = slots, SlotCount = slotNames.Length, SlotNames = slotNames,
+                Parameters = parameters,
             };
             _interpInfo = info;
             if (JitRuntime.Verbose || JitResumeInterp.Verbose) {
@@ -193,7 +194,7 @@ namespace IronRuby.Runtime.Jit {
             var end = Ast.Label("#end");
 
             MSA.Expression resumed = Ast.Call(typeof(JitResumeInterp).GetMethod("ResumeTyped"), Ast.Constant(info), _stmtVar, _self,
-                Ast.NewArrayInit(typeof(object), values));
+                Ast.NewArrayInit(typeof(object), values), (MSA.Expression)_madeScope ?? Ast.Constant(null, typeof(JitCallScope)));
             var fit = JitResumeInterp.FitMethod(resultType);
             var resume = (fit != null) ? Ast.Call(fit, resumed) : (MSA.Expression)Ast.Convert(resumed, resultType);
 
@@ -252,18 +253,37 @@ namespace IronRuby.Runtime.Jit {
         }
 
         /// <summary>
-        /// The type guards as tests that branch to the handler when they fail (JitRuntime.TryGuardInt and the others): the
-        /// same test the helper makes, and the jump the handler is at instead of a CLR exception. Not into the lambdas nested
-        /// in the body (a bound callee's own body), whose deopts are their own.
+        /// The type guards and the helpers the body calls most as tests that branch to the handler when they fail
+        /// (JitRuntime.TryGuardInt, AddIntBranch and the others): the same test the helper makes, and the jump the handler is
+        /// at instead of a CLR exception, which is most of what a deopt costs. A helper's branching form answers false where
+        /// it would throw, with its value, if it has one, in a last out parameter; its fast path is inlined and answers true,
+        /// which the CLR JIT folds into the test. Not into the
+        /// lambdas nested in the body (a bound callee's own body), whose deopts are their own.
         /// </summary>
         private sealed class BranchingGuards : MSA.ExpressionVisitor {
-            private static readonly Dictionary<MethodInfo, MethodInfo>/*!*/ _tests = new Dictionary<MethodInfo, MethodInfo> {
-                { JitRuntime.M("GuardInt"), JitRuntime.M("TryGuardInt") },
-                { JitRuntime.M("GuardLong"), JitRuntime.M("TryGuardLong") },
-                { JitRuntime.M("SpeculateLong"), JitRuntime.M("TryGuardLong") },
-                { JitRuntime.M("GuardDouble"), JitRuntime.M("TryGuardDouble") },
-                { JitRuntime.M("SpeculateDouble"), JitRuntime.M("TrySpeculateDouble") },
-            };
+            private enum Form { Out, Done }
+
+            private static readonly Dictionary<MethodInfo, KeyValuePair<MethodInfo, Form>>/*!*/ _tests = MakeTests();
+
+            private static Dictionary<MethodInfo, KeyValuePair<MethodInfo, Form>>/*!*/ MakeTests() {
+                var result = new Dictionary<MethodInfo, KeyValuePair<MethodInfo, Form>>();
+                Action<string, string> add = (name, branch) => {
+                    MethodInfo helper = JitRuntime.M(name), test = JitRuntime.M(branch);
+                    Form form = (helper.ReturnType == typeof(void)) ? Form.Done : Form.Out;
+                    result.Add(helper, new KeyValuePair<MethodInfo, Form>(test, form));
+                };
+                add("GuardInt", "TryGuardInt");
+                add("GuardLong", "TryGuardLong");
+                add("SpeculateLong", "TryGuardLong");
+                add("GuardDouble", "TryGuardDouble");
+                add("SpeculateDouble", "TrySpeculateDouble");
+                foreach (var name in new[] { "AddInt", "SubInt", "MulInt", "AddLong", "SubLong", "MulLong", "ReadSelfAttr", "WriteAttr",
+                    "ReadStructMember", "WriteStructMember", "IndexInt", "IndexLong", "IndexObj", "IndexStoreInt", "IndexStoreLong",
+                    "SizeOf", "IsNil", "IsIdentical" }) {
+                    add(name, name + "Branch");
+                }
+                return result;
+            }
 
             private static readonly MethodInfo/*!*/ _callReturnDeopt = JitRuntime.M("CallReturnDeopt");
 
@@ -288,14 +308,23 @@ namespace IronRuby.Runtime.Jit {
             }
 
             protected override MSA.Expression/*!*/ VisitMethodCall(MSA.MethodCallExpression/*!*/ node) {
-                MethodInfo test;
+                KeyValuePair<MethodInfo, Form> test;
                 if (node.Method == _callReturnDeopt) { return Ast.Goto(_deopt); }
                 if (node.Object == null && _tests.TryGetValue(node.Method, out test)) {
-                    var value = Ast.Variable(node.Type, "#guarded");
-                    return Ast.Block(node.Type, new[] { value },
-                        Ast.IfThen(Ast.Not(Ast.Call(test, Visit(node.Arguments[0]), value)), Ast.Goto(_deopt)),
-                        value
-                    );
+                    var arguments = new List<MSA.Expression>(node.Arguments.Count + 1);
+                    foreach (var argument in node.Arguments) { arguments.Add(Visit(argument)); }
+                    switch (test.Value) {
+                        case Form.Done:
+                            return Ast.IfThen(Ast.Not(Ast.Call(test.Key, arguments)), Ast.Goto(_deopt));
+                        default: {
+                            var value = Ast.Variable(node.Type, "#guarded");
+                            arguments.Add(value);
+                            return Ast.Block(node.Type, new[] { value },
+                                Ast.IfThen(Ast.Not(Ast.Call(test.Key, arguments)), Ast.Goto(_deopt)),
+                                value
+                            );
+                        }
+                    }
                 }
                 return base.VisitMethodCall(node);
             }
@@ -420,6 +449,22 @@ namespace IronRuby.Runtime.Jit {
         // the argument of the direct call being emitted that may be a call that may run Ruby code (EmitDirectCall)
         private RExpr _rubyArgumentAllowed;
 
+        // The scope a call through a site made of the typed locals (JitSelfCallSite.Invoke), for the resume at the next
+        // statement; null until one has. A variable of the function's scope; null if the body makes no such call.
+        private MSA.ParameterExpression _madeScope;
+
+        // `x = m(...)': x, for the call m; null for a call whose value is no local's
+        private string AssignedLocal(MethodCall/*!*/ node) {
+            foreach (var list in _resumeLists ?? ResumeLists(_ast)) {
+                foreach (var statement in list) {
+                    var assign = statement as SimpleAssignmentExpression;
+                    var local = (assign != null && assign.Operation == null && assign.Right == node) ? assign.Left as LocalVariable : null;
+                    if (local != null) { return local.Name; }
+                }
+            }
+            return null;
+        }
+
         // What evaluating the arguments from <paramref name="start"/> on assumes of the world: nothing, for a local, a literal, self.
         private static bool AssumesNothing(RExpr[]/*!*/ arguments, int start) {
             for (int i = start; i < arguments.Length; i++) {
@@ -467,8 +512,29 @@ namespace IronRuby.Runtime.Jit {
             if (code.InterpResumes && callee.Spec != null) {
                 invoke = Ast.Block(invoke.Type, JitStub.CountEntry(callee.Spec), invoke);
             }
-            MSA.Expression generic = Ast.Call(typeof(JitSelfCallSite).GetMethod("Invoke"), Ast.Constant(new JitSelfCallSite(_context, node.MethodName, argc)),
-                Ast.Constant(_constantScope, typeof(RubyScope)), _self, Ast.NewArrayInit(typeof(object), boxed));
+            // the typed locals, for the scope a call that asks for it is made with (JitSelfCallSite.MakeScope)
+            var slotNames = (_interpTable != null) ? _interpTable.SlotNames : null;
+            var liveNames = new List<string>();
+            var liveValues = new List<MSA.Expression>();
+            for (int v = 0; v < _vars.Count; v++) {
+                foreach (var entry in _vars[v]) {
+                    liveNames.Add(entry.Key);
+                    liveValues.Add(Coerce(entry.Value, _types[v][entry.Key], JT.Obj));
+                }
+            }
+            if (slotNames == null) { slotNames = liveNames.ToArray(); }
+            var liveSlots = new int[liveNames.Count];
+            for (int i = 0; i < liveSlots.Length; i++) { liveSlots[i] = Array.IndexOf(slotNames, liveNames[i]); }
+            string assigned = AssignedLocal(node);
+            var site = new JitSelfCallSite(_context, node.MethodName, argc,
+                new MethodFrameShape(slotNames, _ast.Parameters.Mandatory.Length << 2, _ast.Name), _constantScope.GetMethodDefinitionOwner(),
+                liveSlots, (assigned != null) ? Array.IndexOf(slotNames, assigned) : -1);
+            if (_madeScope == null) { _madeScope = Ast.Variable(typeof(JitCallScope), "#madeScope"); }
+            MSA.Expression generic = Ast.Block(
+                Ast.Assign(_madeScope, Ast.New(typeof(JitCallScope))),
+                HelperCall(node, typeof(JitSelfCallSite).GetMethod("Invoke"), Ast.Constant(site), Ast.Constant(_constantScope, typeof(RubyScope)), _self,
+                    Ast.NewArrayInit(typeof(object), boxed), Ast.NewArrayInit(typeof(object), liveValues), _madeScope)
+            );
             if (invoke.Type != typeof(object)) {
                 generic = Ast.Block(invoke.Type, generic, Ast.Default(invoke.Type));
             }
