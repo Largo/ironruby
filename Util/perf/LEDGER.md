@@ -5540,6 +5540,8 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   directory does, Errno::EISDIR, not a FileStream's IOError (File_OpenDirectoryParentComponents1); that opener no
   longer reaches libc on browser-wasm; File_RealpathParentComponents1 skips macOS, where realpath resolves no link.
   Dir.exist? not asking a custom PAL is as meant: it is File.directory?, which on Linux never asked one.
+  Round 16's probe: with $VERBOSE set and :deprecated off, an overridden Warning.warn gets "respond_to? is defined
+  here" alone, as MRI's rb_category_compile_warn sends it (Protocol_OneParameterRespondToDefinedHere1).
 - **perf/json (2026-11-27) - `case` over String literals looks its subject up once while String#===
   is the library's (gap 7)** - gated 2026-11-28 (round 6's gate entry). Commit 0a78877 on `claude/perf-strsearch`, based on
   claude/happy-gauss-95wm2j 15285eb with 0518f08 merged in. Measured first: a perf profile of AWFY

@@ -1370,6 +1370,7 @@ namespace IronRuby.Tests {
                 ProtocolCaching1,
                 Protocol_RespondToWithoutMethod1,
                 Protocol_OneParameterRespondTo1,
+                Protocol_OneParameterRespondToDefinedHere1,
                 ProtocolCaching2,
                 ProtocolCaching3,
                 ProtocolCaching4,

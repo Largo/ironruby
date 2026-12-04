@@ -789,6 +789,44 @@ deprecated: respond_to? is defined here
         }
 
         /// <summary>
+        /// With $VERBOSE set and :deprecated off, Warning.warn still gets 'respond_to? is defined here' (MRI's rb_category_compile_warn
+        /// asks only $VERBOSE), alone: the default one drops it, an override sees it.
+        /// </summary>
+        public void Protocol_OneParameterRespondToDefinedHere1() {
+            TestOutput(@"
+Warning[:deprecated] = false
+$VERBOSE = true
+class O
+  def respond_to?(m)
+    super
+  end
+end
+o = O.new
+$stderr = $stdout
+Array(o)
+puts ""default: nothing""
+module Warning
+  def self.warn(m, category: nil)
+    puts ""#{category.inspect}: #{m.sub(/\A.*?warning: /, """")}""
+  end
+end
+Array(o)
+o.inspect
+Warning[:deprecated] = true
+Array(o)
+", @"
+default: nothing
+:deprecated: respond_to? is defined here
+:deprecated: respond_to? is defined here
+:deprecated: respond_to? is defined here
+:deprecated: O#respond_to?(:to_ary) uses the deprecated method signature, which takes one parameter
+:deprecated: respond_to? is defined here
+:deprecated: O#respond_to?(:to_a) uses the deprecated method signature, which takes one parameter
+:deprecated: respond_to? is defined here
+");
+        }
+
+        /// <summary>
         /// A respond_to? that claims a conversion method the object does not have, with the default method_missing: no conversion
         /// (try_convert is nil, Array() wraps, + raises the conversion's TypeError), as MRI's rb_check_funcall has it, not a
         /// NoMethodError; a method_missing that answers the conversion still does. Util/array2-matrix.rb's NoAry.
