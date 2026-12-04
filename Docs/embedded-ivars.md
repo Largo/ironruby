@@ -29,6 +29,9 @@ End to end (`ir.sh`, a method's `while` loop, CPU time, best of five): `P3.new` 
 allocates (1.18 GB an iteration after perf/heldrfc), `Object[]` is 20% - mostly these slot arrays and the Vectors'
 storage - and every object with variables carries 56 bytes more than layout A would give it. Layout A takes an object
 with three variables from 128 to 72 bytes (CRuby 40) and its making from about 40 ns to 18-24; a read gets no slower.
+These are the prototype's bounds, not what a `RubyObject4` will cost: the harness's `Embedded` runs no `RubyObject`
+constructor (today's object pays its registry and tracking checks there) and has no move, retry or dispatch path. The
+bytes follow from the layout; the time of the real thing is stage 1's measurement to make.
 Layout B saves a third of that for a fifth of the work.
 
 ## 2. The layout (A)
@@ -65,8 +68,10 @@ of *this object*, and the same reasoning holds field for field:
 - **Add with room**: compare-exchange `_shape` from S to `Busy`, store the value, release-write the child shape S'. Two
   threads adding the first and the second variable: one wins the exchange, the other sees `Busy` (spins: two stores) or
   S' (takes the next slot). Two threads adding the first and the **fifth** variable of a `RubyObject4` (the object had
-  three): the first is an add with room as above; the fifth is a move. The move takes `lock(rare state)`, exchanges
-  `_shape` to `Moved`, runs `Interlocked.MemoryBarrierProcessWide`, copies the slots into a new array and publishes it in
+  three): the first is an add with room as above; the fifth is a move. The move takes `lock(rare state)`, reads a shape
+  that is neither `Busy` nor `Moved` - waiting out `Busy` as `RubyInstanceData.GetStable` does today - and
+  compare-exchanges `_shape` from that shape to `Moved`, starting over if an add got in first (today's `TryRetire`); only
+  then does it run `Interlocked.MemoryBarrierProcessWide`, copies the slots into a new array and publishes it in
   `RubyInstanceData._ivars`. The asymmetric Dekker argument of today's move holds unchanged: a writer that stored into
   an inline slot without a fence either has its store visible before the copy (and copied) or re-reads `_shape` after
   the barrier and sees `Moved` (and redoes the write into the array). The adder that raced the move either won its
@@ -169,4 +174,5 @@ new is keyed by one runtime's objects.
 2. **The frozen shape**, if stage 1 shows freezes on the hot paths.
 
 The upper bound of stage 1: an object with three variables 128 -> 72 bytes and its making 40 -> 18-24 ns; Havlak's
-`Object[]` share (20% of its bytes) mostly gone; reads level.
+`Object[]` share (20% of its bytes) mostly gone; reads level. The times are the prototype's (section 1), bounds to measure
+the implementation against, not its expected cost.
