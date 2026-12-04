@@ -1140,8 +1140,9 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         internal JitCallee BindCallee(RubyClass/*!*/ receiverClass, int argc, int version, int constantVersion, out bool retry) {
             retry = false;
-            // the body takes exactly the arguments the call passes, in order
-            if (_keywords != null || _perCountMandatory >= 0 || argc != _arity) { return null; }
+            // the body takes exactly the arguments the call passes, in order - not a rest (IsTypedRest), whose slot _arity
+            // counts but which takes the Array of what is left, not an argument of the call
+            if (_keywords != null || _perCountMandatory >= 0 || _ast.Parameters.Unsplat != null || argc != _arity) { return null; }
             Specialization spec;
             int state;
             lock (_sync) {

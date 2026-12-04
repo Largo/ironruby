@@ -4462,8 +4462,8 @@ namespace IronRuby.Runtime.Jit {
             _scopeDepth = ast.DefinedScope.Depth;
             _blockMethod = ast as JitBlockMethod.BlockMethodDefinition;
             _methodName = ast.Name;
-            // a method with keywords is never called directly from its typed body (EmitCall)
-            _arity = (keywords != null) ? -1 : ast.Parameters.Mandatory.Length + ast.Parameters.Optional.Length;
+            // a method with keywords or a rest is never called directly from its typed body (EmitCall)
+            _arity = (keywords != null || ast.Parameters.Unsplat != null) ? -1 : ast.Parameters.Mandatory.Length + ast.Parameters.Optional.Length;
             _tailConstruction = (keywords != null) ? null : JitCompiler.TailConstruction(ast);
             if (JitStub.BlockParameterOnlyPassed(ast)) { _passedBlock = ast.Parameters.Block; }
         }
