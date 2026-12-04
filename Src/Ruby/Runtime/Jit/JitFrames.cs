@@ -27,11 +27,20 @@ namespace IronRuby.Runtime.Jit {
         // a Delegate (the callee's typed body, a trampoline), the StrongBox<Delegate> a self-call goes through (holding the
         // body or a trampoline to it), or a MethodBase
         internal readonly object/*!*/ Key;
+        // the line, offset for a call inside a block run inline (JitCompiler.LineOf): what tells two points apart
         internal readonly int Line;
+        // a call inside a block run inline: the block's frame and the iterator's, which come between the callee's and the body's
+        internal readonly JitInlineFrames Inline;
 
-        internal JitLinePoint(object/*!*/ key, int line) {
+        internal JitLinePoint(object/*!*/ key, int line, JitInlineFrames inline) {
             Key = key;
             Line = line;
+            Inline = inline;
+        }
+
+        /// <summary>The line a backtrace reports the call at.</summary>
+        internal int ReportedLine {
+            get { return (Inline != null) ? Line % JitCompiler.LineOffsetUnit : Line; }
         }
 
         /// <summary>The method whose frame is right above the body's while the call runs, or null if not known yet.</summary>
@@ -43,6 +52,20 @@ namespace IronRuby.Runtime.Jit {
                 if (cell != null) { return (cell.Value != null) ? cell.Value.Method : null; }
                 return Key as MethodBase;
             }
+        }
+    }
+
+    /// <summary>The frames a call inside a block run inline is under, in CRuby (JitCompiler.Iter.cs): the block's, the iterator's.</summary>
+    internal sealed class JitInlineFrames {
+        // the block's frame name (RubyStackTraceBuilder.EncodeMethodName) and the iterator's label ('Integer#downto')
+        internal readonly string/*!*/ BlockFrameName, IteratorLabel;
+        // the line of the iterator call, where the iterator's frame and the body's are
+        internal readonly int CallLine;
+
+        internal JitInlineFrames(string/*!*/ blockFrameName, string/*!*/ iteratorLabel, int callLine) {
+            BlockFrameName = blockFrameName;
+            IteratorLabel = iteratorLabel;
+            CallLine = callLine;
         }
     }
 
@@ -90,14 +113,33 @@ namespace IronRuby.Runtime.Jit {
         /// False if the frame is not one or the call is not one that may run Ruby code.
         /// </summary>
         internal static bool TryGetFrame(MethodBase/*!*/ method, MethodBase callee, out string name, out int line) {
+            JitInlineFrames inline;
+            int inlineLine;
+            return TryGetFrame(method, callee, out name, out line, out inline, out inlineLine);
+        }
+
+        /// <summary>
+        /// The same, and for a call inside a block run inline the frames between: the block's at <paramref name="inlineLine"/>, the
+        /// iterator's at the body's <paramref name="line"/>.
+        /// </summary>
+        internal static bool TryGetFrame(MethodBase/*!*/ method, MethodBase callee, out string name, out int line,
+            out JitInlineFrames inline, out int inlineLine) {
             name = null;
             line = 0;
+            inline = null;
+            inlineLine = 0;
             Info info;
             if (callee == null || !_frames.TryGetValue(method, out info)) { return false; }
             foreach (var point in info.Points) {
                 if (point.Method == callee) {
                     name = info.Name;
-                    line = point.Line;
+                    inline = point.Inline;
+                    if (inline != null) {
+                        line = inline.CallLine;
+                        inlineLine = point.ReportedLine;
+                    } else {
+                        line = point.Line;
+                    }
                     return true;
                 }
             }

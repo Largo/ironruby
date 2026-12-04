@@ -343,6 +343,19 @@ namespace IronRuby.Runtime {
     }
 
     /// <summary>
+    /// A frame a backtrace labels as the core method it stands for: JitIterators' continuations of an iterator call a typed
+    /// body gave up in ('Integer#downto'), reported at the line of the frame below, as a library method's.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
+    public sealed class RubyStackTraceLabelAttribute : Attribute {
+        public string Label { get; }
+
+        public RubyStackTraceLabelAttribute(string label) {
+            Label = label;
+        }
+    }
+
+    /// <summary>
     /// A library method that MRI runs inside its caller's frame when Ruby code calls it as an operator: opt_ltlt, opt_aref and
     /// opt_aset do the work of String#&lt;&lt;, Array#&lt;&lt;, Array#[], Array#[]=, Hash#[] and Hash#[]= themselves, so an
     /// exception raised there, or a backtrace taken in a Hash's default proc, has no frame for the method. Called any other

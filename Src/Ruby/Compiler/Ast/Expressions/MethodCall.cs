@@ -163,6 +163,7 @@ namespace IronRuby.Compiler.Ast {
 
             MSA.Expression blockArgVariable;
             MSA.Expression transformedBlock;
+            bool iterCandidate = false;
 
             if (block != null) {
                 blockArgVariable = gen.CurrentScope.DefineHiddenVariable("#block-def", typeof(Proc));
@@ -173,7 +174,18 @@ namespace IronRuby.Compiler.Ast {
                     MethodDefinition.IsNeverParkedIterator(methodName)) {
                     gen.CurrentMethod.HasUnreusableBlock = true;
                 }
+                // IR_JIT_INLINE_BLOCKS: a core iterator's literal block in the method's own code, which a typed body of the method may
+                // run inline (Runtime/Jit/JitIterators.cs): its generic body gets the labels a continuation jumps to
+                IronRuby.Runtime.Jit.JitIterKind iterKind;
+                var iterCall = node as MethodCall;
+                if (iterCall != null && block.IsDefinition && gen.CurrentBlock == null && gen.CurrentResumeTable != null &&
+                    IronRuby.Runtime.Jit.JitIterators.Enabled && IronRuby.Runtime.Jit.JitIterators.TryGetKind(iterCall, out iterKind)) {
+                    gen.IterCandidate = (BlockDefinition)block;
+                    gen.IterCandidateKind = iterKind;
+                    iterCandidate = true;
+                }
                 transformedBlock = block.Transform(gen);
+                gen.IterCandidate = null;
             } else {
                 blockArgVariable = transformedBlock = null;
             }
@@ -262,6 +274,19 @@ namespace IronRuby.Compiler.Ast {
             siteBuilder.IsVariableCall = call != null && call.IsVariableCall;
             var dynamicSite = siteBuilder.MakeCallAction(methodName, hasImplicitSelf);
             MSA.Expression result = gen.DebugMark(dynamicSite, methodName);
+
+            // IR_JIT_INLINE_BLOCKS: the call takes the continuation a typed body that ran its block inline left it, if any, and runs
+            // the rest of the iteration (JitIterators.Continue) instead of calling the iterator
+            var iterBlock = iterCandidate ? (BlockDefinition)block : null;
+            if (iterBlock != null && IronRuby.Runtime.Jit.JitIterators.Find(iterBlock) != null) {
+                var iterState = gen.CurrentScope.DefineHiddenVariable("#iter-state", typeof(object));
+                result = Ast.Condition(
+                    Ast.NotEqual(Ast.Assign(iterState, Ast.Call(IronRuby.Runtime.Jit.JitIterators.TakeMethod, AstUtils.Constant(iterBlock, typeof(object)))),
+                        AstUtils.Constant(null)),
+                    Ast.Call(IronRuby.Runtime.Jit.JitIterators.ContinueMethod, iterState, AstUtils.Convert(blockArgVariable, typeof(Proc))),
+                    AstUtils.Convert(result, typeof(object))
+                );
+            }
 
             if (block != null) {
                 result = gen.DebugMark(MakeCallWithBlockRetryable(gen, result, blockArgVariable, transformedBlock, block.IsDefinition, hoisted),

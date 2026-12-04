@@ -159,9 +159,13 @@ namespace IronRuby.Runtime.Jit {
             // interpreter, against the generic body's whole call: a body that resumes often retires, whether its calls come
             // through its entry or directly from a caller's body (which then profiles again, JitStub.CallersLeave).
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            // a point inside a block run inline: the generic body's iterator call goes on with the iteration (JitIterators)
+            var iter = (info.Iter != null) ? info.Iter[point] : null;
+            if (iter != null) { JitIterators.SetPending(iter.MakeState(values)); }
             try {
                 return Resume(target, arguments, locals);
             } finally {
+                if (iter != null) { JitIterators.SetPending(null); }
                 var spec = info.Specialization as JitStub.Specialization;
                 if (spec != null && Accounting) {
                     spec.Stub.OnDeopt(spec, System.Diagnostics.Stopwatch.GetTimestamp() - start);
@@ -447,6 +451,8 @@ namespace IronRuby.Runtime.Jit {
         internal string[] SlotNames;
         // parameter -> its value index
         internal int[] Parameters;
+        // point -> the continuation of the iteration a point inside a block run inline is in (JitCompiler.Iter.cs); null if none is
+        internal JitIterResumeInfo[] Iter;
         // how many calls of the body have resumed (read by Util/resume-matrix.rb)
         internal int Resumes;
         // the specialization whose entry runs the body (JitStub): a resume counts as its deopt

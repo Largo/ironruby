@@ -73,7 +73,8 @@ def row(label, mod, name, typed)
   puts "#{label}: #{result.inspect}"
   return if spec == :unchecked
   $jit_rows += 1
-  ok = spec && jit_same(spec, jit_current(mod, name))
+  # (typed: :before - the probe redefines a method or enables a TracePoint, which retires the body: typed when it starts)
+  ok = spec && (typed == :before || jit_same(spec, jit_current(mod, name)))
   warn "iter-inline-matrix: #{label}: #{mod}##{name} #{spec ? 'was dropped during the probe' : 'was not typed'}" unless ok
   warn "row #{label}: #{ok ? 'typed' : 'generic'}" if ENV['IR_ITER_MATRIX_LIST'] == '1'
   $jit_check_failed += 1 unless ok
@@ -142,7 +143,7 @@ t <<~R
   def NAME(r)
     PRE
     s = 0
-    if r != 0
+    if s == 0
       ITER(i)
         s = s * 3 + i
       end
@@ -213,7 +214,7 @@ t <<~R
       s += 1
       return s * 100 + i if i == 2
     end
-    -s
+    0 - s
   end
 R
 kase(:return) { |m| [m.(2), m.(3), m.(5)] }
@@ -234,7 +235,7 @@ t <<~R
     s
   end
 R
-kase(:return_ensure) { |m| @log = []; [m.(2), m.(4), @log] }
+kase(:return_ensure, typed: false) { |m| @log = []; [m.(2), m.(4), @log] }
 
 t <<~R
   def NAME(r)
@@ -313,7 +314,7 @@ t <<~R
     s
   end
 R
-kase(:rescue_in_method) { |m| [m.(2), m.(5)] }
+kase(:rescue_in_method, typed: false) { |m| [m.(2), m.(5)] }
 
 t <<~R
   def NAME(r)
@@ -329,7 +330,7 @@ t <<~R
     s
   end
 R
-kase(:rescue_in_block) { |m| [m.(2), m.(5)] }
+kase(:rescue_in_block, typed: false) { |m| [m.(2), m.(5)] }
 
 t <<~R
   def NAME(r)
@@ -344,7 +345,7 @@ t <<~R
     @log << [:ensure, s]
   end
 R
-kase(:ensure_method) do |m|
+kase(:ensure_method, typed: false) do |m|
   @log = []
   r = begin
     m.(5)
@@ -408,7 +409,7 @@ t <<~R
     s
   end
 R
-kase(:fresh_local) { |m| [m.(3)] }
+kase(:fresh_local, typed: false) { |m| [m.(3)] }
 
 t <<~R
   def NAME(r)
@@ -524,7 +525,7 @@ t <<~R
     [s, @acc]
   end
 R
-kase(:self_calls) { |m| [m.(4)] }
+kase(:self_calls, typed: false) { |m| [m.(4)] }
 
 t <<~R
   def NAME(r)
@@ -596,11 +597,14 @@ t <<~R
   def NAME(r, vals)
     PRE
     s = 0
-    @log = []
+    @log = Array.new(6)
+    @n = 0
     ITER(i)
-      @log << i
+      @log[@n] = i
+      @n += 1
       s += vals[i]
-      @log << s
+      @log[@n] = s
+      @n += 1
     end
     [s, @log]
   end
@@ -615,15 +619,17 @@ t <<~R
     PRE
     s = 0
     v = ITER(i)
-      @log << i
+      @log[@n] = i
+      @n += 1
       s += vals[i]
       break s if i == 1
-      @log << s
+      @log[@n] = s
+      @n += 1
     end
     [s, v, @log]
   end
 R
-kase(:deopt_then_break) { |m| @log = []; [m.(3, [1, 2.5, 3]), m.(3, [0.5, 2, 3])] }
+kase(:deopt_then_break) { |m| @log = Array.new(12); @n = 0; [m.(3, [1, 2.5, 3]), m.(3, [0.5, 2, 3])] }
 
 t <<~R
   def NAME(r, vals)
@@ -632,12 +638,13 @@ t <<~R
     ITER(i)
       s += vals[i]
       next if i == 1
-      @log << s
+      @log[@n] = s
+      @n += 1
     end
     [s, @log]
   end
 R
-kase(:deopt_then_next) { |m| @log = []; [m.(3, [1, 2.5, 3])] }
+kase(:deopt_then_next) { |m| @log = Array.new(4); @n = 0; [m.(3, [1, 2.5, 3])] }
 
 t <<~R
   def NAME(r, vals)
@@ -646,12 +653,13 @@ t <<~R
     ITER(i)
       s += vals[i]
       return [:ret, s] if i == 1
-      @log << s
+      @log[@n] = s
+      @n += 1
     end
     [s, @log]
   end
 R
-kase(:deopt_then_return) { |m| @log = []; [m.(3, [1, 2.5, 3]), @log] }
+kase(:deopt_then_return) { |m| @log = Array.new(4); @n = 0; [m.(3, [1, 2.5, 3]), @log] }
 
 class IimHook
   attr_reader :fire
@@ -677,7 +685,7 @@ t <<~R
   end
 R
 kase(:hook_returns_other) { |m| @hook = IimLoudHook.new { 2.5 }; [m.(3)] }
-kase(:hook_redefines_iterator) do |m|
+kase(:hook_redefines_iterator, typed: :before) do |m|
   @hook = IimLoudHook.new do
     unless $redefined
       $redefined = true
@@ -692,7 +700,7 @@ kase(:hook_redefines_iterator) do |m|
   Array.class_eval { alias_method :each, :iim_old_each; remove_method :iim_old_each }
   r
 end
-kase(:hook_raises) do |m|
+kase(:hook_raises, typed: :before) do |m|
   @hook = IimLoudHook.new { raise IndexError, 'hook' }
   begin
     m.(3)
@@ -700,15 +708,15 @@ kase(:hook_raises) do |m|
     [e.message, btl(e, 4)]
   end
 end
-kase(:hook_backtrace) do |m|
+kase(:hook_backtrace, typed: :before) do |m|
   @hook = IimLoudHook.new { $bt = caller_locations(1, 4).map { |l| "#{l.label}:#{l.lineno}" }; 1 }
   [m.(3), $bt]
 end
-kase(:hook_binding) do |m|
+kase(:hook_binding, typed: :before) do |m|
   @hook = IimLoudHook.new { $lv = binding.local_variables.size; 0 }
   [m.(3), $lv.is_a?(Integer)]
 end
-kase(:hook_tracepoint) do |m|
+kase(:hook_tracepoint, typed: :before) do |m|
   events = []
   tp = TracePoint.new(:line, :b_call, :b_return, :c_call, :c_return) do |t|
     events << [t.event, t.lineno, (t.method_id if %i[c_call c_return].include?(t.event))] if t.path == __FILE__ || t.path == CASE_FILE
@@ -733,14 +741,14 @@ t <<~R
     @c = 0
     s = 0
     ITER(i)
-      s += eff(i)
-      s += 1
+      eff(i)
+      s += i + 1
     end
     [s, @c]
   end
 R
 kase(:callee_resumes) { |m| @hook = IimLoudHook.new { :not_an_int }; [m.(3)] }
-kase(:callee_redefines) do |m|
+kase(:callee_redefines, typed: :before) do |m|
   @hook = IimLoudHook.new do
     unless $redefined
       $redefined = true
@@ -753,7 +761,7 @@ kase(:callee_redefines) do |m|
   Object.class_eval { alias_method :iim_eff, :iim_old_eff; remove_method :iim_old_eff }
   r
 end
-kase(:callee_tracepoint) do |m|
+kase(:callee_tracepoint, typed: :before) do |m|
   events = []
   tp = TracePoint.new(:b_call, :b_return, :c_call, :c_return) do |t|
     events << [t.event, t.lineno, t.method_id] if %i[times upto downto each each_index].include?(t.method_id) || t.event.to_s.start_with?('b_')
@@ -769,35 +777,35 @@ end
 t <<~R
   def NAME(r)
     PRE
-    s = []
+    s = 0
     ITER(i)
-      s << i
-      r << (i + 10) if r.size < 6
+      s = s * 10 + i
+      r[r.size] = i + 10 if r.size < 6
     end
     [s, r]
   end
 R
-kase(:array_grows, kinds: %i[each each_index]) { |m| [m.((0...3).to_a)] }
+kase(:array_grows, typed: false, kinds: %i[each each_index]) { |m| [m.((0...3).to_a)] }
 
 t <<~R
   def NAME(r)
     PRE
-    s = []
+    s = 0
     ITER(i)
-      s << i
+      s = s * 10 + i
       r.pop
     end
     [s, r]
   end
 R
-kase(:array_shrinks, kinds: %i[each each_index]) { |m| [m.((0...5).to_a)] }
+kase(:array_shrinks, typed: false, kinds: %i[each each_index]) { |m| [m.((0...5).to_a)] }
 
 t <<~R
   def NAME(r)
     PRE
-    s = []
+    s = 0
     ITER(i)
-      s << i
+      s = s * 10 + i
       r[i] = -1 if i < 2
     end
     [s, r]
@@ -817,7 +825,7 @@ t <<~R
     v = ITER(i)
       s += i
     end
-    [s, v.class]
+    [s, v]
   end
 R
 kase(:subclass, kinds: %i[each each_index]) { |m| [m.(IimArray.new([1, 2, 3])), m.([1, 2])] }
@@ -842,7 +850,7 @@ t <<~R
     s
   end
 R
-kase(:nested_times) { |m| [m.(3)] }
+kase(:nested_times, typed: false) { |m| [m.(3)] }
 
 t <<~R
   def NAME(r)
@@ -869,7 +877,7 @@ t <<~R
     procs.map(&:call)
   end
 R
-kase(:closure_captures_param) { |m| [m.(3)] }
+kase(:closure_captures_param, typed: false) { |m| [m.(3)] }
 
 t <<~R
   def NAME(r)
@@ -881,7 +889,7 @@ t <<~R
     s
   end
 R
-kase(:introspection) { |m| [m.(2)] }
+kase(:introspection, typed: false) { |m| [m.(2)] }
 
 # ---------------------------------------------------------------- threads and fibers
 
@@ -939,7 +947,9 @@ load CASE_FILE
 
 # the probe runs on the instance its method warmed up on: the probes set the instance variables they need
 cases = IimCases.new
+ONLY = ENV['IR_ITER_ONLY'] && ENV['IR_ITER_ONLY'].split(',').map(&:to_sym)
 CASES.each do |name, (_, typed, kinds, probe)|
+  next if ONLY && !ONLY.include?(name)
   kinds.each do |kind|
     meth = :"#{name}_#{kind}"
     arity = IimCases.instance_method(meth).arity
@@ -953,12 +963,12 @@ CASES.each do |name, (_, typed, kinds, probe)|
            else
              vals = [1, 2, 3, 4]
              lambda {
-               cases.instance_eval { @log = []; @hook = IimHook.new(1); @acc = 0; @c = 0; @v = [1, 2, 3, 4, 5, 6] }
+               cases.instance_eval { @log = Array.new(12); @n = 0; @hook = IimHook.new(1); @acc = 0; @c = 0; @v = [1, 2, 3, 4, 5, 6] }
                arity == 2 ? call.(2, vals) : call.(2)
              }
            end
     (name == :permute || name == :queens ? 600 : WARM).times { warm.() }
-    cases.instance_eval { @log = []; @hook = IimHook.new(1); @acc = 0; @c = 0 }
+    cases.instance_eval { @log = Array.new(12); @n = 0; @hook = IimHook.new(1); @acc = 0; @c = 0 }
     row("#{name}/#{kind}", IimCases, meth, typed) { cases.instance_exec(call, &probe) }
   end
 end

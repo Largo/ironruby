@@ -814,12 +814,33 @@ namespace IronRuby.Runtime {
                         }
                     }
 
+                    // a typed body's call inside a block it runs inline (JitCompiler.Iter.cs): the block's frame and the iterator's,
+                    // inside the body's
+                    if (_jitInline != null) {
+                        var inline = _jitInline;
+                        _jitInline = null;
+                        string blockName = inline.BlockFrameName, blockFile = null;
+                        int blockLine = _jitInlineLine;
+                        if (TryParseRubyMethodName(ref blockName, ref blockFile, ref blockLine)) {
+                            if (AddFrame(file, _jitInlineLine, blockName, false, ref skipFrames, ref skippedAny)) {
+                                break;
+                            }
+                        }
+                        if (AddFrame(file, inline.CallLine, inline.IteratorLabel, false, ref skipFrames, ref skippedAny)) {
+                            break;
+                        }
+                    }
+
                     if (AddFrame(file, line, methodName, isClrFrame, ref skipFrames, ref skippedAny)) {
                         break;
                     }
                 }
             }
         }
+
+        // the frames between a typed body's and the callee's it found the line by (JitFrames.TryGetFrame), for the walk to add
+        private Jit.JitInlineFrames _jitInline;
+        private int _jitInlineLine;
 
         /// <summary>
         /// Adds a frame the walk went by, after the library frames deferred to it, unless it is one of the internal frames left
@@ -1054,7 +1075,7 @@ namespace IronRuby.Runtime {
                 // a typed body compiled on its own, under a call of its that may run Ruby code: the line of that call
                 string jitName;
                 int jitLine;
-                if (Jit.JitFrames.TryGetFrame(method, _calleeMethod, out jitName, out jitLine)) {
+                if (Jit.JitFrames.TryGetFrame(method, _calleeMethod, out jitName, out jitLine, out _jitInline, out _jitInlineLine)) {
                     line = jitLine;
                     return true;
                 }
@@ -1082,7 +1103,7 @@ namespace IronRuby.Runtime {
                 string jitName;
                 int jitLine;
                 if ((method.DeclaringType == null || Jit.JitMethodEmitter.IsEmitted(method.DeclaringType)) &&
-                    Jit.JitFrames.TryGetFrame(method, _calleeMethod, out jitName, out jitLine)) {
+                    Jit.JitFrames.TryGetFrame(method, _calleeMethod, out jitName, out jitLine, out _jitInline, out _jitInlineLine)) {
                     methodName = jitName;
                     fileName = null;
                     TryParseRubyMethodName(ref methodName, ref fileName, ref line);
@@ -1095,6 +1116,15 @@ namespace IronRuby.Runtime {
                     return false;
                 }
                 _isOperatorFrame = frameAttributes.Operator;
+                if (frameAttributes.Label != null) {
+                    // the continuation of an iterator call a typed body gave up in (JitIterators), as the library method's frame
+                    methodName = frameAttributes.Label;
+                    if (!_exceptionDetail) {
+                        fileName = null;
+                        line = NextFrameLine;
+                    }
+                    return true;
+                }
                 object[] attrs = frameAttributes.RubyMethods;
                 if (attrs.Length > 0) {
                     // Ruby library method:
@@ -1128,9 +1158,12 @@ namespace IronRuby.Runtime {
             internal readonly bool Hidden;
             internal readonly bool Operator;
             internal readonly object[]/*!*/ RubyMethods;
+            internal readonly string Label;
 
             internal FrameAttributes(MethodBase/*!*/ method) {
                 Hidden = method.IsDefined(typeof(RubyStackTraceHiddenAttribute), false);
+                var label = (RubyStackTraceLabelAttribute)Attribute.GetCustomAttribute(method, typeof(RubyStackTraceLabelAttribute), false);
+                Label = (label != null) ? label.Label : null;
                 Operator = method.IsDefined(typeof(RubyStackTraceOperatorAttribute), false);
                 RubyMethods = Hidden ? new object[0] : method.GetCustomAttributes(typeof(RubyMethodAttribute), false);
             }

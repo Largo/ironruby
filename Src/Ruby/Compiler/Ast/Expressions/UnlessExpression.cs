@@ -48,6 +48,29 @@ namespace IronRuby.Compiler.Ast {
             _elseClause = elseClause;
         }
 
+        internal override MSA.Expression/*!*/ Transform(AstGenerator/*!*/ gen) {
+            if (gen.InIterBlockBody) {
+                return TransformBranches(gen, ResultOperation.Ignore);
+            }
+            return base.Transform(gen);
+        }
+
+        internal override MSA.Expression/*!*/ TransformResult(AstGenerator/*!*/ gen, ResultOperation resultOperation) {
+            if (gen.InIterBlockBody) {
+                return TransformBranches(gen, resultOperation);
+            }
+            return base.TransformResult(gen, resultOperation);
+        }
+
+        // IR_JIT_INLINE_BLOCKS: as IfExpression.TransformBranches
+        private MSA.Expression/*!*/ TransformBranches(AstGenerator/*!*/ gen, ResultOperation resultOperation) {
+            return MSA.Expression.IfThenElse(
+                _condition.TransformCondition(gen, false),
+                gen.TransformStatements(_statements ?? Statements.Empty, resultOperation),
+                gen.TransformStatements((_elseClause != null ? _elseClause.Statements : null) ?? Statements.Empty, resultOperation)
+            );
+        }
+
         internal override MSA.Expression/*!*/ TransformReadCore(AstGenerator/*!*/ gen) {
             return AstFactory.Condition(
                 _condition.TransformCondition(gen, false),            
