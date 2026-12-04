@@ -10980,6 +10980,30 @@ p (1..3).max { |a, b| b <=> a }
         }
 
         /// <summary>
+        /// The next #min after Range's own is found from Range's method, not from what a module prepended to Range put
+        /// before it: a prepended `def min(&b) = super(&b)` came back to Range#min for ever (SystemStackError).
+        /// </summary>
+        public void Range_MinMaxBlockSuper2() {
+            TestOutput(@"
+require 'ruby4'
+Range.prepend(Module.new { def min(&b) = super(&b); def max(&b) = super(&b) })
+p((1..3).min { |a, b| a <=> b }, (1..3).max { |a, b| a <=> b }, (1..3).min, (1..3).max)
+Enumerable.send(:undef_method, :min)
+begin
+  (1..3).min { |a, b| a <=> b }
+rescue NoMethodError => e
+  p e.message
+end
+", @"
+1
+3
+1
+3
+""super: no superclass method 'min' for an instance of Range""
+");
+        }
+
+        /// <summary>
         /// A pattern in parentheses is the pattern it groups - an alternation, an array or hash pattern, a value - wherever
         /// patterns go (CRuby's TestSyntax#test_syntax_sample parses sample/prism/find_calls.rb, which groups an alternation).
         /// </summary>

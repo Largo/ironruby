@@ -13760,7 +13760,11 @@ class Range
   # What CRuby's range_min and range_max reach with rb_call_super: the next #min (#max) after Range's
   # own, which an undef in Enumerable hides; none is "super: no superclass method".
   def __range_super__(name, &block)
-    method = ::Range.instance_method(name).super_method
+    # Range's own method, not what a module prepended to Range put before it: that one's super is Range's
+    # again, and a prepended `def min(&b) = super` came back here for ever.
+    method = ::Range.instance_method(name)
+    method = method.super_method until method.nil? || method.owner.equal?(::Range)
+    method = method.super_method if method
     unless method
       ::Kernel.raise ::NoMethodError.new("super: no superclass method '#{name}' for an instance of #{self.class}", name, receiver: self)
     end

@@ -673,6 +673,57 @@ end
         }
 
         /// <summary>
+        /// A limit near the top of a long caps nothing and does not overflow: `limit + 2` wrapped, and a three-frame
+        /// error printed no "from" line and "... 3 levels..." (CRuby prints them all).
+        /// </summary>
+        public void HostingBacktraceLimitOption2() {
+            foreach (long limit in new[] { Int64.MaxValue, Int64.MaxValue - 1, 1L }) {
+                var engine = Ruby.CreateEngine(setup => { setup.Options["BacktraceLimit"] = limit; });
+                try {
+                    engine.Execute("def bl_a = raise('x')\ndef bl_b = bl_a\ndef bl_c = bl_b\ndef bl_d = bl_c\nbl_d");
+                    Assert(false);
+                } catch (Exception e) {
+                    string report = engine.GetService<ExceptionOperations>().FormatException(e).Replace("\r\n", "\n");
+                    if (limit == 1) {
+                        Assert(report.Contains("'Object#bl_b'") && !report.Contains("'Object#bl_c'") && report.Contains(" levels..."));
+                    } else {
+                        Assert(report.Contains("'Object#bl_b'") && report.Contains("'Object#bl_d'") && !report.Contains("levels..."));
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// A switch RUBYOPT may not hold is refused behind -W's level and -K's letter too, as MRI's proc_options checks
+        /// each letter of a cluster: RUBYOPT=-W0c is "invalid switch in RUBYOPT: -c", not a syntax check, and
+        /// -W0eCODE adds no program.
+        /// </summary>
+        public void HostingRubyOptClusters1() {
+            string rubyopt = Environment.GetEnvironmentVariable("RUBYOPT");
+            try {
+                foreach (var pair in new[] {
+                    new[] { "-W0c", "-c" }, new[] { "-W0eputs(1)", "-e" }, new[] { "-Kuc", "-c" }, new[] { "-Wc", "-c" },
+                    new[] { "-wW1x", "-x" },
+                }) {
+                    Environment.SetEnvironmentVariable("RUBYOPT", pair[0]);
+                    string message = null;
+                    try {
+                        ParseRubyOptions("-e", "1");
+                    } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                        message = e.Message;
+                    }
+                    Assert(message == "ir: invalid switch in RUBYOPT: " + pair[1] + " (RuntimeError)");
+                }
+                foreach (string ok in new[] { "-W0w", "-W:no-deprecated", "-Kuw", "-W1d", "-W", "-Ku" }) {
+                    Environment.SetEnvironmentVariable("RUBYOPT", ok);
+                    Assert(!ParseRubyOptions("-e", "1").Options.ContainsKey("CheckSyntaxOnly"));
+                }
+            } finally {
+                Environment.SetEnvironmentVariable("RUBYOPT", rubyopt);
+            }
+        }
+
+        /// <summary>
         /// MRI changes directory as it reads each -C, so a second -C is relative to the first (CRuby's
         /// TestRubyOptions#test_chdir); an absolute one replaces it.
         /// </summary>

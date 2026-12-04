@@ -5546,7 +5546,8 @@ namespace IronRuby.Runtime {
                 // when that is at least two, as MRI's print_backtrace does; -1 means no cap.
                 long limit = RubyOptions.BacktraceLimit;
                 int count = backtrace.Count;
-                if (limit >= 0 && count > limit + 2) {
+                // (written so that a limit near Int64.MaxValue, which MRI accepts, does not overflow)
+                if (limit >= 0 && limit < (long)count - 2) {
                     count = (int)limit + 1;
                 }
                 for (int i = 1; i < count; i++) {

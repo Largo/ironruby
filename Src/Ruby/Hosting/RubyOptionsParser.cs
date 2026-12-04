@@ -315,10 +315,30 @@ namespace IronRuby.Hosting {
                         break;
 
                     case 'W':
+                    case 'K': {
+                        // -W takes a level (or a :category, which is the whole word) and -K a letter; what follows
+                        // is more switches (ParseArgument's clusters), and those are checked here as any other
+                        // is: RUBYOPT=-W0c is "invalid switch in RUBYOPT: -c", not a syntax check
+                        int end;
+                        if (c == 'K') {
+                            end = 3;
+                        } else if (arg.Length > 2 && arg[2] == ':') {
+                            end = arg.Length;
+                        } else {
+                            end = (arg.Length > 2 && arg[2] >= '0' && arg[2] <= '2') ? 3 : 2;
+                        }
+                        if (arg.Length <= end) {
+                            ParseArgument(arg);
+                            return;
+                        }
+                        ParseArgument(arg.Substring(0, end));
+                        arg = "-" + arg.Substring(end);
+                        break;
+                    }
+
                     case 'I':
                     case 'r':
                     case 'E':
-                    case 'K':
                         ParseArgument(arg);
                         return;
 

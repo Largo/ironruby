@@ -446,10 +446,15 @@ namespace IronRuby.Builtins {
             var registry = GetRegistry(context);
             // only before the first Ractor, as MRI warns while ruby_single_main_ractor is set, which the
             // first Ractor.new clears for good (cancel_single_ractor_mode): not each time the others have ended
-            if (Volatile.Read(ref registry.Activated) == 0) {
-                context.ReportCategoryWarning("experimental", "Ractor API is experimental and may change in future versions of Ruby.");
-            }
-            if (Interlocked.Exchange(ref registry.Activated, 1) == 0) {
+            // One thread wins the exchange and warns: two threads making the first Ractors together warned twice.
+            // A Warning.warn that raises leaves the mode as it was, as MRI's does (it warns before it cancels).
+            if (Interlocked.CompareExchange(ref registry.Activated, 1, 0) == 0) {
+                try {
+                    context.ReportCategoryWarning("experimental", "Ractor API is experimental and may change in future versions of Ruby.");
+                } catch {
+                    Volatile.Write(ref registry.Activated, 0);
+                    throw;
+                }
                 var activate = activateStorage.GetCallSite("_activated", RubyCallSignature.WithImplicitSelf(0));
                 activate.Target(activate, self);
             }
