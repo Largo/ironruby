@@ -69,6 +69,14 @@ two: the generic body both back ends already run.
   generic body's entry (`TracePoint.OnMethodCall` reads the interpreted frame's `ResumeState`). Rows: `Util/resume-matrix.rb`
   section 9.
 
+- **Calls on other receivers and constructions anywhere** (`JitCompiler.Calls.cs`, `Util/direct-call-matrix.rb`): `o.m(a)`, o a
+  local or an instance variable, binds m's typed body on the class the profile saw o hold (`JitStub.BindCallee`), behind a check of
+  o's exact class that deopts at the statement; public methods only, no refinements where the caller was written. `C.new(a)` is
+  taken in any statement as a call that may run Ruby code, and so is `@x = m(...)` and `return m(...)`: the store after the call
+  is made without a deopt (`JitRuntime.SetIVarAfterCall`). Neither is taken in the middle of an expression (`C.new(x).y`,
+  `o.m(x) + 1` where m may run Ruby code): there is no resume point inside a statement. `IR_JIT_RECEIVER_CALLS=0` and
+  `IR_JIT_NEW_ANYWHERE=0` turn them off.
+
 Measured (Towers, per disk move, thread counters, `Util/perf/awfy-instr.rb`, against master at 2371c46e): 2,669
 instructions and 39.0 near calls on master, 1,082 and 16.4 with the switch on, the chain `push_disk`/`pop_disk_from`/`move_top_disk`/`move_disks` specialized. `Util/resume-matrix.rb`
 is the differential matrix; IronRuby.Tests `Resume_*` (the jump) and `ResumeInterp_*` (both halves).
