@@ -37,6 +37,18 @@ two: the generic body both back ends already run.
   `JitResumeResult` on to its own entry and callers (`JitCode.PassesResumeResult`).
   `GuardInt`, `GuardLong`, `GuardDouble`, `SpeculateLong` and `SpeculateDouble` branch to the handler instead of throwing.
 
+- **Callers of a body that resumed** (`JitCompiler.RubyCall`, `CallReturnCheck`): a body that resumes runs Ruby code
+  before it returns, which may redefine a method, reassign a constant or enable a TracePoint; so may a body that calls one,
+  and a self-call of a body that resumes (`JitCode.RunsRuby`). A typed caller takes such a call only where it ends a statement of
+  a resume list (the statement itself, or the value of `x = call`) or is the caller's value. Every statement after it, and the
+  head of a loop whose body makes one, starts by comparing the safe-point word with the epoch the body was compiled at and
+  testing `TracePoint.ActiveEvents`; when either moved and what the body was built on changed (`CallReturnStale`: the method
+  version, a folded constant, tracing), the body resumes there in the interpreter. A body that does not resume takes such a
+  call only as its value, and is tried again in resume mode otherwise. The call may also be an argument of a direct call that
+  ends the statement, followed only by locals and literals (Towers' `push_disk(pop_disk_from(f), t)`): when the argument's
+  call moved the world, the outer call is made through its site (`JitSelfCallSite`) on the evaluated arguments, since the
+  body it bound may no longer be the method's. Rows: `Util/resume-matrix.rb` section 7.
+
 Measured (Towers, per disk move, thread counters, `Util/perf/awfy-instr.rb`, against master at 2371c46e): 2,669
 instructions and 39.0 near calls on master, 1,082 and 16.4 with the switch on, the chain `push_disk`/`pop_disk_from`/`move_top_disk`/`move_disks` specialized. `Util/resume-matrix.rb`
 is the differential matrix; IronRuby.Tests `Resume_*` (the jump) and `ResumeInterp_*` (both halves).

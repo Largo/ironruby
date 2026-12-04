@@ -435,3 +435,67 @@ namespace IronRuby.Runtime.Jit {
         internal object Specialization;
     }
 }
+
+namespace IronRuby.Runtime.Jit {
+    using IronRuby.Runtime.Calls;
+
+    /// <summary>
+    /// The call `m(a, ...)' (self implicit) as the generic body makes it, for a typed body's direct call of m made after an
+    /// argument's call that may have run Ruby code changed what the body was compiled under (JitCompiler.EmitDirectCall): the
+    /// body it bound may not be m's any more. Through a site with a light scope and the declaring scope, as a light frame calls;
+    /// when that asks for the scope, through the full site with the declaring scope (the typed body has no scope of its own,
+    /// and resumes in the interpreter at its next statement).
+    /// </summary>
+    public sealed class JitSelfCallSite {
+        private readonly CallSite _light, _full;
+        private readonly int _argc;
+
+        internal JitSelfCallSite(RubyContext/*!*/ context, string/*!*/ name, int argc) {
+            _argc = argc;
+            var flags = RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf;
+            var full = RubyCallAction.Make(context, name, new RubyCallSignature(argc, flags));
+            var light = RubyCallAction.Make(context, name, new RubyCallSignature(argc, flags | RubyCallFlags.HasLightScope));
+            switch (argc) {
+                case 0:
+                    _light = CallSite<Func<CallSite, RubyScope, object, object>>.Create(light);
+                    _full = CallSite<Func<CallSite, RubyScope, object, object>>.Create(full);
+                    break;
+                case 1:
+                    _light = CallSite<Func<CallSite, RubyScope, object, object, object>>.Create(light);
+                    _full = CallSite<Func<CallSite, RubyScope, object, object, object>>.Create(full);
+                    break;
+                case 2:
+                    _light = CallSite<Func<CallSite, RubyScope, object, object, object, object>>.Create(light);
+                    _full = CallSite<Func<CallSite, RubyScope, object, object, object, object>>.Create(full);
+                    break;
+                case 3:
+                    _light = CallSite<Func<CallSite, RubyScope, object, object, object, object, object>>.Create(light);
+                    _full = CallSite<Func<CallSite, RubyScope, object, object, object, object, object>>.Create(full);
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(argc));
+            }
+        }
+
+        internal const int MaxArity = 3;
+
+        private object Call(CallSite/*!*/ site, RubyScope/*!*/ scope, object self, object[]/*!*/ args) {
+            switch (_argc) {
+                case 0: { var s = (CallSite<Func<CallSite, RubyScope, object, object>>)site; return s.Target(s, scope, self); }
+                case 1: { var s = (CallSite<Func<CallSite, RubyScope, object, object, object>>)site; return s.Target(s, scope, self, args[0]); }
+                case 2: { var s = (CallSite<Func<CallSite, RubyScope, object, object, object, object>>)site; return s.Target(s, scope, self, args[0], args[1]); }
+                default: { var s = (CallSite<Func<CallSite, RubyScope, object, object, object, object, object>>)site; return s.Target(s, scope, self, args[0], args[1], args[2]); }
+            }
+        }
+
+        /// <summary>The call, on the arguments the typed body has evaluated (boxed).</summary>
+        public static object Invoke(JitSelfCallSite/*!*/ site, RubyScope/*!*/ scope, object self, object[]/*!*/ args) {
+            RubyOps.RequireSufficientStack();
+            object result = site.Call(site._light, scope, self, args);
+            if (result == RubyOps.LightScopeRequired) {
+                result = site.Call(site._full, scope, self, args);
+            }
+            return result;
+        }
+    }
+}

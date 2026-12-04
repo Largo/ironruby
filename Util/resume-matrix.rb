@@ -604,6 +604,166 @@ rrl = RmRescueLocal.new
 WARM.times { |q| rrl.m(1, q.odd?) }
 p [:rescue_local, rrl.m(0, true)]
 
+# ---------------------------------------------------------------- 7. callers of a body that resumed
+
+# A typed caller that called a body directly goes on after the call. If the callee resumed in the interpreter and its
+# generic run changed something the caller was compiled under - a method it inlined or bound, a constant it folded, a
+# TracePoint - the caller must see the change from its next statement on, as CRuby does (RubyCall, CallReturnCheck).
+# Each callee resumes at its statement 1 on a peer of another class, whose writer makes the change.
+
+class RsAcc; attr_accessor :v; end
+
+class RsHook
+  attr_reader :v
+  def initialize(&b); @b = b; end
+  def v=(x); @v = x; @b.call; end
+end
+
+RS_K = 1
+
+class RsCaller
+  def initialize; @peer = RsAcc.new; @box = RsAcc.new; @box.v = 1; @x = 3; @k = 0; end
+  attr_accessor :peer
+
+  # resumes: an attribute write to another object, then an operation that can deopt
+  def bump(d)
+    @peer.v = d
+    @x * d
+  end
+
+  # the same, an Obj body (its value is used anywhere)
+  def bumpo(d)
+    @peer.v = d
+    @x * d
+    @box
+  end
+
+  def two; 2; end
+  def other(d); d * 3; end
+  # resumes too (so that a deopt of its own never reaches its caller)
+  def put(a, b)
+    a.v = b
+    @x * b
+  end
+
+  def then_inline(d)
+    bump(d)
+    two + d
+  end
+
+  def then_call(d)
+    bump(d)
+    other(d)
+  end
+
+  def then_const(d)
+    bump(d)
+    RS_K + d
+  end
+
+  def then_assign(d)
+    r = bumpo(d)
+    r.v + two
+  end
+
+  def obj_two(d)
+    bumpo(d)
+    two + d
+  end
+
+  def in_loop(d)
+    s = 0
+    i = 0
+    while i < 3
+      s += two
+      bump(d)
+      i += 1
+    end
+    s
+  end
+
+  def in_branch(d)
+    if d > 0
+      bump(d)
+    else
+      @k += 1
+    end
+    two + d
+  end
+
+  def mid(d)
+    bump(d)
+    @k += 1
+  end
+
+  def transitive(d)
+    mid(d)
+    two + d
+  end
+
+  # the Towers shape: the callee's value an argument of the next direct call, which ends the statement
+  def nested(d)
+    put(bumpo(d), d)
+    @box.v
+  end
+
+  # a value the statement goes on to use: not a call the body may make (it is declined), still right
+  def used(d)
+    bumpo(d) && two + d
+  end
+
+  def rec(n)
+    @peer.v = n
+    rec(n - 1) if n > 0
+    two + n
+  end
+end
+
+def rs_run(name, &hook)
+  o = RsCaller.new
+  WARM.times { o.send(name, 4) }
+  o.peer = RsHook.new(&hook)
+  r1 = o.send(name, 5)
+  r2 = o.send(name, 6)
+  o.peer = RsAcc.new
+  [name, r1, r2, o.send(name, 7)]
+end
+
+$rs = 10
+# (a def, not define_method: a body defined with a block is no typed body to inline or bind)
+next_two = -> { $rs += 10; RsCaller.class_eval("def two; #{$rs}; end") }
+p rs_run(:then_inline, &next_two)
+p rs_run(:then_call) { RsCaller.class_eval { def other(d); d * 7; end } }
+p rs_run(:then_const) { Object.send(:remove_const, :RS_K); Object.const_set(:RS_K, 100) }
+p rs_run(:then_assign, &next_two)
+p rs_run(:obj_two, &next_two)
+p rs_run(:in_loop, &next_two)
+p rs_run(:in_branch, &next_two)
+p rs_run(:transitive, &next_two)
+p rs_run(:nested) { RsCaller.class_eval { def put(a, b); a.v = -b; end } }
+p rs_run(:used, &next_two)
+p rs_run(:rec, &next_two)
+# a hook that changes nothing the callers were compiled under: they go on as compiled
+p rs_run(:then_inline) { $rs_nothing = true }
+p rs_run(:nested) { RsCaller.instance_variable_set(:@rs_marker, 1) }
+
+# a TracePoint enabled by the callee's generic run: the caller's next line fires :line
+class RsTraced < RsCaller
+  def traced(d)
+    bump(d)
+    x = d + 1
+    x
+  end
+end
+rt = RsTraced.new
+WARM.times { rt.traced(4) }
+rs_lines = []
+rs_tp = nil
+rt.peer = RsHook.new { rs_tp = TracePoint.new(:line) { |t| rs_lines << t.lineno - __LINE__ if t.path == __FILE__ }; rs_tp.enable }
+p [:traced, rt.traced(5)]
+rs_tp.disable
+p [:traced_lines, rs_lines.first(3)]
+
 # ---------------------------------------------------------------- 6. last: Array#[]= redefined for good
 
 # a method redefined between the effect and the store, by the disk's own writer
@@ -652,5 +812,19 @@ end
 i, s = rcond.run(2_000_000_000)
 redefiner.join
 p [:while_condition, s == rcond.count, i - s]
+
+# a caller of a body that resumed, after Integer#+ was redefined for good by the callee's generic run (the last row: it
+# slows every Integer#+ after it)
+class RsPlus < RsCaller
+  def then_plus(d)
+    bump(d)
+    d + 1
+  end
+end
+rsp = RsPlus.new
+WARM.times { rsp.then_plus(4) }
+rsp.peer = RsHook.new { Integer.prepend(Module.new { def +(o) = $rs_plus ? :hooked : super }) unless $rs_plus; $rs_plus = true }
+p [:then_plus, rsp.then_plus(5), rsp.then_plus(6)]
+$rs_plus = false
 
 p :done

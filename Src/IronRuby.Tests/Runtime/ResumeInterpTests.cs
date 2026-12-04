@@ -347,6 +347,69 @@ p f.guarded(3), f.guarded(1)
         }
 
         /// <summary>
+        /// A typed caller of a body that resumed: the callee's generic run redefines a method the caller inlined (then_inline)
+        /// or the one whose typed body it calls next with the callee's value (nested, the Towers shape), and the caller sees the
+        /// new definition at once, as in CRuby (JitCompiler.RubyCall): it resumes at its next statement, and makes the call
+        /// that ends the statement through its site.
+        /// </summary>
+        public void ResumeInterp_StaleCaller1() {
+            if (!ResumesHere()) { return; }
+            int resumes = JitResumeInterp.Resumes;
+            WithResumeInterp(() => TestOutput(@"
+class RIs; attr_accessor :v; end
+class RIt
+  attr_reader :v
+  def initialize(&b); @b = b; end
+  def v=(x); @v = x; @b.call; end
+end
+class RIu
+  def initialize; @peer = RIs.new; @box = RIs.new; @x = 3; end
+  attr_accessor :peer, :box
+
+  def bump(d)
+    @peer.v = d
+    @y = @x * d
+    @box
+  end
+
+  def two; 2; end
+
+  def put(a, b)
+    a.v = b
+    @x * b
+  end
+
+  def then_inline(d)
+    bump(d)
+    two + d
+  end
+
+  def nested(d)
+    put(bump(d), d)
+    @box.v
+  end
+end
+u = RIu.new
+p 0, 2.5
+20000.times { |i| u.then_inline(i); u.nested(i) }
+u.peer = RIt.new { RIu.send(:remove_method, :two); RIu.class_eval { def two; 20; end } }
+p u.then_inline(5)
+# the redefinition took every typed body down: warm nested up again
+u.peer = RIs.new
+20000.times { |i| u.nested(i) }
+u.peer = RIt.new { RIu.send(:remove_method, :put); RIu.class_eval { def put(a, b); a.v = -b; end } }
+p u.nested(6)
+", @"
+0
+2.5
+25
+-6
+"));
+            // bump twice, then_inline and nested at their second statements
+            Assert(JitResumeInterp.Resumes - resumes >= 4, "resumed " + (JitResumeInterp.Resumes - resumes) + " times");
+        }
+
+        /// <summary>
         /// A body that resumes on every call, called only directly by another typed body: its resumes count as its deopts, it
         /// retires, and its caller profiles again (JitStub.CallersLeave) rather than call a body its stub has given up on.
         /// Without that every one of the calls below resumed.
