@@ -491,6 +491,8 @@ namespace IronRuby.Runtime.Jit {
         }
 
         /// <summary>The call, on the arguments the typed body has evaluated (boxed).</summary>
+        // (not inlined: the frame above a typed body tells a backtrace the line of its call, JitFrames)
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Invoke(JitSelfCallSite/*!*/ site, RubyScope/*!*/ scope, object self, object[]/*!*/ args) {
             RubyOps.RequireSufficientStack();
             object result = site.Call(site._light, scope, self, args);

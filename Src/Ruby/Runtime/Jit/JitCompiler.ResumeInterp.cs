@@ -495,7 +495,7 @@ namespace IronRuby.Runtime.Jit {
             if (code.InterpResumes && callee.Spec != null) {
                 invoke = Ast.Block(invoke.Type, JitStub.CountEntry(callee.Spec), invoke);
             }
-            MSA.Expression generic = Ast.Call(typeof(JitSelfCallSite).GetMethod("Invoke"), Ast.Constant(new JitSelfCallSite(_context, node.MethodName, argc)),
+            MSA.Expression generic = HelperCall(node, typeof(JitSelfCallSite).GetMethod("Invoke"), Ast.Constant(new JitSelfCallSite(_context, node.MethodName, argc)),
                 Ast.Constant(_constantScope, typeof(RubyScope)), _self, Ast.NewArrayInit(typeof(object), boxed));
             if (invoke.Type != typeof(object)) {
                 generic = Ast.Block(invoke.Type, generic, Ast.Default(invoke.Type));

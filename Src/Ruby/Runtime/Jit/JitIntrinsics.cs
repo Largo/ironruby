@@ -1474,24 +1474,29 @@ namespace IronRuby.Runtime.Jit {
             return new RubyArray().AddMultiple(n, value);
         }
 
+        // (not inlined: the frame above a typed body tells a backtrace the line of its call, JitFrames)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static object Construct0(ConstructionSite/*!*/ site, object cls) {
             if (site.IsDirect) { return site.Construction.Construct0(); }
             var s = (CallSite<Func<CallSite, object, object>>)site.Fallback;
             return s.Target(s, cls);
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static object Construct1(ConstructionSite/*!*/ site, object cls, object a0) {
             if (site.IsDirect) { return site.Construction.Construct1(a0); }
             var s = (CallSite<Func<CallSite, object, object, object>>)site.Fallback;
             return s.Target(s, cls, a0);
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static object Construct2(ConstructionSite/*!*/ site, object cls, object a0, object a1) {
             if (site.IsDirect) { return site.Construction.Construct2(a0, a1); }
             var s = (CallSite<Func<CallSite, object, object, object, object>>)site.Fallback;
             return s.Target(s, cls, a0, a1);
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static object Construct3(ConstructionSite/*!*/ site, object cls, object a0, object a1, object a2) {
             if (site.IsDirect) { return site.Construction.Construct3(a0, a1, a2); }
             var s = (CallSite<Func<CallSite, object, object, object, object, object>>)site.Fallback;

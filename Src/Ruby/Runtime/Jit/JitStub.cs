@@ -323,6 +323,8 @@ namespace IronRuby.Runtime.Jit {
             // -X:JITCalls: the body as a delegate, for a caller to call (BindCallee). Made when the method
             // calls itself, or when the first caller asks.
             internal Delegate Typed;
+            // Copies of Typed, for the callers that call it from more than one line (TypedCopy).
+            internal List<Delegate> TypedCopies;
 
             // IR_JIT_RESUME_INTERP: the specializations of the callers that call this one's body directly, when it resumes
             // its own deopts (JitCode.InterpResumes): such a deopt never reaches their entries, so this one's retirement is
@@ -1059,9 +1061,12 @@ namespace IronRuby.Runtime.Jit {
                 }
             }
             spec.Entry = CompileEntry(BuildEntry(code, callee, version, needsClassGuard ? _receiverClass : null, spec));
+            // a body made part of its entry has its frame there (JitFrames)
+            if (typed == null) { JitFrames.Register(spec.Entry, code); }
             if (_keywords != null && !needsClassGuard && _positional <= JitKeywordCall.MaxPositional &&
                 _keywords.Count <= JitKeywordCall.MaxKeywords && !_keywords.HasRest) {
                 spec.Direct = BuildDirectEntry(code, callee, version, spec).Compile();
+                if (typed == null) { JitFrames.Register(spec.Direct, code); }
             }
 
             lock (_sync) {
@@ -1189,8 +1194,38 @@ namespace IronRuby.Runtime.Jit {
             var emitter = JitMethodEmitter.For(_context);
             Delegate typed = (emitter != null) ? emitter.EmitTyped(code) : null;
             if (typed == null) { typed = code.Lambda.Compile(); }
+            JitFrames.Register(typed, code);
+            // the self-calls on lines past the first call copies of the body, so that a backtrace can tell them apart (JitFrames)
+            if (code.ExtraSelfCells != null) {
+                foreach (var cell in code.ExtraSelfCells) {
+                    if (cell.Value == null) { cell.Value = CompileCopy(code); }
+                }
+            }
             code.SelfCell.Value = typed;
             return typed;
+        }
+
+        private static Delegate/*!*/ CompileCopy(JitCode/*!*/ code) {
+            var copy = code.Lambda.Compile();
+            JitFrames.Register(copy, code);
+            return copy;
+        }
+
+        /// <summary>The name of a trampoline a typed body calls a helper through (JitCompiler.HelperCall); no backtrace shows it.</summary>
+        internal const string LineTrampolinePrefix = "jitline$";
+
+        /// <summary>
+        /// The <paramref name="index"/>-th copy of the typed body of <paramref name="spec"/>: what a caller that calls it directly
+        /// from several lines calls from the lines past its first (JitCompiler.CalleeFor). The same code as spec.Typed.
+        /// </summary>
+        internal Delegate/*!*/ TypedCopy(Specialization/*!*/ spec, int index) {
+            lock (spec) {
+                if (spec.TypedCopies == null) { spec.TypedCopies = new List<Delegate>(); }
+                while (spec.TypedCopies.Count <= index) {
+                    spec.TypedCopies.Add(CompileCopy(spec.Code));
+                }
+                return spec.TypedCopies[index];
+            }
         }
 
         private Delegate/*!*/ CompileEntry(MSA.LambdaExpression/*!*/ entry) {
@@ -1330,6 +1365,11 @@ namespace IronRuby.Runtime.Jit {
             spec.ConstantVersion = constantVersion;
             FoldedBy(spec, codes);
             spec.Entry = CompileEntry(BuildPerCountEntry(codes, callees, version, pinned ? _receiverClass : null, spec));
+            var inEntry = new JitCode[codes.Length];
+            for (int k = 0; k < codes.Length; k++) {
+                if (callees[k] is MSA.LambdaExpression) { inEntry[k] = codes[k]; }
+            }
+            JitFrames.Register(spec.Entry, inEntry);
 
             lock (_sync) {
                 // as in TrySpecialize

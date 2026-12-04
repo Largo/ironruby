@@ -577,7 +577,7 @@ namespace IronRuby.Runtime.Jit {
             _effectNotOnSelf = true;
             _construction = true;
             type = JT.Obj;
-            return Ast.Call(JitRuntime.M("Construct" + argc), callArgs);
+            return HelperCall(node, JitRuntime.M("Construct" + argc), callArgs.ToArray());
         }
 
         // ---- Array.new(n, v) ----------------------------------------------------------------

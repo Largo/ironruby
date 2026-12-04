@@ -56,6 +56,11 @@ namespace IronRuby.Runtime.Jit {
         internal JitStub.Specialization[] BoundCallees;
         internal MSA.LambdaExpression/*!*/ Lambda;
         internal StrongBox<Delegate>/*!*/ SelfCell;
+        // The cells the self-calls on lines past the first go through, each holding a copy of the body; null if there are
+        // none (JitCompiler.SelfCellFor).
+        internal StrongBox<Delegate>[] ExtraSelfCells;
+        // The calls that may run Ruby code and their lines, for the body's frame in a backtrace (JitFrames); null if none.
+        internal JitLinePoint[] LinePoints;
         internal JT ReturnType;
         internal JT[]/*!*/ ParameterTypes;
         internal bool CanDeopt;
@@ -939,6 +944,8 @@ namespace IronRuby.Runtime.Jit {
                 return new JitCode {
                     Lambda = Ast.Lambda((c._fallbackSites > 0) ? typeof(Func<object, Proc, object>) : c._selfDelegateType, body, "jit$" + ast.Name, parameters),
                     SelfCell = c._selfCell,
+                    ExtraSelfCells = c.ExtraSelfCellsArray(),
+                    LinePoints = c.LinePointsArray(),
                     ReturnType = actual,
                     ParameterTypes = c._resolvedTypes,
                     // (a body with fallbacks counts its entries for OnDeopt, which they are counted by)
@@ -3308,7 +3315,7 @@ namespace IronRuby.Runtime.Jit {
                 type = _selfReturn;
                 _selfCall = true;
                 var selfCall = Ast.Invoke(
-                    Ast.Convert(Ast.Field(Ast.Constant(_selfCell), "Value"), _selfDelegateType),
+                    Ast.Convert(Ast.Field(Ast.Constant(SelfCellFor(node)), "Value"), _selfDelegateType),
                     callArgs
                 );
                 _selfCalls.Add(selfCall);
@@ -3699,6 +3706,8 @@ namespace IronRuby.Runtime.Jit {
             }
             var code = callee.Code;
             if (code.ReturnType == JT.None || code.ReturnType == JT.Never) { throw Bail("call of a body without a value: " + node.MethodName); }
+            // a callee that may run Ruby code is one this body's frame may be in a backtrace under
+            if (code.RunsRuby) { callee = CalleeFor(node, callee); }
 
             var callArgs = new MSA.Expression[argc + 1];
             callArgs[0] = _self;

@@ -854,6 +854,221 @@ rescue => e
   p [:resumed_raise, e.message, e.backtrace.count { |l| l.include?("'RbtCallee#bump'") }, e.backtrace_locations[1].label]
 end
 
+# ---------------------------------------------------------------- 9. backtraces through typed callers
+
+# A typed body has no Ruby frame of its own: its frame is a CLR frame, of the body or of the entry it was made part of,
+# and the backtrace walk reports it with the line of the call it is in (JitFrames.cs). Each row takes a backtrace -
+# an exception's, `caller', `caller_locations' - from Ruby code a call of typed bodies reached after one resumed, and
+# every frame must be there with CRuby's line: one to four typed callers, a recursion that calls itself and a callee
+# from two lines each, a block between the frames, the fallback of a direct call through its site, a construction.
+
+def bt_line(l) = l.sub(/^.*\//, '')
+
+class BtAcc; attr_accessor :v; end
+
+# a writer that reports what it sees for the values it is told to, and is plain otherwise
+class BtProbe
+  attr_reader :v
+  def initialize(mode); @mode = mode; end
+  def v=(x)
+    @v = x
+    return if x < 100
+    case @mode
+    when :raise then raise ArgumentError, "probe #{x}"
+    when :caller then $bt_seen = caller(0, 7).map { |l| bt_line(l) }
+    when :locations then $bt_seen = caller_locations(0, 7).map { |l| [l.label, l.lineno, File.basename(l.path)] }
+    end
+  end
+end
+
+class BtChain
+  def initialize; @peer = BtAcc.new; @x = 3; @n = 0; end
+  attr_accessor :peer
+
+  # resumes at its statement 1 on a peer of another class
+  def bump(d)
+    @peer.v = d
+    @x * d
+  end
+
+  def c1(d)
+    @n += 1
+    bump(d)
+    @n += 1
+  end
+
+  def c2(d)
+    r = 0
+    r = c1(d)
+    r + 1
+  end
+
+  def c3(d)
+    r = 0
+    r = c2(d)
+    r + 1
+  end
+
+  def c4(d)
+    r = 0
+    r = c3(d)
+    r + 1
+  end
+
+  # the same callee from two lines: the frame says which
+  def twice(d)
+    @n += 1
+    bump(d)
+    @n += 1
+    bump(d + 1)
+    @n
+  end
+
+  def twice_caller(d)
+    r = 0
+    r = twice(d)
+    r + 1
+  end
+
+  # a recursion that calls itself from two lines and a callee from two (Towers' move_disks)
+  def rec(depth, d)
+    if depth == 0
+      bump(d)
+    else
+      rec(depth - 1, d)
+      bump(d - 1)
+      rec(depth - 1, d - 2)
+    end
+    @n += 1
+  end
+end
+
+btc = BtChain.new
+WARM.times { |q| btc.c4(q % 50); btc.twice_caller(q % 50); btc.rec(3, q % 50) }
+
+def bt_row(name, chain, mode)
+  chain.peer = BtProbe.new(mode)
+  $bt_seen = nil
+  begin
+    yield
+  rescue ArgumentError => e
+    $bt_seen = [e.message, e.backtrace.first(9).map { |l| bt_line(l) }, e.backtrace_locations.first(9).map(&:label)]
+  end
+  p [name, mode, $bt_seen]
+ensure
+  chain.peer = BtAcc.new
+end
+
+%i[raise caller locations].each do |mode|
+  bt_row(:depth1, btc, mode) { btc.c1(100) }
+  bt_row(:depth2, btc, mode) { btc.c2(100) }
+  bt_row(:depth3, btc, mode) { btc.c3(100) }
+  bt_row(:depth4, btc, mode) { btc.c4(100) }
+  bt_row(:twice_first, btc, mode) { btc.twice_caller(100) }
+  bt_row(:twice_second, btc, mode) { btc.twice_caller(99) }
+  bt_row(:rec_leaf, btc, mode) { btc.rec(2, 100) }
+  bt_row(:rec_middle, btc, mode) { btc.rec(2, 101) }
+  bt_row(:rec_second, btc, mode) { btc.rec(2, 102) }
+  bt_row(:block, btc, mode) { [1].each { btc.c2(100) } }
+  bt_row(:map_block, btc, mode) { [100].map { |d| btc.c3(d) } }
+end
+
+# the fallback of a direct call through its site, after its argument's callee resumed and redefined the method
+class BtFallback
+  def initialize; @peer = BtAcc.new; @box = BtAcc.new; @box.v = 1; @x = 3; end
+  attr_accessor :peer
+  def bumpo(d)
+    @peer.v = d
+    @x * d
+    @box
+  end
+  def put(a, b)
+    a.v = b
+    @x * b
+  end
+  def nested(d)
+    @x += 0
+    put(bumpo(d), d)
+    @box.v
+  end
+end
+btf = BtFallback.new
+WARM.times { btf.nested(4) }
+btf.peer = Class.new(BtAcc) {
+  def v=(x); BtFallback.class_eval { def put(a, b); $bt_seen = caller(0, 4).map { |l| bt_line(l) }; :put; end }; end
+}.new
+btf.nested(5)
+p [:fallback, $bt_seen]
+
+# a typed body that ends in a construction, whose initialize raises (as on master with the switch off), from two lines
+class BtThing
+  def initialize(d)
+    raise ArgumentError, "thing #{d}" if d >= 100
+    @d = d
+  end
+end
+class BtMaker
+  def initialize; @n = 0; end
+  def make(d)
+    @n += 1
+    BtThing.new(d)
+  end
+  def make2(d)
+    @n += 1
+    if d.odd?
+      BtThing.new(d)
+    else
+      BtThing.new(d + 2)
+    end
+  end
+end
+btm = BtMaker.new
+WARM.times { |q| btm.make(q % 50); btm.make2(q % 50) }
+[[:make, 100], [:make2, 101], [:make2, 100]].each do |m, d|
+  r = begin; btm.send(m, d); rescue ArgumentError => e; [e.message, e.backtrace.first(4).map { |l| bt_line(l) }]; end
+  p [:construction, m, r]
+end
+
+# TracePoint and set_trace_func while a caller resumes: a :call hook turned on by the resumed callee sees no :call of
+# the caller (it began before), and the caller's :return, :line and :c_call events are CRuby's
+class BtTrace
+  def initialize; @peer = BtAcc.new; @x = 3; end
+  attr_accessor :peer
+  def bump(d)
+    @peer.v = d
+    @x * d
+  end
+  def two; 2; end
+  def caller_m(d)
+    bump(d)
+    r = two + d
+    r.to_s
+    r
+  end
+  def caller_1(d); bump(d); two + d; end
+end
+class BtHook < BtAcc
+  def initialize(&b); @b = b; end
+  def v=(x); @v = x; @b.call; end
+end
+[:caller_m, :caller_1].product([[:call], [:return], [:line], [:c_call], [:call, :return, :line]]).each do |m, events|
+  o = BtTrace.new
+  WARM.times { o.send(m, 4) }
+  seen = []
+  tp = TracePoint.new(*events) { |t| seen << [t.event, t.method_id, t.lineno] if t.path == __FILE__ && t.method_id != :disable }
+  o.peer = BtHook.new { tp.enable }
+  r = o.send(m, 5)
+  tp.disable
+  p [:tracepoint, m, events, r, seen]
+end
+o = BtTrace.new
+WARM.times { o.caller_m(4) }
+seen = []
+o.peer = BtHook.new { set_trace_func(proc { |ev, file, line, id, _b, _c| seen << [ev, id, line] if file == __FILE__ && id != :set_trace_func }) }
+r = o.caller_m(5)
+set_trace_func(nil)
+p [:set_trace_func, r, seen]
+
 # ---------------------------------------------------------------- 6. last: Array#[]= redefined for good
 
 # a method redefined between the effect and the store, by the disk's own writer

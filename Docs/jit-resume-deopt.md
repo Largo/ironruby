@@ -49,6 +49,20 @@ two: the generic body both back ends already run.
   call moved the world, the outer call is made through its site (`JitSelfCallSite`) on the evaluated arguments, since the
   body it bound may no longer be the method's. Rows: `Util/resume-matrix.rb` section 7.
 
+- **Backtraces through typed callers** (`JitFrames.cs`, `JitCompiler.Lines.cs`): Ruby code that runs under a typed body
+  (a direct callee or a self-call that resumed, a construction's `initialize`, the site fallback above) sees the body's frame
+  in a backtrace, `caller` and `caller_locations`, at the line of the call, as CRuby does. The body's frame is a CLR frame,
+  of the typed delegate or of the entry it was made part of, and a DynamicMethod has no IL offsets to map to a line. So
+  each such call calls a method that no such call of the same body on another line calls: a second line calling the same
+  callee calls a copy of its typed delegate (`JitStub.TypedCopy`), a second self-call line goes through a cell of its own
+  holding a copy of the body (`JitCode.ExtraSelfCells`), a second construction or fallback line goes through a
+  trampoline (`jitline$`). The body records which method each line calls (`JitCode.LinePoints`), and the walk looks up
+  the frame above a typed frame when a backtrace is taken. An entry frame under anything else (its generic body, the
+  interpreter of its own resume) is left out as before. Nothing runs on the fast path: Towers, Bounce and Richards
+  execute the same instruction counts with it. The `:call` event of a call that resumes is not fired again by the
+  generic body's entry (`TracePoint.OnMethodCall` reads the interpreted frame's `ResumeState`). Rows: `Util/resume-matrix.rb`
+  section 9.
+
 Measured (Towers, per disk move, thread counters, `Util/perf/awfy-instr.rb`, against master at 2371c46e): 2,669
 instructions and 39.0 near calls on master, 1,082 and 16.4 with the switch on, the chain `push_disk`/`pop_disk_from`/`move_top_disk`/`move_disks` specialized. `Util/resume-matrix.rb`
 is the differential matrix; IronRuby.Tests `Resume_*` (the jump) and `ResumeInterp_*` (both halves).
