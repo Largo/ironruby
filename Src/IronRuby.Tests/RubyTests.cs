@@ -962,6 +962,7 @@ namespace IronRuby.Tests {
                 ClassSingletons1, 
                 DummySingletons1, 
                 DummySingletons2, 
+                Singletons_MegamorphicChurn1,
 
                 Refinements1,
                 Refinements2,

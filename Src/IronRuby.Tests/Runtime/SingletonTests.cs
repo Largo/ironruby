@@ -525,5 +525,26 @@ MetaModule                     S(MetaModule)
 ");
         }
         
+
+        /// <summary>
+        /// A call site that sees a new singleton class on every call goes megamorphic, and its table takes each class in place,
+        /// starting over past MaxEntries (MegamorphicSite.Insert): the objects called again, and the class's method redefined.
+        /// </summary>
+        public void Singletons_MegamorphicChurn1() {
+            TestOutput(@"
+require 'ruby4'
+class C
+  def x = 1
+end
+def call_x(o) = o.x
+objs = 600.times.map { |i| o = C.new; (def o.x = 2) if i.odd?; o }
+s = objs.sum { |o| call_x(o) }
+s2 = 3.times.sum { objs.sum { |o| call_x(o) } }
+C.class_eval { remove_method :x; def x = 10 }
+p [s, s2, objs.sum { |o| call_x(o) }]
+", @"
+[900, 2700, 3600]
+");
+        }
     }
 }
