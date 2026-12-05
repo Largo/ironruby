@@ -8984,6 +8984,50 @@ p 40.times.map { |i| [p1.call(i % 2, k: i % 3), c.kw(i % 2), p2.call([i % 2, 1])
         }
 
         /// <summary>
+        /// Kernel#public_send with one, two and three arguments goes to a site of as many (KernelOps.PublicSendMessage), as
+        /// send does: arguments, keywords, a block, method_missing, the visibility and arity errors, a bad name.
+        /// </summary>
+        public void Kernel_PublicSendArities1() {
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message[/\A[^\n]*/]}""
+class P
+  def one(a) = [:one, a]
+  def two(a, b) = [:two, a, b]
+  def three(a, b, c) = [:three, a, b, c]
+  def kw(a, k: 1) = [a, k]
+  def blk(a, b = 0) = [a, b, block_given? ? yield(a) : :none]
+  def method_missing(name, *args, **kw) = name == :mm ? [:mm, args, kw] : super
+  def respond_to_missing?(name, priv = false) = name == :mm || super
+  protected def prot(a) = a
+  private def priv(a) = a
+end
+o = P.new
+p o.public_send(:one, 1), o.public_send(:two, 1, 2), o.public_send(""three"", 1, 2, 3), o.public_send(:kw, 1, k: 2)
+p o.public_send(:blk, 1) { |x| x * 10 }, o.public_send(:blk, 1, 2, &:succ), o.public_send(:mm, 1, k: 2)
+p err { o.public_send(:priv, 1) }, err { o.public_send(:prot, 1) }, err { o.public_send(:one, 1, 2) }
+p err { o.public_send(:kw, 1, { k: 2 }) }, err { o.public_send(1, 2) }, err { o.public_send(:nope, 1, 2, 3) }
+s = 0
+300.times { |i| s += o.public_send(:one, i)[1] + o.public_send(:two, i, 1)[2] + o.public_send(:kw, i, k: 2)[1] }
+p s
+", @"
+[:one, 1]
+[:two, 1, 2]
+[:three, 1, 2, 3]
+[1, 2]
+[1, 0, 10]
+[1, 2, 2]
+[:mm, [1], {k: 2}]
+""NoMethodError: private method 'priv' called for an instance of P""
+""NoMethodError: protected method 'prot' called for an instance of P""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""TypeError: 1 is not a symbol nor a string""
+""NoMethodError: undefined method 'nope' for an instance of P""
+45750
+");
+        }
+
+        /// <summary>
         /// The method JIT takes a define_method body with keywords (lowered onto ?kw?, Parameters.BlockKeywords), as it takes a
         /// def's (JitKeywords): calls with and without keywords run the typed body, and every call its entry refuses - too few
         /// or too many positionals, keywords in a positional, a positional Hash, a missing or unknown keyword - runs the
