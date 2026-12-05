@@ -8984,6 +8984,55 @@ p 40.times.map { |i| [p1.call(i % 2, k: i % 3), c.kw(i % 2), p2.call([i % 2, 1])
         }
 
         /// <summary>
+        /// The method JIT takes a define_method body with keywords (lowered onto ?kw?, Parameters.BlockKeywords), as it takes a
+        /// def's (JitKeywords): calls with and without keywords run the typed body, and every call its entry refuses - too few
+        /// or too many positionals, keywords in a positional, a positional Hash, a missing or unknown keyword - runs the
+        /// generic body, which raises what MRI raises.
+        /// </summary>
+        public void Block_KeywordDispatcherJit1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message}""
+class C
+  def initialize = (@v = 10)
+  define_method(:kw) { |x, k: 2| x + k + @v }
+  define_method(:kwr) { |x, k:| x * k }
+  define_method(:kw0) { |k: 3, j: 4| k + j }
+  define_method(:kwo) { |x, **o| [x, o] }
+end
+c = C.new
+s = 0
+200.times { |i| s += c.kw(i) + c.kw(i, k: i) + c.kwr(i, k: 2) + c.kw0 + c.kw0(j: i) }
+p s, c.kwo(1, a: 2), c.kwo(3)
+p c.kw(1, k: 5), c.kw(2), c.kw0(k: 1, j: 1), c.kwr(3, k: 3)
+p err { c.kw }, err { c.kw(1, 2) }, err { c.kw(k: 1) }, err { c.kw(1, {k: 1}) }, err { c.kw(1, j: 1) }
+p err { c.kwr(1) }, err { c.kwr(1, k: 1, z: 2) }, err { c.kw0(1) }, err { c.kw0({k: 1}) }, err { c.kw(1, 2, k: 3) }
+p 40.times.map { |i| [c.kw(i % 2, k: i % 3), c.kw0(j: i % 2)] }.uniq.size
+", @"
+125800
+[1, {a: 2}]
+[3, {}]
+16
+14
+2
+9
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""ArgumentError: unknown keyword: :j""
+""ArgumentError: missing keyword: :k""
+""ArgumentError: unknown keyword: :z""
+""ArgumentError: wrong number of arguments (given 1, expected 0)""
+""ArgumentError: wrong number of arguments (given 1, expected 0)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+6
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 3, System.String.Format("methods specialized: {0} (expected 3)", specializedHere));
+        }
+
+        /// <summary>
         /// IR_EVAL_LOCAL_CACHE: eval'd code reads and writes the locals it knows by name through a site that remembers
         /// where the name resolved (LocalVariableSite) - one text on two bindings, locals an eval defined, local_variable_set
         /// after a read, a block of the text, a binding of a light frame, Binding#dup, a local another thread defined

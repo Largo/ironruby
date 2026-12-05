@@ -254,7 +254,10 @@ namespace IronRuby.Runtime.Calls {
                     var simple = args.GetSimpleArgumentExpressions();
                     var rhs = args.Signature.HasRhsArgument ? args.GetRhsArgumentExpression() : null;
                     int jitArity = jit.Ast.Parameters.Mandatory.Length + jit.Ast.Parameters.Optional.Length;
-                    if (simple.Count + (rhs != null ? 1 : 0) <= jitArity) {
+                    // (a block with keywords is not counted by the rule, above: a call short of its mandatory arguments goes to
+                    // the yield, which raises)
+                    int passed = simple.Count + (rhs != null ? 1 : 0);
+                    if (passed <= jitArity && passed >= jit.Ast.Parameters.Mandatory.Length) {
                         var jitArgs = new Ast[2 + jitArity];
                         jitArgs[0] = AstUtils.Box(args.TargetExpression);
                         jitArgs[1] = IronRuby.Compiler.Ast.AstFactory.NullOfProc;
@@ -264,8 +267,9 @@ namespace IronRuby.Runtime.Calls {
                             k++;
                         }
                         // the block declares no keywords: a hash passed as keywords is a positional argument it may keep (as
-                        // BlockDispatcher.Positional unmarks it)
-                        if (k > 0) {
+                        // BlockDispatcher.Positional unmarks it); one that declares them takes it in ?kw?, the last slot, as a
+                        // def does (BlockDispatcherKeywords, JitKeywords)
+                        if (k > 0 && !_lambda.Dispatcher.ChecksKeywords) {
                             jitArgs[1 + k] = Methods.ClearKeywordArguments.OpCall(jitArgs[1 + k]);
                         }
                         if (rhs != null) {
