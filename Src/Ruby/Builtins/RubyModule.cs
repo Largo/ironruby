@@ -1830,9 +1830,40 @@ namespace IronRuby.Builtins {
             _context.ClassVariablesChanged();
             if (_foldedConstantNames != null && (BringsFoldedConstantNoLock(_prepends) || BringsFoldedConstantNoLock(_mixins))) {
                 _context.ConstantReassigned();
-            } else {
+            } else if (!_ConstantFreeMixins || !HasConstantFreeMixinsNoLock()) {
                 _context.ConstantsChanged();
             }
+        }
+
+        // IR_MIXIN_CONSTANTS=0: every include, prepend and extend moves ConstantAccessVersion, as before.
+        private static readonly bool _ConstantFreeMixins = Environment.GetEnvironmentVariable("IR_MIXIN_CONSTANTS") != "0";
+
+        /// <summary>
+        /// True if no module included in or prepended to this one has a constant of its own: a constant lookup answers the
+        /// first module of its path whose own table has the name, so modules without any leave every answer as it was, and
+        /// the constant version - which every constant site's cache, `const_get`'s and the typed bodies' folds are keyed on
+        /// - need not move. `Object.new.extend(M)` of a module of methods moved it on every call, and every constant read
+        /// after it (the `M` of the next `extend(M)`) looked again under the class hierarchy lock; CRuby invalidates its
+        /// constant caches by name (since 3.2), and a module of methods names none. An autoload is an entry of the table, and
+        /// a module backed by a CLR namespace or type has constants that are not in it: both count as constants. A constant
+        /// defined in such a module later moves the version then (SetConstantNoMutateNoLock).
+        /// </summary>
+        private bool HasConstantFreeMixinsNoLock() {
+            foreach (var module in _prepends) {
+                if (!module.HasNoConstantsNoLock()) { return false; }
+            }
+            foreach (var module in _mixins) {
+                if (!module.HasNoConstantsNoLock()) { return false; }
+            }
+            return true;
+        }
+
+        private bool HasNoConstantsNoLock() {
+            if (_namespaceTracker != null || _typeTracker != null) {
+                return false;
+            }
+            InitializeConstantsNoLock();
+            return _constants == null || _constants.Count == 0;
         }
 
         private bool BringsFoldedConstantNoLock(RubyModule/*!*/[]/*!*/ modules) {
