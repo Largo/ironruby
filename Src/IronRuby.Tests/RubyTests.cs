@@ -1620,6 +1620,7 @@ namespace IronRuby.Tests {
                 HostingBacktraceLimitOption2,
                 HostingRubyOptClusters1,
                 HostingChdirOption1,
+                HostingChdirOption2,
                 String_CompareInverse1,
                 String_EachLineParagraphChomp1,
                 String_UptoCopies1,
