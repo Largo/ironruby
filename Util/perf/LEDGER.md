@@ -2236,6 +2236,74 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   - **perf/datadk, 353529a3 - Data#deconstruct_keys answers Symbol keys from the members' Hash**: 452 -> 375 (105); a
     `case d in {x: Integer => v}' 506 -> 438 (216).
 
+- **perf/r17 each-line (2026-12-05) - `String#each_line` with no arguments takes `next` on a
+  cursor (gap 35)** - not gated. For `$/` (a String that is not empty) in an ASCII-compatible
+  String, the prelude's #each_line splits the lines up front with `__ir_lines__`
+  (MutableStringOps.GetLines) and answers the String; a `LinesCursor` does the same when the
+  iteration starts and hands them out one per step - so, as MRI's frozen copy (rb_str_new_frozen in
+  rb_str_enumerate_lines), changes to the String after the start are not seen. A separator given,
+  `chomp:`, `$/` nil or "", an ASCII-incompatible String, and a redefined #each_line or
+  `__ir_lines__` keep the fiber. `ab.rb -r 6`, ns per `next` (a 100-line String, a new enumerator
+  each time), CRuby / base / new: 266 / 10,998 / 364 (0.03). `Util/extiter-matrix.rb` (414 probes, 17
+  new: endings, "\r\n", UTF-8, binary, UTF-16, a separator, paragraphs, nil, chomp:, `$/` changed,
+  the String changed after the start, a subclass, frozen, peek, rewind, with_index, a subclass's
+  #each_line, threads) prints CRuby's output on base, new and IR_FAST_NEXT=0; IronRuby.Tests
+  `Enumerator_ExternalCursorEachLine1` (new).
+
+- **perf/r17 each-entry (2026-12-05) - Enumerable#each_entry takes `next` on a cursor (gap 35)** -
+  not gated. The prelude's Enumerable#each_entry (registered with `__iter_cursor_method__`) over a
+  receiver whose #each has a cursor gets an `EntryCursor`: the step's values as one, packed into an
+  Array when there are several (MRI's each_entry_i), and the receiver for StopIteration#result.
+  `ab.rb -r 6`, ns per `next` over 1,000 elements, CRuby / base / new: 234 / 12,546 / 91 (0.01);
+  `ary_large` level. `Util/extiter-matrix.rb` (397 probes, 11 new: Array, Hash, Range, Struct,
+  several values and none from a custom #each (the fiber), each_with_index, arguments to #each,
+  peek, appends, a subclass's #each_entry and #each) prints CRuby's output on base, new and
+  IR_FAST_NEXT=0; IronRuby.Tests `Enumerator_ExternalCursorEachEntry1` (new).
+
+- **perf/r17 arith (2026-12-05) - an arithmetic sequence of Integers takes `next` on a cursor
+  (gap 35)** - not gated. Integer#step, Range#step and Range#% make an
+  Enumerator::ArithmeticSequence, a generator of the prelude's over `__step_each__`, so its `next`
+  ran on a fiber (32-34x CRuby). An ArithmeticSequence and nothing more, whose #each is the
+  prelude's (registered with `__iter_cursor_method__`), with a Fixnum begin and step and an end
+  that is nil or a Fixnum, gets an `ArithmeticCursor` (`TryCreateCursor`'s generator branch, after
+  the index cursor): `__step_each__`'s Integer loop - up or down to the end, excluded or not, for
+  ever with no end or a step of 0 - and the sequence itself for StopIteration#result. Floats,
+  Bignums and Rationals keep the fiber. `ab.rb -r 6`, ns per `next` (a new sequence every 100),
+  CRuby / base / new: 311 / 13,177 / 304 (0.02). `Util/extiter-matrix.rb` (386 probes, 17 new: up,
+  down, excluded ends, Range#step and #%, keywords, endless, the result, Floats, past Fixnum, peek,
+  rewind, with_index, map, zip, loop, a singleton #each, threads, inspect) prints CRuby's output on
+  base, new and IR_FAST_NEXT=0; IronRuby.Tests `Enumerator_ExternalCursorArithmeticSequence1` (new).
+
+- **perf/r17 cycle (2026-12-05) - `Array#cycle` takes `next` on a cursor (gap 35)** - not gated.
+  The prelude's Array#cycle (registered with `__iter_cursor_method__`) with no count, nil or a
+  Fixnum gets a `CycleCursor`: the Array as it is on each pass, for ever or the count of passes,
+  while it is not empty, and nil for StopIteration#result (MRI's rb_ary_cycle). A count that needs
+  #to_int keeps the fiber. `ab.rb -r 6`, ns per `next`, CRuby / base / new: 180 / 9,570 / 63 (0.01);
+  `ary_small` and `map_next` level. `Util/extiter-matrix.rb` (369 probes, 18 new: counts nil, 0,
+  negative, 2, Float, #to_int, a bad one; empty; cleared, appended and shrunk during a pass; size;
+  rewind; a subclass's and a singleton's #cycle; Hash and Range (Enumerable#cycle, still the
+  fiber); with_index; threads) prints CRuby's output. Left as it was: with #size or #[] redefined
+  in an Array subclass the prelude's Array#cycle - its block form, and #next on the fiber - goes
+  through them where MRI reads the Array (`cy_size_redef`; base and IR_FAST_NEXT=0 differ there,
+  the cursor matches CRuby). IronRuby.Tests `Enumerator_ExternalCursorCycle1` (new).
+
+- **perf/r17 zip-enum (2026-12-05) - an enumerator over another enumerator takes `next` on a
+  cursor of the inner one's (gap 35)** - not gated. Base 98266398 (master). Round seventeen's
+  survey (CRuby / master, ns per `next`): a raw fiber round trip 116 / 7,130 (62x), lazy chains
+  433-857 / 18,711-37,312 (43x), the prelude's `each_entry` 42x, StringIO lines 40x, Enumerable#zip
+  with an enumerator argument 39x, `produce` 39x, `Array#cycle` 38x, `Integer#step` and `Range#step`
+  32-34x, String#each_line 30x; every source with a cursor 0.4-1.3x. Enumerable#zip takes an
+  enumerator argument with `next` on `to_enum(:each)` of it, an Enumerator whose target is the
+  enumerator: no cursor had such a target. `TryCreateEachCursor` now gives an Enumerator target a
+  fresh cursor of its own iteration (`TryCreateCursor`, which checks its #each is the built-in one;
+  a singleton or redefined #each, a lazy and a generator keep the fiber). `ab.rb -r 6`, ns, CRuby /
+  base / off / new: `zip_ext` (a Hash's `each_key.zip` of an Array enumerator) 344 / 12,795 /
+  14,030 / 1,001 (0.08 of base); the cursor controls level. `Util/extiter-matrix.rb` (351 probes, 19
+  new: to_enum of each, map with feed, each_with_index, a Hash's, nested, the inner one started or
+  rewound, a generator, a lazy, a singleton #each, a class's #each redefined after, appends, size,
+  zip with and without a block, threads) prints CRuby's output; IronRuby.Tests
+  `Enumerator_ExternalCursorOfEnumerator1` (new).
+
 - **perf/jit-guards (2026-11-30) - type tests the .NET JIT turns into a method-table compare** (gap analysis rank 4,
   "cheaper guards and constants"). Measured first: the LBR call targets of Towers, Permute and DeltaBlue had
   `Object.GetType` at 12%, 14% and 5% of all calls and `CastHelpers.IsInstanceOfClass` at 5-8%. None came from a guard

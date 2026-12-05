@@ -349,6 +349,8 @@ module Enumerable
     end
     self
   end unless method_defined?(:each_entry)
+  # Enumerator#next walks an each_entry with a cursor while this is the method (Enumerator.cs).
+  ::Enumerator.__iter_cursor_method__(self, :each_entry)
 
   unless method_defined?(:__each_with_index_without_args__)
     alias :__each_with_index_without_args__ :each_with_index
@@ -5092,6 +5094,8 @@ class Array
     end
     nil
   end
+  # Enumerator#next walks a cycle with a cursor while this is the method (Enumerator.cs).
+  ::Enumerator.__iter_cursor_method__(self, :cycle)
 
   # MRI's rb_ary_to_h: an index loop, not #each_with_index (the prelude's wrapper, and a
   # block_given? per element made it 4.7x MRI), and each pair through rb_check_array_type,
@@ -7017,6 +7021,9 @@ class String
     self
   end
 
+  # Enumerator#next walks `str.each_line` with a cursor while this is the method (Enumerator.cs).
+  ::Enumerator.__iter_cursor_method__(self, :each_line)
+
   # MRI's #lines still behaves exactly like #each_line when a block is passed:
   # it yields and answers self rather than the array.
   def lines(*args, chomp: false, &block)
@@ -7687,6 +7694,8 @@ class Enumerator
       __arith_each__(&block)
       self
     end
+    # Enumerator#next walks a sequence of Integers with a cursor while this is the method (Enumerator.cs).
+    ::Enumerator.__iter_cursor_method__(self, :each)
 
     def __arith_each__(&block)
       ArithmeticSequence.__step_each__(@__begin__, @__end__, @__step__, @__exclude_end__, &block)
