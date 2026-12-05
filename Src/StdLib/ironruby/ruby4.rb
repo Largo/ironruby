@@ -317,6 +317,9 @@ module Enumerable
       else
         acc = acc + x
       end
+      # the block #each is given answers nil, as MRI's sum_i does: an #each that keeps it
+      # and calls it later sees nil, not the sum so far
+      nil
     end
     kb ? __kahan_result__(kb) : acc
   end unless method_defined?(:sum)

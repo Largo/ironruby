@@ -11773,5 +11773,34 @@ p $LOADED_FEATURES.any? { |f| f.end_with?(""/etc.rb"", ""/etc.so"") }
 false
 ");
         }
+
+        /// <summary>
+        /// The block Enumerable#sum gives #each answers nil, as MRI's sum_i does, so an #each that keeps it and calls it
+        /// later gets nil rather than the sum so far. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Enumerable_SumSavedBlock1() {
+            TestOutput(@"
+require 'ruby4'
+class Saved
+  include Enumerable
+  attr_reader :block
+  def each(&block) = @block = block
+end
+e = Saved.new
+yielded = []
+p e.sum { |x| yielded << x; x * 2 }
+p e.block.call(1), e.block.call(2.5), yielded
+e2 = Saved.new
+p e2.sum
+p e2.block.call(3)
+", @"
+0
+nil
+nil
+[1, 2.5]
+0
+nil
+");
+        }
     }
 }
