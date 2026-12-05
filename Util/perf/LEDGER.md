@@ -2200,6 +2200,18 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/dm17, third step (2026-12-05) - `public_send` with one, two and three arguments calls a site of as many**
+  (`KernelOps.PublicSendMessage`) - not gated. Measured first (`blockmeth-shapes.rb`): `o.public_send(:m, i)` 88 ns against
+  `send`'s 32 and CRuby's 56. `send` has overloads per argument count; `public_send` had only the array one, which made an
+  array and called a splatted site.
+  - Time (R2R, alternating builds, a probe of each arity): one argument 91 -> 68 ns, two 90 -> 72, three 94 -> 48, a
+    keyword call 135 -> 94 (CRuby 57, 59, 61, 132). One argument stays slower than three with or without the JIT
+    (81 against 59 under `-X:NoJIT`); not understood, not chased.
+  - Found, not fixed: CRuby's backtrace through `public_send` has a `Kernel#public_send` frame, IronRuby's has none
+    (the baseline too); `send` hides its frame in both.
+  - Checks: new `Util/public-send-matrix.rb` (CRuby's output on baseline, change, `-X:NoJIT`); new test
+    Kernel_PublicSendArities1; 80 related IronRuby.Tests pass.
+
 - **perf/dm17, second step (2026-12-05) - the method JIT takes a define_method body with keywords** (gap 23;
   `BlockDefinition.IsJitMethodShape`, `JitBlockMethod`, `IR_JIT_DMETH_KEYWORDS=0`) - not gated. The first step gave such
   a block a def's keyword lowering, whose prologue `JitKeywords` already recognized; the shape test still refused any
