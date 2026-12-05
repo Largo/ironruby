@@ -297,7 +297,7 @@ namespace IronRuby.Runtime.Jit {
             Array.Copy(boxed, 0, lightArgs, 2, argc);
             MSA.Expression made;
             if (_madeScope != null) {
-                _madeScopeSet = true;
+                _madeScopeSet = _receiverSiteScope = true;
                 made = _madeScope;
             } else {
                 // a body that does not resume: only its value (SiteUse.Returned), after which nothing of the body runs
@@ -329,7 +329,7 @@ namespace IronRuby.Runtime.Jit {
                 unboxed = Ast.Unbox(value, clrType);
             }
             var live = LiveValues();
-            _madeScopeSet = true;
+            _madeScopeSet = _receiverSiteScope = true;
             var keep = Ast.Block(clrType,
                 Ast.Assign(_madeScope, Ast.New(typeof(JitCallScope))),
                 Ast.Call(typeof(JitSelfCallSite).GetMethod("Keep"), Ast.Constant(keepSite), _self, value, Ast.NewArrayInit(typeof(object), live), _madeScope),

@@ -944,11 +944,13 @@ namespace IronRuby.Runtime.Jit {
                     c._hashWrite = false;
                 }
                 if (c._interp) { functionScope.Add(c._stmtVar); }
-                if (c._madeScope != null && !c._madeScopeSet) {
-                    // made for the world checks of calls through sites with an explicit receiver, none of which needs it
-                    body = new ReplaceVariable(c._madeScope, Ast.Constant(null, typeof(JitCallScope))).Visit(body);
-                    if (entryBody != null) { entryBody = new ReplaceVariable(c._madeScope, Ast.Constant(null, typeof(JitCallScope))).Visit(entryBody); }
-                    c._madeScope = null;
+                if (c._madeScope != null && !c._receiverSiteScope) {
+                    // made for the world checks after calls through sites with an explicit receiver, of which the body makes none:
+                    // the checks' test of it goes, and so does the variable if no other call sets it (UnusedMadeScope)
+                    var unused = new UnusedMadeScope(c._madeScope, !c._madeScopeSet);
+                    body = unused.Visit(body);
+                    if (entryBody != null) { entryBody = unused.Visit(entryBody); }
+                    if (!c._madeScopeSet) { c._madeScope = null; }
                 }
                 if (c._madeScope != null) { functionScope.Add(c._madeScope); }
                 if (c._undoLog != null) {

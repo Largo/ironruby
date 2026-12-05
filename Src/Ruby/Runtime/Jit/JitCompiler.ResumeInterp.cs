@@ -456,8 +456,9 @@ namespace IronRuby.Runtime.Jit {
         // The scope a call through a site made of the typed locals (JitSelfCallSite.Invoke), for the resume at the next
         // statement; null until one has. A variable of the function's scope; null if the body makes no such call.
         private MSA.ParameterExpression _madeScope;
-        // a call is made that sets it (an unset one is replaced with null when the body is done)
-        private bool _madeScopeSet;
+        // a call is made that sets it (an unset one is replaced with null when the body is done); one through a site with an
+        // explicit receiver, after which the world checks test it (CallReturnCheck, UnusedMadeScope)
+        private bool _madeScopeSet, _receiverSiteScope;
 
         // `x = m(...)': x, for the call m; null for a call whose value is no local's
         private string AssignedLocal(MethodCall/*!*/ node) {
@@ -681,6 +682,29 @@ namespace IronRuby.Runtime.Jit {
         private bool TakesResumeResult(MethodCall/*!*/ node) {
             if (_valueDropped == null) { ClassifyResultUses(); }
             return _valueDropped.Contains(node) || _valueReturned.Contains(node);
+        }
+
+        // The world checks' test of a made scope (CallReturnCheck) where no call through a site with an explicit receiver may
+        // leave one: false; and the variable null where no call sets it at all.
+        private sealed class UnusedMadeScope : MSA.ExpressionVisitor {
+            private readonly MSA.ParameterExpression/*!*/ _variable;
+            private readonly bool _unset;
+
+            internal UnusedMadeScope(MSA.ParameterExpression/*!*/ variable, bool unset) {
+                _variable = variable;
+                _unset = unset;
+            }
+
+            protected override MSA.Expression/*!*/ VisitMethodCall(MSA.MethodCallExpression/*!*/ node) {
+                if (node.Method.DeclaringType == typeof(JitCallScope) && node.Method.Name == nameof(JitCallScope.Made) && node.Arguments[0] == _variable) {
+                    return Ast.Constant(false);
+                }
+                return base.VisitMethodCall(node);
+            }
+
+            protected override MSA.Expression/*!*/ VisitParameter(MSA.ParameterExpression/*!*/ node) {
+                return (_unset && node == _variable) ? (MSA.Expression)Ast.Constant(null, typeof(JitCallScope)) : node;
+            }
         }
 
         private sealed class ReplaceVariable : MSA.ExpressionVisitor {
