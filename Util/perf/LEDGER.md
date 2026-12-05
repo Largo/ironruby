@@ -2222,6 +2222,54 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   gate-matrices on the 15 matrices for JIT, calls, ivars, OSR and Integer ops in 6 modes: 377 same, 7 baseline, no DIFF;
   AWFY all fourteen verify; ruby/spec, all five suites at ci.yml's pins (32,680 examples): no failure the known list
   does not name. Not timed: the machine was at load 40-70 throughout (`ab.rb -i` on core-small did not finish in 2 h).
+- **Gate of 2026-12-05 for round 16 of round thirty-seven** (perf/crubydiff's rounds after its twenty-fifth - Array#sort's
+  frame on the R2R host, Range#each's and a sent `<<`'s, File#initialize's and IO.write's, the one-parameter
+  respond_to? warnings; claude/cruby-test's rounds 17-21 - test/ruby 6,752 -> 6,769 passing; perf/sumblock,
+  perf/erbesc and perf/mega; perf/aotosr's fifth to tenth rounds - a block parameter tested for truth or called,
+  the loop tier-up, [BlockNotKept] on reverse_each and the sorts, the AOT compiler's frame names and lines;
+  perf/jitrestopt; and the review of #311, below): the branch at 4bad257e against master 2d4b0dc2 (#312 and #313
+  merged in), Release net10.0, the composite R2R host on both, four cores: **PASS**. Gated in a worktree of its own
+  and pushed after.
+  The merge: the ledger, entry by entry (a scratch three-way merge of entries: ours' order and gate marks, theirs'
+  new entries before their successors), and ArrayOps' Array#sort, which keeps perf/crubydiff's NoInlining and
+  perf/aotosr's [BlockNotKept]. ReflectionCache.Generated.cs is what ClassInitGenerator writes. No new DLR patch.
+  The review of #311 (CodeRabbit on round 15, 17 findings), each checked against the code and CRuby 4.0.10 by the
+  session whose code it was: 16 fixed here, among them a wrong result in round 15's perf/jitrest - a hot caller bound
+  directly to a callee redefined with a rest passed its argument as the rest Array (`wrap(7)` gave 7 for [7];
+  BindCallee refuses a callee with a rest, 1eb8d0a3) - a block read on the right of a parallel assignment taken as
+  only passed on (c7976420), a re-made Errno's deferred trace when StandardError#initialize keeps it (4ca021b),
+  reading a directory opened through `..` (EISDIR, 4dbe2e63), the `..` opener on browser-wasm, and four in
+  claude/cruby-test's code fixed in the gate's tree (4812766a: RUBYOPT=-W0c and -W0eCODE refused as CRuby refuses
+  them, --backtrace-limit near Int64.MaxValue, Range#min with a block under a prepended `min` that calls super, the
+  Ractor warning decided by one compare-exchange). One declined: Dir.exist? answers as File.directory? does (MRI's
+  rb_file_directory_p behind both), so on Linux it no longer asks a host's custom PAL - CRuby's behaviour, the
+  owner's decision.
+  IronRuby.Tests (Debug, whole suite): 1,559 tests, none failed.
+  `gate-matrices.rb --all` in 7 modes (the six default ones; IR_PASSED_BLOCK_CALLS, IR_PASSED_BLOCK_TESTS,
+  IR_PARKED_SORT, IR_MEGAMORPHIC, IR_INT_BLOCK_SUM and IR_AOT_TIER_UP_LOOPS off at once): 1,445 same, 116 baseline, 7
+  DIFF, all string-race-matrix (five runs of each tree: rows not ok 420 on master, 419).
+  A probe file for the round (sort's, sort!'s and sort_by's block frames, Range#each's and a sent `<<`'s; the
+  one-parameter respond_to? warnings through Warning.warn; signal names; defined? and respond_to_missing?; Time.new
+  strings and years past an int; regexp intervals and backreferences; Marshal's invalid Symbol and relabelled
+  struct; public in a refine block; a pattern in parentheses; File.new's, open's and IO.write's frames; sum with a
+  block and a redefined Integer#+; html_escape; a megamorphic site through a redefinition and method_missing; a
+  block parameter tested, called and kept, with Proc#call redefined; reverse_each and the sorts hot; a rest after
+  optional parameters; library loops across the tier-up): CRuby's output but for two rows, in every mode, neither
+  new (master: 20 lines) - sort_by's block frame is 'Array#sort_by' for CRuby's 'Array#each' (perf/crubydiff's open
+  lead), and `Time.utc(2**40, 1, 1)` is out of range (the Bignum years left as they are). The first probe run found
+  the respond_to? warning's "is defined here" line missing under $VERBOSE without -w: fixed on perf/crubydiff
+  (b8f7b970) and in the round.
+  ruby/spec, all five suites (32,285 examples): no failure the known list does not name.
+  Census against master 2d4b0dc2: method JIT 133 up, 1 down (net-imap's `initialize(client, &command_proc)`, which
+  stores its block through a parallel assignment: the review fix's shape, rightly refused now); light frames none
+  changed.
+  AWFY, 8 iterations: all fourteen verify. AWFY 12 in both orders: geomean new/base 1.003 and 1.007; DeltaBlue 1.050
+  and 1.056 in the two, alone six times alternating: medians 43,146 (master) and 43,584, 1.01, each ahead three
+  times. micro-table in both orders: symcase, swap and veach4 over 5% slower in both (yield 0.93, treefind 0.85
+  faster in both); alone, `ab.rb -r 6` and `-r 10`: symcase 30.4 -> 28.1, veach4 446.8 -> 446.1, swap 58.4 -> 58.7,
+  all overlapping, and the same with the round's switches off: noise.
+  Start-up on the composite R2R host (best of ten alternating, two runs): `-e 1` 1.02-1.05, `gem --version`
+  0.96-0.99, `gem list` 0.90-0.93 (the loop tier-up at 100 calls), `require "irb"` 1.01-1.03, irb 1+1 0.98-1.02.
 - **Gate of 2026-12-04 for round 15 of round thirty-seven** (perf/crubydiff's twenty-fifth round - a path with `..`
   opened as written, Dir.exist? as File.directory?, File.realpath as MRI's, Errno messages with `@ rb_sysopen`;
   claude/cruby-test's rounds 15-16 - option clustering, -K, missing-argument messages, --backtrace-limit, chained -C,
@@ -2347,7 +2395,7 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     once, on the first run after the build, and not in 31 runs since (18 of them three at a time): not reproduced.
 
 - **perf/aotosr, eighth round (2026-11-29) - the AOT compiler reads frame names with the runtime's parser: the startup
-  library's methods have their frames for other threads' backtraces again** - not gated; a correctness fix, from
+  library's methods have their frames for other threads' backtraces again** - gated 2026-12-05 (round 16's gate entry); a correctness fix, from
   perf/crubydiff's diagnosis. `AotCompiler.IsMethodOrBlock` and ThreadFrameAdder still looked for the frame-name format of
   before #246 (`ℑℜ:label∶line∶...`); the runtime has encoded `IR|label|line|id|file` since 2026-11-20, so no lambda
   passed: no def or block got its PrecompiledFrames frame (Thread#backtrace of a thread in Kernel#loop, Set#each,
@@ -2368,7 +2416,7 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     not run: the change is in the AOT compiler, which the suite does not use.
 
 - **perf/aotosr, seventh round (2026-11-29) - Array#reverse_each, #sort, #sort! and #sort_by are [BlockNotKept], and a
-  method calling them with a literal may park** (`IR_PARKED_SORT=0` takes the parking out) - not gated. Step 4 of
+  method calling them with a literal may park** (`IR_PARKED_SORT=0` takes the parking out) - gated 2026-12-05 (round 16's gate entry). Step 4 of
   `Docs/block-parameter-calls.md`. Each method audited: `reverse_each` (IListOps) only yields; `sort`/`sort!` (ArrayOps,
   IListOps) hand the block to `ArrayOps.SortInPlace`, whose comparison lambda yields to it during the merge sort and dies
   with the call (the other calls - the subclass's allocate, ConvertCompareResult's `>`/`<` on the block's answer, inspect
@@ -2394,7 +2442,7 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     examples): the same as base. IronRuby.Tests (Debug, whole suite): PASSED.
 
 - **perf/aotosr, sixth round (2026-11-29) - a precompiled def with a loop tiers up after 100 calls, not at its first
-  call** (`PrecompiledTierStub.LoopCalls`, `IR_AOT_TIER_UP_LOOPS`) - not gated. Round 14's gate found that the first
+  call** (`PrecompiledTierStub.LoopCalls`, `IR_AOT_TIER_UP_LOOPS`) - gated 2026-12-05 (round 16's gate entry). Round 14's gate found that the first
   round's first-call compile of every library def with a loop cost start-up: `gem list` compiled nine defs from source
   (Gem::Version#<=>, #release, add_extra_args, parse_in_order; ruby4.rb's __array_select_bang__, each_line, rstrip,
   to_h, uniq), 0.98-1.02 of master's time against 0.86 with -X:NoOSR (about 50 ms; round 13 had 0.87-0.90). Such a def
@@ -2635,7 +2683,7 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     CRuby on base as well). ruby/spec core array, enumerable, hash, range, integer, string, kernel, struct and set on
     the R2R host: 11,733 examples, the same counts on both. IronRuby.Tests (Debug, the whole suite): PASSED.
 
-- **perf/jitrestopt (2026-11-29, census and timed, not gated) - a rest after optional parameters, `def m(a, b = 1,
+- **perf/jitrestopt (2026-11-29, census and timed, gated 2026-12-05 (round 16's gate entry)) - a rest after optional parameters, `def m(a, b = 1,
   *r)`, and a fix to perf/jitrest's stored-only parameters** (switch `IR_JIT_REST`, as before). Built on perf/jitrest
   3e6b4cb6.
   - **What.** `JitStub.IsTypedRest` takes optional parameters before the rest when every default is a literal the
@@ -2799,7 +2847,7 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   856 -> 727 and 817 -> 726, irb 1+1 894 -> 807 and 954 -> 828: 0.83-0.98.
 
 - **perf/mega (round thirty-seven, 2026-11-30) - a site past its dispatcher chain finds the dispatcher by the receiver's class
-  version (gap 12, from app-shapes' `prism_walk`)** - time, not gated. Of csv_parse (2.7 of CRuby) and prism_walk (1.8), csv_parse
+  version (gap 12, from app-shapes' `prism_walk`)** - time, gated 2026-12-05 (round 16's gate entry). Of csv_parse (2.7 of CRuby) and prism_walk (1.8), csv_parse
   is gap 22's floor (`Integer(f) rescue f` in CSV's converters raises for every field that is not a number: 4.6 us a rescued
   `Integer("item 3")` against 1.5, the CLR's throw most of it), prism_walk had one site: `node.accept(self)` in Prism::Visitor's
   blocks, whose receivers are of more classes than a chain holds (MemberDispatcher.MaxChainDepth, 8). Each call of a class past
@@ -2828,7 +2876,7 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   six modes and the switch off: PASS, 98 same, 7 baseline. ruby/spec language: 2935 examples, the same one error on both.
   IronRuby.Tests on Debug: PASSED.
 - **perf/erbesc (round thirty-seven, 2026-11-29) - ERB::Escape.html_escape reads the String in place and fills one
-  buffer (from app-shapes' `erb_result`)** - time, not gated. On round 14 the slow app-shapes against CRuby were ostruct
+  buffer (from app-shapes' `erb_result`)** - time, gated 2026-12-05 (round 16's gate entry). On round 14 the slow app-shapes against CRuby were ostruct
   5.6, erb_result 3.7, csv_parse 2.7, prism_walk 1.8, optparse 1.1. ostruct's cost is spread over the singleton classes
   of perf/singleton's rounds; a sampled profile of erb_result put most of its own time under `EscapeOps.Escape`
   (MutableString appends and array copies), where `html_escape` of `"Task <12> & more"` took 370-916 ns against CRuby's
@@ -2852,7 +2900,7 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   random on both builds (base 51-56 of them a run, new 50-52, a different set each run). ruby/spec library/erb and
   library/cgi: 96 examples, 0 failures on both. IronRuby.Tests on Debug: PASSED.
 - **perf/sumblock (round thirty-seven, 2026-11-29; on round 14 the same day) - Array#sum with a block adds its Integers
-  in C# (from app-shapes' `rules`)** - time, not gated. A pass over `Util/bench/app-shapes.rb` against CRuby (three
+  in C# (from app-shapes' `rules`)** - time, gated 2026-12-05 (round 16's gate entry). A pass over `Util/bench/app-shapes.rb` against CRuby (three
   rounds) put `rules` at 1.58, a shape no round had looked at: its `passed(app).sum { |k| WEIGHTS.fetch(k, 0) }` was 3
   times CRuby, and `Array#sum` with a block over four Integers 4.2 times (780-823 ns against 186-188) where `inject` and
   `each` over the same Array are at CRuby's time. First built on the prelude's old loop; round 14 then gave
@@ -5721,7 +5769,7 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   both.
 
 - **perf/crubydiff (round thirty-seven, 2026-11-26) - differences from CRuby, not speed** - not
-  gated when merged; gated 2026-11-27 (round 5's gate entry), its third and fourth rounds 2026-11-28 (round 6's), its fifth and sixth 2026-11-28 (round 7's), its seventh 2026-11-28 (round 8's), its eighth to tenth 2026-11-28 (round 9's), its eleventh to fifteenth 2026-11-28 (round 10's), its sixteenth to twentieth 2026-11-29 (round 11's), its twenty-first and twenty-second 2026-11-29 (round 12's), its twenty-third and twenty-fourth 2026-11-29 (round 14's), its twenty-fifth 2026-12-04 (round 15's); one commit each, every one with CRuby 4.0's output as a registered IronRuby.Tests case.
+  gated when merged; gated 2026-11-27 (round 5's gate entry), its third and fourth rounds 2026-11-28 (round 6's), its fifth and sixth 2026-11-28 (round 7's), its seventh 2026-11-28 (round 8's), its eighth to tenth 2026-11-28 (round 9's), its eleventh to fifteenth 2026-11-28 (round 10's), its sixteenth to twentieth 2026-11-29 (round 11's), its twenty-first and twenty-second 2026-11-29 (round 12's), its twenty-third and twenty-fourth 2026-11-29 (round 14's), its twenty-fifth 2026-12-04 (round 15's), its rounds since (Array#sort's frame, the respond_to? warnings, File#initialize's frames) 2026-12-05 (round 16's); one commit each, every one with CRuby 4.0's output as a registered IronRuby.Tests case.
   - `Class#new` handed a library `initialize` (Struct's, Array's) the caller's scope, whose
     refinements then reached it: `Util/struct-matrix.rb`'s `UsingRefine.make` (after 200 calls, when
     the rule was compiled) and an Array subclass from the first call. The inner site now takes no scope
