@@ -131,7 +131,7 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         // (not inlined: a backtrace leaves out the typed body's frame below this one's, RubyStackTraceBuilder.SkipResumedTypedFrame)
         [MethodImpl(MethodImplOptions.NoInlining)]
-        public static object ResumeTyped(JitInterpResumeInfo/*!*/ info, int point, object self, object[]/*!*/ values, JitCallScope made) {
+        public static object ResumeTyped(JitInterpResumeInfo/*!*/ info, int point, object self, object[]/*!*/ values, JitCallScope made, IronRuby.Builtins.Proc block) {
             // a `return' that call ran in the scope (eval("return x")) is the method's
             if (made != null && made.Returned) {
                 return made.ReturnValue;
@@ -158,11 +158,12 @@ namespace IronRuby.Runtime.Jit {
                     locals[slot] = scope.ResolveLocalVariable(info.SlotNames[slot]);
                 }
             }
-            // the parameters as the call passed them (the dispatch writes every local over them anyway); no block: a body
-            // that may resume runs only for calls without one (JitCode.AssumesNoBlock), as code reached through a binding
-            // could see it
+            // the parameters as the call passed them (the dispatch writes every local over them anyway), and the block of a
+            // body that takes it (JitCompiler.Yield.cs); none otherwise: such a body runs only for calls without one
+            // (JitCode.AssumesNoBlock), as code reached through a binding could see it
             var arguments = new object[2 + info.Parameters.Length];
             arguments[0] = self;
+            arguments[1] = block;
             for (int i = 0; i < info.Parameters.Length; i++) {
                 arguments[2 + i] = values[info.Parameters[i]];
             }

@@ -130,7 +130,8 @@ namespace IronRuby.Runtime.Jit {
             }
             // the library's iterator, which runs its loop over what it was given without calling anything
             bool onArray = kind == JitIterKind.Each || kind == JitIterKind.EachIndex;
-            RubyClass cls = onArray ? _context.GetClass(typeof(RubyArray)) : ClassOfType(JT.Int, false);
+            bool onRange = kind == JitIterKind.RangeEach;
+            RubyClass cls = onArray ? _context.GetClass(typeof(RubyArray)) : onRange ? _context.GetClass(typeof(IronRuby.Builtins.Range)) : ClassOfType(JT.Int, false);
             if (!IsPublicBuiltin(cls, node.MethodName)) { throw Bail(node.MethodName + " is not the built-in one"); }
             // an Array with a singleton class has RubyArray's CLR type too, so GuardArray cannot tell it from a plain one:
             // once some Array has a singleton `each' (or method_missing), or was extended, the call stays a call
@@ -156,7 +157,21 @@ namespace IronRuby.Runtime.Jit {
             site.Counter = Declare("#iter-i@" + id, JT.Lng);
             site.Limit = Declare("#iter-limit@" + id, JT.Lng);
             var init = new List<MSA.Expression>();
-            if (onArray) {
+            if (onRange) {
+                // the ends in source order, each an Integer that fits an Int32 or a deopt before the loop; then the Range the
+                // literal makes, which is the call's value
+                var range = (RangeExpression)node.Target;
+                var fromVar = Ast.Variable(typeof(long), "#from");
+                var toVar = Ast.Variable(typeof(long), "#to");
+                init.Add(Ast.Block(new[] { fromVar, toVar },
+                    Ast.Assign(fromVar, EmitIntegerBound(range.Begin)),
+                    Ast.Assign(toVar, EmitIntegerBound(range.End)),
+                    Ast.Assign(site.Receiver, Ast.Call(typeof(JitIterators).GetMethod(nameof(JitIterators.MakeRange)), fromVar, toVar,
+                        Ast.Constant(range.IsExclusive))),
+                    Ast.Assign(site.Counter, fromVar),
+                    Ast.Assign(site.Limit, range.IsExclusive ? (MSA.Expression)Ast.Subtract(toVar, Ast.Constant(1L)) : toVar)
+                ));
+            } else if (onArray) {
                 JT rt;
                 var recv = Coerce(Emit(node.Target, out rt), rt, JT.Obj);
                 _canDeopt = true;
@@ -227,6 +242,7 @@ namespace IronRuby.Runtime.Jit {
                     element = Ast.Convert(counter, typeof(int));
                     break;
                 case JitIterKind.UpTo:
+                case JitIterKind.RangeEach:
                     test = Ast.LessThanOrEqual(counter, site.Limit);
                     step = Ast.AddAssign(counter, Ast.Constant(1L));
                     element = Ast.Convert(counter, typeof(int));
@@ -290,6 +306,7 @@ namespace IronRuby.Runtime.Jit {
                 case JitIterKind.UpTo: return "Integer#upto";
                 case JitIterKind.DownTo: return "Integer#downto";
                 case JitIterKind.Each: return "Array#each";
+                case JitIterKind.RangeEach: return "Range#each";
                 default: return "Array#each_index";
             }
         }

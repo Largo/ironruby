@@ -1177,6 +1177,8 @@ namespace IronRuby.Runtime.Jit {
             // fallbacks (-X:JITResume) takes the block and makes its frame, which its entry is for.
             // (A body that resumes in the interpreter makes its stores in place and resumes its own deopts.)
             if ((code.WritesElements && !code.InterpResumes) || code.Construction || code.Resume != null) { return null; }
+            // a body that takes its block (JitYields) is called through its entry, which hands it the call's
+            if (code.TakesBlock) { return null; }
             // The body's own inlined and direct calls were resolved from the class its entry pins.
             if (spec.PinnedClass != null && spec.PinnedClass != receiverClass) { return null; }
 
@@ -1539,9 +1541,9 @@ namespace IronRuby.Runtime.Jit {
             }
 
             // -X:JITResume: a body with fallbacks takes the block last, for the frame it makes (JitFrame)
-            var typedArgs = new MSA.Expression[_typedCount + 1 + ((code.Resume != null) ? 1 : 0)];
+            var typedArgs = new MSA.Expression[_typedCount + 1 + ((code.Resume != null || code.TakesBlock) ? 1 : 0)];
             typedArgs[0] = self;
-            if (code.Resume != null) { typedArgs[_typedCount + 1] = blk; }
+            if (code.Resume != null || code.TakesBlock) { typedArgs[_typedCount + 1] = blk; }
             for (int i = 0; i < _typedCount; i++) {
                 if (PassedBoxed(i)) { typedArgs[i + 1] = values[i]; continue; }
                 switch (code.ParameterTypes[i]) {
@@ -1937,7 +1939,7 @@ namespace IronRuby.Runtime.Jit {
             if (ps.Unsplat != null && !IsTypedRest(ast)) { return "rest parameter"; }
             if (ps.Block != null) {
                 if (!BlockParameterOnlyPassed(ast)) { return "block parameter"; }
-            } else if (ast.UsesBlock) {
+            } else if (ast.UsesBlock && !JitYields.TakesBlock(ast)) {
                 return "uses its block";
             }
             if (ps.Mandatory.Length + ps.Optional.Length > MaxArity) { return "more than " + MaxArity + " parameters"; }
