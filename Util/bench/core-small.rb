@@ -130,6 +130,11 @@ class H
   # perf/structtoh
   def m111; (@ps ||= P.new(1, 2)).to_h.size; end
   def m112; (@ps ||= P.new(1, 2)).to_h { |k, v| [k, v] }.size; end
+  # perf/aryset
+  def m113; @a.difference(@b).size; end
+  def m114; @a.union(@b).size; end
+  def m115; @a.intersection(@b).size; end
+  def m116; @a.difference(@b, [1]).size; end
 end
 def cpu; File.read("/proc/thread-self/schedstat").to_i / 1e9; end
 # INSTR=1 (Util/perf/ab.rb -i) adds a column: the instructions of a call, from the least of the
@@ -260,3 +265,7 @@ t("data_deconstruct", N) { |n| i = 0; s = 0; while i < n; s += h.m109; i += 1; e
 t("data_to_h_blk", N) { |n| i = 0; s = 0; while i < n; s += h.m110; i += 1; end; s }
 t("struct_to_h", N) { |n| i = 0; s = 0; while i < n; s += h.m111; i += 1; end; s }
 t("struct_to_h_blk", N) { |n| i = 0; s = 0; while i < n; s += h.m112; i += 1; end; s }
+t("ary_difference", N) { |n| i = 0; s = 0; while i < n; s += h.m113; i += 1; end; s }
+t("ary_union", N) { |n| i = 0; s = 0; while i < n; s += h.m114; i += 1; end; s }
+t("ary_intersection", N) { |n| i = 0; s = 0; while i < n; s += h.m115; i += 1; end; s }
+t("ary_difference2", N) { |n| i = 0; s = 0; while i < n; s += h.m116; i += 1; end; s }

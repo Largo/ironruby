@@ -6536,6 +6536,40 @@ p [Struct.new(:a, :b, keyword_init: true).new(a: 1, b: 2).to_h, s.to_h.equal?(s.
         }
 
         /// <summary>
+        /// Array#difference, #union and #intersection with one argument are the C# #-, #| and #& on the receiver, under
+        /// private aliases (perf/aryset): a plain Array for a subclass, and a program's own Array#- is not called, as in
+        /// CRuby's rb_ary_difference_multi.
+        /// </summary>
+        public void Array_SetOperationsOneArgument1() {
+            TestOutput(@"
+require 'ruby4'
+a = [1, 2, 2, 3, 4, nil, 1.0]
+p [a.difference([2, 4]), a.difference, a.difference([1], [3]), [1, 1.0].difference([1])]
+p [a.union([5, 2]), [1, 1, 2].union, [1].union([2, 1], [3]), a.intersection([2, 4, 9]), [1, 2, 3].intersection([2, 3], [3])]
+sub = Class.new(Array)
+p [sub.new([1, 2]).difference([1]).class, sub.new([1, 2]).union([3]).class, sub.new([1, 2]).intersection([1]).class]
+p [(a.difference(nil) rescue $!.class), (a.union(5) rescue $!.class)]
+class Array
+  alias __saved_minus -
+  remove_method :-
+  def -(_) = :redefined
+end
+r = [1, 2].difference([1])
+class Array
+  remove_method :-
+  alias - __saved_minus
+end
+p r
+", @"
+[[1, 3, nil, 1.0], [1, 2, 2, 3, 4, nil, 1.0], [2, 2, 4, nil, 1.0], [1.0]]
+[[1, 2, 3, 4, nil, 1.0, 5], [1, 2], [1, 2, 3], [2, 4], [3]]
+[Array, Array, Array]
+[TypeError, TypeError]
+[2]
+");
+        }
+
+        /// <summary>
         /// The URI parser IronRuby patches (its \g calls written out) has MRI's constants and no others: the
         /// pieces the patch builds its host pattern from were public constants of URI::RFC3986_Parser.
         /// </summary>

@@ -1740,17 +1740,30 @@ class Array
     ifnone && ifnone.call
   end unless method_defined?(:rfind)
 
+  # The C# #-, #| and #& under names a program cannot redefine: CRuby's rb_ary_difference_multi and
+  # its kin call none of the three, and on a subclass they answer a plain Array as these do.
+  alias :__ary_minus__ :-
+  alias :__ary_or__ :|
+  alias :__ary_and__ :&
+  private :__ary_minus__, :__ary_or__, :__ary_and__
+
+  # One argument, the usual call, is the one operator on the receiver; the fold over a copy, an
+  # inject with a block, made [1, 2, 3, 4].difference([3, 4, 5, 6]) 578 ns against CRuby's 142
+  # (perf/aryset).
   def difference(*others)
-    others.inject([].concat(self)) { |result, other| result - other }
+    return __ary_minus__(others[0]) if others.size == 1
+    others.inject([].concat(self)) { |result, other| result.__send__(:__ary_minus__, other) }
   end unless method_defined?(:difference)
 
   # #union uniques the receiver even with no arguments; #intersection does not.
   def union(*others)
-    others.inject([].concat(self).uniq) { |result, other| result | other }
+    return __ary_or__(others[0]) if others.size == 1
+    others.inject([].concat(self).uniq) { |result, other| result.__send__(:__ary_or__, other) }
   end unless method_defined?(:union)
 
   def intersection(*others)
-    others.inject([].concat(self)) { |result, other| result & other }
+    return __ary_and__(others[0]) if others.size == 1
+    others.inject([].concat(self)) { |result, other| result.__send__(:__ary_and__, other) }
   end unless method_defined?(:intersection)
 
   def repeated_permutation(count, &block)
