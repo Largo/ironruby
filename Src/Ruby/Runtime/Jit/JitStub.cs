@@ -688,7 +688,13 @@ namespace IronRuby.Runtime.Jit {
             // close the window; the next deopt opens another
             spec.Countdown = 0;
             if (deopt <= 0) { return; }
-            if (generic <= 0 || 4 * deopts * deopt <= 5 * (entries - deopts) * generic) {
+            // A call on a parameter bound behind a check of its class, in the middle of an expression, that has missed a window's
+            // deopts: profiled again at once, whatever the rule below would say. The rule weighs a deopt against the whole generic
+            // call, as if the typed body cost nothing; against what the bound call saves, a deopt of some 2 us lost from about
+            // 1 call in 60 on (a caller of a body with a loop: 2,100 instructions a call against the generic body's 1,300 at 1 in 20).
+            // The profile then has the other class, and the call is not bound (JitCompiler.TryReceiverCall).
+            bool reprofile = spec.Code != null && spec.Code.ReceiverGuardOnArgument && _reprofiles < MaxReprofiles;
+            if (!reprofile && (generic <= 0 || 4 * deopts * deopt <= 5 * (entries - deopts) * generic)) {
                 if (generic > 0 && JitRuntime.Verbose) {
                     Console.Error.WriteLine("[jit] kept {0}/{1} arity {2}: {3} deopts in {4} calls ({5})",
                         _declaringModule.Name ?? "main", _ast.Name, _arity, spec.WindowDeopts, entries, Costs(deopt, generic));
@@ -1137,21 +1143,29 @@ namespace IronRuby.Runtime.Jit {
             };
         }
 
+        /// <summary>
+        /// The typed body to bind, null where the call is not one the typed body makes (not a public Ruby method; a callee not
+        /// compiled yet that the caller waits for, MaxInlineWaits), or JitCallee.Unbound: a public Ruby method with no typed
+        /// body - declined, not compiled after the caller has waited for it, the caller itself on another object (a tree's
+        /// `@left.count', which would wait for itself) - that the caller calls through a site where it may (JitCompiler.Calls.cs).
+        /// </summary>
         private JitCallee FindReceiverCallee(RubyClass/*!*/ cls, string/*!*/ name, int argc, int version, int constantVersion) {
             if (cls.Context != _context) { return null; }
             var resolved = cls.ResolveMethod(name, VisibilityContext.AllVisible);
             if (!resolved.Found || resolved.Visibility != RubyMethodVisibility.Public) { return null; }
             var info = resolved.Info as RubyMethodInfo;
             if (info == null) { return null; }
-            // a call of this very method on another object (a tree's `@left.count') would wait for itself
             var stub = info.GetDelegate().Target as JitStub;
-            if (stub == null || stub == this || stub._context != _context) { return null; }
-            bool retry;
-            var callee = stub.BindCallee(cls, argc, version, constantVersion, out retry);
-            if (callee == null && retry) { _calleeNotReady = true; }
+            bool retry = false;
+            var callee = (stub != null && stub != this && stub._context == _context) ? stub.BindCallee(cls, argc, version, constantVersion, out retry) : null;
+            if (callee == null && retry && _inlineWaits < MaxInlineWaits) {
+                _calleeNotReady = true;
+            } else if (callee == null) {
+                callee = JitCallee.Unbound;
+            }
             if (JitRuntime.Verbose) {
                 Console.Error.WriteLine("[jit]   {0} -> {1}#{2}/{3}: {4}", _ast.Name, cls.Name, name, argc,
-                    (callee == null) ? (retry ? "no typed body yet" : "no typed body") : "bound");
+                    (callee == null) ? "no typed body yet" : (callee == JitCallee.Unbound) ? "no typed body, a site" : "bound");
             }
             return callee;
         }

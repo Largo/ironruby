@@ -97,7 +97,7 @@ namespace IronRuby.Runtime.Jit {
                 Console.Error.WriteLine("[jit] specialized={0} rejected={1} screen-rejected={2} deopts={3} invalidations={4} retired={5} retried={6} direct-calls={8} resume-bodies={9} fallbacks={10} compile={7:F1}ms{11}",
                     Specialized, Rejected, ScreenRejected, Deopts, Invalidations, DeoptRetired, DeoptRetried,
                     CompileTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, DirectCallBodies, ResumeBodies, FallbackCount,
-                    JitResumeInterp.Enabled ? " resumed=" + JitResumeInterp.Resumes : "");
+                    (JitResumeInterp.Enabled ? " resumed=" + JitResumeInterp.Resumes : "") + " site-calls=" + JitSelfCallSite.ReceiverCalls + " with-scope=" + JitSelfCallSite.FullCalls);
                 PrintScreenReasons();
             };
         }
@@ -1659,6 +1659,16 @@ namespace IronRuby.Runtime.Jit {
         public static void GuardClass(RubyContext/*!*/ context, object value, RubyClass/*!*/ cls) {
             IRubyObject obj = value as IRubyObject;
             if (obj == null || !ReferenceEquals(obj.ImmediateClass, cls)) { ThrowDeopt<int>(); }
+        }
+
+        /// <summary>
+        /// IsOfClass with the class as an object (JitCompiler.EmitReceiverSiteCall): a constant of a body made part of its entry
+        /// is read from the closure's array, and one typed RubyClass would be cast there on every call.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IsOfClassObject(object value, object cls) {
+            IRubyObject obj = value as IRubyObject;
+            return obj != null && ReferenceEquals(obj.ImmediateClass, cls);
         }
 
         /// <summary>Which of two classes an inlined call's receiver is of (JitCompiler.TryInlineCall).</summary>

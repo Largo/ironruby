@@ -81,6 +81,9 @@ namespace IronRuby.Runtime.Jit {
         internal RubyClass InlinedSelfClass;
         // A call inlined on a parameter checks the one class the profile saw the parameter hold (TryInlineCall).
         internal bool InlinedOnArgumentClass;
+        // -X:JITCalls: some of those checks are of a call on another receiver in the middle of an expression (JitCompiler.Calls.cs),
+        // which deopts on a miss: a window of them has the method profiled again rather than weighed (JitStub.OnDeopt)
+        internal bool ReceiverGuardOnArgument;
 
         // -X:JITCalls. What a body that calls this one directly takes over from it (JitCompiler.EmitDirectCall):
         // Deopts and IvarWrite are the two halves of CanDeopt, Pure and EffectNotOnSelf are the compiler's
@@ -135,6 +138,10 @@ namespace IronRuby.Runtime.Jit {
         internal MSA.Expression/*!*/ Target;
         // the callee's specialization the body was bound from (JitStub.BindCallee)
         internal JitStub.Specialization Spec;
+
+        // -X:JITCalls on another receiver: a public Ruby method with no typed body to bind, which the caller calls through a
+        // site (JitCompiler.Calls.cs, JitStub.FindReceiverCallee)
+        internal static readonly JitCallee/*!*/ Unbound = new JitCallee();
     }
 
     internal sealed partial class JitCompiler {
@@ -708,6 +715,8 @@ namespace IronRuby.Runtime.Jit {
                 c._refinements = refinements;
                 c._callees = callees;
                 c._receiverCallees = receiverCallees;
+                // (before the first statement: every world check after a call through a site with an explicit receiver reads it)
+                if (interp && receiverCallees != null) { c._madeScope = Ast.Variable(typeof(JitCallScope), "#madeScope"); }
                 c._resume = (hints != null && keywords == null && supplied < 0 && paramTypes.Length == 0) ? hints.Resume : null;
                 c._noArrayLocals = !arrayParameters;
                 if (hints != null && hints.SelfSample != null) { c._ivarProfile = IVarProfile(context, hints.SelfSample); }
@@ -925,6 +934,8 @@ namespace IronRuby.Runtime.Jit {
                 if (c._fallbackSites > 0) { parameters.Add(c._blockVariable); }
                 // logged element writes: a body that resumes would make them in place
                 if (!c._interp && c._undoLog != null) { resumeWouldHelp = true; }
+                // a call on another object that a body that resumes makes through a site when the class check misses
+                if (!c._interp && c._siteWouldResume) { resumeWouldHelp = true; }
                 if (c._interp && c._undoLog != null) {
                     // stores are made in place: a deopt after one resumes after its statement
                     body = new ReplaceVariable(c._undoLog, Ast.Constant(null, typeof(JitUndoLog))).Visit(body);
@@ -933,6 +944,12 @@ namespace IronRuby.Runtime.Jit {
                     c._hashWrite = false;
                 }
                 if (c._interp) { functionScope.Add(c._stmtVar); }
+                if (c._madeScope != null && !c._madeScopeSet) {
+                    // made for the world checks of calls through sites with an explicit receiver, none of which needs it
+                    body = new ReplaceVariable(c._madeScope, Ast.Constant(null, typeof(JitCallScope))).Visit(body);
+                    if (entryBody != null) { entryBody = new ReplaceVariable(c._madeScope, Ast.Constant(null, typeof(JitCallScope))).Visit(entryBody); }
+                    c._madeScope = null;
+                }
                 if (c._madeScope != null) { functionScope.Add(c._madeScope); }
                 if (c._undoLog != null) {
                     // the element writes are logged where the entry's mark says (JitStub.WithUndoLog)
@@ -998,6 +1015,7 @@ namespace IronRuby.Runtime.Jit {
                         ast.Parameters.Mandatory.Length == paramTypes.Length,
                     InlinedSelfClass = c._inlinedSelfClass,
                     InlinedOnArgumentClass = c._inlinedOnArgumentClass,
+                    ReceiverGuardOnArgument = c._receiverGuardOnArgument,
                     Resume = (c._fallbackSites > 0) ? c._resume : null,
                     FallbackSites = c._fallbackSites,
                     // (a body that resumes hands the generic body no block: it runs for calls without one)
@@ -3668,6 +3686,13 @@ namespace IronRuby.Runtime.Jit {
                 return EmitMathSqrt(node, out type);
             }
 
+            // -X:JITCalls: `o.m(x)' on an object the profile knows nothing of, where a call that may run Ruby code may be: through
+            // the site the generic body would call it through (JitCompiler.Calls.cs).
+            if (_receiverCallees != null && (node.Target is LocalVariable || node.Target is InstanceVariable)) {
+                var site = TryUnknownReceiverSiteCall(node, argc, out type);
+                if (site != null) { return site; }
+            }
+
             // Binary operators on Fixnum/Float, and Array#[] / Hash#[] on an object.
             if (node.Target != null && argc == 1 && !(args.Expressions[0] is SplattedArgument)) {
                 JT lt, rt;
@@ -3795,6 +3820,27 @@ namespace IronRuby.Runtime.Jit {
                 callArgs[i + 1] = CoerceArgument(a, at, code.ParameterTypes[i], node.MethodName);
             }
 
+            TakeCallee(node, callee, receiver != null);
+
+            type = code.ReturnType;
+            if (rubyArgument >= 0) {
+                return FallbackAfterRubyArgument(node, callee, callArgs);
+            }
+            var invoke = Ast.Invoke(callee.Target, callArgs);
+            // A body that resumes its own deopts: its stub counts the calls of it a deopt window looks at (OnDeopt), these
+            // as well as its entry's, since none of its deopts comes back here.
+            if (code.InterpResumes && callee.Spec != null) {
+                return Ast.Block(invoke.Type, JitStub.CountEntry(callee.Spec), invoke);
+            }
+            return invoke;
+        }
+
+        /// <summary>
+        /// What a direct call of <paramref name="callee"/> makes this body: its deopts, effects, folded constants, globals and
+        /// bound callees are this body's from the call on. <paramref name="onOther"/>: a call on another object (JitCompiler.Calls.cs).
+        /// </summary>
+        private void TakeCallee(MethodCall/*!*/ node, JitCallee/*!*/ callee, bool onOther) {
+            var code = callee.Code;
             // A deopt of the callee leaves through this body to its entry, which runs the generic
             // body of this method from the top, and the callee's effects are observable part way
             // through this one: both are recorded here, where the call is, in the order the callee
@@ -3806,7 +3852,7 @@ namespace IronRuby.Runtime.Jit {
                 if (callee.Spec != null) { _boundCallees.Add(callee.Spec); }
                 if (code.BoundCallees != null) { _boundCallees.AddRange(code.BoundCallees); }
             }
-            if (code.IvarWrite && receiver != null) {
+            if (code.IvarWrite && onOther) {
                 // The callee's self is another object: its write is an effect on something that is not self, and its deopt on
                 // that object being frozen comes back here unless the callee resumes its own deopts.
                 if (!(code.InterpResumes && !code.Deopts)) { _canDeopt = true; }
@@ -3820,27 +3866,15 @@ namespace IronRuby.Runtime.Jit {
                 _ivarWrite = true;
             }
             if (!code.Pure) { _pure = false; }
-            if (code.EffectNotOnSelf || receiver != null && !code.Pure) { _effectNotOnSelf = true; }
+            if (code.EffectNotOnSelf || onOther && !code.Pure) { _effectNotOnSelf = true; }
             if (code.UsesConstants) { _usesConstants = true; TakeFoldedConstants(code); }
             if (code.HasLoop) { _calleeLoop = true; }
             // after the arguments, which may read a global themselves
             TakeGlobals(code, node.MethodName);
-            if (receiver != null) { _receiverCalls = true; } else { _directCalls = true; }
+            if (onOther) { _receiverCalls = true; } else { _directCalls = true; }
 
             // the callee may run Ruby code that changes what this body was compiled under (RubyCall)
             if (code.RunsRuby) { RubyCall(node); }
-
-            type = code.ReturnType;
-            if (rubyArgument >= 0) {
-                return FallbackAfterRubyArgument(node, callee, callArgs);
-            }
-            var invoke = Ast.Invoke(callee.Target, callArgs);
-            // A body that resumes its own deopts: its stub counts the calls of it a deopt window looks at (OnDeopt), these
-            // as well as its entry's, since none of its deopts comes back here.
-            if (code.InterpResumes && callee.Spec != null) {
-                return Ast.Block(invoke.Type, JitStub.CountEntry(callee.Spec), invoke);
-            }
-            return invoke;
         }
 
         /// <summary>

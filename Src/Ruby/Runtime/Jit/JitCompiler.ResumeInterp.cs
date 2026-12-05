@@ -456,6 +456,8 @@ namespace IronRuby.Runtime.Jit {
         // The scope a call through a site made of the typed locals (JitSelfCallSite.Invoke), for the resume at the next
         // statement; null until one has. A variable of the function's scope; null if the body makes no such call.
         private MSA.ParameterExpression _madeScope;
+        // a call is made that sets it (an unset one is replaced with null when the body is done)
+        private bool _madeScopeSet;
 
         // `x = m(...)': x, for the call m; null for a call whose value is no local's
         private string AssignedLocal(MethodCall/*!*/ node) {
@@ -516,24 +518,10 @@ namespace IronRuby.Runtime.Jit {
             if (code.InterpResumes && callee.Spec != null) {
                 invoke = Ast.Block(invoke.Type, JitStub.CountEntry(callee.Spec), invoke);
             }
-            // the typed locals, for the scope a call that asks for it is made with (JitSelfCallSite.MakeScope)
-            var slotNames = (_interpTable != null) ? _interpTable.SlotNames : null;
-            var liveNames = new List<string>();
-            var liveValues = new List<MSA.Expression>();
-            for (int v = 0; v < _vars.Count; v++) {
-                foreach (var entry in _vars[v]) {
-                    liveNames.Add(entry.Key);
-                    liveValues.Add(Coerce(entry.Value, _types[v][entry.Key], JT.Obj));
-                }
-            }
-            if (slotNames == null) { slotNames = liveNames.ToArray(); }
-            var liveSlots = new int[liveNames.Count];
-            for (int i = 0; i < liveSlots.Length; i++) { liveSlots[i] = Array.IndexOf(slotNames, liveNames[i]); }
-            string assigned = AssignedLocal(node);
-            var site = new JitSelfCallSite(_context, node.MethodName, argc,
-                new MethodFrameShape(slotNames, _ast.Parameters.Mandatory.Length << 2, _ast.Name), _constantScope.GetMethodDefinitionOwner(),
-                liveSlots, (assigned != null) ? Array.IndexOf(slotNames, assigned) : -1);
+            MSA.Expression[] liveValues;
+            var site = NewCallSite(node, argc, false, out liveValues);
             if (_madeScope == null) { _madeScope = Ast.Variable(typeof(JitCallScope), "#madeScope"); }
+            _madeScopeSet = true;
             MSA.Expression generic = Ast.Block(
                 Ast.Assign(_madeScope, Ast.New(typeof(JitCallScope))),
                 HelperCall(node, typeof(JitSelfCallSite).GetMethod("Invoke"), Ast.Constant(site), Ast.Constant(_constantScope, typeof(RubyScope)), _self,
@@ -544,6 +532,35 @@ namespace IronRuby.Runtime.Jit {
             }
             body.Add(Ast.Condition(WorldMoved(), generic, invoke));
             return Ast.Block(invoke.Type, temps, body);
+        }
+
+        /// <summary>
+        /// The site of the call <paramref name="node"/> as the generic body makes it (JitSelfCallSite), and the typed locals boxed
+        /// (<paramref name="liveValues"/>), for the scope a call that asks for it is made with (JitSelfCallSite.MakeScope).
+        /// </summary>
+        private JitSelfCallSite/*!*/ NewCallSite(MethodCall/*!*/ node, int argc, bool explicitReceiver, out MSA.Expression[]/*!*/ liveValues) {
+            var slotNames = (_interpTable != null) ? _interpTable.SlotNames : null;
+            var liveNames = new List<string>();
+            for (int v = 0; v < _vars.Count; v++) {
+                foreach (var entry in _vars[v]) { liveNames.Add(entry.Key); }
+            }
+            if (slotNames == null) { slotNames = liveNames.ToArray(); }
+            var liveSlots = new int[liveNames.Count];
+            for (int i = 0; i < liveSlots.Length; i++) { liveSlots[i] = Array.IndexOf(slotNames, liveNames[i]); }
+            string assigned = AssignedLocal(node);
+            liveValues = LiveValues();
+            return new JitSelfCallSite(_context, node.MethodName, argc,
+                new MethodFrameShape(slotNames, _ast.Parameters.Mandatory.Length << 2, _ast.Name), _constantScope.GetMethodDefinitionOwner(),
+                liveSlots, (assigned != null) ? Array.IndexOf(slotNames, assigned) : -1, explicitReceiver ? _constantScope : null);
+        }
+
+        // the typed locals in scope, boxed, in the order NewCallSite gives the site their slots
+        private MSA.Expression[]/*!*/ LiveValues() {
+            var values = new List<MSA.Expression>();
+            for (int v = 0; v < _vars.Count; v++) {
+                foreach (var entry in _vars[v]) { values.Add(Coerce(entry.Value, _types[v][entry.Key], JT.Obj)); }
+            }
+            return values.ToArray();
         }
 
         /// <summary>
@@ -567,7 +584,13 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         /// (Not a deopt the body's callers see, nor one after an effect: it is at a resume point, always taken as a jump.)
         private MSA.Expression/*!*/ CallReturnCheck() {
-            return Ast.IfThen(WorldMoved(), Ast.Call(JitRuntime.M("CallReturnDeopt")));
+            MSA.Expression moved = WorldMoved();
+            // a call through a site with an explicit receiver (JitCompiler.Calls.cs) that made a scope of the locals, or left a
+            // value the body's local could not hold there (JitSelfCallSite.InvokeFull, Keep): the rest is resumed from it
+            if (_madeScope != null && _receiverCallees != null) {
+                moved = Ast.OrElse(Ast.Call(typeof(JitCallScope).GetMethod(nameof(JitCallScope.Made)), _madeScope), moved);
+            }
+            return Ast.IfThen(moved, Ast.Call(JitRuntime.M("CallReturnDeopt")));
         }
 
         // ---- calls of bodies that resume -----------------------------------------------------

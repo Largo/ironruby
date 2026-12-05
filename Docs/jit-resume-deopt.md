@@ -71,11 +71,20 @@ two: the generic body both back ends already run.
 
 - **Calls on other receivers and constructions anywhere** (`JitCompiler.Calls.cs`, `Util/direct-call-matrix.rb`): `o.m(a)`, o a
   local or an instance variable, binds m's typed body on the class the profile saw o hold (`JitStub.BindCallee`), behind a check of
-  o's exact class that deopts at the statement; public methods only, no refinements where the caller was written. `C.new(a)` is
+  o's exact class; public methods only, no refinements where the caller was written. Where a call that may run Ruby code may be
+  (it ends a statement of a body that resumes, is the value of `x = ...` or `@x = ...` there, or is the body's value), a miss is
+  not a deopt: the call is made through a site with an explicit receiver, as the generic body makes it (`JitSelfCallSite`,
+  `InvokeLight0..3`, then `InvokeFull` with a scope of the typed locals for a call that asks for one), and the body goes on under
+  the stale-caller rule - the next statement checks the world. A value the body's local cannot hold (a Float where it holds an
+  Integer), and a scope the call kept (eval, binding), are resumed from at the next statement (`JitSelfCallSite.Keep`,
+  `JitCallScope`). The same site calls a public Ruby method that has no typed body to bind (declined, not compiled after the
+  caller has waited for it, the caller itself on another object), so such a caller is typed rather than declined. In the
+  middle of an expression (`o.m(x) + 1`) a miss deopts at the statement; a parameter the profile has seen hold two classes is
+  not bound there, and one that keeps missing has the method profiled again (`JitCode.ReceiverGuardOnArgument`). `C.new(a)` is
   taken in any statement as a call that may run Ruby code, and so is `@x = m(...)` and `return m(...)`: the store after the call
   is made without a deopt (`JitRuntime.SetIVarAfterCall`). Neither is taken in the middle of an expression (`C.new(x).y`,
   `o.m(x) + 1` where m may run Ruby code): there is no resume point inside a statement. `IR_JIT_RECEIVER_CALLS=0` and
-  `IR_JIT_NEW_ANYWHERE=0` turn them off.
+  `IR_JIT_NEW_ANYWHERE=0` turn them off; `IR_JIT_RECEIVER_SITES=0` keeps the deopt on every miss and no site.
 
 Measured (Towers, per disk move, thread counters, `Util/perf/awfy-instr.rb`, against master at 2371c46e): 2,669
 instructions and 39.0 near calls on master, 1,082 and 16.4 with the switch on, the chain `push_disk`/`pop_disk_from`/`move_top_disk`/`move_disks` specialized. `Util/resume-matrix.rb`
