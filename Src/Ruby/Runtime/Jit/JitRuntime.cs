@@ -485,6 +485,14 @@ namespace IronRuby.Runtime.Jit {
             spec.Stub.VersionChanged(spec);
         }
 
+        /// <summary>
+        /// A method entry's guards sent a call to the generic body (Specialization.GuardMisses). Not interlocked: the count
+        /// is for the differential matrices, which read it around one call on one thread.
+        /// </summary>
+        public static void EntryMissed(object/*!*/ specialization) {
+            ((JitStub.Specialization)specialization).GuardMisses++;
+        }
+
         /// <summary>A method entry's typed body deopted (see JitStub.OnDeopt).</summary>
         public static void EntryDeopted(object/*!*/ specialization) {
             long caught = System.Diagnostics.Stopwatch.GetTimestamp();

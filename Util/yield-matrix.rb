@@ -31,6 +31,7 @@ if RUBY_ENGINE == 'ironruby'
   JIT_TARGET = System::Delegate.to_clr_type.get_property('Target')
   JIT_STATE = JIT_STUB.get_field('_state', JIT_I)
   JIT_CURRENT = JIT_STUB.get_field('_current', JIT_I)
+  JIT_MISSES = jit_type['IronRuby.Runtime.Jit.JitStub+Specialization'].get_field('GuardMisses', JIT_I)
   JIT_REFERENCE_EQUALS = System::Object.to_clr_type.get_method('ReferenceEquals')
   JIT_ARGS = System::Environment.get_command_line_args.map(&:to_s)
   # the yielders are typed in this run (not -X:NoJIT, not with resume or yields off): rows are checked
@@ -52,6 +53,7 @@ if RUBY_ENGINE == 'ironruby'
   JIT_STATE.get_value(nil) rescue nil
   JIT_TARGET.get_value(nil, nil) rescue nil
   jit_same(nil, nil)
+  JIT_MISSES.get_value(nil) rescue nil
 end
 $jit_check_failed = 0
 $jit_rows = 0
@@ -62,10 +64,14 @@ at_exit do
   end
 end
 
-# A row: the probe's output on stdout; on IronRuby, whether the yielder stayed one typed body through it
-# (typed: :before - the probe redefines a method or enables tracing, which retires the body: typed when it starts).
+# A row: the probe's output on stdout; on IronRuby, whether the yielder's typed body ran the probe: it is typed when the
+# probe starts, the entry's guards sent none of the probe's calls to the generic body (Specialization.GuardMisses) and,
+# unless typed is :before (the probe redefines a method or enables tracing, which retires the body), it is still the same
+# body after the probe. A row whose probe runs the generic body on purpose (an argument of a class the body was not
+# warmed with) passes typed = false and is a fallback row.
 def row(label, mod, name, typed)
   spec = (RUBY_ENGINE == 'ironruby' && JIT_ON && typed) ? jit_current(mod, name) : :unchecked
+  misses = JIT_MISSES.get_value(spec) if spec && spec != :unchecked
   result = begin
     yield
   rescue Exception => e
@@ -74,8 +80,10 @@ def row(label, mod, name, typed)
   puts "#{label}: #{result.inspect}"
   return if spec == :unchecked
   $jit_rows += 1
-  ok = spec && (typed == :before || jit_same(spec, jit_current(mod, name)))
-  warn "yield-matrix: #{label}: #{mod}##{name} #{spec ? 'was dropped during the probe' : 'was not typed'}" unless ok
+  missed = spec && JIT_MISSES.get_value(spec) != misses
+  ok = spec && !missed && (typed == :before || jit_same(spec, jit_current(mod, name)))
+  why = !spec ? 'was not typed' : missed ? 'ran its generic body (a guard failed)' : 'was dropped during the probe'
+  warn "yield-matrix: #{label}: #{mod}##{name} #{why}" unless ok
   warn "row #{label}: #{ok ? 'typed' : 'generic'}" if ENV['IR_YIELD_MATRIX_LIST'] == '1'
   $jit_check_failed += 1 unless ok
 end
@@ -235,10 +243,16 @@ WARMERS = {
 PR0 = proc { 0 }
 PR1 = proc { |x| x + 1 }
 PR2 = proc { |a, b| [a, b] }
+PR1A = proc { |a| a }
 
-def r(label, name, typed = true, &probe)
+# IR_JIT_PROC_CALL=0: `pr.call' is a call the typed body does not make, and the pcall yielders stay generic
+PCALL_ON = ENV['IR_JIT_PROC_CALL'] != '0'
+
+# (warm: the yielder warmed with the probe's argument types where they are not the usual warm-up's, so that the probe's
+# call passes the entry's guards)
+def r(label, name, typed = true, warm: WARMERS.fetch(name), &probe)
+  typed = false if !PCALL_ON && name.start_with?('pcall')
   load FILE
-  warm = WARMERS.fetch(name)
   WARM.times { warm.(fresh) }
   row(label, Ym, name, typed) { fresh; probe.() }
 end
@@ -257,9 +271,9 @@ r('yarr |*a|', :yarr) { $o.yarr(1) { |*a| a } }
 r('yarr |a, |', :yarr) { $o.yarr(1) { |a, | a } }
 r('ynest |a, (b, c)|', :ynest) { $o.ynest(1) { |a, (b, c)| [a, b, c] } }
 r('y1 |a, k:|', :y1) { $o.y1(3) { |a, k: 9| [a, k] } }
-r('y1 |a, k:| hash', :y1) { $o.y1({ k: 4 }) { |a, k: 9| [a, k] } }
+r('y1 |a, k:| hash', :y1, warm: ->(o) { o.y1({ k: 1 }) { |a, k: 0| a } }) { $o.y1({ k: 4 }) { |a, k: 9| [a, k] } }
 r('y2 numbered', :y2) { $o.y2(1, 2) { _1 + _2 } }
-r('y1 numbered', :y1) { $o.y1([3, 4]) { _1 } }
+r('y1 numbered', :y1, warm: ->(o) { o.y1([1, 2]) { _1 } }) { $o.y1([3, 4]) { _1 } }
 r('y1 it', :y1) { $o.y1(6) { it * 2 } }
 r('yval', :yval) { $o.yval(4) { |x| x.to_s } }
 r('loop_y', :loop_y) { a = []; [$o.loop_y(4) { |i| a << i }, a] }
@@ -272,6 +286,20 @@ r('has_some', :has_some) { [$o.has_some { |x| x == 20 }, $o.has_some { |x| x == 
 r('get_one', :get_one) { [$o.get_one { |x| x > 25 }, $o.get_one { |x| x > 99 }] }
 r('twice', :twice) { $o.twice(3) { |x| x + 1 } }
 r('inputs_do', :inputs_do) { a = []; [$o.inputs_do(:forward) { |x| a << x }, $o.inputs_do(:back) { |x| a << x }, a] }
+
+# a refinement of block_given? active where the yielder is written: the call reaches the refined method
+YM_REFINED = File.join(dir, 'yield_refined.rb')
+File.write(YM_REFINED, <<~'R')
+  class YmRefined; end
+  module YmRefineBg; refine(YmRefined) { def block_given? = false }; end
+  using YmRefineBg
+  class YmRefined
+    def bg(x) = block_given? ? yield(x) : :none
+  end
+R
+load YM_REFINED
+WARM.times { YmRefined.new.bg(1) { |x| x } }
+row('block_given? refined', YmRefined, :bg, false) { [YmRefined.new.bg(1) { |x| x }, YmRefined.new.bg(2)] }
 
 # ---------------------------------------------------------------- break, next, return
 r('break', :each) { $o.each { |x| break x * 2 if x == 20 } }
@@ -310,6 +338,19 @@ r('no block each', :each) { $o.each }
 r('no block y0', :y0) { $o.y0 }
 r('block_given? no', :bg) { $o.bg(1) }
 r('block_given? yes', :bg) { $o.bg(2) { |x| x * 4 } }
+# block_given? is Kernel's only while self's class says so: a subclass's own, a module's included after the warm-up, a
+# singleton method, a refinement active where the yielder is written (YM_REFINED below)
+class YmOwnBg < Ym; def block_given? = false; end
+class YmLaterBg < Ym; end
+module YmBgMod; def block_given? = :from_module; end
+r('block_given? overridden in subclass', :bg) { [YmOwnBg.new.bg(1) { |x| x }, (YmOwnBg.new.bg(1) rescue $!.class)] }
+r('block_given? from a module included later', :bg, :before) do
+  o = YmLaterBg.new
+  a = o.bg(1) { |x| x }
+  YmLaterBg.include(YmBgMod)
+  [a, o.bg(2) { |x| x }, (o.bg(3) rescue $!.class), $o.bg(4) { |x| x }]
+end
+r('block_given? singleton', :bg, :before) { o = Ym.new; def o.block_given? = false; [o.bg(1) { |x| x }, $o.bg(2) { |x| x }] }
 r('&:sym', :y1) { $o.y1(-5, &:abs) }
 r('&:sym each', :each) { $o.each(&:to_s) }
 r('&lambda', :y1) { $o.y1(4, &->(x) { x + 1 }) }
@@ -409,8 +450,8 @@ r('Proc.new in block', :y1) { $o.y1(2) { |x| Proc.new { x * 3 } }.call }
 r('pcall', :pcall) { $o.pcall(proc { |x| x * 2 }, 4) }
 r('pcall lambda', :pcall) { $o.pcall(->(x) { x * 3 }, 4) }
 r('pcall lambda arity', :pcall, :before) { $o.pcall(->(x, y) { x }, 4) }
-r('pcall proc destructures', :pcall) { $o.pcall(proc { |a, b| [a, b] }, [1, 2]) }
-r('pcall lambda takes array', :pcall) { $o.pcall(->(a) { a }, [1, 2]) }
+r('pcall proc destructures', :pcall, warm: ->(o) { o.pcall(PR1A, [1, 2]) }) { $o.pcall(proc { |a, b| [a, b] }, [1, 2]) }
+r('pcall lambda takes array', :pcall, warm: ->(o) { o.pcall(PR1A, [1, 2]) }) { $o.pcall(->(a) { a }, [1, 2]) }
 r('pcall0', :pcall0) { $o.pcall0(proc { |*a| a }) }
 r('pcall2', :pcall2) { $o.pcall2(proc { |a, b, c| [a, b, c] }, 1, 2) }
 r('pcall_attr', :pcall_attr) { $o.fn = proc { |m, c| [m, c] }; $o.pcall_attr(5) }
@@ -442,7 +483,8 @@ r('TracePoint during', :each, :before) do
   $o.each { |x| tp.enable if x == 20; tp.disable if x == 40 }
   ev
 end
-r('TracePoint before', :y1, :before) do
+# (a TracePoint enabled before the call: the entry's guard sends it to the generic body, which traces)
+r('TracePoint before', :y1, false) do
   ev = []
   tp = TracePoint.new(:b_call, :b_return, :call, :return) { |t| ev << [t.event, t.method_id] if t.path == FILE }
   tp.enable { $o.y1(1) { |x| x } }

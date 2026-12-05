@@ -8,7 +8,7 @@
  * light frame's yield: the BlockParam of the previous yield reused (no block given raises LocalJumpError there, before the
  * arguments are evaluated), the block called through RubyOps.Yield*, and when the block jumped (`break', or a `return' or
  * `retry' aimed at a frame further out: RubyOps.MethodYieldRfc) the method returns the yield's value, which is what the
- * generic body returns then. `block_given?' and `defined?(yield)' are the block's presence.
+ * generic body returns then. `block_given?' is the block's presence while self's block_given? is Kernel's.
  *
  * A yield runs Ruby code, so it is a call that may run Ruby code (JitCompiler.ResumeInterp.cs): it ends its statement (the
  * statement itself, `x = yield ...', the condition of `return v if yield ...'), or is the body's value, and every statement
@@ -283,10 +283,18 @@ namespace IronRuby.Runtime.Jit {
             return Ast.Block(typeof(object), temps, parts);
         }
 
-        /// <summary>`block_given?' or `defined?(yield)' in a body that takes its block.</summary>
-        private MSA.Expression/*!*/ EmitBlockPresent(out JT type) {
+        /// <summary>
+        /// `block_given?' in a body that takes its block: whether it has one, once the site found self's class (its singleton
+        /// class included) to resolve block_given? to Kernel's under the current method version; a class that overrides it,
+        /// or includes a module that does, deopts to the generic call. Not where a refinement is active: a refined
+        /// block_given? is what the call reaches.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitBlockGivenCall(out JT type) {
+            if (!_refinements.IsEmpty) { throw Bail("block_given? with refinements active"); }
+            var site = new JitRuntime.KernelMethodSite("block_given?", LibraryMethods("block_given?", _context.ObjectClass), anyVisibility: true);
+            _canDeopt = true;
             type = JT.Bool;
-            return Ast.NotEqual(BlockParameter, Ast.Constant(null, typeof(Proc)));
+            return Ast.Call(JitRuntime.M("BlockGiven"), Ast.Constant(_context), _self, BlockParameter, Ast.Constant(site));
         }
 
         /// <summary>The light frame around a body that takes its block: entered first, left last (see the top of the file).</summary>
