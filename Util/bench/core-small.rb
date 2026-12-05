@@ -11,6 +11,7 @@
 # Every line prints the sum of its results next to its time; it must be CRuby's.
 $stdout.sync = true
 P = Struct.new(:x, :y)
+DD = Data.define(:x, :y)
 class V; include Comparable; attr_reader :v; def initialize(v); @v = v; end; def <=>(o); @v <=> o.v; end; end
 class H
   def initialize; @a = [1,2,3,4]; @b = [5,6,7,8]; @h = {a: 1, b: 2, c: 3, d: 4}; @s = "abcd"; @s4 = "1234"; @sp = " ab "; @v = V.new(1); @i = 5; @n = [[1, 2]]; @nh = [{k: [3]}]; @ki = 0; @f = [1.5, 2.5, 0.5, 1.0]; end
@@ -119,6 +120,13 @@ class H
   def m102; @a.shuffle.size; end
   def m103; @a.sample ? 1 : 0; end
   def m104; @a.sample(2).size; end
+  # perf/data: Data's methods on two Integer members
+  def m105; (@dd ||= DD.new(x: 1, y: 2)).hash == DD.new(x: 1, y: 2).hash ? 1 : 0; end
+  def m106; (@dd ||= DD.new(x: 1, y: 2)) == (@de ||= DD.new(x: 1, y: 2)) ? 1 : 0; end
+  def m107; (@dd ||= DD.new(x: 1, y: 2)).eql?(@de ||= DD.new(x: 1, y: 2)) ? 1 : 0; end
+  def m108; (@dd ||= DD.new(x: 1, y: 2)).to_h.size; end
+  def m109; (@dd ||= DD.new(x: 1, y: 2)).deconstruct.size; end
+  def m110; (@dd ||= DD.new(x: 1, y: 2)).to_h { |k, v| [k, v] }.size; end
 end
 def cpu; File.read("/proc/thread-self/schedstat").to_i / 1e9; end
 # INSTR=1 (Util/perf/ab.rb -i) adds a column: the instructions of a call, from the least of the
@@ -241,3 +249,9 @@ t("rand_float", N) { |n| i = 0; s = 0; while i < n; s += h.m101; i += 1; end; s 
 t("shuffle", N) { |n| i = 0; s = 0; while i < n; s += h.m102; i += 1; end; s }
 t("sample", N) { |n| i = 0; s = 0; while i < n; s += h.m103; i += 1; end; s }
 t("sample_n", N) { |n| i = 0; s = 0; while i < n; s += h.m104; i += 1; end; s }
+t("data_hash", N) { |n| i = 0; s = 0; while i < n; s += h.m105; i += 1; end; s }
+t("data_eq", N) { |n| i = 0; s = 0; while i < n; s += h.m106; i += 1; end; s }
+t("data_eql", N) { |n| i = 0; s = 0; while i < n; s += h.m107; i += 1; end; s }
+t("data_to_h", N) { |n| i = 0; s = 0; while i < n; s += h.m108; i += 1; end; s }
+t("data_deconstruct", N) { |n| i = 0; s = 0; while i < n; s += h.m109; i += 1; end; s }
+t("data_to_h_blk", N) { |n| i = 0; s = 0; while i < n; s += h.m110; i += 1; end; s }

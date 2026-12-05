@@ -2251,6 +2251,72 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// The member values of a Data instance <paramref name="obj"/>, in member order, read from the hidden
+        /// variables its class's layout names (as Data#deconstruct reads them, not through the readers); nil when its
+        /// class has no layout (a plain subclass of Data) or obj is not a RubyObject. With <paramref name="leafOnly"/>,
+        /// nil too unless every value is an Integer, a Float, a Symbol, a String, nil, true or false: values whose #hash,
+        /// #== and #eql? cannot come back to a Data, so that Data#hash, #== and #eql? need no recursion guard for them
+        /// (perf/data).
+        /// </summary>
+        [RubyMethod("__ir_data_values__", RubyMethodAttributes.PrivateInstance)]
+        public static RubyArray DataValues(RubyContext/*!*/ context, object self, object obj, [NotNull]RubyClass/*!*/ dataClass, bool leafOnly) {
+            var layout = GetDataLayoutOf(context, obj, dataClass);
+            if (layout == null) {
+                return null;
+            }
+            var variables = layout.Variables;
+            var result = new RubyArray(variables.Length);
+            for (int i = 0; i < variables.Length; i++) {
+                object value;
+                context.TryGetInstanceVariable(obj, variables[i], out value);
+                if (leafOnly && !IsDataLeaf(value)) {
+                    return null;
+                }
+                result.Add(value);
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Data#to_h without a block (ruby4.rb): the members to their values, as stored, in member order; nil when
+        /// obj's class has no layout.
+        /// </summary>
+        [RubyMethod("__ir_data_to_h__", RubyMethodAttributes.PrivateInstance)]
+        public static Hash DataToHash(RubyContext/*!*/ context, object self, object obj, [NotNull]RubyClass/*!*/ dataClass) {
+            var layout = GetDataLayoutOf(context, obj, dataClass);
+            if (layout == null) {
+                return null;
+            }
+            var result = new Hash(context);
+            for (int i = 0; i < layout.Variables.Length; i++) {
+                object value;
+                context.TryGetInstanceVariable(obj, layout.Variables[i], out value);
+                result[layout.Members[i]] = value;
+            }
+            return result;
+        }
+
+        private static bool IsDataLeaf(object value) {
+            return value == null || value is int || value is bool || value is double || value is RubySymbol
+                || value is BigInteger || value is long || value is MutableString;
+        }
+
+        // The layout of obj's class (or a class above it, up to dataClass), whatever its initialize is: what Data.define
+        // stored, which only describes where the values are.
+        private static DataLayout GetDataLayoutOf(RubyContext/*!*/ context, object obj, RubyClass/*!*/ dataClass) {
+            if (!(obj is RubyObject)) {
+                return null;
+            }
+            for (var c = context.GetClassOf(obj).GetNonSingletonClass(); c != null && c != dataClass; c = c.SuperClass) {
+                object layout;
+                if (context.TryGetInstanceVariable(c, DataLayoutName, out layout)) {
+                    return layout as DataLayout;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
         /// The end of Data.define (ruby4.rb): stores the member list on the new class, with the names of the hidden
         /// instance variables the members' values live in (DataNew and DataWith read them, so that nothing makes
         /// the names anew on every call), and defines each member's reader - an attribute reader of that variable,

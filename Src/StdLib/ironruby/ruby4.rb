@@ -7921,7 +7921,13 @@ class Data
   end
   private :__data_value__
 
+  # Without a block: the members to their values from the stored layout (KernelOps.DataToHash), 493 -> 187 ns
+  # against CRuby's 124 through __data_members__ and a value read per member (perf/data).
   def to_h(&block)
+    unless block
+      result = __ir_data_to_h__(self, ::Data)
+      return result if result
+    end
     result = {}
     __data_members__.each do |name|
       key, value = name, __data_value__(name)
@@ -7945,7 +7951,7 @@ class Data
   end
 
   def deconstruct
-    __data_members__.map { |name| __data_value__(name) }
+    __ir_data_values__(self, ::Data, false) || __data_members__.map { |name| __data_value__(name) }
   end
 
   def deconstruct_keys(keys)
@@ -7987,9 +7993,17 @@ class Data
     copy
   end
 
+  # Members that are all Integers, Floats, Symbols, Strings, nil, true or false on both sides cannot lead back to
+  # either object, so they are compared as two Arrays of values, member by member as below and stopping where it
+  # stops, without the recursion guard and its object_ids (KernelOps.DataValues; perf/data).
   def ==(other)
     return true if equal?(other)
     return false unless other.class == self.class
+    mine = __ir_data_values__(self, ::Data, true)
+    if mine
+      theirs = __ir_data_values__(other, ::Data, true)
+      return mine == theirs if theirs
+    end
     __data_paired__(:==, other) do
       __data_members__.all? { |name| __data_value__(name) == other.__send__(:__data_value__, name) }
     end
@@ -7998,12 +8012,24 @@ class Data
   def eql?(other)
     return true if equal?(other)
     return false unless other.class == self.class
+    mine = __ir_data_values__(self, ::Data, true)
+    if mine
+      theirs = __ir_data_values__(other, ::Data, true)
+      return mine.eql?(theirs) if theirs
+    end
     __data_paired__(:eql?, other) do
       __data_members__.all? { |name| __data_value__(name).eql?(other.__send__(:__data_value__, name)) }
     end
   end
 
+  # The same value as below, without the recursion guard when no member can lead back to self (see #==).
   def hash
+    values = __ir_data_values__(self, ::Data, true)
+    return values.unshift(self.class).hash if values
+    __data_hash__
+  end
+
+  def __data_hash__
     stack = (::Thread.current[:__data_hash__] ||= [])
     return self.class.hash if stack.any? { |seen| seen.equal?(self) }
     stack.push(self)
@@ -8013,6 +8039,7 @@ class Data
       stack.pop
     end
   end
+  private :__data_hash__
 
   # struct.c prints the class path, not #name: a Data class whose name method
   # has been redefined still inspects under its real path, and a class whose

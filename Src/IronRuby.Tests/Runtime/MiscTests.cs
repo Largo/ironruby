@@ -6476,6 +6476,43 @@ true
         }
 
         /// <summary>
+        /// Data#hash, #==, #eql?, #deconstruct and #to_h read the members' values from the stored layout (perf/data): the
+        /// recursion guard only for values that can lead back to a Data, the same hash, and a NaN member equal to itself,
+        /// as CRuby's rb_equal answers for the same object.
+        /// </summary>
+        public void Data_LayoutValues1() {
+            TestOutput(@"
+require 'ruby4'
+D = Data.define(:x, :y)
+E = Data.define(:x, :y)
+d = D.new(x: 1, y: 2)
+p [D.new(x: 1, y: ""s"").hash == D.new(x: 1, y: ""s"").hash, d.hash == E.new(x: 1, y: 2).hash, d.hash == D.new(x: 1, y: 3).hash]
+a = []
+r = D.new(x: a, y: 1)
+a << r
+p [r.hash.class, D.new(x: D.new(x: 1, y: 2), y: nil).hash == D.new(x: D.new(x: 1, y: 2), y: nil).hash]
+p [d == D.new(x: 1, y: 2), d == E.new(x: 1, y: 2), d == D.new(x: 1.0, y: 2), d.eql?(D.new(x: 1.0, y: 2)), d.eql?(D.new(x: 1, y: 2))]
+o = Object.new
+def o.==(_) = true
+p [D.new(x: o, y: 1) == D.new(x: 2, y: 1), D.new(x: 2, y: 1) == D.new(x: o, y: 1)]
+n = Float::NAN
+p [D.new(x: n, y: 1) == D.new(x: n, y: 1), D.new(x: n, y: 1).eql?(D.new(x: n, y: 1))]
+p [d.to_h, d.to_h { |key, v| [key.to_s, v * 2] }, d.to_h.equal?(d.to_h), d.deconstruct]
+p({ D.new(x: 1, y: 2) => :v }[D.new(x: 1, y: 2)])
+p Class.new(D).new(x: 1, y: 2).to_h
+", @"
+[true, false, false]
+[Integer, true]
+[true, false, true, false, true]
+[true, true]
+[true, true]
+[{x: 1, y: 2}, {""x"" => 2, ""y"" => 4}, false, [1, 2]]
+:v
+{x: 1, y: 2}
+");
+        }
+
+        /// <summary>
         /// The URI parser IronRuby patches (its \g calls written out) has MRI's constants and no others: the
         /// pieces the patch builds its host pattern from were public constants of URI::RFC3986_Parser.
         /// </summary>

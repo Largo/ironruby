@@ -1271,6 +1271,7 @@ namespace IronRuby.Tests {
                 Integer_Power1,
                 Random_FormatterRanges1,
                 Random_DirectDraws1,
+                Data_LayoutValues1,
                 URI_PatchedParserConstants1,
                 Ruby4_WeakKeyMapMarshalEachLine1,
                 Rational_CSharp1,
