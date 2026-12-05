@@ -138,6 +138,9 @@ class H
   # perf/hcompact
   def m117; (@hn ||= {a: 1, b: 2, c: nil, d: 4}).compact.size; end
   def m118; @h.compact.size; end
+  # perf/fvalues
+  def m119; @h.fetch_values(:a, :b).size; end
+  def m120; @h.fetch_values(:a, :zz) { 0 }.size; end
 end
 def cpu; File.read("/proc/thread-self/schedstat").to_i / 1e9; end
 # INSTR=1 (Util/perf/ab.rb -i) adds a column: the instructions of a call, from the least of the
@@ -274,3 +277,5 @@ t("ary_intersection", N) { |n| i = 0; s = 0; while i < n; s += h.m115; i += 1; e
 t("ary_difference2", N) { |n| i = 0; s = 0; while i < n; s += h.m116; i += 1; end; s }
 t("hash_compact", N) { |n| i = 0; s = 0; while i < n; s += h.m117; i += 1; end; s }
 t("hash_compact_none", N) { |n| i = 0; s = 0; while i < n; s += h.m118; i += 1; end; s }
+t("fetch_values", N) { |n| i = 0; s = 0; while i < n; s += h.m119; i += 1; end; s }
+t("fetch_values_blk", N) { |n| i = 0; s = 0; while i < n; s += h.m120; i += 1; end; s }

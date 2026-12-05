@@ -6602,6 +6602,32 @@ p [c, c.frozen?]
         }
 
         /// <summary>
+        /// Hash#fetch_values looks each key up with the core's #key? and #[], as rb_hash_fetch_values does (perf/fvalues):
+        /// a subclass's own #key? or #[] does not change the answer; the block, the KeyError and its receiver and key as before.
+        /// </summary>
+        public void Hash_FetchValuesCore1() {
+            TestOutput(@"
+require 'ruby4'
+h = {a: 1, b: nil, ""s"" => 2}
+p [h.fetch_values(:a, :b), h.fetch_values, h.fetch_values(:a, :zz) { |k| k.to_s * 2 }]
+begin
+  h.fetch_values(:a, :zz)
+rescue KeyError => e
+  p [e.message, e.receiver.equal?(h), e.key]
+end
+p [(h.fetch_values(""x"" * 80) rescue $!.message), Hash.new(5).fetch_values, (Hash.new(5).fetch_values(:q) rescue $!.class)]
+p [Class.new(Hash) { def key?(_) = false }.new.merge!(a: 1).fetch_values(:a), Class.new(Hash) { def [](_) = 99 }.new.merge!(a: 1).fetch_values(:a)]
+p h.fetch_values(:zz) { break 5 }
+", @"
+[[1, nil], [], [1, ""zzzz""]]
+[""key not found: :zz"", true, :zz]
+[""key not found: \""xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..."", [], KeyError]
+[[1], [1]]
+5
+");
+        }
+
+        /// <summary>
         /// The URI parser IronRuby patches (its \g calls written out) has MRI's constants and no others: the
         /// pieces the patch builds its host pattern from were public constants of URI::RFC3986_Parser.
         /// </summary>

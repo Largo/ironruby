@@ -12899,19 +12899,37 @@ class KeyError
 end
 
 class Hash
-  def fetch_values(*keys, &block)
-    keys.map do |k|
-      if key?(k)
-        self[k]
-      elsif block
-        block.call(k)
+  # The core's #key? and #[] under names a program cannot redefine: rb_hash_fetch_values looks each key up
+  # itself, so a subclass's own #key? or #[] does not change its answer.
+  alias :__hash_key_p__ :key?
+  alias :__hash_get__ :[]
+  private :__hash_key_p__, :__hash_get__
+
+  # An index loop, the block yielded to for a missing key: #map with a block literal kept this out of light
+  # frames, 313 ns for two keys against CRuby's 114 (perf/fvalues).
+  def fetch_values(*keys)
+    result = []
+    i = 0
+    while i < keys.size
+      k = keys[i]
+      if __hash_key_p__(k)
+        result << __hash_get__(k)
+      elsif block_given?
+        result << yield(k)
       else
-        desc = k.inspect
-        desc = "#{desc[0, 62]}..." if desc.length > 65 # rb_hash_fetch's rb_str_ellipsize
-        raise KeyError.new("key not found: #{desc}", receiver: self, key: k)
+        __fetch_values_missing__(k)
       end
+      i = i.succ
     end
+    result
   end
+
+  def __fetch_values_missing__(k)
+    desc = k.inspect
+    desc = "#{desc[0, 62]}..." if desc.length > 65 # rb_hash_fetch's rb_str_ellipsize
+    raise KeyError.new("key not found: #{desc}", receiver: self, key: k)
+  end
+  private :__fetch_values_missing__
 end
 
 # --- Struct: the modern surface -------------------------------------------
