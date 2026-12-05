@@ -22,11 +22,11 @@
 # marked `after' are checked on IronRuby with the JIT on, through its counters: a probe that
 # meets an invalidation fails (it would test the generic body), and so does one that does
 # not deopt once its method compiles. The check writes to stderr and makes the exit status 1,
-# so stdout stays the same on every engine. Today the no_* methods are declined at `new' and
-# the check says so on stderr instead.
+# so stdout stays the same on every engine. A method that is declined is reported on stderr as
+# "semantics only", which does not fail the check.
 #
-# The methods named sp_* are shapes the JIT compiles today; no_* are shapes it declines today
-# (a construction that is not the last statement), the ones gap 3 is about. To see which:
+# The methods named sp_* are a construction as the last statement; no_* are a construction before
+# the end of the body (gap 3), which a body that resumes in the interpreter takes (JitCompiler.Calls.cs). To see which:
 #
 #   IR_JIT_VERBOSE=1 ./ir.sh Util/jit-construct-matrix.rb 2>&1 >/dev/null | grep -a 'jit\]'
 
@@ -59,6 +59,8 @@ if RUBY_ENGINE == 'ironruby'
   JIT_INSTANCE = JIT_BF.NonPublic | JIT_BF.Public | JIT_BF.Instance
   JIT_RUNTIME = System::Type.get_type('IronRuby.Runtime.Jit.JitRuntime, IronRuby')
   JIT_STATS = %w[Specialized Deopts Invalidations].map { |n| JIT_RUNTIME.get_field(n, JIT_STATIC) }
+  # a deopt of a body that resumes in the interpreter (on by default) is counted as a resume, not as a deopt
+  JIT_RESUMES = System::Type.get_type('IronRuby.Runtime.Jit.JitResumeInterp, IronRuby').get_field('Resumes', JIT_STATIC)
   UNBOUND_METHOD_TYPE = System::Type.get_type('IronRuby.Builtins.UnboundMethod, IronRuby.Libraries')
 
   def jit_member(o, name)
@@ -88,8 +90,18 @@ if RUBY_ENGINE == 'ironruby'
 else
   JIT_STATS = nil
 end
-def jit_stats = JIT_STATS && JIT_STATS.map { |f| f.get_value(nil) }
+def jit_stats
+  return nil unless JIT_STATS
+  stats = JIT_STATS.map { |f| f.get_value(nil) }
+  stats[1] += JIT_RESUMES.get_value(nil) if JIT_RESUMES
+  stats
+end
 $check_failed = false
+# Each reflection call once, before any warm-up (a stub's, below, after the first one): the first call of a CLR type's method in a program defines its methods,
+# which moves the method version as a definition does, and would drop every specialization the first probe meets.
+if JIT_STATS
+  jit_stats
+end
 
 def warm_up
   warm { |i| yield i }
@@ -166,6 +178,12 @@ def warm_all(m)
   warm_up { |i| m.no_mid_compare(BIG + i, INT_KEY) }
 end
 warm_all(m)
+# The first reflection of a stub (its CLR type made a Ruby class) moves the method version, which would drop every
+# specialization the first probe meets: once here, on a stub the warm-up made, and the warm-up again.
+if JIT_STATS
+  jit_method_state(CtMaker, :sp_tail)
+  warm_all(m)
+end
 t('tail: warm') { show(m.sp_tail(BIG + 3, 4)) }
 t('mid overflow: warm') { show(m.no_mid_overflow(BIG + 3, 4)) }
 t('mid compare: warm') { show(m.no_mid_compare(BIG + 3, INT_KEY)) }
@@ -209,7 +227,7 @@ end
 warm_all(m)
 $published = []
 r = nil
-after(CtMaker, :no_mid_overflow, 'publishing init: overflow after it') { r = m.no_mid_overflow(2**62, 1); [$published.size, $published[0].equal?(r), show($published[0])] }
+after(CtMaker, :no_mid_overflow, 'publishing init: overflow after it') { r = m.no_mid_overflow(2**62, 2**62); [$published.size, $published[0].equal?(r), show($published[0])] }
 warm_all(m)
 $published = []
 after(CtMaker, :no_mid_compare, 'publishing init: Float key after it') { r = m.no_mid_compare(BIG, CtKeyed.new(1.5)); [$published.size, $published[0].equal?(r), show($published[0])] }
