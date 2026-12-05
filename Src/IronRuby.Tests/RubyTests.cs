@@ -154,6 +154,7 @@ namespace IronRuby.Tests {
                 CoerceRespondTo1,
 
                 NumericLiterals1,
+                NumericLiterals2,
                 NumericOps1,
 
                 Encoding1,

@@ -2200,6 +2200,22 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/nbody round 17 (2026-12-05) - a numeric literal is one box** (gap 2). Measured first: NBody on master
+  allocates 72 bytes per `advance` (18.0 MB per iteration, `Util/perf/alloc.rb`), by type (the allocation-tick probe):
+  the parked scope's locals tuple, an Int32 (the harness's `times` index, past the small-integer cache) and a Double -
+  the `0.01` of `system.advance(0.01)`. Literal.TransformReadCore gave a Float literal as a constant typed double (an
+  Integer literal as int, a 64-bit one as long), so every use of it as an object - an argument to a call site, a
+  local, an element - converted it, a new box on every evaluation, on every tier (`-X:NoJIT -X:NoOSR` too). Now a
+  Float literal and an Integer literal that fits in 64 bits are an object constant: the box made at parse time,
+  shared by every evaluation, as CRuby's flonums, fixnums and literal Floats are one object (`1.0e-320` and `-0.0`
+  literals were a new object at each evaluation here, `equal?` false; CRuby says true: NumericLiterals2).
+  IR_LITERAL_BOXES=0 restores the typed constant. NBody 18.0 -> 12.0 MB per iteration (the Double gone), CD 241.1 ->
+  240.2 MB, the others within noise; geomean of bytes 0.971. `Util/bench/float-box-shapes.rb` (new: literal
+  arguments, Float call results, Math.sqrt, Float Array elements, a Mandelbrot escape loop, a block over Floats):
+  lit_arg 44 -> 20 bytes per operation, the rest unchanged, every checksum the same as CRuby 4.0.10's bit for bit.
+  Time: not measurably different (AWFY 15 s, two runs, on/off geomean 1.006 and 0.997; ab.rb on the shapes, all
+  overlap) - 24 bytes a call is under the noise of NBody's 400 ms.
+
 - **perf/jit-guards (2026-11-30) - type tests the .NET JIT turns into a method-table compare** (gap analysis rank 4,
   "cheaper guards and constants"). Measured first: the LBR call targets of Towers, Permute and DeltaBlue had
   `Object.GetType` at 12%, 14% and 5% of all calls and `CastHelpers.IsInstanceOfClass` at 5-8%. None came from a guard
