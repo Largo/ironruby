@@ -843,6 +843,8 @@ t('site: a class without m, returned') { SI.ret(DcmNoM.new, 1) }
 t('site: method_missing') { [SI.go(DcmMissing.new, 4), SI.ret(DcmMissing.new, 4), SI.iv(DcmMissing.new, 4)] }
 t('site: private m') { SI.go(DcmPriv.new, 1) }
 t('site: private m, returned') { SI.ret(DcmPriv.new, 1) }
+# (method_missing's Array where go holds an Integer has go profiled again, with r an object: warm it again)
+t('site: hot again after the misses') { hot { [SI.go(SA1, 1), SI.ret(SA1, 1)] } }
 typed('site: after the misses', DcmSite, :go, DcmSite, :ret)
 t('site: a Float where the body holds an Integer') { [SI.go(DcmFloatM.new, 1), SI.use(DcmFloatM.new, 1), SI.ret(DcmFloatM.new, 1), SI.drop(DcmFloatM.new, 1)] }
 t('site: a String where the body holds an Integer') { [SI.go(DcmStrM.new, 1), SI.use(DcmStrM.new, 1), SI.ret(DcmStrM.new, 1), SI.iv(DcmStrM.new, 1)] }

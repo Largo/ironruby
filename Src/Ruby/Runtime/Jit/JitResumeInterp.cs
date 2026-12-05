@@ -144,8 +144,13 @@ namespace IronRuby.Runtime.Jit {
                 Console.Error.WriteLine("[resume] {0}: first resume, at the statement of line {1}", info.Name, target.Statement.Location.Start.Line);
             }
             // `x = o.m(...)' whose value x's type cannot hold (JitCallScope.Keep)
-            if (made != null && made.KeptSlot != null && made.KeptSlot.Index >= 0) {
-                values[made.KeptSlot.Index] = made.KeptValue;
+            if (made != null && made.KeptSlot != null) {
+                if (made.KeptSlot.Index >= 0) { values[made.KeptSlot.Index] = made.KeptValue; }
+                // the local is an object when the body is compiled again: no resume on every such value (JitKeptSlot.Misfit)
+                if (!JitKeptSlot.Misfit(made.KeptSlot.Node)) {
+                    var kept = info.Specialization as JitStub.Specialization;
+                    if (kept != null) { kept.Stub.Reprofile(kept, "a call through a site returned what its local cannot hold"); }
+                }
             }
             var locals = new object[info.SlotCount];
             foreach (int i in info.Live[point]) {
@@ -698,7 +703,7 @@ namespace IronRuby.Runtime.Jit {
             }
             _askedForScope.AddOrUpdate(site._node, null);
             var spec = (site.Info != null) ? site.Info.Specialization as JitStub.Specialization : null;
-            if (spec != null) { spec.Stub.ScopeAsked(spec); }
+            if (spec != null) { spec.Stub.Reprofile(spec, "a call through a site asked for its scope"); }
             JitRuntime.CallReturnDeopt();
             return null;
         }
@@ -748,5 +753,27 @@ namespace IronRuby.Runtime.Jit {
     /// <summary>Which of the values a resume is handed is the local a kept value is for (JitCompiler.WrapInterpResume); -1: none.</summary>
     public sealed class JitKeptSlot {
         internal int Index = -1;
+        // `x = o.m(...)', the call
+        internal readonly Node/*!*/ Node;
+
+        internal JitKeptSlot(Node/*!*/ node) {
+            Node = node;
+        }
+
+        // the calls that have returned a value their typed local could not hold: the local is an object in a body compiled after
+        private static readonly ConditionalWeakTable<Node, object> _misfits = new ConditionalWeakTable<Node, object>();
+
+        /// <summary>Records that <paramref name="node"/> returned a value its local could not hold; whether it had already.</summary>
+        internal static bool Misfit(Node/*!*/ node) {
+            object unused;
+            if (_misfits.TryGetValue(node, out unused)) { return true; }
+            _misfits.AddOrUpdate(node, null);
+            return false;
+        }
+
+        internal static bool IsMisfit(Node/*!*/ node) {
+            object unused;
+            return _misfits.TryGetValue(node, out unused);
+        }
     }
 }

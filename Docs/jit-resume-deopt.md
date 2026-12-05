@@ -74,10 +74,20 @@ two: the generic body both back ends already run.
   o's exact class; public methods only, no refinements where the caller was written. Where a call that may run Ruby code may be
   (it ends a statement of a body that resumes, is the value of `x = ...` or `@x = ...` there, or is the body's value), a miss is
   not a deopt: the call is made through a site with an explicit receiver, as the generic body makes it (`JitSelfCallSite`,
-  `InvokeLight0..3`, then `InvokeFull` with a scope of the typed locals for a call that asks for one), and the body goes on under
-  the stale-caller rule - the next statement checks the world. A value the body's local cannot hold (a Float where it holds an
-  Integer), and a scope the call kept (eval, binding), are resumed from at the next statement (`JitSelfCallSite.Keep`,
-  `JitCallScope`). The same site calls a public Ruby method that has no typed body to bind (declined, not compiled after the
+  `InvokeLight0..3`), and the body goes on under the stale-caller rule - the next statement checks the world. A value the body's
+  local cannot hold (a Float where it holds an Integer) is handed to the resume at the next statement as that local's value, a
+  block's local too (`JitCallScope.Keep`, `JitKeptSlot`). The typed body never makes a scope the generic frame would have to agree
+  with: where the light call asks for the caller's scope and the callee is not a Ruby method (eval, instance_eval, binding,
+  local_variables, block_given?, an alias or send of one), the body deopts at the start of the statement, which the generic body
+  runs again with its own scope - the one the callee then reads, writes and keeps, block scopes included - and the call is not
+  bound when the method is compiled again (`JitSelfCallSite.ScopeRequired`, `AskedForScope`). That needs a statement whose
+  receiver and arguments are only read (locals, instance variables, self, literals, arithmetic on them); a call with any other
+  argument deopts on a miss before its arguments, as in an expression. A Ruby method that asks (protected, missing, or any once a
+  library method of the name has asked: the light rule that asks has no test) reads no more than its caller's self and is called
+  with a scope nothing keeps (`InvokeFull`), as is a scope reader whose call is the value of a body that does not resume.
+  (An earlier version copied a made scope's locals back into the resumed frame: a Binding or Proc taken in it went stale, block
+  locals were missing, eval's writes were lost with a value the local could not hold. `Util/direct-call-matrix.rb` section 15.)
+  The same site calls a public Ruby method that has no typed body to bind (declined, not compiled after the
   caller has waited for it, the caller itself on another object) and a receiver the profile has no sample of (Richards'
   `task = find_task(...)`), so such a caller is typed rather than declined. In the
   middle of an expression (`o.m(x) + 1`) a miss deopts at the statement; a parameter the profile has seen hold two classes is

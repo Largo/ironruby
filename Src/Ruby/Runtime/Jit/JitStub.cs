@@ -756,13 +756,13 @@ namespace IronRuby.Runtime.Jit {
         }
 
         /// <summary>
-        /// A call through a site in the typed body asked for its caller's scope (JitSelfCallSite.ScopeRequired): profiled again,
-        /// with the callers that call the body directly, and compiled again without binding that call.
+        /// A call through a site in the typed body asked for its caller's scope (JitSelfCallSite.ScopeRequired), or returned a
+        /// value its local could not hold (JitResumeInterp.ResumeTyped): profiled again, with the callers that call the body
+        /// directly, and compiled again without binding that call, or with the local an object.
         /// </summary>
-        internal void ScopeAsked(Specialization/*!*/ spec) {
+        internal void Reprofile(Specialization/*!*/ spec, string/*!*/ why) {
             if (JitRuntime.Verbose) {
-                Console.Error.WriteLine("[jit] profiling {0}/{1} arity {2} again: a call through a site asked for its scope",
-                    _declaringModule.Name ?? "main", _ast.Name, _arity);
+                Console.Error.WriteLine("[jit] profiling {0}/{1} arity {2} again: {3}", _declaringModule.Name ?? "main", _ast.Name, _arity, why);
             }
             VersionChanged(spec);
             CallersLeave(spec);

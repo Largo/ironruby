@@ -271,7 +271,8 @@ namespace IronRuby.Runtime.Jit {
                 // a value the body's type cannot hold is the call's value, as a resumed callee's (JitResumeInterp.FitInt)
                 _passesResumeResult = true;
                 miss = Ast.Call(JitResumeInterp.FitMethod(clrType), site);
-            } else if (use == ReceiverSiteUse.Local) {
+            } else if (use == ReceiverSiteUse.Local && !JitKeptSlot.IsMisfit(node)) {
+                // (once it has returned a value the local cannot hold, the local is an object: below)
                 miss = KeepInLocal(node, site, clrType);
             } else {
                 type = JT.Obj;
@@ -365,7 +366,7 @@ namespace IronRuby.Runtime.Jit {
                 unboxed = Ast.Unbox(value, clrType);
             }
             // x's variable, which the assignment declares after this (KeptFor)
-            var slot = new JitKeptSlot();
+            var slot = new JitKeptSlot(node);
             (_keptPending ?? (_keptPending = new List<JitKeptSlot>())).Add(slot);
             _madeScopeSet = _receiverSiteScope = true;
             var keep = Ast.Block(clrType,
