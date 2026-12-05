@@ -2985,8 +2985,10 @@ namespace IronRuby.Builtins {
                     if ((options & MethodLookup.ReturnForwarder) != 0) {
                         result = new MethodResolutionResult(info, owner, true);
                     } else {
-                        // start again with owner's super ancestor and ignore its visibility: the forwarder's is the call's
-                        result = owner.ResolveSuperMethodNoLock(((SuperForwarderInfo)info).SuperName, owner).WithVisibility(info.Visibility);
+                        // start again with owner's super ancestor and ignore its visibility: the forwarder's is the call's;
+                        // a refinement's forwarder (`refine(C) { public :m }`) goes on in the receiver's class, where the
+                        // refined class is, not in the refinement's own ancestors
+                        result = (owner.IsRefinement ? this : owner).ResolveSuperMethodNoLock(((SuperForwarderInfo)info).SuperName, owner).WithVisibility(info.Visibility);
                     }
                 } else {
                     result = new MethodResolutionResult(info, owner, true);
@@ -3940,30 +3942,34 @@ namespace IronRuby.Builtins {
             // lower down as well is "overtaken" by it, which is an error. The walk is MRI's superclass
             // chain, where a class (or the module looked up from) comes before the modules prepended to
             // it - its origin, which they sit above, is skipped - and not the order of #ancestors.
-            // A singleton class of a class or module starts at its own table and goes on with the class or module it
-            // belongs to (cvar_front_klass, as ForEachClassVariableOwner): the modules it was extended with are not
-            // looked in.
+            // A singleton class of a class or module has its own, then those of the class or module it
+            // belongs to (ForEachClassVariableOwner).
             using (Context.ClassHierarchyLocker()) {
-                RubyModule start = this;
                 var singleton = this as RubyClass;
                 RubyModule attached;
                 if (singleton != null && singleton.IsSingletonClass && (attached = singleton.SingletonClassOf as RubyModule) != null) {
                     ResolveClassVariableIn(this, name, ref nearest, ref target, ref targetValue);
-                    start = attached;
-                }
-                var cls = start as RubyClass;
-                if (cls == null) {
-                    start.ResolveClassVariableAt(name, ref nearest, ref target, ref targetValue);
+                    attached.ResolveClassVariableChain(name, ref nearest, ref target, ref targetValue);
                 } else {
-                    for (RubyClass c = cls; c != null; c = c.SuperClass) {
-                        c.ResolveClassVariableAt(name, ref nearest, ref target, ref targetValue);
-                    }
+                    ResolveClassVariableChain(name, ref nearest, ref target, ref targetValue);
                 }
             }
 
             front = nearest;
             value = targetValue;
             return target;
+        }
+
+        // The superclass chain of a class, or the module alone, each level as ResolveClassVariableAt walks it.
+        private void ResolveClassVariableChain(string/*!*/ name, ref RubyModule nearest, ref RubyModule target, ref object targetValue) {
+            var cls = this as RubyClass;
+            if (cls == null) {
+                ResolveClassVariableAt(name, ref nearest, ref target, ref targetValue);
+            } else {
+                for (RubyClass c = cls; c != null; c = c.SuperClass) {
+                    c.ResolveClassVariableAt(name, ref nearest, ref target, ref targetValue);
+                }
+            }
         }
 
         // One level of TryResolveClassVariableNoRaise's walk: this module, then its prepended modules, then its mixins.

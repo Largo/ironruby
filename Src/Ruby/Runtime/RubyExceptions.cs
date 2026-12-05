@@ -833,6 +833,14 @@ namespace IronRuby.Runtime {
         /// <paramref name="detail"/> after the strerror text. A plain SystemCallError if there is none.
         /// </summary>
         public static Exception/*!*/ CreateErrno(RubyContext/*!*/ context, int errno, string detail) {
+            return CreateErrno(context, errno, detail, null);
+        }
+
+        /// <summary>
+        /// ... with <paramref name="function"/>, the C function MRI names (rb_syserr_fail_path_in): "No such file or directory @
+        /// rb_sysopen - path", which is what Errno::ENOENT.new(path, "rb_sysopen") says.
+        /// </summary>
+        public static Exception/*!*/ CreateErrno(RubyContext/*!*/ context, int errno, string detail, string function) {
             string name = RubyErrno.GetName(errno);
             object errnoModule, errnoClass;
             if (name != null &&
@@ -840,12 +848,21 @@ namespace IronRuby.Runtime {
                 errnoModule is RubyModule module && module.TryGetConstant(null, name, out errnoClass) &&
                 errnoClass is RubyClass cls) {
 
-                var site = cls.NewSite;
-                if (site.Target(site, cls, detail != null ? MutableString.Create(detail, RubyEncoding.UTF8) : null) is Exception result) {
+                var message = detail != null ? MutableString.Create(detail, RubyEncoding.UTF8) : null;
+                object created;
+                if (function == null) {
+                    var site = cls.NewSite;
+                    created = site.Target(site, cls, message);
+                } else {
+                    var site = cls.NewSite2;
+                    created = site.Target(site, cls, message, MutableString.Create(function, RubyEncoding.UTF8));
+                }
+                if (created is Exception result) {
                     return result;
                 }
             }
-            return new ExternalException(MakeMessage(detail, RubyErrno.GetMessage(errno)), errno);
+            string text = RubyErrno.GetMessage(errno);
+            return new ExternalException(function != null ? text + " @ " + function + " - " + detail : MakeMessage(detail, text), errno);
         }
 
         public static Exception/*!*/ CreateEEXIST() {
