@@ -4878,6 +4878,53 @@ namespace IronRuby.Builtins {
             return CallMatchingHelper(storage, scope, self, "__ir_rpartition__", pattern, pattern);
         }
 
+        // The usual call, a String separator, done here: rb_str_partition's rb_str_index and three
+        // rb_str_subseq. The helper in ruby4.rb cost a call through a site, a Ruby frame, an Array for
+        // its two answers and the caller's scope, which a light frame had to make for it (451 ns for
+        // a 63 character line against CRuby's 258, #rpartition 573 against 186:
+        // Util/bench/strsearch2-shapes.rb part_a, rpart_a). The separator in the answer is the
+        // argument itself, as in MRI, where the helper answered a copy; and a redefined String#index
+        // is not called. A Regexp or a #to_str separator still goes to the helper, which sets $~.
+        [RubyMethod("partition")]
+        public static RubyArray/*!*/ Partition(MutableString/*!*/ self, [NotNull]MutableString/*!*/ separator) {
+            object index = Index(self, separator, 0);
+            int length = GetCharacterLength(self);
+            var result = new RubyArray(3);
+            if (index == null) {
+                // str_duplicate(rb_cString, str) and two str_new_empty_String(str)
+                result.Add(GetSubstring(self, 0, length));
+                result.Add(GetSubstring(self, 0, 0));
+                result.Add(GetSubstring(self, 0, 0));
+                return result;
+            }
+            int start = (int)index;
+            int end = start + GetCharacterLength(separator);
+            result.Add(GetSubstring(self, 0, start));
+            result.Add(separator);
+            result.Add(GetSubstring(self, end, length - end));
+            return result;
+        }
+
+        // rb_str_rpartition with a String separator: #rindex from the end, see Partition above.
+        [RubyMethod("rpartition")]
+        public static RubyArray/*!*/ LastPartition(MutableString/*!*/ self, [NotNull]MutableString/*!*/ separator) {
+            object index = LastIndexOf(self, separator);
+            int length = GetCharacterLength(self);
+            var result = new RubyArray(3);
+            if (index == null) {
+                result.Add(GetSubstring(self, 0, 0));
+                result.Add(GetSubstring(self, 0, 0));
+                result.Add(GetSubstring(self, 0, length));
+                return result;
+            }
+            int start = (int)index;
+            int end = start + GetCharacterLength(separator);
+            result.Add(GetSubstring(self, 0, start));
+            result.Add(separator);
+            result.Add(GetSubstring(self, end, length - end));
+            return result;
+        }
+
         // Start in range ==> search range from the first character towards the end.
         //
         // [-length, 0)     ==> [0, length + start]

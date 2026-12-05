@@ -1569,5 +1569,54 @@ p $target.setbyte(1, 66), $target
 ""aBc""
 ");
         }
+
+        /// <summary>
+        /// #partition and #rpartition with a String separator are answered in C# (rb_str_partition): the separator in the
+        /// answer is the argument itself, the other pieces are plain Strings of the receiver's encoding, and the empty
+        /// pieces of a separator that is not found are two Strings.
+        /// </summary>
+        public void String_PartitionString1() {
+            TestOutput(@"
+class PS < String; end
+q = '""'
+r = 'ab""cd""e'.partition(q)
+p r, r[1].equal?(q)
+r = 'ab""cd""e'.rpartition(q)
+p r, r[1].equal?(q)
+f = '""'.freeze
+p 'a""b'.partition(f)[1].frozen?, 'a""b'.rpartition(f)[1].equal?(f)
+s = PS.new(""éa\""日cd"")
+r = s.partition(PS.new('""'))
+p r.map(&:size), r.map(&:class)
+r = s.partition('#')
+p r.map(&:size), r.map(&:class), r[0].equal?(s), r[1].equal?(r[2])
+r = s.rpartition('#')
+p r.map(&:size), r.map(&:class), r[2].equal?(s)
+p 'abc'.partition(''), 'abc'.rpartition('')
+p ""ab\""\xE9"".b.partition('""'), ""a\xFF\""b\"""".rpartition('""')
+p((begin; ""é\"""".partition(""\xE9"".b); rescue => e; e.class; end))
+", @"
+[""ab"", ""\"""", ""cd\""e""]
+true
+[""ab\""cd"", ""\"""", ""e""]
+true
+true
+true
+[2, 1, 3]
+[String, PS, String]
+[6, 0, 0]
+[String, String, String]
+false
+false
+[0, 0, 6]
+[String, String, String]
+false
+["""", """", ""abc""]
+[""abc"", """", """"]
+[""ab"", ""\"""", ""\xE9""]
+[""a\xFF\""b"", ""\"""", """"]
+Encoding::CompatibilityError
+");
+        }
     }
 }

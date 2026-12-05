@@ -3891,7 +3891,7 @@ class String
     else
       i = index(pattern)
       return [[self[0..-1], empty, empty], nil] unless i
-      [[self[0, i], pattern.dup, self[(i + pattern.length)..-1]], nil]
+      [[self[0, i], pattern, self[(i + pattern.length)..-1]], nil]
     end
   end
   private :__ir_partition__
@@ -3908,7 +3908,7 @@ class String
     else
       i = rindex(pattern)
       return [[empty, empty, self[0..-1]], nil] unless i
-      [[self[0, i], pattern.dup, self[(i + pattern.length)..-1]], nil]
+      [[self[0, i], pattern, self[(i + pattern.length)..-1]], nil]
     end
   end
   private :__ir_rpartition__
