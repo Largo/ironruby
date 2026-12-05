@@ -374,6 +374,20 @@ namespace IronRuby.Runtime.Calls {
                 (attributesAndArity & (BlockSignatureAttributes.HasUnsplatParameter | BlockSignatureAttributes.HasProcParameter)) == 0;
         }
 
+        /// <summary>
+        /// The dispatcher of a block whose keywords were lowered onto a trailing parameter after its <paramref name="positional"/>
+        /// plain ones (Parameters.BlockKeywords).
+        /// </summary>
+        internal static BlockDispatcher/*!*/ CreateKeywords(int positional, BlockSignatureAttributes attributesAndArity, string sourcePath, int sourceLine) {
+            switch (positional) {
+                case 0: return new BlockDispatcherKeywords0(attributesAndArity, sourcePath, sourceLine);
+                case 1: return new BlockDispatcherKeywords1(attributesAndArity, sourcePath, sourceLine);
+                case 2: return new BlockDispatcherKeywords2(attributesAndArity, sourcePath, sourceLine);
+                case 3: return new BlockDispatcherKeywords3(attributesAndArity, sourcePath, sourceLine);
+                default: throw new ArgumentOutOfRangeException("positional");
+            }
+        }
+
         internal static BlockDispatcher/*!*/ Create(int parameterCount, int postCount, BlockSignatureAttributes attributesAndArity, string sourcePath, int sourceLine) {
             if (postCount > 0) {
                 // post parameters are bound out of order, so they need a dispatcher that knows

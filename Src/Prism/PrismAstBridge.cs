@@ -83,6 +83,8 @@ namespace IronRuby.Prism {
 
         // IR_EAGER_DEF_BODIES=1 maps every method body at parse time, as before lazy mapping (for measuring it)
         private static readonly bool _EagerDefBodies = Environment.GetEnvironmentVariable("IR_EAGER_DEF_BODIES") == "1";
+        // IR_BLOCK_KEYWORDS=0: a block with keywords takes the general lowering, as before BlockDispatcherKeywords
+        private static readonly bool BlockKeywordsEnabled = Environment.GetEnvironmentVariable("IR_BLOCK_KEYWORDS") != "0";
 
         // eval in an isolated proc: the outer locals it may not use (RubyCompilerOptions.IsolatedLocalNames)
         private ICollection<string> _isolatedLocalNames;
@@ -2694,6 +2696,7 @@ namespace IronRuby.Prism {
             }
 
             bool keywordsAfterOptionals = false;
+            bool blockKeywords = false;
 
             // keyword arguments: with only mandatory positionals a trailing optional hash
             // is equivalent, so use that (it keeps arity and Method#parameters sane).
@@ -2721,6 +2724,15 @@ namespace IronRuby.Prism {
                     prologue = LowerKeywords(node, optional, true, mandatory, isMethod, span, optionalPositionals);
                     _zsuperArguments = ZSuperArguments(node, positionals);
                     keywordsAfterOptionals = true;
+                } else if (BlockKeywordsEnabled && !isMethod && autoSplat && optional.Count == 0 && unsplat == null &&
+                    node.Posts.Length == 0 && !(node.Block is Pm.BlockParameterNode) && mandatory.Count <= 3 &&
+                    mandatory.TrueForAll(m => m is LocalVariable)) {
+                    // A block with up to three plain positional parameters and keywords: lowered as a method's, onto a
+                    // trailing ?kw?, and bound by a dispatcher of its own (BlockDispatcherKeywords), which knows how many
+                    // arguments a call passed and auto-splats as MRI does. The general lowering below took the arguments
+                    // apart by hand on every call.
+                    prologue = LowerKeywords(node, optional, false, mandatory, false, span, 0);
+                    blockKeywords = true;
                 } else if (optional.Count > 0 || unsplat != null || node.Posts.Length > 0 || autoSplat) {
                     return LowerGeneralParameters(node, autoSplat, isMethod, span, out prologue);
                 } else {
@@ -2775,6 +2787,7 @@ namespace IronRuby.Prism {
             return new Parameters(mandatory.ToArray(), leadingMandatoryCount,
                 optional.Count > 0 ? optional.ToArray() : null, unsplat, blockParam, span) {
                 KeywordsAfterOptionals = keywordsAfterOptionals,
+                BlockKeywords = blockKeywords,
                 ForwardsArguments = node.KeywordRest is Pm.ForwardingParameterNode
             };
         }
@@ -2951,10 +2964,11 @@ namespace IronRuby.Prism {
             // The default stands for "the caller passed no keywords", so it is marked as keyword
             // arguments itself - that is what tells it apart from a Hash passed positionally - and
             // as a hash this call alone holds, which **rest takes over rather than copies. A method
-            // without **rest only ever reads it (the checks and bindings below; `super' passes the
-            // keywords on by name), so it gets the runtime's shared empty one instead of a new hash
-            // per call that omits its keywords.
-            bool readOnly = isMethod && !(node.KeywordRest is Pm.KeywordRestParameterNode);
+            // or block without **rest only ever reads it (the checks and bindings below; `super' passes
+            // a method's keywords on by name, and one in a block passes its method's), so it gets the
+            // runtime's shared empty one instead of a new hash per call that omits its keywords: a
+            // block `{ |x, k: 1| }' given no keywords took 28 ns more for the new hash.
+            bool readOnly = !(node.KeywordRest is Pm.KeywordRestParameterNode);
             optional.Add(new SimpleAssignmentExpression(kwVar,
                 readOnly ? HashConstructor.SharedOmittedKeywords(span) : HashConstructor.OmittedKeywords(span), null, span));
 
@@ -2965,7 +2979,7 @@ namespace IronRuby.Prism {
             // positionally - `m(nil)' - which the separation check below has to refuse.
             if (!isMethod) {
                 prologue.Add(new SimpleAssignmentExpression(kwVar,
-                    HashConstructor.OmittedKeywords(span), "||", span));
+                    readOnly ? HashConstructor.SharedOmittedKeywords(span) : HashConstructor.OmittedKeywords(span), "||", span));
             }
 
             if (strict) {

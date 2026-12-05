@@ -207,8 +207,10 @@ namespace IronRuby.Runtime.Calls {
             // A block turned into a method by define_method takes its arguments the way a
             // method does, not the way a block does: too few or too many is an error rather
             // than nil-padding or dropping.  (A splatted call cannot be counted here, so it
-            // keeps the old lenient behaviour.)
-            if (!args.Signature.HasSplattedArgument) {
+            // keeps the old lenient behaviour.) A block with keywords is counted by the yield
+            // (RubyOps.RequireLambdaArity), against its declared signature: its dispatcher's arity
+            // counts the hidden parameter its keywords were lowered onto (BlockDispatcherKeywords).
+            if (!args.Signature.HasSplattedArgument && !_lambda.Dispatcher.ChecksKeywords) {
                 // An assignment call carries its right-hand side in a slot of its own, which
                 // ArgumentCount does not count: o.x = 1 arrives here looking like no arguments
                 // at all, and o[1] = 2 like one.

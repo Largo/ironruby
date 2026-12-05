@@ -8926,6 +8926,64 @@ p 40.times.map { |i| [opt(i % 2, k: i % 3), req(1, k: i % 2)] }.uniq.size
         }
 
         /// <summary>
+        /// A block with keyword parameters is bound by BlockDispatcherKeywords (onto a trailing hidden parameter), which
+        /// places a keyword hash and auto-splats as MRI 3.2+ does: a single Array to `|a, k: 1|' is a, to `|a, b, k: 1|'
+        /// it is split and none of it is keywords; a positional Hash is not keywords. define_method bodies and lambdas
+        /// count the positionals against the declared signature.
+        /// </summary>
+        public void Block_KeywordDispatcher1() {
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message}""
+p1 = proc { |a, k: 1| [a, k] }
+p2 = proc { |a, b, k: 1| [a, b, k] }
+p0 = proc { |k: 1| k }
+pk = proc { |a, **o| [a, o] }
+p p1.call([1, 2]), p1.call(1, 2), p1.call(1, {k: 2}), p1.call(k: 2), p1.call(1, k: 2), p1.call(1, 2, 3, k: 4), p1.call
+p p2.call([1, 2]), p2.call([1, 2, {k: 3}]), p2.call(k: 5), p2.call(1, k: 5), p2.call(*[1, 2], k: 6)
+p p0.call(1), p0.call({k: 2}), p0.call(k: 2), pk.call(1, x: 2), pk.call(1, {x: 2}), [[1, 2]].map(&p1), {a: 1}.map(&p2)
+p err { p1.call(1, j: 2) }, err { proc { |a, k:| [a, k] }.call(1) }, err { lambda { |a, k: 1| a }.call(1, 2) }
+class C
+  define_method(:kw) { |x, k: 2| x + k }
+  define_method(:kwr) { |x, k:| [x, k] }
+end
+c = C.new
+p c.kw(1), c.kw(1, k: 5), err { c.kw }, err { c.kw(1, 2) }, err { c.kwr(1) }, c.method(:kw).arity, c.method(:kwr).parameters
+p 40.times.map { |i| [p1.call(i % 2, k: i % 3), c.kw(i % 2), p2.call([i % 2, 1])] }.uniq.size
+", @"
+[[1, 2], 1]
+[1, 1]
+[1, 1]
+[nil, 2]
+[1, 2]
+[1, 4]
+[nil, 1]
+[1, 2, 1]
+[1, 2, 1]
+[nil, nil, 5]
+[1, nil, 5]
+[1, 2, 6]
+1
+1
+2
+[1, {x: 2}]
+[1, {}]
+[[[1, 2], 1]]
+[[:a, 1, 1]]
+""ArgumentError: unknown keyword: :j""
+""ArgumentError: missing keyword: :k""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+3
+6
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""ArgumentError: missing keyword: :k""
+-2
+[[:req, :x], [:keyreq, :k]]
+6
+");
+        }
+
+        /// <summary>
         /// IR_EVAL_LOCAL_CACHE: eval'd code reads and writes the locals it knows by name through a site that remembers
         /// where the name resolved (LocalVariableSite) - one text on two bindings, locals an eval defined, local_variable_set
         /// after a read, a block of the text, a binding of a light frame, Binding#dup, a local another thread defined
