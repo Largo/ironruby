@@ -6570,6 +6570,38 @@ p r
         }
 
         /// <summary>
+        /// Hash#compact copies and deletes with the core's own #dup and #delete_if and tests for nil itself, as
+        /// rb_hash_compact does (perf/hcompact): a subclass's #dup or #delete_if and a value's #nil? are not called.
+        /// </summary>
+        public void Hash_CompactCore1() {
+            TestOutput(@"
+require 'ruby4'
+p [{a: 1, b: nil, c: false, d: 2}.compact, {}.compact]
+h = Hash.new(5)
+h[:a] = nil
+h[:b] = 1
+c = h.compact
+p [c, c.default, c[:zz]]
+o = Object.new
+def o.nil? = true
+p({a: o}.compact.size)
+sub = Class.new(Hash) { def dup = :mine }
+p sub.new.merge!(a: nil, b: 1).compact
+sub2 = Class.new(Hash) { def delete_if = :mine }
+p sub2.new.merge!(a: nil, b: 1).compact
+c = {a: nil, b: 1}.freeze.compact
+p [c, c.frozen?]
+", @"
+[{a: 1, c: false, d: 2}, {}]
+[{b: 1}, 5, 5]
+1
+{b: 1}
+{b: 1}
+[{b: 1}, false]
+");
+        }
+
+        /// <summary>
         /// The URI parser IronRuby patches (its \g calls written out) has MRI's constants and no others: the
         /// pieces the patch builds its host pattern from were public constants of URI::RFC3986_Parser.
         /// </summary>

@@ -2066,9 +2066,20 @@ class Hash
   end unless method_defined?(:deconstruct_keys)
 
   # unlike #reject, #compact keeps the default value and the default proc
+  #
+  # As rb_hash_compact: the copy and its deletions are the core's own (a subclass's #dup or #delete_if is not
+  # called) and a value is nil when it is nil, not when its #nil? says so. The test is one Proc made here, not a
+  # block literal: a literal kept #compact out of light frames and cost a scope and a Proc a call, 1645 ns on four
+  # pairs against CRuby's 106 (perf/hcompact).
+  alias :__hash_dup__ :dup
+  alias :__hash_delete_if__ :delete_if
+  private :__hash_dup__, :__hash_delete_if__
+  IR_NIL_VALUE = proc { |_, value| nil.equal?(value) }
+  private_constant :IR_NIL_VALUE
+
   def compact
-    result = dup
-    result.delete_if { |_, v| v.nil? }
+    result = __hash_dup__
+    result.__send__(:__hash_delete_if__, &IR_NIL_VALUE)
     result
     # instance_methods(false) rather than method_defined?: Hash includes Enumerable,
     # whose #compact is defined by this point and returns an Array of pairs, so
