@@ -2119,6 +2119,12 @@ namespace IronRuby.Runtime.Jit {
         internal static readonly bool LoopIVarWrites = Environment.GetEnvironmentVariable("IR_LOOP_IVAR_WRITES") != "0";
 
         /// <summary>
+        /// IR_JIT_CACHED_INTS=0: a typed body's Integer that becomes an object where two types meet (Coerce: the arms of an
+        /// `if', a `break' value) is a new box, not the cached one, as it was.
+        /// </summary>
+        internal static readonly bool CachedIntBoxes = Environment.GetEnvironmentVariable("IR_JIT_CACHED_INTS") != "0";
+
+        /// <summary>
         /// `@x = v' / `@x op= v' in an outlined loop: the store `o.x = v' makes there (EmitAttributeWrite), into self's
         /// variable (JitRuntime.WriteSelfIVar). It logs the value it replaces, so that a deopt later in the iteration
         /// takes it back and the iteration restarts in the generic code as if it had not been made (the loop's
@@ -2895,6 +2901,9 @@ namespace IronRuby.Runtime.Jit {
                 var constant = e as MSA.ConstantExpression;
                 if (constant != null) { return Ast.Constant(constant.Value, typeof(object)); }
                 if (from == JT.Bool) { return Ast.Call(typeof(Microsoft.Scripting.Runtime.ScriptingRuntimeHelpers).GetMethod("BooleanToObject"), e); }
+                // An Integer from -100 to 999 is the cached box, as BoxForStore and the generic code give it: an arm of
+                // `if c; escape = 1; end' (Mandelbrot) made a new box on every pass.
+                if (from == JT.Int && CachedIntBoxes) { return Ast.Call(typeof(Microsoft.Scripting.Runtime.ScriptingRuntimeHelpers).GetMethod("Int32ToObject"), e); }
                 return Ast.Convert(e, typeof(object));
             }
             throw JitBailout.Instance;

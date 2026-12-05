@@ -2200,6 +2200,19 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/nbody round 17, third (2026-12-05) - a typed body's Integer becomes the cached box where two types meet**
+  (gap 2, "the same boxes elsewhere"). Mandelbrot allocated 3.2 MB per iteration, all Int32 (the allocation-tick
+  probe), though every Integer it computes is under 1000. Bisected in a scratch copy: `s += 1 if c` in an outlined
+  loop made a box per pass, `if c then s += 1 else s = 0 end` none - an `if` without `else` merges its Integer arm
+  with nil to Obj, and JitCompiler.Coerce boxed an Int with a plain Convert, a new box even for a value the
+  small-integer cache holds (BoxForStore, for stores, already went through the cache). Mandelbrot's
+  `if zrzr + zizi > 4.0; not_done = false; escape = 1; end` paid one per escaping pixel. Now Coerce gives an Int
+  to Obj through ScriptingRuntimeHelpers.Int32ToObject. IR_JIT_CACHED_INTS=0 restores the Convert. Bytes per
+  iteration: Mandelbrot 3,187,345 -> 13,040, Richards 2.84 -> 2.68 MB, the other twelve within noise (geomean 0.672).
+  AWFY 15 s, two runs: Mandelbrot 0.979 and 0.983 of off, geomean of six 0.986 and 0.989. JitCore_IntArms1 (arms
+  of both kinds, small and large values, identity, in methods and an outlined loop; CRuby 4.0.10's output). The
+  same `if` with a Float arm still boxes the Float on every pass, used or not (next entry).
+
 - **perf/nbody round 17, second (2026-12-05) - `times` gives a block that cannot see its counter no box** (gap 2).
   After the literal (above), NBody's 48 bytes per `advance` were the parked scope's locals tuple and an Int32: the
   harness's `inner_iterations.times { system.advance(0.01) }` yields its counter, past the small-integer cache from

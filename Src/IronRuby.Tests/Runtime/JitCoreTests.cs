@@ -336,6 +336,48 @@ p seen.uniq
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>
+        // An Integer arm of an `if' whose other arm is not an Integer becomes an object where the two meet (Coerce): from
+        // -100 to 999 the cached box (IR_JIT_CACHED_INTS), as the generic code gives it; its values, small or not, and
+        // their identity are what CRuby's are, in method bodies and in an outlined loop.
+        public void JitCore_IntArms1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def ci_arm(i) = ((i & 1) == 1 ? i * 3 - 200 : nil)
+def ci_last(i)
+  r = if i > 5 then i - 2000 end
+  r
+end
+def ci_loop(n)
+  s = 0
+  x = 0
+  last = nil
+  while x < n
+    last = (x % 3 == 0 ? x - 150 : nil)
+    s += 1 if last
+    x += 1
+  end
+  [s, last]
+end
+r = []
+300.times { |i| r << ci_arm(i) << ci_last(i) }
+p r.compact.size, r.last(6), ci_arm(-35), ci_arm(1001), ci_last(3)
+p ci_loop(5000), ci_loop(2001), ci_loop(10)
+p [ci_arm(7).equal?(ci_arm(7)), ci_arm(77).object_id == 31.object_id, ci_arm(999_999) + 1]
+", @"
+444
+[691, -1703, nil, -1702, 697, -1701]
+-305
+2803
+nil
+[1667, nil]
+[667, nil]
+[4, -141]
+[true, true, 2999798]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected at least 2)", specializedHere));
+        }
+
         public void JitCore_FloatIVars1() {
             int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
             TestOutput(@"
