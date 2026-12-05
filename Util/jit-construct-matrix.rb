@@ -22,8 +22,9 @@
 # marked `after' are checked on IronRuby with the JIT on, through its counters: a probe that
 # meets an invalidation fails (it would test the generic body), and so does one that does
 # not deopt once its method compiles. The check writes to stderr and makes the exit status 1,
-# so stdout stays the same on every engine. A method that is declined is reported on stderr as
-# "semantics only", which does not fail the check.
+# so stdout stays the same on every engine. A probe of a method that is not compiled when it runs
+# fails the check too, but for the two marked generic: (a Ruby writer the screen turns down) and,
+# with IR_JIT_RESUME_INTERP=0, the no_* ones, which only a body that resumes takes.
 #
 # The methods named sp_* are a construction as the last statement; no_* are a construction before
 # the end of the body (gap 3), which a body that resumes in the interpreter takes (JitCompiler.Calls.cs). To see which:
@@ -61,6 +62,7 @@ if RUBY_ENGINE == 'ironruby'
   JIT_STATS = %w[Specialized Deopts Invalidations].map { |n| JIT_RUNTIME.get_field(n, JIT_STATIC) }
   # a deopt of a body that resumes in the interpreter (on by default) is counted as a resume, not as a deopt
   JIT_RESUMES = System::Type.get_type('IronRuby.Runtime.Jit.JitResumeInterp, IronRuby').get_field('Resumes', JIT_STATIC)
+  JIT_RESUME_ON = System::Type.get_type('IronRuby.Runtime.Jit.JitResumeInterp, IronRuby').get_field('Enabled', JIT_STATIC).get_value(nil)
   UNBOUND_METHOD_TYPE = System::Type.get_type('IronRuby.Builtins.UnboundMethod, IronRuby.Libraries')
 
   def jit_member(o, name)
@@ -111,7 +113,7 @@ end
 # specialization is dropped during it (the probe would meet a body warmed for nothing: warm it
 # up again after a class_eval), or if the method is specialized when the probe starts and the
 # probe does not deopt.
-def after(mod, name, label, &probe)
+def after(mod, name, label, generic: false, &probe)
   stats = jit_stats
   on = stats && stats[0] > 0
   compiled, dropped = jit_method_state(mod, name) if on
@@ -124,8 +126,10 @@ def after(mod, name, label, &probe)
   elsif compiled && deopts == 0
     warn "construct-matrix: '#{label}' did not deopt in compiled #{mod}##{name}: the probe tests nothing"
     $check_failed = true
-  elsif !compiled
-    warn "construct-matrix: '#{label}': #{mod}##{name} is not compiled, semantics only"
+  elsif !compiled && !generic
+    # (a no_* body is compiled only in a body that resumes in the interpreter: with IR_JIT_RESUME_INTERP=0, semantics only)
+    warn "construct-matrix: '#{label}': #{mod}##{name} is not compiled#{JIT_RESUME_ON ? '' : ', semantics only'}"
+    $check_failed = true if JIT_RESUME_ON
   end
 end
 
@@ -257,12 +261,13 @@ CtPair.class_eval do
     @sum = v
   end
 end
+# (sum= is a Ruby method now, which the screen does not take as an attribute write: generic, semantics only)
 warm_all(m)
 $inits = 0
-after(CtMaker, :no_mid_overflow, 'reopened: a counting writer, overflow') { [show(m.no_mid_overflow(2**62, 2**62)), $inits] }
+after(CtMaker, :no_mid_overflow, 'reopened: a counting writer, overflow', generic: true) { [show(m.no_mid_overflow(2**62, 2**62)), $inits] }
 warm_all(m)
 $inits = 0
-after(CtMaker, :no_mid_compare, 'reopened: a counting writer, Float key') { [show(m.no_mid_compare(BIG, CtKeyed.new(1.5))), $inits] }
+after(CtMaker, :no_mid_compare, 'reopened: a counting writer, Float key', generic: true) { [show(m.no_mid_compare(BIG, CtKeyed.new(1.5))), $inits] }
 
 # The tree_insert shape (CD's RedBlackTree#tree_insert): walk with compare_to, an
 # InsertResult constructed in the loop on a hit, construct the node, link it, a compare_to
@@ -302,7 +307,9 @@ class CtResult
   def show = [new_entry, new_node && new_node.key.x, old_value]
 end
 
-class CtTree
+# Kept as source: the probes after CtNode's initialize is replaced take a fresh class of it (ct_fresh), whose
+# no_insert has not been retired by the deopts of the probes before them, warmed where the walk meets no Float.
+CT_TREE = <<~'RUBY'
   attr_reader :root
   def initialize = (@root = nil)
 
@@ -342,7 +349,9 @@ class CtTree
   end
 
   def size = keys.size
-end
+RUBY
+class CtTree; class_eval(CT_TREE); end
+def ct_fresh(src) = Class.new { class_eval(src) }
 
 # A node linked in by hand, so a key of another class can sit where the walk passes it but
 # the compare after the link has never seen it.
@@ -356,8 +365,8 @@ end
 # A tree whose root's right child holds a Float key with both children in place: inserts
 # above 2000 walk through the Float node (the walk's compare_to sees a Float) but are linked
 # under Integer nodes (the compare_to after the link only ever sees Integers).
-def ct_tree
-  tr = CtTree.new
+def ct_tree(cls = CtTree)
+  tr = cls.new
   tr.no_insert(CtKey.new(1000), 0)
   f = ct_link(tr.root, :right, 2000.5)
   ct_link(f, :left, 1500)
@@ -366,6 +375,11 @@ def ct_tree
 end
 def warm_tree(tr)
   warm_up { |i| tr.no_insert(CtKey.new(3001 + (i * 37) % 997), i) }
+end
+# below the root: the walk meets no Float node, and the body is compiled when the probe runs (warm_tree's walk passes the
+# Float node on every insert, and the body retires)
+def warm_tree_left(tr)
+  warm_up { |i| tr.no_insert(CtKey.new(1 + (i * 37) % 997), i) }
 end
 
 tr = ct_tree
@@ -388,17 +402,19 @@ CtNode.class_eval do
     @value = value
   end
 end
-tr = ct_tree
-warm_tree(tr)
+ct_tree_class = ct_fresh(CT_TREE)
+tr = ct_tree(ct_tree_class)
+warm_tree_left(tr)
 ct_link(tr.root.right.left, :right, 1700.5)
 $inits = 0
-after(CtTree, :no_insert, 'tree: counting init, Float node after the link') { [tr.no_insert(CtKey.new(1600), :g).show, $inits, tr.size] }
+after(ct_tree_class, :no_insert, 'tree: counting init, Float node after the link') { [tr.no_insert(CtKey.new(1600), :g).show, $inits, tr.size] }
 
-tf = ct_tree
-warm_tree(tf)
+ct_tree_class = ct_fresh(CT_TREE)
+tf = ct_tree(ct_tree_class)
+warm_tree_left(tf)
 ct_link(tf.root, :left, 500).freeze
 $inits = 0
-after(CtTree, :no_insert, 'tree: a frozen node to link under') { [(tf.no_insert(CtKey.new(400), 0) rescue $!.class), $inits, tf.size] }
+after(ct_tree_class, :no_insert, 'tree: a frozen node to link under') { [(tf.no_insert(CtKey.new(400), 0) rescue $!.class), $inits, tf.size] }
 
 # ---- Array.new(n), Array.new(n, v) mid-body (JitCompiler.IsArrayConstruction) ----------
 # With the built-in Array.new and Array#initialize and an Integer size, the construction
