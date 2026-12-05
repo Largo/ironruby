@@ -2310,7 +2310,11 @@ namespace IronRuby.Runtime.Jit {
             if (op == null) { NoteLoopSample(target, node.Right); }
 
             JT rhsType;
+            var keptPending = _keptPending;
+            _keptPending = null;
             var rhs = Emit(node.Right, out rhsType);
+            var kept = _keptPending;
+            _keptPending = keptPending;
 
             MSA.ParameterExpression p;
             JT lt;
@@ -2325,6 +2329,7 @@ namespace IronRuby.Runtime.Jit {
                     rhsType = JT.Obj;
                 }
                 p = Declare(Key(target), rhsType);
+                KeptFor(kept, p);
                 type = rhsType;
                 return Ast.Assign(p, rhs);
             }
@@ -2372,6 +2377,7 @@ namespace IronRuby.Runtime.Jit {
             } else {
                 p = Declare(target.Name, rhsType);
             }
+            KeptFor(kept, p);
             type = rhsType;
             if (_interp) { _stmtLocalWrite = true; }
             return (_loop != null) ? StoreLoopSlot(p, rhs) : (MSA.Expression)Ast.Assign(p, rhs);

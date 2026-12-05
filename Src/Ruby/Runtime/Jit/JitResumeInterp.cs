@@ -143,6 +143,10 @@ namespace IronRuby.Runtime.Jit {
             if (Interlocked.Increment(ref info.Resumes) == 1 && Verbose) {
                 Console.Error.WriteLine("[resume] {0}: first resume, at the statement of line {1}", info.Name, target.Statement.Location.Start.Line);
             }
+            // `x = o.m(...)' whose value x's type cannot hold (JitCallScope.Keep)
+            if (made != null && made.KeptSlot != null && made.KeptSlot.Index >= 0) {
+                values[made.KeptSlot.Index] = made.KeptValue;
+            }
             var locals = new object[info.SlotCount];
             foreach (int i in info.Live[point]) {
                 int slot = info.Slots[i];
@@ -494,9 +498,10 @@ namespace IronRuby.Runtime.Jit {
     ///
     /// With an explicit receiver (JitCompiler.Calls.cs), `o.m(a, ...)' as the generic body makes it: the call a typed body's
     /// direct call on another object makes when o is not of the class the body was bound for, or the call of a method that
-    /// has no typed body to bind (InvokeLight0..3, then InvokeFull where that answers RubyOps.LightScopeRequired). The body
-    /// goes on after it, under the rule of any call that may run Ruby code (JitCompiler.RubyCall); it resumes at its next
-    /// statement only if the call was made with a scope of its locals, or its value does not fit the body's local (Keep).
+    /// has no typed body to bind (InvokeLight0..3). The body goes on after it, under the rule of any call that may run Ruby
+    /// code (JitCompiler.RubyCall), and resumes at its next statement if the value does not fit the body's local
+    /// (JitCallScope.Keep). Where the light call answers RubyOps.LightScopeRequired the typed body makes no scope of its own:
+    /// it gives way at the start of the statement (ScopeRequired), or, for the body's value, calls with one (InvokeFull).
     /// </summary>
     public sealed class JitSelfCallSite {
         private readonly CallSite _light, _full;
@@ -506,15 +511,21 @@ namespace IronRuby.Runtime.Jit {
         private readonly RubyModule/*!*/ _declaringModule;
         // the slot of each typed local Invoke is given the value of, or -1
         private readonly int[]/*!*/ _liveSlots;
-        // `x = m(...)': the slot of x, which the call's value is stored in; -1 for a call whose value is not a local's
+        // `x = m(...)' (self implicit): the slot of x, which the call's value is stored in; -1 for a call whose value is not a local's
         private readonly int _assignedSlot;
 
         // the declaring scope, which a call with an explicit receiver is made with (InvokeLight0..3): held here, so that the
         // typed body's constants are the site alone (a constant of a class that is not sealed is cast on every call)
         private readonly RubyScope _scope;
 
-        internal JitSelfCallSite(RubyContext/*!*/ context, string/*!*/ name, int argc, MethodFrameShape/*!*/ shape,
+        // the call and its name (ScopeRequired)
+        private readonly Node/*!*/ _node;
+        private readonly string/*!*/ _name;
+
+        internal JitSelfCallSite(RubyContext/*!*/ context, Node/*!*/ node, string/*!*/ name, int argc, MethodFrameShape/*!*/ shape,
             RubyModule/*!*/ declaringModule, int[]/*!*/ liveSlots, int assignedSlot, RubyScope explicitReceiverScope = null) {
+            _node = node;
+            _name = name;
             _scope = explicitReceiverScope;
             bool explicitReceiver = explicitReceiverScope != null;
             _argc = argc;
@@ -631,52 +642,65 @@ namespace IronRuby.Runtime.Jit {
 
         /// <summary>
         /// The call through the full site, for one the light site answered RubyOps.LightScopeRequired for (a protected method,
-        /// a library method that reads the caller's scope): with a scope of the typed body's locals (<paramref name="live"/>),
-        /// whose self is the body's, left in <paramref name="made"/> for the resume at the next statement if the call kept it;
-        /// and the value of a `return' run in it, which the call answers too (the method's, for a call that is the body's value).
+        /// a library method that reads the caller's scope) where nothing of the body that runs after it reads that scope: the
+        /// body's value (JitCompiler.EmitSiteCall), or a Ruby method (ScopeRequired). With a scope of the typed body's locals (<paramref name="live"/>), whose self is the
+        /// body's. The value of a `return' run in it is the call's, which is the method's.
         /// </summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        public static object InvokeFull(JitSelfCallSite/*!*/ site, object self, object receiver, object[]/*!*/ args,
-            object[]/*!*/ live, JitCallScope/*!*/ made) {
+        public static object InvokeFull(JitSelfCallSite/*!*/ site, object self, object receiver, object[]/*!*/ args, object[]/*!*/ live) {
             if (JitRuntime.Verbose) { FullCalls++; }
             var rfc = RubyOps.EnterLightMethod(null);
             var own = site.MakeScope(site._scope, self, live, rfc);
-            made.Scope = own;
-            object result;
             try {
-                result = site.Call(site._full, own, receiver, args);
+                return site.Call(site._full, own, receiver, args);
             } catch (MethodUnwinder unwinder) when (RubyOps.IsMethodUnwinderTargetFrame(own, unwinder)) {
-                made.Returned = true;
-                return made.ReturnValue = unwinder.ReturnValue;
+                return unwinder.ReturnValue;
             } finally {
                 RubyOps.LeaveLightMethodFrame(rfc, own);
             }
-            // Nothing that could have read or written the locals kept the scope (eval and binding make a scope in it or a Binding
-            // of it, which capture it, as a TracePoint's binding does): the typed body's locals are the locals, and it goes on.
-            // (A light site's rule that answers RubyOps.LightScopeRequired has no test, and its binder is every light site's of
-            // the name and arity: after one call that read the scope, every such call comes here, as a light frame's makes its
-            // scope then. It resumes only if the scope was kept.)
-            if (!own.IsCaptured) {
-                made.Scope = null;
-                return result;
-            }
-            if (site._assignedSlot >= 0) {
-                own.ResolveAndSetLocalVariable(site._shape.VariableNames[site._assignedSlot], result);
-            }
-            return result;
         }
 
+        // the calls that answered RubyOps.LightScopeRequired where the typed body gave way (ScopeRequired): not bound again
+        private static readonly ConditionalWeakTable<Node, object> _askedForScope = new ConditionalWeakTable<Node, object>();
+
+        /// <summary>Whether the call <paramref name="node"/> has asked for its caller's scope in a typed body (ScopeRequired).</summary>
+        internal static bool AskedForScope(Node/*!*/ node) {
+            object unused;
+            return _askedForScope.TryGetValue(node, out unused);
+        }
+
+        // the resume info of the typed body the site is in, for ScopeRequired (JitCompiler.WrapInterpResume)
+        internal JitInterpResumeInfo Info;
+
         /// <summary>
-        /// `x = o.m(...)' whose value, from the call through the site, does not fit x's type in the typed body: a scope of the
-        /// body's locals with x holding it, left in <paramref name="made"/>, so that the body resumes at its next statement
-        /// with it (JitResumeInterp.ResumeTyped).
+        /// The light site answered RubyOps.LightScopeRequired (nothing done) for a call whose receiver and arguments are
+        /// locals, instance variables, self or literals. A Ruby method reads no more of its caller than its self: a protected
+        /// one, a missing one (method_missing), or any once a library method of the name has asked (the light rule that asks
+        /// has no test), is called with a scope of the typed locals, which nothing keeps (InvokeFull). Anything else may read, write or keep the caller's
+        /// scope (eval, binding, local_variables): the typed body gives way at the start of the call's statement, which the
+        /// generic body runs again, making the call with its own scope. The body is profiled again, and the call is not
+        /// bound when it is compiled again (AskedForScope).
         /// </summary>
-        public static void Keep(JitSelfCallSite/*!*/ site, object self, object value, object[]/*!*/ live, JitCallScope/*!*/ made) {
-            var rfc = RubyOps.EnterLightMethod(null);
-            var own = site.MakeScope(site._scope, self, live, rfc);
-            RubyOps.LeaveLightMethodFrame(rfc, own);
-            own.ResolveAndSetLocalVariable(site._shape.VariableNames[site._assignedSlot], value);
-            made.Scope = own;
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static object ScopeRequired(JitSelfCallSite/*!*/ site, object self, object receiver, object[]/*!*/ args, object[]/*!*/ live) {
+            var context = site._scope.RubyContext;
+            var cls = context.GetImmediateClassOf(receiver);
+            var resolved = cls.ResolveMethod(site._name, VisibilityContext.AllVisible);
+            if (!resolved.Found) {
+                // a missing method: its method_missing, if a Ruby method or the one that raises
+                resolved = cls.ResolveMethod(IronRuby.Compiler.Symbols.MethodMissing, VisibilityContext.AllVisible);
+                if (resolved.Found && (resolved.Info.DeclaringModule == context.BasicObjectClass || resolved.Info.DeclaringModule == context.KernelModule)) {
+                    return InvokeFull(site, self, receiver, args, live);
+                }
+            }
+            if (resolved.Found && (resolved.Info is RubyMethodInfo || resolved.Info is RubyAttributeAccessorInfo)) {
+                return InvokeFull(site, self, receiver, args, live);
+            }
+            _askedForScope.AddOrUpdate(site._node, null);
+            var spec = (site.Info != null) ? site.Info.Specialization as JitStub.Specialization : null;
+            if (spec != null) { spec.Stub.ScopeAsked(spec); }
+            JitRuntime.CallReturnDeopt();
+            return null;
         }
 
         // The scope the generic body would have here: its locals with the typed body's values, self, no block (a body that
@@ -696,17 +720,33 @@ namespace IronRuby.Runtime.Jit {
     }
 
     /// <summary>
-    /// What a typed body's call through its site made with a scope of the body's locals leaves for the resume at the next
-    /// statement (JitSelfCallSite.Invoke, JitResumeInterp.ResumeTyped): the scope, and the value of a `return' run in it.
+    /// What a typed body's call through its site leaves for the resume at the next statement (JitResumeInterp.ResumeTyped):
+    /// the scope a self call made with a scope of the body's locals (JitSelfCallSite.Invoke) and the value of a `return' run
+    /// in it; or, from a call with an explicit receiver, a value the body's local could not hold (Keep).
     /// </summary>
     public sealed class JitCallScope {
         internal RubyScope Scope;
         internal bool Returned;
         internal object ReturnValue;
+        internal JitKeptSlot KeptSlot;
+        internal object KeptValue;
 
-        /// <summary>A scope was made (JitCompiler.CallReturnCheck).</summary>
+        /// <summary>A scope was made, or a value kept (JitCompiler.CallReturnCheck).</summary>
         public static bool Made(JitCallScope made) {
-            return made != null && made.Scope != null;
+            return made != null && (made.Scope != null || made.KeptSlot != null);
         }
+
+        /// <summary>
+        /// `x = o.m(...)' whose value does not fit x's type in the typed body (JitCompiler.KeepInLocal): the resume at the next
+        /// statement takes it as x's (ResumeTyped), whether x is a local of the method or of a block run inline.
+        /// </summary>
+        public static JitCallScope Keep(JitKeptSlot/*!*/ slot, object value) {
+            return new JitCallScope { KeptSlot = slot, KeptValue = value };
+        }
+    }
+
+    /// <summary>Which of the values a resume is handed is the local a kept value is for (JitCompiler.WrapInterpResume); -1: none.</summary>
+    public sealed class JitKeptSlot {
+        internal int Index = -1;
     }
 }

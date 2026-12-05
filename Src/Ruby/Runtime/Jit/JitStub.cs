@@ -756,6 +756,19 @@ namespace IronRuby.Runtime.Jit {
         }
 
         /// <summary>
+        /// A call through a site in the typed body asked for its caller's scope (JitSelfCallSite.ScopeRequired): profiled again,
+        /// with the callers that call the body directly, and compiled again without binding that call.
+        /// </summary>
+        internal void ScopeAsked(Specialization/*!*/ spec) {
+            if (JitRuntime.Verbose) {
+                Console.Error.WriteLine("[jit] profiling {0}/{1} arity {2} again: a call through a site asked for its scope",
+                    _declaringModule.Name ?? "main", _ast.Name, _arity);
+            }
+            VersionChanged(spec);
+            CallersLeave(spec);
+        }
+
+        /// <summary>
         /// IR_JIT_RESUME_INTERP: a specialization whose body resumes its own deopts has left (retired, profiled again): the
         /// callers that call that body directly are profiled again too, as the entry of each would be had the deopts reached
         /// it (they do not: they resume where they happen). Otherwise a caller goes on calling a body its own stub has given

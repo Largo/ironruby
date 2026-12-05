@@ -7,11 +7,14 @@
  * and kept true by guards:
  *   - o's class: checked where the call is, against the exact class (a subclass, a singleton class, an object that
  *     was extended fails it). Where a call that may run Ruby code may be (RubyCall: the call ends a statement of a
- *     body that resumes, is the value of `x = ...' or `@x = ...' there, or is the body's value), a miss is no deopt:
- *     the call is made through a site as the generic body makes it (JitSelfCallSite with an explicit receiver, after
- *     the arguments, on their values), and the body goes on under the rule of any such call - the next statement
- *     checks the world, and the value is an object (Keep: a value the body's local cannot hold resumes the rest of the
- *     call in the interpreter with it). Elsewhere (in the middle of an expression, `o.m(x) + 1') a miss deopts, and
+ *     body that resumes, is the value of `x = ...' or `@x = ...' there, or is the body's value) and its receiver and
+ *     arguments are only read (PureSiteCall), a miss is no deopt: the call is made through a site as the generic body
+ *     makes it (JitSelfCallSite with an explicit receiver, after the arguments, on their values), and the body goes on
+ *     under the rule of any such call - the next statement checks the world, and the value is an object (Keep: a value
+ *     the body's local cannot hold resumes the rest of the call in the interpreter with it). A miss whose callee asks
+ *     for the caller's scope (eval, binding) gives way at the start of the statement instead, which the generic body
+ *     runs again with its own scope (JitSelfCallSite.ScopeRequired): the typed body never makes a scope the generic
+ *     frame would have to agree with. Elsewhere (in the middle of an expression, `o.m(x) + 1') a miss deopts, and
  *     the statement runs again generically (a body that resumes) or the body restarts (one that does not, only before
  *     its first effect: the _canDeopt rule);
  *   - the method table: the caller's entry checks the global method version, which every def, undef, remove_method,
@@ -68,7 +71,7 @@ namespace IronRuby.Runtime.Jit {
         /// <summary>The call `o.m(a, ...)' bound to m's typed body (see the top of the file), or null.</summary>
         private MSA.Expression TryReceiverCall(MethodCall/*!*/ node, int argc, out JT type) {
             type = JT.None;
-            if (!IsReceiverCallShape(node, argc)) { return null; }
+            if (!IsReceiverCallShape(node, argc) || JitSelfCallSite.AskedForScope(node)) { return null; }
             var cls = ReceiverClass(node.Target, 0);
             if (cls == null || cls.Context != _context) { return null; }
             var callee = _receiverCallees(cls, node.MethodName, argc);
@@ -118,7 +121,7 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         private MSA.Expression TryUnknownReceiverSiteCall(MethodCall/*!*/ node, int argc, out JT type) {
             type = JT.None;
-            if (!IsReceiverCallShape(node, argc)) { return null; }
+            if (!IsReceiverCallShape(node, argc) || JitSelfCallSite.AskedForScope(node)) { return null; }
             object sample;
             if (TrySample(node.Target, out sample) || ReceiverClass(node.Target, 0) != null) { return null; }
             var use = SiteUse(node, argc);
@@ -153,6 +156,9 @@ namespace IronRuby.Runtime.Jit {
             if (!StatementEnds.Contains(node)) { return ReceiverSiteUse.None; }
             // (a body that resumes may: it is compiled so too, TryCompile)
             if (!_interp) { _siteWouldResume = _bailWouldResume = true; return ReceiverSiteUse.None; }
+            // the body goes on after the call: if it asks for the caller's scope, its statement runs again generically, which
+            // only one whose arguments are only read may (EmitSiteCall); otherwise a miss deopts before them, as in an expression
+            if (!PureSiteCall(node)) { return ReceiverSiteUse.None; }
             if (_valueDropped.Contains(node)) { return ReceiverSiteUse.Dropped; }
             if (AssignedLocal(node) != null) { return ReceiverSiteUse.Local; }
             return ReceiverSiteUse.Value;
@@ -266,7 +272,7 @@ namespace IronRuby.Runtime.Jit {
                 _passesResumeResult = true;
                 miss = Ast.Call(JitResumeInterp.FitMethod(clrType), site);
             } else if (use == ReceiverSiteUse.Local) {
-                miss = KeepInLocal(siteObject, site, clrType);
+                miss = KeepInLocal(node, site, clrType);
             } else {
                 type = JT.Obj;
                 invoke = Coerce(invoke, code.ReturnType, JT.Obj);
@@ -275,16 +281,19 @@ namespace IronRuby.Runtime.Jit {
             if (throwsResumeResult) {
                 var passed = Ast.Variable(typeof(JitResumeResult), "#passed");
                 MSA.Expression value = Ast.Field(passed, nameof(JitResumeResult.Value));
-                invoke = Ast.TryCatch(invoke, Ast.Catch(passed, (invoke.Type == typeof(object)) ? value : KeepInLocal(siteObject, value, invoke.Type)));
+                invoke = Ast.TryCatch(invoke, Ast.Catch(passed, (invoke.Type == typeof(object)) ? value : KeepInLocal(node, value, invoke.Type)));
             }
             body.Add(Ast.Condition(hit, invoke, miss));
             return Ast.Block(invoke.Type, variables, body);
         }
 
         /// <summary>
-        /// The call through the site with an explicit receiver: on a light scope first (JitSelfCallSite.InvokeLight0..3), and if
-        /// that asks for the scope, again with one made of the typed locals (InvokeFull), which the body then resumes from at its
-        /// next statement (CallReturnCheck). Its value, an object.
+        /// The call through the site with an explicit receiver, on a light scope (JitSelfCallSite.InvokeLight0..3). If that asks
+        /// for the caller's scope, in a body that resumes, where the receiver and the arguments are only read (PureSiteCall):
+        /// a Ruby method (a protected one) is called with a scope of the typed locals, and anything else (eval, binding) makes
+        /// the body give way at the start of the statement, which the generic body runs again with its own scope
+        /// (ScopeRequired). Otherwise the call is the body's value (SiteUse), made with a scope of the typed locals that nothing
+        /// of the body uses after it (InvokeFull). Its value, an object.
         /// </summary>
         private MSA.Expression/*!*/ EmitSiteCall(MethodCall/*!*/ node, int argc, MSA.ParameterExpression/*!*/ receiver, MSA.Expression[]/*!*/ boxed,
             out JitSelfCallSite/*!*/ site) {
@@ -295,30 +304,57 @@ namespace IronRuby.Runtime.Jit {
             lightArgs[0] = siteConstant;
             lightArgs[1] = receiver;
             Array.Copy(boxed, 0, lightArgs, 2, argc);
-            MSA.Expression made;
-            if (_madeScope != null) {
-                _madeScopeSet = _receiverSiteScope = true;
-                made = _madeScope;
-            } else {
-                // a body that does not resume: only its value (SiteUse.Returned), after which nothing of the body runs
-                made = Ast.New(typeof(JitCallScope));
-            }
             var result = Ast.Variable(typeof(object), "#site");
-            MSA.Expression full = HelperCall(node, typeof(JitSelfCallSite).GetMethod("InvokeFull"), siteConstant, _self, receiver,
-                Ast.NewArrayInit(typeof(object), boxed), Ast.NewArrayInit(typeof(object), live), made);
-            if (_madeScope != null) { full = Ast.Block(Ast.Assign(_madeScope, Ast.New(typeof(JitCallScope))), full); }
+            bool deopts = _interp && PureSiteCall(node);
+            if (deopts) {
+                _canDeopt = true;
+            }
+            var scoped = Ast.Assign(result, HelperCall(node, typeof(JitSelfCallSite).GetMethod(deopts ? "ScopeRequired" : "InvokeFull"), siteConstant,
+                _self, receiver, Ast.NewArrayInit(typeof(object), boxed), Ast.NewArrayInit(typeof(object), live)));
             return Ast.Block(typeof(object), new[] { result },
                 Ast.Assign(result, HelperCall(node, typeof(JitSelfCallSite).GetMethod("InvokeLight" + argc), lightArgs)),
-                Ast.IfThen(Ast.ReferenceEqual(result, Ast.Field(null, typeof(RubyOps).GetField("LightScopeRequired"))), Ast.Assign(result, full)),
+                Ast.IfThen(Ast.ReferenceEqual(result, Ast.Field(null, typeof(RubyOps).GetField("LightScopeRequired"))), scoped),
                 result
             );
         }
 
         /// <summary>
-        /// `x = o.m(...)' with x of <paramref name="clrType"/> in the typed body: the site's value as that type, or if it is not
-        /// one, kept in a scope of the locals (JitSelfCallSite.Keep) that the body resumes from at its next statement.
+        /// Whether evaluating the call's receiver and arguments only reads - a local, an instance variable, self, a literal, a
+        /// arithmetic on those (which a typed body computes, or guards and deopts, never calls) - so that its statement
+        /// can run again from its start once the call has asked for the caller's scope: nothing before the call in a
+        /// statement SiteUse takes is evaluated but them.
         /// </summary>
-        private MSA.Expression/*!*/ KeepInLocal(JitSelfCallSite/*!*/ keepSite, MSA.Expression/*!*/ site, Type/*!*/ clrType) {
+        private static bool PureSiteCall(MethodCall/*!*/ node) {
+            if (!(node.Target is LocalVariable || node.Target is InstanceVariable)) { return false; }
+            var args = (node.Arguments != null) ? node.Arguments.Expressions : null;
+            if (args == null) { return true; }
+            foreach (var a in args) {
+                if (!OnlyReads(a, 0)) { return false; }
+            }
+            return true;
+        }
+
+        // (not `<<', which appends to an Array or a String, nor `==', which an object may define)
+        private static bool IsArithmetic(string/*!*/ op) {
+            switch (op) {
+                case "+": case "-": case "*": case "/": case "%": case "<": case ">": case "<=": case ">=": return true;
+                default: return false;
+            }
+        }
+
+        private static bool OnlyReads(RExpr/*!*/ e, int depth) {
+            if (e is LocalVariable || e is InstanceVariable || e is SelfReference || e is Literal) { return true; }
+            var op = e as MethodCall;
+            return op != null && depth < 4 && op.Target != null && op.Block == null && IsArithmetic(op.MethodName) &&
+                op.Arguments != null && op.Arguments.Expressions.Length == 1 &&
+                OnlyReads(op.Target, depth + 1) && OnlyReads(op.Arguments.Expressions[0], depth + 1);
+        }
+
+        /// <summary>
+        /// `x = o.m(...)' with x of <paramref name="clrType"/> in the typed body: the site's value as that type, or if it is not
+        /// one, kept for x (JitCallScope.Keep) and the body resumes at its next statement with it.
+        /// </summary>
+        private MSA.Expression/*!*/ KeepInLocal(MethodCall/*!*/ node, MSA.Expression/*!*/ site, Type/*!*/ clrType) {
             var value = Ast.Variable(typeof(object), "#value");
             MSA.Expression fits, unboxed;
             if (clrType == typeof(long)) {
@@ -328,14 +364,25 @@ namespace IronRuby.Runtime.Jit {
                 fits = Ast.TypeIs(value, clrType);
                 unboxed = Ast.Unbox(value, clrType);
             }
-            var live = LiveValues();
+            // x's variable, which the assignment declares after this (KeptFor)
+            var slot = new JitKeptSlot();
+            (_keptPending ?? (_keptPending = new List<JitKeptSlot>())).Add(slot);
             _madeScopeSet = _receiverSiteScope = true;
             var keep = Ast.Block(clrType,
-                Ast.Assign(_madeScope, Ast.New(typeof(JitCallScope))),
-                Ast.Call(typeof(JitSelfCallSite).GetMethod("Keep"), Ast.Constant(keepSite), _self, value, Ast.NewArrayInit(typeof(object), live), _madeScope),
+                Ast.Assign(_madeScope, Ast.Call(typeof(JitCallScope).GetMethod(nameof(JitCallScope.Keep)), Ast.Constant(slot), value)),
                 Ast.Default(clrType)
             );
             return Ast.Block(clrType, new[] { value }, Ast.Assign(value, site), Ast.Condition(fits, unboxed, keep));
+        }
+
+        // the slots of the values KeepInLocal kept for the local of the assignment being emitted
+        private List<JitKeptSlot> _keptPending;
+
+        // `x = o.m(...)' has been emitted, x being <paramref name="variable"/>: the values kept for it (KeepInLocal) are its
+        private void KeptFor(List<JitKeptSlot> pending, MSA.ParameterExpression/*!*/ variable) {
+            if (pending == null) { return; }
+            if (_keptSlots == null) { _keptSlots = new List<KeyValuePair<JitKeptSlot, MSA.ParameterExpression>>(); }
+            foreach (var slot in pending) { _keptSlots.Add(new KeyValuePair<JitKeptSlot, MSA.ParameterExpression>(slot, variable)); }
         }
 
         /// <summary>

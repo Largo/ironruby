@@ -190,6 +190,12 @@ namespace IronRuby.Runtime.Jit {
                 Parameters = parameters, Iter = iterInfos,
             };
             _interpInfo = info;
+            if (_siteObjects != null) {
+                foreach (var site in _siteObjects) { site.Info = info; }
+            }
+            if (_keptSlots != null) {
+                foreach (var kept in _keptSlots) { kept.Key.Index = variables.IndexOf(kept.Value); }
+            }
             if (JitRuntime.Verbose || JitResumeInterp.Verbose) {
                 Console.Error.WriteLine("[jit] {0}: resumes in the interpreter at {1} statements, locals {2}", ast.Name, _interpPoints.Count,
                     String.Join(",", names));
@@ -599,10 +605,17 @@ namespace IronRuby.Runtime.Jit {
             for (int i = 0; i < liveSlots.Length; i++) { liveSlots[i] = Array.IndexOf(slotNames, liveNames[i]); }
             string assigned = AssignedLocal(node);
             liveValues = LiveValues();
-            return new JitSelfCallSite(_context, node.MethodName, argc,
+            var site = new JitSelfCallSite(_context, node, node.MethodName, argc,
                 new MethodFrameShape(slotNames, _ast.Parameters.Mandatory.Length << 2, _ast.Name), _constantScope.GetMethodDefinitionOwner(),
                 liveSlots, (assigned != null) ? Array.IndexOf(slotNames, assigned) : -1, explicitReceiver ? _constantScope : null);
+            if (explicitReceiver) { (_siteObjects ?? (_siteObjects = new List<JitSelfCallSite>())).Add(site); }
+            return site;
         }
+
+        // the sites with an explicit receiver the body calls through, which are told its resume info (JitSelfCallSite.ScopeRequired)
+        private List<JitSelfCallSite> _siteObjects;
+        // the locals a value they could not hold is kept for (KeepInLocal), each with the slot WrapInterpResume finds it at
+        private List<KeyValuePair<JitKeptSlot, MSA.ParameterExpression>> _keptSlots;
 
         // the typed locals in scope, boxed, in the order NewCallSite gives the site their slots
         private MSA.Expression[]/*!*/ LiveValues() {
@@ -635,8 +648,8 @@ namespace IronRuby.Runtime.Jit {
         /// (Not a deopt the body's callers see, nor one after an effect: it is at a resume point, always taken as a jump.)
         private MSA.Expression/*!*/ CallReturnCheck() {
             MSA.Expression moved = WorldMoved();
-            // a call through a site with an explicit receiver (JitCompiler.Calls.cs) that made a scope of the locals, or left a
-            // value the body's local could not hold there (JitSelfCallSite.InvokeFull, Keep): the rest is resumed from it
+            // a call through a site with an explicit receiver (JitCompiler.Calls.cs) whose value the body's local could not
+            // hold (JitCallScope.Keep): the rest is resumed with it
             if (_madeScope != null && _receiverCallees != null) {
                 moved = Ast.OrElse(Ast.Call(typeof(JitCallScope).GetMethod(nameof(JitCallScope.Made)), _madeScope), moved);
             }
