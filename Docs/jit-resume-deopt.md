@@ -132,6 +132,10 @@ such a method was never wrapped ("uses its block"). `JitCompiler.Yield.cs` has t
   one, each an Integer that fits an Int32 or a deopt before the loop; the Range the literal makes is the call's value, and a
   continuation goes on in `Range#each` (`JitIterators.ContinueRangeEach`).
 - No body calls a body that takes its block directly (`JitStub.BindCallee`): callers go through its entry.
+- `pr.call(a, b)` / `pr.(a, b)` (Richards' `function.call(message, @handle)`) is taken in any typed body: Proc#call made
+  as `ProcOps.Call` makes it (`JitYields.ProcCall0..4`), while no Proc has a singleton `call` and Proc#call is the
+  built-in one; a receiver that is no plain Proc deopts at the statement. It is a call that may run Ruby code.
+  `IR_JIT_PROC_CALL=0` turns this part off.
 
 Declined: a yield of a splat or of more than four values, a yield in a `begin` with `rescue` whose protected part may
 raise (as for any call), a self-call or a call that asks for the scope in such a body, a method with optional, rest,
