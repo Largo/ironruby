@@ -60,7 +60,8 @@ namespace IronRuby.Runtime.Jit {
             return finder.Yields && !finder.Refused;
         }
 
-        // ---- Proc#call from a typed body (JitCompiler.EmitProcCall): ProcOps.Call's work on a plain Proc, a deopt otherwise
+        // ---- Proc#call from a typed body (JitCompiler.EmitProcCall): ProcOps.Call's work on a plain Proc, a deopt otherwise. Not
+        // inlined: a backtrace finds the typed body's frame by the method it calls on the line (JitFrames).
 
         // (no Proc has a singleton call or method_missing, nor a Ruby class: JitCompiler.EmitProcCall checks that, and a change
         // of it moves the method version the body's entry guards)
@@ -70,30 +71,35 @@ namespace IronRuby.Runtime.Jit {
             return proc;
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static object ProcCall0(object target) {
             var proc = PlainProc(target);
             RubyOps.RequireLambdaArity(proc, 0);
             return proc.Call(null);
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static object ProcCall1(object target, object a0) {
             var proc = PlainProc(target);
             RubyOps.RequireLambdaArity(proc, 1, a0);
             return proc.Call(null, a0);
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static object ProcCall2(object target, object a0, object a1) {
             var proc = PlainProc(target);
             RubyOps.RequireLambdaArity(proc, 2, a1);
             return proc.Call(null, a0, a1);
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static object ProcCall3(object target, object a0, object a1, object a2) {
             var proc = PlainProc(target);
             RubyOps.RequireLambdaArity(proc, 3, a2);
             return proc.Call(null, a0, a1, a2);
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static object ProcCall4(object target, object a0, object a1, object a2, object a3) {
             var proc = PlainProc(target);
             RubyOps.RequireLambdaArity(proc, 4, a3);

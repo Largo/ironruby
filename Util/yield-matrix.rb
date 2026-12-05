@@ -182,6 +182,15 @@ SRC = <<~'R'
       end
     end
     def yself(x); yield self, x; end
+
+    # Proc#call from a typed body
+    attr_reader :fn
+    def fn=(f); @fn = f; end
+    def pcall(pr, x); pr.call(x); end
+    def pcall2(pr, a, b); pr.call(a, b); end
+    def pcall0(pr); pr.call; end
+    def pcall_attr(m); fn.call(m, @c); end
+    def pcall_dot(pr, x); pr.(x); end
   end
 R
 
@@ -217,7 +226,15 @@ WARMERS = {
   resc: ->(o) { o.resc(1) { |x| x } },
   two_each: ->(o) { s = 0; o.two_each { |x, i| s += x + i } },
   yself: ->(o) { o.yself(1) { |r, x| x } },
+  pcall: ->(o) { o.pcall(PR1, 1) },
+  pcall2: ->(o) { o.pcall2(PR2, 1, 2) },
+  pcall0: ->(o) { o.pcall0(PR0) },
+  pcall_attr: ->(o) { o.fn = PR2; o.pcall_attr(1) },
+  pcall_dot: ->(o) { o.pcall_dot(PR1, 1) },
 }
+PR0 = proc { 0 }
+PR1 = proc { |x| x + 1 }
+PR2 = proc { |a, b| [a, b] }
 
 def r(label, name, typed = true, &probe)
   load FILE
@@ -377,6 +394,36 @@ r('eval in block', :y1) { z = 4; $o.y1(2) { |x| eval('z + x') } }
 r('local_variables in block', :y1) { z = 5; $o.y1(2) { |x| local_variables.sort } }
 r('proc in block', :y1) { $o.y1(2) { |x| proc { x * 2 } }.call }
 r('Proc.new in block', :y1) { $o.y1(2) { |x| Proc.new { x * 3 } }.call }
+
+# ---------------------------------------------------------------- Proc#call from a typed body
+r('pcall', :pcall) { $o.pcall(proc { |x| x * 2 }, 4) }
+r('pcall lambda', :pcall) { $o.pcall(->(x) { x * 3 }, 4) }
+r('pcall lambda arity', :pcall, :before) { $o.pcall(->(x, y) { x }, 4) }
+r('pcall proc destructures', :pcall) { $o.pcall(proc { |a, b| [a, b] }, [1, 2]) }
+r('pcall lambda takes array', :pcall) { $o.pcall(->(a) { a }, [1, 2]) }
+r('pcall0', :pcall0) { $o.pcall0(proc { |*a| a }) }
+r('pcall2', :pcall2) { $o.pcall2(proc { |a, b, c| [a, b, c] }, 1, 2) }
+r('pcall_attr', :pcall_attr) { $o.fn = proc { |m, c| [m, c] }; $o.pcall_attr(5) }
+r('pcall_dot', :pcall_dot) { $o.pcall_dot(proc { |x| -x }, 4) }
+r('pcall Method', :pcall, :before) { $o.pcall(5.method(:+), 4) }
+r('pcall &:sym proc', :pcall, :before) { $o.pcall(:abs.to_proc, -4) }
+r('pcall not callable', :pcall, :before) { $o.pcall(42, 4) }
+r('pcall own call', :pcall, :before) { o = Object.new; def o.call(x) = [:own, x]; $o.pcall(o, 4) }
+r('pcall break', :pcall) { $o.pcall(proc { |x| break x }, 4) }
+r('pcall lambda return', :pcall) { $o.pcall(->(x) { return x * 5 }, 4) }
+def pcall_ret(o) = (o.pcall(proc { |x| return [:ret, x] }, 4); :fell)
+r('pcall proc return', :pcall) { pcall_ret($o) }
+r('pcall orphan return', :pcall) { $o.pcall(ret_after($o), 4) }
+r('pcall raise', :pcall) { begin; $o.pcall(proc { |x| raise "p#{x}" }, 4); rescue => e; bt(e, 3); end }
+r('pcall caller_locations', :pcall) { $o.pcall(proc { |x| caller_locations(0, 2).map { |l| [l.label, l.lineno] } }, 1) }
+# (after this row no Proc is plain for `call' in this process: pcall stays generic)
+r('pcall singleton call', :pcall, :before) { pr = proc { |x| x }; def pr.call(x) = [:singleton, x]; $o.pcall(pr, 4) }
+r('pcall redefines Proc#call', :pcall, false) do
+  v = $o.pcall(proc { |x| class Proc; alias_method :__ym_call, :call; def call(*a) = [:patched, *a]; end; x }, 1)
+  w = $o.pcall(proc { |x| x }, 2)
+  class Proc; alias_method :call, :__ym_call; remove_method :__ym_call; end
+  [v, w]
+end
 
 # ---------------------------------------------------------------- tracing, fibers, threads
 r('TracePoint during', :each, :before) do
