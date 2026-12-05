@@ -823,6 +823,8 @@ namespace IronRuby.Runtime.Jit {
                 // The method's value is the value it falls off with, unified with every value an
                 // explicit `return' hands back.
                 JT result = (c._returnUnion == JT.None) ? actual : Merge(actual, c._returnUnion);
+                // a body that takes its block returns through its light frame, as an object (WrapYieldFrame)
+                if (c._takesBlock && result != JT.Never && result != JT.Obj) { result = JT.Obj; }
                 // Every path ends in a `raise' (EmitRaise): the typed body could only ever deopt.
                 if (result == JT.Never && c._raises) { return Declined("every path raises"); }
                 if (result != c._selfReturn) {
@@ -857,6 +859,8 @@ namespace IronRuby.Runtime.Jit {
                     body = c.WrapInterpResume(body, ast);
                     c._interpWrapped = true;
                 } else if (c._takesBlock) {
+                    // (a body whose yields were all left out, `yield x if OFF', asks for none on its own: _bailWouldResume)
+                    if (!c._interp) { resumeWouldHelp = true; }
                     return Declined("a body that yields and does not resume");
                 } else
                 if (c._canDeopt && !c._pure && (c._deoptAfterEffect || c._hasLoop || c._selfCall)) {

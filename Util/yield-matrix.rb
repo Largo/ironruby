@@ -93,6 +93,7 @@ def bt(e, n) = e.backtrace.first(n).map { |l| l.sub(/^.*\//, '').sub(/:in /, ' '
 # ---------------------------------------------------------------- the yielders (a file of their own)
 
 SRC = <<~'R'
+  YM_OFF = false unless defined?(YM_OFF)
   class Ym
     attr_accessor :log, :a, :f, :l, :c
     def initialize; @a = [10, 20, 30, 40]; @f = 0; @l = 4; @c = 0; @log = []; end
@@ -190,6 +191,16 @@ SRC = <<~'R'
       end
     end
     def yself(x); yield self, x; end
+    # its yield left out where it is compiled: a body that takes its block all the same, typed in resume mode
+    def gated(x)
+      yield x if YM_OFF
+      block_given? ? x + 1 : x
+    end
+    def two_lines(skip)
+      yield 1 unless skip
+      x = 2
+      yield x
+    end
 
     # (a..b).each run inline: the call's value is the Range, one object for two Integer literals (CRuby's putobject)
     def lit_each = (1..3).each { |i| @c += i }
@@ -252,6 +263,8 @@ WARMERS = {
   resc: ->(o) { o.resc(1) { |x| x } },
   two_each: ->(o) { s = 0; o.two_each { |x, i| s += x + i } },
   yself: ->(o) { o.yself(1) { |r, x| x } },
+  gated: ->(o) { o.gated(1) { }; o.gated(1) },
+  two_lines: ->(o) { o.two_lines(false) { |x| x }; o.two_lines(true) { |x| x } },
   lit_each: ->(o) { o.lit_each },
   lit_each_ex: ->(o) { o.lit_each_ex },
   lit_assign: ->(o) { o.lit_assign },
@@ -385,6 +398,7 @@ r('no block each', :each) { $o.each }
 r('no block y0', :y0) { $o.y0 }
 r('block_given? no', :bg) { $o.bg(1) }
 r('block_given? yes', :bg) { $o.bg(2) { |x| x * 4 } }
+r('block_given? yield left out', :gated) { [$o.gated(2) { |x| :called }, $o.gated(2), $o.gated(3) { }] }
 # block_given? is Kernel's only while self's class says so: a subclass's own, a module's included after the warm-up, a
 # singleton method, a refinement active where the yielder is written (YM_REFINED below)
 class YmOwnBg < Ym; def block_given? = false; end
@@ -415,6 +429,9 @@ r('y0 |&b|', :y0) { $o.y0 { |&b| b } }
 # the yielder's frame is in the LocalJumpError of a yield without a block
 r('no block backtrace', :y1) { begin; $o.y1(1); rescue LocalJumpError => e; bt(e, 2); end }
 r('no block backtrace y0', :y0) { begin; $o.y0; rescue LocalJumpError => e; bt(e, 2); end }
+# (two yields on two lines: each one's own)
+r('no block backtrace first yield', :two_lines) { begin; $o.two_lines(false); rescue LocalJumpError => e; bt(e, 2); end }
+r('no block backtrace second yield', :two_lines) { begin; $o.two_lines(true); rescue LocalJumpError => e; bt(e, 2); end }
 r('&proc', :y2) { pr = proc { |a, b| [b, a] }; $o.y2(1, 2, &pr) }
 r('&proc kept', :y1) { pr = proc { |x| x }; [$o.y1(1, &pr), $o.y1(2, &pr), pr.call(3)] }
 
