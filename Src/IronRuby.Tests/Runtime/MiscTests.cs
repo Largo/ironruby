@@ -11585,5 +11585,48 @@ nil
 nil
 ");
         }
+
+        /// <summary>
+        /// Array#dig, Hash#dig and Struct#dig hand the call to an element's own method_missing when it has no #dig (rb_obj_dig's
+        /// rb_check_funcall), keywords as a last positional Hash; a NoMethodError from it is the TypeError, unless a
+        /// respond_to_missing? of its own said it answers. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Dig_MethodMissing1() {
+            TestOutput(@"
+require 'ruby4'
+class Missing
+  def method_missing(name, *args) = [name, *args]
+end
+class Refuses
+  def method_missing(name, *args) = name == :dig ? super : 1
+end
+class Answers
+  def method_missing(name, *args) = super
+  def respond_to_missing?(name, include_all) = name == :dig
+end
+m = Missing.new
+p [m].dig(0, 1)
+p [m].dig(0, a: 1)
+p [m].dig(0, 1, 2)
+p({k: m}.dig(:k, 1))
+p({k: m}.dig(:k, 1, 2, 3))
+p Struct.new(:a).new(m).dig(:a, 2)
+p [m].dig(0, **{}).class
+begin; [Refuses.new].dig(0, 1); rescue => e; p e; end
+begin; {k: Refuses.new}.dig(:k, 1); rescue => e; p e; end
+begin; [Answers.new].dig(0, 1); rescue => e; p e.class; end
+", @"
+[:dig, 1]
+[:dig, {a: 1}]
+[:dig, 1, 2]
+[:dig, 1]
+[:dig, 1, 2, 3]
+[:dig, 2]
+Missing
+#<TypeError: Refuses does not have #dig method>
+#<TypeError: Refuses does not have #dig method>
+NoMethodError
+");
+        }
     }
 }

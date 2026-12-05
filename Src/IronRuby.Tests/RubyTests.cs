@@ -1606,6 +1606,7 @@ namespace IronRuby.Tests {
                 Hash_TransformValuesSnapshot1,
                 String_LinesAfterByteRead1,
                 Hash_DigSubclass1,
+                Dig_MethodMissing1,
                 Hash_TransformValuesMutatedKey1,
                 Hash_FetchKeptKeyError1,
                 Enumerable_TallyBasicObject1,

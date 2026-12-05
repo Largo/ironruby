@@ -1282,10 +1282,24 @@ module Kernel
   # has no #nil? or #respond_to?, nothing it cannot answer.
   def __dig_step__(value, rest)
     return value if rest.empty? || nil.equal?(value)
-    unless __ir_responds_to__(value, :dig)
-      raise TypeError, "#{__ir_class_of__(value)} does not have #dig method"
-    end
+    return __dig_missing__(value, rest) unless __ir_responds_to__(value, :dig)
     value.__send__(:dig, *rest)
+  end
+
+  # rb_obj_dig for an element without #dig: rb_check_funcall still hands the call to a
+  # method_missing of its own (check_funcall_missing), the keys as they are - keywords given
+  # to #dig are the last of them, a Hash - and a NoMethodError from it means that there is no
+  # #dig after all, unless a respond_to_missing? of its own said there was (check_funcall_failed).
+  def __dig_missing__(value, rest)
+    missing = __ir_check_funcall_missing__(value, :dig)
+    if missing != 0
+      begin
+        return value.__send__(:dig, *rest)
+      rescue ::NoMethodError
+        ::Kernel.raise if missing == 2
+      end
+    end
+    raise TypeError, "#{__ir_class_of__(value)} does not have #dig method"
   end
 
   # shared by Hash#to_h and Struct#to_h: validate the [key, value] pair a block
@@ -1364,10 +1378,7 @@ class Array
   def dig(key, *rest)
     value = __ary_at__(::Integer === key ? key : __array_to_int__(key))
     return value if rest.empty? || nil.equal?(value)
-    unless __ir_responds_to__(value, :dig)
-      # not "#{...}": an interpolated call would make this method need its scope
-      raise TypeError, __ir_class_of__(value).to_s + " does not have #dig method"
-    end
+    return __dig_missing__(value, rest) unless __ir_responds_to__(value, :dig)
     return value.__send__(:dig, rest[0]) if rest.size == 1
     __dig_step__(value, rest)
   end unless method_defined?(:dig)
