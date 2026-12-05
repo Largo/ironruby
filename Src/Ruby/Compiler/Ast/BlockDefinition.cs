@@ -521,7 +521,9 @@ namespace IronRuby.Compiler.Ast {
             int parameterCount = ParameterCount;
             var attributes = _parameters.GetBlockSignatureAttributes();
 
-            var blockDispatcher = BlockDispatcher.Create(parameterCount, PostParameterCount, attributes, gen.SourcePath, Location.Start.Line);
+            var blockDispatcher = _parameters.BlockKeywords
+                ? BlockDispatcher.CreateKeywords(_parameters.Mandatory.Length, attributes, gen.SourcePath, Location.Start.Line)
+                : BlockDispatcher.Create(parameterCount, PostParameterCount, attributes, gen.SourcePath, Location.Start.Line);
             blockDispatcher.ReusesProc = reusesProc;
             blockDispatcher.ParameterSignature = _parameters.Signature;
             if (outerVariables != null) {

@@ -89,6 +89,15 @@ namespace IronRuby.Compiler.Ast {
             set { _forwardsArguments = value; }
         }
 
+        // Set for a block whose keywords were lowered onto one trailing optional parameter after its plain positional ones
+        // (`{ |a, k: 1| }' => `{ |a, ?kw?| }'): a BlockDispatcherKeywords binds a call's arguments to them.
+        private bool _blockKeywords;
+
+        internal bool BlockKeywords {
+            get { return _blockKeywords; }
+            set { _blockKeywords = value; }
+        }
+
         public LeftValue/*!*/[]/*!*/ Mandatory {
             get { return _mandatory; }
         }

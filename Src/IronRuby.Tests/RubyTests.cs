@@ -1308,6 +1308,7 @@ namespace IronRuby.Tests {
                 Method_KeywordRestTakeover1,
                 Method_KeywordRestJit1,
                 Method_KeywordPrologue1,
+                Block_KeywordDispatcher1,
                 Method_LightFrameGlobal1,
                 Method_LightFrameLexical1,
                 Method_ParkedScope1,
