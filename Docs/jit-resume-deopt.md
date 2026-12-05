@@ -78,7 +78,8 @@ two: the generic body both back ends already run.
   the stale-caller rule - the next statement checks the world. A value the body's local cannot hold (a Float where it holds an
   Integer), and a scope the call kept (eval, binding), are resumed from at the next statement (`JitSelfCallSite.Keep`,
   `JitCallScope`). The same site calls a public Ruby method that has no typed body to bind (declined, not compiled after the
-  caller has waited for it, the caller itself on another object), so such a caller is typed rather than declined. In the
+  caller has waited for it, the caller itself on another object) and a receiver the profile has no sample of (Richards'
+  `task = find_task(...)`), so such a caller is typed rather than declined. In the
   middle of an expression (`o.m(x) + 1`) a miss deopts at the statement; a parameter the profile has seen hold two classes is
   not bound there, and one that keeps missing has the method profiled again (`JitCode.ReceiverGuardOnArgument`). `C.new(a)` is
   taken in any statement as a call that may run Ruby code, and so is `@x = m(...)` and `return m(...)`: the store after the call
