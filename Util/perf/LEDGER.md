@@ -2200,6 +2200,16 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/r17 each-entry (2026-12-05) - Enumerable#each_entry takes `next` on a cursor (gap 35)** -
+  not gated. The prelude's Enumerable#each_entry (registered with `__iter_cursor_method__`) over a
+  receiver whose #each has a cursor gets an `EntryCursor`: the step's values as one, packed into an
+  Array when there are several (MRI's each_entry_i), and the receiver for StopIteration#result.
+  `ab.rb -r 6`, ns per `next` over 1,000 elements, CRuby / base / new: 234 / 12,546 / 91 (0.01);
+  `ary_large` level. `Util/extiter-matrix.rb` (397 probes, 11 new: Array, Hash, Range, Struct,
+  several values and none from a custom #each (the fiber), each_with_index, arguments to #each,
+  peek, appends, a subclass's #each_entry and #each) prints CRuby's output on base, new and
+  IR_FAST_NEXT=0; IronRuby.Tests `Enumerator_ExternalCursorEachEntry1` (new).
+
 - **perf/r17 arith (2026-12-05) - an arithmetic sequence of Integers takes `next` on a cursor
   (gap 35)** - not gated. Integer#step, Range#step and Range#% make an
   Enumerator::ArithmeticSequence, a generator of the prelude's over `__step_each__`, so its `next`

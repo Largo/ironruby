@@ -786,3 +786,16 @@ probe("as_loop")          { e = 0.step(4, 2); r = []; [loop { r << e.next }.equa
 probe("as_each_redef")    { k = (1..3).step(1); def k.each; yield :own; self; end; e = k; [e.next] }
 probe("as_thread")        { e = 1.step(5); e.next; Thread.new { begin; e.next; rescue => x; "#{x.class}: #{x.message}"; end }.value }
 probe("as_inspect")       { e = 1.step(9, 2); e.next; [e.inspect, ((1..9) % 2).inspect] }
+
+# --- Enumerable#each_entry taken with #next ------------------------------------------------------------
+probe("ent_array")        { a = [1, [2, 3]]; [drain(a.each_entry), stop_of(a.each_entry).result.equal?(a)] }
+probe("ent_hash")         { h = { a: 1 }; [drain(h.each_entry), h.each_entry.next_values, stop_of(h.each_entry).result.equal?(h)] }
+probe("ent_range")        { drain((1..3).each_entry) }
+probe("ent_struct")       { S5 = Struct.new(:m, :n) unless defined?(S5); drain(S5.new(1, 2).each_entry) }
+probe("ent_multi")        { o = Object.new; def o.each; yield 1, 2; yield; yield 3; end; o.extend(Enumerable); e = o.each_entry; [e.next, e.next, e.next] }
+probe("ent_ewi")          { drain([:a, :b].each_with_index.each_entry) }
+probe("ent_args")         { o = Object.new; def o.each(*a); yield a; end; o.extend(Enumerable); o.each_entry(1, 2).next }
+probe("ent_peek")         { e = [1, 2].each_entry; [e.peek, e.next, e.peek_values, e.size] }
+probe("ent_append")       { a = [1]; e = a.each_entry; x = e.next; a << 2; [x, e.next, (e.next rescue :stop)] }
+probe("ent_redef")        { k = Class.new(Array) { def each_entry(*) = block_given? ? yield(:own) : to_enum(:each_entry) }; k.new([1]).each_entry.next }
+probe("ent_each_redef")   { k = Class.new(Array) { def each; yield :e; self; end }; k.new([1]).each_entry.next }

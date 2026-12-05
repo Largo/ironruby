@@ -1168,6 +1168,7 @@ namespace IronRuby.Tests {
                 Enumerator_ExternalCursorOfEnumerator1,
                 Enumerator_ExternalCursorCycle1,
                 Enumerator_ExternalCursorArithmeticSequence1,
+                Enumerator_ExternalCursorEachEntry1,
                 Enumerator_ExternalFiber1,
                 Enumerator_LazyEachResult1,
                 Enumerator_LazyAncestors1,

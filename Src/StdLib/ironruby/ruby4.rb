@@ -349,6 +349,8 @@ module Enumerable
     end
     self
   end unless method_defined?(:each_entry)
+  # Enumerator#next walks an each_entry with a cursor while this is the method (Enumerator.cs).
+  ::Enumerator.__iter_cursor_method__(self, :each_entry)
 
   unless method_defined?(:__each_with_index_without_args__)
     alias :__each_with_index_without_args__ :each_with_index

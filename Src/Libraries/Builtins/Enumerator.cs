@@ -847,6 +847,7 @@ namespace IronRuby.Builtins {
             internal RubyMemberInfo EachWithObject;
             internal RubyMemberInfo ArrayCycle;
             internal RubyMemberInfo ArithmeticSequenceEach;
+            internal RubyMemberInfo EachEntry;
         }
 
         private static readonly object _preludeMethodsKey = new object();
@@ -886,6 +887,8 @@ namespace IronRuby.Builtins {
                     methods.EachWithObject = method.Info;
                 } else if (name == "cycle") {
                     methods.ArrayCycle = method.Info;
+                } else if (name == "each_entry") {
+                    methods.EachEntry = method.Info;
                 } else if (name == "result") {
                     methods.StopIterationResult = method.Info;
                 }
@@ -969,6 +972,9 @@ namespace IronRuby.Builtins {
 
                 case "reject":
                     return TryCreateCollectCursor(context, target, name, CollectReject);
+
+                case "each_entry":
+                    return TryCreateEachEntryCursor(context, target);
 
                 case "filter_map":
                     return TryCreatePreludeCollectCursor(context, target, name, GetPreludeMethods(context).FilterMap, CollectFilterMap);
@@ -1206,6 +1212,39 @@ namespace IronRuby.Builtins {
             }
             context.TryGetInstanceVariable(self, RubyUtils.GetCoreStateInstanceVariableName("@__exclude_end__"), out excludeEnd);
             return new ArithmeticCursor(self, (int)begin, end == null ? 0 : (int)end, (int)step, end == null, Protocols.IsTrue(excludeEnd));
+        }
+
+        // Enumerable#each_entry (the prelude's) over a cursor of the receiver's #each: the values of a step as one, packed into
+        // an Array when there are several (MRI's each_entry_i), and the receiver for StopIteration#result.
+        private sealed class EntryCursor : ExternalCursor {
+            private readonly ExternalCursor/*!*/ _inner;
+
+            internal EntryCursor(object receiver, ExternalCursor/*!*/ inner) : base(receiver) {
+                _inner = inner;
+            }
+
+            internal override bool MoveNext(out object value) {
+                if (!_inner.MoveNext(out value)) {
+                    return false;
+                }
+                if (_inner.Multiple) {
+                    var values = (RubyArray)value;
+                    value = (values.Count == 1) ? values[0] : new RubyArray(values);
+                }
+                return true;
+            }
+
+            internal override void Finish() {
+                _inner.Finish();
+            }
+        }
+
+        private static ExternalCursor TryCreateEachEntryCursor(RubyContext/*!*/ context, object target) {
+            if (!_fastNext || !IsPreludeMethod(context, target, "each_entry", GetPreludeMethods(context).EachEntry)) {
+                return null;
+            }
+            ExternalCursor inner = TryCreateEachCursor(context, target);
+            return inner != null ? new EntryCursor(target, inner) : null;
         }
 
         // Array#cycle (the prelude's, MRI's rb_ary_cycle): the Array as it is on each pass, for ever or for a count of passes,

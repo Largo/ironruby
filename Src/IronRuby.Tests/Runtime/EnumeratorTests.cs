@@ -114,6 +114,32 @@ true
 ");
         }
 
+        // Enumerable#each_entry takes #next on a cursor of the receiver's #each: several values packed into one.
+        public void Enumerator_ExternalCursorEachEntry1() {
+            TestOutput(@"
+require 'ruby4'
+def drain(e)
+  r = []
+  loop { r << e.next }
+  r
+end
+a = [1, [2, 3]]
+e = a.each_entry
+p drain(a.each_entry)
+loop { e.next }
+p((e.next rescue $!.result).equal?(a))
+h = { a: 1 }
+p drain(h.each_entry), h.each_entry.next_values, drain((1..3).each_entry), drain([:a, :b].each_with_index.each_entry)
+", @"
+[1, [2, 3]]
+true
+[[:a, 1]]
+[[:a, 1]]
+[1, 2, 3]
+[[:a, 0], [:b, 1]]
+");
+        }
+
         public void Enumerator_ExternalCursor1() {
             TestOutput(@"
 require 'ruby4'
