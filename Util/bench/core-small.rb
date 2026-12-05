@@ -127,6 +127,9 @@ class H
   def m108; (@dd ||= DD.new(x: 1, y: 2)).to_h.size; end
   def m109; (@dd ||= DD.new(x: 1, y: 2)).deconstruct.size; end
   def m110; (@dd ||= DD.new(x: 1, y: 2)).to_h { |k, v| [k, v] }.size; end
+  # perf/structtoh
+  def m111; (@ps ||= P.new(1, 2)).to_h.size; end
+  def m112; (@ps ||= P.new(1, 2)).to_h { |k, v| [k, v] }.size; end
 end
 def cpu; File.read("/proc/thread-self/schedstat").to_i / 1e9; end
 # INSTR=1 (Util/perf/ab.rb -i) adds a column: the instructions of a call, from the least of the
@@ -255,3 +258,5 @@ t("data_eql", N) { |n| i = 0; s = 0; while i < n; s += h.m107; i += 1; end; s }
 t("data_to_h", N) { |n| i = 0; s = 0; while i < n; s += h.m108; i += 1; end; s }
 t("data_deconstruct", N) { |n| i = 0; s = 0; while i < n; s += h.m109; i += 1; end; s }
 t("data_to_h_blk", N) { |n| i = 0; s = 0; while i < n; s += h.m110; i += 1; end; s }
+t("struct_to_h", N) { |n| i = 0; s = 0; while i < n; s += h.m111; i += 1; end; s }
+t("struct_to_h_blk", N) { |n| i = 0; s = 0; while i < n; s += h.m112; i += 1; end; s }

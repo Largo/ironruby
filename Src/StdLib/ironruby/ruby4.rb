@@ -12893,12 +12893,31 @@ end
 # --- Struct: the modern surface -------------------------------------------
 
 class Struct
+  # The C# #members and #values under names a program cannot redefine: rb_struct_to_h reads the
+  # member list and the slots, not a subclass's own #members or #[].
+  alias :__struct_members__ :members
+  alias :__struct_values__ :values
+  private :__struct_members__, :__struct_values__
+
+  # Without a block an index loop over the two, where a block per member through #each_with_index
+  # and #[] made Struct.new(:x, :y).new(1, 2).to_h 549 ns against CRuby's 133 (perf/structtoh).
   def to_h(&block)
     result = {}
+    names = __struct_members__
+    values = __struct_values__
+    i = 0
     if block
-      each_pair { |k, v| pair = __to_h_pair__(block.call(k, v)); result[pair[0]] = pair[1] }
+      # each member and its value yielded from this loop, as rb_struct_to_h does, not through #each_pair
+      while i < names.size
+        pair = __to_h_pair__(yield(names[i], values[i]))
+        result[pair[0]] = pair[1]
+        i = i.succ
+      end
     else
-      members.each_with_index { |m, i| result[m] = self[i] }
+      while i < names.size
+        result[names[i]] = values[i]
+        i = i.succ
+      end
     end
     result
     # instance_methods(false) rather than method_defined?: Struct includes Enumerable,

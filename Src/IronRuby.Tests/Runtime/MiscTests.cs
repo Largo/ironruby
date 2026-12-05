@@ -6513,6 +6513,29 @@ p Class.new(D).new(x: 1, y: 2).to_h
         }
 
         /// <summary>
+        /// Struct#to_h reads the member list and the slots, with a block yielding each member and value from its own
+        /// loop, as rb_struct_to_h does (perf/structtoh): not a subclass's own #[], #members or #each_pair.
+        /// </summary>
+        public void Struct_ToHashSlots1() {
+            TestOutput(@"
+require 'ruby4'
+S = Struct.new(:x, :y)
+s = S.new(1, 2)
+p [s.to_h, s.to_h { |k, v| [k.to_s, v] }, s.to_h(&->(k, v) { [v, k] })]
+p [Class.new(S) { def [](_) = 99 }.new(1, 2).to_h, Class.new(S) { def members = [:p, :q] }.new(1, 2).to_h]
+p Class.new(S) { def each_pair = yield(:z, 0) }.new(1, 2).to_h { |a, b| [a, b] }
+p [(s.to_h { |k, _| k } rescue $!.class), (s.to_h { |k, _| [k] } rescue $!.message), s.to_h { break 42 }]
+p [Struct.new(:a, :b, keyword_init: true).new(a: 1, b: 2).to_h, s.to_h.equal?(s.to_h)]
+", @"
+[{x: 1, y: 2}, {""x"" => 1, ""y"" => 2}, {1 => :x, 2 => :y}]
+[{x: 1, y: 2}, {x: 1, y: 2}]
+{x: 1, y: 2}
+[TypeError, ""element has wrong array length (expected 2, was 1)"", 42]
+[{a: 1, b: 2}, false]
+");
+        }
+
+        /// <summary>
         /// The URI parser IronRuby patches (its \g calls written out) has MRI's constants and no others: the
         /// pieces the patch builds its host pattern from were public constants of URI::RFC3986_Parser.
         /// </summary>
