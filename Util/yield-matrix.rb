@@ -317,6 +317,16 @@ r('&lambda arity', :y2) { $o.y2(1, 2, &->(x) { x }) }
 r('&lambda array', :yarr) { $o.yarr(1, &->(a, b) { [a, b] }) }
 r('&method', :y1) { $o.y1(-3, &3.method(:+)) }
 r('&nil', :y1) { $o.y1(1, &nil) }
+# a block is not passed its yielder's block: its `&b' is nil, and a Method's block_given? is false
+def ym_bg?(_x) = block_given?
+r('block |x, &b|', :y1) { $o.y1(1) { |x, &b| b } }
+r('&lambda |x, &b|', :y1) { $o.y1(1, &->(x, &b) { b.nil? }) }
+r('&method block_given?', :y1) { $o.y1(1, &method(:ym_bg?)) }
+r('y2 |a, b, &c|', :y2) { $o.y2(1, 2) { |a, b, &c| [a, b, c] } }
+r('y0 |&b|', :y0) { $o.y0 { |&b| b } }
+# the yielder's frame is in the LocalJumpError of a yield without a block
+r('no block backtrace', :y1) { begin; $o.y1(1); rescue LocalJumpError => e; bt(e, 2); end }
+r('no block backtrace y0', :y0) { begin; $o.y0; rescue LocalJumpError => e; bt(e, 2); end }
 r('&proc', :y2) { pr = proc { |a, b| [b, a] }; $o.y2(1, 2, &pr) }
 r('&proc kept', :y1) { pr = proc { |x| x }; [$o.y1(1, &pr), $o.y1(2, &pr), pr.call(3)] }
 

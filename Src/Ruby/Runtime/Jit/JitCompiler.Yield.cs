@@ -174,7 +174,9 @@ namespace IronRuby.Runtime.Jit {
             var block = BlockParameter;
             var parts = new List<MSA.Expression>();
             // as the generic yield: the BlockParam first (no block given raises here, before the arguments), then the arguments
-            parts.Add(Ast.Assign(_yieldBfcVar, Ast.Call(typeof(RubyOps).GetMethod("ReuseBfcForYield"), _yieldBfcVar, block)));
+            // on the yield's line too: the LocalJumpError of a yield without a block has the yielder's frame
+            parts.Add(Ast.Assign(_yieldBfcVar, HelperCall(node.Location.Start.Line + ((_iter != null) ? _iter.LineOffset : 0),
+                typeof(RubyOps).GetMethod("ReuseBfcForYield"), _yieldBfcVar, block)));
             if (node.Arguments != null) {
                 foreach (var arg in node.Arguments.Expressions) {
                     JT at;
@@ -200,7 +202,9 @@ namespace IronRuby.Runtime.Jit {
                 case 3: helper = "Yield3"; break;
                 default: helper = "Yield4"; break;
             }
-            callArgs.Add(block);
+            // the block passed to the block: none, as the generic yield passes (not the yielder's own block, which a
+            // block's `&b' would then be)
+            callArgs.Add(Ast.Constant(null, typeof(Proc)));
             callArgs.Add(procSelf);
             callArgs.Add(_yieldBfcVar);
             var method = typeof(RubyOps).GetMethod(helper);
