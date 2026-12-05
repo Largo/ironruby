@@ -1131,7 +1131,7 @@ Dir.mktmpdir do |d|
     t(d) { File.open(File.join(d, 'l1')) }
   else
     # Windows has no ENAMETOOLONG for open (win32.c says ENOENT), and a symbolic link needs a privilege.
-    puts 'Errno::ENAMETOOLONG: File name too long', 'Errno::ENAMETOOLONG: File name too long', 'Errno::ELOOP: Too many levels of symbolic links - D/l1'
+    puts 'Errno::ENAMETOOLONG: File name too long', 'Errno::ENAMETOOLONG: File name too long', 'Errno::ELOOP: Too many levels of symbolic links @ rb_sysopen - D/l1'
   end
 end
 ", @"
@@ -1142,7 +1142,7 @@ true
 ok
 Errno::ENAMETOOLONG: File name too long
 Errno::ENAMETOOLONG: File name too long
-Errno::ELOOP: Too many levels of symbolic links - D/l1
+Errno::ELOOP: Too many levels of symbolic links @ rb_sysopen - D/l1
 ");
         }
 

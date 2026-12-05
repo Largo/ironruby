@@ -186,7 +186,25 @@ namespace IronRuby.Runtime.Calls {
             if (light != null) {
                 _interpretedDelegate = primary;
                 light.Compile += (sender, e) => OnLightCompiled(primary, e.Compiled);
+                return;
             }
+            // a precompiled body compiled from its source once it is hot: its dispatchers are pointed at the new body as a
+            // LightLambda's are at its compiled code (set before the stub can fire: GetDelegate has not returned it yet)
+            var tier = primary.Target as PrecompiledTierStub;
+            if (tier != null) {
+                _interpretedDelegate = primary;
+                tier.Compiled = compiled => OnLightCompiled(primary, compiled);
+            }
+        }
+
+        /// <summary>
+        /// The def of a precompiled body compiled from its source, for <see cref="PrecompiledTierStub"/>; null if its file is no
+        /// longer the source the library was compiled from (the precompiled body then stays).
+        /// </summary>
+        internal Delegate CompileTierUp(RubyScope/*!*/ declaringScope, RubyModule/*!*/ declaringModule) {
+            var source = Precompiled.PrecompiledCode.ParseDefinition(declaringScope.RubyContext, _ast, _encoding,
+                _document != null ? _document.FileName : null, "it is hot (IR_AOT_TIER_UP)");
+            return (source != null) ? CompileFromSyntaxTree(source, declaringScope, declaringModule) : null;
         }
 
         private void OnLightCompiled(Delegate/*!*/ interpreted, Delegate/*!*/ compiled) {
@@ -487,16 +505,9 @@ namespace IronRuby.Runtime.Calls {
                 // - the singleton copy module_function makes (or the instance one), a def in class_eval or in a block - is
                 // compiled from its source, as it is without the library, so that its frames are labelled after the module
                 // the runtime gives it ("FileUtils.mkdir_p" or "FileUtils#mkdir_p").
-                // A def with a loop likewise where OSR is on: code saved to disk outlines no loop (an OsrLoopSite is a runtime
-                // object, AstGenerator.CanReplaceLoops), so the library's body would run its loops in generic code for good -
-                // the prelude's Array#sum with a block and take_while, their loops' compiled copies left out, were 1.37 and 1.16
-                // times slower with the library than without it (four elements).
-                if ((_precompiledLoops && declaringScope.RubyContext.RubyOptions.Osr) ||
-                    (_precompiledLabel != null && _precompiledLabel != MethodDeclaration.QualifyFrameLabel(_ast.Name, declaringModule))) {
+                if (_precompiledLabel != null && _precompiledLabel != MethodDeclaration.QualifyFrameLabel(_ast.Name, declaringModule)) {
                     var source = Precompiled.PrecompiledCode.ParseDefinition(declaringScope.RubyContext, _ast, _encoding,
-                        _document != null ? _document.FileName : null,
-                        _precompiledLoops && declaringScope.RubyContext.RubyOptions.Osr ? "it has a loop, and OSR is on" :
-                        "it runs for another module than its compiled frame label says");
+                        _document != null ? _document.FileName : null, "it runs for another module than its compiled frame label says");
                     if (source != null) {
                         return CompileFromSyntaxTree(source, declaringScope, declaringModule);
                     }
@@ -510,6 +521,17 @@ namespace IronRuby.Runtime.Calls {
                         compiled = IronRuby.Runtime.Jit.JitStub.Wrap(compiled, ast, jitContext, declaringModule, declaringScope, null);
                         IronRuby.Runtime.Jit.JitStub.SetOwner(compiled, this);
                     }
+                }
+                // once it is hot, compiled from its source, as without the library (PrecompiledTierStub). A def with a loop sooner
+                // where OSR is on: code saved to disk outlines no loop (an OsrLoopSite is a runtime object,
+                // AstGenerator.CanReplaceLoops), so the library's body runs its loops in generic code - the prelude's Array#sum
+                // with a block and take_while, their loops' compiled copies left out, were 1.37 and 1.16 times slower with the
+                // library than without it (four elements). Not at its first call, as it was: start-ups compiled the defs with a
+                // loop that they call once or twice (nine during `gem list', about 50 ms).
+                int tierUpCalls = (_precompiledLoops && PrecompiledTierStub.Calls > 0 && declaringScope.RubyContext.RubyOptions.Osr)
+                    ? PrecompiledTierStub.LoopCalls : PrecompiledTierStub.Calls;
+                if (tierUpCalls > 0 && _document != null && _encoding == RubyEncoding.UTF8) {
+                    compiled = PrecompiledTierStub.Create(compiled, this, declaringScope, declaringModule, tierUpCalls) ?? compiled;
                 }
                 return compiled;
             }

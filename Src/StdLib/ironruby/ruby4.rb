@@ -1469,7 +1469,7 @@ class Array
   # A Float initial value is MRI 4.0's init_is_float: see __float_init_sum__. Without a block
   # NumericSum does that too, for Integers and Floats.
   def sum(init = 0, &block)
-    return __array_sum__(init, &block) if block
+    return __int_block_sum__(init, &block) if block
     result = __numeric_sum__(init)
     return result unless result.nil?
     return __float_init_sum__(init, __ary_at__(0), 1) if ::Float === init
@@ -1483,7 +1483,6 @@ class Array
   def __array_sum__(init, &block)
     acc = init
     i = 0
-    pending = false
     if ::Integer === acc && __builtin_exact_plus__?
       # Integers all along, the common case, in a loop of its own that a compiled copy can run with its yield
       # (Docs/jit-resume-deopt.md, stage 3a). It leaves at the first value that is not an Integer, or once acc is not
@@ -1499,8 +1498,19 @@ class Array
         j = i
       end
       return acc if j == i
-      pending = true
+      return __array_sum_from__(acc, x, i, &block)
     end
+    return acc unless i < __ary_size__
+    __array_sum_from__(acc, yield(__ary_at__(0)), 1, &block)
+  end
+  private :__array_sum__
+
+  # __array_sum__'s general loop, from the sum so far acc, the value x (through the block) and the
+  # index i after its element. #sum with a block comes here from C# (ArrayOps.IntBlockSum, perf/sumblock),
+  # which calls the block and adds the Integers itself, as MRI's rb_ary_sum does, until the first value
+  # that is not an Integer.
+  def __array_sum_from__(acc, x, i, &block)
+    pending = true
     while pending || i < __ary_size__
       if pending
         pending = false
@@ -1532,7 +1542,7 @@ class Array
     end
     acc
   end
-  private :__array_sum__
+  private :__array_sum_from__
 
   # Array#sum from a Float initial value, with or without a block: MRI 4.0's init_is_float in
   # rb_ary_sum. The initial value counts as an exact 0 to begin with. Integers and Rationals
@@ -2291,9 +2301,14 @@ class File
     end
   end
 
+end
+
+class IO
   # IO.write/File.write and friends arrived in 1.9; the C# IO library only has
   # the instance-level operations.  offset nil means truncate, an integer seeks
   # first and leaves the rest of the file intact, matching IO.write.
+  # They are IO's, which File inherits, as MRI's rb_io_s_write and friends are: Method#owner and a backtrace say
+  # IO.write. The file is opened as a File, whatever the receiver: IO.open takes a descriptor.
   def self.write(name, string, offset = nil, **opts)
     open_args = __ir_open_args__(opts)&.flatten(1)
     perm = nil
@@ -2322,7 +2337,7 @@ class File
       end
     end
 
-    open(name, mode, *(perm ? [perm] : [])) do |io|
+    ::File.open(name, mode, *(perm ? [perm] : [])) do |io|
       io.set_encoding(encoding) if encoding
       io.seek(offset) if offset
       io.write(string)
@@ -2332,30 +2347,21 @@ class File
   def self.binwrite(name, string, offset = nil, **opts)
     # binwrite is write in binary mode; it keeps every other option it was given,
     # including the rule that an offset means "do not truncate".
-    write(name, string, offset, **opts, binmode: true)
+    # IO's own write, as rb_io_s_binwrite calls io_s_write: not the receiver's, which a subclass may have redefined
+    # (`class BinaryIO < IO; def self.write(*) = raise; end'), nor File's.
+    ::IO.__send__(:__ir_write__, name, string, offset, **opts, binmode: true)
   end unless respond_to?(:binwrite)
+  class << self
+    alias_method :__ir_write__, :write
+    private :__ir_write__
+  end
 
   def self.binread(name, length = nil, offset = 0)
-    open(name, "rb") do |io|
+    ::File.open(name, "rb") do |io|
       # a negative offset is seek's EINVAL, as in MRI
       io.seek(offset) if offset && offset != 0
       length ? io.read(length) : io.read
     end
-  end unless respond_to?(:binread)
-
-end
-
-class IO
-  def self.write(name, string, offset = nil, **opts)
-    File.write(name, string, offset, **opts)
-  end unless respond_to?(:write)
-
-  def self.binwrite(name, string, offset = nil, **opts)
-    File.binwrite(name, string, offset, **opts)
-  end unless respond_to?(:binwrite)
-
-  def self.binread(name, length = nil, offset = 0)
-    File.binread(name, length, offset)
   end unless respond_to?(:binread)
 
   # Ruby 2.3 gave the non-blocking IO primitives an `exception: false`
@@ -9419,12 +9425,25 @@ module Process
     result
   end
 
+  # signm2signo's rb_check_string_type: the String an object's #to_str names a signal with. nil is "bad signal type",
+  # anything else that is not a String a TypeError, before any signal is sent (an Integer was sent as a signal number).
+  def (::Signal).__signal_name__(signal)
+    name = signal.to_str
+    return name if ::String === name
+    ::Kernel.raise(::ArgumentError, "bad signal type #{signal.class}") if name.nil?
+    ::Kernel.raise(::TypeError, "can't convert #{signal.class} to String (#{signal.class}#to_str gives #{name.class})")
+  end
+
   # The CLR half of kill hands back -errno rather than throwing, for the same reason.
   class << self
     unless method_defined?(:__clr_kill__) || private_method_defined?(:__clr_kill__)
       alias :__clr_kill__ :kill
 
       def kill(signal, *pids)
+        # signm2signo takes what #to_str makes a String as a signal name
+        if !(signal.is_a?(::Integer) || signal.is_a?(::String) || signal.is_a?(::Symbol)) && signal.respond_to?(:to_str)
+          signal = ::Signal.__signal_name__(signal)
+        end
         Process.__check__(__clr_kill__(signal, *pids))
       end
     end
@@ -9875,11 +9894,15 @@ class SignalException
       name = ::Signal.list.key(signal) || signal
       @__signo__ = signal
       @__signm__ = no_message ? "SIG#{name}" : message.to_s
-    when ::String, ::Symbol
+    when ::String, ::Symbol, ->(o) { !o.is_a?(::Integer) && o.respond_to?(:to_str) }
       unless no_message
         ::Kernel.raise(::ArgumentError, "wrong number of arguments (given 2, expected 1)")
       end
-      name = signal.to_s.sub(/\ASIG/, "")
+      # signm2signo: a name is a String or what #to_str makes one, without a NUL, and not negative
+      signal = signal.is_a?(::Symbol) ? signal.to_s : (signal.is_a?(::String) ? signal : ::Signal.__signal_name__(signal))
+      ::Kernel.raise(::ArgumentError, "signal name with null byte") if signal.include?("\0")
+      ::Kernel.raise(::ArgumentError, "negative signal name: #{signal}") if signal.start_with?("-")
+      name = signal.sub(/\ASIG/, "")
       number = ::Signal.list[name]
       unless number
         ::Kernel.raise(::ArgumentError, "unsupported signal 'SIG#{name}'")
@@ -13710,7 +13733,7 @@ class Range
       if b.nil?
         raise RangeError, "cannot get the maximum of beginless range with custom comparison method"
       end
-      return ::Enumerable.instance_method(:max).bind_call(self, &block)
+      return __range_super__(:max, &block)
     end
 
     c = b.nil? ? -1 : (b <=> e)
@@ -13740,7 +13763,7 @@ class Range
       if self.end.nil?
         raise RangeError, "cannot get the minimum of endless range with custom comparison method"
       end
-      return ::Enumerable.instance_method(:min).bind_call(self, &block)
+      return __range_super__(:min, &block)
     end
 
     e = self.end
@@ -13749,7 +13772,21 @@ class Range
     b
   end
 
-  private :__min__, :__max__
+  # What CRuby's range_min and range_max reach with rb_call_super: the next #min (#max) after Range's
+  # own, which an undef in Enumerable hides; none is "super: no superclass method".
+  def __range_super__(name, &block)
+    # Range's own method, not what a module prepended to Range put before it: that one's super is Range's
+    # again, and a prepended `def min(&b) = super` came back here for ever.
+    method = ::Range.instance_method(name)
+    method = method.super_method until method.nil? || method.owner.equal?(::Range)
+    method = method.super_method if method
+    unless method
+      ::Kernel.raise ::NoMethodError.new("super: no superclass method '#{name}' for an instance of #{self.class}", name, receiver: self)
+    end
+    method.bind_call(self, &block)
+  end
+
+  private :__min__, :__max__, :__range_super__
 
   def minmax(&block)
     return super(&block) if block

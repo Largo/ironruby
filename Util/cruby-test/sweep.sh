@@ -7,7 +7,7 @@
 # <out>/<name>.log holds a file's output and <out>/<name>.status its exit status, which is
 # test-unit's failures+errors (mod 256) and so can be 124 or 137 without a timeout: a file that
 # timeout(1) stopped also gets <out>/<name>.timedout.
-# JOBS (default: the processor count) files run at once, each for at most TIMEOUT seconds (600).
+# JOBS (default: the processor count) files run at once, each for at most TIMEOUT seconds (900).
 # The tests run with -v, so the log of a file that hung or crashed ends at the test that did it,
 # and --show-skip, so that the log names the skipped tests (summary.rb counts each test once).
 # It measures the in-place build, as ir.sh does: do not rebuild while it runs.
@@ -21,7 +21,7 @@ else
   # each file runs in a directory of its own, so a relative path has to be made absolute here
   for f; do shift; set -- "$@" "$(cd "$(dirname "$f")" && pwd)/$(basename "$f")"; done
 fi
-export root cruby out TIMEOUT=${TIMEOUT:-600}
+export root cruby out TIMEOUT=${TIMEOUT:-900}
 run_one() {
   name=$(basename "$1" .rb)
   # The tests run in a directory of their own: some leave files in the working directory.

@@ -304,7 +304,9 @@ namespace IronRuby.Runtime.Jit {
             var optional = ast.Parameters.Optional;
             // the positionals of a keyword method: the mandatory ones, then any optional ones before the keywords
             int positional = mandatory.Length + ((keywords != null) ? keywords.OptionalPositionals : 0);
-            int expected = (keywords != null) ? positional + keywords.Count : mandatory.Length + ((_supplied >= 0) ? _supplied : optional.Length);
+            // a rest parameter (JitStub.IsTypedRest): one more, the last, holding the call's Array
+            var rest = (keywords == null) ? ast.Parameters.Unsplat as LocalVariable : null;
+            int expected = (keywords != null) ? positional + keywords.Count : mandatory.Length + ((_supplied >= 0) ? _supplied : optional.Length) + ((rest != null) ? 1 : 0);
             _paramNames = new string[paramTypes.Length];
             _paramExprs = new MSA.ParameterExpression[paramTypes.Length];
             _resolvedTypes = (JT[])paramTypes.Clone();
@@ -312,7 +314,8 @@ namespace IronRuby.Runtime.Jit {
             for (int i = 0; i < paramTypes.Length; i++) {
                 string name;
                 if (i < positional || keywords == null) {
-                    var lv = (i < mandatory.Length) ? mandatory[i] as LocalVariable : optional[i - mandatory.Length].Left as LocalVariable;
+                    var lv = (i < mandatory.Length) ? mandatory[i] as LocalVariable :
+                        (rest != null && i == paramTypes.Length - 1) ? rest : optional[i - mandatory.Length].Left as LocalVariable;
                     if (lv == null) { throw JitBailout.Instance; }
                     name = lv.Name;
                 } else {
@@ -3307,7 +3310,8 @@ namespace IronRuby.Runtime.Jit {
 
             // Self-recursion: `fib(n - 1)' inside `def fib'. Sound because the entry stub pins
             // the receiver class and the global method version, so no override can slip in.
-            if (_ast != null && _keywords == null && node.Target == null && !node.IsVariableCall && node.MethodName == _ast.Name && argc == _paramNames.Length) {
+            // (not with a rest parameter, whose argument is the call's Array of what is left: `m(x)' would bind x to it)
+            if (_ast != null && _keywords == null && _ast.Parameters.Unsplat == null && node.Target == null && !node.IsVariableCall && node.MethodName == _ast.Name && argc == _paramNames.Length) {
                 var callArgs = new MSA.Expression[argc + 1];
                 callArgs[0] = _self;
                 for (int i = 0; i < argc; i++) {
@@ -4488,8 +4492,8 @@ namespace IronRuby.Runtime.Jit {
             _scopeDepth = ast.DefinedScope.Depth;
             _blockMethod = ast as JitBlockMethod.BlockMethodDefinition;
             _methodName = ast.Name;
-            // a method with keywords is never called directly from its typed body (EmitCall)
-            _arity = (keywords != null) ? -1 : ast.Parameters.Mandatory.Length + ast.Parameters.Optional.Length;
+            // a method with keywords or a rest is never called directly from its typed body (EmitCall)
+            _arity = (keywords != null || ast.Parameters.Unsplat != null) ? -1 : ast.Parameters.Mandatory.Length + ast.Parameters.Optional.Length;
             _tailConstruction = (keywords != null) ? null : JitCompiler.TailConstruction(ast);
             if (JitStub.BlockParameterOnlyPassed(ast)) { _passedBlock = ast.Parameters.Block; }
         }
@@ -5230,8 +5234,11 @@ namespace IronRuby.Runtime.Jit {
             // does not; taken for a read, it made a method wrapped only to be declined (Enumerator::Lazy#size's `n.call').
             if (argc == 0 && node.Target != null && node.MethodName == "call" && JitCompiler.ScreenRefusesCall) { return No(node); }
 
+            // Not the method's own name with no arguments: a self-call, which the test below takes (of a method without
+            // parameters) or refuses (of one with a rest or keywords, _arity -1: `def again(*r) = r.empty? ? 0 : again()'
+            // was wrapped and profiled only to be declined).
             if (argc == 0 && (node.Target == null || node.Target is SelfReference || node.Target is InstanceVariable ||
-                node.Target is LocalVariable) && !(node.Target == null && node.MethodName == _methodName && _arity == 0)) {
+                node.Target is LocalVariable) && !(node.Target == null && node.MethodName == _methodName && _arity <= 0)) {
                 // `x', `self.x', `@o.x', `o.x': an attr_reader read if the profile finds one (JitCompiler.EmitMethodAttrRead)
                 return node.Target == null || Walk(node.Target) || No(node);
             }
