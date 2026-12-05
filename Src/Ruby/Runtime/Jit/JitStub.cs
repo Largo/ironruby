@@ -2078,6 +2078,12 @@ namespace IronRuby.Runtime.Jit {
 
             // a call of the parameter: its arguments are walked (one that reads the parameter refuses it), its receiver is not
             public override bool Enter(MethodCall/*!*/ node) {
+                // Walker.Walk(MethodCall) leaves the block argument out, which is right for `&k' and for a literal block (a read
+                // there keeps the method's scope); `m(&($saved = k))' reads the parameter, and the global then keeps it
+                var passed = node.Block as BlockReference;
+                if (passed != null && !IsParameter(passed.Expression)) {
+                    passed.Expression.Walk(this);
+                }
                 if (!AllowCalls || node.Target == null || !IsParameter(node.Target) || !IsBlockCallName(node.MethodName) ||
                     node.Block != null) {
                     return true;

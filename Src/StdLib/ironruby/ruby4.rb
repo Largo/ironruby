@@ -9419,6 +9419,15 @@ module Process
     result
   end
 
+  # signm2signo's rb_check_string_type: the String an object's #to_str names a signal with. nil is "bad signal type",
+  # anything else that is not a String a TypeError, before any signal is sent (an Integer was sent as a signal number).
+  def (::Signal).__signal_name__(signal)
+    name = signal.to_str
+    return name if ::String === name
+    ::Kernel.raise(::ArgumentError, "bad signal type #{signal.class}") if name.nil?
+    ::Kernel.raise(::TypeError, "can't convert #{signal.class} to String (#{signal.class}#to_str gives #{name.class})")
+  end
+
   # The CLR half of kill hands back -errno rather than throwing, for the same reason.
   class << self
     unless method_defined?(:__clr_kill__) || private_method_defined?(:__clr_kill__)
@@ -9427,7 +9436,7 @@ module Process
       def kill(signal, *pids)
         # signm2signo takes what #to_str makes a String as a signal name
         if !(signal.is_a?(::Integer) || signal.is_a?(::String) || signal.is_a?(::Symbol)) && signal.respond_to?(:to_str)
-          signal = signal.to_str
+          signal = ::Signal.__signal_name__(signal)
         end
         Process.__check__(__clr_kill__(signal, *pids))
       end
@@ -9884,7 +9893,7 @@ class SignalException
         ::Kernel.raise(::ArgumentError, "wrong number of arguments (given 2, expected 1)")
       end
       # signm2signo: a name is a String or what #to_str makes one, without a NUL, and not negative
-      signal = signal.is_a?(::Symbol) ? signal.to_s : (signal.is_a?(::String) ? signal : signal.to_str)
+      signal = signal.is_a?(::Symbol) ? signal.to_s : (signal.is_a?(::String) ? signal : ::Signal.__signal_name__(signal))
       ::Kernel.raise(::ArgumentError, "signal name with null byte") if signal.include?("\0")
       ::Kernel.raise(::ArgumentError, "negative signal name: #{signal}") if signal.start_with?("-")
       name = signal.sub(/\ASIG/, "")

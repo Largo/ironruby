@@ -2461,7 +2461,8 @@ namespace IronRuby.Runtime {
         }
 
         private static bool IsLibraryProcCall(RubyClass/*!*/ procClass, string/*!*/ name) {
-            var resolved = procClass.ResolveMethod(name, VisibilityContext.AllVisible);
+            // public only: `b.call' of a Proc#call made private goes to method_missing, which may keep the Proc
+            var resolved = procClass.ResolveMethod(name, new VisibilityContext(RubyMethodAttributes.Public));
             var info = resolved.Found ? resolved.Info as RubyLibraryMethodInfo : null;
             if (info == null || !ReferenceEquals(info.DeclaringModule, procClass)) {
                 return false;

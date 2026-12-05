@@ -379,6 +379,10 @@ namespace IronRuby.Hosting {
         // MRI changes directory as it reads each -C (-X, -x dir), so a second one is relative to the first:
         // -C base -C sub enters base/sub.
         private void ChangeDirectory(string/*!*/ directory) {
+            // `-C base -C ""': Path.Combine would answer base, and MRI cannot chdir to nothing
+            if (directory.Length == 0) {
+                throw CannotChdir();
+            }
             string current = ConsoleOptions.ChangeDirectory;
             ConsoleOptions.ChangeDirectory = (current == null) ? directory : Path.Combine(current, directory);
         }

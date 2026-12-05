@@ -364,14 +364,17 @@ namespace IronRuby.Builtins {
             public int Month, Day, Hour, Minute, Second, DayOfYear, DayOfWeek;
         }
 
-        /// <summary>Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's algorithm).</summary>
+        /// <summary>
+        /// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's algorithm). A year whose days do not fit a long
+        /// is an OverflowException, not a wrapped count: Time.utc(50505469855533200) was a time in 1969.
+        /// </summary>
         public static long DaysFromCivil(long y, int m, int d) {
             y -= (m <= 2) ? 1 : 0;
             long era = ((y >= 0) ? y : y - 399) / 400;
             long yoe = y - era * 400;                                             // [0, 399]
             long doy = (153 * (m + ((m > 2) ? -3 : 9)) + 2) / 5 + d - 1;          // [0, 365]
             long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;                     // [0, 146096]
-            return era * 146097 + doe - 719468;
+            return checked(era * 146097 + doe - 719468);
         }
 
         public static void CivilFromDays(long z, out long y, out int m, out int d) {

@@ -3842,6 +3842,11 @@ namespace IronRuby.Prism {
                         }
                     }
                     return;
+                // `in [*, ([a]), *]': the grouping PatternTest looks through, or the capture is made in the find pattern's
+                // probe scope and the branch reads another `a'
+                case Pm.ParenthesesNode group when group.Body != null && !(group.Body is Pm.StatementsNode):
+                    PreDeclareCaptures(group.Body);
+                    return;
                 default:
                     return;
             }

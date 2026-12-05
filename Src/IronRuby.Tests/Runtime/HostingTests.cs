@@ -736,6 +736,16 @@ end
             parser = new IronRuby.Hosting.RubyOptionsParser();
             parser.Parse(new[] { "-C", "base", "-C", root, "-e", "1" }, new ScriptRuntimeSetup(), Ruby.CreateRubySetup(), PlatformAdaptationLayer.Default);
             Assert(((IronRuby.Hosting.RubyConsoleOptions)parser.CommonConsoleOptions).ChangeDirectory == root);
+
+            // an empty directory is refused, not combined away
+            string message = null;
+            try {
+                new IronRuby.Hosting.RubyOptionsParser().Parse(new[] { "-C", "base", "-C", "", "-e", "1" }, new ScriptRuntimeSetup(),
+                    Ruby.CreateRubySetup(), PlatformAdaptationLayer.Default);
+            } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                message = e.Message;
+            }
+            Assert(message == "ruby: Can't chdir (fatal)");
         }
 
         public void Interactive1() {

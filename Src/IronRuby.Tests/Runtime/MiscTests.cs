@@ -10980,6 +10980,102 @@ p (1..3).max { |a, b| b <=> a }
         }
 
         /// <summary>
+        /// A capture inside a group of a find pattern is the branch's variable, not one of the pattern's probe scope.
+        /// </summary>
+        public void Pattern_FindGroupedCapture1() {
+            TestOutput(@"
+require 'ruby4'
+case [[7]]; in [*, ([a]), *]; p a; end
+case [1, [2, 3]]; in [*, ([b, c]), *]; p b, c; end
+", @"
+7
+2
+3
+");
+        }
+
+        /// <summary>
+        /// signm2signo: what #to_str gives names the signal only if it is a String; nil is a bad signal type and anything else a TypeError, before Process.kill sends anything.
+        /// </summary>
+        public void Signal_ToStrResult1() {
+            TestOutput(@"
+require 'ruby4'
+def t; yield; rescue Exception => e; puts ""#{e.class}: #{e.message}""; end
+t { o = Object.new; def o.to_str; 0; end; Process.kill(o, $$) }
+t { o = Object.new; def o.to_str; nil; end; Process.kill(o, $$) }
+t { o = Object.new; def o.to_str; nil; end; SignalException.new(o) }
+t { o = Object.new; def o.to_str; 15; end; SignalException.new(o) }
+t { o = Object.new; def o.to_str; 'INT'; end; p SignalException.new(o).signo }
+", @"
+TypeError: can't convert Object to String (Object#to_str gives Integer)
+ArgumentError: bad signal type Object
+ArgumentError: bad signal type Object
+TypeError: can't convert Object to String (Object#to_str gives Integer)
+2
+");
+        }
+
+        /// <summary>
+        /// %G and %g of a year past Int32, and a year whose days do not fit a long is refused rather than wrapped.
+        /// </summary>
+        public void Time_WideIsoYear1() {
+            TestOutput(@"
+require 'ruby4'
+p Time.utc(5670000000, 12, 31).strftime(""%G %g %V""), Time.utc(2147483648, 1, 1).strftime(""%G %g""), Time.utc(2024, 12, 30).strftime(""%G %g %V"")
+begin
+  Time.utc(50505469855533200, 1, 1)
+rescue ArgumentError, RangeError
+  puts 'refused'
+end
+", @"
+""5670000000 00 52""
+""2147483648 48""
+""2025 25 01""
+refused
+");
+        }
+
+        /// <summary>
+        /// rb_obj_inspect asks respond_to? (refusing one of three parameters) before it reads the instance variables.
+        /// </summary>
+        public void Inspect_RespondToCallback1() {
+            TestOutput(@"
+require 'ruby4'
+def t; yield; rescue Exception => e; puts ""#{e.class}: #{e.message}""; end
+t { o = Object.new; def o.respond_to?(a, b, c); true; end; o.inspect }
+t { o = Object.new; o.instance_variable_set(:@a, 1); def o.respond_to?(m, p = false); @a = 2; false; end; puts o.inspect.sub(/0x\h+/, '') }
+t { o = Object.new; def o.respond_to?(m, p = false); @a = 3; false; end; puts o.inspect.sub(/0x\h+/, '') }
+", @"
+ArgumentError: respond_to? must accept 1 or 2 arguments (requires 3)
+#<Object: @a=2>
+#<Object: @a=3>
+");
+        }
+
+        /// <summary>
+        /// A block parameter read inside a block argument, or called through a Proc#call made private, may be kept: the caller's literal is not reused.
+        /// </summary>
+        public void BlockParameter_ReadInBlockArgument1() {
+            TestOutput(@"
+require 'ruby4'
+def sink(&b); end
+def keep(x = nil, &b); sink(&($saved = b)); end
+r = []; 2.times { |i| keep { i }; r << $saved }; p r.map(&:call), r[0].equal?(r[1])
+def mm(&b); b.call(1); end
+class Proc; private :call; def method_missing(n, *a); ($kept ||= []) << self; :mm; end; end
+r = []; 2.times { |i| r << mm { |x| i } }
+class Proc; public :call; remove_method :method_missing; end
+p r, $kept.map(&:call), $kept[0].equal?($kept[1])
+", @"
+[0, 1]
+false
+[:mm, :mm]
+[0, 1]
+false
+");
+        }
+
+        /// <summary>
         /// The next #min after Range's own is found from Range's method, not from what a module prepended to Range put
         /// before it: a prepended `def min(&b) = super(&b)` came back to Range#min for ever (SystemStackError).
         /// </summary>

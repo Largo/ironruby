@@ -744,7 +744,13 @@ namespace IronRuby.Runtime {
                 return true;
             }
             var symbol = context.CreateSymbol(methodName, RubyEncoding.Binary);
-            if (method.Info.GetArity() == 1) {
+            int arity = method.Info.GetArity();
+            if (arity > 2) {
+                // vm_respond_to: refused rather than called, as ProtocolConversionAction does
+                throw RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
+                    String.Format("respond_to? must accept 1 or 2 arguments (requires {0})", arity)));
+            }
+            if (arity == 1) {
                 var rubyMethod = method.Info as RubyMethodInfo;
                 Conversions.ProtocolConversionAction.WarnOneParameterRespondTo(context, obj, methodName,
                     rubyMethod?.Document.FileName, rubyMethod != null ? rubyMethod.SourceSpan.Start.Line : 0);

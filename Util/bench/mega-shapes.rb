@@ -23,6 +23,17 @@ MIX = M60.first(20) + [1, nil, :s, "s", 2.5] * 2
 def call_m(o) = o.m
 def call_a(o) = o.a
 def call_h(o) = o.hash.class.object_id
+# the controls' own site: call_m's has its table once m60 has run
+def call_c(o) = o.m
+def walk_control(objs, n)
+  s = 0
+  i = 0
+  while i < n
+    objs.each { |o| s += call_c(o) }
+    i += 1
+  end
+  s
+end
 def walk(objs, n)
   s = 0
   i = 0
@@ -61,7 +72,7 @@ names.each do |name|
   when "a60"      then t(name, n(2000) * 60) { |k| walk_attr(M60, k / 60) }
   when "lib60"    then t(name, n(2000) * 60) { |k| walk_lib(M60, k / 60) }
   when "mix"      then t(name, n(4000) * 30) { |k| walk_mix(MIX, k / 30) }
-  when "p4"       then t(name, n(30000) * 4) { |k| walk(P4, k / 4) }
-  when "m1"       then t(name, n(30000) * 4) { |k| walk(M1, k / 4) }
+  when "p4"       then t(name, n(30000) * 4) { |k| walk_control(P4, k / 4) }
+  when "m1"       then t(name, n(30000) * 4) { |k| walk_control(M1, k / 4) }
   end
 end

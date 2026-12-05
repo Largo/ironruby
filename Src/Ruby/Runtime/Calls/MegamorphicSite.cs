@@ -28,8 +28,10 @@ namespace IronRuby.Runtime.Calls {
     /// class whose version moved on - costs that test, and the new version is learned.
     /// </summary>
     internal abstract class MegamorphicSite {
-        // IR_MEGAMORPHIC=0: a site past its chain goes through the site's update, as before perf/mega.
-        internal static readonly bool Enabled = Environment.GetEnvironmentVariable("IR_MEGAMORPHIC") != "0";
+        // IR_MEGAMORPHIC=0: a site past its chain goes through the site's update, as before perf/mega. So does every site of a
+        // runtime that cannot generate code (NativeAOT): the table's entry is a DynamicMethod.
+        internal static readonly bool Enabled = Environment.GetEnvironmentVariable("IR_MEGAMORPHIC") != "0" &&
+            System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported;
 
         // The table is cleared when full: what a site's receivers are now matters more than what they were.
         internal const int MaxEntries = 256;

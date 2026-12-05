@@ -228,36 +228,24 @@ namespace IronRuby.Runtime {
         /// error. Objects that do not define the method - which is nearly all of them, they have
         /// Kernel's - pay one method lookup.
         /// </summary>
-        private static IEnumerable<KeyValuePair<string, object>>/*!*/ SelectInspectedVariables(
-            RubyContext/*!*/ context, object obj, IEnumerable<KeyValuePair<string, object>>/*!*/ vars) {
-
-            // The runtime's own slots in the instance variable table - the finalizer that
-            // ObjectSpace.define_finalizer attaches is one, spelled with angle brackets so that
-            // it cannot collide with a Ruby name - have no business in an #inspect, nor has the
-            // @__name__ state of the Ruby-written core classes.
-            var visible = new List<KeyValuePair<string, object>>();
-            foreach (KeyValuePair<string, object> var in vars) {
-                if (RubyContext.IsVisibleInstanceVariableName(var.Key)) {
-                    visible.Add(var);
-                }
-            }
-            vars = visible;
-
+        private static IEnumerable<KeyValuePair<string, object>>/*!*/ SelectInspectedVariables(RubyContext/*!*/ context, object obj) {
             // MRI asks for it through rb_check_funcall: a respond_to? of the object's own is asked first (and warned about if it
-            // takes one parameter), whatever the hook is, and saying no leaves it uncalled
+            // takes one parameter), whatever the hook is, and saying no leaves it uncalled. The variables are read after
+            // it and after the hook, as MRI's rb_obj_inspect reads them: either may set one.
             if (!Protocols.CheckRespondTo(context, obj, "instance_variables_to_inspect")) {
-                return vars;
+                return VisibleInstanceVariables(context, obj);
             }
             // Kernel's own answers nil:
             var hook = context.ResolveMethod(obj, "instance_variables_to_inspect", VisibilityContext.AllVisible);
             if (!hook.Found || hook.Info is RubyLibraryMethodInfo && hook.Info.DeclaringModule == context.KernelModule) {
-                return vars;
+                return VisibleInstanceVariables(context, obj);
             }
 
             // the runtime's own site: a static one would stay bound to the first runtime
             var site = context.GetOrCreateSendSite<Func<CallSite, object, object>>(
                 "instance_variables_to_inspect", RubyCallSignature.WithImplicitSelf(0));
             object names = site.Target(site, obj);
+            var vars = VisibleInstanceVariables(context, obj);
             if (names == null) {
                 return vars;
             }
@@ -284,6 +272,23 @@ namespace IronRuby.Runtime {
             return result;
         }
 
+        // The runtime's own slots in the instance variable table - the finalizer that
+        // ObjectSpace.define_finalizer attaches is one, spelled with angle brackets so that
+        // it cannot collide with a Ruby name - have no business in an #inspect, nor has the
+        // @__name__ state of the Ruby-written core classes.
+        private static List<KeyValuePair<string, object>>/*!*/ VisibleInstanceVariables(RubyContext/*!*/ context, object obj) {
+            var visible = new List<KeyValuePair<string, object>>();
+            RubyInstanceData data = context.TryGetInstanceData(obj);
+            if (data != null) {
+                foreach (KeyValuePair<string, object> var in data.GetInstanceVariablePairs()) {
+                    if (RubyContext.IsVisibleInstanceVariableName(var.Key)) {
+                        visible.Add(var);
+                    }
+                }
+            }
+            return visible;
+        }
+
         public static MutableString/*!*/ InspectObject(UnaryOpStorage/*!*/ inspectStorage, ConversionStorage<MutableString>/*!*/ tosConversion, 
             object obj) {
 
@@ -303,9 +308,8 @@ namespace IronRuby.Runtime {
                     return str.Append(" ...>");
                 }
 
-                RubyInstanceData data = context.TryGetInstanceData(obj);
-                if (data != null) {
-                    var vars = SelectInspectedVariables(context, obj, data.GetInstanceVariablePairs());
+                {
+                    var vars = SelectInspectedVariables(context, obj);
                     bool first = true;
                     foreach (KeyValuePair<string, object> var in vars) {
                         if (first) {

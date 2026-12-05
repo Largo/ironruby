@@ -2244,6 +2244,17 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   Ractor warning decided by one compare-exchange). One declined: Dir.exist? answers as File.directory? does (MRI's
   rb_file_directory_p behind both), so on Linux it no longer asks a host's custom PAL - CRuby's behaviour, the
   owner's decision.
+  The review of round 16 itself (18 findings, after this gate; each checked against CRuby 4.0.10, all real, all fixed
+  in the gate's tree): a block parameter read inside a block argument, `sink(&($saved = b))`, was taken as only passed
+  on, and the kept literal was reused (the finder walks a block argument that is not the parameter itself); `b.call`
+  with Proc#call made private reaches method_missing, which may keep the Proc (the guard asks for a public
+  Proc#call); Process.kill sent what a #to_str gave when that was an Integer, and SignalException.new raised
+  NoMethodError for one giving nil (signm2signo's check, once); the megamorphic table is off where code cannot be
+  generated (NativeAOT); a capture in a group of a find pattern, `in [*, ([a]), *]`, was nil in the branch; inspect
+  reads the variables after respond_to? and refuses one of three parameters; %G and %g of a year past Int32, and a
+  year whose days overflow a long is out of range instead of 1969; `-C base -C ""`; and the ledger's, README's,
+  design note's and two scripts' own slips. Rerun for these: IronRuby.Tests (1,564, none failed, five new tests) and
+  the spec files of the code touched; not the timing runs, which nothing here reaches but the two refusals.
   IronRuby.Tests (Debug, whole suite): 1,559 tests, none failed.
   `gate-matrices.rb --all` in 7 modes (the six default ones; IR_PASSED_BLOCK_CALLS, IR_PASSED_BLOCK_TESTS,
   IR_PARKED_SORT, IR_MEGAMORPHIC, IR_INT_BLOCK_SUM and IR_AOT_TIER_UP_LOOPS off at once): 1,445 same, 116 baseline, 7
@@ -2343,8 +2354,8 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   __array_select_bang__, each_line, rstrip, to_h, uniq...), about 50 ms. Level with master rather than worse; perf/dmethjit
   is to fold the from-source compile into its tier-up (counted calls, not the first one).
 - **perf/aotosr, tenth round (2026-11-30) - `b.call` of a block parameter keeps the caller's literal reusable, behind a
-  guard on Proc's methods** (`IR_PASSED_BLOCK_CALLS=0` takes it out; step 2 of `Docs/block-parameter-calls.md`) - not
-  gated. The frame's test (`BlockParameterOnlyPassedByFrame`) takes `b.call(args)`, `b.(args)` and `b.yield(args)` with
+  guard on Proc's methods** (`IR_PASSED_BLOCK_CALLS=0` takes it out; step 2 of `Docs/block-parameter-calls.md`) -
+  gated 2026-12-05 (round 16's gate entry). The frame's test (`BlockParameterOnlyPassedByFrame`) takes `b.call(args)`, `b.(args)` and `b.yield(args)` with
   no block argument and arguments that do not read b, where no refinement is active; the receiver goes through
   `RubyOps.CheckCalledBlock`, which leaves the Proc reusable only while it is a plain Proc of class Proc and Proc#call and
   #yield are the library's own (`RubyContext.AreProcCallsBuiltin`, against RubyModule.GlobalMethodVersion; the answer is
@@ -2367,8 +2378,8 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     jit matrices: CRuby's output. Not finished when the session wound down: IronRuby.Tests (Debug) ran 385 tests with
     0 failures and was stopped; ruby/spec (core proc, kernel, enumerable, language) was not run. Both are owed to the gate.
 
-- **perf/aotosr, ninth round (2026-11-30) - a precompiled frame's line from its frame record, where it has one** - not
-  gated; a correctness fix, perf/crubydiff's second AOT item. With the startup library, `Time.parse("garbage!!")`
+- **perf/aotosr, ninth round (2026-11-30) - a precompiled frame's line from its frame record, where it has one** -
+  gated 2026-12-05 (round 16's gate entry); a correctness fix, perf/crubydiff's second AOT item. With the startup library, `Time.parse("garbage!!")`
   reported `Time.make_time` at time.rb:202 (CRuby: 203, the raise in the if's branch) and `Time.strptime("x", "%Y")` at
   463 (464). A precompiled frame's line came from its IL offset through the library's line table, and optimized code
   keeps no IL offset at a statement nested in an expression whose IL stack is not empty: the frame reported the enclosing
@@ -2468,8 +2479,8 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     whole suite): PASSED.
 
 - **perf/aotosr, fifth round (2026-11-29) - a block parameter tested for truth still counts as only passed on**
-  (`IR_PASSED_BLOCK_TESTS=0` takes it out; `Docs/block-parameter-calls.md`, `Util/perf/block-param-uses.rb`) - not
-  gated. The parent's lead was a block-parameter proxy for `b.call`, to be designed first. Counted before designing
+  (`IR_PASSED_BLOCK_TESTS=0` takes it out; `Docs/block-parameter-calls.md`, `Util/perf/block-param-uses.rb`) -
+  gated 2026-12-05 (round 16's gate entry). The parent's lead was a block-parameter proxy for `b.call`, to be designed first. Counted before designing
   (Prism over ruby4.rb / Src/StdLib, methods with a named block parameter): only passed on 19 / 373, passed and tested
   for truth in the body 33 / 87, also called (`b.call`, `b.()`, `b[]`) 5 / 26, used inside a nested block 33 / 148,
   yields or super 17 / 259, other uses 36 / 173. So the truth tests came first: `BlockParameterOnlyPassedByFrame` takes

@@ -83,9 +83,13 @@ of *this object*, and the same reasoning holds field for field:
 - **Raw Floats** (`FloatLocation`, "Float locations"): rawness belongs to the shape as now; a raw twin shape in `_shape`
   lets a `FloatLocation` into an inline slot. Raw promotion is a move today and stays one (to the array).
 - A fresh object's first variables (`BeginInitialIVars`/`CommitInitialIVars`, the method JIT's constructor path) fill
-  the inline slots directly and publish the shape: by a compare-exchange from the empty shape (an `initialize` may have
-  published `self` before its first assignment), 23.5 ns in the harness; or by a release write where the object provably
-  has not escaped, 17.5.
+  the inline slots directly and publish the shape. Where the object provably has not escaped, by a release write after
+  the fills, 17.5 ns in the harness. Otherwise (an `initialize` may have published `self` before its first assignment)
+  the initializer claims the object first: a compare-exchange of `_shape` from the empty shape to `Busy`, then the
+  fills, then a release write of the shape, 23.5 ns. Filling before the claim would be wrong: another thread's add of
+  `@x` could take the first slot and publish its shape, the fill would overwrite the slot with `@a`'s value, and the
+  failed exchange would leave a shape that says `@x` over `@a`'s value. An adder that sees `Busy` retries the slow way,
+  as it does during a move; an initializer whose claim fails writes its variables one by one, the slow way.
 
 ## 4. Several runtimes in a process
 
@@ -148,8 +152,11 @@ new is keyed by one runtime's objects.
 ## 7. dup, clone, Marshal, ObjectSpace, freeze
 
 - **dup/clone**: `RubyInstanceData.CopyInstanceVariablesTo` copies the slot array. The copy is allocated by the class's
-  allocator, so it is the same variant: copy `_shape` and the inline slots (a moved source copies into the copy's
-  array, as now). `FloatLocation`s become boxes, as now (a location belongs to one object).
+  allocator, which is usually the same variant: copy `_shape` and the inline slots (a moved source copies into the
+  copy's array, as now). It need not be: the class's hint may have grown since the source was allocated, or shrunk, so a
+  `RubyObject4` is copied to a `RubyObject8` or the reverse. The copy takes the source's shape and as many values as its
+  own inline slots hold, and is moved to its array when the source has more variables than that (as an add past the
+  inline slots moves it). `FloatLocation`s become boxes, as now (a location belongs to one object).
 - **Marshal** (`Marshal.cs` 1166-1220) and `instance_variables`, `instance_variable_get`/`set`/`defined?`/`remove`,
   `inspect`, `==` of Structs: through an enumerator of (name, value) pairs over either layout - today's code walks the
   shape's names and reads the array; it reads the inline slots for an unmoved variant.

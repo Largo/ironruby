@@ -563,10 +563,12 @@ Loops. ReadyToRun code is replaced by optimized code only after 30 calls, and ne
 runs. A loop that runs long in a method called once, such as `Kernel#loop` or a fiber thread's
 `while` block, therefore ran to the end as ReadyToRun code. That code calls every helper the JIT
 would have inlined. This was the 10-20 % on `enum_next_gen` and 5 % on `fiber_switch`. The
-compiler now marks each method or block whose own code has a loop (70 in the startup files)
+compiler could mark each method or block whose own code has a loop (70 in the startup files)
 `AggressiveOptimization`: crossgen2 leaves it out, and the JIT compiles it optimized at its first
-call. File and class bodies, which run once, keep their ReadyToRun code. `IR_AOT_LOOP_JIT=0` at
-compile time turns this off.
+call. File and class bodies, which run once, keep their ReadyToRun code. This is off by default
+now, since compiling those methods at their first call cost start-up (a precompiled def with a
+loop tiers up after 100 calls instead, `IR_AOT_TIER_UP_LOOPS`); `IR_AOT_LOOP_JIT=1` at compile
+time turns it on.
 
 Measured on 97fe9183 + this (R2R host, bench-lock, interleaved, N=21, load average 4-5; best /
 median, peak RSS):

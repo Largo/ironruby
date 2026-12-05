@@ -9,15 +9,23 @@ ARGV.each do |path|
     blk.(node)
     node.compact_child_nodes.each { |c| walk.(c, &blk) }
   end
+  # the names a parameter list binds, destructured ones included
+  walk_names = lambda do |ps|
+    names = []
+    walk.(ps) { |n| names << n.name if n.respond_to?(:name) && n.class.name.end_with?("ParameterNode", "TargetNode") }
+    names
+  end
   walk.(Prism.parse_file(path).value) do |d|
     next unless d.is_a?(Prism::DefNode) && d.parameters&.block&.name
     name = d.parameters.block.name
     kinds = []
     uses_yield = false
-    walk.(d.body) do |n|
-      next unless n
-      uses_yield ||= n.is_a?(Prism::YieldNode) || n.is_a?(Prism::SuperNode) || n.is_a?(Prism::ForwardingSuperNode)
-    end if d.body
+    # the parameter defaults too: `def m(a = yield, &b)' uses its block
+    [d.parameters, d.body].compact.each do |part|
+      walk.(part) do |n|
+        uses_yield ||= n.is_a?(Prism::YieldNode) || n.is_a?(Prism::SuperNode) || n.is_a?(Prism::ForwardingSuperNode)
+      end
+    end
     parents = {}
     walk2 = lambda do |n, parent|
       return unless n
@@ -25,8 +33,18 @@ ARGV.each do |path|
       n.compact_child_nodes.each { |c| walk2.(c, n) }
     end
     walk2.(d.body, d)
+    # a block or lambda with a parameter or block-local of that name has another variable: `[1].each { |b| b }'
+    shadowed = lambda do |n|
+      q = parents[n]
+      while q && !q.equal?(d)
+        return true if (q.is_a?(Prism::BlockNode) || q.is_a?(Prism::LambdaNode)) && q.parameters.is_a?(Prism::BlockParametersNode) &&
+          ((q.parameters.parameters && walk_names.(q.parameters.parameters).include?(name)) || q.parameters.locals.any? { |l| l.name == name })
+        q = parents[q]
+      end
+      false
+    end
     parents.each_key do |n|
-      next unless n.is_a?(Prism::LocalVariableReadNode) && n.name == name
+      next unless n.is_a?(Prism::LocalVariableReadNode) && n.name == name && !shadowed.(n)
       p = parents[n]
       kind =
         if p.is_a?(Prism::BlockArgumentNode) then :pass
@@ -43,7 +61,7 @@ ARGV.each do |path|
       end
       kinds << (nested && kind != :other ? :"#{kind}_nested" : kind)
     end
-    parents.each_key { |n| kinds << :assign if n.is_a?(Prism::LocalVariableWriteNode) && n.name == name }
+    parents.each_key { |n| kinds << :assign if n.is_a?(Prism::LocalVariableWriteNode) && n.name == name && !shadowed.(n) }
     k = if uses_yield then "yields/super"
         elsif kinds.empty? then "unused"
         elsif (kinds - [:pass]).empty? then "only passed (taken since perf/passedblock)"
