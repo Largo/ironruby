@@ -140,6 +140,38 @@ true
 ");
         }
 
+        // String#each_line with no arguments takes #next on a cursor: the lines split when the iteration starts, as the
+        // prelude's #each_line splits them; with arguments or chomp: it keeps the fiber.
+        public void Enumerator_ExternalCursorEachLine1() {
+            TestOutput(@"
+require 'ruby4'
+def drain(e)
+  r = []
+  loop { r << e.next }
+  r
+end
+s = ""a\nbb\nc""
+e = s.each_line
+p drain(s.each_line)
+loop { e.next }
+p((e.next rescue $!.result).equal?(s))
+p drain("""".each_line), drain(""a\r\nb"".each_line), drain(""a,b"".each_line("","")), drain(""a\nb\n"".each_line(chomp: true))
+m = +""a\nb""
+f = m.each_line
+x = f.next
+m << ""\nc""
+p [x, f.next, (f.next rescue :stop)]
+", @"
+[""a\n"", ""bb\n"", ""c""]
+true
+[]
+[""a\r\n"", ""b""]
+[""a,"", ""b""]
+[""a"", ""b""]
+[""a\n"", ""b"", :stop]
+");
+        }
+
         public void Enumerator_ExternalCursor1() {
             TestOutput(@"
 require 'ruby4'

@@ -77,6 +77,8 @@ t("zip_ext", n(20_000))      { |n| s = 0; (n / 100).times { HSH.each_key.zip(SMA
 t("cycle_next", n(20_000))   { |n| e = SMALL.cycle; s = 0; n.times { s += e.next }; s }
 t("step_next", n(20_000))    { |n| s = 0; (n / 100).times { e = 1.step(200, 2); 100.times { s += e.next } }; s }
 t("each_entry", n(20_000))   { |n| s = 0; (n / 1000).times { s += drain(LARGE.each_entry) }; s }
+TEXT = (1..100).map { |i| "line #{i}\n" }.join
+t("each_line", n(20_000))    { |n| s = 0; (n / 100).times { e = TEXT.each_line; 100.times { s += e.next.size } }; s }
 t("zip_enum", n(20_000))     { |n| s = 0; (n / 1000).times { LARGE.zip(LARGE.each) { |a, b| s += a + b } }; s }
 # a fiber-backed enumerator of one element, drained: its start and its end are the cost (per enumerator)
 t("gen_one", n(2_000))       { |n| s = 0; n.times { s += drain(Enumerator.new { |y| y << 1 }) }; s }

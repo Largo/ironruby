@@ -848,6 +848,7 @@ namespace IronRuby.Builtins {
             internal RubyMemberInfo ArrayCycle;
             internal RubyMemberInfo ArithmeticSequenceEach;
             internal RubyMemberInfo EachEntry;
+            internal RubyMemberInfo StringEachLine;
         }
 
         private static readonly object _preludeMethodsKey = new object();
@@ -889,6 +890,8 @@ namespace IronRuby.Builtins {
                     methods.ArrayCycle = method.Info;
                 } else if (name == "each_entry") {
                     methods.EachEntry = method.Info;
+                } else if (name == "each_line") {
+                    methods.StringEachLine = method.Info;
                 } else if (name == "result") {
                     methods.StopIterationResult = method.Info;
                 }
@@ -975,6 +978,9 @@ namespace IronRuby.Builtins {
 
                 case "each_entry":
                     return TryCreateEachEntryCursor(context, target);
+
+                case "each_line":
+                    return TryCreateLinesCursor(context, target);
 
                 case "filter_map":
                     return TryCreatePreludeCollectCursor(context, target, name, GetPreludeMethods(context).FilterMap, CollectFilterMap);
@@ -1245,6 +1251,40 @@ namespace IronRuby.Builtins {
             }
             ExternalCursor inner = TryCreateEachCursor(context, target);
             return inner != null ? new EntryCursor(target, inner) : null;
+        }
+
+        // String#each_line with no arguments (the prelude's): as the prelude's #each_line does for $/ in an ASCII-compatible
+        // String, the lines are split up front (__ir_lines__, MutableStringOps.GetLines) when the iteration starts, and handed
+        // out one per step; the String itself is StopIteration#result.
+        private sealed class LinesCursor : ExternalCursor {
+            private readonly RubyArray/*!*/ _lines;
+            private int _index;
+
+            internal LinesCursor(MutableString/*!*/ str, RubyArray/*!*/ lines) : base(str) {
+                _lines = lines;
+            }
+
+            internal override bool MoveNext(out object value) {
+                if (_index < _lines.Count) {
+                    value = _lines[_index++];
+                    return true;
+                }
+                value = null;
+                return false;
+            }
+        }
+
+        // `str.each_line` without arguments: the prelude's #each_line and the built-in __ir_lines__, $/ a String that is not
+        // empty (nil and "" - whole string, paragraphs - are the prelude's), an ASCII-compatible receiver.
+        private static ExternalCursor TryCreateLinesCursor(RubyContext/*!*/ context, object target) {
+            MutableString str = target as MutableString;
+            MutableString separator = context.InputSeparator;
+            if (!_fastNext || str == null || separator == null || separator.IsEmpty || !str.Encoding.IsAsciiIdentity ||
+                !IsPreludeMethod(context, target, "each_line", GetPreludeMethods(context).StringEachLine) ||
+                !IsBuiltinMethod(context, target, "__ir_lines__", typeof(MutableStringOps), "GetLines")) {
+                return null;
+            }
+            return new LinesCursor(str, MutableStringOps.GetLines(str, separator));
         }
 
         // Array#cycle (the prelude's, MRI's rb_ary_cycle): the Array as it is on each pass, for ever or for a count of passes,

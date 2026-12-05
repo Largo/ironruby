@@ -799,3 +799,22 @@ probe("ent_peek")         { e = [1, 2].each_entry; [e.peek, e.next, e.peek_value
 probe("ent_append")       { a = [1]; e = a.each_entry; x = e.next; a << 2; [x, e.next, (e.next rescue :stop)] }
 probe("ent_redef")        { k = Class.new(Array) { def each_entry(*) = block_given? ? yield(:own) : to_enum(:each_entry) }; k.new([1]).each_entry.next }
 probe("ent_each_redef")   { k = Class.new(Array) { def each; yield :e; self; end }; k.new([1]).each_entry.next }
+
+# --- String#each_line taken with #next -----------------------------------------------------------------
+probe("ln_basic")         { s = "a\nbb\nc"; [drain(s.each_line), stop_of(s.each_line).result.equal?(s)] }
+probe("ln_ends")          { [drain("a\n".each_line), drain("".each_line), drain("\n\n".each_line), drain("a\r\nb".each_line)] }
+probe("ln_unicode")       { drain("hé\n日\n".each_line).map { |l| [l, l.encoding.to_s] } }
+probe("ln_binary")        { drain("a\xff\nb".b.each_line).map { |l| [l, l.encoding.to_s] } }
+probe("ln_utf16")         { drain("a\nb".encode("UTF-16LE").each_line).map(&:bytesize) }
+probe("ln_sep_arg")       { [drain("a,b,c".each_line(",")), drain("a\n\n\nb".each_line("")), drain("ab".each_line(nil))] }
+probe("ln_chomp")         { drain("a\nb\n".each_line(chomp: true)) }
+probe("ln_dollar_slash")  { old = $/; begin; $VERBOSE, v = nil, $VERBOSE; $/ = "|"; r = drain("a|b".each_line); ensure; $/ = old; $VERBOSE = v; end; r }
+probe("ln_mutated")       { s = +"a\nb\nc"; e = s.each_line; x = e.next; s << "\nd"; s[0] = "Z"; [x, e.next, e.next, (e.next rescue :stop)] }
+probe("ln_subclass")      { k = Class.new(String); l = k.new("a\nb").each_line.next; [l, l.class == String] }
+probe("ln_frozen")        { drain("a\nb".freeze.each_line) }
+probe("ln_peek")          { e = "a\nb".each_line; [e.peek, e.next, e.peek_values, e.size] }
+probe("ln_rewind")        { e = "a\nb".each_line; e.next; e.rewind; e.next }
+probe("ln_with_index")    { drain("a\nb".each_line.with_index(1)) }
+probe("ln_lines_enum")    { drain("a\nb".lines.each) }
+probe("ln_redef")         { k = Class.new(String) { def each_line(*) = block_given? ? yield(:own) : to_enum(:each_line) }; k.new("a").each_line.next }
+probe("ln_thread")        { e = "a\nb".each_line; e.next; Thread.new { begin; e.next; rescue => x; "#{x.class}: #{x.message}"; end }.value }

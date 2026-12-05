@@ -2200,6 +2200,20 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/r17 each-line (2026-12-05) - `String#each_line` with no arguments takes `next` on a
+  cursor (gap 35)** - not gated. For `$/` (a String that is not empty) in an ASCII-compatible
+  String, the prelude's #each_line splits the lines up front with `__ir_lines__`
+  (MutableStringOps.GetLines) and answers the String; a `LinesCursor` does the same when the
+  iteration starts and hands them out one per step - so, as MRI's frozen copy (rb_str_new_frozen in
+  rb_str_enumerate_lines), changes to the String after the start are not seen. A separator given,
+  `chomp:`, `$/` nil or "", an ASCII-incompatible String, and a redefined #each_line or
+  `__ir_lines__` keep the fiber. `ab.rb -r 6`, ns per `next` (a 100-line String, a new enumerator
+  each time), CRuby / base / new: 266 / 10,998 / 364 (0.03). `Util/extiter-matrix.rb` (414 probes, 17
+  new: endings, "\r\n", UTF-8, binary, UTF-16, a separator, paragraphs, nil, chomp:, `$/` changed,
+  the String changed after the start, a subclass, frozen, peek, rewind, with_index, a subclass's
+  #each_line, threads) prints CRuby's output on base, new and IR_FAST_NEXT=0; IronRuby.Tests
+  `Enumerator_ExternalCursorEachLine1` (new).
+
 - **perf/r17 each-entry (2026-12-05) - Enumerable#each_entry takes `next` on a cursor (gap 35)** -
   not gated. The prelude's Enumerable#each_entry (registered with `__iter_cursor_method__`) over a
   receiver whose #each has a cursor gets an `EntryCursor`: the step's values as one, packed into an

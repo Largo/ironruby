@@ -6997,6 +6997,9 @@ class String
     self
   end
 
+  # Enumerator#next walks `str.each_line` with a cursor while this is the method (Enumerator.cs).
+  ::Enumerator.__iter_cursor_method__(self, :each_line)
+
   # MRI's #lines still behaves exactly like #each_line when a block is passed:
   # it yields and answers self rather than the array.
   def lines(*args, chomp: false, &block)
