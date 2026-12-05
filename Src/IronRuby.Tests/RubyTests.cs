@@ -1165,6 +1165,7 @@ namespace IronRuby.Tests {
                 Backtrace_CompiledLoopLineFrameReleased1,
                 Enumerator_Copy1,
                 Enumerator_ExternalCursor1,
+                Enumerator_ExternalCursorOfEnumerator1,
                 Enumerator_ExternalFiber1,
                 Enumerator_LazyEachResult1,
                 Enumerator_LazyAncestors1,

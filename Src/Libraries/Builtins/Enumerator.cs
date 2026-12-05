@@ -1139,6 +1139,13 @@ namespace IronRuby.Builtins {
                 return IsPreludeMethod(context, target, "each", GetPreludeMethods(context).StructEach) &&
                     IsBuiltinMethod(context, target, "__struct_each__", typeof(RubyStructOps), "Each") ? new StructCursor(rubyStruct) : null;
             }
+            // Another enumerator (`e.to_enum`, `e.each_entry`, the sources Enumerable#zip makes with to_enum(:each)): its #each
+            // is a fresh iteration of what it walks, so a cursor of its own does - when it has one (TryCreateCursor checks its
+            // #each is the built-in one). Its result is what that iteration answers.
+            var enumerator = target as Enumerator;
+            if (enumerator != null && _fastNext) {
+                return TryCreateCursor(context, enumerator);
+            }
             return null;
         }
 

@@ -6,6 +6,48 @@ namespace IronRuby.Tests {
         // be indistinguishable from MRI's fiber: the values, StopIteration and its result and cause,
         // #feed, a receiver changed half way, a hash that stays iterated, a method redefined before
         // the iteration starts, another thread. Util/enum-next-matrix.rb has the full matrix.
+        // An enumerator over another enumerator (to_enum of an Enumerator, the sources Enumerable#zip makes) takes #next on a
+        // cursor of the inner one's iteration, a fresh one, when the inner one has a cursor; a singleton #each keeps the fiber.
+        public void Enumerator_ExternalCursorOfEnumerator1() {
+            TestOutput(@"
+require 'ruby4'
+def drain(e)
+  r = []
+  loop { r << e.next }
+  r
+end
+def stop_of(e)
+  loop { e.next }
+  begin; e.next; rescue StopIteration => s; s; end
+end
+a = [1, 2]
+e = a.each.to_enum
+p drain(a.each.to_enum), stop_of(e).result.equal?(a)
+m = [1, 2].map.to_enum
+m.next; m.feed :x; m.next
+p stop_of(m).result
+p drain([:a, :b].each_with_index.to_enum), drain([1, 2].each.to_enum.to_enum)
+i = [1, 2, 3].each
+i.next
+j = i.to_enum
+p [j.next, j.next, i.next]
+s = [1, 2].each
+def s.each; yield :own; :own_r; end
+p [s.to_enum.next, stop_of(s.to_enum).result]
+p [1, 2, 3].zip([4, 5].each), [1, 2].zip([3].each, (5..6).each)
+", @"
+[1, 2]
+true
+[:x, nil]
+[[:a, 0], [:b, 1]]
+[1, 2]
+[1, 2, 2]
+[:own, :own_r]
+[[1, 4], [2, 5], [3, nil]]
+[[1, 3, 5], [2, nil, 6]]
+");
+        }
+
         public void Enumerator_ExternalCursor1() {
             TestOutput(@"
 require 'ruby4'

@@ -726,3 +726,24 @@ probe("cur_init_redefined") do
   [calls.size, s2.cause.equal?(s1), s1.result.equal?(e.size && s1.result), s3.result]
 end
 probe("cur_after_restore") { e = [1].each; e.next; s1 = (e.next rescue $!); s2 = (e.next rescue $!); s2.cause.equal?(s1) }
+
+# --- an enumerator over another enumerator (to_enum of an Enumerator, zip's sources) -----------------
+probe("ee_to_enum")       { e = [1, 2].each.to_enum; [drain([1, 2].each.to_enum), stop_of(e).result] }
+probe("ee_each_each")     { a = [1, 2]; r = stop_of(a.each.to_enum(:each)).result; [r, r.equal?(a)] }
+probe("ee_map_inner")     { e = [1, 2].map.to_enum; e.next; e.feed :x; e.next; stop_of(e).result }
+probe("ee_wi_inner")      { drain([:a, :b].each_with_index.to_enum) }
+probe("ee_hash_inner")    { e = { a: 1 }.each.to_enum; [e.next, e.peek_values.size].tap { }.push(stop_of({ a: 1 }.each.to_enum).result) }
+probe("ee_nested")        { drain([1, 2].each.to_enum.to_enum.to_enum) }
+probe("ee_inner_started") { i = [1, 2, 3].each; i.next; e = i.to_enum; [e.next, e.next, i.next] }
+probe("ee_inner_rewound") { i = [1, 2].each; e = i.to_enum; e.next; i.rewind; [e.next, (e.next rescue :stop)] }
+probe("ee_generator")     { e = Enumerator.new { |y| y << 1; y << 2; :g }.to_enum; [e.next, e.next, stop_of(e).result] }
+probe("ee_lazy")          { e = [1, 2].lazy.map { |x| x * 2 }.to_enum; [e.next, e.next] }
+probe("ee_singleton")     { i = [1, 2].each; def i.each; yield :own; :own_r; end; e = i.to_enum; [e.next, stop_of(e).result] }
+probe("ee_redef_after")   { k = Class.new(Array); i = k.new([1, 2]).each; e = i.to_enum; k.class_eval { def each; yield :late; self; end }; [e.next, (e.next rescue :stop)] }
+probe("ee_append")        { a = [1]; e = a.each.to_enum; x = e.next; a << 2; [x, e.next, (e.next rescue :stop)] }
+probe("ee_size")          { [[1, 2].each.to_enum.size, [1, 2].each.to_enum(:each).size] }
+probe("ee_zip")           { [[1, 2, 3].zip([4, 5].each), [1, 2].zip([3].each, (5..6).each), [1, 2].each.zip([:a, :b].each)] }
+probe("ee_zip_block")     { r = []; [1, 2, 3].zip([7, 8].each) { |x| r << x }; r }
+probe("ee_zip_gen")       { [1, 2].zip(Enumerator.new { |y| y << :g }.to_enum) }
+probe("ee_thread")        { e = [1, 2].each.to_enum; e.next; Thread.new { begin; e.next; rescue => x; "#{x.class}: #{x.message}"; end }.value }
+probe("ee_inspect")       { e = [1].each.to_enum; e.next; e.inspect }
