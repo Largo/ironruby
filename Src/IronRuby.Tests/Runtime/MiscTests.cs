@@ -10956,8 +10956,8 @@ p $warnings
         /// </summary>
         public void IO_BinwriteOwnWrite1() {
             string file = System.IO.Path.GetTempFileName();
-            // a temporary directory can have an apostrophe in its name
-            string path = file.Replace('\\', '/').Replace("'", "\\'");
+            // a temporary directory can have an apostrophe or (on Unix) a backslash in its name
+            string path = file.Replace("\\", "\\\\").Replace("'", "\\'");
             try {
                 TestOutput(@"
 require 'ruby4'
