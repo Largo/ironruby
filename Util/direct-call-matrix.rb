@@ -16,6 +16,7 @@
 #
 #   IR_JIT_VERBOSE=1 ./ir.sh Util/direct-call-matrix.rb 2>&1 >/dev/null | grep -a -e 'direct call' -e 'specialized Dcm'
 #   DCM_CHECK=1 ./ir.sh Util/direct-call-matrix.rb >/dev/null     # warns on stderr for a row whose caller is not typed
+#   DCM_CHECK=1 IR_JIT_VERBOSE=1 ./ir.sh Util/direct-call-matrix.rb 2>&1 >/dev/null | grep -a direct-call-matrix:   # section 15: the site too
 #
 # Report values with inspect: lines are compared as text.
 $stdout.sync = true
@@ -979,5 +980,136 @@ t('site: threads, two classes in four threads') {
   ths = 4.times.map { |k| Thread.new { o = k.even? ? DcmA1.new(k) : DcmA2.new; r = 0; 300.times { |i| r += SI.rot(o, i) }; r } }
   ths.map(&:value)
 }
+
+# ---------------------------------------------------------------- 15. a miss through the site whose callee reads the caller's scope
+# A miss whose callee asks for the caller's scope (eval, instance_eval, binding, local_variables, block_given?,
+# __method__, also through an alias or send) or returns a value the caller's local cannot hold, in each place the site
+# may be: a statement, `x = call', `@x = call', the body's value, a while loop, and the blocks of times/each/upto run
+# inline, at their first, middle and last iteration (the screen takes no Range#each block and no block inside another).
+# What the callee does: reads the locals (block locals and a parameter reassigned before it too), writes them, defines
+# one, keeps a Binding or a Proc that is used after the statement and after the method has returned,
+# return/break/next/throw/raise, the eval's file label. Each row defines its own caller, so that each is profiled and
+# compiled afresh. With DCM_CHECK=1 a row warns if its caller is not typed when the miss runs, and with IR_JIT_VERBOSE=1
+# too, if the miss did not go through the site.
+class DcmSc; def m(a); i = 0; while i < 2; i += 1; end; i + 1; end; end
+class DcmScIE; alias m instance_eval; end
+class DcmScEv; alias m eval; public :m; end
+class DcmScSend; alias m send; public :m; end
+class DcmScVal; def initialize(v) = @v = v; def m(a) = @v; end
+class DcmScP; end
+SC_C = DcmSc.new
+SC_P = DcmScP.new
+SC_POS = {
+  stmt:   "x = 10\n o.m(a)\n x += 1\n [x, a]",
+  local:  "x = 10\n os = 7\n w = x + 5\n y = o.m(a)\n z = x + 1\n [x, y, z, w, os]",
+  ivar:   "x = 10\n @v = o.m(a)\n x += 1\n [x, @v]",
+  value:  "x = 10\n x += 1\n o.m(a)",
+  while:  "x = 10\n i = 0\n t = 0\n while i < 3\n r = os[i]\n y = r.m(a)\n t += y\n i += 1\n end\n [x, t, i]",
+  times:  "x = 10\n t = 0\n 3.times do |j|\n r = os[j]\n y = r.m(a)\n t += y\n end\n [x, t]",
+  each:   "x = 10\n t = 0\n os.each do |r|\n y = r.m(a)\n t += y\n end\n [x, t]",
+  upto:   "x = 10\n t = 0\n 0.upto(2) do |j|\n r = os[j]\n r.m(a)\n t += j\n end\n [x, t]",
+  times_ivar: "x = 10\n t = 0\n 3.times do |j|\n r = os[j]\n @v = r.m(a)\n t += 1\n end\n [x, t, @v]",
+}
+SC_LOOPS = [:while, :times, :each, :upto, :times_ivar]
+SC_CODES = ["x", "[x, a]", "os", "j", "r", "x = 99; 1", "t = 50; 1", "zz = 5; [zz, local_variables.include?(:zz)]",
+  "$sc_n += 1; 1", "$b = binding; 1", "$b = binding; $b.local_variable_set(:x, 55); 1", "$p = proc { x }; x = 31; 1",
+  "return 7", "break 8", "next 9", "throw :sc, 4", "raise 'boom'", "1.5", "2**70", "nil", "'s'", "w = 99; 1.5",
+  "__FILE__.sub(/^.*:/, '')"]
+$sc_n = 0
+$sc_k = 0
+def sc_show(v)
+  case v
+  when Binding then [:binding, v.local_variable_defined?(:x) ? v.local_variable_get(:x) : :nox]
+  when Proc then [:proc, (v.call rescue $!.class)]
+  when Array then v.map { |e| sc_show(e) }
+  when Integer, Float, String, Symbol, nil, true, false then v
+  else v.class
+  end
+end
+SC_RC = (RUBY_ENGINE == 'ironruby' && ENV['DCM_CHECK'] == '1' && ENV['IR_JIT_VERBOSE'] == '1') &&
+  System::Type.get_type('IronRuby.Runtime.Jit.JitSelfCallSite, IronRuby').get_field('ReceiverCalls', DCM_I | System::Reflection::BindingFlags.Static)
+def sc_row(label, pos, o, code, at = 1)
+  name = :"p#{$sc_k += 1}"
+  DcmScP.class_eval("def #{name}(o, a, os)\n#{SC_POS[pos]}\nend", __FILE__, __LINE__)
+  warm = [SC_C, SC_C, SC_C]
+  k = 0
+  hot { k += 1; SC_P.send(name, SC_C, k.odd? ? 3 : "s", warm) }
+  typed(label, DcmScP, name)
+  os = warm.dup
+  os[at] = o
+  $b = $p = nil
+  n0 = $sc_n
+  rc = SC_RC && SC_RC.get_value(nil)
+  t(label) do
+    [sc_show(catch(:sc) { SC_P.send(name, o, code, os) }), $sc_n - n0, sc_show($b), sc_show($p)]
+  rescue SyntaxError
+    :SyntaxError
+  rescue NameError => e
+    [e.class, e.name]
+  end
+  warn "direct-call-matrix: #{label}: the miss did not go through the site" if SC_RC && SC_RC.get_value(nil) == rc
+end
+SC_IE = DcmScIE.new
+SC_POS.each_key do |pos|
+  ats = SC_LOOPS.include?(pos) ? [0, 1, 2] : [1]
+  ats.each do |at|
+    SC_CODES.each { |code| sc_row("scope: instance_eval #{pos}@#{at} #{code}", pos, SC_IE, code, at) }
+  end
+end
+SC_EV = DcmScEv.new
+SC_POS.each_key do |pos|
+  ["x", "j", "x = 99; 1", "$b = binding; 1", "return 7", "1.5"].each { |code| sc_row("scope: eval #{pos} #{code}", pos, SC_EV, code) }
+end
+SC_SEND = DcmScSend.new
+SC_POS.each_key do |pos|
+  [:binding, :local_variables, :block_given?, :__method__].each { |sym| sc_row("scope: send #{pos} #{sym}", pos, SC_SEND, sym) }
+end
+SC_POS.each_key do |pos|
+  ats = SC_LOOPS.include?(pos) ? [0, 1, 2] : [1]
+  ats.each do |at|
+    [1.5, 2**70, nil, 's', 7].each { |v| sc_row("scope: no reader #{pos}@#{at} #{v.inspect}", pos, DcmScVal.new(v), "x", at) }
+  end
+end
+# the reviewer's reproducers
+class DcmScR1; def m(a); i = 0; s = 0; while i < 2; s += 1; i += 1; end; s + a; end; end
+class DcmScR1V; def m(a) = a == 0 ? 1.5 : a; end
+class DcmScR1D
+  def it1(o, n)
+    t = 0
+    n.times do |j|
+      x = o.m(j)
+      t += x
+    end
+    t
+  end
+end
+t('scope: block local x = o.m(j) gets a Float') { d = DcmScR1D.new; c = DcmScR1.new; hot { d.it1(c, 3) }; typed('scope: r1', DcmScR1D, :it1); d.it1(DcmScR1V.new, 4) }
+class DcmScR2
+  def run(o, a)
+    x = 10
+    o.m(a)
+    x += 1
+    x
+  end
+  def run2(o, a)
+    w = 15
+    y = o.m(a)
+    [w, y]
+  end
+  def it(o, code, n)
+    t = 0
+    n.times do |j|
+      o.m(code)
+      t += 1
+    end
+    t
+  end
+end
+SC_R2 = DcmScR2.new
+SC_R2C = Class.new { def m(a); i = 0; while i < 2; a.hash; i += 1; end; a; end }.new
+SC_R2N = Class.new { def m(a); i = 0; s = 0; while i < 2; s += 1; i += 1; end; s; end }.new
+t('scope: binding kept, then x += 1') { k = 0; hot { SC_R2.run(SC_R2C, (k += 1).odd? ? 3 : "s") }; typed('scope: r2', DcmScR2, :run); SC_R2.run(SC_IE, "$b = binding"); $b.local_variable_get(:x) }
+t('scope: eval writes w and returns a Float') { k = 0; hot { SC_R2.run2(SC_R2N, (k += 1).odd? ? 3 : "s") }; typed('scope: r3', DcmScR2, :run2); SC_R2.run2(SC_IE, "w = 99; 1.5") }
+t('scope: eval reads a block local') { k = 0; hot { SC_R2.it(SC_R2C, (k += 1).odd? ? 3 : "s", 2) }; typed('scope: r4', DcmScR2, :it); SC_R2.it(SC_IE, "$sc_j = j", 2); $sc_j }
 
 t('last row') { :done }
