@@ -9999,8 +9999,16 @@ unless defined?(Random)
         @__mt__.state_equals(other.__send__(:__ir_hidden_ivar__, :@__mt__)) && seed == other.seed
     end
 
-    # random_rand: rand_random, then check_random_number.
+    # random_rand: rand_random, then check_random_number. A positive Integer limit and no argument,
+    # the common calls, go to the generator here - the draws __ir_below__ and __ir_real__ make - not
+    # through the helpers below, which were most of the call's 400 ns (CRuby 58; perf/rand).
     def rand(*args)
+      if args.size == 1
+        n = args[0]
+        return @__mt__.limited_rand(n - 1) if ::Integer === n && n > 0
+      elsif args.empty?
+        return @__mt__.genrand_real(true)
+      end
       v = __ir_rand_random__(args)
       __ir_check_random_number__(v, args)
     end
@@ -10067,12 +10075,34 @@ unless defined?(Random)
       Random.urandom(16).unpack("Q<2").then { |lo, hi| (hi << 64) | lo }
     end
 
+    # The default generator and, for Random.rand's direct path, its MT: taken from the generator that
+    # won the ||= (two threads may both make one), and only after it is there, so that the MT read is
+    # always the default's own or nil, which takes the generator's own path.
     def self.__default__
-      @__default__ ||= ::Random.new
+      @__default__ || __ir_make_default__
     end
     private_class_method :__default__
 
+    def self.__ir_make_default__
+      default = (@__default__ ||= ::Random.new)
+      @__default_mt__ = default.__send__(:__ir_hidden_ivar__, :@__mt__)
+      default
+    end
+    private_class_method :__ir_make_default__
+
+    # A positive Integer limit and no argument draw from the default generator's MT here, as its
+    # #rand would, without the __send__ and the splat into it (perf/rand). Not in a subclass, whose
+    # @__default_mt__ is nil: there, as for everything else, the default generator's #rand.
     def self.rand(*args)
+      mt = @__default_mt__
+      if mt
+        if args.size == 1
+          n = args[0]
+          return mt.limited_rand(n - 1) if ::Integer === n && n > 0
+        elsif args.empty?
+          return mt.genrand_real(true)
+        end
+      end
       ::Random.__send__(:__default__).rand(*args)
     end
 
@@ -10097,7 +10127,11 @@ unless defined?(Random)
     # rand_srand: reseeds the default generator and answers the seed it had.
     def self.srand(number = new_seed)
       previous = ::Random.__send__(:__default__).seed
-      ::Random.__send__(:__ir_set_hidden_ivar__, :@__default__, ::Random.new(number))
+      default = ::Random.new(number)
+      # Random.rand's direct path reads @__default_mt__: none while the generator changes, then the new one's
+      ::Random.__send__(:__ir_set_hidden_ivar__, :@__default_mt__, nil)
+      ::Random.__send__(:__ir_set_hidden_ivar__, :@__default__, default)
+      ::Random.__send__(:__ir_set_hidden_ivar__, :@__default_mt__, default.__send__(:__ir_hidden_ivar__, :@__mt__))
       previous
     end
   end
@@ -10346,6 +10380,8 @@ module Kernel
     # what Random.srand seeds.
     def rand(limit = nil)
       return ::Random.rand if limit.nil?
+      # a positive Integer as itself, not through #to_int and #abs: rb_f_rand calls neither for one
+      return ::Random.rand(limit) if ::Integer === limit && limit > 0
       # rb_f_rand: a Range is rand_range's, nil for one with nothing to draw from
       if limit.is_a?(::Range)
         v = ::Random.__send__(:__default__).__send__(:__ir_rand_range__, limit)

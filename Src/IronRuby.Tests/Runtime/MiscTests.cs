@@ -6439,6 +6439,43 @@ end
         }
 
         /// <summary>
+        /// Random#rand, Random.rand and Kernel#rand draw a positive Integer limit, and a Float with no argument, from the
+        /// MT directly (perf/rand): the numbers are still MT19937's as CRuby draws them for a seed, a subclass's and the
+        /// errors take the generator's own path, and srand changes the generator the direct path reads.
+        /// </summary>
+        public void Random_DirectDraws1() {
+            TestOutput(@"
+require 'ruby4'
+srand(42)
+p Array.new(6) { |i| Random.rand(i + 1) }
+p Array.new(6) { |i| rand(i + 1) }
+p [rand(-5), rand(2**40), Random.rand(2**70)]
+r = Random.new(3)
+p Array.new(6) { r.rand(10) }
+p [r.rand.round(12), (Random.new(3).rand(0) rescue $!.class)]
+p [(Random.rand(-3) rescue $!.class), (Random.rand(nil) rescue $!.class), (Random.rand(1, 2) rescue $!.class)]
+srand(5)
+p [[1, 2, 3, 4, 5, 6].shuffle, [1, 2, 3, 4, 5, 6].sample, [1, 2, 3, 4, 5, 6].sample(3)]
+c = Class.new(Random)
+srand(3)
+a = c.rand(100)
+srand(3)
+p a == Random.rand(100)
+p [Random.srand(11).class, Random.srand(12)]
+", @"
+[0, 0, 0, 2, 2, 4]
+[0, 0, 2, 1, 2, 2]
+[2, 375095422324, 648271470142454775447]
+[8, 9, 3, 8, 8, 0]
+[0.569311327435, ArgumentError]
+[ArgumentError, ArgumentError, ArgumentError]
+[[6, 3, 5, 2, 1, 4], 4, [1, 2, 6]]
+true
+[Integer, 11]
+");
+        }
+
+        /// <summary>
         /// The URI parser IronRuby patches (its \g calls written out) has MRI's constants and no others: the
         /// pieces the patch builds its host pattern from were public constants of URI::RFC3986_Parser.
         /// </summary>

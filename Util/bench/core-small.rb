@@ -110,6 +110,15 @@ class H
   def m95; @h.uniq { |k, v| v & 1 }.size; end
   def m96; String(:sym).size; end
   def m97; String(1.5).size; end
+  # perf/rand: the draws of the default generator and of a seeded one (whose sum is CRuby's, MT19937), and
+  # the Array methods that draw
+  def m98; rand(4) < 4 ? 1 : 0; end
+  def m99; Random.rand(4) < 4 ? 1 : 0; end
+  def m100; (@rng ||= Random.new(1)).rand(4); end
+  def m101; rand < 1.0 ? 1 : 0; end
+  def m102; @a.shuffle.size; end
+  def m103; @a.sample ? 1 : 0; end
+  def m104; @a.sample(2).size; end
 end
 def cpu; File.read("/proc/thread-self/schedstat").to_i / 1e9; end
 # INSTR=1 (Util/perf/ab.rb -i) adds a column: the instructions of a call, from the least of the
@@ -225,3 +234,10 @@ t("hash_each_w_obj", N) { |n| i = 0; s = 0; while i < n; s += h.m94; i += 1; end
 t("hash_uniq", N) { |n| i = 0; s = 0; while i < n; s += h.m95; i += 1; end; s }
 t("String(sym)", N) { |n| i = 0; s = 0; while i < n; s += h.m96; i += 1; end; s }
 t("String(float)", N) { |n| i = 0; s = 0; while i < n; s += h.m97; i += 1; end; s }
+t("rand_int", N) { |n| i = 0; s = 0; while i < n; s += h.m98; i += 1; end; s }
+t("random_rand", N) { |n| i = 0; s = 0; while i < n; s += h.m99; i += 1; end; s }
+t("rng_rand", N) { |n| i = 0; s = 0; while i < n; s += h.m100; i += 1; end; s }
+t("rand_float", N) { |n| i = 0; s = 0; while i < n; s += h.m101; i += 1; end; s }
+t("shuffle", N) { |n| i = 0; s = 0; while i < n; s += h.m102; i += 1; end; s }
+t("sample", N) { |n| i = 0; s = 0; while i < n; s += h.m103; i += 1; end; s }
+t("sample_n", N) { |n| i = 0; s = 0; while i < n; s += h.m104; i += 1; end; s }
