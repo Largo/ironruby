@@ -48,6 +48,41 @@ true
 ");
         }
 
+        // Array#cycle takes #next on a cursor: the Array as it is on each pass, for ever or a count of passes.
+        public void Enumerator_ExternalCursorCycle1() {
+            TestOutput(@"
+require 'ruby4'
+def drain(e)
+  r = []
+  loop { r << e.next }
+  r
+end
+e = [1, 2].cycle
+p [e.next, e.next, e.next, e.peek]
+p drain([1, 2].cycle(2)), drain([1].cycle(0)), drain([:a].cycle(1.5)), drain([].cycle)
+a = [1, 2, 3]
+c = a.cycle
+x = c.next
+a.clear
+p [x, (c.next rescue :stop)]
+b = [1]
+d = b.cycle(2)
+r = [d.next]
+b << 2
+r << d.next << d.next << d.next
+p r, (d.next rescue $!.result)
+", @"
+[1, 2, 1, 2]
+[1, 2, 1, 2]
+[]
+[:a]
+[]
+[1, :stop]
+[1, 2, 1, 2]
+nil
+");
+        }
+
         public void Enumerator_ExternalCursor1() {
             TestOutput(@"
 require 'ruby4'

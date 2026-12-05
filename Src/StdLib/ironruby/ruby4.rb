@@ -5068,6 +5068,8 @@ class Array
     end
     nil
   end
+  # Enumerator#next walks a cycle with a cursor while this is the method (Enumerator.cs).
+  ::Enumerator.__iter_cursor_method__(self, :cycle)
 
   # MRI's rb_ary_to_h: an index loop, not #each_with_index (the prelude's wrapper, and a
   # block_given? per element made it 4.7x MRI), and each pair through rb_check_array_type,

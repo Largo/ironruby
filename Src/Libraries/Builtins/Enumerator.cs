@@ -845,6 +845,7 @@ namespace IronRuby.Builtins {
             internal RubyMemberInfo FlatMap;
             internal RubyMemberInfo CollectConcat;
             internal RubyMemberInfo EachWithObject;
+            internal RubyMemberInfo ArrayCycle;
         }
 
         private static readonly object _preludeMethodsKey = new object();
@@ -880,6 +881,8 @@ namespace IronRuby.Builtins {
                     methods.CollectConcat = method.Info;
                 } else if (name == "each_with_object") {
                     methods.EachWithObject = method.Info;
+                } else if (name == "cycle") {
+                    methods.ArrayCycle = method.Info;
                 } else if (name == "result") {
                     methods.StopIterationResult = method.Info;
                 }
@@ -932,6 +935,9 @@ namespace IronRuby.Builtins {
             }
             if (args.Length == 1 && args[0] is int && (name == "each_slice" || name == "each_cons")) {
                 return TryCreateSliceCursor(context, target, name, (int)args[0]);
+            }
+            if (args.Length <= 1 && name == "cycle") {
+                return TryCreateCycleCursor(context, target, args.Length == 0 ? null : args[0]);
             }
             if (args.Length == 1 && name == "each_with_object") {
                 return TryCreateEachWithObjectCursor(context, target, args[0]);
@@ -1147,6 +1153,58 @@ namespace IronRuby.Builtins {
                 return TryCreateCursor(context, enumerator);
             }
             return null;
+        }
+
+        // Array#cycle (the prelude's, MRI's rb_ary_cycle): the Array as it is on each pass, for ever or for a count of passes,
+        // while the Array is not empty; it answers nil.
+        private sealed class CycleCursor : ExternalCursor {
+            private readonly RubyArray/*!*/ _array;
+            // passes left; -1 for ever
+            private long _passes;
+            private int _index;
+            private bool _inPass;
+
+            internal CycleCursor(RubyArray/*!*/ array, long passes) : base(array) {
+                _array = array;
+                _passes = passes;
+            }
+
+            internal override bool MoveNext(out object value) {
+                while (true) {
+                    if (!_inPass) {
+                        if (_array.Count == 0 || _passes == 0) {
+                            value = null;
+                            return false;
+                        }
+                        if (_passes > 0) {
+                            _passes--;
+                        }
+                        _inPass = true;
+                        _index = 0;
+                    }
+                    if (_index < _array.Count) {
+                        value = _array[_index++];
+                        return true;
+                    }
+                    _inPass = false;
+                }
+            }
+
+            internal override object Result {
+                get { return null; }
+            }
+        }
+
+        // Array#cycle, the prelude's, with no count, nil, or a Fixnum: another count is converted with #to_int, Ruby code the
+        // fiber runs.
+        private static ExternalCursor TryCreateCycleCursor(RubyContext/*!*/ context, object target, object count) {
+            RubyArray array = target as RubyArray;
+            if (!_fastNext || array == null || (count != null && !(count is int)) ||
+                !IsPreludeMethod(context, target, "cycle", GetPreludeMethods(context).ArrayCycle)) {
+                return null;
+            }
+            int n = count == null ? -1 : (int)count;
+            return new CycleCursor(array, n < 0 ? (count == null ? -1 : 0) : n);
         }
 
         // Enumerable#each_slice / #each_cons (the prelude's, over the built-in ones) of a receiver whose

@@ -747,3 +747,23 @@ probe("ee_zip_block")     { r = []; [1, 2, 3].zip([7, 8].each) { |x| r << x }; r
 probe("ee_zip_gen")       { [1, 2].zip(Enumerator.new { |y| y << :g }.to_enum) }
 probe("ee_thread")        { e = [1, 2].each.to_enum; e.next; Thread.new { begin; e.next; rescue => x; "#{x.class}: #{x.message}"; end }.value }
 probe("ee_inspect")       { e = [1].each.to_enum; e.next; e.inspect }
+
+# --- Array#cycle taken with #next ----------------------------------------------------------------------
+probe("cy_forever")       { e = [1, 2].cycle; [e.next, e.next, e.next, e.peek, e.next_values] }
+probe("cy_counts")        { [drain([1, 2].cycle(2)), drain([1].cycle(nil).take(3).each), drain([1].cycle(0)), drain([1].cycle(-1)), stop_of([1].cycle(1)).result] }
+probe("cy_float_count")   { drain([1, 2].cycle(1.9)) }
+probe("cy_to_int_count")  { o = Object.new; def o.to_int = 2; drain([:a].cycle(o)) }
+probe("cy_bad_count")     { ([1].cycle("x").next rescue "#{$!.class}: #{$!.message}") }
+probe("cy_empty")         { [drain([].cycle), stop_of([].cycle).result] }
+probe("cy_clear_mid")     { a = [1, 2, 3]; e = a.cycle; x = e.next; a.clear; [x, (e.next rescue :stop)] }
+probe("cy_append")        { a = [1]; e = a.cycle(2); r = [e.next]; a << 2; r << e.next << e.next << e.next; [r, (e.next rescue :stop)] }
+probe("cy_shrink_pass")   { a = [1, 2, 3]; e = a.cycle; e.next; e.next; a.pop; [e.next, e.next] }
+probe("cy_size")          { [[1, 2].cycle.size, [1, 2].cycle(3).size, [].cycle.size] }
+probe("cy_rewind")        { e = [1, 2].cycle; e.next; e.rewind; e.next }
+probe("cy_subclass")      { k = Class.new(Array) { def cycle(*) = block_given? ? yield(:own) : to_enum(:cycle) }; e = k.new([1]).cycle; e.next }
+probe("cy_singleton")     { a = [1, 2]; def a.cycle(*) = block_given? ? (yield :s; :r) : to_enum(:cycle); e = a.cycle; [e.next, stop_of(e).result] }
+probe("cy_size_redef")    { k = Class.new(Array) { def size = 1; def [](i) = :x }; e = k.new([1, 2]).cycle(1); drain(e) }
+probe("cy_hash")          { e = { a: 1 }.cycle; [e.next, e.next] }
+probe("cy_range")         { e = (1..2).cycle; [e.next, e.next, e.next] }
+probe("cy_with_index")    { e = [:a, :b].cycle.with_index; [e.next, e.next, e.next] }
+probe("cy_thread")        { e = [1].cycle; e.next; Thread.new { begin; e.next; rescue => x; "#{x.class}: #{x.message}"; end }.value }
