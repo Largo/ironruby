@@ -359,17 +359,22 @@ namespace IronRuby.Builtins {
         /// which cannot represent year 0 (Time.new(0).year == 0 in Ruby) or years past 9999.
         /// </summary>
         public struct Fields {
-            public int Year, Month, Day, Hour, Minute, Second, DayOfYear, DayOfWeek;
+            // a long, as the seconds are: Time.utc(-4427700000) is a time
+            public long Year;
+            public int Month, Day, Hour, Minute, Second, DayOfYear, DayOfWeek;
         }
 
-        /// <summary>Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's algorithm).</summary>
+        /// <summary>
+        /// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's algorithm). A year whose days do not fit a long
+        /// is an OverflowException, not a wrapped count: Time.utc(50505469855533200) was a time in 1969.
+        /// </summary>
         public static long DaysFromCivil(long y, int m, int d) {
             y -= (m <= 2) ? 1 : 0;
             long era = ((y >= 0) ? y : y - 399) / 400;
             long yoe = y - era * 400;                                             // [0, 399]
             long doy = (153 * (m + ((m > 2) ? -3 : 9)) + 2) / 5 + d - 1;          // [0, 365]
             long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;                     // [0, 146096]
-            return era * 146097 + doe - 719468;
+            return checked(era * 146097 + doe - 719468);
         }
 
         public static void CivilFromDays(long z, out long y, out int m, out int d) {
@@ -398,7 +403,7 @@ namespace IronRuby.Builtins {
             CivilFromDays(days, out year, out month, out day);
 
             Fields result;
-            result.Year = (year > Int32.MaxValue) ? Int32.MaxValue : (year < Int32.MinValue ? Int32.MinValue : (int)year);
+            result.Year = year;
             result.Month = month;
             result.Day = day;
             result.Hour = secondOfDay / 3600;

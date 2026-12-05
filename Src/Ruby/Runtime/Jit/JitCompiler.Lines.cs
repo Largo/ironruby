@@ -27,8 +27,9 @@ namespace IronRuby.Runtime.Jit {
         private Dictionary<int, StrongBox<Delegate>> _extraSelfCells;
 
         // The line CRuby reports a frame at while it runs the call: the line of the method's name (`a\n  .b' is at b's).
-        private static int LineOf(MethodCall/*!*/ node) {
-            return node.CallLine;
+        // Inside a block run inline, offset by the block's own amount (JitCompiler.Iter.cs): a point of its own, with the block's frames.
+        private int LineOf(MethodCall/*!*/ node) {
+            return node.CallLine + ((_iter != null) ? _iter.LineOffset : 0);
         }
 
         /// <summary>The line <paramref name="method"/> is already called from that may run Ruby code, or 0.</summary>
@@ -44,7 +45,7 @@ namespace IronRuby.Runtime.Jit {
         private void AddPoint(object/*!*/ key, int line) {
             if (PointLine(key) == line) { return; }
             if (_linePoints == null) { _linePoints = new List<JitLinePoint>(); }
-            _linePoints.Add(new JitLinePoint(key, line));
+            _linePoints.Add(new JitLinePoint(key, line, (_iter != null && line >= LineOffsetUnit) ? _iter.Frames : null));
         }
 
         /// <summary>

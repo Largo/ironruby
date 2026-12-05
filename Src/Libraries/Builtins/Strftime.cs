@@ -334,25 +334,28 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>ISO-8601 week-based year and week number, for %G/%g/%V.</summary>
-        private static void IsoWeekDate(RubyTime.Fields t, out int year, out int week) {
+        // The year is a long, as Fields.Year is: Time.utc(5670000000, 12, 31).strftime("%G") is "5670000000".
+        private static void IsoWeekDate(RubyTime.Fields t, out long year, out int week) {
             int isoWeekday = (t.DayOfWeek == 0) ? 7 : t.DayOfWeek;   // Monday = 1 .. Sunday = 7
             long days = RubyTime.DaysFromCivil(t.Year, t.Month, t.Day);
             long thursday = days + (4 - isoWeekday);                 // the Thursday of this ISO week
             long y;
             int m, d;
             RubyTime.CivilFromDays(thursday, out y, out m, out d);
-            year = (int)y;
+            year = y;
             week = (int)((thursday - RubyTime.DaysFromCivil(y, 1, 1)) / 7) + 1;
         }
 
-        private static int IsoYear(RubyTime.Fields t) {
-            int year, week;
+        private static long IsoYear(RubyTime.Fields t) {
+            long year;
+            int week;
             IsoWeekDate(t, out year, out week);
             return year;
         }
 
         private static int IsoWeek(RubyTime.Fields t) {
-            int year, week;
+            long year;
+            int week;
             IsoWeekDate(t, out year, out week);
             return week;
         }
@@ -365,6 +368,16 @@ namespace IronRuby.Builtins {
         private static int FloorDiv(int value, int divisor) {
             int q = value / divisor;
             return (value % divisor != 0 && (value < 0) != (divisor < 0)) ? q - 1 : q;
+        }
+
+        private static long FloorDiv(long value, long divisor) {
+            long q = value / divisor;
+            return (value % divisor != 0 && (value < 0) != (divisor < 0)) ? q - 1 : q;
+        }
+
+        private static long Mod(long value, long divisor) {
+            long r = value % divisor;
+            return (r < 0) ? r + divisor : r;
         }
 
         private static int Mod(int value, int divisor) {

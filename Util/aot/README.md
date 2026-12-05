@@ -473,10 +473,26 @@ How it stays correct:
   off: an OSR site is a runtime object), so a compiled `while` or `until` ran in generic code for good,
   and the prelude's loops that have compiled copies were slower with the library than without it
   (`Array#sum` with a block 1.37 times, `take_while` 1.16, `drop_while` 1.12, four elements). A def
-  with such a loop (in its body or in a block in it) is marked, and where OSR is on `RubyMethodBody`
-  compiles it from its source at its first call, the same way as above; its compiled body serves
-  `-X:NoOSR` and a source that no longer matches. `ir -e 1` compiles none of them; requiring set and
-  json, three. `IR_STARTUP_DLL_TRACE=1` names them ("it has a loop, and OSR is on").
+  with such a loop (in its body or in a block in it) is marked, and where OSR is on it is compiled from
+  its source after `IR_AOT_TIER_UP_LOOPS` calls (default 100; see the next point for how), sooner than
+  other defs; its compiled body serves the calls before, `-X:NoOSR` and a source that no longer
+  matches. It was compiled at its first call at first, which compiled nine such defs during `gem list`
+  (about 50 ms: 0.98-1.02 of master's start-up against 0.86 with `-X:NoOSR`); at 100, `gem list` and
+  `require "irb"` compile two defs from source in all, `ir -e 1` none. A def that is called a few times
+  but loops long stays in its precompiled body.
+- Hot methods. A precompiled body is never a light frame either (`MethodDefinition.TransformBody`'s
+  `allowLightFrame`: a light frame's shape and sites are object constants), so every call makes its
+  scope: `[1, 2].tap { }` allocated 518 bytes a call against 51 without the library, and a quarter of
+  core-small's shapes were 5-60% slower (`tap` 1.61, `String()` 1.53, `dig` 1.3-1.45). So each
+  precompiled body runs behind a stub (`PrecompiledTierStub`) that counts its calls and, at
+  `IR_AOT_TIER_UP` (default 1000; 0 keeps every precompiled body), has the def compiled from its
+  source the same way, then forwards to it; the body points its dispatchers at the new delegate as for
+  a LightLambda that has been compiled. Start-up is what the library is for, and its methods run fewer
+  times than that: `gem list` and `require "irb"` compile two defs from source, `ir -e 1` none (at 50:
+  88 and 76, and 27% slower start-ups). Callers had given up parking their literal blocks against the
+  scope-making body long before it was replaced (after 64 calls), so a slot that gave up now tries
+  again once in 4,096 calls (`ParkedScopeSlot.Retry`). `IR_STARTUP_DLL_TRACE=1` names the defs ("it is
+  hot"). `Util/aot-tier-matrix.rb` checks calls across the switch against CRuby.
 - Other threads' backtraces (`Thread#backtrace`, `#backtrace_locations`) are built from the
   interpreter's frame chain, because .NET cannot walk another thread's stack, and precompiled
   code is compiled code from its first call. Without help, `Kernel#loop`, `Set#each` and
@@ -547,10 +563,12 @@ Loops. ReadyToRun code is replaced by optimized code only after 30 calls, and ne
 runs. A loop that runs long in a method called once, such as `Kernel#loop` or a fiber thread's
 `while` block, therefore ran to the end as ReadyToRun code. That code calls every helper the JIT
 would have inlined. This was the 10-20 % on `enum_next_gen` and 5 % on `fiber_switch`. The
-compiler now marks each method or block whose own code has a loop (70 in the startup files)
+compiler could mark each method or block whose own code has a loop (70 in the startup files)
 `AggressiveOptimization`: crossgen2 leaves it out, and the JIT compiles it optimized at its first
-call. File and class bodies, which run once, keep their ReadyToRun code. `IR_AOT_LOOP_JIT=0` at
-compile time turns this off.
+call. File and class bodies, which run once, keep their ReadyToRun code. This is off by default
+now, since compiling those methods at their first call cost start-up (a precompiled def with a
+loop tiers up after 100 calls instead, `IR_AOT_TIER_UP_LOOPS`); `IR_AOT_LOOP_JIT=1` at compile
+time turns it on.
 
 Measured on 97fe9183 + this (R2R host, bench-lock, interleaved, N=21, load average 4-5; best /
 median, peak RSS):

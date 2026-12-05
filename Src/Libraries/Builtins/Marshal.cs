@@ -1822,6 +1822,15 @@ namespace IronRuby.Builtins {
                     }
                 }
 
+                // MRI's r_symreal: the bytes have to be valid in the encoding the record names
+                if (encoding != RubyEncoding.Binary) {
+                    var text = MutableString.CreateBinary(data, encoding);
+                    if (text.ContainsInvalidCharacters()) {
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
+                            "invalid byte sequence in {0}: {1}", encoding.Name, Context.Inspect(text)));
+                    }
+                }
+
                 Symbol result;
                 if (symbol) {
                     result = new Symbol(null, Context.CreateSymbol(data, encoding));
@@ -2504,6 +2513,28 @@ namespace IronRuby.Builtins {
                                 outer[pair.Key] = pair.Value;
                             }
                             loaded = true;
+                        }
+                        break;
+
+                    case 'S':
+                    case '@':
+                        // MRI reads the record - a struct, or a link to one - and relabels it with the "C" record's class,
+                        // which must have as many members (r_object's TYPE_UCLASS: "struct size differs"). A struct
+                        // record of the right size is the relabelled struct; a link to one would have to change the class
+                        // of an object that already exists, which this cannot do.
+                        var relabelled = obj as RubyStruct;
+                        if (relabelled != null) {
+                            var read = ReadAnObject(typeFlag, NoRef) as RubyStruct;
+                            if (read != null) {
+                                if (read.ItemCount != relabelled.ItemCount) {
+                                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(
+                                        "struct {0} not compatible (struct size differs)", Context.GetClassDisplayName(relabelled)));
+                                }
+                                if (typeFlag == 'S') {
+                                    relabelled.SetValues(read.Values);
+                                    loaded = true;
+                                }
+                            }
                         }
                         break;
 

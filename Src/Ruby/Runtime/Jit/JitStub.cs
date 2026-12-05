@@ -1200,8 +1200,9 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         internal JitCallee BindCallee(RubyClass/*!*/ receiverClass, int argc, int version, int constantVersion, out bool retry) {
             retry = false;
-            // the body takes exactly the arguments the call passes, in order
-            if (_keywords != null || _perCountMandatory >= 0 || argc != _arity) { return null; }
+            // the body takes exactly the arguments the call passes, in order - not a rest (IsTypedRest), whose slot _arity
+            // counts but which takes the Array of what is left, not an argument of the call
+            if (_keywords != null || _perCountMandatory >= 0 || _ast.Parameters.Unsplat != null || argc != _arity) { return null; }
             Specialization spec;
             int state;
             lock (_sync) {
@@ -1988,7 +1989,7 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         internal static string ParameterShape(MethodDeclaration/*!*/ ast) {
             var ps = ast.Parameters;
-            if (ps.Unsplat != null) { return "rest parameter"; }
+            if (ps.Unsplat != null && !IsTypedRest(ast)) { return "rest parameter"; }
             if (ps.Block != null) {
                 if (!BlockParameterOnlyPassed(ast)) { return "block parameter"; }
             } else if (ast.UsesBlock) {
@@ -1999,6 +2000,36 @@ namespace IronRuby.Runtime.Jit {
                 if (!(ps.Mandatory[i] is LocalVariable)) { return "destructuring parameter"; }
             }
             return null;
+        }
+
+        // IR_JIT_REST=0 turns IsTypedRest off
+        internal static readonly bool TypedRest = Environment.GetEnvironmentVariable("IR_JIT_REST") != "0";
+
+        /// <summary>
+        /// A rest parameter the typed body takes as one more parameter, the last: `def m(a, *r)'. The generic delegate has it there
+        /// already, the Array the call made for this method (RubyMethodInfo binds `*r' to a fresh Array, which the callee may
+        /// change), so the entry hands it over as it does a mandatory argument and the typed body has it as an object. After
+        /// leading mandatory parameters and optional ones whose defaults are literals the entry fills in (Screen: nil, true,
+        /// false, a Fixnum, a Float; a call that leaves one out passes RubyOps.DefaultArgument for it and an empty rest) - not
+        /// after one with any other default, whose per-count bodies (TrySpecializePerCount) count every parameter past the
+        /// mandatory ones as optional, nor with a post, keyword or block parameter, which the delegate orders and lowers
+        /// differently (PrismAstBridge.LowerGeneralParameters); and only a named one the body may read.
+        /// </summary>
+        internal static bool IsTypedRest(MethodDeclaration/*!*/ ast) {
+            var ps = ast.Parameters;
+            var rest = ps.Unsplat as LocalVariable;
+            if (!TypedRest || rest == null || ps.Block != null || ast.UsesBlock || ps.SuperSplat != null ||
+                ps.LeadingMandatoryCount != ps.Mandatory.Length || ps.Mandatory.Length + ps.Optional.Length + 1 > MaxArity) {
+                return false;
+            }
+            foreach (var optional in ps.Optional) {
+                var literal = optional.Right as Literal;
+                object v = (literal != null) ? literal.Value : null;
+                if (!(optional.Left is LocalVariable) || literal == null || !(v == null || v is bool || v is int || v is double)) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         // IR_JIT_BLOCK_PARAM=0 turns it off
@@ -2020,10 +2051,61 @@ namespace IronRuby.Runtime.Jit {
             return !finder.Refused;
         }
 
+        // IR_PASSED_BLOCK_PARAMS=0: the frame's test takes only what the JIT's does (mandatory parameters)
+        private static readonly bool _passedBlockAnyParameters = Environment.GetEnvironmentVariable("IR_PASSED_BLOCK_PARAMS") != "0";
+
+        /// <summary>
+        /// BlockParameterOnlyPassed for the frame (MethodDefinition's PassedBlock, RubyOps.EnterLightMethodPassingBlock): the
+        /// block parameter is only passed on, or not used at all, whatever else the parameter list has. The JIT's test takes only
+        /// mandatory parameters, which its typed bodies need; the frame's handling of the block does not depend on them, and with
+        /// optional, rest or keyword parameters (lowered onto optional and rest ones, and taken apart in the body) a literal block
+        /// given to `def sum(init = 0, &amp;block) = __array_sum__(init, &amp;block)' or `def m(x = nil, &amp;b)' was converted as
+        /// a frame that names it, which may keep it: never reusable, about 300 bytes a call. A default that yields or calls super
+        /// refuses it, as the body does (a default cannot name the block parameter, which is bound after it).
+        /// The frame also takes a block parameter tested for truth in the body itself - `return to_enum(:take_while) unless
+        /// block', `block ? to_a.sort(&amp;block) : to_a.sort' - which no method is called for and which keeps nothing: the
+        /// condition of an if, unless, elsif or `?:' (not `!b', a call of BasicObject#!, which may be redefined). Uses inside a
+        /// nested block are not seen here: such a block reads the parameter from the method's scope, so the method is never a
+        /// light frame (Docs/block-parameter-calls.md). IR_PASSED_BLOCK_TESTS=0 takes tests out.
+        /// With <paramref name="allowCalls"/> (no refinement where the method is defined), also a block parameter called:
+        /// `b.call(args)', `b.(args)', `b.yield(args)' with no block argument and arguments that do not read it, each call
+        /// guarded by RubyOps.CheckCalledBlock (MethodCall). IR_PASSED_BLOCK_CALLS=0 takes calls out.
+        /// </summary>
+        internal static bool BlockParameterOnlyPassedByFrame(MethodDeclaration/*!*/ ast) {
+            return BlockParameterOnlyPassedByFrame(ast, false);
+        }
+
+        internal static bool BlockParameterOnlyPassedByFrame(MethodDeclaration/*!*/ ast, bool allowCalls) {
+            var ps = ast.Parameters;
+            if (!_passedBlockAnyParameters) {
+                return BlockParameterOnlyPassed(ast);
+            }
+            if (ps.Block == null || ast.Body == null) { return false; }
+            var finder = new BlockPassFinder(ps.Block) { AllowTests = _passedBlockTests, AllowCalls = allowCalls && PassedBlockCallsEnabled };
+            foreach (var optional in ps.Optional) {
+                optional.Right.Walk(finder);
+            }
+            ast.Body.Walk(finder);
+            return !finder.Refused;
+        }
+
+        // IR_PASSED_BLOCK_CALLS=0: the frame's test takes no call of the block parameter (BlockParameterOnlyPassedByFrame)
+        internal static readonly bool PassedBlockCallsEnabled = Environment.GetEnvironmentVariable("IR_PASSED_BLOCK_CALLS") != "0";
+
+        // `b.call(args)', `b.(args)' (a call of #call) and `b.yield(args)' (BlockParameterOnlyPassedByFrame, MethodCall)
+        internal static bool IsBlockCallName(string/*!*/ name) => name == "call" || name == "yield";
+
+        // IR_PASSED_BLOCK_TESTS=0: the frame's test takes no truth test of the block parameter (BlockParameterOnlyPassedByFrame)
+        private static readonly bool _passedBlockTests = Environment.GetEnvironmentVariable("IR_PASSED_BLOCK_TESTS") != "0";
+
         private sealed class BlockPassFinder : Walker {
             private readonly string/*!*/ _name;
             private readonly int _depth;
             internal bool Refused;
+            // the parameter may be the condition of an if, unless, elsif or `?:' (BlockParameterOnlyPassedByFrame)
+            internal bool AllowTests;
+            // the parameter may be called: `b.call(args)', `b.yield(args)' (BlockParameterOnlyPassedByFrame)
+            internal bool AllowCalls;
 
             internal BlockPassFinder(LocalVariable/*!*/ parameter) {
                 _name = parameter.Name;
@@ -2038,6 +2120,61 @@ namespace IronRuby.Runtime.Jit {
             public override bool Enter(BlockReference/*!*/ node) {
                 // `&k': the parameter passed on, and not otherwise read
                 return !IsParameter(node.Expression);
+            }
+
+            // the right side too, which Walker.Walk(ParallelAssignmentExpression) leaves out: `a, c = b, nil' reads the
+            // parameter, and `a' may then keep it
+            public override bool Enter(ParallelAssignmentExpression/*!*/ node) {
+                foreach (var value in node.Right) {
+                    value.Walk(this);
+                }
+                return true;
+            }
+
+            // a call of the parameter: its arguments are walked (one that reads the parameter refuses it), its receiver is not
+            public override bool Enter(MethodCall/*!*/ node) {
+                // Walker.Walk(MethodCall) leaves the block argument out, which is right for `&k' and for a literal block (a read
+                // there keeps the method's scope); `m(&($saved = k))' reads the parameter, and the global then keeps it
+                var passed = node.Block as BlockReference;
+                if (passed != null && !IsParameter(passed.Expression)) {
+                    passed.Expression.Walk(this);
+                }
+                if (!AllowCalls || node.Target == null || !IsParameter(node.Target) || !IsBlockCallName(node.MethodName) ||
+                    node.Block != null) {
+                    return true;
+                }
+                if (node.Arguments != null) {
+                    VisitList(node.Arguments.Expressions);
+                }
+                return false;
+            }
+
+            // a truth test of the parameter: the rest of the node is walked, its condition is not
+            public override bool Enter(IfExpression/*!*/ node) {
+                if (!AllowTests || !IsParameter(node.Condition)) { return true; }
+                VisitOptionalList(node.Body);
+                VisitOptionalList(node.ElseIfClauses);
+                return false;
+            }
+
+            public override bool Enter(ElseIfClause/*!*/ node) {
+                if (!AllowTests || node.Condition == null || !IsParameter(node.Condition)) { return true; }
+                VisitOptionalList(node.Statements);
+                return false;
+            }
+
+            public override bool Enter(UnlessExpression/*!*/ node) {
+                if (!AllowTests || !IsParameter(node.Condition)) { return true; }
+                VisitOptionalList(node.Statements);
+                if (node.ElseClause != null) { node.ElseClause.Walk(this); }
+                return false;
+            }
+
+            public override bool Enter(ConditionalExpression/*!*/ node) {
+                if (!AllowTests || !IsParameter(node.Condition)) { return true; }
+                node.TrueExpression.Walk(this);
+                node.FalseExpression.Walk(this);
+                return false;
             }
 
             // any other read, or an assignment
@@ -2064,7 +2201,7 @@ namespace IronRuby.Runtime.Jit {
 
             var ps = ast.Parameters;
             int mandatoryCount = ps.Mandatory.Length;
-            arity = mandatoryCount + ps.Optional.Length;
+            arity = mandatoryCount + ps.Optional.Length + ((ps.Unsplat != null) ? 1 : 0);
             if (ParameterShape(ast) != null) { return false; }
 
             // An optional parameter is taken when its default is a literal the typed body could
@@ -2102,6 +2239,8 @@ namespace IronRuby.Runtime.Jit {
                     defaults[mandatoryCount + i] = keywords.OptionalDefaults[i];
                 }
             }
+            // a rest is taken only with no keywords (JitStub.IsTypedRest): their lowering beside a rest is a splat the body reads
+            if (ps.Unsplat != null && (keywords != null || perCount)) { return false; }
             // A method whose keywords follow optional positionals is only taken as a keyword method:
             // the entry has to move a misplaced keyword hash first, which only that kind does.
             if (ps.KeywordsAfterOptionals && keywords == null) { return false; }
@@ -2119,13 +2258,15 @@ namespace IronRuby.Runtime.Jit {
                 return false;
             }
 
-            // over the typed body's parameters: the positionals, then a keyword method's keyword locals
+            // over the typed body's parameters: the positionals, then a keyword method's keyword locals, or a rest (IsTypedRest)
             int positionalCount = mandatoryCount + ((keywords != null) ? keywords.OptionalPositionals : 0);
-            int typedCount = positionalCount + ((keywords != null) ? keywords.Count : ps.Optional.Length);
+            var rest = (keywords == null) ? ps.Unsplat as LocalVariable : null;
+            int typedCount = positionalCount + ((keywords != null) ? keywords.Count : ps.Optional.Length) + ((rest != null) ? 1 : 0);
             for (int i = 0; i < typedCount; i++) {
                 string name = (i < mandatoryCount) ? ((LocalVariable)ps.Mandatory[i]).Name
                     : (i < positionalCount) ? ((LocalVariable)ps.Optional[i - mandatoryCount].Left).Name
                     : (keywords != null) ? keywords.LocalNames[i - positionalCount]
+                    : (rest != null && i == typedCount - 1) ? rest.Name
                     : ((LocalVariable)ps.Optional[i - mandatoryCount].Left).Name;
                 if (!otherUses.Contains(name)) {
                     if (storedOnly == null) { storedOnly = new bool[typedCount]; }

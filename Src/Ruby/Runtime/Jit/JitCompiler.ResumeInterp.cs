@@ -47,6 +47,11 @@ namespace IronRuby.Runtime.Jit {
             if (statements == null || statements.Count == 0) { return; }
             lists.Add(statements);
             foreach (var statement in statements) {
+                // the statements of a core iterator's block a typed body may run inline (JitCompiler.Iter.cs)
+                var iterator = InlineIteratorOf(statement);
+                if (iterator != null) {
+                    foreach (var list in JitIterators.PointLists((BlockDefinition)iterator.Block)) { lists.Add(list); }
+                }
                 var loop = statement as WhileLoopExpression;
                 if (loop != null && !loop.IsPostTest) { AddResumeList(lists, loop.Statements); }
                 var begin = statement as Body;
@@ -65,6 +70,15 @@ namespace IronRuby.Runtime.Jit {
                     if (unless.ElseClause != null) { AddResumeList(lists, unless.ElseClause.Statements); }
                 }
             }
+        }
+
+        /// <summary>The iterator call with a literal block a statement is, or whose value it assigns to a local, if it may run inline.</summary>
+        private static MethodCall InlineIteratorOf(RExpr/*!*/ statement) {
+            if (!JitIterators.Enabled) { return null; }
+            var assign = statement as SimpleAssignmentExpression;
+            var call = (assign != null && assign.Operation == null && assign.Left is LocalVariable) ? assign.Right as MethodCall : statement as MethodCall;
+            JitIterKind kind;
+            return (call != null && JitIterators.TryGetKind(call, out kind)) ? call : null;
         }
 
         // Every statement of the list has a point the generic body can jump to (a statement it has transformed twice, or one
@@ -164,6 +178,8 @@ namespace IronRuby.Runtime.Jit {
                 }
                 parameters[i] = j;
             }
+            // the continuations of the points inside blocks run inline (JitCompiler.Iter.cs), whose variables may come in here
+            var iterInfos = MakeIterResumeInfos(variables, names, values, live);
             var slotNames = _interpTable.SlotNames;
             var slots = new int[names.Count];
             for (int i = 0; i < slots.Length; i++) {
@@ -171,7 +187,7 @@ namespace IronRuby.Runtime.Jit {
             }
             var info = new JitInterpResumeInfo {
                 Name = ast.Name, Points = _interpPoints.ToArray(), Live = live, Slots = slots, SlotCount = slotNames.Length, SlotNames = slotNames,
-                Parameters = parameters,
+                Parameters = parameters, Iter = iterInfos,
             };
             _interpInfo = info;
             if (JitRuntime.Verbose || JitResumeInterp.Verbose) {
@@ -374,9 +390,11 @@ namespace IronRuby.Runtime.Jit {
         // The local variables a node reads (EmitRaise).
         private sealed class LocalReads : Walker {
             internal readonly HashSet<string>/*!*/ Names = new HashSet<string>();
+            internal readonly List<LocalVariable>/*!*/ Locals = new List<LocalVariable>();
 
             public override bool Enter(LocalVariable/*!*/ node) {
                 Names.Add(node.Name);
+                Locals.Add(node);
                 return false;
             }
 
@@ -428,6 +446,25 @@ namespace IronRuby.Runtime.Jit {
                 (ends ? "followed by more of a body that does not resume" : "with more of its statement after it"));
         }
 
+        // the calls of StatementEnds that are the condition of a conditional statement: only their truth is used
+        private readonly HashSet<Node>/*!*/ _conditionEnds = new HashSet<Node>();
+
+        /// <summary>
+        /// A self-call typed Bool that is the condition of a conditional statement (StatementEnds): a resumed call whose value is
+        /// no Boolean (JitResumeInterp.FitBool) is taken for its truth, which is all the condition looks at.
+        /// </summary>
+        private MSA.Expression ConditionCallSite(MethodCall/*!*/ node, MSA.Expression/*!*/ call) {
+            if (call.Type != typeof(bool) || !StatementEnds.Contains(node) || !_conditionEnds.Contains(node)) { return null; }
+            var value = Ast.Variable(typeof(bool), "#cond");
+            var resumed = Ast.Variable(typeof(JitResumeResult), "#resumed");
+            return Ast.Block(typeof(bool), new[] { value },
+                Ast.TryCatch(Ast.Block(Ast.Assign(value, call), Ast.Empty()),
+                    Ast.Catch(resumed, Ast.Block(Ast.Assign(value, Ast.Call(typeof(RubyOps).GetMethod("IsTrue", new[] { typeof(object) }),
+                        Ast.Field(resumed, nameof(JitResumeResult.Value)))), Ast.Empty()))),
+                value
+            );
+        }
+
         private HashSet<Node>/*!*/ StatementEnds {
             get {
                 if (_statementEnds == null) {
@@ -435,6 +472,18 @@ namespace IronRuby.Runtime.Jit {
                     foreach (var list in _resumeLists ?? ResumeLists(_ast)) {
                         foreach (var statement in list) {
                             if (statement is MethodCall) { _statementEnds.Add(statement); }
+                            // `return x if m(...)': the call ends what is evaluated before a branch's first statement, a point
+                            // of its own, or the next statement - each starting with the check
+                            var ifs = statement as IfExpression;
+                            if (ifs != null && ifs.Condition is MethodCall && (ifs.ElseIfClauses == null || ifs.ElseIfClauses.Count == 0)) {
+                                _statementEnds.Add(ifs.Condition);
+                                _conditionEnds.Add(ifs.Condition);
+                            }
+                            var unless = statement as UnlessExpression;
+                            if (unless != null && unless.Condition is MethodCall) {
+                                _statementEnds.Add(unless.Condition);
+                                _conditionEnds.Add(unless.Condition);
+                            }
                             var assign = statement as SimpleAssignmentExpression;
                             if (assign != null && assign.Operation == null && assign.Left is LocalVariable && assign.Right is MethodCall) {
                                 _statementEnds.Add(assign.Right);
@@ -629,6 +678,9 @@ namespace IronRuby.Runtime.Jit {
                 _valueReturned.Add(jump.Arguments.Expressions[0]);
                 return;
             }
+            // the value of a block an iterator runs is dropped (JitCompiler.Iter.cs)
+            var iterator = InlineIteratorOf(node);
+            if (iterator != null) { ClassifyResultUses(((BlockDefinition)iterator.Block).Body, false, false); }
             var ifs = node as IfExpression;
             if (ifs != null) {
                 ClassifyResultUses(ifs.Body, used, returned);
