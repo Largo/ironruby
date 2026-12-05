@@ -6439,6 +6439,219 @@ end
         }
 
         /// <summary>
+        /// Random#rand, Random.rand and Kernel#rand draw a positive Integer limit, and a Float with no argument, from the
+        /// MT directly (perf/rand): the numbers are still MT19937's as CRuby draws them for a seed, a subclass's and the
+        /// errors take the generator's own path, and srand changes the generator the direct path reads.
+        /// </summary>
+        public void Random_DirectDraws1() {
+            TestOutput(@"
+require 'ruby4'
+srand(42)
+p Array.new(6) { |i| Random.rand(i + 1) }
+p Array.new(6) { |i| rand(i + 1) }
+p [rand(-5), rand(2**40), Random.rand(2**70)]
+r = Random.new(3)
+p Array.new(6) { r.rand(10) }
+p [r.rand.round(12), (Random.new(3).rand(0) rescue $!.class)]
+p [(Random.rand(-3) rescue $!.class), (Random.rand(nil) rescue $!.class), (Random.rand(1, 2) rescue $!.class)]
+srand(5)
+p [[1, 2, 3, 4, 5, 6].shuffle, [1, 2, 3, 4, 5, 6].sample, [1, 2, 3, 4, 5, 6].sample(3)]
+c = Class.new(Random)
+srand(3)
+a = c.rand(100)
+srand(3)
+p a == Random.rand(100)
+p [Random.srand(11).class, Random.srand(12)]
+", @"
+[0, 0, 0, 2, 2, 4]
+[0, 0, 2, 1, 2, 2]
+[2, 375095422324, 648271470142454775447]
+[8, 9, 3, 8, 8, 0]
+[0.569311327435, ArgumentError]
+[ArgumentError, ArgumentError, ArgumentError]
+[[6, 3, 5, 2, 1, 4], 4, [1, 2, 6]]
+true
+[Integer, 11]
+");
+        }
+
+        /// <summary>
+        /// Data#hash, #==, #eql?, #deconstruct and #to_h read the members' values from the stored layout (perf/data): the
+        /// recursion guard only for values that can lead back to a Data, the same hash, and a NaN member equal to itself,
+        /// as CRuby's rb_equal answers for the same object.
+        /// </summary>
+        public void Data_LayoutValues1() {
+            TestOutput(@"
+require 'ruby4'
+D = Data.define(:x, :y)
+E = Data.define(:x, :y)
+d = D.new(x: 1, y: 2)
+p [D.new(x: 1, y: ""s"").hash == D.new(x: 1, y: ""s"").hash, d.hash == E.new(x: 1, y: 2).hash, d.hash == D.new(x: 1, y: 3).hash]
+a = []
+r = D.new(x: a, y: 1)
+a << r
+p [r.hash.class, D.new(x: D.new(x: 1, y: 2), y: nil).hash == D.new(x: D.new(x: 1, y: 2), y: nil).hash]
+p [d == D.new(x: 1, y: 2), d == E.new(x: 1, y: 2), d == D.new(x: 1.0, y: 2), d.eql?(D.new(x: 1.0, y: 2)), d.eql?(D.new(x: 1, y: 2))]
+o = Object.new
+def o.==(_) = true
+p [D.new(x: o, y: 1) == D.new(x: 2, y: 1), D.new(x: 2, y: 1) == D.new(x: o, y: 1)]
+n = Float::NAN
+p [D.new(x: n, y: 1) == D.new(x: n, y: 1), D.new(x: n, y: 1).eql?(D.new(x: n, y: 1))]
+p [d.to_h, d.to_h { |key, v| [key.to_s, v * 2] }, d.to_h.equal?(d.to_h), d.deconstruct]
+p({ D.new(x: 1, y: 2) => :v }[D.new(x: 1, y: 2)])
+p Class.new(D).new(x: 1, y: 2).to_h
+", @"
+[true, false, false]
+[Integer, true]
+[true, false, true, false, true]
+[true, true]
+[true, true]
+[{x: 1, y: 2}, {""x"" => 2, ""y"" => 4}, false, [1, 2]]
+:v
+{x: 1, y: 2}
+");
+        }
+
+        /// <summary>
+        /// Struct#to_h reads the member list and the slots, with a block yielding each member and value from its own
+        /// loop, as rb_struct_to_h does (perf/structtoh): not a subclass's own #[], #members or #each_pair.
+        /// </summary>
+        public void Struct_ToHashSlots1() {
+            TestOutput(@"
+require 'ruby4'
+S = Struct.new(:x, :y)
+s = S.new(1, 2)
+p [s.to_h, s.to_h { |k, v| [k.to_s, v] }, s.to_h(&->(k, v) { [v, k] })]
+p [Class.new(S) { def [](_) = 99 }.new(1, 2).to_h, Class.new(S) { def members = [:p, :q] }.new(1, 2).to_h]
+p Class.new(S) { def each_pair = yield(:z, 0) }.new(1, 2).to_h { |a, b| [a, b] }
+p [(s.to_h { |k, _| k } rescue $!.class), (s.to_h { |k, _| [k] } rescue $!.message), s.to_h { break 42 }]
+p [Struct.new(:a, :b, keyword_init: true).new(a: 1, b: 2).to_h, s.to_h.equal?(s.to_h)]
+", @"
+[{x: 1, y: 2}, {""x"" => 1, ""y"" => 2}, {1 => :x, 2 => :y}]
+[{x: 1, y: 2}, {x: 1, y: 2}]
+{x: 1, y: 2}
+[TypeError, ""element has wrong array length (expected 2, was 1)"", 42]
+[{a: 1, b: 2}, false]
+");
+        }
+
+        /// <summary>
+        /// Array#difference, #union and #intersection with one argument are the C# #-, #| and #& on the receiver, under
+        /// private aliases (perf/aryset): a plain Array for a subclass, and a program's own Array#- is not called, as in
+        /// CRuby's rb_ary_difference_multi.
+        /// </summary>
+        public void Array_SetOperationsOneArgument1() {
+            TestOutput(@"
+require 'ruby4'
+a = [1, 2, 2, 3, 4, nil, 1.0]
+p [a.difference([2, 4]), a.difference, a.difference([1], [3]), [1, 1.0].difference([1])]
+p [a.union([5, 2]), [1, 1, 2].union, [1].union([2, 1], [3]), a.intersection([2, 4, 9]), [1, 2, 3].intersection([2, 3], [3])]
+sub = Class.new(Array)
+p [sub.new([1, 2]).difference([1]).class, sub.new([1, 2]).union([3]).class, sub.new([1, 2]).intersection([1]).class]
+p [(a.difference(nil) rescue $!.class), (a.union(5) rescue $!.class)]
+class Array
+  alias __saved_minus -
+  remove_method :-
+  def -(_) = :redefined
+end
+r = [1, 2].difference([1])
+class Array
+  remove_method :-
+  alias - __saved_minus
+end
+p r
+", @"
+[[1, 3, nil, 1.0], [1, 2, 2, 3, 4, nil, 1.0], [2, 2, 4, nil, 1.0], [1.0]]
+[[1, 2, 3, 4, nil, 1.0, 5], [1, 2], [1, 2, 3], [2, 4], [3]]
+[Array, Array, Array]
+[TypeError, TypeError]
+[2]
+");
+        }
+
+        /// <summary>
+        /// Hash#compact copies and deletes with the core's own #dup and #delete_if and tests for nil itself, as
+        /// rb_hash_compact does (perf/hcompact): a subclass's #dup or #delete_if and a value's #nil? are not called.
+        /// </summary>
+        public void Hash_CompactCore1() {
+            TestOutput(@"
+require 'ruby4'
+p [{a: 1, b: nil, c: false, d: 2}.compact, {}.compact]
+h = Hash.new(5)
+h[:a] = nil
+h[:b] = 1
+c = h.compact
+p [c, c.default, c[:zz]]
+o = Object.new
+def o.nil? = true
+p({a: o}.compact.size)
+sub = Class.new(Hash) { def dup = :mine }
+p sub.new.merge!(a: nil, b: 1).compact
+sub2 = Class.new(Hash) { def delete_if = :mine }
+p sub2.new.merge!(a: nil, b: 1).compact
+c = {a: nil, b: 1}.freeze.compact
+p [c, c.frozen?]
+", @"
+[{a: 1, c: false, d: 2}, {}]
+[{b: 1}, 5, 5]
+1
+{b: 1}
+{b: 1}
+[{b: 1}, false]
+");
+        }
+
+        /// <summary>
+        /// Hash#fetch_values looks each key up with the core's #key? and #[], as rb_hash_fetch_values does (perf/fvalues):
+        /// a subclass's own #key? or #[] does not change the answer; the block, the KeyError and its receiver and key as before.
+        /// </summary>
+        public void Hash_FetchValuesCore1() {
+            TestOutput(@"
+require 'ruby4'
+h = {a: 1, b: nil, ""s"" => 2}
+p [h.fetch_values(:a, :b), h.fetch_values, h.fetch_values(:a, :zz) { |k| k.to_s * 2 }]
+begin
+  h.fetch_values(:a, :zz)
+rescue KeyError => e
+  p [e.message, e.receiver.equal?(h), e.key]
+end
+p [(h.fetch_values(""x"" * 80) rescue $!.message), Hash.new(5).fetch_values, (Hash.new(5).fetch_values(:q) rescue $!.class)]
+p [Class.new(Hash) { def key?(_) = false }.new.merge!(a: 1).fetch_values(:a), Class.new(Hash) { def [](_) = 99 }.new.merge!(a: 1).fetch_values(:a)]
+p h.fetch_values(:zz) { break 5 }
+", @"
+[[1, nil], [], [1, ""zzzz""]]
+[""key not found: :zz"", true, :zz]
+[""key not found: \""xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..."", [], KeyError]
+[[1], [1]]
+5
+");
+        }
+
+        /// <summary>
+        /// Data#deconstruct_keys answers Symbol keys from the members' Hash (perf/datadk): the same keys in the same
+        /// order, the stop at the first that is not a member, and other keys through the conversions as before.
+        /// </summary>
+        public void Data_DeconstructKeysSymbols1() {
+            TestOutput(@"
+require 'ruby4'
+D = Data.define(:x, :y)
+d = D.new(x: 1, y: 2)
+p [d.deconstruct_keys([:x]), d.deconstruct_keys([:x, :y]), d.deconstruct_keys([]), d.deconstruct_keys(nil)]
+p [d.deconstruct_keys([:z, :x]), d.deconstruct_keys([:x, :z]), d.deconstruct_keys([:x, :y, :z]), d.deconstruct_keys([:x, ""y""])]
+p [(d.deconstruct_keys([1]) rescue $!.class), (d.deconstruct_keys(:x) rescue $!.class)]
+r = case d
+    in {x: Integer => v, y:} then [v, y]
+    end
+p r
+", @"
+[{x: 1}, {x: 1, y: 2}, {}, {x: 1, y: 2}]
+[{}, {x: 1}, {}, {x: 1, ""y"" => 2}]
+[TypeError, TypeError]
+[1, 2]
+");
+        }
+
+        /// <summary>
         /// The URI parser IronRuby patches (its \g calls written out) has MRI's constants and no others: the
         /// pieces the patch builds its host pattern from were public constants of URI::RFC3986_Parser.
         /// </summary>

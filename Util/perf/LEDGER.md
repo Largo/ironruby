@@ -1246,6 +1246,9 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     `super`, `{}`, a `while` with `break`, a block passed on - which is /perf-frame's. `uniq` is not this skill's:
     its C# method alone costs what the call does (500 ns against CRuby's 230). One method per run of
     `/perf-core`. `tap` and `then` are already minimal Ruby: what they pay is gap 13.
+    Round 17 (2026-12-05, see Landed and Rejected): Random's draws, Data's hash/==/eql?/to_h/deconstruct/
+    deconstruct_keys, Struct#to_h, Array#difference/union/intersection, Hash#compact and #fetch_values done; Array#dig,
+    String#strip and Array#to_h left as entry costs below 15% or frame shapes.
     Round thirty-four (see Landed, perf/time2): ASCII `Date._strptime` is C#, `strptime` 0.2-0.3
     of its time. Left: `Date._parse` and `Time.parse` about 3x CRuby (Ruby regexps and Hash
     building in `format.rb`), a "UT-3" style offset, UTF-16 subjects' errors, and a subclass of
@@ -2199,6 +2202,39 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     fixed order. Undecided: a matter of what IronRuby promises under threads, as gap 20 is.
 
 ## Landed
+
+- **Round 17 of /perf-core (2026-12-05, on 98266398, not gated): seven prelude entries, survey of Ruby-defined core
+  methods ordinary programs call** (probes per method, ab.rb 4 rounds of 300k against the unchanged build,
+  rows added to `Util/bench/core-small.rb`). A survey of 33 such methods against CRuby found the far ones outside
+  core-small: `Array#shuffle` 13x, `Data#hash` 12x, `Array#sample` 11.5x, `Data#to_h` 7.6x, `Data#==`/`#eql?` 4.5-4.8x,
+  `Struct#to_h` 4.1x, `Array#difference`/`#intersection`/`#union` 3.1-4.1x, `Data#deconstruct_keys` 3.6x, `Hash#compact`
+  3.2x, `Hash#fetch_values` 2.8x. Each change below has its probes (CRuby's output kept, the unchanged build's compared
+  line by line), an IronRuby.Tests test, and the spec directory of its class run against the unchanged build:
+  - **perf/rand, 8e76e1fa - Random#rand, Random.rand and Kernel#rand draw directly.** The draw itself was the cost of
+    shuffle and sample: `Random.rand(4)` 412 ns against CRuby's 40, through the prelude's layers and
+    `MersenneTwister.LimitedRand(BigInteger)` (504 ns of interop conversion and allocation alone). A positive Integer and no
+    argument now go to the MT at the top of each, the default generator's MT kept beside it for Random.rand (in step through
+    srand), and the MT gets an Int32 LimitedRand that draws the same one word. rand(4) 515 -> 183 (65), Random.rand(4) 412 ->
+    133 (40), a seeded instance's 301 -> 119 (40), rand 289 -> 147 (34), shuffle 1710 -> 881 (109), sample 643 -> 373 (26),
+    sample(2) 1386 -> 811 (106). Seeded sequences unchanged (CRuby's). Left: shuffle and sample still loop in Ruby, with the
+    `random:` keyword.
+  - **perf/data, 3dee5edc - Data#hash, #==, #eql?, #deconstruct, #to_h from the stored layout** (C# KernelOps.DataValues and
+    DataToHash, beside DataNew): data_hash 1546 -> 658 (368, two Data.new included), data_eq 664 -> 240 (115), data_eql 665
+    -> 400 (107), data_to_h 493 -> 187 (99), data_deconstruct 289 -> 80 (48). The recursion guard is kept for values that can
+    lead back to a Data. A NaN member is now == and eql? to itself, as in CRuby.
+  - **perf/structtoh, 97d3d9c8 - Struct#to_h walks the member list and the slots**, yielding from its own loop as
+    rb_struct_to_h does: 501 -> 280 (108), with a block 1066 -> 559 (220); a subclass's own #[], #members, #each_pair no
+    longer change the answer (as in CRuby).
+  - **perf/aryset, caa3985e - Array#difference, #union, #intersection with one argument are the operator** (C# #-, #|, #&
+    under private aliases): 560 -> 293 (213), 920 -> 427 (294), 520 -> 253 (121); two arguments unchanged. A redefined
+    Array#- is no longer called, as in CRuby.
+  - **perf/hcompact, 03d93cba - Hash#compact without a block literal** (one Proc in a private constant, the core's #dup and
+    #delete_if under aliases, nil tested with nil.equal?): 350 -> 267 (89), no nil 305 -> 253 (87). Three probes now CRuby's.
+    `bind_call` on an UnboundMethod for the deletion was 1.25-1.33x the unchanged build: dropped.
+  - **perf/fvalues, c6f93f72 - Hash#fetch_values in an index loop over the core's #key? and #[]**: 319 -> 200 (89), with a
+    block 410 -> 253 (114); a subclass's own #key? or #[] no longer changes the answer, as in CRuby.
+  - **perf/datadk, 353529a3 - Data#deconstruct_keys answers Symbol keys from the members' Hash**: 452 -> 375 (105); a
+    `case d in {x: Integer => v}' 506 -> 438 (216).
 
 - **perf/jit-guards (2026-11-30) - type tests the .NET JIT turns into a method-table compare** (gap analysis rank 4,
   "cheaper guards and constants"). Measured first: the LBR call targets of Towers, Permute and DeltaBlue had
@@ -10433,6 +10469,26 @@ after master (#228 to #233) had been merged into both trees.
   See "Caught by the review and by the measurement (round twenty-one)".
 
 ## Rejected
+
+- **Round 17 of /perf-core (2026-12-05, on 98266398) - tried and not kept:**
+  - **Array#dig** (still 5.7-10x CRuby in the survey): `[[1, 2]].dig(0, 1)` 222 ns, its floor `@n[0][1]` 49. Without the
+    rest parameter 191, without the `__ir_responds_to__` check 152; three keys (`[{k: [3]}].dig(0, :k, 0)`, 414 against 104)
+    the same with `__send__(:dig, *rest)` in place of `__dig_step__` (417). What is left is three method entries with a rest
+    parameter and a `__send__` with a splat, about 130 ns a level: /perf-frame's, as gap 15 said on 2026-11-18. Dropping the
+    respond_to check for an Array or Hash would change the TypeError for one whose #dig was undefined.
+  - **String#strip/#lstrip/#rstrip without arguments**: 169 ns against the bare C# `__ir_strip__`'s 140 (CRuby 145), and a
+    marker parameter in place of the rest one was no faster (173). Under 15% to win. Open beside it: `strip(" ")`, 4.0's
+    selector form, is 1693 ns against CRuby's 250 - a Ruby loop with a `count(*selectors)` per character.
+  - **Array#to_h without a block**: the entry (`&block`, the lambda test) is 11% of `[[1, 2]].to_h` (230 against 205 without);
+    four pairs are 493 ns of which the per-element Ruby loop is most. No C# method to fall back on.
+  - **String#delete_suffix**: a String argument not converted, the end cut with byteslice rather than a Range, the core's
+    byteslice and end_with? under aliases - 302 -> 280 and 240 -> 266 ns, both overlapping. Reverted. Found on the way, open:
+    with no match a subclass's receiver answers a copy of its own class with its instance variables (#dup), where CRuby's
+    answers a plain String (`str_duplicate(rb_cString, ...)`).
+  - **Range#count**: not tried. Its `super` keeps it out of light frames; giving the rare path a method of its own needs an
+    alias of Enumerable#count taken at load, which a module included into Range later would no longer reach.
+  - **Hash#sum { }, Array#sum { } over Floats** (2.6x): per-element Ruby loops (Enumerable#sum's `|*values|` block,
+    `__array_sum_from__`), which this skill does not write more of.
 
 - **perf/jit-guards, constants hoisted to locals (2026-11-30) - counted, not kept.** A compiled body's closure constants
   (sites, classes, symbols) cost a load of `Closure.Constants`, a bounds check, the element load and a cast check per use,

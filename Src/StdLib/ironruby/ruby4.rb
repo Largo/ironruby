@@ -1740,17 +1740,30 @@ class Array
     ifnone && ifnone.call
   end unless method_defined?(:rfind)
 
+  # The C# #-, #| and #& under names a program cannot redefine: CRuby's rb_ary_difference_multi and
+  # its kin call none of the three, and on a subclass they answer a plain Array as these do.
+  alias :__ary_minus__ :-
+  alias :__ary_or__ :|
+  alias :__ary_and__ :&
+  private :__ary_minus__, :__ary_or__, :__ary_and__
+
+  # One argument, the usual call, is the one operator on the receiver; the fold over a copy, an
+  # inject with a block, made [1, 2, 3, 4].difference([3, 4, 5, 6]) 578 ns against CRuby's 142
+  # (perf/aryset).
   def difference(*others)
-    others.inject([].concat(self)) { |result, other| result - other }
+    return __ary_minus__(others[0]) if others.size == 1
+    others.inject([].concat(self)) { |result, other| result.__send__(:__ary_minus__, other) }
   end unless method_defined?(:difference)
 
   # #union uniques the receiver even with no arguments; #intersection does not.
   def union(*others)
-    others.inject([].concat(self).uniq) { |result, other| result | other }
+    return __ary_or__(others[0]) if others.size == 1
+    others.inject([].concat(self).uniq) { |result, other| result.__send__(:__ary_or__, other) }
   end unless method_defined?(:union)
 
   def intersection(*others)
-    others.inject([].concat(self)) { |result, other| result & other }
+    return __ary_and__(others[0]) if others.size == 1
+    others.inject([].concat(self)) { |result, other| result.__send__(:__ary_and__, other) }
   end unless method_defined?(:intersection)
 
   def repeated_permutation(count, &block)
@@ -2053,9 +2066,20 @@ class Hash
   end unless method_defined?(:deconstruct_keys)
 
   # unlike #reject, #compact keeps the default value and the default proc
+  #
+  # As rb_hash_compact: the copy and its deletions are the core's own (a subclass's #dup or #delete_if is not
+  # called) and a value is nil when it is nil, not when its #nil? says so. The test is one Proc made here, not a
+  # block literal: a literal kept #compact out of light frames and cost a scope and a Proc a call, 1645 ns on four
+  # pairs against CRuby's 106 (perf/hcompact).
+  alias :__hash_dup__ :dup
+  alias :__hash_delete_if__ :delete_if
+  private :__hash_dup__, :__hash_delete_if__
+  IR_NIL_VALUE = proc { |_, value| nil.equal?(value) }
+  private_constant :IR_NIL_VALUE
+
   def compact
-    result = dup
-    result.delete_if { |_, v| v.nil? }
+    result = __hash_dup__
+    result.__send__(:__hash_delete_if__, &IR_NIL_VALUE)
     result
     # instance_methods(false) rather than method_defined?: Hash includes Enumerable,
     # whose #compact is defined by this point and returns an Array of pairs, so
@@ -7921,7 +7945,13 @@ class Data
   end
   private :__data_value__
 
+  # Without a block: the members to their values from the stored layout (KernelOps.DataToHash), 493 -> 187 ns
+  # against CRuby's 124 through __data_members__ and a value read per member (perf/data).
   def to_h(&block)
+    unless block
+      result = __ir_data_to_h__(self, ::Data)
+      return result if result
+    end
     result = {}
     __data_members__.each do |name|
       key, value = name, __data_value__(name)
@@ -7945,11 +7975,27 @@ class Data
   end
 
   def deconstruct
-    __data_members__.map { |name| __data_value__(name) }
+    __ir_data_values__(self, ::Data, false) || __data_members__.map { |name| __data_value__(name) }
   end
 
+  # Symbol keys, the ones a pattern passes, are answered from the members' Hash (KernelOps.DataToHash) - the same
+  # keys, in the same order, and the same stop at the first one that is not a member; any other key, from the
+  # start, through the conversions below (perf/datadk).
   def deconstruct_keys(keys)
     return to_h if keys.nil?
+    if ::Array === keys && (all = __ir_data_to_h__(self, ::Data))
+      return {} if keys.size > all.size
+      result = {}
+      i = 0
+      while i < keys.size
+        key = keys[i]
+        break unless ::Symbol === key
+        return result unless all.key?(key)
+        result[key] = all[key]
+        i = i.succ
+      end
+      return result if i == keys.size
+    end
     unless ::Array === keys
       ::Kernel.raise(::TypeError, "wrong argument type #{keys.class} (expected Array or nil)")
     end
@@ -7987,9 +8033,17 @@ class Data
     copy
   end
 
+  # Members that are all Integers, Floats, Symbols, Strings, nil, true or false on both sides cannot lead back to
+  # either object, so they are compared as two Arrays of values, member by member as below and stopping where it
+  # stops, without the recursion guard and its object_ids (KernelOps.DataValues; perf/data).
   def ==(other)
     return true if equal?(other)
     return false unless other.class == self.class
+    mine = __ir_data_values__(self, ::Data, true)
+    if mine
+      theirs = __ir_data_values__(other, ::Data, true)
+      return mine == theirs if theirs
+    end
     __data_paired__(:==, other) do
       __data_members__.all? { |name| __data_value__(name) == other.__send__(:__data_value__, name) }
     end
@@ -7998,12 +8052,24 @@ class Data
   def eql?(other)
     return true if equal?(other)
     return false unless other.class == self.class
+    mine = __ir_data_values__(self, ::Data, true)
+    if mine
+      theirs = __ir_data_values__(other, ::Data, true)
+      return mine.eql?(theirs) if theirs
+    end
     __data_paired__(:eql?, other) do
       __data_members__.all? { |name| __data_value__(name).eql?(other.__send__(:__data_value__, name)) }
     end
   end
 
+  # The same value as below, without the recursion guard when no member can lead back to self (see #==).
   def hash
+    values = __ir_data_values__(self, ::Data, true)
+    return values.unshift(self.class).hash if values
+    __data_hash__
+  end
+
+  def __data_hash__
     stack = (::Thread.current[:__data_hash__] ||= [])
     return self.class.hash if stack.any? { |seen| seen.equal?(self) }
     stack.push(self)
@@ -8013,6 +8079,7 @@ class Data
       stack.pop
     end
   end
+  private :__data_hash__
 
   # struct.c prints the class path, not #name: a Data class whose name method
   # has been redefined still inspects under its real path, and a class whose
@@ -9999,8 +10066,16 @@ unless defined?(Random)
         @__mt__.state_equals(other.__send__(:__ir_hidden_ivar__, :@__mt__)) && seed == other.seed
     end
 
-    # random_rand: rand_random, then check_random_number.
+    # random_rand: rand_random, then check_random_number. A positive Integer limit and no argument,
+    # the common calls, go to the generator here - the draws __ir_below__ and __ir_real__ make - not
+    # through the helpers below, which were most of the call's 400 ns (CRuby 58; perf/rand).
     def rand(*args)
+      if args.size == 1
+        n = args[0]
+        return @__mt__.limited_rand(n - 1) if ::Integer === n && n > 0
+      elsif args.empty?
+        return @__mt__.genrand_real(true)
+      end
       v = __ir_rand_random__(args)
       __ir_check_random_number__(v, args)
     end
@@ -10067,12 +10142,34 @@ unless defined?(Random)
       Random.urandom(16).unpack("Q<2").then { |lo, hi| (hi << 64) | lo }
     end
 
+    # The default generator and, for Random.rand's direct path, its MT: taken from the generator that
+    # won the ||= (two threads may both make one), and only after it is there, so that the MT read is
+    # always the default's own or nil, which takes the generator's own path.
     def self.__default__
-      @__default__ ||= ::Random.new
+      @__default__ || __ir_make_default__
     end
     private_class_method :__default__
 
+    def self.__ir_make_default__
+      default = (@__default__ ||= ::Random.new)
+      @__default_mt__ = default.__send__(:__ir_hidden_ivar__, :@__mt__)
+      default
+    end
+    private_class_method :__ir_make_default__
+
+    # A positive Integer limit and no argument draw from the default generator's MT here, as its
+    # #rand would, without the __send__ and the splat into it (perf/rand). Not in a subclass, whose
+    # @__default_mt__ is nil: there, as for everything else, the default generator's #rand.
     def self.rand(*args)
+      mt = @__default_mt__
+      if mt
+        if args.size == 1
+          n = args[0]
+          return mt.limited_rand(n - 1) if ::Integer === n && n > 0
+        elsif args.empty?
+          return mt.genrand_real(true)
+        end
+      end
       ::Random.__send__(:__default__).rand(*args)
     end
 
@@ -10097,7 +10194,11 @@ unless defined?(Random)
     # rand_srand: reseeds the default generator and answers the seed it had.
     def self.srand(number = new_seed)
       previous = ::Random.__send__(:__default__).seed
-      ::Random.__send__(:__ir_set_hidden_ivar__, :@__default__, ::Random.new(number))
+      default = ::Random.new(number)
+      # Random.rand's direct path reads @__default_mt__: none while the generator changes, then the new one's
+      ::Random.__send__(:__ir_set_hidden_ivar__, :@__default_mt__, nil)
+      ::Random.__send__(:__ir_set_hidden_ivar__, :@__default__, default)
+      ::Random.__send__(:__ir_set_hidden_ivar__, :@__default_mt__, default.__send__(:__ir_hidden_ivar__, :@__mt__))
       previous
     end
   end
@@ -10346,6 +10447,8 @@ module Kernel
     # what Random.srand seeds.
     def rand(limit = nil)
       return ::Random.rand if limit.nil?
+      # a positive Integer as itself, not through #to_int and #abs: rb_f_rand calls neither for one
+      return ::Random.rand(limit) if ::Integer === limit && limit > 0
       # rb_f_rand: a Range is rand_range's, nil for one with nothing to draw from
       if limit.is_a?(::Range)
         v = ::Random.__send__(:__default__).__send__(:__ir_rand_range__, limit)
@@ -12812,30 +12915,67 @@ class KeyError
 end
 
 class Hash
-  def fetch_values(*keys, &block)
-    keys.map do |k|
-      if key?(k)
-        self[k]
-      elsif block
-        block.call(k)
+  # The core's #key? and #[] under names a program cannot redefine: rb_hash_fetch_values looks each key up
+  # itself, so a subclass's own #key? or #[] does not change its answer.
+  alias :__hash_key_p__ :key?
+  alias :__hash_get__ :[]
+  private :__hash_key_p__, :__hash_get__
+
+  # An index loop, the block yielded to for a missing key: #map with a block literal kept this out of light
+  # frames, 313 ns for two keys against CRuby's 114 (perf/fvalues).
+  def fetch_values(*keys)
+    result = []
+    i = 0
+    while i < keys.size
+      k = keys[i]
+      if __hash_key_p__(k)
+        result << __hash_get__(k)
+      elsif block_given?
+        result << yield(k)
       else
-        desc = k.inspect
-        desc = "#{desc[0, 62]}..." if desc.length > 65 # rb_hash_fetch's rb_str_ellipsize
-        raise KeyError.new("key not found: #{desc}", receiver: self, key: k)
+        __fetch_values_missing__(k)
       end
+      i = i.succ
     end
+    result
   end
+
+  def __fetch_values_missing__(k)
+    desc = k.inspect
+    desc = "#{desc[0, 62]}..." if desc.length > 65 # rb_hash_fetch's rb_str_ellipsize
+    raise KeyError.new("key not found: #{desc}", receiver: self, key: k)
+  end
+  private :__fetch_values_missing__
 end
 
 # --- Struct: the modern surface -------------------------------------------
 
 class Struct
+  # The C# #members and #values under names a program cannot redefine: rb_struct_to_h reads the
+  # member list and the slots, not a subclass's own #members or #[].
+  alias :__struct_members__ :members
+  alias :__struct_values__ :values
+  private :__struct_members__, :__struct_values__
+
+  # Without a block an index loop over the two, where a block per member through #each_with_index
+  # and #[] made Struct.new(:x, :y).new(1, 2).to_h 549 ns against CRuby's 133 (perf/structtoh).
   def to_h(&block)
     result = {}
+    names = __struct_members__
+    values = __struct_values__
+    i = 0
     if block
-      each_pair { |k, v| pair = __to_h_pair__(block.call(k, v)); result[pair[0]] = pair[1] }
+      # each member and its value yielded from this loop, as rb_struct_to_h does, not through #each_pair
+      while i < names.size
+        pair = __to_h_pair__(yield(names[i], values[i]))
+        result[pair[0]] = pair[1]
+        i = i.succ
+      end
     else
-      members.each_with_index { |m, i| result[m] = self[i] }
+      while i < names.size
+        result[names[i]] = values[i]
+        i = i.succ
+      end
     end
     result
     # instance_methods(false) rather than method_defined?: Struct includes Enumerable,
