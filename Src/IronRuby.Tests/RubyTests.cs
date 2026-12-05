@@ -1309,6 +1309,7 @@ namespace IronRuby.Tests {
                 Method_KeywordRestJit1,
                 Method_KeywordPrologue1,
                 Block_KeywordDispatcher1,
+                Kernel_PublicSendArities1,
                 Block_KeywordDispatcherJit1,
                 Method_LightFrameGlobal1,
                 Method_LightFrameLexical1,
