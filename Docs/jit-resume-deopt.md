@@ -108,6 +108,39 @@ Declined: an iterator inline inside another's block or inside a `while`, an empt
 than one plain one, a block local first mentioned anywhere but in a statement assigning it, a nested block or lambda.
 Rows: `Util/iter-inline-matrix.rb` (272 rows, five iterators).
 
+## Built: methods that yield (on with resume; `IR_JIT_YIELD=0` turns it off)
+
+A method whose body uses its block only to yield to it (`yield`, `block_given?`; no `super`, no `&` forwarding, no call
+that answers for the frame such as `binding`, `proc` or `Proc.new`; plain mandatory parameters) gets a typed body. Before,
+such a method was never wrapped ("uses its block"). `JitCompiler.Yield.cs` has the compiler's half:
+
+- The typed body takes the call's block as its last parameter (`JitCode.TakesBlock`; the entry hands it over) and makes
+  the frame a light frame makes (`RubyOps.EnterLightMethod`, left in a finally). A `MethodUnwinder` aimed at that frame - a
+  break from the block after a resume, which the generic block raises as one - is the call's value, as the light frame's
+  filter makes it.
+- `yield a, b` is the light frame's yield: the BlockParam of the previous yield reused (no block raises LocalJumpError
+  there, before the arguments), `RubyOps.Yield0..4`, and when the block jumped (`break`, or a `return`/`retry` aimed further
+  out: `RubyOps.MethodYieldRfc`) the method returns the yield's value. So the body's return type is an object.
+- A yield runs Ruby code: it is a call that may run Ruby code (`RubyCall`), taken where it ends its statement (the statement,
+  `x = yield`, the condition of `return v if yield`) or is the body's value; every later statement checks the world, as
+  after any such call. A deopt resumes the generic body with the block (`JitResumeInterp.ResumeTyped`).
+- A yield on a line of its own calls `RubyOps.Yield*` through a trampoline of the line (`JitCompiler.Lines.cs`), so a
+  backtrace taken in the block shows the yielding method at the yield's line; inside a block run inline it carries the
+  block's and the iterator's frames as the inline block's calls do.
+- `(a..b).each do |i| ... end` and `(a...b).each` (SOM's `Vector#each`, `has_some`, `get_one`) run inline as the other core
+  iterators do (`JitIterKind.RangeEach`): the ends are a local, an instance variable, a literal, or `x + n` / `x - n` of
+  one, each an Integer that fits an Int32 or a deopt before the loop; the Range the literal makes is the call's value, and a
+  continuation goes on in `Range#each` (`JitIterators.ContinueRangeEach`).
+- No body calls a body that takes its block directly (`JitStub.BindCallee`): callers go through its entry.
+- `pr.call(a, b)` / `pr.(a, b)` (Richards' `function.call(message, @handle)`) is taken in any typed body: Proc#call made
+  as `ProcOps.Call` makes it (`JitYields.ProcCall0..4`), while no Proc has a singleton `call` and Proc#call is the
+  built-in one; a receiver that is no plain Proc deopts at the statement. It is a call that may run Ruby code.
+  `IR_JIT_PROC_CALL=0` turns this part off.
+
+Declined: a yield of a splat or of more than four values, a yield in a `begin` with `rescue` whose protected part may
+raise (as for any call), a self-call or a call that asks for the scope in such a body, a method with optional, rest,
+keyword or block parameters. Rows: `Util/yield-matrix.rb`.
+
 ## The rule, and why it costs so much
 
 A typed body (`JitCompiler`) has exactly one way out when a speculation fails: it throws

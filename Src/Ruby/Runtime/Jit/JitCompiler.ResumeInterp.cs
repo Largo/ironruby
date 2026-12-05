@@ -95,6 +95,7 @@ namespace IronRuby.Runtime.Jit {
             bool enteringPure = _pure, enteringLocal = _stmtLocalWrite;
             bool listImpure = false, listLocal = false;
             int outer = _currentPoint;
+            bool outerDropped = _stmtValueDropped;
             var parts = new List<MSA.Expression>(statements.Count);
             type = JT.Obj;
             for (int i = 0; i < statements.Count; i++) {
@@ -114,6 +115,7 @@ namespace IronRuby.Runtime.Jit {
                 _pure = true;
                 _stmtLocalWrite = false;
                 _currentPoint = point;
+                _stmtValueDropped = i < statements.Count - 1;
                 // after a call that may have run Ruby code: nothing of this statement is done yet, so a resume here is exact
                 var check = _worldCheck ? CallReturnCheck() : null;
                 JT t;
@@ -126,6 +128,7 @@ namespace IronRuby.Runtime.Jit {
                 type = t;
             }
             _currentPoint = outer;
+            _stmtValueDropped = outerDropped;
             _pure = enteringPure && !listImpure;
             _stmtLocalWrite = enteringLocal || listLocal;
             var result = (parts.Count == 1) ? parts[0] : Ast.Block(ClrType(type), parts);
@@ -209,8 +212,10 @@ namespace IronRuby.Runtime.Jit {
             var deopt = Ast.Variable(typeof(JitDeoptException), "#deopt");
             var end = Ast.Label("#end");
 
+            // a body that takes its block hands it to the generic body (JitCompiler.Yield.cs)
             MSA.Expression resumed = Ast.Call(typeof(JitResumeInterp).GetMethod("ResumeTyped"), Ast.Constant(info), _stmtVar, _self,
-                Ast.NewArrayInit(typeof(object), values), (MSA.Expression)_madeScope ?? Ast.Constant(null, typeof(JitCallScope)));
+                Ast.NewArrayInit(typeof(object), values), (MSA.Expression)_madeScope ?? Ast.Constant(null, typeof(JitCallScope)),
+                _takesBlock ? (MSA.Expression)BlockParameter : Ast.Constant(null, typeof(IronRuby.Builtins.Proc)));
             var fit = JitResumeInterp.FitMethod(resultType);
             var resume = (fit != null) ? Ast.Call(fit, resumed) : (MSA.Expression)Ast.Convert(resumed, resultType);
 
@@ -427,6 +432,11 @@ namespace IronRuby.Runtime.Jit {
 
         /// <summary>A call of a body that may run Ruby code (see above) at <paramref name="node"/>: bails out where it may not be made.</summary>
         private void RubyCall(MethodCall/*!*/ node) {
+            RubyCall(node, node.MethodName);
+        }
+
+        // (a yield is such a call too: JitCompiler.Yield.cs)
+        private void RubyCall(RExpr/*!*/ node, string/*!*/ name) {
             _runsRuby = true;
             _rubyCalls++;
             // an argument of a direct call that ends its statement (EmitDirectCall, FallbackAfterRubyArgument)
@@ -442,7 +452,7 @@ namespace IronRuby.Runtime.Jit {
                 return;
             }
             if (ends) { _bailWouldResume = true; }
-            throw Bail("a call of " + node.MethodName + ", which may run Ruby code, " +
+            throw Bail("a call of " + name + ", which may run Ruby code, " +
                 (ends ? "followed by more of a body that does not resume" : "with more of its statement after it"));
         }
 
@@ -471,21 +481,21 @@ namespace IronRuby.Runtime.Jit {
                     _statementEnds = new HashSet<Node>();
                     foreach (var list in _resumeLists ?? ResumeLists(_ast)) {
                         foreach (var statement in list) {
-                            if (statement is MethodCall) { _statementEnds.Add(statement); }
+                            if (statement is MethodCall || statement is YieldCall) { _statementEnds.Add(statement); }
                             // `return x if m(...)': the call ends what is evaluated before a branch's first statement, a point
                             // of its own, or the next statement - each starting with the check
                             var ifs = statement as IfExpression;
-                            if (ifs != null && ifs.Condition is MethodCall && (ifs.ElseIfClauses == null || ifs.ElseIfClauses.Count == 0)) {
+                            if (ifs != null && (ifs.Condition is MethodCall || ifs.Condition is YieldCall) && (ifs.ElseIfClauses == null || ifs.ElseIfClauses.Count == 0)) {
                                 _statementEnds.Add(ifs.Condition);
                                 _conditionEnds.Add(ifs.Condition);
                             }
                             var unless = statement as UnlessExpression;
-                            if (unless != null && unless.Condition is MethodCall) {
+                            if (unless != null && (unless.Condition is MethodCall || unless.Condition is YieldCall)) {
                                 _statementEnds.Add(unless.Condition);
                                 _conditionEnds.Add(unless.Condition);
                             }
                             var assign = statement as SimpleAssignmentExpression;
-                            if (assign != null && assign.Operation == null && assign.Left is LocalVariable && assign.Right is MethodCall) {
+                            if (assign != null && assign.Operation == null && assign.Left is LocalVariable && (assign.Right is MethodCall || assign.Right is YieldCall)) {
                                 _statementEnds.Add(assign.Right);
                             }
                         }

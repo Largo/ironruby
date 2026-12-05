@@ -93,7 +93,10 @@ namespace IronRuby.Runtime.Jit {
         /// a trampoline of its own if this body calls the helper from another line first.
         /// </summary>
         private MSA.Expression/*!*/ HelperCall(MethodCall/*!*/ node, MethodInfo/*!*/ method, params MSA.Expression[]/*!*/ arguments) {
-            int line = LineOf(node);
+            return HelperCall(LineOf(node), method, arguments);
+        }
+
+        private MSA.Expression/*!*/ HelperCall(int line, MethodInfo/*!*/ method, params MSA.Expression[]/*!*/ arguments) {
             int first = PointLine(method);
             if (first == 0 || first == line) {
                 AddPoint(method, line);

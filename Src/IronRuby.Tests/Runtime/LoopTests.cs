@@ -1008,7 +1008,7 @@ p defined?($census_ran)
 p IronRuby.jit_census(['/no/such/census.rb']).map { |m| m.key?(:error) }
 ", @"
 [""Point#add"", 4, true, nil, ""compiles"", nil, nil, ""Int""]
-[""Point#each"", 5, true, nil, ""never"", ""parameters"", ""uses its block"", nil]
+[""Point#each"", 5, true, nil, ""maybe"", ""emit"", ""yield in a body that does not resume"", nil]
 [""Point#log"", 6, true, nil, ""never"", ""parameters"", ""rest parameter"", nil]
 [""Point#safe"", 7, true, nil, ""maybe"", ""emit"", ""call: fetch/0"", nil]
 [""Point#dist"", 12, true, nil, ""maybe"", ""emit"", ""call: x/0"", nil]
