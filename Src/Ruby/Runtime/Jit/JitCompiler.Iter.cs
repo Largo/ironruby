@@ -132,6 +132,9 @@ namespace IronRuby.Runtime.Jit {
             bool onArray = kind == JitIterKind.Each || kind == JitIterKind.EachIndex;
             RubyClass cls = onArray ? _context.GetClass(typeof(RubyArray)) : ClassOfType(JT.Int, false);
             if (!IsPublicBuiltin(cls, node.MethodName)) { throw Bail(node.MethodName + " is not the built-in one"); }
+            // an Array with a singleton class has RubyArray's CLR type too, so GuardArray cannot tell it from a plain one:
+            // once some Array has a singleton `each' (or method_missing), or was extended, the call stays a call
+            if (onArray && !HasPlainInstances(cls, node.MethodName)) { throw Bail(node.MethodName + " on an Array with a singleton class"); }
             if (kind == JitIterKind.Times && !(IsPublicBuiltin(cls, "<") && IsPublicBuiltin(cls, "succ"))) {
                 throw Bail("times with Integer#< or #succ redefined");
             }
