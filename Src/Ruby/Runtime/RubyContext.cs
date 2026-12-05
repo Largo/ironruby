@@ -5490,8 +5490,8 @@ namespace IronRuby.Runtime {
             try {
                 var site = RubyUtils.GetCallSite(ref _detailedMessageSite, this, "__detailed__", 3);
                 var detailed = site.Target(site, _exceptionClass, exception, ScriptingRuntimeHelpers.False, new Hash(this)) as MutableString;
-                if (detailed != null && IsReportable(detailed)) {
-                    return detailed.ToString();
+                if (detailed != null) {
+                    return ToReportedText(detailed);
                 }
             } catch (Exception) {
                 // no prelude, or a #detailed_message that raises: report #message
@@ -5509,6 +5509,28 @@ namespace IronRuby.Runtime {
                 (!message.IsBinary || message.Encoding == RubyEncoding.UTF8 || message.IsAscii());
         }
 
+        /// <summary>
+        /// A message as the report writes it. MRI writes its bytes as they are, whatever the encoding says: a SyntaxError
+        /// about a US-ASCII source draws the line with the bytes that are not US-ASCII in it, which a UTF-8 terminal shows
+        /// as the characters they are. The report is text, so bytes that are UTF-8 are taken as its characters, and the
+        /// others are shown escaped ("\xFF"), as all of such a message was (its lines run together, its newlines escaped).
+        /// </summary>
+        private static string/*!*/ ToReportedText(MutableString/*!*/ message) {
+            if (IsReportable(message)) {
+                return message.ToString();
+            }
+            string text = RubyEncoding.UTF8.EscapingEncoding.GetString(message.ToByteArray());
+            var result = new StringBuilder(text.Length);
+            foreach (char c in text) {
+                if (c >= EscapingEncoding.EscapeBase && c <= EscapingEncoding.EscapeBase + 0xFF) {
+                    result.Append("\\x").Append(((int)(c - EscapingEncoding.EscapeBase)).ToString("X2"));
+                } else {
+                    result.Append(c);
+                }
+            }
+            return result.ToString();
+        }
+
         private void AppendExceptionReport(StringBuilder/*!*/ sb, Exception/*!*/ exception) {
             var exceptionClass = GetClassOf(exception);
             RubyExceptionData data = RubyExceptionData.GetInstance(exception);
@@ -5523,9 +5545,7 @@ namespace IronRuby.Runtime {
             } else {
                 object reported = GetReportedMessage(exception, data);
                 var rawMessage = reported as MutableString;
-                message = (rawMessage != null && IsReportable(rawMessage))
-                    ? rawMessage.ToString()
-                    : RubyExceptionData.GetClrMessage(this, reported);
+                message = (rawMessage != null) ? ToReportedText(rawMessage) : RubyExceptionData.GetClrMessage(this, reported);
             }
 
             // an exception that reached the host from a method with no Ruby frame to handle it:

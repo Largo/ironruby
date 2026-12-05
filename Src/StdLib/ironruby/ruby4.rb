@@ -13133,7 +13133,14 @@ class Exception
 
     # a multi-line message carries the class on its first line only; a message
     # that ends right after its first line's newline loses that newline
-    lines = text.split("\n", -1)
+    # MRI's rb_decorate_message finds the newlines with memchr, so a message that is not valid in its encoding (a
+    # SyntaxError drawing a line of a US-ASCII source with other bytes in it) has lines too; String#split would refuse it
+    lines = if text.valid_encoding?
+      text.split("\n", -1)
+    else
+      encoding = text.encoding
+      text.b.split("\n", -1).each { |line| line.force_encoding(encoding) }
+    end
     first = lines.shift
     lines = [] if lines == [""]
     if highlight

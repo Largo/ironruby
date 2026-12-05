@@ -10251,6 +10251,24 @@ true
         }
 
         /// <summary>
+        /// Exception#detailed_message of a message that is not valid in its encoding: MRI's rb_decorate_message finds its lines
+        /// with memchr, where String#split refused it (an ArgumentError, and the report of such a SyntaxError said only its class).
+        /// </summary>
+        public void Exception_DetailedMessageInvalidBytes1() {
+            TestOutput(@"
+require 'ruby4'
+e = SyntaxError.new(""x.rb:2: syntax error found\n> 2 | p \""Stra\xC3\x9Fe\""\n"".b.force_encoding(""US-ASCII""))
+p e.detailed_message(highlight: false)
+p e.detailed_message(highlight: false).encoding
+p RuntimeError.new(""a\xFF\nb"").detailed_message(highlight: true)
+", @"
+""x.rb:2: syntax error found (SyntaxError)\n> 2 | p \""Stra\xC3\x9Fe\""\n""
+#<Encoding:US-ASCII>
+""\e[1ma\xFF (\e[1;4mRuntimeError\e[m\e[1m)\e[m\n\e[1mb\e[m""
+");
+        }
+
+        /// <summary>
         /// Encoding::UNICODE_VERSION, which the standard library's unicode_normalize checks its tables against
         /// (CRuby's TestRequireLib for unicode_normalize/normalize and tables).
         /// </summary>

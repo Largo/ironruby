@@ -1063,6 +1063,7 @@ namespace IronRuby.Tests {
                 Warning_UndefinedWarn1,
                 Warning_InstanceMethods1,
                 Encoding_UnicodeVersion1,
+                Exception_DetailedMessageInvalidBytes1,
                 Marshal_ProcPartialObject1,
                 Marshal_TimeAnyYear1,
                 Marshal_RecursiveUserDef1,
