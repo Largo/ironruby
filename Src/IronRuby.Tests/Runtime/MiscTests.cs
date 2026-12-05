@@ -10341,6 +10341,39 @@ p Marshal.load(Marshal.dump([u, u])).map { |x| x.instance_variable_get(:@w) }
         }
 
         /// <summary>
+        /// Bytes that are not of a source's encoding are prism's to report, as MRI's SyntaxError 'invalid multibyte character':
+        /// an eval of a US-ASCII String with a byte above 0x7F (it was taken as UTF-8), an EUC-JP one (a DecoderFallbackException),
+        /// and a file whose magic comment says us-ascii (a DecoderFallbackException as it was read).
+        /// </summary>
+        public void Source_InvalidBytesInEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+def try
+  p yield
+rescue SyntaxError => e
+  puts ""#{e.class}: #{e.message.b[/invalid .*/]}""
+end
+try { eval(""\""Stra\xC3\x9Fe\"""".b.force_encoding(""US-ASCII"")) }
+try { eval(""\""\xFF\"""".b.force_encoding(""EUC-JP"")) }
+try { eval(""'\xA4\xA2'"".b.force_encoding(""EUC-JP"")).bytes }
+try { eval(""__ENCODING__"".b.force_encoding(""US-ASCII"")) }
+path = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_source_encoding_#{$$}.rb"")
+File.binwrite(path, ""# encoding: us-ascii\np \""Stra\xC3\x9Fe\""\n"")
+begin
+  try { load path }
+ensure
+  File.delete(path)
+end
+", @"
+SyntaxError: invalid multibyte character 0xC3
+SyntaxError: invalid multibyte character 0xFF
+[164, 162]
+#<Encoding:US-ASCII>
+SyntaxError: invalid multibyte character 0xC3
+");
+        }
+
+        /// <summary>
         /// A compile warning in code an eval was told to start at a line below 1 names the eval's file and line, as a
         /// backtrace does, not the file name with the line offset encoded in it (CRuby's TestBeginEndBlock#test_endblockwarn_in_eval).
         /// </summary>

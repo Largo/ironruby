@@ -1067,6 +1067,7 @@ namespace IronRuby.Tests {
                 Marshal_TimeAnyYear1,
                 Marshal_RecursiveUserDef1,
                 Eval_WarningLineBelowOne1,
+                Source_InvalidBytesInEncoding1,
                 Kernel_SystemExceptionMessage1,
                 AtExit_ErrinfoAfterExit1,
                 String_LinesWideBrokenSeparator1,

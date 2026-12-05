@@ -5704,24 +5704,22 @@ namespace IronRuby.Runtime {
             // US-ASCII and a magic comment was required for anything else. A magic
             // comment or a BOM still wins.
             var encoding = rubyPreambleEncoding ?? preambleEncoding ?? SourceDefaultEncoding(defaultEncoding);
-            if (encoding == RubyEncoding.UTF8.StrictEncoding) {
-                // Bytes that are not UTF-8 are prism's to report, as the syntax error MRI gives for
-                // them, so they have to survive being read: they are decoded to the escapes
-                // RubyEncoding.EscapingEncoding turns back into the same bytes, which is what the
-                // parser is handed. Decoding them strictly threw a bare DecoderFallbackException.
-                // the stream seeks (see GetSourceReader above), so the rest of it is read into an array of its size
-                // rather than grown in a MemoryStream and copied out
-                var data = new byte[checked((int)(stream.Length - stream.Position))];
-                stream.ReadExactly(data);
-                string text;
-                try {
-                    text = encoding.GetString(data);
-                } catch (DecoderFallbackException) {
-                    text = RubyEncoding.UTF8.EscapingEncoding.GetString(data);
-                }
-                return new SourceCodeReader(new StringReader(text), encoding);
+
+            // Bytes that are not of the source's encoding (UTF-8, or the magic comment's) are prism's to report, as the
+            // syntax error MRI gives for them ("invalid multibyte character"), so they have to survive being read: they are
+            // decoded to the escapes RubyEncoding.EscapingEncoding turns back into the same bytes, which is what the parser
+            // is handed (PrismAstBridge.ParseText). Decoding them strictly threw a bare DecoderFallbackException.
+            // The stream seeks (see GetSourceReader above), so the rest of it is read into an array of its size rather than
+            // grown in a MemoryStream and copied out.
+            var data = new byte[checked((int)(stream.Length - stream.Position))];
+            stream.ReadExactly(data);
+            string text;
+            try {
+                text = encoding.GetString(data);
+            } catch (DecoderFallbackException) {
+                text = RubyEncoding.GetRubyEncoding(encoding).EscapingEncoding.GetString(data);
             }
-            return new SourceCodeReader(new StreamReader(stream, encoding, false), encoding);
+            return new SourceCodeReader(new StringReader(text), encoding);
         }
 
         /// <summary>
