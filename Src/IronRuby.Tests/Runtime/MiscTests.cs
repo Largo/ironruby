@@ -11754,5 +11754,24 @@ nil
 true
 ");
         }
+
+        /// <summary>
+        /// require 'etc' with a constant Etc that is not a module raises the TypeError of CRuby's C extension
+        /// (rb_define_module), naming what it is. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Etc_NotAModule1() {
+            TestOutput(@"
+Etc = (class C1; self; end).new
+begin
+  require 'etc'
+rescue TypeError => e
+  p e.message
+end
+p $LOADED_FEATURES.any? { |f| f.end_with?(""/etc.rb"", ""/etc.so"") }
+", @"
+""Etc is not a module (C1)""
+false
+");
+        }
     }
 }

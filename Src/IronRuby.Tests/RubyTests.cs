@@ -1611,6 +1611,7 @@ namespace IronRuby.Tests {
                 Generator_EachWithoutBlock1,
                 Proc_Ruby2KeywordsWarnings1,
                 Module_Ruby2KeywordsArity1,
+                Etc_NotAModule1,
                 Hash_TransformValuesMutatedKey1,
                 Hash_FetchKeptKeyError1,
                 Enumerable_TallyBasicObject1,
