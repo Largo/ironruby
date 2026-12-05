@@ -10952,6 +10952,59 @@ p $warnings
         }
 
         /// <summary>
+        /// IO.binwrite writes with IO's own write, as rb_io_s_binwrite does: not with a subclass's redefined write, nor File's.
+        /// </summary>
+        public void IO_BinwriteOwnWrite1() {
+            string path = System.IO.Path.GetTempFileName().Replace('\\', '/');
+            try {
+                TestOutput(@"
+require 'ruby4'
+class BinaryIO < IO; def self.write(*) = raise('write called'); end
+class F2 < File; def self.write(*) = raise('write called'); end
+p BinaryIO.binwrite('" + path + @"', 'abc'), F2.binwrite('" + path + @"', 'abc')
+class << File; def write(*) = raise('File.write called'); end
+p IO.binwrite('" + path + @"', 'abcd'), File.binwrite('" + path + @"', 'xy', 1), File.binread('" + path + @"')
+", @"
+3
+3
+4
+2
+""axyd""
+");
+            } finally {
+                System.IO.File.Delete(path);
+            }
+        }
+
+        /// <summary>
+        /// A second thread's first Ractor waits for the first thread's warning and activation: it started while Warning.warn
+        /// was still running, before Ractor._activated had routed a Ractor's require. (There is no GVL to order them; CRuby,
+        /// whose second thread is still in single-Ractor mode during the first's warning, warns in both.)
+        /// </summary>
+        public void Ractor_ActivationCompletes1() {
+            TestOutput(@"
+require 'ruby4'
+$log = Queue.new
+$go = Queue.new
+def Warning.warn(message, category: nil, **)
+  $log << :warn_in
+  $go << 1
+  sleep 0.3
+  $log << :warn_out
+end
+Ractor.singleton_class.prepend(Module.new { def _activated = ($log << :activated; super) })
+Warning[:experimental] = true
+t = Thread.new { $go.pop; r = Ractor.new { 2 }; $log << :second; r.value }
+p Ractor.new { 1 }.value, t.value
+p Array.new($log.size) { $log.pop }
+", @"
+1
+2
+[:warn_in, :warn_out, :activated, :second]
+");
+        }
+
+        /// <summary>
         /// Range#min and #max with a block go on to the next #min (#max) after Range's own, as CRuby's range_min and range_max
         /// do with rb_call_super, so with Enumerable's undefined there is none: "super: no superclass method" (CRuby's
         /// TestObject#test_superclass_method).

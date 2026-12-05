@@ -5234,8 +5234,11 @@ namespace IronRuby.Runtime.Jit {
             // does not; taken for a read, it made a method wrapped only to be declined (Enumerator::Lazy#size's `n.call').
             if (argc == 0 && node.Target != null && node.MethodName == "call" && JitCompiler.ScreenRefusesCall) { return No(node); }
 
+            // Not the method's own name with no arguments: a self-call, which the test below takes (of a method without
+            // parameters) or refuses (of one with a rest or keywords, _arity -1: `def again(*r) = r.empty? ? 0 : again()'
+            // was wrapped and profiled only to be declined).
             if (argc == 0 && (node.Target == null || node.Target is SelfReference || node.Target is InstanceVariable ||
-                node.Target is LocalVariable) && !(node.Target == null && node.MethodName == _methodName && _arity == 0)) {
+                node.Target is LocalVariable) && !(node.Target == null && node.MethodName == _methodName && _arity <= 0)) {
                 // `x', `self.x', `@o.x', `o.x': an attr_reader read if the profile finds one (JitCompiler.EmitMethodAttrRead)
                 return node.Target == null || Walk(node.Target) || No(node);
             }

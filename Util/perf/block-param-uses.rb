@@ -12,7 +12,12 @@ ARGV.each do |path|
   # the names a parameter list binds, destructured ones included
   walk_names = lambda do |ps|
     names = []
-    walk.(ps) { |n| names << n.name if n.respond_to?(:name) && n.class.name.end_with?("ParameterNode", "TargetNode") }
+    # not into a default's expression: `|x = ->(b) { b }|' binds x, and that b is the lambda's
+    bound = lambda do |n|
+      names << n.name if n.respond_to?(:name) && n.class.name.end_with?("ParameterNode", "TargetNode")
+      n.compact_child_nodes.each { |c| bound.(c) unless (n.is_a?(Prism::OptionalParameterNode) || n.is_a?(Prism::OptionalKeywordParameterNode)) && c.equal?(n.value) }
+    end
+    bound.(ps)
     names
   end
   walk.(Prism.parse_file(path).value) do |d|
@@ -22,9 +27,12 @@ ARGV.each do |path|
     uses_yield = false
     # the parameter defaults too: `def m(a = yield, &b)' uses its block
     [d.parameters, d.body].compact.each do |part|
-      walk.(part) do |n|
+      # not into a method defined inside, whose yield is its own: `def outer(x = (def inner; yield; end), &b)'
+      scan = lambda do |n|
         uses_yield ||= n.is_a?(Prism::YieldNode) || n.is_a?(Prism::SuperNode) || n.is_a?(Prism::ForwardingSuperNode)
+        n.compact_child_nodes.each { |c| scan.(c) unless c.is_a?(Prism::DefNode) }
       end
+      scan.(part)
     end
     parents = {}
     walk2 = lambda do |n, parent|

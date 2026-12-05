@@ -86,7 +86,8 @@ of *this object*, and the same reasoning holds field for field:
   the inline slots directly and publish the shape. Where the object provably has not escaped, by a release write after
   the fills, 17.5 ns in the harness. Otherwise (an `initialize` may have published `self` before its first assignment)
   the initializer claims the object first: a compare-exchange of `_shape` from the empty shape to `Busy`, then the
-  fills, then a release write of the shape, 23.5 ns. Filling before the claim would be wrong: another thread's add of
+  fills, then a release write of the shape. (The harness measured the fills followed by one compare-exchange, 23.5 ns:
+  that order, not this one, which has a release write more and is still to be measured in stage 1.) Filling before the claim would be wrong: another thread's add of
   `@x` could take the first slot and publish its shape, the fill would overwrite the slot with `@a`'s value, and the
   failed exchange would leave a shape that says `@x` over `@a`'s value. An adder that sees `Busy` retries the slow way,
   as it does during a move; an initializer whose claim fails writes its variables one by one, the slow way.

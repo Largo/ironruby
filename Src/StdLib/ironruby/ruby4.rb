@@ -2347,8 +2347,14 @@ class IO
   def self.binwrite(name, string, offset = nil, **opts)
     # binwrite is write in binary mode; it keeps every other option it was given,
     # including the rule that an offset means "do not truncate".
-    write(name, string, offset, **opts, binmode: true)
+    # IO's own write, as rb_io_s_binwrite calls io_s_write: not the receiver's, which a subclass may have redefined
+    # (`class BinaryIO < IO; def self.write(*) = raise; end'), nor File's.
+    ::IO.__send__(:__ir_write__, name, string, offset, **opts, binmode: true)
   end unless respond_to?(:binwrite)
+  class << self
+    alias_method :__ir_write__, :write
+    private :__ir_write__
+  end
 
   def self.binread(name, length = nil, offset = 0)
     ::File.open(name, "rb") do |io|

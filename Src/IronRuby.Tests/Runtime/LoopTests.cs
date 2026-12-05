@@ -996,6 +996,8 @@ class Point
 end
 def top = puts(1)
 def rest(a, *r) = r.size + a
+def again(*r) = r.empty? ? 0 : again()
+def twice(n) = n < 1 ? 0 : twice(n - 1)
 ");
             try {
                 TestOutput(@"
@@ -1014,6 +1016,8 @@ p IronRuby.jit_census(['/no/such/census.rb']).map { |m| m.key?(:error) }
 [""Point#jump"", 14, true, nil, ""never"", ""screen"", ""Body"", nil]
 [""Object#top"", 22, true, nil, ""never"", ""screen"", ""MethodCall puts (self)"", nil]
 [""Object#rest"", 23, true, nil, ""compiles"", nil, nil, ""Obj""]
+[""Object#again"", 24, true, nil, ""never"", ""screen"", ""MethodCall again (self)"", nil]
+[""Object#twice"", 25, true, nil, ""compiles"", nil, nil, ""Int""]
 nil
 [true]
 ");

@@ -115,6 +115,8 @@ namespace IronRuby.Builtins {
             internal int LastId;
             internal int Alive = 1;
             internal int Activated;
+            // the thread holding the registry's lock is warning and activating (RubyRactor.Create)
+            internal bool Activating;
         }
 
         private static readonly object RegistryKey = new object();
@@ -446,17 +448,25 @@ namespace IronRuby.Builtins {
             var registry = GetRegistry(context);
             // only before the first Ractor, as MRI warns while ruby_single_main_ractor is set, which the
             // first Ractor.new clears for good (cancel_single_ractor_mode): not each time the others have ended
-            // One thread wins the exchange and warns: two threads making the first Ractors together warned twice.
-            // A Warning.warn that raises leaves the mode as it was, as MRI's does (it warns before it cancels).
-            if (Interlocked.CompareExchange(ref registry.Activated, 1, 0) == 0) {
-                try {
-                    context.ReportCategoryWarning("experimental", "Ractor API is experimental and may change in future versions of Ruby.");
-                } catch {
-                    Volatile.Write(ref registry.Activated, 0);
-                    throw;
+            // One thread warns and activates, under the registry's lock: two threads making the first Ractors together warned
+            // twice, and with only the warning decided atomically the second started its Ractor while the first was still
+            // in Warning.warn, before _activated had routed a Ractor's require. Activated is set once both are done, so a
+            // Warning.warn that raises leaves the mode as it was, as MRI's does (it warns before it cancels). The lock is
+            // reentrant: a Warning.warn that makes a Ractor itself finds Activating set and goes on.
+            if (Volatile.Read(ref registry.Activated) == 0) {
+                lock (registry) {
+                    if (registry.Activated == 0 && !registry.Activating) {
+                        registry.Activating = true;
+                        try {
+                            context.ReportCategoryWarning("experimental", "Ractor API is experimental and may change in future versions of Ruby.");
+                            var activate = activateStorage.GetCallSite("_activated", RubyCallSignature.WithImplicitSelf(0));
+                            activate.Target(activate, self);
+                            Volatile.Write(ref registry.Activated, 1);
+                        } finally {
+                            registry.Activating = false;
+                        }
+                    }
                 }
-                var activate = activateStorage.GetCallSite("_activated", RubyCallSignature.WithImplicitSelf(0));
-                activate.Target(activate, self);
             }
 
             // MRI has made the Ractor (and used up its id) by the time it finds the block is not isolated
