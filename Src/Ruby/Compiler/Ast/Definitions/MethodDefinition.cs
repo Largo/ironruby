@@ -295,6 +295,9 @@ namespace IronRuby.Compiler.Ast {
                 gen.CurrentMethod.Resume = resumeTable = new ResumeTable(scope);
             }
             MSA.Expression statements = methodBody.TransformResult(gen, ResultOperation.Return);
+            // (an iterator call that takes a continuation outside a statement list - a while loop's condition - is no statement's
+            // to tell of: not the next body's either)
+            gen.ForgetIterStatement();
             if (resumeTable != null) {
                 resumeTable.Dispatch = new ResumeDispatch(resumeTable);
                 statements = Ast.Block(SourceLineMarker.CreateDispatch(resumeTable.Dispatch), statements);

@@ -1237,6 +1237,10 @@ namespace IronRuby.Compiler.Ast {
         // set by the iterator call of a statement being transformed that takes a continuation (IterContinuation), for its :line hook
         private MSA.ParameterExpression _iterStatement;
 
+        internal void ForgetIterStatement() {
+            _iterStatement = null;
+        }
+
         private MSA.ParameterExpression TakeIterStatement() {
             var result = _iterStatement;
             _iterStatement = null;
