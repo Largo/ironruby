@@ -11736,5 +11736,23 @@ FrozenError
 FrozenError
 ", 0, 5);
         }
+
+        /// <summary>
+        /// Module#ruby2_keywords takes at least one name (rb_mod_ruby2_keywords). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Module_Ruby2KeywordsArity1() {
+            TestOutput(@"
+require 'ruby4'
+begin; Class.new { ruby2_keywords }; rescue ArgumentError => e; p e.message; end
+begin; Module.new.send(:ruby2_keywords); rescue ArgumentError => e; p e.message; end
+c = Class.new { def m(*a) = a; p ruby2_keywords(:m) }
+p Hash.ruby2_keywords_hash?(c.new.m(k: 1).last)
+", @"
+""wrong number of arguments (given 0, expected 1+)""
+""wrong number of arguments (given 0, expected 1+)""
+nil
+true
+");
+        }
     }
 }

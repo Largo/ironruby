@@ -132,6 +132,8 @@ end
 # the argument checking and the warning.
 class Module
   def ruby2_keywords(*names)
+    # rb_mod_ruby2_keywords: rb_check_arity(argc, 1, UNLIMITED_ARGUMENTS)
+    ::Kernel.raise(::ArgumentError, "wrong number of arguments (given 0, expected 1+)") if names.empty?
     names.each do |name|
       unless name.is_a?(::Symbol) || name.is_a?(::String)
         ::Kernel.raise(::TypeError, "#{name.inspect} is not a symbol nor a string")
