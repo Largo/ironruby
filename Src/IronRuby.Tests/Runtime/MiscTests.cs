@@ -11628,5 +11628,44 @@ Missing
 NoMethodError
 ");
         }
+
+        /// <summary>
+        /// A splat from a ruby2_keywords method or a symbol proc passes its marked Hash on as keywords to a method define_method
+        /// made, as to a def (Proc.BuildCall). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Ruby2Keywords_SplatToDefineMethod1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new
+o.define_singleton_method(:kw) { |**kw| kw }
+o.define_singleton_method(:pos) { |*a| a }
+o.define_singleton_method(:opt) { |a = 0, k: 1| [a, k] }
+ruby2_keywords def fwd(o, name, *args) = o.send(name, *args)
+ruby2_keywords def via(o, name, *args) = o.__send__(name, *args)
+ruby2_keywords def direct(o, *args) = o.kw(*args)
+h = {a: 1}
+p direct(o, **h)
+p direct(o, a: 2)
+p fwd(o, :pos, 1, **h)
+p Hash.ruby2_keywords_hash?(fwd(o, :pos, **h).last)
+p fwd(o, :opt, k: 5)
+p via(o, :opt, 3)
+p :kw.to_proc.(o, **h)
+p :opt.to_proc.(o, 4, k: 6)
+l = lambda { |**kw| kw }
+ruby2_keywords def lcall(l, *args) = l.(*args)
+p lcall(l, b: 2)
+", @"
+{a: 1}
+{a: 2}
+[1, {a: 1}]
+false
+[0, 5]
+[3, 1]
+{a: 1}
+[4, 6]
+{b: 2}
+");
+        }
     }
 }
