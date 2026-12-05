@@ -1109,7 +1109,10 @@ class Range
     if !block && from.is_a?(::Integer) && to.is_a?(::Integer) && !(::Float === init)
       to -= 1 if exclude_end?
       return init if to < from
-      return init + (from + to) * (to - from + 1) / 2
+      # MRI's int_range_sum adds with rb_int_plus(init, n): an init that is not an Integer is coerced by n, and
+      # Integer#coerce makes a Rational (or a Complex, a String...) a Float - (1..10).sum(1r) is 56.0
+      x, y = ((from + to) * (to - from + 1) / 2).coerce(init)
+      return x + y
     end
     super
   end

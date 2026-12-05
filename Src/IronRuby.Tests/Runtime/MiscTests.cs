@@ -7403,6 +7403,44 @@ rstep float: [1.0, 1.5, 2.0]
         }
 
         /// <summary>
+        /// Range#sum of Integers with an init that is not an Integer or a Float: MRI's int_range_sum adds with rb_int_plus(init, n),
+        /// which asks n.coerce(init), and Integer#coerce makes a Rational a Float: (1..10).sum(1r) is 56.0.
+        /// </summary>
+        public void Range_SumCoercedInit1() {
+            TestOutput(@"
+require 'ruby4'
+[1r, Rational(1,2), ""2"", 2**70, -1, Complex(1,0), 1.5].each { |i| p (1..10).sum(i) }
+["""", nil, Object.new, Complex(1, 1)].each do |i|
+  begin
+    p (1..10).sum(i)
+  rescue => e
+    p [e.class, e.message]
+  end
+end
+p (1..0).sum(1r), (5...5).sum(1r), (1...10).sum(1r), (1..10).sum(1r) { |x| x }
+Integer.prepend(Module.new { def coerce(o) = [o, 100] })
+p (1..10).sum(1r)
+", @"
+56.0
+55.5
+57.0
+1180591620717411303479
+54
+56.0
+56.5
+[ArgumentError, ""invalid value for Float(): \""\""""]
+[TypeError, ""can't convert nil into Float""]
+[TypeError, ""can't convert Object into Float""]
+[RangeError, ""can't convert 1+1i into Float""]
+(1/1)
+(1/1)
+46.0
+(56/1)
+(101/1)
+");
+        }
+
+        /// <summary>
         /// Integer#step's by:/to: keywords and Range#step over Fixnums loop in C#, and Range#first(n)/#last(n) of a plain
         /// Integer range count in C#; the edges stay the prelude's. #last(n) of a Range subclass with an #each of its own
         /// is to_a.last(n), as in MRI (rb_method_basic_definition_p). Expected output is CRuby 4.0's.
