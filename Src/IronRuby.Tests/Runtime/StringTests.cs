@@ -1677,5 +1677,71 @@ true
 4
 ");
         }
+
+        /// <summary>
+        /// #count with one set that is a single ASCII character counts it without building the selectors (rb_str_count's own
+        /// shortcut); a lone ^, - or \ is the character itself, a broken receiver raises, and Shift_JIS's second bytes are not
+        /// counted.
+        /// </summary>
+        public void String_CountOneCharacter1() {
+            TestOutput(@"
+class CS < String; end
+def c(s, x) = s.count(x)
+u = ""café-日本-a^b\\c \u{1F600}a""
+p c('hello world', 'l'), c('hello', 'z'), c(+'', 'a'), c('a-b-c', '-'), c('a^b^', '^'), c('a\\b', '\\')
+p c(u, 'a'), c(u, '-'), c(u, '^'), c(u, '\\'), c(u.b, 'a'), c(u, 'a'.b), c(CS.new(u), CS.new('a'))
+p c(u, ""é""), c(u, ""\u{1F600}""), c(u, 'a-c'), c(u, '^a'), c(u, ''), 'hello'.count('l', 'lo'), 'hello'.count('a-z', '^l')
+p c(""a\xE9a"".b, 'a'), c(""a\xE9a"".b, ""\xE9"".b), c('aba'.dup.force_encoding('US-ASCII'), 'a')
+p c(""\xA4\xA2A\x83\x41"".dup.force_encoding('Shift_JIS'), 'A') rescue p $!.class
+p c(""a\x83\x41A"".dup.force_encoding('Shift_JIS'), 'A')
+p c('aba'.encode('UTF-16LE'), 'a'.encode('UTF-16LE'))
+[[""a\xFFa"".dup.force_encoding('UTF-8'), 'a'], ['aba'.encode('UTF-16LE'), 'a'], ['aba', nil], ['aba', 1]].each do |s, x|
+  begin
+    p c(s, x)
+  rescue => e
+    puts ""#{e.class}: #{e.message}""
+  end
+end
+begin; 'aba'.count; rescue => e; puts ""#{e.class}: #{e.message}""; end
+o = Object.new; def o.to_str = 'a'
+p c('aba', o)
+x = +'ab'; x << 'a'; x.setbyte(1, 97)
+p c(x, 'a')
+", @"
+3
+0
+0
+2
+2
+1
+3
+2
+1
+1
+3
+3
+3
+1
+1
+6
+13
+0
+2
+3
+2
+1
+2
+1
+1
+2
+ArgumentError: invalid byte sequence in UTF-8
+Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+ArgumentError: wrong number of arguments (given 0, expected 1+)
+2
+3
+");
+        }
     }
 }

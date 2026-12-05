@@ -5268,6 +5268,26 @@ namespace IronRuby.Builtins {
             return InternalCount(self, strs);
         }
 
+        // The usual call, one set, without the array of sets; and rb_str_count's own shortcut for a
+        // set that is one ASCII character, which is counted without building the selectors
+        // (CharacterSelectorSet.Parse: 143 ns for s.count("a") on a 63 character line against
+        // CRuby's 62, Util/bench/strsearch2-shapes.rb count1_a). One character is itself whichever
+        // it is: "^", "-" and "\\" mean something only next to another. The receiver is checked
+        // and read as InternalCount does.
+        [RubyMethod("count")]
+        public static object Count(MutableString/*!*/ self, [NotNull]MutableString/*!*/ set) {
+            if (FastSearchEnabled && set.GetCharCount() == 1 && set.IsAscii() && self.Encoding.IsAsciiIdentity) {
+                int c = set.GetChar(0);
+                RequireValidEncoding(self);
+                self.PrepareForCharacterRead();
+                ReadOnlySpan<char> chars;
+                ReadOnlySpan<byte> bytes;
+                int count = self.GetCharacterData(out chars, out bytes) ? chars.Count((char)c) : bytes.Count((byte)c);
+                return ScriptingRuntimeHelpers.Int32ToObject(count);
+            }
+            return InternalCount(self, new[] { set });
+        }
+
         #endregion
 
         #region include?
