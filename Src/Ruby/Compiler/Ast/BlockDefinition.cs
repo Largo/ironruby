@@ -94,14 +94,19 @@ namespace IronRuby.Compiler.Ast {
 
         /// <summary>
         /// Parameters a method's typed body takes as a def's (JitStub.ParameterShape): plain mandatory locals, then
-        /// optional ones, no rest, post, block or keyword parameter.
+        /// optional ones, no rest, post or block parameter; keywords only lowered as a def's are, onto a trailing ?kw?
+        /// (Parameters.BlockKeywords), whose prologue JitKeywords recognizes.
         /// </summary>
+        // IR_JIT_DMETH_KEYWORDS=0: a define_method body with keywords is not taken by the method JIT, as before
+        private static readonly bool JitBlockKeywordsEnabled = System.Environment.GetEnvironmentVariable("IR_JIT_DMETH_KEYWORDS") != "0";
+
         private bool IsJitMethodShape() {
             if (HasFormalParametersInArray || ParameterCount > IronRuby.Runtime.Jit.JitStub.MaxArity) {
                 return false;
             }
             var signature = _parameters.Signature;
-            if (signature != null && (signature.TakesKeywords || signature.RefusesKeywords)) {
+            if (signature != null && (signature.TakesKeywords || signature.RefusesKeywords) &&
+                !(_parameters.BlockKeywords && JitBlockKeywordsEnabled)) {
                 return false;
             }
             foreach (var parameter in _parameters.Mandatory) {
