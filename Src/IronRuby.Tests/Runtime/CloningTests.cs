@@ -231,6 +231,43 @@ true
         }
 
         /// <summary>
+        /// A copy of a class, a module or a singleton class has initialize, initialize_copy, initialize_clone, initialize_dup and
+        /// respond_to_missing? private whatever they were in the original (MRI's clone_method through rb_method_entry_make): a
+        /// public one (public :initialize, or a singleton's def o.initialize_dup) is private in the copy.
+        /// </summary>
+        public void CopyForcedPrivateMethods1() {
+            TestOutput(@"
+class K; def initialize; end; public :initialize; def respond_to_missing?(*) = super; public :respond_to_missing?; end
+p K.public_method_defined?(:initialize), K.dup.public_method_defined?(:initialize), K.clone.public_method_defined?(:respond_to_missing?)
+module M; def self.initialize_copy(x) = super; def initialize_dup(x) = super; public :initialize_dup; end
+p M.singleton_class.public_method_defined?(:initialize_copy), M.dup.singleton_class.public_method_defined?(:initialize_copy), M.clone.singleton_class.public_method_defined?(:initialize_copy)
+p M.public_method_defined?(:initialize_dup), M.dup.public_method_defined?(:initialize_dup)
+o = Object.new
+def o.initialize_dup(x) = super
+p o.singleton_class.public_method_defined?(:initialize_dup), o.clone.singleton_class.public_method_defined?(:initialize_dup)
+c = Class.new { def self.initialize(*) = nil }
+p c.singleton_class.public_method_defined?(:initialize), c.dup.singleton_class.public_method_defined?(:initialize)
+# alias/visibility of others untouched
+def o.other = 1
+p o.clone.singleton_class.public_method_defined?(:other)
+", @"
+true
+false
+false
+true
+false
+false
+true
+false
+true
+false
+true
+false
+true
+");
+        }
+
+        /// <summary>
         /// MatchData#initialize_copy refuses a frozen receiver (match_init_copy's rb_check_frozen; CRuby's
         /// TestObject#test_bad_initialize_copy).
         /// </summary>
