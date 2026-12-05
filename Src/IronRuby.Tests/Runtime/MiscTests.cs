@@ -11698,5 +11698,43 @@ true
 {a: 1}
 ");
         }
+
+        /// <summary>
+        /// Proc#ruby2_keywords refuses a frozen proc, and warns about a proc made by Method#to_proc and about one with no Ruby
+        /// block behind it (symbol, curried, composed) before it looks at the parameters (proc_ruby2_keywords). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Proc_Ruby2KeywordsWarnings1() {
+            TestOutput(@"
+require 'ruby4'
+require 'stringio'
+def warns
+  $stderr = StringIO.new
+  yield
+  $stderr.string.sub(/\A.*?warning: /, """")
+ensure
+  $stderr = STDERR
+end
+o = Object.new
+def o.foo(*args) = args
+puts warns { o.method(:foo).to_proc.ruby2_keywords }
+puts warns { :foo.to_proc.ruby2_keywords }
+puts warns { proc { |*a| a }.curry.ruby2_keywords }
+puts warns { (proc { |*a| a } >> proc { |*a| a }).ruby2_keywords }
+puts warns { ->(a) { a }.ruby2_keywords }
+l = ->(*a) { a }
+p l.ruby2_keywords.equal?(l)
+begin; ->(*a) { a }.freeze.ruby2_keywords; rescue => e; p e.class; end
+begin; :foo.to_proc.freeze.ruby2_keywords; rescue => e; p e.class; end
+", @"
+Skipping set of ruby2_keywords flag for proc (proc created from method)
+Skipping set of ruby2_keywords flag for proc (proc not defined in Ruby)
+Skipping set of ruby2_keywords flag for proc (proc not defined in Ruby)
+Skipping set of ruby2_keywords flag for proc (proc not defined in Ruby)
+Skipping set of ruby2_keywords flag for proc (proc accepts keywords or post arguments or proc does not accept argument splat)
+true
+FrozenError
+FrozenError
+", 0, 5);
+        }
     }
 }

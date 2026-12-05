@@ -787,6 +787,18 @@ namespace IronRuby.Builtins {
             return result;
         }
 
+        /// <summary>
+        /// Whether a Ruby block is behind the proc, as behind MRI's block_type_iseq: not for a symbol proc, a proc made in C#
+        /// (curry, composition) or one made by Method#to_proc. Every compiled block has a parameter signature.
+        /// </summary>
+        public bool IsDefinedInRuby {
+            get {
+                var signature = Dispatcher.ParameterSignature;
+                return signature != null && !Dispatcher.WrapsMethod && SymbolName == null &&
+                    !ReferenceEquals(signature, NativeProcSignature) && !ReferenceEquals(signature, SymbolProcSignature);
+            }
+        }
+
         private static readonly RubyParameterSignature/*!*/ NativeProcSignature = new RubyParameterSignature(
             new[] { new RubyParameterSignature.Parameter("rest", null) },
             0, 0, 0, true, 0, false, false
