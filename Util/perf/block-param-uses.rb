@@ -27,10 +27,11 @@ ARGV.each do |path|
     uses_yield = false
     # the parameter defaults too: `def m(a = yield, &b)' uses its block
     [d.parameters, d.body].compact.each do |part|
-      # not into a method defined inside, whose yield is its own: `def outer(x = (def inner; yield; end), &b)'
+      # not into a method defined inside, whose yield is its own: `def outer(x = (def inner; yield; end), &b)',
+      # but into its receiver, which the outer method evaluates: `def (yield).inner'
       scan = lambda do |n|
         uses_yield ||= n.is_a?(Prism::YieldNode) || n.is_a?(Prism::SuperNode) || n.is_a?(Prism::ForwardingSuperNode)
-        n.compact_child_nodes.each { |c| scan.(c) unless c.is_a?(Prism::DefNode) }
+        n.compact_child_nodes.each { |c| c.is_a?(Prism::DefNode) ? (scan.(c.receiver) if c.receiver) : scan.(c) }
       end
       scan.(part)
     end

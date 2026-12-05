@@ -115,8 +115,9 @@ namespace IronRuby.Builtins {
             internal int LastId;
             internal int Alive = 1;
             internal int Activated;
+            // the thread giving the first Ractor's warning (its managed id), or 0
+            internal int Warner;
             // the thread holding the registry's lock is warning and activating (RubyRactor.Create)
-            internal bool Activating;
         }
 
         private static readonly object RegistryKey = new object();
@@ -448,23 +449,29 @@ namespace IronRuby.Builtins {
             var registry = GetRegistry(context);
             // only before the first Ractor, as MRI warns while ruby_single_main_ractor is set, which the
             // first Ractor.new clears for good (cancel_single_ractor_mode): not each time the others have ended
-            // One thread warns and activates, under the registry's lock: two threads making the first Ractors together warned
-            // twice, and with only the warning decided atomically the second started its Ractor while the first was still
-            // in Warning.warn, before _activated had routed a Ractor's require. Activated is set once both are done, so a
-            // Warning.warn that raises leaves the mode as it was, as MRI's does (it warns before it cancels). The lock is
-            // reentrant: a Warning.warn that makes a Ractor itself finds Activating set and goes on.
+            // The first Ractor warns, and has Ractor._activated route a Ractor's require, before it starts. Two threads
+            // making the first Ractors together warned twice, so one of them claims the warning; the other does not wait
+            // for it (a Warning.warn that joins a thread making a Ractor would wait for ever) but activates itself, under
+            // the registry's lock, so that no Ractor starts before _activated is done. Activated is set after both, so a
+            // Warning.warn that raises leaves the mode as it was, as MRI's does (it warns before it cancels), and the
+            // next Ractor warns again. A Warning.warn that makes a Ractor itself is warned again, as in MRI.
             if (Volatile.Read(ref registry.Activated) == 0) {
-                lock (registry) {
-                    if (registry.Activated == 0 && !registry.Activating) {
-                        registry.Activating = true;
-                        try {
-                            context.ReportCategoryWarning("experimental", "Ractor API is experimental and may change in future versions of Ruby.");
+                int me = Environment.CurrentManagedThreadId;
+                int warner = Interlocked.CompareExchange(ref registry.Warner, me, 0);
+                try {
+                    if (warner == 0 || warner == me) {
+                        context.ReportCategoryWarning("experimental", "Ractor API is experimental and may change in future versions of Ruby.");
+                    }
+                    lock (registry) {
+                        if (registry.Activated == 0) {
                             var activate = activateStorage.GetCallSite("_activated", RubyCallSignature.WithImplicitSelf(0));
                             activate.Target(activate, self);
                             Volatile.Write(ref registry.Activated, 1);
-                        } finally {
-                            registry.Activating = false;
                         }
+                    }
+                } finally {
+                    if (warner == 0) {
+                        Volatile.Write(ref registry.Warner, 0);
                     }
                 }
             }

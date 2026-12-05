@@ -1089,6 +1089,7 @@ namespace IronRuby.Tests {
                 Library_NestedDefinitionConflict1,
                 Ractor_ExperimentalWarningOnce1,
                 Ractor_ActivationCompletes1,
+                Ractor_ActivationReentrant1,
                 IO_BinwriteOwnWrite1,
                 Range_MinMaxBlockSuper1,
                 Range_MinMaxBlockSuper2,

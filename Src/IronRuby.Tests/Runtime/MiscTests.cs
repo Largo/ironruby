@@ -10955,7 +10955,9 @@ p $warnings
         /// IO.binwrite writes with IO's own write, as rb_io_s_binwrite does: not with a subclass's redefined write, nor File's.
         /// </summary>
         public void IO_BinwriteOwnWrite1() {
-            string path = System.IO.Path.GetTempFileName().Replace('\\', '/');
+            string file = System.IO.Path.GetTempFileName();
+            // a temporary directory can have an apostrophe in its name
+            string path = file.Replace('\\', '/').Replace("'", "\\'");
             try {
                 TestOutput(@"
 require 'ruby4'
@@ -10972,35 +10974,72 @@ p IO.binwrite('" + path + @"', 'abcd'), File.binwrite('" + path + @"', 'xy', 1),
 ""axyd""
 ");
             } finally {
-                System.IO.File.Delete(path);
+                System.IO.File.Delete(file);
             }
         }
 
         /// <summary>
-        /// A second thread's first Ractor waits for the first thread's warning and activation: it started while Warning.warn
-        /// was still running, before Ractor._activated had routed a Ractor's require. (There is no GVL to order them; CRuby,
-        /// whose second thread is still in single-Ractor mode during the first's warning, warns in both.)
+        /// A second thread's first Ractor, made while the first thread is still in Warning.warn: it is not warned again and
+        /// does not wait for the first thread (the handler here joins it, which would never end), and Ractor._activated has
+        /// routed require before it starts. CRuby 4.0, whose threads take turns, warns the second thread as well.
         /// </summary>
         public void Ractor_ActivationCompletes1() {
             TestOutput(@"
 require 'ruby4'
 $log = Queue.new
-$go = Queue.new
 def Warning.warn(message, category: nil, **)
   $log << :warn_in
-  $go << 1
-  sleep 0.3
+  Thread.new { r = Ractor.new { require 'set'; 2 }; $log << :second; $second = r.value }.join
   $log << :warn_out
 end
 Ractor.singleton_class.prepend(Module.new { def _activated = ($log << :activated; super) })
 Warning[:experimental] = true
-t = Thread.new { $go.pop; r = Ractor.new { 2 }; $log << :second; r.value }
-p Ractor.new { 1 }.value, t.value
+p Ractor.new { 1 }.value, $second
 p Array.new($log.size) { $log.pop }
+p Ractor.new { 3 }.value
 ", @"
 1
 2
-[:warn_in, :warn_out, :activated, :second]
+[:warn_in, :activated, :second, :warn_out]
+3
+");
+        }
+
+        /// <summary>
+        /// A Warning.warn that makes a Ractor itself, while the first Ractor's warning is being given: the nested call is
+        /// warned too and activates before its Ractor starts (a require in it is routed to the main Ractor), as in CRuby
+        /// 4.0, and when the handler then raises the mode stays set: the next Ractor is not warned again.
+        /// </summary>
+        public void Ractor_ActivationReentrant1() {
+            TestOutput(@"
+require 'ruby4'
+$n = 0
+$activated = 0
+Ractor.singleton_class.prepend(Module.new { def _activated = ($activated += 1; super) })
+def Warning.warn(message, category: nil, **)
+  $n += 1
+  puts ""warn #{$n} activated #{$activated}""
+  if $n == 1
+    r = Ractor.new { require 'set'; :nested }
+    puts ""nested #{r.value.inspect} activated #{$activated}""
+    raise 'boom'
+  end
+end
+Warning[:experimental] = true
+begin
+  Ractor.new { :a }
+rescue => e
+  puts ""raised #{e.message}""
+end
+p Ractor.new { :b }.value
+p [$n, $activated]
+", @"
+warn 1 activated 0
+warn 2 activated 0
+nested :nested activated 1
+raised boom
+:b
+[2, 1]
 ");
         }
 
