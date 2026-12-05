@@ -1618,5 +1618,64 @@ false
 Encoding::CompatibilityError
 ");
         }
+
+        /// <summary>
+        /// #end_with? with one String suffix takes no scope, and an ASCII suffix on a UTF-8 or single byte receiver is compared
+        /// where the two strings are (MutableString.EndsWithAscii); in the encodings where an ASCII byte can be the second
+        /// byte of a character, and for a suffix that is not ASCII, the suffix still has to start on a character boundary.
+        /// </summary>
+        public void String_EndWithString1() {
+            TestOutput(@"
+class ES < String; end
+def ew(s, x) = s.end_with?(x)
+u = ""café 日本-end""
+p ew('hello', 'llo'), ew('hello', 'o'), ew('hello', ''), ew('hello', 'hello'), ew('hello', 'xhello'), ew('hello', 'ell')
+p ew(u, '-end'), ew(u, 'd'), ew(u, ""本-end""), ew(u, 'end '), ew(u.b, '-end'), ew(u, '-end'.b)
+p ew(ES.new('abc'), ES.new('bc')), ew(+'', ''), ew(+'', 'a')
+# a suffix has to start on a character boundary
+p ew(""é"", ""\xA9"".b) rescue p $!.class
+p ew(""é"", ""\xA9"".dup.force_encoding('UTF-8')), ew(""a\xE9b"".dup.force_encoding('UTF-8'), 'b')
+p ew(""Abc\x83\x41"".dup.force_encoding('Shift_JIS'), 'A'), ew(""\xA4\xA2a"".dup.force_encoding('EUC-JP'), 'a')
+p ew(""ab\xFF"".b, ""\xFF"".b), ew(""ab\xFFc"".b, 'c'), ew('abc'.dup.force_encoding('US-ASCII'), 'bc')
+p ew('abc'.encode('UTF-16LE'), 'c'.encode('UTF-16LE'))
+p((begin; ew('abc'.encode('UTF-16LE'), 'c'); rescue => e; e.class; end))
+p 'hello'.end_with?('x', 'lo'), 'hello'.end_with?, ew(u, u.dup)
+x = +'abc'; x << ""é""; x.size
+p ew(x, 'c'), ew(x, ""cé""), x.encoding, x.size
+", @"
+true
+true
+true
+true
+false
+false
+true
+true
+true
+false
+true
+true
+true
+true
+false
+Encoding::CompatibilityError
+false
+true
+false
+true
+true
+true
+true
+true
+Encoding::CompatibilityError
+true
+false
+true
+false
+true
+#<Encoding:UTF-8>
+4
+");
+        }
     }
 }

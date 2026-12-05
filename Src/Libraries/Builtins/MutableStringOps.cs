@@ -5099,7 +5099,30 @@ namespace IronRuby.Builtins {
             return false;
         }
 
+        // The usual call, one String suffix, without the scope and the array of suffixes: see
+        // StartsWithString. The overload above does not use its scope, but a light frame calling it
+        // made one for it all the same (134 ns against CRuby's 47: Util/bench/strsearch2-shapes.rb
+        // ew_a). A #to_str object or several suffixes still go above.
+        [RubyMethod("end_with?")]
+        public static bool EndsWithString(MutableString/*!*/ self, [NotNull]MutableString/*!*/ suffix) {
+            self.RequireCompatibleEncoding(suffix);
+            return EndsWith(self, suffix);
+        }
+
         private static bool EndsWith(MutableString/*!*/ self, MutableString/*!*/ subString) {
+            // An ASCII suffix is compared where both strings are: counting the receiver's bytes and
+            // reading them one by one switches a non-ASCII receiver held as characters to bytes. Only
+            // in UTF-8 and the single byte encodings is an ASCII byte never part of another
+            // character (in Shift_JIS "\x83A" does not end with "A"), which is what the test of
+            // the boundary below comes to for such a suffix.
+            if (FastSearchEnabled && subString.IsAscii()) {
+                RubyEncoding encoding = self.Encoding;
+                if (encoding == RubyEncoding.UTF8 || encoding.CodePage == RubyEncoding.CodePageBinary ||
+                    encoding.CodePage == RubyEncoding.CodePageAscii) {
+                    return self.EndsWithAscii(subString);
+                }
+            }
+
             int suffix = subString.GetByteCount();
             if (self.GetByteCount() < suffix) {
                 return false;
