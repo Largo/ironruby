@@ -892,11 +892,21 @@ t <<~R
 R
 kase(:subclass, kinds: %i[each each_index]) { |m| [m.(IimArray.new([1, 2, 3])), m.([1, 2])] }
 kase(:not_an_integer, kinds: %i[times upto downto]) { |m| [m.(2.0)] }
-kase(:bignum_bound, kinds: %i[upto downto]) do |m|
-  # a receiver of 2**64 + 2 makes a bound past an Int32: the generic call takes it (only the first steps are run)
-  [m.(2)]
-end
 kase(:not_an_array, kinds: %i[each each_index]) { |m| [m.({ a: 1 })] }
+
+t <<~R
+  def NAME(r)
+    PRE
+    s = 0
+    ITER(i)
+      s += 1
+      break [s, i] if s == 3
+    end
+  end
+R
+# a bound past an Int32 (2**31 + 1), past an Int64 (2**63 + 1, 2**64 + 1) - upto's upper one, downto's start - or a
+# huge count: the generic call takes it, and the break ends it after three steps; then one that fits
+kase(:bignum_bound, kinds: %i[times upto downto]) { |m| [m.(2**31 + 2), m.(2**63 + 2), m.(2**64 + 2), m.(5)] }
 
 # ---------------------------------------------------------------- nesting
 
