@@ -69,6 +69,34 @@ two: the generic body both back ends already run.
   generic body's entry (`TracePoint.OnMethodCall` reads the interpreted frame's `ResumeState`). Rows: `Util/resume-matrix.rb`
   section 9.
 
+- **Calls on other receivers and constructions anywhere** (`JitCompiler.Calls.cs`, `Util/direct-call-matrix.rb`): `o.m(a)`, o a
+  local or an instance variable, binds m's typed body on the class the profile saw o hold (`JitStub.BindCallee`), behind a check of
+  o's exact class; public methods only, no refinements where the caller was written. Where a call that may run Ruby code may be
+  (it ends a statement of a body that resumes, is the value of `x = ...` or `@x = ...` there, or is the body's value), a miss is
+  not a deopt: the call is made through a site with an explicit receiver, as the generic body makes it (`JitSelfCallSite`,
+  `InvokeLight0..3`), and the body goes on under the stale-caller rule - the next statement checks the world. A value the body's
+  local cannot hold (a Float where it holds an Integer) is handed to the resume at the next statement as that local's value, a
+  block's local too (`JitCallScope.Keep`, `JitKeptSlot`). The typed body never makes a scope the generic frame would have to agree
+  with: where the light call asks for the caller's scope and the callee is not a Ruby method (eval, instance_eval, binding,
+  local_variables, block_given?, an alias or send of one), the body deopts at the start of the statement, which the generic body
+  runs again with its own scope - the one the callee then reads, writes and keeps, block scopes included - and the call is not
+  bound when the method is compiled again (`JitSelfCallSite.ScopeRequired`, `AskedForScope`). That needs a statement whose
+  receiver and arguments are only read (locals, instance variables, self, literals, arithmetic on them); a call with any other
+  argument deopts on a miss before its arguments, as in an expression. A Ruby method that asks (protected, missing, or any once a
+  library method of the name has asked: the light rule that asks has no test) reads no more than its caller's self and is called
+  with a scope nothing keeps (`InvokeFull`), as is a scope reader whose call is the value of a body that does not resume.
+  (An earlier version copied a made scope's locals back into the resumed frame: a Binding or Proc taken in it went stale, block
+  locals were missing, eval's writes were lost with a value the local could not hold. `Util/direct-call-matrix.rb` section 15.)
+  The same site calls a public Ruby method that has no typed body to bind (declined, not compiled after the
+  caller has waited for it, the caller itself on another object) and a receiver the profile has no sample of (Richards'
+  `task = find_task(...)`), so such a caller is typed rather than declined. In the
+  middle of an expression (`o.m(x) + 1`) a miss deopts at the statement; a parameter the profile has seen hold two classes is
+  not bound there, and one that keeps missing has the method profiled again (`JitCode.ReceiverGuardOnArgument`). `C.new(a)` is
+  taken in any statement as a call that may run Ruby code, and so is `@x = m(...)` and `return m(...)`: the store after the call
+  is made without a deopt (`JitRuntime.SetIVarAfterCall`). Neither is taken in the middle of an expression (`C.new(x).y`,
+  `o.m(x) + 1` where m may run Ruby code): there is no resume point inside a statement. `IR_JIT_RECEIVER_CALLS=0` and
+  `IR_JIT_NEW_ANYWHERE=0` turn them off; `IR_JIT_RECEIVER_SITES=0` keeps the deopt on every miss and no site.
+
 Measured (Towers, per disk move, thread counters, `Util/perf/awfy-instr.rb`, against master at 2371c46e): 2,669
 instructions and 39.0 near calls on master, 1,082 and 16.4 with the switch on, the chain `push_disk`/`pop_disk_from`/`move_top_disk`/`move_disks` specialized. `Util/resume-matrix.rb`
 is the differential matrix; IronRuby.Tests `Resume_*` (the jump) and `ResumeInterp_*` (both halves).

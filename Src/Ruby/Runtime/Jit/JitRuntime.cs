@@ -97,7 +97,7 @@ namespace IronRuby.Runtime.Jit {
                 Console.Error.WriteLine("[jit] specialized={0} rejected={1} screen-rejected={2} deopts={3} invalidations={4} retired={5} retried={6} direct-calls={8} resume-bodies={9} fallbacks={10} compile={7:F1}ms{11}",
                     Specialized, Rejected, ScreenRejected, Deopts, Invalidations, DeoptRetired, DeoptRetried,
                     CompileTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, DirectCallBodies, ResumeBodies, FallbackCount,
-                    JitResumeInterp.Enabled ? " resumed=" + JitResumeInterp.Resumes : "");
+                    (JitResumeInterp.Enabled ? " resumed=" + JitResumeInterp.Resumes : "") + " site-calls=" + JitSelfCallSite.ReceiverCalls + " with-scope=" + JitSelfCallSite.FullCalls);
                 PrintScreenReasons();
             };
         }
@@ -1127,6 +1127,30 @@ namespace IronRuby.Runtime.Jit {
         }
 
         /// <summary>
+        /// `@x = m(...)' after a call that may have run Ruby code (JitCompiler.EmitAssignment): SetIVar, but a frozen self raises
+        /// FrozenError here, as the generic store does, instead of deopting, which would make the call again. Not inlined: its
+        /// frame is above the typed body's while it raises (JitFrames).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static object SetIVarAfterCall(RubyContext/*!*/ context, object self, object value, InstanceVariableSite/*!*/ site) {
+            if (RubyOps.AsRubyObject(self) is RubyObject obj && RubyOps.TryWriteCached(obj._instanceData, value, site)) {
+                return value;
+            }
+            var robj = self as RubyObject;
+            if (robj != null) {
+                var data = robj._instanceData ?? RubyOps.GetInstanceData(ref robj._instanceData);
+                if (!data._frozen && data.TrySetCached(site.Cache, value, robj)) {
+                    return value;
+                }
+            } else if (RubyOps.TrySetRubyObjectInstanceVariable(self, value, site)) {
+                return value;
+            }
+            RequireIsolationCheckFree(context, self, site);
+            context.SetInstanceVariable(self, value, site);
+            return value;
+        }
+
+        /// <summary>
         /// The opening run of instance variable writes of a specialized method (JitCompiler.
         /// EmitInitialIVars): the shape a fresh object has after all of them.
         /// </summary>
@@ -1635,6 +1659,16 @@ namespace IronRuby.Runtime.Jit {
         public static void GuardClass(RubyContext/*!*/ context, object value, RubyClass/*!*/ cls) {
             IRubyObject obj = value as IRubyObject;
             if (obj == null || !ReferenceEquals(obj.ImmediateClass, cls)) { ThrowDeopt<int>(); }
+        }
+
+        /// <summary>
+        /// IsOfClass with the class as an object (JitCompiler.EmitReceiverSiteCall): a constant of a body made part of its entry
+        /// is read from the closure's array, and one typed RubyClass would be cast there on every call.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IsOfClassObject(object value, object cls) {
+            IRubyObject obj = value as IRubyObject;
+            return obj != null && ReferenceEquals(obj.ImmediateClass, cls);
         }
 
         /// <summary>Which of two classes an inlined call's receiver is of (JitCompiler.TryInlineCall).</summary>

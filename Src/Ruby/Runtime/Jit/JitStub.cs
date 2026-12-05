@@ -688,7 +688,13 @@ namespace IronRuby.Runtime.Jit {
             // close the window; the next deopt opens another
             spec.Countdown = 0;
             if (deopt <= 0) { return; }
-            if (generic <= 0 || 4 * deopts * deopt <= 5 * (entries - deopts) * generic) {
+            // A call on a parameter bound behind a check of its class, in the middle of an expression, that has missed a window's
+            // deopts: profiled again at once, whatever the rule below would say. The rule weighs a deopt against the whole generic
+            // call, as if the typed body cost nothing; against what the bound call saves, a deopt of some 2 us lost from about
+            // 1 call in 60 on (a caller of a body with a loop: 2,100 instructions a call against the generic body's 1,300 at 1 in 20).
+            // The profile then has the other class, and the call is not bound (JitCompiler.TryReceiverCall).
+            bool reprofile = spec.Code != null && spec.Code.ReceiverGuardOnArgument && _reprofiles < MaxReprofiles;
+            if (!reprofile && (generic <= 0 || 4 * deopts * deopt <= 5 * (entries - deopts) * generic)) {
                 if (generic > 0 && JitRuntime.Verbose) {
                     Console.Error.WriteLine("[jit] kept {0}/{1} arity {2}: {3} deopts in {4} calls ({5})",
                         _declaringModule.Name ?? "main", _ast.Name, _arity, spec.WindowDeopts, entries, Costs(deopt, generic));
@@ -747,6 +753,19 @@ namespace IronRuby.Runtime.Jit {
             }
             CallersLeave(spec);
             if (final) { NotifyOwner(); }
+        }
+
+        /// <summary>
+        /// A call through a site in the typed body asked for its caller's scope (JitSelfCallSite.ScopeRequired), or returned a
+        /// value its local could not hold (JitResumeInterp.ResumeTyped): profiled again, with the callers that call the body
+        /// directly, and compiled again without binding that call, or with the local an object.
+        /// </summary>
+        internal void Reprofile(Specialization/*!*/ spec, string/*!*/ why) {
+            if (JitRuntime.Verbose) {
+                Console.Error.WriteLine("[jit] profiling {0}/{1} arity {2} again: {3}", _declaringModule.Name ?? "main", _ast.Name, _arity, why);
+            }
+            VersionChanged(spec);
+            CallersLeave(spec);
         }
 
         /// <summary>
@@ -990,7 +1009,8 @@ namespace IronRuby.Runtime.Jit {
             long start = Stopwatch.GetTimestamp();
             var hints = Hints();
             var code = Named(JitCompiler.TryCompile(_ast, _context, types, _keywords, refinements, -1, _declaringScope, hints,
-                Callees(refinements, version, constantVersion), epoch), epoch, version, constantVersion);
+                Callees(refinements, version, constantVersion), epoch, ReceiverCallees(refinements, version, constantVersion)),
+                epoch, version, constantVersion);
             if (code != null && code.AssumesNoBlock && _calledWithBlock) {
                 // the entry would send each call that has a block to the generic body, past its guards
                 _declineReason = "called with a block";
@@ -1036,7 +1056,7 @@ namespace IronRuby.Runtime.Jit {
             // that those calls are made from code the runtime compiles as it compiles them.
             MSA.Expression callee;
             Delegate typed = null;
-            if (code.EmittedSelfCall || (code.DirectCalls && JitMethodEmitter.For(_context) != null)) {
+            if (code.EmittedSelfCall || ((code.DirectCalls || code.ReceiverCalls) && JitMethodEmitter.For(_context) != null)) {
                 typed = CompileTyped(code);
                 callee = Ast.Constant(typed, typed.GetType());
             } else {
@@ -1116,6 +1136,53 @@ namespace IronRuby.Runtime.Jit {
             };
         }
 
+        /// <summary>
+        /// What the compiler asks for the typed body of a method this one calls on another object, whose class the profile saw
+        /// (JitCompiler.TryReceiverCall): the name resolved on that class as a call with an explicit receiver resolves it, a
+        /// public method only. Null where the body calls none: the switch is off, or refinements are active where the method
+        /// was written (the call would have to resolve under them).
+        /// </summary>
+        private Func<RubyClass, string, int, JitCallee> ReceiverCallees(RefinementActivation/*!*/ refinements, int version, int constantVersion) {
+            if (!_directCalls || !refinements.IsEmpty || !_receiverCallHints) { return null; }
+            // the compiler asks again in each of its rounds
+            var found = new Dictionary<KeyValuePair<RubyClass, string>, JitCallee>();
+            return (cls, name, argc) => {
+                var key = new KeyValuePair<RubyClass, string>(cls, name + "/" + argc);
+                JitCallee callee;
+                if (!found.TryGetValue(key, out callee)) {
+                    found[key] = callee = FindReceiverCallee(cls, name, argc, version, constantVersion);
+                }
+                return callee;
+            };
+        }
+
+        /// <summary>
+        /// The typed body to bind, null where the call is not one the typed body makes (not a public Ruby method; a callee not
+        /// compiled yet that the caller waits for, MaxInlineWaits), or JitCallee.Unbound: a public Ruby method with no typed
+        /// body - declined, not compiled after the caller has waited for it, the caller itself on another object (a tree's
+        /// `@left.count', which would wait for itself) - that the caller calls through a site where it may (JitCompiler.Calls.cs).
+        /// </summary>
+        private JitCallee FindReceiverCallee(RubyClass/*!*/ cls, string/*!*/ name, int argc, int version, int constantVersion) {
+            if (cls.Context != _context) { return null; }
+            var resolved = cls.ResolveMethod(name, VisibilityContext.AllVisible);
+            if (!resolved.Found || resolved.Visibility != RubyMethodVisibility.Public) { return null; }
+            var info = resolved.Info as RubyMethodInfo;
+            if (info == null) { return null; }
+            var stub = info.GetDelegate().Target as JitStub;
+            bool retry = false;
+            var callee = (stub != null && stub != this && stub._context == _context) ? stub.BindCallee(cls, argc, version, constantVersion, out retry) : null;
+            if (callee == null && retry && _inlineWaits < MaxInlineWaits) {
+                _calleeNotReady = true;
+            } else if (callee == null) {
+                callee = JitCallee.Unbound;
+            }
+            if (JitRuntime.Verbose) {
+                Console.Error.WriteLine("[jit]   {0} -> {1}#{2}/{3}: {4}", _ast.Name, cls.Name, name, argc,
+                    (callee == null) ? "no typed body yet" : (callee == JitCallee.Unbound) ? "no typed body, a site" : "bound");
+            }
+            return callee;
+        }
+
         private JitCallee FindCallee(RubyClass/*!*/ cls, RefinementActivation/*!*/ refinements, string/*!*/ name, int argc, int version,
             int constantVersion) {
             var resolved = cls.ResolveMethod(name, VisibilityContext.AllVisible, refinements);
@@ -1176,7 +1243,8 @@ namespace IronRuby.Runtime.Jit {
             // construction runs an initialize, which may redefine what the caller has bound. A body with
             // fallbacks (-X:JITResume) takes the block and makes its frame, which its entry is for.
             // (A body that resumes in the interpreter makes its stores in place and resumes its own deopts.)
-            if ((code.WritesElements && !code.InterpResumes) || code.Construction || code.Resume != null) { return null; }
+            // (A construction is a call that may run Ruby code, which the caller checks the world after: JitCode.RunsRuby.)
+            if ((code.WritesElements && !code.InterpResumes) || code.Construction && !code.RunsRuby || code.Resume != null) { return null; }
             // The body's own inlined and direct calls were resolved from the class its entry pins.
             if (spec.PinnedClass != null && spec.PinnedClass != receiverClass) { return null; }
 
@@ -2198,7 +2266,7 @@ namespace IronRuby.Runtime.Jit {
                 // (no module: IsCandidate, which only asks whether the body may ever be wrapped)
                 (isLeafCallee != null) ? isLeafCallee : (declaringModule != null)
                     ? (name, onSelf) => IsLeafMethod(declaringModule, name, onSelf) ||
-                        (onSelf && context.RubyOptions.JitCalls && IsCallableMethod(declaringModule, name, 0))
+                        (context.RubyOptions.JitCalls && (onSelf ? IsCallableMethod(declaringModule, name, 0) : IsCallableMethodOfSomeClass(context, name, 0)))
                     : (Func<string, bool, bool>)((name, onSelf) => true), out rejectedBy, out otherUses, constantTruth)) {
                 return false;
             }
@@ -2334,6 +2402,46 @@ namespace IronRuby.Runtime.Jit {
             }
             return false;
         }
+
+        /// <summary>
+        /// -X:JITCalls: a call of <paramref name="name"/> on another object is one the typed body may bind (JitCompiler.TryReceiverCall):
+        /// some class that is a constant of Object (as IsLeafMethodOfSomeClass, and for the same reason) defines a public Ruby method
+        /// of the name that the screen would take, its own calls looked at as IsCallableMethod looks at them. Only a hint: the
+        /// compiler binds the call on the class the profile saw, or the caller is declined.
+        /// </summary>
+        internal static bool IsCallableMethodOfSomeClass(RubyContext/*!*/ context, string/*!*/ name, int depth) {
+            if (!_receiverCallHints) { return false; }
+            var candidates = new List<RubyMethodInfo>();
+            using (context.ClassHierarchyLocker()) {
+                foreach (var cls in ClassesDefining(context, name, false)) {
+                    RubyMemberInfo method;
+                    if (cls.TryGetDefinedMethod(name, out method) && method is RubyMethodInfo info && method.Visibility == RubyMethodVisibility.Public) {
+                        candidates.Add(info);
+                    }
+                }
+            }
+            foreach (var info in candidates) {
+                try {
+                    var ast = info.GetSyntaxTree();
+                    if (!IsCallableParameterList(ast)) { continue; }
+                    RubyModule owner = info.DeclaringModule;
+                    string rejectedBy;
+                    HashSet<string> otherUses;
+                    if (depth >= 3) { return true; }
+                    if (JitScreen.CanEverCompile(ast, null, (n, onSelf) => IsLeafMethod(owner, n, onSelf) ||
+                        (onSelf ? IsCallableMethod(owner, n, 2) : IsCallableMethodOfSomeClass(context, n, depth + 1)),
+                        out rejectedBy, out otherUses)) {
+                        return true;
+                    }
+                } catch (Exception) {
+                    // as IsCallableMethod: only a hint
+                }
+            }
+            return false;
+        }
+
+        // IR_JIT_RECEIVER_CALLS=0: the screen takes a call on another object only of a leaf, as before (TryReceiverCall)
+        private static readonly bool _receiverCallHints = Environment.GetEnvironmentVariable("IR_JIT_RECEIVER_CALLS") != "0";
 
         /// <summary>
         /// The classes that define a Ruby method of the name themselves (not singleton classes): with IR_JIT_NESTED

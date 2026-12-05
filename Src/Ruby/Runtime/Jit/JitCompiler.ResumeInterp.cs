@@ -190,6 +190,12 @@ namespace IronRuby.Runtime.Jit {
                 Parameters = parameters, Iter = iterInfos,
             };
             _interpInfo = info;
+            if (_siteObjects != null) {
+                foreach (var site in _siteObjects) { site.Info = info; }
+            }
+            if (_keptSlots != null) {
+                foreach (var kept in _keptSlots) { kept.Key.Index = variables.IndexOf(kept.Value); }
+            }
             if (JitRuntime.Verbose || JitResumeInterp.Verbose) {
                 Console.Error.WriteLine("[jit] {0}: resumes in the interpreter at {1} statements, locals {2}", ast.Name, _interpPoints.Count,
                     String.Join(",", names));
@@ -488,6 +494,10 @@ namespace IronRuby.Runtime.Jit {
                             if (assign != null && assign.Operation == null && assign.Left is LocalVariable && assign.Right is MethodCall) {
                                 _statementEnds.Add(assign.Right);
                             }
+                            // `@x = m(...)': the store after the call does not deopt (JitRuntime.SetIVarAfterCall)
+                            if (assign != null && assign.Operation == null && assign.Left is InstanceVariable && assign.Right is MethodCall) {
+                                _statementEnds.Add(assign.Right);
+                            }
                         }
                     }
                 }
@@ -501,6 +511,9 @@ namespace IronRuby.Runtime.Jit {
         // The scope a call through a site made of the typed locals (JitSelfCallSite.Invoke), for the resume at the next
         // statement; null until one has. A variable of the function's scope; null if the body makes no such call.
         private MSA.ParameterExpression _madeScope;
+        // a call is made that sets it (an unset one is replaced with null when the body is done); one through a site with an
+        // explicit receiver, after which the world checks test it (CallReturnCheck, UnusedMadeScope)
+        private bool _madeScopeSet, _receiverSiteScope;
 
         // `x = m(...)': x, for the call m; null for a call whose value is no local's
         private string AssignedLocal(MethodCall/*!*/ node) {
@@ -561,24 +574,10 @@ namespace IronRuby.Runtime.Jit {
             if (code.InterpResumes && callee.Spec != null) {
                 invoke = Ast.Block(invoke.Type, JitStub.CountEntry(callee.Spec), invoke);
             }
-            // the typed locals, for the scope a call that asks for it is made with (JitSelfCallSite.MakeScope)
-            var slotNames = (_interpTable != null) ? _interpTable.SlotNames : null;
-            var liveNames = new List<string>();
-            var liveValues = new List<MSA.Expression>();
-            for (int v = 0; v < _vars.Count; v++) {
-                foreach (var entry in _vars[v]) {
-                    liveNames.Add(entry.Key);
-                    liveValues.Add(Coerce(entry.Value, _types[v][entry.Key], JT.Obj));
-                }
-            }
-            if (slotNames == null) { slotNames = liveNames.ToArray(); }
-            var liveSlots = new int[liveNames.Count];
-            for (int i = 0; i < liveSlots.Length; i++) { liveSlots[i] = Array.IndexOf(slotNames, liveNames[i]); }
-            string assigned = AssignedLocal(node);
-            var site = new JitSelfCallSite(_context, node.MethodName, argc,
-                new MethodFrameShape(slotNames, _ast.Parameters.Mandatory.Length << 2, _ast.Name), _constantScope.GetMethodDefinitionOwner(),
-                liveSlots, (assigned != null) ? Array.IndexOf(slotNames, assigned) : -1);
+            MSA.Expression[] liveValues;
+            var site = NewCallSite(node, argc, false, out liveValues);
             if (_madeScope == null) { _madeScope = Ast.Variable(typeof(JitCallScope), "#madeScope"); }
+            _madeScopeSet = true;
             MSA.Expression generic = Ast.Block(
                 Ast.Assign(_madeScope, Ast.New(typeof(JitCallScope))),
                 HelperCall(node, typeof(JitSelfCallSite).GetMethod("Invoke"), Ast.Constant(site), Ast.Constant(_constantScope, typeof(RubyScope)), _self,
@@ -589,6 +588,42 @@ namespace IronRuby.Runtime.Jit {
             }
             body.Add(Ast.Condition(WorldMoved(), generic, invoke));
             return Ast.Block(invoke.Type, temps, body);
+        }
+
+        /// <summary>
+        /// The site of the call <paramref name="node"/> as the generic body makes it (JitSelfCallSite), and the typed locals boxed
+        /// (<paramref name="liveValues"/>), for the scope a call that asks for it is made with (JitSelfCallSite.MakeScope).
+        /// </summary>
+        private JitSelfCallSite/*!*/ NewCallSite(MethodCall/*!*/ node, int argc, bool explicitReceiver, out MSA.Expression[]/*!*/ liveValues) {
+            var slotNames = (_interpTable != null) ? _interpTable.SlotNames : null;
+            var liveNames = new List<string>();
+            for (int v = 0; v < _vars.Count; v++) {
+                foreach (var entry in _vars[v]) { liveNames.Add(entry.Key); }
+            }
+            if (slotNames == null) { slotNames = liveNames.ToArray(); }
+            var liveSlots = new int[liveNames.Count];
+            for (int i = 0; i < liveSlots.Length; i++) { liveSlots[i] = Array.IndexOf(slotNames, liveNames[i]); }
+            string assigned = AssignedLocal(node);
+            liveValues = LiveValues();
+            var site = new JitSelfCallSite(_context, node, node.MethodName, argc,
+                new MethodFrameShape(slotNames, _ast.Parameters.Mandatory.Length << 2, _ast.Name), _constantScope.GetMethodDefinitionOwner(),
+                liveSlots, (assigned != null) ? Array.IndexOf(slotNames, assigned) : -1, explicitReceiver ? _constantScope : null);
+            if (explicitReceiver) { (_siteObjects ?? (_siteObjects = new List<JitSelfCallSite>())).Add(site); }
+            return site;
+        }
+
+        // the sites with an explicit receiver the body calls through, which are told its resume info (JitSelfCallSite.ScopeRequired)
+        private List<JitSelfCallSite> _siteObjects;
+        // the locals a value they could not hold is kept for (KeepInLocal), each with the slot WrapInterpResume finds it at
+        private List<KeyValuePair<JitKeptSlot, MSA.ParameterExpression>> _keptSlots;
+
+        // the typed locals in scope, boxed, in the order NewCallSite gives the site their slots
+        private MSA.Expression[]/*!*/ LiveValues() {
+            var values = new List<MSA.Expression>();
+            for (int v = 0; v < _vars.Count; v++) {
+                foreach (var entry in _vars[v]) { values.Add(Coerce(entry.Value, _types[v][entry.Key], JT.Obj)); }
+            }
+            return values.ToArray();
         }
 
         /// <summary>
@@ -612,7 +647,13 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         /// (Not a deopt the body's callers see, nor one after an effect: it is at a resume point, always taken as a jump.)
         private MSA.Expression/*!*/ CallReturnCheck() {
-            return Ast.IfThen(WorldMoved(), Ast.Call(JitRuntime.M("CallReturnDeopt")));
+            MSA.Expression moved = WorldMoved();
+            // a call through a site with an explicit receiver (JitCompiler.Calls.cs) whose value the body's local could not
+            // hold (JitCallScope.Keep): the rest is resumed with it
+            if (_madeScope != null && _receiverCallees != null) {
+                moved = Ast.OrElse(Ast.Call(typeof(JitCallScope).GetMethod(nameof(JitCallScope.Made)), _madeScope), moved);
+            }
+            return Ast.IfThen(moved, Ast.Call(JitRuntime.M("CallReturnDeopt")));
         }
 
         // ---- calls of bodies that resume -----------------------------------------------------
@@ -644,6 +685,12 @@ namespace IronRuby.Runtime.Jit {
         private void ClassifyResultUse(RExpr/*!*/ node, bool used, bool returned) {
             if (!used) { _valueDropped.Add(node); }
             if (returned) { _valueReturned.Add(node); }
+            // `return m(...)' (or `return C.new(...)'), wherever the statement is: the call's value is the method's
+            var jump = node as ReturnStatement;
+            if (jump != null && jump.Arguments != null && jump.Arguments.Expressions.Length == 1 && jump.Arguments.Expressions[0] is MethodCall) {
+                _valueReturned.Add(jump.Arguments.Expressions[0]);
+                return;
+            }
             // the value of a block an iterator runs is dropped (JitCompiler.Iter.cs)
             var iterator = InlineIteratorOf(node);
             if (iterator != null) { ClassifyResultUses(((BlockDefinition)iterator.Block).Body, false, false); }
@@ -700,6 +747,29 @@ namespace IronRuby.Runtime.Jit {
         private bool TakesResumeResult(MethodCall/*!*/ node) {
             if (_valueDropped == null) { ClassifyResultUses(); }
             return _valueDropped.Contains(node) || _valueReturned.Contains(node);
+        }
+
+        // The world checks' test of a made scope (CallReturnCheck) where no call through a site with an explicit receiver may
+        // leave one: false; and the variable null where no call sets it at all.
+        private sealed class UnusedMadeScope : MSA.ExpressionVisitor {
+            private readonly MSA.ParameterExpression/*!*/ _variable;
+            private readonly bool _unset;
+
+            internal UnusedMadeScope(MSA.ParameterExpression/*!*/ variable, bool unset) {
+                _variable = variable;
+                _unset = unset;
+            }
+
+            protected override MSA.Expression/*!*/ VisitMethodCall(MSA.MethodCallExpression/*!*/ node) {
+                if (node.Method.DeclaringType == typeof(JitCallScope) && node.Method.Name == nameof(JitCallScope.Made) && node.Arguments[0] == _variable) {
+                    return Ast.Constant(false);
+                }
+                return base.VisitMethodCall(node);
+            }
+
+            protected override MSA.Expression/*!*/ VisitParameter(MSA.ParameterExpression/*!*/ node) {
+                return (_unset && node == _variable) ? (MSA.Expression)Ast.Constant(null, typeof(JitCallScope)) : node;
+            }
         }
 
         private sealed class ReplaceVariable : MSA.ExpressionVisitor {
