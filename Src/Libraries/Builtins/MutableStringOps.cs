@@ -6821,6 +6821,31 @@ namespace IronRuby.Builtins {
             RequireValidEncoding(from);
             RequireValidEncoding(to);
 
+            // One ASCII character for another, as s.tr("-", "_") is: a copy with the one replaced,
+            // which .NET does many characters at a time, instead of a map of the two sets and a
+            // lookup and two virtual calls per character (800 ns for a 63 character line against
+            // CRuby's 240: Util/bench/strsearch2-shapes.rb tr1_a). A set of one character is that
+            // character ("^" and "-" too), and an ASCII one maps nothing else in any encoding that
+            // reads ASCII as itself; the receiver is read as characters, as below.
+            if (FastSearchEnabled && !inplace && !squeeze && encoding == originalEncoding && originalEncoding.IsAsciiIdentity &&
+                from.GetCharCount() == 1 && to.GetCharCount() == 1 && from.IsAscii() && to.IsAscii()) {
+                int f = from.GetChar(0), t = to.GetChar(0);
+                src.PrepareForCharacterRead();
+                ReadOnlySpan<char> chars;
+                ReadOnlySpan<byte> bytes;
+                if (src.GetCharacterData(out chars, out bytes)) {
+                    anyCharacterMaps = chars.Contains((char)f);
+                    char[] replaced = new char[chars.Length];
+                    chars.Replace(replaced, (char)f, (char)t);
+                    return src.CreateDerived(replaced, replaced.Length);
+                } else {
+                    anyCharacterMaps = bytes.Contains((byte)f);
+                    byte[] replaced = new byte[bytes.Length];
+                    bytes.Replace(replaced, (byte)f, (byte)t);
+                    return src.CreateDerived(replaced, replaced.Length);
+                }
+            }
+
             MutableString dst;
             if (inplace) {
                 dst = src;

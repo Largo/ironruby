@@ -1743,5 +1743,78 @@ ArgumentError: wrong number of arguments (given 0, expected 1+)
 3
 ");
         }
+
+        /// <summary>
+        /// #tr of one ASCII character for another copies the receiver with the one replaced, without a map of the two sets:
+        /// a lone ^ or - is the character itself, the answer is a plain String in the receiver's encoding, a second byte of a
+        /// Shift_JIS character is not replaced, and a broken receiver raises.
+        /// </summary>
+        public void String_TrOneCharacter1() {
+            TestOutput(@"
+class TS < String; end
+def tr1(s, a, b) = s.tr(a, b)
+u = ""café-日本-a^b \u{1F600}-""
+p tr1('a-b-c', '-', '_'), tr1('abc', 'x', 'y'), tr1(+'', 'a', 'b'), tr1('a^b', '^', '-'), tr1('a-b', '-', '^'), tr1('a\\b', '\\', '/')
+r = tr1(u, '-', '_')
+p r.size, r.count('_'), r.count('-'), r.encoding, r.valid_encoding?, r.equal?(u), u.count('-')
+r = tr1(u.b, '-', '_'); p r.count('_'), r.encoding, r.bytesize
+s = TS.new('a-b'); r = tr1(s, '-', '_'); p r, r.class, s
+r = tr1(s, 'x', '_'); r << '!'; p r, r.class, s, r.equal?(s)
+p tr1('a-b', '-'.b, '_'), tr1('a-b', '-', '_'.b).encoding, tr1('a-b'.dup.force_encoding('US-ASCII'), '-', '_').encoding
+p tr1('a-b'.freeze, '-', '_').frozen?, tr1(""a\xE9-"".b, '-', '_')
+p tr1(""\x83\x5F_"".dup.force_encoding(""Shift_JIS""), ""_"", ""-"").bytes
+p tr1('a-b', '-', ""é"").bytes, tr1(""aéb"", ""é"", '-'), tr1('a--b', '-', ''), 'a--b'.tr_s('-', '_'), tr1('abc', 'a-b', '_')
+[[""a\xFF-"".dup.force_encoding('UTF-8'), '-', '_'], ['a-b'.encode('UTF-16LE'), '-', '_'], ['a-b', nil, '_'], ['a-b', '-', 1]].each do |x, a, b|
+  begin
+    p tr1(x, a, b)
+  rescue => e
+    puts ""#{e.class}: #{e.message}""
+  end
+end
+x = +'a-b'; p x.tr!('-', '_'), x, x.tr!('-', '_')
+", @"
+""a_b_c""
+""abc""
+""""
+""a-b""
+""a^b""
+""a/b""
+14
+3
+0
+#<Encoding:UTF-8>
+true
+false
+3
+3
+#<Encoding:BINARY (ASCII-8BIT)>
+22
+""a_b""
+String
+""a-b""
+""a-b!""
+String
+""a-b""
+false
+""a_b""
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+false
+""a\xE9_""
+[131, 95, 45]
+[97, 195, 169, 98]
+""a-b""
+""ab""
+""a_b""
+""__c""
+ArgumentError: invalid byte sequence in UTF-8
+Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+""a_b""
+""a_b""
+nil
+");
+        }
     }
 }
