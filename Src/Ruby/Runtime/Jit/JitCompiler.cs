@@ -4630,6 +4630,7 @@ namespace IronRuby.Runtime.Jit {
             _arity = (keywords != null || ast.Parameters.Unsplat != null) ? -1 : ast.Parameters.Mandatory.Length + ast.Parameters.Optional.Length;
             _tailConstruction = (keywords != null) ? null : JitCompiler.TailConstruction(ast);
             if (JitStub.BlockParameterOnlyPassed(ast)) { _passedBlock = ast.Parameters.Block; }
+            _mayResume = keywords == null && ast.Parameters.Optional.Length == 0 && ast.Parameters.Unsplat == null && ast.Parameters.Block == null;
         }
 
         // the method's block parameter, when it only passes it on (JitCompiler._passedBlock)
@@ -4914,11 +4915,26 @@ namespace IronRuby.Runtime.Jit {
 
         private bool WalkStatements(Statements statements) {
             if (statements == null) { return true; }
-            foreach (var s in statements) {
-                if (!Walk(s)) { return false; }
+            var outer = _iteratorStatement;
+            try {
+                foreach (var s in statements) {
+                    // the call an iterator may be (WalkInlineIterator): the statement, or the value of `x = call'
+                    var assign = s as SimpleAssignmentExpression;
+                    _iteratorStatement = (assign != null && assign.Operation == null && assign.Left is LocalVariable) ? assign.Right as MethodCall : s as MethodCall;
+                    if (!Walk(s)) { return false; }
+                }
+            } finally {
+                _iteratorStatement = outer;
             }
             return true;
         }
+
+        // the call of the statement being walked that an inline iterator may be (EmitInlineIterator takes no other)
+        private MethodCall _iteratorStatement;
+
+        // a body that may resume, which an inline iterator needs: TryCompile compiles none for optional parameters, a rest, a
+        // block parameter or keywords
+        private readonly bool _mayResume;
 
         /// <summary>
         /// Mirrors JitCompiler.EmitCondition, which takes an operand of any type: an object is tested
@@ -5457,6 +5473,9 @@ namespace IronRuby.Runtime.Jit {
         private bool WalkInlineIterator(MethodCall/*!*/ node) {
             JitIterKind kind;
             if (_inlineDepth != 0 || _loops != 0 || _blockMethod != null || !JitIterators.Enabled || !JitIterators.TryGetKind(node, out kind)) { return false; }
+            // only where the typed body can run it: a statement, or `x = call', of a body that resumes (an iterator in an
+            // expression, `[n.times { ... }]', or in a method with optional parameters was screened in, and declined each time)
+            if (!_mayResume || node != _iteratorStatement) { return false; }
             var block = (BlockDefinition)node.Block;
             if (block.Body == null || block.Body.Count == 0) { return false; }
             int depth = block.DefinedScope.Depth;
