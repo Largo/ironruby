@@ -459,7 +459,9 @@ namespace IronRuby.Builtins {
                 int me = Environment.CurrentManagedThreadId;
                 int warner = Interlocked.CompareExchange(ref registry.Warner, me, 0);
                 try {
-                    if (warner == 0 || warner == me) {
+                    // Activated is read again: another thread can have warned, activated and given the claim back since the
+                    // read above, and its warning was the one
+                    if ((warner == 0 || warner == me) && Volatile.Read(ref registry.Activated) == 0) {
                         context.ReportCategoryWarning("experimental", "Ractor API is experimental and may change in future versions of Ruby.");
                     }
                     lock (registry) {
