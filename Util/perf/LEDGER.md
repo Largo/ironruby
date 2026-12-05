@@ -2200,6 +2200,20 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/r17 arith (2026-12-05) - an arithmetic sequence of Integers takes `next` on a cursor
+  (gap 35)** - not gated. Integer#step, Range#step and Range#% make an
+  Enumerator::ArithmeticSequence, a generator of the prelude's over `__step_each__`, so its `next`
+  ran on a fiber (32-34x CRuby). An ArithmeticSequence and nothing more, whose #each is the
+  prelude's (registered with `__iter_cursor_method__`), with a Fixnum begin and step and an end
+  that is nil or a Fixnum, gets an `ArithmeticCursor` (`TryCreateCursor`'s generator branch, after
+  the index cursor): `__step_each__`'s Integer loop - up or down to the end, excluded or not, for
+  ever with no end or a step of 0 - and the sequence itself for StopIteration#result. Floats,
+  Bignums and Rationals keep the fiber. `ab.rb -r 6`, ns per `next` (a new sequence every 100),
+  CRuby / base / new: 311 / 13,177 / 304 (0.02). `Util/extiter-matrix.rb` (386 probes, 17 new: up,
+  down, excluded ends, Range#step and #%, keywords, endless, the result, Floats, past Fixnum, peek,
+  rewind, with_index, map, zip, loop, a singleton #each, threads, inspect) prints CRuby's output on
+  base, new and IR_FAST_NEXT=0; IronRuby.Tests `Enumerator_ExternalCursorArithmeticSequence1` (new).
+
 - **perf/r17 cycle (2026-12-05) - `Array#cycle` takes `next` on a cursor (gap 35)** - not gated.
   The prelude's Array#cycle (registered with `__iter_cursor_method__`) with no count, nil or a
   Fixnum gets a `CycleCursor`: the Array as it is on each pass, for ever or the count of passes,

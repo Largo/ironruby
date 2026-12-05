@@ -7665,6 +7665,8 @@ class Enumerator
       __arith_each__(&block)
       self
     end
+    # Enumerator#next walks a sequence of Integers with a cursor while this is the method (Enumerator.cs).
+    ::Enumerator.__iter_cursor_method__(self, :each)
 
     def __arith_each__(&block)
       ArithmeticSequence.__step_each__(@__begin__, @__end__, @__step__, @__exclude_end__, &block)

@@ -846,6 +846,7 @@ namespace IronRuby.Builtins {
             internal RubyMemberInfo CollectConcat;
             internal RubyMemberInfo EachWithObject;
             internal RubyMemberInfo ArrayCycle;
+            internal RubyMemberInfo ArithmeticSequenceEach;
         }
 
         private static readonly object _preludeMethodsKey = new object();
@@ -867,6 +868,8 @@ namespace IronRuby.Builtins {
                     methods.EachWithIndex = method.Info;
                 } else if (name == "each" && module.Name == "Enumerator::Lazy") {
                     methods.LazyEach = method.Info;
+                } else if (name == "each" && module.Name == "Enumerator::ArithmeticSequence") {
+                    methods.ArithmeticSequenceEach = method.Info;
                 } else if (name == "each") {
                     methods.StructEach = method.Info;
                 } else if (name == "each_slice") {
@@ -912,7 +915,7 @@ namespace IronRuby.Builtins {
 
             object generator;
             if (context.TryGetInstanceVariable(self, RubyUtils.GetCoreStateInstanceVariableName("@__generator__"), out generator) && generator != null) {
-                return TryCreateIndexCursor(context, self, generator);
+                return TryCreateIndexCursor(context, self, generator) ?? TryCreateArithmeticCursor(context, self);
             }
 
             if (!IsBuiltinMethod(context, self, "each", typeof(Enumerator), "EachFromCaller")) {
@@ -1153,6 +1156,56 @@ namespace IronRuby.Builtins {
                 return TryCreateCursor(context, enumerator);
             }
             return null;
+        }
+
+        // Enumerator::ArithmeticSequence (Integer#step, Range#step, Range#%) over Integers: the prelude's
+        // ArithmeticSequence.__step_each__ loop for Integers, which the sequence's generator runs - from the begin, by the step,
+        // while it has not passed the end (or for ever, with no end or a step of 0) - and the sequence itself for
+        // StopIteration#result, which #each answers.
+        private sealed class ArithmeticCursor : ExternalCursor {
+            private long _next;
+            private readonly long _end;
+            private readonly long _step;
+            private readonly bool _endless, _excludeEnd;
+
+            internal ArithmeticCursor(object sequence, long begin, long end, long step, bool endless, bool excludeEnd) : base(sequence) {
+                _next = begin;
+                _end = end;
+                _step = step;
+                _endless = endless || step == 0;
+                _excludeEnd = excludeEnd;
+            }
+
+            internal override bool MoveNext(out object value) {
+                long i = _next;
+                if (!_endless && (_step < 0 ? (_excludeEnd ? i <= _end : i < _end) : (_excludeEnd ? i >= _end : i > _end))) {
+                    value = null;
+                    return false;
+                }
+                value = (i >= Int32.MinValue && i <= Int32.MaxValue) ? ScriptingRuntimeHelpers.Int32ToObject((int)i) : (object)(BigInteger)i;
+                _next = i + _step;
+                return true;
+            }
+        }
+
+        // An ArithmeticSequence and nothing more, whose #each is the prelude's, of Fixnums (an end that is nil or a Fixnum).
+        private static ExternalCursor TryCreateArithmeticCursor(RubyContext/*!*/ context, Enumerator/*!*/ self) {
+            RubyMemberInfo each = GetPreludeMethods(context).ArithmeticSequenceEach;
+            if (!_fastNext || each == null || context.GetImmediateClassOf(self) != each.DeclaringModule ||
+                !IsPreludeMethod(context, self, "each", each)) {
+                return null;
+            }
+            object begin, end, step, excludeEnd;
+            if (!context.TryGetInstanceVariable(self, RubyUtils.GetCoreStateInstanceVariableName("@__begin__"), out begin) || !(begin is int) ||
+                !context.TryGetInstanceVariable(self, RubyUtils.GetCoreStateInstanceVariableName("@__step__"), out step) || !(step is int)) {
+                return null;
+            }
+            context.TryGetInstanceVariable(self, RubyUtils.GetCoreStateInstanceVariableName("@__end__"), out end);
+            if (end != null && !(end is int)) {
+                return null;
+            }
+            context.TryGetInstanceVariable(self, RubyUtils.GetCoreStateInstanceVariableName("@__exclude_end__"), out excludeEnd);
+            return new ArithmeticCursor(self, (int)begin, end == null ? 0 : (int)end, (int)step, end == null, Protocols.IsTrue(excludeEnd));
         }
 
         // Array#cycle (the prelude's, MRI's rb_ary_cycle): the Array as it is on each pass, for ever or for a count of passes,

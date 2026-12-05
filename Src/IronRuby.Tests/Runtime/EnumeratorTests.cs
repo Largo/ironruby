@@ -83,6 +83,37 @@ nil
 ");
         }
 
+        // An arithmetic sequence of Integers (Integer#step, Range#step, Range#%) takes #next on a cursor; a Float one keeps the fiber.
+        public void Enumerator_ExternalCursorArithmeticSequence1() {
+            TestOutput(@"
+require 'ruby4'
+def drain(e)
+  r = []
+  loop { r << e.next }
+  r
+end
+p drain(1.step(9, 3)), drain(10.step(1, -4)), drain((1...7).step(2)), drain((1..7) % 3)
+e = 1.step(nil, 5)
+p [e.next, e.next]
+s = 1.step(3)
+drain(s)
+p((s.next rescue $!.result).equal?(s))
+p drain(1.0.step(2.0, 0.5)), drain((2**31 - 2).step(2**31 + 1))
+t = 1.step(7, 3)
+p [t.peek, t.next, t.next_values, t.size]
+", @"
+[1, 4, 7]
+[10, 6, 2]
+[1, 3, 5]
+[1, 4, 7]
+[1, 6]
+true
+[1.0, 1.5, 2.0]
+[2147483646, 2147483647, 2147483648, 2147483649]
+[1, 1, [4], 3]
+");
+        }
+
         public void Enumerator_ExternalCursor1() {
             TestOutput(@"
 require 'ruby4'

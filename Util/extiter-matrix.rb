@@ -767,3 +767,22 @@ probe("cy_hash")          { e = { a: 1 }.cycle; [e.next, e.next] }
 probe("cy_range")         { e = (1..2).cycle; [e.next, e.next, e.next] }
 probe("cy_with_index")    { e = [:a, :b].cycle.with_index; [e.next, e.next, e.next] }
 probe("cy_thread")        { e = [1].cycle; e.next; Thread.new { begin; e.next; rescue => x; "#{x.class}: #{x.message}"; end }.value }
+
+# --- Enumerator::ArithmeticSequence (Integer#step, Range#step, Range#%) taken with #next -------------
+probe("as_int_up")        { [drain(1.step(9, 3)), drain(1.step(10, 3)), drain(3.step(1))] }
+probe("as_int_down")      { [drain(10.step(1, -4)), drain(10.step(1, -3)), drain(1.step(3, -1))] }
+probe("as_range")         { [drain((1..7).step(2)), drain((1...7).step(2)), drain((1...8).step(7)), drain((1..7) % 3)] }
+probe("as_keywords")      { [drain(1.step(by: 2, to: 5)), drain(1.step(to: 3))] }
+probe("as_endless")       { e = 1.step(nil, 5); f = (1..).step(3); [e.next, e.next, e.next, f.next, f.next] }
+probe("as_result")        { e = 1.step(3); r = stop_of(e).result; [r.equal?(e), r.class] }
+probe("as_float")         { [drain(1.0.step(2.0, 0.5)), drain(1.step(2, 0.5)), drain((1.0..2.0).step(0.5))] }
+probe("as_big")           { [drain((2**40).step(2**40 + 4, 2)), drain(1.step(2**40, 2**39)), drain((2**31 - 2).step(2**31 + 1))] }
+probe("as_peek")          { e = 1.step(7, 3); [e.peek, e.next, e.peek_values, e.next_values, e.size] }
+probe("as_rewind")        { e = 1.step(9, 2); e.next; e.next; e.rewind; e.next }
+probe("as_with_index")    { drain(1.step(10, 4).with_index) }
+probe("as_map")           { drain(1.step(5, 2).map) }
+probe("as_zip")           { [1, 2, 3].zip(10.step(30, 10)) }
+probe("as_loop")          { e = 0.step(4, 2); r = []; [loop { r << e.next }.equal?(e), r] }
+probe("as_each_redef")    { k = (1..3).step(1); def k.each; yield :own; self; end; e = k; [e.next] }
+probe("as_thread")        { e = 1.step(5); e.next; Thread.new { begin; e.next; rescue => x; "#{x.class}: #{x.message}"; end }.value }
+probe("as_inspect")       { e = 1.step(9, 2); e.next; [e.inspect, ((1..9) % 2).inspect] }

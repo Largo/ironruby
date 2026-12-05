@@ -75,6 +75,7 @@ t("produce", n(20_000))      { |n| s = 0; (n / 1000).times { e = Enumerator.prod
 # Enumerable#zip (an enumerator's) with an enumerator argument: takes it with #next, on to_enum(:each) of it
 t("zip_ext", n(20_000))      { |n| s = 0; (n / 100).times { HSH.each_key.zip(SMALL.cycle.take(100).each) { |a, b| s += a + b } }; s }
 t("cycle_next", n(20_000))   { |n| e = SMALL.cycle; s = 0; n.times { s += e.next }; s }
+t("step_next", n(20_000))    { |n| s = 0; (n / 100).times { e = 1.step(200, 2); 100.times { s += e.next } }; s }
 t("zip_enum", n(20_000))     { |n| s = 0; (n / 1000).times { LARGE.zip(LARGE.each) { |a, b| s += a + b } }; s }
 # a fiber-backed enumerator of one element, drained: its start and its end are the cost (per enumerator)
 t("gen_one", n(2_000))       { |n| s = 0; n.times { s += drain(Enumerator.new { |y| y << 1 }) }; s }
