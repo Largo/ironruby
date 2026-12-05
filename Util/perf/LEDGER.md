@@ -2200,6 +2200,26 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/dm17, first step (2026-12-05) - a block's keyword parameters bound by a dispatcher, not taken apart from a
+  splat** (gap 23's family; `BlockDispatcherKeywords`, `IR_BLOCK_KEYWORDS=0`) - not gated. Measured first
+  (`Util/bench/blockmeth-shapes.rb`, new, R2R against CRuby 4.0): define_method bodies with keywords were the worst of
+  the family, 5.0-6.8 times CRuby (`{ |x, k: 2| }` 216-257 ns against 38-40), where a def of the same signature is
+  1.7-2.8 times. Any brace block with keywords took the bridge's general lowering (`*?args?` taken apart on every call)
+  because a brace block auto-splats: `{ |x, k: 2| }` yielded to cost 147 ns against 73 for `{ |x| }`. Such a block with
+  up to three plain positionals is now lowered as a method's, onto a trailing `?kw?`, and a dispatcher of its own places
+  the keyword hash and auto-splats as MRI 3.2+ does.
+  - Time (R2R, alternating builds, `/tmp` probe as in the commit): define_method `{ |x, k: 2| }` without keywords
+    160 -> 120 ns, with them 177 -> 165; a yield to such a block 151 -> 105 / 186 -> 165. Instructions (callgrind,
+    `blockmeth-shapes.rb`): `bmkw` 4527 -> 4201 (0.93), `bmkwdef` 0.90, `bmkwreq` 0.93; `dmkw`, `yld`, `bmopt`,
+    `bmrest` 1.00. `ab.rb` timings of the same shapes overlapped under a load of 1-2 (spreads to 61%).
+  - Tried first in the same step and dropped: sharing the frozen empty keyword hash for blocks in LowerKeywords alone
+    changed nothing, since no brace block reached LowerKeywords (kept as part of this change).
+  - Left: with keywords passed, 165 ns against a def's 52 - the block call, its scope, and the keyword reads; the method
+    JIT does not take a define_method body with keywords (`IsJitMethodShape`), which `JitKeywords` could now recognize.
+  - Checks: new `Util/block-keywords-matrix.rb` (CRuby's output on, off, `-X:NoJIT -X:NoOSR`); kw-prologue,
+    keyword-light, keyword-rest-light, kwrest-call, kwsplat-forward, dmeth and block-given matrices CRuby's; new test
+    Block_KeywordDispatcher1, 251 related IronRuby.Tests pass.
+
 - **perf/jit-guards (2026-11-30) - type tests the .NET JIT turns into a method-table compare** (gap analysis rank 4,
   "cheaper guards and constants"). Measured first: the LBR call targets of Towers, Permute and DeltaBlue had
   `Object.GetType` at 12%, 14% and 5% of all calls and `CastHelpers.IsInstanceOfClass` at 5-8%. None came from a guard
