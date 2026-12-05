@@ -504,7 +504,8 @@ namespace IronRuby.Runtime.Jit {
 
         /// <summary>The key a local is looked up under: names repeat across lexical depths.</summary>
         private string/*!*/ Key(LocalVariable/*!*/ local) {
-            return (_loop == null) ? local.Name : local.Name + "@" + local.DefinitionLexicalDepth;
+            // (a local of a block run inline is keyed by its depth too: JitCompiler.Iter.cs)
+            return (_loop == null && local.DefinitionLexicalDepth <= _scopeDepth) ? local.Name : local.Name + "@" + local.DefinitionLexicalDepth;
         }
 
         /// <summary>
@@ -1425,6 +1426,10 @@ namespace IronRuby.Runtime.Jit {
                 type = JT.Obj;
                 return Ast.Constant(null, typeof(object));
             }
+            JitIterSite iterSite;
+            if (_interp && _iterLists != null && _iterLists.TryGetValue(statements, out iterSite) && _iter == iterSite) {
+                return EmitIterResumeList(statements, iterSite, out type);
+            }
             if (_interp && _resumeLists.Contains(statements) && HasResumePoints(statements)) {
                 return EmitResumeList(statements, out type);
             }
@@ -1555,6 +1560,13 @@ namespace IronRuby.Runtime.Jit {
                 if (brk != null) { return EmitBreak(brk, out type); }
                 var nxt = node as NextStatement;
                 if (nxt != null) {
+                    // `next v' in a block run inline: v is the block's value, which the iterator drops
+                    if (nxt.Arguments != null && _jumpsAreIter && nxt.Arguments.Expressions.Length == 1 && !(nxt.Arguments.Expressions[0] is SplattedArgument)) {
+                        JT vt;
+                        var value = Emit(nxt.Arguments.Expressions[0], out vt);
+                        type = JT.Obj;
+                        return Ast.Block(typeof(object), value, Ast.Continue(_continueLabel), Ast.Constant(null, typeof(object)));
+                    }
                     if (nxt.Arguments != null) { throw JitBailout.Instance; }
                     type = JT.Obj;
                     return Ast.Block(typeof(object), Ast.Continue(_continueLabel), Ast.Constant(null, typeof(object)));
@@ -2042,7 +2054,7 @@ namespace IronRuby.Runtime.Jit {
         private JitRuntime.InterpolationSite _interpolationSite;
 
         private MSA.Expression/*!*/ EmitLocalRead(LocalVariable/*!*/ local, out JT type) {
-            if (_loop == null && local.DefinitionLexicalDepth != _scopeDepth) {
+            if (_loop == null && local.DefinitionLexicalDepth != _scopeDepth && !IsInlineLocal(local)) {
                 // a local a define_method body reads from an enclosing scope: read from there, each time (JitBlockMethod)
                 var blockMethod = _ast as JitBlockMethod.BlockMethodDefinition;
                 var captured = (blockMethod != null) ? blockMethod.GetCaptured(local) : null;
@@ -2225,7 +2237,7 @@ namespace IronRuby.Runtime.Jit {
             if (attribute != null) { return EmitAttributeWrite(attribute, op, node.Right, node, out type); }
 
             var target = node.Left as LocalVariable;
-            if (target == null || (_loop == null && target.DefinitionLexicalDepth != _scopeDepth)) { throw JitBailout.Instance; }
+            if (target == null || (_loop == null && target.DefinitionLexicalDepth != _scopeDepth && !IsInlineLocal(target))) { throw JitBailout.Instance; }
             if (_inKeywordDefault) { throw Bail("keyword default assigns a local"); }
             if (op == null) { NoteLoopSample(target, node.Right); }
 
@@ -2236,7 +2248,7 @@ namespace IronRuby.Runtime.Jit {
             JT lt;
             bool known = TryLookup(Key(target), out p, out lt);
             bool storedOnly = (op == null) && IsNumeric(rhsType) && IsStoredOnly(target);
-            if (!known && IsNestedLocal(target)) {
+            if (!known && (IsNestedLocal(target) || IsInlineLocal(target))) {
                 // a local of an inner block run in place, first assigned here: a CLR local of the copy (JitCompiler.Nest.cs)
                 if (op != null) { throw Bail("op-assign of an unassigned local: " + target.Name); }
                 if (rhsType == JT.None || rhsType == JT.Never) { throw Bail("a block local assigned a value that jumps away"); }
@@ -2434,9 +2446,11 @@ namespace IronRuby.Runtime.Jit {
             var savedBreak = _breakLabel;
             var savedContinue = _continueLabel;
             var savedValue = _breakValue;
+            bool savedJumps = _jumpsAreIter;
             _breakLabel = exit;
             _continueLabel = cont;
             _breakValue = null;
+            _jumpsAreIter = false;
             var test = EmitCondition(node.Condition);
             if (!node.IsWhileLoop) { test = Ast.Not(test); }
             // The safe point after the test resumes at the start of the statement the loop is part of, which runs the test
@@ -2468,6 +2482,7 @@ namespace IronRuby.Runtime.Jit {
             _breakLabel = savedBreak;
             _continueLabel = savedContinue;
             _breakValue = savedValue;
+            _jumpsAreIter = savedJumps;
             type = JT.Obj;
 
             // The outlined loop keeps a copy of its locals as they were at the top of the
@@ -2648,6 +2663,12 @@ namespace IronRuby.Runtime.Jit {
             type = JT.Obj;
             var args = node.Arguments;
             if (args == null || args.Expressions.Length == 0) {
+                if (_jumpsAreIter) {
+                    // the call's value is nil (a block run inline: JitCompiler.Iter.cs)
+                    if (_breakValue == null) { _breakValue = Ast.Variable(typeof(object), "#break"); }
+                    return Ast.Block(typeof(object), Ast.Assign(_breakValue, Ast.Constant(null, typeof(object))), Ast.Break(_breakLabel),
+                        Ast.Constant(null, typeof(object)));
+                }
                 return Ast.Block(typeof(object), Ast.Break(_breakLabel), Ast.Constant(null, typeof(object)));
             }
             if (_loop != null) { throw Bail("break with a value in an outlined loop"); }
@@ -3042,6 +3063,10 @@ namespace IronRuby.Runtime.Jit {
                 // scope here. A local the typed body no longer names (one of a branch that has ended) would reach it as nil.
                 var reads = new LocalReads();
                 reads.Walk(node);
+                // (a local of a block run inline is keyed by its depth: JitCompiler.Iter.cs)
+                foreach (var local in reads.Locals) {
+                    if (IsInlineLocal(local)) { reads.Names.Remove(local.Name); reads.Names.Add(Key(local)); }
+                }
                 // and so do the rescue, else and ensure clauses the raise may reach, which the typed body does not run for it
                 reads.Names.UnionWith(ClauseReads);
                 foreach (var name in reads.Names) {
@@ -3283,6 +3308,8 @@ namespace IronRuby.Runtime.Jit {
             if (node.Block != null && !PassesNoBlock(node)) {
                 // an iterator with a literal block inside a core iterator's outlined loop: run in place (JitCompiler.Nest.cs)
                 if (_loop != null && WritesReceivers) { return EmitNestedBlockLoop(node, out type); }
+                // a core iterator's literal block, run inline (JitCompiler.Iter.cs)
+                if (IsInlineIterator(node)) { return EmitInlineIterator(node, out type); }
                 throw Bail("call with a block: " + node.MethodName);
             }
             var args = node.Arguments;
@@ -3334,7 +3361,7 @@ namespace IronRuby.Runtime.Jit {
                     _pure = false;
                     RubyCall(node);
                     if (_selfReturn != JT.Obj) {
-                        var site = ResumeCallSite(node, selfCall);
+                        var site = ResumeCallSite(node, selfCall) ?? ConditionCallSite(node, selfCall);
                         if (site == null) { throw Bail("a self-call whose typed value is used, in a body that resumes"); }
                         return site;
                     }
@@ -4880,7 +4907,7 @@ namespace IronRuby.Runtime.Jit {
                 // body that captured it (JitBlockMethod). (Emit also bails on a read before any assignment,
                 // which is a flow property: say yes.)
                 _otherUses.Add(local.Name);
-                return local.DefinitionLexicalDepth == _scopeDepth || _blockMethod != null && _blockMethod.GetCaptured(local) != null || No(node);
+                return IsBodyLocal(local) || _blockMethod != null && _blockMethod.GetCaptured(local) != null || No(node);
             }
 
             var assign = node as SimpleAssignmentExpression;
@@ -4974,7 +5001,14 @@ namespace IronRuby.Runtime.Jit {
                 return Walk(brkArgs.Expressions[0]);
             }
             var nxt = node as NextStatement;
-            if (nxt != null) { return (_loops != 0 && nxt.Arguments == null) || No(node); }
+            if (nxt != null) {
+                // `next v' in a block run inline (JitCompiler.Iter.cs)
+                if (_loops != 0 && _loops == _iterLoops && nxt.Arguments != null && nxt.Arguments.Expressions.Length == 1 &&
+                    !(nxt.Arguments.Expressions[0] is SplattedArgument)) {
+                    return Walk(nxt.Arguments.Expressions[0]);
+                }
+                return (_loops != 0 && nxt.Arguments == null) || No(node);
+            }
 
             // `return' / `return v'. Emit's ReturnStatement case lands in a parallel change; the
             // screen already says yes so that the two merge into a working whole. Until then a
@@ -5067,7 +5101,7 @@ namespace IronRuby.Runtime.Jit {
                 var orTarget = assign.Left;
                 if (orTarget is InstanceVariable) { return Walk(assign.Right); }
                 var orLocal = orTarget as LocalVariable;
-                if (orLocal == null || orLocal.DefinitionLexicalDepth != _scopeDepth || _inKeywordDefault) { return No(node); }
+                if (orLocal == null || !IsBodyLocal(orLocal) || _inKeywordDefault) { return No(node); }
                 _otherUses.Add(orLocal.Name);
                 return Walk(assign.Right);
             }
@@ -5113,7 +5147,7 @@ namespace IronRuby.Runtime.Jit {
                 return Walk(assign.Right);
             }
             var target = assign.Left as LocalVariable;
-            if (target == null || target.DefinitionLexicalDepth != _scopeDepth || _inKeywordDefault) { return No(node); }
+            if (target == null || !IsBodyLocal(target) || _inKeywordDefault) { return No(node); }
             _otherUses.Add(target.Name);
             return (op != null) ? WalkOperand(assign.Right) : Walk(assign.Right);
         }
@@ -5171,7 +5205,10 @@ namespace IronRuby.Runtime.Jit {
 
         /// <summary>Mirrors JitCompiler.EmitCall: a self-recursive call, a binary operator, an element read or a Hash query.</summary>
         private bool WalkCall(MethodCall/*!*/ node) {
-            if (node.Block != null && !PassesNoBlock(node, _passedBlock)) { return No(node); }
+            if (node.Block != null && !PassesNoBlock(node, _passedBlock)) {
+                // a core iterator's literal block, run inline (JitCompiler.Iter.cs)
+                return WalkInlineIterator(node) || No(node);
+            }
             // `raise ...': a deopt, whose arguments are never emitted (JitCompiler.EmitRaise)
             if (JitCompiler.IsRaiseCall(node)) { return true; }
             var args = node.Arguments;
@@ -5298,6 +5335,76 @@ namespace IronRuby.Runtime.Jit {
                 if (!Walk(args.Expressions[i])) { return false; }
             }
             return true;
+        }
+
+        // the depth of the block of an iterator run inline being walked (0: none), and the loop count its jumps are at
+        private int _inlineDepth, _iterLoops;
+
+        /// <summary>A local the typed body holds: the method's, or one of a block it runs inline.</summary>
+        private bool IsBodyLocal(LocalVariable/*!*/ local) {
+            int depth = local.DefinitionLexicalDepth;
+            return depth == _scopeDepth || _inlineDepth > _scopeDepth && depth > _scopeDepth && depth <= _inlineDepth;
+        }
+
+        /// <summary>Mirrors JitCompiler.EmitInlineIterator: `n.times do |i| ... end' and the like, in a method of its own.</summary>
+        private bool WalkInlineIterator(MethodCall/*!*/ node) {
+            JitIterKind kind;
+            if (_inlineDepth != 0 || _loops != 0 || _blockMethod != null || !JitIterators.Enabled || !JitIterators.TryGetKind(node, out kind)) { return false; }
+            var block = (BlockDefinition)node.Block;
+            if (block.Body == null || block.Body.Count == 0) { return false; }
+            int depth = block.DefinedScope.Depth;
+            // A block local is fresh on each iteration: the body's CLR local of it is, where its first mention is a statement
+            // of the block's own assigning it.
+            var seen = new HashSet<string>();
+            foreach (var parameter in block.Parameters.Mandatory) {
+                var p = parameter as LocalVariable;
+                if (p != null) { seen.Add(p.Name); }
+            }
+            foreach (var statement in block.Body) {
+                var assign = statement as SimpleAssignmentExpression;
+                var assigned = (assign != null && assign.Operation == null) ? assign.Left as LocalVariable : null;
+                var mentions = new LocalMentions(depth);
+                if (assigned != null) {
+                    assign.Right.Walk(mentions);
+                } else {
+                    statement.Walk(mentions);
+                }
+                foreach (var name in mentions.Names) {
+                    if (!seen.Contains(name)) { return false; }
+                }
+                if (assigned != null && assigned.DefinitionLexicalDepth == depth) { seen.Add(assigned.Name); }
+            }
+            if (!Walk(node.Target)) { return false; }
+            if (node.Arguments != null) {
+                foreach (var arg in node.Arguments.Expressions) {
+                    if (!Walk(arg)) { return false; }
+                }
+            }
+            _inlineDepth = depth;
+            _loops++;
+            _iterLoops = _loops;
+            try {
+                return WalkStatements(block.Body);
+            } finally {
+                _loops--;
+                _iterLoops = 0;
+                _inlineDepth = 0;
+            }
+        }
+
+        // The names of the locals of a block's own scope a node mentions (WalkInlineIterator); not into nested blocks.
+        private sealed class LocalMentions : Walker {
+            private readonly int _depth;
+            internal readonly List<string>/*!*/ Names = new List<string>();
+
+            internal LocalMentions(int depth) {
+                _depth = depth;
+            }
+
+            public override bool Enter(LocalVariable/*!*/ node) {
+                if (node.DefinitionLexicalDepth == _depth) { Names.Add(node.Name); }
+                return true;
+            }
         }
 
         /// <summary>The operators JitCompiler.EmitBinary and EmitCompare between them handle.</summary>

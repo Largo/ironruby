@@ -73,6 +73,41 @@ Measured (Towers, per disk move, thread counters, `Util/perf/awfy-instr.rb`, aga
 instructions and 39.0 near calls on master, 1,082 and 16.4 with the switch on, the chain `push_disk`/`pop_disk_from`/`move_top_disk`/`move_disks` specialized. `Util/resume-matrix.rb`
 is the differential matrix; IronRuby.Tests `Resume_*` (the jump) and `ResumeInterp_*` (both halves).
 
+## Built: core-iterator blocks inline (on with resume; `IR_JIT_INLINE_BLOCKS=0` turns it off)
+
+`n1.downto(0) do |i| ... end` (also `times`, `upto`, `each`, `each_index`), a statement of a method's own (or the value
+of `x = ...`), with a receiver and an argument that run no code (locals, literals, self, instance variables), is compiled
+by the method's typed body as the library method's loop with the block's statements in it (`JitCompiler.Iter.cs`): the
+parameter and the block's locals are CLR locals, `next` and `break v` are jumps, `return` is the method's. The receiver
+must be what the library method runs on (an Integer whose bounds fit an Int32, a plain Array) or the body deopts at the
+statement before the loop starts. The screen admits the call (`JitScreen.WalkInlineIterator`) when every block local's
+first mention is a statement of the block assigning it, so that the CLR local is as fresh as the block's on each turn.
+
+Each statement of the block, and of its conditionals' branches, is a resume point. A deopt there resumes the method at
+the iterator's statement with a continuation (`JitIterState`: the iteration, the block's statement, the block's locals,
+`JitIterResumeInfo` says where the handler finds them). The resume request carries it to the resumed frame's dispatch,
+which keeps it in a variable of that frame (`ResumeTable.IterContinuation`); the generic body's iterator call takes it
+from there (`JitIterators.Take`), so another call of the method made in between has none to take, and one the frame
+never takes goes with the frame. The statement's `:line` hook is skipped while the frame holds it (CRuby has no event
+there: the statement began before the iteration did), so no Ruby code runs between the jump and the call. The call
+then calls `JitIterators.Continue` on the block's Proc instead of the iterator: Continue makes the BlockParam the library
+method would make, calls the block once for the rest of the interrupted iteration - the block's generic body takes the
+continuation first thing (`BlockDefinition.MakeIterResumeEntry`), writes its locals and jumps to a label the transform put
+at each of its statements - and then runs the remaining iterations as the library method does. So break, next, return,
+exceptions and TracePoint events in that rest are the generic ones (`:b_call` is not fired again for the interrupted
+iteration). In such a block `if` and `unless` hand their value to their branches (`IfExpression.TransformBranches`): a
+jump into an operand of a conversion or an assignment, which `gen.Return(condition)` would make it, is not allowed.
+
+Backtraces: Continue's frames carry `RubyStackTraceLabel` (`Integer#downto`, reported at the line of the frame below).
+In the typed body, a call inside the inline block that may run Ruby code gets a line point of its own (the line offset per
+block, `JitCompiler.LineOffsetUnit`) carrying the block's frame name and the iterator's label (`JitInlineFrames`); the
+walk adds `block in m` at the call's line and `Integer#downto` at the iterator's line between the callee's frame and the
+method's, as CRuby shows them.
+
+Declined: an iterator inline inside another's block or inside a `while`, an empty block, a block with parameters other
+than one plain one, a block local first mentioned anywhere but in a statement assigning it, a nested block or lambda.
+Rows: `Util/iter-inline-matrix.rb` (272 rows, five iterators).
+
 ## The rule, and why it costs so much
 
 A typed body (`JitCompiler`) has exactly one way out when a speculation fails: it throws

@@ -295,6 +295,9 @@ namespace IronRuby.Compiler.Ast {
                 gen.CurrentMethod.Resume = resumeTable = new ResumeTable(scope);
             }
             MSA.Expression statements = methodBody.TransformResult(gen, ResultOperation.Return);
+            // (an iterator call that takes a continuation outside a statement list - a while loop's condition - is no statement's
+            // to tell of: not the next body's either)
+            gen.ForgetIterStatement();
             if (resumeTable != null) {
                 resumeTable.Dispatch = new ResumeDispatch(resumeTable);
                 statements = Ast.Block(SourceLineMarker.CreateDispatch(resumeTable.Dispatch), statements);
@@ -452,6 +455,11 @@ namespace IronRuby.Compiler.Ast {
             if (resumeTable != null) {
                 resumeTable.SlotNames = scope.SlotNames;
                 resumeTable.Dispatch.AssignLocals = scope.AssignLocals(slot => Ast.Call(JitResumeInterp.ValueMethod, AstUtils.Constant(slot)));
+                if (resumeTable.IterContinuation != null) {
+                    // the continuation of an iteration, for this frame's iterator call (IR_JIT_INLINE_BLOCKS, JitIterators.Take)
+                    resumeTable.Dispatch.AssignLocals = Ast.Block(resumeTable.Dispatch.AssignLocals,
+                        Ast.Assign(resumeTable.IterContinuation, Ast.Call(JitResumeInterp.IterContinuationMethod)), AstUtils.Empty());
+                }
                 gen.ResumeTable = resumeTable;
             }
 

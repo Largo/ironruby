@@ -92,17 +92,28 @@ namespace IronRuby.Runtime.Jit {
             _values = values;
         }
 
+        internal static readonly System.Reflection.MethodInfo/*!*/ IterContinuationMethod = typeof(JitResumeInterp).GetMethod(nameof(IterContinuation));
+
+        // The continuation of an iteration of the request the dispatch is taking (JitIterators), as _values.
+        [ThreadStatic]
+        internal static JitIterState _iter;
+
+        /// <summary>The continuation the dispatch keeps in its frame for the resumed iterator call (ResumeTable.IterContinuation), or null.</summary>
+        public static object IterContinuation() {
+            return _iter;
+        }
+
         /// <summary>
         /// Runs the rest of a call of the generic body in the interpreter, from the start of the statement of <paramref name="point"/>:
         /// <paramref name="arguments"/> as the body's lambda takes them (self, the block, the parameters), and the method's locals
         /// in their slots (<paramref name="locals"/>, ResumeTable.SlotNames). Answers what the call answers.
         /// </summary>
-        internal static object Resume(ResumePoint/*!*/ point, object[]/*!*/ arguments, object[]/*!*/ locals) {
+        internal static object Resume(ResumePoint/*!*/ point, object[]/*!*/ arguments, object[]/*!*/ locals, JitIterState iter = null) {
             var light = (LightLambda)point.Table.Generic.Target;
             if (locals.Length != point.Table.SlotNames.Length) {
                 throw new InvalidOperationException("resume: the locals do not fit the body's slots");
             }
-            return light.Interpret(new ResumeRequest(point, locals), arguments);
+            return light.Interpret(new ResumeRequest(point, locals, iter), arguments);
         }
 
         /// <summary>Whether the generic body can be resumed at <paramref name="point"/>: it has an interpreted form, the point is marked and not refused.</summary>
@@ -159,8 +170,10 @@ namespace IronRuby.Runtime.Jit {
             // interpreter, against the generic body's whole call: a body that resumes often retires, whether its calls come
             // through its entry or directly from a caller's body (which then profiles again, JitStub.CallersLeave).
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            // a point inside a block run inline: the generic body's iterator call goes on with the iteration (JitIterators)
+            var iter = (info.Iter != null) ? info.Iter[point] : null;
             try {
-                return Resume(target, arguments, locals);
+                return Resume(target, arguments, locals, (iter != null) ? iter.MakeState(values) : null);
             } finally {
                 var spec = info.Specialization as JitStub.Specialization;
                 if (spec != null && Accounting) {
@@ -225,10 +238,13 @@ namespace IronRuby.Runtime.Jit {
         internal sealed class ResumeRequest {
             internal readonly ResumePoint Point;
             internal readonly object[] Locals;
+            // the continuation of the iteration the point is in, for the frame's iterator call (JitIterators); null if none
+            internal readonly JitIterState Iter;
 
-            internal ResumeRequest(ResumePoint point, object[] locals) {
+            internal ResumeRequest(ResumePoint point, object[] locals, JitIterState iter) {
                 Point = point;
                 Locals = locals;
+                Iter = iter;
             }
         }
     }
@@ -252,6 +268,11 @@ namespace IronRuby.Runtime.Jit {
         internal bool HiddenState;
 
         internal ResumeDispatch Dispatch;
+
+        // IR_JIT_INLINE_BLOCKS: the frame's variable for the continuation of an iteration a typed body gave up in, which the
+        // dispatch writes (JitResumeInterp.IterContinuation) and the iterator call takes (JitIterators.Take); null if the body
+        // has no iterator call a typed body may run inline
+        internal MSA.ParameterExpression IterContinuation;
 
         // the generic delegate compiled from the body (JitResumeInterp.Attach)
         internal Delegate Generic;
@@ -394,6 +415,7 @@ namespace IronRuby.Runtime.Jit {
                     throw new InvalidOperationException("resume: the point is not of this generic body");
                 }
                 JitResumeInterp.SetValues(request.Locals);
+                JitResumeInterp._iter = request.Iter;
                 frame.Push(true);
                 return 1;
             }
@@ -412,6 +434,7 @@ namespace IronRuby.Runtime.Jit {
                 var request = (JitResumeInterp.ResumeRequest)frame.ResumeState;
                 frame.ResumeState = null;
                 JitResumeInterp.SetValues(null);
+                JitResumeInterp._iter = null;
                 var point = request.Point;
                 return frame.GotoResume(_dispatch.Source, point.Target, point.EntryCode);
             }
@@ -447,6 +470,8 @@ namespace IronRuby.Runtime.Jit {
         internal string[] SlotNames;
         // parameter -> its value index
         internal int[] Parameters;
+        // point -> the continuation of the iteration a point inside a block run inline is in (JitCompiler.Iter.cs); null if none is
+        internal JitIterResumeInfo[] Iter;
         // how many calls of the body have resumed (read by Util/resume-matrix.rb)
         internal int Resumes;
         // the specialization whose entry runs the body (JitStub): a resume counts as its deopt
