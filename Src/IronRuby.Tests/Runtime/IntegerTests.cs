@@ -38,6 +38,40 @@ namespace IronRuby.Tests {
         }
 
         /// <summary>
+        /// Integer#times gives a block that never sees its counter (no parameters, not a lambda, no keyword check:
+        /// BlockParam.IgnoresArguments) no box; every other block - `it', `_1', block locals, lambdas of either arity,
+        /// Symbol#to_proc, `|**nil|' - gets the counter as before, and the other iterators are unchanged.
+        /// </summary>
+        public void Integer_TimesUnseenCounter1() {
+            TestOutput(@"
+require 'ruby4'
+r = []
+3.times { r << :a }
+3.times { r << it }
+3.times { r << _1 }
+3.times { |;x| x = 1; r << x }
+2000.times { |i| r << i if i > 1997 }
+r << 3.times.map { 7 }
+r << 3.times(&:to_s)
+r << (3.times(&->(){}) rescue $!.message)
+r << (3.times(&->(x){ x }) rescue $!.message)
+r << (3.times(&lambda { 1 }) rescue $!.message)
+pr = proc { 5 }
+r << 3.times(&pr)
+r << [1000.upto(1002) { r << :u }, 1.step(5, 2) { r << :s }, [4,5].each_index { r << :e }]
+def m1(n) = n.times { |*a| return a if a[0] == 1700 }
+r << m1(2000)
+r << 2000.times.select { true }.size
+c = 0; 300000.times { c += 1 }; r << c
+r << (3.times { |**nil| } rescue $!.class)
+r << 3.times.with_object([]) { |x, a| a << x }
+p r
+", @"
+[:a, :a, :a, 0, 1, 2, 0, 1, 2, 1, 1, 1, 1998, 1999, [7, 7, 7], 3, ""wrong number of arguments (given 1, expected 0)"", 3, ""wrong number of arguments (given 1, expected 0)"", 3, :u, :u, :u, :s, :s, :s, :e, :e, [1000, 1, [4, 5]], [1700], 2000, 300000, 3, [0, 1, 2]]
+");
+        }
+
+        /// <summary>
         /// An Integer in the Int64 range is a long whichever way it was made. Integer literals and
         /// Float#to_i / floor / ceil / round / truncate (and rounding to a negative number of digits)
         /// used to leave a BigInteger there, which is not found as a Hash key holding the same value

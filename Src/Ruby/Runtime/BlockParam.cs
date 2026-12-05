@@ -364,6 +364,22 @@ namespace IronRuby.Runtime {
             return BlockJumped(blockResult = RubyOps.Yield1(ScriptingRuntimeHelpers.Int32ToObject(arg1), null, Self, this));
         }
 
+        /// <summary>
+        /// Whether the block never sees the arguments it is given: one without parameters (BlockDispatcher0 drops every
+        /// argument) that is not a lambda and checks no keywords. An iterator asks once, before its loop, and then yields its
+        /// counter unboxed: `n.times { work }' past the small-integer cache made a box per iteration that nothing read
+        /// (NBody's harness, 24 bytes per `advance'). IR_UNSEEN_COUNTERS=0 says false.
+        /// </summary>
+        public bool IgnoresArguments {
+            get {
+                var proc = _proc;
+                return UnseenCountersEnabled && proc.Dispatcher is BlockDispatcher0 && proc.Kind != ProcKind.Lambda &&
+                    !proc.Dispatcher.ChecksKeywords;
+            }
+        }
+
+        internal static readonly bool UnseenCountersEnabled = Environment.GetEnvironmentVariable("IR_UNSEEN_COUNTERS") != "0";
+
         public bool Yield(object arg1, object arg2, out object blockResult) {
             return BlockJumped(blockResult = RubyOps.Yield2(arg1, arg2, null, Self, this));
         }

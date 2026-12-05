@@ -999,13 +999,15 @@ namespace IronRuby.Builtins {
             // this and the block make together (BlockLoopSite); one too short to be outlined never asks
             var loop = BlockLoopSite.For(block, BlockLoopKind.Times, self);
             long countdown = (loop != null) ? loop.Countdown : Int64.MaxValue;
+            // a block that never sees the counter is given nothing, not a box (BlockParam.IgnoresArguments)
+            bool unseen = block.IgnoresArguments;
             while (i < self) {
                 if (--countdown <= 0 && self - i >= loop.Floor) {
                     i = loop.Run(block, i, self, ref countdown);
                     if (i >= self) { break; }
                 }
                 object result;
-                if (block.Yield(i, out result)) {
+                if (block.Yield(unseen ? null : ScriptingRuntimeHelpers.Int32ToObject(i), out result)) {
                     return result;
                 }
                 i++;

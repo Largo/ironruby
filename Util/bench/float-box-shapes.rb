@@ -139,4 +139,4 @@ def run_shape(name)
   end
 end
 
-(ARGV.empty? ? SHAPES : ARGV).each { |s| run_shape(s) }
+(ARGV.empty? ? SHAPES : ARGV).each { |s| run_shape(s) } if __FILE__ == $PROGRAM_NAME

@@ -2200,6 +2200,23 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/nbody round 17, second (2026-12-05) - `times` gives a block that cannot see its counter no box** (gap 2).
+  After the literal (above), NBody's 48 bytes per `advance` were the parked scope's locals tuple and an Int32: the
+  harness's `inner_iterations.times { system.advance(0.01) }` yields its counter, past the small-integer cache from
+  1024 on, to a block with no parameters, which BlockDispatcher0 drops unread. BlockParam.IgnoresArguments (no
+  parameters, not a lambda - a lambda's arity check counts the argument - and no keyword check) is asked once before
+  Integer#times' loop, which then yields nil instead of the box; every other block gets the counter as before (`it`,
+  `_1`, `|;x|`, lambdas of either arity, Symbol#to_proc, `|**nil|`: Integer_TimesUnseenCounter1, CRuby 4.0.10's
+  output, the same with the switch off). IR_UNSEEN_COUNTERS=0 says false. NBody 12.0 -> 6.1 MB per iteration, the
+  other thirteen within noise (geomean of bytes 0.950). Time: `n.times { w.work(0.01) }` per call of 1M iterations,
+  three processes per arm, run by run: the first ten calls take the same time in all (613 and 615 ms in total,
+  .NET's tier-ups at different calls), then 31 -> 27 ms a call (-13%), steady. The first form, deciding in
+  BlockParam.Yield(int) at every yield, looked 1.3x slower under ab.rb (whose best-of-five sees only those first
+  calls); callgrind counted 2.2% fewer instructions for it, so it was the warm-up there too. AWFY 15 s, two runs:
+  geomean 0.983 and 1.003 (noise). Only `times` asks: `upto`, `step`, `each_index` and the Range iterators still box.
+  What is left of NBody's 6 MB: the parked scope's 24-byte tuple per `advance` (perf/parkedtuple, rejected), and
+  `energy`.
+
 - **perf/nbody round 17 (2026-12-05) - a numeric literal is one box** (gap 2). Measured first: NBody on master
   allocates 72 bytes per `advance` (18.0 MB per iteration, `Util/perf/alloc.rb`), by type (the allocation-tick probe):
   the parked scope's locals tuple, an Int32 (the harness's `times` index, past the small-integer cache) and a Double -
