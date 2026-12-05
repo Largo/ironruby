@@ -85,8 +85,12 @@ first mention is a statement of the block assigning it, so that the CLR local is
 
 Each statement of the block, and of its conditionals' branches, is a resume point. A deopt there resumes the method at
 the iterator's statement with a continuation (`JitIterState`: the iteration, the block's statement, the block's locals,
-`JitIterResumeInfo` says where the handler finds them). The generic body's iterator call takes it (`JitIterators.Take`)
-and calls `JitIterators.Continue` on the block's Proc instead of the iterator: Continue makes the BlockParam the library
+`JitIterResumeInfo` says where the handler finds them). The resume request carries it to the resumed frame's dispatch,
+which keeps it in a variable of that frame (`ResumeTable.IterContinuation`); the generic body's iterator call takes it
+from there (`JitIterators.Take`), so another call of the method made in between has none to take, and one the frame
+never takes goes with the frame. The statement's `:line` hook is skipped while the frame holds it (CRuby has no event
+there: the statement began before the iteration did), so no Ruby code runs between the jump and the call. The call
+then calls `JitIterators.Continue` on the block's Proc instead of the iterator: Continue makes the BlockParam the library
 method would make, calls the block once for the rest of the interrupted iteration - the block's generic body takes the
 continuation first thing (`BlockDefinition.MakeIterResumeEntry`), writes its locals and jumps to a label the transform put
 at each of its statements - and then runs the remaining iterations as the library method does. So break, next, return,
