@@ -11667,5 +11667,36 @@ false
 {b: 2}
 ");
         }
+
+        /// <summary>
+        /// Enumerator::Generator#each calls its block with a yielder and the arguments, keywords included, with or without a
+        /// block (generator_each); the yielder of a call without one raises LocalJumpError when yielded to. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Generator_EachWithoutBlock1() {
+            TestOutput(@"
+require 'ruby4'
+g = Enumerator::Generator.new { |y, *a| y << 1; y.yield 2, 3; [:done, a] }
+p g.each { |*x| p x }
+p g.each(4, 5) { |*x| p x }
+begin; g.each; rescue LocalJumpError => e; p e.message; end
+p Enumerator::Generator.new { |_| 7 }.each
+f = ->(_) { true }
+p Enumerator::Generator.new(&f).each(**{})
+begin; Enumerator::Generator.new(&f).each(a: 1); rescue ArgumentError => e; p e.message; end
+p Enumerator::Generator.new { |_, **kw| kw }.each(a: 1)
+", @"
+[1]
+[2, 3]
+[:done, []]
+[1]
+[2, 3]
+[:done, [4, 5]]
+""no block given""
+7
+true
+""wrong number of arguments (given 2, expected 1)""
+{a: 1}
+");
+        }
     }
 }

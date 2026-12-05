@@ -1608,6 +1608,7 @@ namespace IronRuby.Tests {
                 Hash_DigSubclass1,
                 Dig_MethodMissing1,
                 Ruby2Keywords_SplatToDefineMethod1,
+                Generator_EachWithoutBlock1,
                 Hash_TransformValuesMutatedKey1,
                 Hash_FetchKeptKeyError1,
                 Enumerable_TallyBasicObject1,

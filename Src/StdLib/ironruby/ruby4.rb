@@ -14282,9 +14282,12 @@ class Enumerator
       @__block__ = block
     end
 
-    def each(*args, &block)
-      producer = @__block__
-      ::Enumerator.new { |y| producer.call(y, *args) }.each(&block)
+    # MRI's generator_each: the block is called with a yielder and the arguments, keywords
+    # included (rb_proc_call_kw), and what it answers is the answer - without a block given to
+    # #each too, when it is only the yielder that cannot be yielded to.
+    ruby2_keywords def each(*args, &block)
+      block ||= ::Kernel.proc { |*| ::Kernel.raise(::LocalJumpError, "no block given") }
+      @__block__.call(::Enumerator::Yielder.new(&block), *args)
     end
   end unless const_defined?(:Generator, false)
 end
