@@ -371,6 +371,34 @@ p [k.later, k.qualified]
         }
 
         /// <summary>
+        /// `x != false', `x == nil', `x == true' in a typed body (JitCompiler.LiteralComparisons): identity, as with a Symbol
+        /// literal, the receiver's == checked (an object with an == of its own, a String, an Integer are the generic call's),
+        /// and a site that meets true and false in turn. The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_LiteralComparison1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class L
+  def wrap(o) = o[:wrap] != false
+  def none(h) = h[:k] == nil
+  def yes(h) = h[:k] == true
+end
+class Own
+  def ==(o) = :own
+end
+l = L.new
+200.times { |i| l.wrap(i.odd? ? { wrap: true } : { wrap: false }); l.none({}); l.yes({ k: true }) }
+p [l.wrap({ wrap: false }), l.wrap({}), l.none({}), l.none({ k: 0 }), l.yes({ k: true }), l.yes({ k: ""true"" })]
+p [l.wrap({ wrap: Own.new }), l.none({ k: Own.new })]
+", @"
+[false, true, true, false, true, false]
+[false, :own]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 3, System.String.Format("methods specialized: {0} (expected at least 3)", specializedHere));
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>

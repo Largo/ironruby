@@ -1790,13 +1790,27 @@ namespace IronRuby.Runtime.Jit {
         // IR_JIT_SYMBOL_EQ=0 turns IsSymbolComparison off
         internal static readonly bool SymbolComparisons = Environment.GetEnvironmentVariable("IR_JIT_SYMBOL_EQ") != "0";
 
-        /// <summary>`x == :sym', `:sym != x', `x.equal?(:sym)': a comparison with a Symbol literal on one side.</summary>
+        /// <summary>
+        /// `x == :sym', `:sym != x', `x.equal?(:sym)': a comparison with a Symbol literal on one side - or nil, true or false
+        /// (LiteralComparisons), whose == is identity as well. The other side, when it is the receiver, is checked as a
+        /// Symbol's is: JitRuntime.IsIdentical deopts unless its class's == is BasicObject's or one of the identity ones.
+        /// </summary>
         internal static bool IsSymbolComparison(MethodCall/*!*/ node) {
             if (!SymbolComparisons || node.Target == null || node.Block != null) { return false; }
             if (node.MethodName != "==" && node.MethodName != "!=" && node.MethodName != "equal?") { return false; }
             var args = node.Arguments;
             if (args == null || args.Expressions.Length != 1) { return false; }
-            return node.Target is SymbolLiteral || args.Expressions[0] is SymbolLiteral;
+            return node.Target is SymbolLiteral || args.Expressions[0] is SymbolLiteral ||
+                LiteralComparisons && (IsIdentityLiteral(node.Target) || IsIdentityLiteral(args.Expressions[0]));
+        }
+
+        // IR_JIT_LITERAL_EQ=0 leaves `x == false', `x != nil', `true == x' out of IsSymbolComparison
+        internal static readonly bool LiteralComparisons = Environment.GetEnvironmentVariable("IR_JIT_LITERAL_EQ") != "0";
+
+        // `nil', `true', `false': objects whose == is identity, as a Symbol's is (`options[:wrap] != false')
+        private static bool IsIdentityLiteral(RExpr/*!*/ node) {
+            var literal = node as Literal;
+            return literal != null && (literal.Value == null || literal.Value is bool);
         }
 
         // IR_JIT_SPLAT_LITERAL=0 turns EmitSplattingArrayLiteral off

@@ -2200,6 +2200,32 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/jitlitcmp (2026-12-05, census and timed, not gated) - `x == false`, `x != nil`, `x == true` beside an element
+  read in the method JIT's typed body, and a second class for an identity site** (switch `IR_JIT_LITERAL_EQ`). Built on
+  perf/jitdefconst 294a468e.
+  - **Choosing it.** After `defined?` of a constant, the screen's Literal refusals (8 methods alone, 38 in all) were, by
+    prism: 24 Integer literals wider than 64 bits (BigIntegers, which a typed body would compare through a generic
+    operator anyway: passed over), 23 `<< nil` / `<< true` and 15 `== false`, `!= false`, `== nil`, `== true`. The
+    comparisons are perf/jitsymeq's shape: an element read compared with an object whose == is identity.
+  - **What.** `JitCompiler.IsSymbolComparison` also takes a nil, true or false literal on either side
+    (LiteralComparisons), so the screen lets the element read through and the emitter takes the identity path
+    (EmitIdentityCall), whose `JitRuntime.IsIdentical` checks the receiver's class's == and deopts for one with its own
+    (a String, a number, an Array, an object defining ==). A false literal as the receiver is still declined (the
+    receiver is typed Bool). And `IdentityCallSite` keeps a second bound class beside the first, under the same method
+    version: `opts[:wrap] != false` meets true and false in turn, and with one slot it looked == up again at every change
+    of class.
+  - **Census** (against perf/jitdefconst): 11 methods up (8 maybe -> compiles, 3 never -> maybe), none down.
+  - **Clock** (ab.rb -r 9, `Util/bench/symeq-shapes.rb`, ns; master, off, new; CRuby 49-72): `h[:k] == nil ? 1 : 0`
+    83.7, 83.5, 67.6 (0.81); `opts[:wrap] != false ? 1 : 0` alternating true and false 92.3, 92.5, 84.8 (0.92; 1.04
+    before the second slot); perf/jitsymeq's two Symbol shapes 1.01, within the spread.
+  - **Checks.** `Util/jit-symeq-matrix.rb` gets 17 rows: `!= false`, `== false`, `false ==`, `== nil`, `!= nil`, `== true`,
+    `@flag == true`, `equal?(nil)`; a String, an Integer, a Float, an object with its own ==, a BasicObject, an Array and
+    a Hash on the other side; FalseClass#== and NilClass#== redefined, then restored. CRuby's output with the JIT on,
+    -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off; with jit-isa, jit-objops, jit, jit-calls and
+    hot-shapes in the same five modes (30 runs). ruby/spec core/nil, true, false,
+    basicobject ==, Hash#[]: the same either side of the switch. IronRuby.Tests: JitCore_LiteralComparison1 (new,
+    registered).
+
 - **perf/jitdefconst (2026-12-05, census and timed, not gated) - `defined?` of a constant in the method JIT's typed
   body: `defined?(C)`, `defined?(::C)`, `defined?(A::B)`, `defined?(::A::B)`** (the census's IsDefinedExpression: 16
   methods refused by it alone, 96 in all; switch `IR_JIT_DEFINED_CONST`). Built on master 98266398 (round 17).
