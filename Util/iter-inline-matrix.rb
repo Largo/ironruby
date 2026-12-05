@@ -895,6 +895,23 @@ t <<~R
 R
 kase(:introspection, typed: false) { |m| [m.(2)] }
 
+# ---------------------------------------------------------------- shareable procs
+
+# the generic block puts its locals back for a continuation (BlockDefinition.MakeIterResumeEntry): no assignment of the
+# source, so a parameter and a local assigned once are not ones that "may be reassigned" to a shareable proc
+t <<~R
+  def NAME(r)
+    PRE
+    v = nil
+    ITER(i)
+      w = i + 1
+      v = Ractor.shareable_proc { [i, w] }.call
+    end
+    v
+  end
+R
+kase(:shareable_proc, typed: false) { |m| [m.(3)] }
+
 # ---------------------------------------------------------------- threads and fibers
 
 t <<~R

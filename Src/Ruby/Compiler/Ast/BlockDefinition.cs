@@ -211,12 +211,16 @@ namespace IronRuby.Compiler.Ast {
             foreach (var statement in _body) {
                 statement.Walk(locals);
             }
+            // a restore is not an assignment of the source: it must not make a local the block assigns once (or a parameter) one that
+            // "may be reassigned" to a shareable proc that reads it (AstGenerator.NoteLocalAssignment)
+            gen.BindingParameters = true;
             foreach (var local in locals.Found) {
                 if (!names.Add(local.Name)) { continue; }
                 var name = AstUtils.Constant(local.Name);
                 body.Add(Ast.IfThen(Ast.Call(IronRuby.Runtime.Jit.JitIterators.HasLocalMethod, state, name),
                     local.TransformWriteVariable(gen, Ast.Call(IronRuby.Runtime.Jit.JitIterators.LocalMethod, state, name))));
             }
+            gen.BindingParameters = false;
             var cases = new System.Collections.Generic.List<MSA.SwitchCase>();
             for (int i = 0; i < iterBlock.Labels.Length; i++) {
                 if (iterBlock.Labels[i] != null) {
