@@ -304,9 +304,9 @@ namespace IronRuby.Runtime.Jit {
             internal Delegate Entry;
             internal Func<object, object, object, object, object, object, object> Direct;
             internal int WindowDeopts;
-            // The calls the entry's guards sent to the generic body (JitRuntime.EntryMissed): a matrix reads it around a probe to
-            // tell that the typed body ran it (Util/yield-matrix.rb).
-            internal int GuardMisses;
+            // The calls the entry's guards sent to the generic body (BuildEntry; not interlocked, a lost one is a matrix's
+            // concern only): a matrix reads it around a probe to tell that the typed body ran it (Util/yield-matrix.rb).
+            public int GuardMisses;
             // The least a deopt of the open window cost, throw to catch, in Stopwatch ticks; 0 if
             // none was timed (OnDeopt).
             internal long DeoptCost;
@@ -1612,7 +1612,7 @@ namespace IronRuby.Runtime.Jit {
             }
 
             MSA.Expression body = (test != null) ? Ast.Condition(test, fast, Ast.Block(
-                Ast.Call(JitRuntime.M("EntryMissed"), Ast.Constant(spec, typeof(object))),
+                Ast.PreIncrementAssign(Ast.Field(Ast.Constant(spec), "GuardMisses")),
                 GenericCall(self, blk, args)
             ), typeof(object)) : fast;
             if (keywordValues != null) {
