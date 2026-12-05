@@ -32,7 +32,10 @@ if RUBY_ENGINE == 'ironruby'
   JIT_CURRENT = JIT_STUB.get_field('_current', JIT_I)
   JIT_REFERENCE_EQUALS = System::Object.to_clr_type.get_method('ReferenceEquals')
   # the JIT is on in this run (not -X:NoJIT, IR_JIT_INLINE_BLOCKS not 0): rows are checked
+  # (nor with -X:NoJIT, -X:NoOSR or -X:NoJITCalls: the bodies are other ones there, or none)
+  JIT_ARGS = System::Environment.get_command_line_args.map(&:to_s)
   JIT_ON = !$*.include?('--no-check') && ENV['IR_JIT_INLINE_BLOCKS'] != '0' &&
+    !JIT_ARGS.include?('-X:NoJIT') && !JIT_ARGS.include?('-X:NoJITCalls') &&
     jit_type['IronRuby.Runtime.Jit.JitResumeInterp'].get_field('Enabled', System::Reflection::BindingFlags.NonPublic |
       System::Reflection::BindingFlags.Static).get_value(nil)
 
@@ -761,7 +764,8 @@ kase(:callee_redefines, typed: :before) do |m|
   Object.class_eval { alias_method :iim_eff, :iim_old_eff; remove_method :iim_old_eff }
   r
 end
-kase(:callee_tracepoint, typed: :before) do |m|
+# (not checked: the TracePoint of the row before retires the callee, which each_index's body then waits for)
+kase(:callee_tracepoint, typed: false) do |m|
   events = []
   tp = TracePoint.new(:b_call, :b_return, :c_call, :c_return) do |t|
     events << [t.event, t.lineno, t.method_id] if %i[times upto downto each each_index].include?(t.method_id) || t.event.to_s.start_with?('b_')
