@@ -1276,6 +1276,7 @@ namespace IronRuby.Tests {
                 Array_SetOperationsOneArgument1,
                 Hash_CompactCore1,
                 Hash_FetchValuesCore1,
+                Data_DeconstructKeysSymbols1,
                 URI_PatchedParserConstants1,
                 Ruby4_WeakKeyMapMarshalEachLine1,
                 Rational_CSharp1,

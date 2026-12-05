@@ -7978,8 +7978,24 @@ class Data
     __ir_data_values__(self, ::Data, false) || __data_members__.map { |name| __data_value__(name) }
   end
 
+  # Symbol keys, the ones a pattern passes, are answered from the members' Hash (KernelOps.DataToHash) - the same
+  # keys, in the same order, and the same stop at the first one that is not a member; any other key, from the
+  # start, through the conversions below (perf/datadk).
   def deconstruct_keys(keys)
     return to_h if keys.nil?
+    if ::Array === keys && (all = __ir_data_to_h__(self, ::Data))
+      return {} if keys.size > all.size
+      result = {}
+      i = 0
+      while i < keys.size
+        key = keys[i]
+        break unless ::Symbol === key
+        return result unless all.key?(key)
+        result[key] = all[key]
+        i = i.succ
+      end
+      return result if i == keys.size
+    end
     unless ::Array === keys
       ::Kernel.raise(::TypeError, "wrong argument type #{keys.class} (expected Array or nil)")
     end

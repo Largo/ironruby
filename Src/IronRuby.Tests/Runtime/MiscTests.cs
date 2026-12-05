@@ -6628,6 +6628,30 @@ p h.fetch_values(:zz) { break 5 }
         }
 
         /// <summary>
+        /// Data#deconstruct_keys answers Symbol keys from the members' Hash (perf/datadk): the same keys in the same
+        /// order, the stop at the first that is not a member, and other keys through the conversions as before.
+        /// </summary>
+        public void Data_DeconstructKeysSymbols1() {
+            TestOutput(@"
+require 'ruby4'
+D = Data.define(:x, :y)
+d = D.new(x: 1, y: 2)
+p [d.deconstruct_keys([:x]), d.deconstruct_keys([:x, :y]), d.deconstruct_keys([]), d.deconstruct_keys(nil)]
+p [d.deconstruct_keys([:z, :x]), d.deconstruct_keys([:x, :z]), d.deconstruct_keys([:x, :y, :z]), d.deconstruct_keys([:x, ""y""])]
+p [(d.deconstruct_keys([1]) rescue $!.class), (d.deconstruct_keys(:x) rescue $!.class)]
+r = case d
+    in {x: Integer => v, y:} then [v, y]
+    end
+p r
+", @"
+[{x: 1}, {x: 1, y: 2}, {}, {x: 1, y: 2}]
+[{}, {x: 1}, {}, {x: 1, ""y"" => 2}]
+[TypeError, TypeError]
+[1, 2]
+");
+        }
+
+        /// <summary>
         /// The URI parser IronRuby patches (its \g calls written out) has MRI's constants and no others: the
         /// pieces the patch builds its host pattern from were public constants of URI::RFC3986_Parser.
         /// </summary>

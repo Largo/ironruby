@@ -141,6 +141,13 @@ class H
   # perf/fvalues
   def m119; @h.fetch_values(:a, :b).size; end
   def m120; @h.fetch_values(:a, :zz) { 0 }.size; end
+  # perf/datadk
+  def m121; (@dd ||= DD.new(x: 1, y: 2)).deconstruct_keys([:x]).size; end
+  def m122
+    case (@dd ||= DD.new(x: 1, y: 2))
+    in {x: Integer => v} then v
+    end
+  end
 end
 def cpu; File.read("/proc/thread-self/schedstat").to_i / 1e9; end
 # INSTR=1 (Util/perf/ab.rb -i) adds a column: the instructions of a call, from the least of the
@@ -279,3 +286,5 @@ t("hash_compact", N) { |n| i = 0; s = 0; while i < n; s += h.m117; i += 1; end; 
 t("hash_compact_none", N) { |n| i = 0; s = 0; while i < n; s += h.m118; i += 1; end; s }
 t("fetch_values", N) { |n| i = 0; s = 0; while i < n; s += h.m119; i += 1; end; s }
 t("fetch_values_blk", N) { |n| i = 0; s = 0; while i < n; s += h.m120; i += 1; end; s }
+t("data_dkeys", N) { |n| i = 0; s = 0; while i < n; s += h.m121; i += 1; end; s }
+t("data_case_in", N) { |n| i = 0; s = 0; while i < n; s += h.m122; i += 1; end; s }
