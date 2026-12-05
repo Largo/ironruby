@@ -452,6 +452,11 @@ namespace IronRuby.Compiler.Ast {
             if (resumeTable != null) {
                 resumeTable.SlotNames = scope.SlotNames;
                 resumeTable.Dispatch.AssignLocals = scope.AssignLocals(slot => Ast.Call(JitResumeInterp.ValueMethod, AstUtils.Constant(slot)));
+                if (resumeTable.IterContinuation != null) {
+                    // the continuation of an iteration, for this frame's iterator call (IR_JIT_INLINE_BLOCKS, JitIterators.Take)
+                    resumeTable.Dispatch.AssignLocals = Ast.Block(resumeTable.Dispatch.AssignLocals,
+                        Ast.Assign(resumeTable.IterContinuation, Ast.Call(JitResumeInterp.IterContinuationMethod)), AstUtils.Empty());
+                }
                 gen.ResumeTable = resumeTable;
             }
 

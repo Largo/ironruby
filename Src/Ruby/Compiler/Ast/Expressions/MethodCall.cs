@@ -275,15 +275,19 @@ namespace IronRuby.Compiler.Ast {
             var dynamicSite = siteBuilder.MakeCallAction(methodName, hasImplicitSelf);
             MSA.Expression result = gen.DebugMark(dynamicSite, methodName);
 
-            // IR_JIT_INLINE_BLOCKS: the call takes the continuation a typed body that ran its block inline left it, if any, and runs
-            // the rest of the iteration (JitIterators.Continue) instead of calling the iterator
+            // IR_JIT_INLINE_BLOCKS: the call takes the continuation a typed body that ran its block inline left its frame, if any, and
+            // runs the rest of the iteration (JitIterators.Continue) instead of calling the iterator
             var iterBlock = iterCandidate ? (BlockDefinition)block : null;
             if (iterBlock != null && IronRuby.Runtime.Jit.JitIterators.Find(iterBlock) != null) {
                 var iterState = gen.CurrentScope.DefineHiddenVariable("#iter-state", typeof(object));
+                var continuation = gen.IterContinuation();
                 result = Ast.Condition(
-                    Ast.NotEqual(Ast.Assign(iterState, Ast.Call(IronRuby.Runtime.Jit.JitIterators.TakeMethod, AstUtils.Constant(iterBlock, typeof(object)))),
-                        AstUtils.Constant(null)),
-                    Ast.Call(IronRuby.Runtime.Jit.JitIterators.ContinueMethod, iterState, AstUtils.Convert(blockArgVariable, typeof(Proc))),
+                    Ast.NotEqual(Ast.Assign(iterState, Ast.Call(IronRuby.Runtime.Jit.JitIterators.TakeMethod, AstUtils.Constant(iterBlock, typeof(object)),
+                        continuation)), AstUtils.Constant(null)),
+                    Ast.Block(
+                        Ast.Assign(continuation, AstUtils.Constant(null)),
+                        Ast.Call(IronRuby.Runtime.Jit.JitIterators.ContinueMethod, iterState, AstUtils.Convert(blockArgVariable, typeof(Proc)))
+                    ),
                     AstUtils.Convert(result, typeof(object))
                 );
             }

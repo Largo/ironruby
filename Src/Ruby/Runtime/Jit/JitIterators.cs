@@ -154,26 +154,16 @@ namespace IronRuby.Runtime.Jit {
 
         // ---- the continuation, from the typed body's handler to the generic iterator call -------------------------------
 
-        [ThreadStatic]
-        private static JitIterState _pending;
-
-        /// <summary>The handler (JitResumeInterp.ResumeTyped) hands the generic body a continuation for its iterator call.</summary>
-        internal static void SetPending(JitIterState state) {
-            _pending = state;
-        }
-
         /// <summary>
-        /// The generic body's iterator call, for its block literal <paramref name="token"/>: the continuation the typed body left
-        /// for it, taken, or null (the call is made as written). Nothing runs between the resume's jump and this (the call's
-        /// receiver and argument are locals or literals).
+        /// The generic body's iterator call, for its block literal <paramref name="token"/>: <paramref name="continuation"/> if it
+        /// is for this call, or null (the call is made as written). The continuation is the frame's own: the handler
+        /// (JitResumeInterp.ResumeTyped) hands it to the resumed call's dispatch, which keeps it in a variable of that frame
+        /// (ResumeTable.IterContinuation) until the iterator call takes it - so a call of the method that Ruby code makes in
+        /// between (a TracePoint's) has none of its own and cannot take it, and none outlives the frame.
         /// </summary>
-        public static object Take(object token) {
-            var pending = _pending;
-            if (pending != null && pending.Token == token) {
-                _pending = null;
-                return pending;
-            }
-            return null;
+        public static object Take(object token, object continuation) {
+            var state = continuation as JitIterState;
+            return (state != null && state.Token == token) ? state : null;
         }
 
         internal static readonly System.Reflection.MethodInfo/*!*/ TakeMethod = typeof(JitIterators).GetMethod(nameof(Take));

@@ -1125,6 +1125,7 @@ namespace IronRuby.Compiler.Ast {
             // claimed after the others', in source order
             var lastMark = toBoolean ? null : ResumeMark(statements, lastIndex);
             var last = toBoolean ? statements.Last.TransformCondition(this, positive) : statements.Last.TransformReadStep(this);
+            var lastIter = TakeIterStatement();
 
             var result = new AstBlock();
             for (int i = 0; i < lastIndex; i++) {
@@ -1132,7 +1133,7 @@ namespace IronRuby.Compiler.Ast {
                 var trace = TraceLine(statements, i);
                 result.Add(Marked(mark, Traced(trace, statements[i].Transform(this))));
             }
-            result.Add(Marked(lastMark, Traced(TraceLine(statements, lastIndex), last)));
+            result.Add(Marked(lastMark, Traced(TraceLine(statements, lastIndex), last, lastIter)));
 
             return result;
         }
@@ -1218,8 +1219,40 @@ namespace IronRuby.Compiler.Ast {
         /// </summary>
         internal IronRuby.Runtime.Jit.JitCensus Census { get; set; }
 
-        private static MSA.Expression/*!*/ Traced(MSA.Expression trace, MSA.Expression/*!*/ transformed) {
+        private MSA.Expression/*!*/ Traced(MSA.Expression trace, MSA.Expression/*!*/ transformed) {
+            return Traced(trace, transformed, TakeIterStatement());
+        }
+
+        // (iterContinuation: the statement just transformed is an iterator call that takes a continuation, IterContinuation)
+        private static MSA.Expression/*!*/ Traced(MSA.Expression trace, MSA.Expression/*!*/ transformed, MSA.Expression iterContinuation) {
+            if (trace != null && iterContinuation != null) {
+                // A frame resumed with a continuation jumps to the start of the iterator's statement in the middle of an iteration:
+                // the statement's :line event was before the iteration began (CRuby has none here), and Ruby code run between the
+                // jump and the call would be a hook's that could call the method again.
+                trace = Ast.IfThen(Ast.Equal(iterContinuation, AstUtils.Constant(null)), trace);
+            }
             return trace != null ? Ast.Block(trace, transformed) : transformed;
+        }
+
+        // set by the iterator call of a statement being transformed that takes a continuation (IterContinuation), for its :line hook
+        private MSA.ParameterExpression _iterStatement;
+
+        private MSA.ParameterExpression TakeIterStatement() {
+            var result = _iterStatement;
+            _iterStatement = null;
+            return result;
+        }
+
+        /// <summary>
+        /// IR_JIT_INLINE_BLOCKS: the variable of the method's frame that holds the continuation of an iteration a typed body gave up
+        /// in, for its iterator call (MethodCall.TransformRead): the resume's dispatch writes it (ResumeTable.IterContinuation). The
+        /// call is its statement, or the value of the statement's `x = call', which Traced is told of.
+        /// </summary>
+        internal MSA.ParameterExpression/*!*/ IterContinuation() {
+            var table = CurrentResumeTable;
+            var result = table.IterContinuation ??= CurrentScope.DefineHiddenVariable("#iter-continuation", typeof(object));
+            _iterStatement = result;
+            return result;
         }
 
         /// <summary>

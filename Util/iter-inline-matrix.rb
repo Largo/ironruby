@@ -688,6 +688,10 @@ t <<~R
   end
 R
 kase(:hook_returns_other) { |m| @hook = IimLoudHook.new { 2.5 }; [m.(3)] }
+# the hook calls the method again while the call that gave up goes on in the interpreter: each call goes on with its
+# own iteration (the continuation is its frame's)
+kase(:hook_recurses) { |m| n = 2; @hook = IimLoudHook.new { n > 0 ? (n -= 1; m.(3)) : 1 }; [m.(3), n] }
+kase(:hook_recurses_other) { |m| n = 2; @hook = IimLoudHook.new { n > 0 ? (n -= 1; m.(3) + 0.5) : 1 }; [m.(3), n] }
 kase(:hook_redefines_iterator, typed: :before) do |m|
   @hook = IimLoudHook.new do
     unless $redefined
@@ -774,6 +778,60 @@ kase(:callee_tracepoint, typed: false) do |m|
   r = m.(3)
   tp.disable
   [r, events.first(8)]
+end
+# Ruby code that runs between the resume and the iterator call it goes on in (the :line event of the iterator's
+# statement, when tracing came on in the block) calls the method again: the continuation is the outer call's, not the
+# inner one's, and the outer call does not run its iterations again; one the handler leaves by a raise is not kept
+# (not checked: as above)
+kase(:callee_line_reenters, typed: false) do |m|
+  log = []
+  tp = TracePoint.new(:line) do |t|
+    if t.path == CASE_FILE && log.empty?
+      log << :inner
+      log << m.(2)
+    end
+  end
+  @hook = IimLoudHook.new { tp.enable unless tp.enabled? || !log.empty?; 0 }
+  r = m.(3)
+  tp.disable
+  [r, log]
+end
+kase(:callee_trace_func_reenters, typed: false) do |m|
+  log = []
+  on = false
+  @hook = IimLoudHook.new do
+    unless on
+      on = true
+      set_trace_func(proc do |event, file, *|
+        if event == 'line' && file == CASE_FILE && log.empty?
+          log << :inner
+          log << m.(2)
+        end
+      end)
+    end
+    0
+  end
+  r = m.(3)
+  set_trace_func(nil)
+  [r, log]
+end
+kase(:callee_line_raises, typed: false) do |m|
+  raised = false
+  tp = TracePoint.new(:line) do |t|
+    if t.path == CASE_FILE && !raised
+      raised = true
+      raise IndexError, 'line'
+    end
+  end
+  @hook = IimLoudHook.new { tp.enable unless raised || tp.enabled?; 0 }
+  r = begin
+    m.(3)
+  rescue IndexError => e
+    e.message
+  end
+  tp.disable
+  @hook = IimHook.new(1)
+  [r, @c, m.(2), m.(3)]
 end
 
 # ---------------------------------------------------------------- the receiver
