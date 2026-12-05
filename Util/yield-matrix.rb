@@ -191,6 +191,24 @@ SRC = <<~'R'
     end
     def yself(x); yield self, x; end
 
+    # (a..b).each run inline: the call's value is the Range, one object for two Integer literals (CRuby's putobject)
+    def lit_each = (1..3).each { |i| @c += i }
+    def lit_each_ex = (1...3).each { |i| @c += i }
+    def lit_assign
+      r = (1..3).each { |i| @c += i }
+      r
+    end
+    def lit_break = (1..3).each { |i| break i * 10 if i == 2 }
+    def lit_stmt
+      (1..3).each { |i| @c += i }
+      @c
+    end
+    def var_each(n) = (n..3).each { |i| @c += i }
+    def var_stmt(n)
+      (n..3).each { |i| @c += i }
+      @c
+    end
+
     # Proc#call from a typed body
     attr_reader :fn
     def fn=(f); @fn = f; end
@@ -234,6 +252,13 @@ WARMERS = {
   resc: ->(o) { o.resc(1) { |x| x } },
   two_each: ->(o) { s = 0; o.two_each { |x, i| s += x + i } },
   yself: ->(o) { o.yself(1) { |r, x| x } },
+  lit_each: ->(o) { o.lit_each },
+  lit_each_ex: ->(o) { o.lit_each_ex },
+  lit_assign: ->(o) { o.lit_assign },
+  lit_break: ->(o) { o.lit_break },
+  lit_stmt: ->(o) { o.lit_stmt },
+  var_each: ->(o) { o.var_each(1) },
+  var_stmt: ->(o) { o.var_stmt(1) },
   pcall: ->(o) { o.pcall(PR1, 1) },
   pcall2: ->(o) { o.pcall2(PR2, 1, 2) },
   pcall0: ->(o) { o.pcall0(PR0) },
@@ -300,6 +325,28 @@ R
 load YM_REFINED
 WARM.times { YmRefined.new.bg(1) { |x| x } }
 row('block_given? refined', YmRefined, :bg, false) { [YmRefined.new.bg(1) { |x| x }, YmRefined.new.bg(2)] }
+
+# ---------------------------------------------------------------- (a..b).each's value
+# The literal's Range is one object, the same before and after the warm-up; a call whose value is used stays a call (a
+# fallback row); a statement of its own runs inline. Ends that are no literals make a new (frozen) Range per call.
+def lit_row(label, name, typed, &probe)
+  load FILE
+  o = fresh
+  first = probe.(o)
+  WARM.times { WARMERS.fetch(name).(fresh) }
+  row(label, Ym, name, typed) do
+    v = probe.(fresh)
+    w = probe.(fresh)
+    [v, v.class, v.frozen?, v.equal?(w), v.equal?(first), $o.c]
+  end
+end
+lit_row('literal range each value', :lit_each, false) { |o| o.lit_each }
+lit_row('literal range each ... value', :lit_each_ex, false) { |o| o.lit_each_ex }
+lit_row('literal range each assigned', :lit_assign, false) { |o| o.lit_assign }
+lit_row('literal range each break', :lit_break, false) { |o| o.lit_break }
+lit_row('literal range each statement', :lit_stmt, true) { |o| o.lit_stmt }
+lit_row('range each value', :var_each, true) { |o| o.var_each(1) }
+lit_row('range each statement', :var_stmt, true) { |o| o.var_stmt(2) }
 
 # ---------------------------------------------------------------- break, next, return
 r('break', :each) { $o.each { |x| break x * 2 if x == 20 } }

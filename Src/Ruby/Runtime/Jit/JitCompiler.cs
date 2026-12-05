@@ -210,6 +210,8 @@ namespace IronRuby.Runtime.Jit {
         private bool _stmtLocalWrite;
         private bool _effectSeen;
         private int _currentPoint = -1;
+        // the statement at _currentPoint is not the last of its list (or is one of an inlined iterator's block): its value is dropped
+        private bool _stmtValueDropped;
         private Dictionary<string, string> _attrReadVariables;
         private bool _interpWrapped;
         private JitInterpResumeInfo _interpInfo;

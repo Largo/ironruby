@@ -95,6 +95,7 @@ namespace IronRuby.Runtime.Jit {
             bool enteringPure = _pure, enteringLocal = _stmtLocalWrite;
             bool listImpure = false, listLocal = false;
             int outer = _currentPoint;
+            bool outerDropped = _stmtValueDropped;
             var parts = new List<MSA.Expression>(statements.Count);
             type = JT.Obj;
             for (int i = 0; i < statements.Count; i++) {
@@ -114,6 +115,7 @@ namespace IronRuby.Runtime.Jit {
                 _pure = true;
                 _stmtLocalWrite = false;
                 _currentPoint = point;
+                _stmtValueDropped = i < statements.Count - 1;
                 // after a call that may have run Ruby code: nothing of this statement is done yet, so a resume here is exact
                 var check = _worldCheck ? CallReturnCheck() : null;
                 JT t;
@@ -126,6 +128,7 @@ namespace IronRuby.Runtime.Jit {
                 type = t;
             }
             _currentPoint = outer;
+            _stmtValueDropped = outerDropped;
             _pure = enteringPure && !listImpure;
             _stmtLocalWrite = enteringLocal || listLocal;
             var result = (parts.Count == 1) ? parts[0] : Ast.Block(ClrType(type), parts);

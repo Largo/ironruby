@@ -108,6 +108,12 @@ namespace IronRuby.Runtime.Jit {
             return _loop == null && JitIterators.Enabled && JitIterators.TryGetKind(node, out kind);
         }
 
+        // an end RangeExpression makes the literal Range of (an Integer literal that fits an Int32)
+        private static bool IsIntegerLiteral(RExpr/*!*/ node) {
+            var literal = node as Literal;
+            return literal != null && literal.Value is int;
+        }
+
         private MSA.Expression/*!*/ EmitInlineIterator(MethodCall/*!*/ node, out JT type) {
             JitIterKind kind;
             JitIterators.TryGetKind(node, out kind);
@@ -159,8 +165,13 @@ namespace IronRuby.Runtime.Jit {
             var init = new List<MSA.Expression>();
             if (onRange) {
                 // the ends in source order, each an Integer that fits an Int32 or a deopt before the loop; then the Range the
-                // literal makes, which is the call's value
+                // literal makes, which is the call's value. With two Integer literals for ends the generic body's literal is one
+                // object, made when it was compiled (RangeExpression), which a new one here could be told from: such a call
+                // whose value is used stays a call (a statement of its own, the common case, drops it).
                 var range = (RangeExpression)node.Target;
+                if (IsIntegerLiteral(range.Begin) && IsIntegerLiteral(range.End) && (assign != null || !_stmtValueDropped)) {
+                    throw Bail("the value of a literal Range's each");
+                }
                 var fromVar = Ast.Variable(typeof(long), "#from");
                 var toVar = Ast.Variable(typeof(long), "#to");
                 init.Add(Ast.Block(new[] { fromVar, toVar },
@@ -323,6 +334,7 @@ namespace IronRuby.Runtime.Jit {
             bool enteringPure = _pure, enteringLocal = _stmtLocalWrite;
             bool listImpure = false, listLocal = false;
             int outer = _currentPoint;
+            bool outerDropped = _stmtValueDropped;
             var parts = new List<MSA.Expression>(statements.Count);
             type = JT.Obj;
             for (int i = 0; i < statements.Count; i++) {
@@ -345,6 +357,7 @@ namespace IronRuby.Runtime.Jit {
                 _pure = true;
                 _stmtLocalWrite = false;
                 _currentPoint = point;
+                _stmtValueDropped = true;
                 var check = _worldCheck ? CallReturnCheck() : null;
                 JT t;
                 var e = Emit(statement, out t);
@@ -356,6 +369,7 @@ namespace IronRuby.Runtime.Jit {
                 type = t;
             }
             _currentPoint = outer;
+            _stmtValueDropped = outerDropped;
             _pure = enteringPure && !listImpure;
             _stmtLocalWrite = enteringLocal || listLocal;
             parts.Add(Ast.Empty());
