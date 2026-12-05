@@ -2200,7 +2200,7 @@ class Socket
       @addr, @netmask, @broadaddr, @dstaddr = addr, netmask, broadaddr, dstaddr
     end
 
-    attr_reader :name, :ifindex, :flags, :addr, :netmask, :broadaddr, :dstaddr
+    attr_reader(*%i[name ifindex flags addr netmask broadaddr dstaddr])
 
     def inspect
       "#<Socket::Ifaddr #{@name} #{@addr ? @addr.inspect_sockaddr : ""}>"

@@ -3,7 +3,7 @@ require_relative 'exception'
 
 module Psych
   class SyntaxError < Psych::Exception
-    attr_reader :file, :line, :column, :offset, :problem, :context
+    attr_reader(*%i[file line column offset problem context])
 
     def initialize file, line, col, offset, problem, context
       err      = [problem, context].compact.join ' '

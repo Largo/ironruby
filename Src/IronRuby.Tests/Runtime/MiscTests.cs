@@ -4274,6 +4274,29 @@ Enumerator::ArithmeticSequence
         /// name they were called by, Array#rfind shows its argument only when given one, and String#each_line and
         /// #each_grapheme_cluster answer to_enum Enumerators.
         /// </summary>
+        /// <summary>
+        /// The prelude names the methods a visibility call changes (Math's module functions, Process's and Fiber's hidden
+        /// constants) with a splatted list: a call with more than five arguments has no precompiled dispatcher and built a
+        /// rule, and with more than thirteen a delegate type, the first time each ran (~5% of `ir -e 1's instructions). The calls do what
+        /// the plain ones did.
+        /// </summary>
+        public void Prelude_ManyNameVisibility1() {
+            TestOutput(@"
+require 'ruby4'
+names = %i[acosh atanh erf erfc expm1 gamma ldexp lgamma log log10 log1p log2 acos asin atan atan2 cos sin tan cosh sinh tanh asinh exp cbrt sqrt hypot]
+p names.all? { |m| Math.private_method_defined?(m) && Math.singleton_class.public_method_defined?(m) }
+p Math.hypot(3, 4), Math.log2(8), Math.cbrt(27)
+p Process.constants.grep(/SPAWN/), Fiber.constants.grep(/\AMSG_|KILL_TAG/)
+", @"
+true
+5.0
+3.0
+3.0
+[]
+[]
+");
+        }
+
         public void Prelude_AliasNames1() {
             TestOutput(@"
 require 'ruby4'

@@ -49,9 +49,9 @@ module Puma
     attr_reader :requests_count             # @version 5.0.0
 
     # @todo the following may be deprecated in the future
-    attr_reader :auto_trim_time, :early_hints, :first_data_timeout,
-      :leak_stack_on_error,
-      :persistent_timeout, :reaping_time
+    attr_reader(*%i[auto_trim_time early_hints first_data_timeout
+      leak_stack_on_error
+      persistent_timeout reaping_time])
 
     attr_accessor :app
     attr_accessor :binder

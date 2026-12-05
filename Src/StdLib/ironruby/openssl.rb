@@ -41,12 +41,12 @@ module OpenSSL
         :verify_hostname => true
       }.freeze
 
-      attr_accessor :verify_mode, :verify_hostname, :cert_store, :ca_file,
-                    :ca_path, :cert, :key, :options, :ssl_version,
-                    :min_version, :max_version, :ciphers, :session_cache_mode,
-                    :session_id_context, :timeout, :verify_callback,
-                    :verify_depth, :servername_cb, :session_new_cb,
-                    :alpn_protocols, :npn_protocols, :extra_chain_cert
+      attr_accessor(*%i[verify_mode verify_hostname cert_store ca_file
+                    ca_path cert key options ssl_version
+                    min_version max_version ciphers session_cache_mode
+                    session_id_context timeout verify_callback
+                    verify_depth servername_cb session_new_cb
+                    alpn_protocols npn_protocols extra_chain_cert])
 
       def set_params(params = {})
         DEFAULT_PARAMS.each do |name, value|
@@ -782,8 +782,8 @@ module OpenSSL
         __load(data) unless data.nil?
       end
 
-      attr_accessor :version, :serial, :subject, :issuer, :public_key,
-                    :not_before, :not_after
+      attr_accessor(*%i[version serial subject issuer public_key
+                    not_before not_after])
 
       def __clr # :nodoc:
         @clr

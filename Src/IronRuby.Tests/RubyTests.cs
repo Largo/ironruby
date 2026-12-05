@@ -1195,6 +1195,7 @@ namespace IronRuby.Tests {
                 Prelude_DataStructErrors1,
                 Prelude_DataUndefinedAllocator1,
                 Prelude_AliasNames1,
+                Prelude_ManyNameVisibility1,
                 Visibility_DefaultScope1,
                 Main_PrivateAndInitializeCopy1,
                 Module_CopyInvalidatesConstantLookups1,
