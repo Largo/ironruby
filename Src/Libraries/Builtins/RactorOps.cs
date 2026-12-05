@@ -117,6 +117,8 @@ namespace IronRuby.Builtins {
             internal int Activated;
             // the thread giving the first Ractor's warning (its managed id), or 0
             internal int Warner;
+            // 1 once the first Ractor's warning has been given
+            internal int Warned;
             // the thread holding the registry's lock is warning and activating (RubyRactor.Create)
         }
 
@@ -450,30 +452,35 @@ namespace IronRuby.Builtins {
             // only before the first Ractor, as MRI warns while ruby_single_main_ractor is set, which the
             // first Ractor.new clears for good (cancel_single_ractor_mode): not each time the others have ended
             // The first Ractor warns, and has Ractor._activated route a Ractor's require, before it starts. Two threads
-            // making the first Ractors together warned twice, so one of them claims the warning; the other does not wait
-            // for it (a Warning.warn that joins a thread making a Ractor would wait for ever) but activates itself, under
-            // the registry's lock, so that no Ractor starts before _activated is done. Activated is set after both, so a
-            // Warning.warn that raises leaves the mode as it was, as MRI's does (it warns before it cancels), and the
-            // next Ractor warns again. A Warning.warn that makes a Ractor itself is warned again, as in MRI.
+            // making the first Ractors together warned twice, so one of them claims the warning (Warner) and Warned says
+            // that it was given; the other does not wait for it (a Warning.warn that joins a thread making a Ractor would
+            // wait for ever) but activates itself, under the registry's lock, so that no Ractor starts before _activated
+            // is done. Whether to warn does not depend on Activated, which the other thread can set while this one holds
+            // the claim. A Warning.warn that raises leaves Warned and the mode as they were, as MRI's does (it warns
+            // before it cancels), and the next Ractor warns again. A Warning.warn that makes a Ractor itself is warned
+            // again, as in MRI.
             if (Volatile.Read(ref registry.Activated) == 0) {
-                int me = Environment.CurrentManagedThreadId;
-                int warner = Interlocked.CompareExchange(ref registry.Warner, me, 0);
-                try {
-                    // Activated is read again: another thread can have warned, activated and given the claim back since the
-                    // read above, and its warning was the one
-                    if ((warner == 0 || warner == me) && Volatile.Read(ref registry.Activated) == 0) {
+                if (Volatile.Read(ref registry.Warned) == 0) {
+                    int me = Environment.CurrentManagedThreadId;
+                    int warner = Interlocked.CompareExchange(ref registry.Warner, me, 0);
+                    if (warner == 0) {
+                        try {
+                            if (Volatile.Read(ref registry.Warned) == 0) {
+                                context.ReportCategoryWarning("experimental", "Ractor API is experimental and may change in future versions of Ruby.");
+                                Volatile.Write(ref registry.Warned, 1);
+                            }
+                        } finally {
+                            Volatile.Write(ref registry.Warner, 0);
+                        }
+                    } else if (warner == me) {
                         context.ReportCategoryWarning("experimental", "Ractor API is experimental and may change in future versions of Ruby.");
                     }
-                    lock (registry) {
-                        if (registry.Activated == 0) {
-                            var activate = activateStorage.GetCallSite("_activated", RubyCallSignature.WithImplicitSelf(0));
-                            activate.Target(activate, self);
-                            Volatile.Write(ref registry.Activated, 1);
-                        }
-                    }
-                } finally {
-                    if (warner == 0) {
-                        Volatile.Write(ref registry.Warner, 0);
+                }
+                lock (registry) {
+                    if (registry.Activated == 0) {
+                        var activate = activateStorage.GetCallSite("_activated", RubyCallSignature.WithImplicitSelf(0));
+                        activate.Target(activate, self);
+                        Volatile.Write(ref registry.Activated, 1);
                     }
                 }
             }
