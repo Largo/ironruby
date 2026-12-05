@@ -2200,6 +2200,19 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/dm17, second step (2026-12-05) - the method JIT takes a define_method body with keywords** (gap 23;
+  `BlockDefinition.IsJitMethodShape`, `JitBlockMethod`, `IR_JIT_DMETH_KEYWORDS=0`) - not gated. The first step gave such
+  a block a def's keyword lowering, whose prologue `JitKeywords` already recognized; the shape test still refused any
+  keywords. Now taken: the rule passes the keyword hash in ?kw?'s slot with its mark, takes only calls with every
+  mandatory argument (a keyword block is no longer counted by the rule), and the generic body drops an omitted ?kw?
+  before it yields.
+  - Time (R2R, alternating builds): `{ |x, k: 2| }` with keywords 164 -> 83 ns, without 124 -> 56 (the def 52, CRuby
+    40); `blockmeth-shapes.rb` (`ab.rb -r 3`): `bmkw` 256.5 -> 102.9 (0.40), `bmkwdef` 0.33, `bmkwreq` 0.48; `dmkw`,
+    `bmopt` overlap.
+  - Census: not applicable (it counts defs, not define_method blocks); `IR_JIT_VERBOSE` shows the bodies specialized.
+  - Checks: block-keywords (on, off, `-X:NoJIT`), dmeth-jit, dmeth, jit, jit-calls, kw-prologue, keyword-light matrices:
+    CRuby's output. New test Block_KeywordDispatcherJit1; related IronRuby.Tests pass.
+
 - **perf/dm17, first step (2026-12-05) - a block's keyword parameters bound by a dispatcher, not taken apart from a
   splat** (gap 23's family; `BlockDispatcherKeywords`, `IR_BLOCK_KEYWORDS=0`) - not gated. Measured first
   (`Util/bench/blockmeth-shapes.rb`, new, R2R against CRuby 4.0): define_method bodies with keywords were the worst of
