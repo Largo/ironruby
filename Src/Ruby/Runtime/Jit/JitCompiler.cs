@@ -3354,7 +3354,7 @@ namespace IronRuby.Runtime.Jit {
             if (IsBlockGiven(node)) { return _takesBlock ? EmitBlockPresent(out type) : EmitBlockGiven(out type); }
 
             // `pr.call(a, b)' on a Proc (JitCompiler.Yield.cs)
-            if (IsProcCall(node)) { return EmitProcCall(node, out type); }
+            if (_loop == null && IsProcCall(node)) { return EmitProcCall(node, out type); }
 
             // `raise ...' or `fail ...' (EmitRaise): a deopt, and the generic body raises.
             if (IsRaiseCall(node)) { return EmitRaise(node, out type); }

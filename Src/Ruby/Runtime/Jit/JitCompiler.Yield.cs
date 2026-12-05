@@ -245,7 +245,7 @@ namespace IronRuby.Runtime.Jit {
         /// code: the call is one that may (RubyCall).
         /// </summary>
         private MSA.Expression/*!*/ EmitProcCall(MethodCall/*!*/ node, out JT type) {
-            if (_ast == null || _loop != null) { throw Bail("Proc#call in an outlined loop"); }
+            if (_ast == null) { throw Bail("Proc#call"); }
             var procClass = _context.GetClass(typeof(Proc));
             if (!_refinements.IsEmpty || !IsPublicBuiltin(procClass, "call") || !HasPlainInstances(procClass, "call")) { throw Bail("call is not Proc#call"); }
             var parts = new List<MSA.Expression>();
