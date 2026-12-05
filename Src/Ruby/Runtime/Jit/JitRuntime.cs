@@ -1558,6 +1558,22 @@ namespace IronRuby.Runtime.Jit {
             return data != null && data.TryGetInstanceVariable(name, out value);
         }
 
+        internal const int DefinedUnqualifiedConstant = 0, DefinedGlobalConstant = 1, DefinedQualifiedConstant = 2, DefinedQualifiedGlobalConstant = 3;
+
+        /// <summary>
+        /// `defined?(C)' and its qualified forms (JitCompiler.EmitDefinedConstantTest): what the generic body's cached read
+        /// answers - the site's value while it is current, else the helper it falls back to, given the method's declaring scope.
+        /// The version is read before the value, as Update writes them the other way round.
+        /// </summary>
+        public static bool IsDefinedConstant(RubyScope/*!*/ scope, IsDefinedConstantSiteCache/*!*/ site, object/*!*/ name, int kind) {
+            if (site.Version == scope.RubyContext.ConstantAccessVersion) { return site.Value; }
+            switch (kind) {
+                case DefinedUnqualifiedConstant: return RubyOps.IsDefinedUnqualifiedConstant(scope, site, (string)name);
+                case DefinedGlobalConstant: return RubyOps.IsDefinedGlobalConstant(scope, site, (string)name);
+                default: return RubyOps.IsDefinedQualifiedConstant(scope, site, (string[])name, kind == DefinedQualifiedGlobalConstant);
+            }
+        }
+
         /// <summary>`!x' of an x speculated to be true, false or nil (JitCompiler.EmitNot).</summary>
         public static bool NotBoolean(object value) {
             if (value == null) { return true; }

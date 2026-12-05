@@ -1527,6 +1527,13 @@ namespace IronRuby.Runtime.Jit {
 
             var isDefined = node as IsDefinedExpression;
             if (isDefined != null && IsDefinedInstanceVariable(isDefined)) { return EmitDefinedInstanceVariable(isDefined, out type); }
+            if (isDefined != null && IsDefinedConstant(isDefined)) {
+                // the String the generic body answers (Expression.TransformIsDefined: the frozen US-ASCII "constant"), or nil
+                type = JT.Obj;
+                return Ast.Condition(EmitDefinedConstantTest((ConstantVariable)isDefined.Expression),
+                    Ast.Convert(StringLiteral.TransformFrozen("constant", RubyEncoding.Ascii, null), typeof(object)),
+                    Ast.Constant(null, typeof(object)), typeof(object));
+            }
 
             var cvar = node as ClassVariable;
             if (cvar != null) { return EmitClassVariableRead(cvar, out type); }
@@ -2917,6 +2924,11 @@ namespace IronRuby.Runtime.Jit {
                 t = JT.Bool;
                 return Ast.Call(JitRuntime.M("HasInstanceVariable"), Ast.Constant(_context), _self, Ast.Constant(((InstanceVariable)isDefined.Expression).Name));
             }
+            // `if defined?(C)': the test alone (EmitDefinedConstantTest)
+            if (isDefined != null && IsDefinedConstant(isDefined)) {
+                t = JT.Bool;
+                return EmitDefinedConstantTest((ConstantVariable)isDefined.Expression);
+            }
             // `a && b' / `a || b' tested for truth: only the truth of the operands matters
             var and = node as AndExpression;
             var or = node as OrExpression;
@@ -3191,6 +3203,49 @@ namespace IronRuby.Runtime.Jit {
                 Ast.Convert(str, typeof(object)),
                 Ast.Constant(null, typeof(object)),
                 typeof(object));
+        }
+
+        // IR_JIT_DEFINED_CONST=0 turns EmitDefinedConstantTest off
+        internal static readonly bool DefinedConstants = Environment.GetEnvironmentVariable("IR_JIT_DEFINED_CONST") != "0";
+
+        /// <summary>`defined?(C)', `defined?(::C)', `defined?(A::B)', `defined?(::A::B)': qualified by constants only, not by an expression.</summary>
+        internal static bool IsDefinedConstant(IsDefinedExpression/*!*/ node) {
+            var constant = node.Expression as ConstantVariable;
+            return DefinedConstants && constant != null && JitScreen.IsFoldableConstant(constant);
+        }
+
+        /// <summary>
+        /// Whether the constant is defined, as the generic body asks it (ConstantVariable.MakeCachedRead with OpIsDefined): the
+        /// site's answer while ConstantAccessVersion has not moved since it was cached, else RubyOps.IsDefinedUnqualifiedConstant,
+        /// IsDefinedGlobalConstant or IsDefinedQualifiedConstant, which cache it again (JitRuntime.IsDefinedConstant). They read the
+        /// runtime, the global scope and the lexical chain from the scope they are given: here the method's declaring scope, which
+        /// the method's own scope would walk up to, having no module (as a light frame hands it them, IR_LIGHT_LEXICAL). So an
+        /// autoload, a private or deprecated constant and one defined or removed later are answered as there, and nothing is
+        /// folded or guarded. Reads only; not in an outlined loop, whose scope is a frame's.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitDefinedConstantTest(ConstantVariable/*!*/ constant) {
+            if (_loop != null) { throw Bail("defined? of a constant in an outlined loop"); }
+            if (_constantScope == null) { throw Bail("constant without a scope"); }
+            object name;
+            int kind;
+            var qualifier = constant.Qualifier as ConstantVariable;
+            if (qualifier == null) {
+                name = constant.Name;
+                kind = constant.IsGlobal ? JitRuntime.DefinedGlobalConstant : JitRuntime.DefinedUnqualifiedConstant;
+            } else {
+                // `A::B::C': the names outermost first, and whether the outermost is `::A'
+                var names = new List<string> { constant.Name };
+                ConstantVariable outermost = constant;
+                for (var q = qualifier; q != null; q = q.Qualifier as ConstantVariable) {
+                    names.Add(q.Name);
+                    outermost = q;
+                }
+                names.Reverse();
+                name = names.ToArray();
+                kind = outermost.IsGlobal ? JitRuntime.DefinedQualifiedGlobalConstant : JitRuntime.DefinedQualifiedConstant;
+            }
+            return Ast.Call(JitRuntime.M("IsDefinedConstant"), Ast.Constant(_constantScope, typeof(RubyScope)),
+                Ast.Constant(new IsDefinedConstantSiteCache()), Ast.Constant(name, typeof(object)), Ast.Constant(kind));
         }
 
         // IR_JIT_CASE_EQ=0 turns EmitModuleCaseEquality off
@@ -4880,7 +4935,7 @@ namespace IronRuby.Runtime.Jit {
             if (node is ClassVariable) { return JitCompiler.ClassVariables || No(node); }
             // `defined?(@x)' (JitCompiler.EmitDefinedInstanceVariable)
             var isDefined = node as IsDefinedExpression;
-            if (isDefined != null) { return JitCompiler.IsDefinedInstanceVariable(isDefined) || No(node); }
+            if (isDefined != null) { return JitCompiler.IsDefinedInstanceVariable(isDefined) || JitCompiler.IsDefinedConstant(isDefined) || No(node); }
             // a String literal is any other object (JitCompiler.EmitStringLiteral), never an operand (WalkOperand)
             if (node is StringLiteral) { return _inOperand == 0 || No(node); }
             // and so is an interpolated String (JitCompiler.EmitInterpolation), whose parts are any values

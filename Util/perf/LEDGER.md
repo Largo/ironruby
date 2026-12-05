@@ -2200,6 +2200,37 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/jitdefconst (2026-12-05, census and timed, not gated) - `defined?` of a constant in the method JIT's typed
+  body: `defined?(C)`, `defined?(::C)`, `defined?(A::B)`, `defined?(::A::B)`** (the census's IsDefinedExpression: 16
+  methods refused by it alone, 96 in all; switch `IR_JIT_DEFINED_CONST`). Built on master 98266398 (round 17).
+  - **Choosing it, and what was passed over.** The round's list began with gap 22 (rescue and ensure): see Rejected,
+    perf/jitrescuekw, for the keyword-method half, which reached five cold socket methods; `RescueExpression` (`x rescue
+    y`) is the only refusal in 4 methods, two of them `rescue nil` around a C# call, which the typed body cannot run
+    raise-free either. Gap 11 is closed (perf/core2). Gap 38's shape, keywords beside a rest, has no census reach: the 64
+    methods the keyword lowering stops at the screen (SplatParameterRead) all stop at something else as well (counted
+    2026-11-29 after perf/jitrestopt). The next refusal after the deliberate ones was `defined?` of a constant.
+  - **What.** `JitCompiler.EmitDefinedConstantTest` asks it the way the generic body's cached read does
+    (ConstantVariable.MakeCachedRead, OpIsDefined): the site's answer while ConstantAccessVersion has not moved since it
+    was cached, else RubyOps.IsDefinedUnqualifiedConstant, IsDefinedGlobalConstant or IsDefinedQualifiedConstant
+    (`JitRuntime.IsDefinedConstant`), given the method's declaring scope, which the method's own scope would walk up to
+    (it has no module): what a light frame hands those helpers (IR_LIGHT_LEXICAL). Nothing is folded or guarded, so an
+    autoload, a private or deprecated constant, a qualifier that is not a module and a constant defined or removed later
+    are answered as in the generic body, and const_missing is never called. As a condition it is a bare Bool; as a value,
+    the frozen US-ASCII "constant" the generic body makes (Expression.TransformIsDefined) or nil. Not `expr::C`, not in an
+    outlined loop (whose scope is a frame's), and not without a scope (the census: "constant without a scope").
+  - **Census** (Src/StdLib, Util/bench, AWFY, against master 98266398): 13 methods up (never -> maybe, all stopping at
+    "constant without a scope", which the census cannot settle and a run can), none down.
+  - **Clock** (ab.rb -r 9, `Util/bench/defined-shapes.rb`, ns, off -> new; CRuby 46-63): `defined?(DS_PRESENT) ? 1 : 0`
+    48.0 -> 37.7 (0.79), an absent constant 43.1 -> 32.2 (0.75), `defined?(Float::INFINITY)` 50.4 -> 40.7 (0.81).
+  - **Checks.** `Util/jit-defconst-matrix.rb` (new, 28 rows): own, lexical, inherited, mixed-in, top-level, `::C`, `A::B`,
+    `::A::B::C`; missing, defined after hot; removed after hot (unqualified and qualified); `!`, `&&`, `unless`; the value,
+    its frozenness, encoding and identity; a qualifier that is not a module, a private constant through a qualifier, a
+    deprecated one (no warning), an autoload never loaded, Object, `Kernel::Integer`; const_missing defined and not
+    called. CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off.
+    jit-defined, jit, jit-calls, jit-const and hot-shapes in the same five modes: CRuby's output (30 runs). ruby/spec
+    language/defined, core/module const_defined?, private_constant, autoload: the same on either side
+    of the switch. IronRuby.Tests: JitCore_DefinedConstant1 (new, registered); the whole suite at the round's last commit.
+
 - **perf/jit-guards (2026-11-30) - type tests the .NET JIT turns into a method-table compare** (gap analysis rank 4,
   "cheaper guards and constants"). Measured first: the LBR call targets of Towers, Permute and DeltaBlue had
   `Object.GetType` at 12%, 14% and 5% of all calls and `CastHelpers.IsInstanceOfClass` at 5-8%. None came from a guard
@@ -10433,6 +10464,17 @@ after master (#228 to #233) had been merged into both trees.
   See "Caught by the review and by the measurement (round twenty-one)".
 
 ## Rejected
+
+- **perf/jitrescuekw (2026-12-05) - rescue, else and ensure clauses in a keyword method's typed body: built, census
+  counted, not kept** (gap 22). JitScreen.WalkMethodBody refused every body with clauses in a method with keywords, which
+  the census found the largest group of the Body refusals (24 of 62, by prism: 21 keyword methods, 3 more with retry;
+  then 15 a jump through an ensure, 10 in a loop). The change emitted such a body as EmitExceptionBody does any other,
+  from after the keyword prologue (the entry's), with the keyword defaults bound first, where a deopt is still before
+  anything observable. Census against master 98266398: 5 methods up, all never -> maybe and all the same shape, Socket's
+  `connect_nonblock` and `accept_nonblock`, whose protected part calls a C# helper (`__ir_raw_connect_nonblock`,
+  `__ir_readable_now?`): not raise-free, so each would be wrapped at run time only to be declined, which costs a wrapped
+  method more than it had. Reverted. What is left of gap 22 in the typed body is a handler the body runs itself, which
+  pays only for a hot method whose protected part calls something that can raise; none has been seen in a run.
 
 - **perf/jit-guards, constants hoisted to locals (2026-11-30) - counted, not kept.** A compiled body's closure constants
   (sites, classes, symbols) cost a load of `Closure.Constants`, a bounds check, the element load and a cast check per use,
