@@ -419,4 +419,53 @@ row("13e. threads") do |r|
   r.call { 4.times.map { |t| Thread.new { (1..2000).map { |i| o.k([1, 1.0, :s, nil][(i + t) % 4]) }.uniq.map(&:name) } }.map(&:value) }
 end
 
+# ---------------------------------------------------------------- 14. `expr::C' read by the generic code from the site's
+# last few modules (ExpressionQualifiedConstantSiteCache.Recent, IR_QUALIFIED_CONSTANT_RECENT): a block and the top level,
+# which the method JIT does not compile, reading through several modules in turn, with constants changed between reads.
+
+class RA; C = :ra; end
+class RB < RA; C = :rb; end
+class RC < RA; end
+module RM; C = :rm; end
+ROWS14 = [RA, RB, RC, RM]
+row("14a. four modules in turn, then five") do |r|
+  r.warm { ROWS14.map { |k| k::C } }
+  re = Class.new(RA) { const_set(:C, :re) }
+  r.warm { (ROWS14 + [re]).map { |k| k::C } }
+end
+row("14b. set again, removed, a subclass's own, between reads") do |r|
+  read = -> { ROWS14.map { |k| tq(-> { k::C }) } }
+  r.warm { read.() }
+  RB.send(:remove_const, :C); RB.const_set(:C, :rb2)
+  r.call { read.() }
+  RC.const_set(:C, :rc)
+  r.call { read.() }
+  RC.send(:remove_const, :C); RB.send(:remove_const, :C)
+  r.call { read.() }; r.warm { read.() }
+  RB.const_set(:C, :rb3)
+  r.call { read.() }
+end
+row("14c. autoloaded between reads") do |r|
+  Dir.mktmpdir do |dir|
+    File.write(File.join(dir, "rlazy.rb"), "class RLZ < RA; C = :loaded; end")
+    Object.autoload(:RLZ, File.join(dir, "rlazy.rb"))
+    r.warm { [RA::C, RB::C] }
+    r.call { [RA::C, RLZ::C, RB::C] }
+    r.warm { [RLZ::C, RA::C, RB::C] }
+  end
+end
+row("14d. a second thread defining the constant while the first reads") do |r|
+  k1 = Class.new(RA); k2 = Class.new(RA)
+  stop = false
+  reader = Thread.new { seen = []; until stop; [k1, k2, RA].each { |k| v = k::C; seen << v unless seen.include?(v) }; end; seen.sort_by(&:to_s) }
+  writer = Thread.new { 200.times { |i| k1.const_set(:C, i); k2.const_set(:C, -i); k1.send(:remove_const, :C); k2.send(:remove_const, :C) }; k1.const_set(:C, :k1); k2.const_set(:C, :k2) }
+  writer.join
+  sleep 0.05
+  stop = true
+  seen = reader.value
+  r.call { [k1::C, k2::C, RA::C] }
+  # every value the reader saw is one the constant had: an Integer the writer set, or the inherited :ra
+  r.call { seen.all? { |v| v == :ra || v == :k1 || v == :k2 || v.is_a?(Integer) } }
+end
+
 puts 'end'

@@ -613,12 +613,9 @@ namespace IronRuby.Runtime.Jit {
         public static object ExpressionQualifiedConstant(object target, ExpressionQualifiedConstantSiteCache/*!*/ cache, RubyContext/*!*/ context) {
             var module = target as RubyModule;
             if (module != null && module.Context == context) {
-                int version = context.ConstantAccessVersion;
-                foreach (var read in cache.Recent) {
-                    if (read.ModuleId == module.Id && read.Version == version) {
-                        if (read.Value.GetType() == typeof(RactorCheckedConstant)) { break; }
-                        return ConstantCacheValue(read.Value);
-                    }
+                object value = cache.TryGetRecent(module);
+                if (value != null && value.GetType() != typeof(RactorCheckedConstant)) {
+                    return ConstantCacheValue(value);
                 }
             }
             throw Deopt();

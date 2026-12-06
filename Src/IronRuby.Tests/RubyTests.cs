@@ -296,6 +296,7 @@ namespace IronRuby.Tests {
                 ConstantCaching_Unqualified7,
                 ConstantCaching_Unqualified_IsDefined1,
                 ConstantCaching_Qualified1,
+                ConstantCaching_QualifiedRecent1,
                 ConstantCaching_Qualified2,
                 ConstantCaching_Qualified_IsDefined1,
                 ConstantCaching_Qualified_IsDefined2,
