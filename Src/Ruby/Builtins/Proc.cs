@@ -713,6 +713,9 @@ namespace IronRuby.Builtins {
         /// end
         /// </code>
         /// </summary>
+        // IR_SYMBOL_PROC_SITES=0: a Proc made by Symbol#to_proc calls the method through a splat for any number of arguments, as before
+        private static readonly bool SymbolProcSitesEnabled = Environment.GetEnvironmentVariable("IR_SYMBOL_PROC_SITES") != "0";
+
         public static Proc/*!*/ CreateMethodInvoker(RubyScope/*!*/ scope, string/*!*/ methodName) {
             ContractUtils.RequiresNotNull(scope, "scope");
 
@@ -742,16 +745,20 @@ namespace IronRuby.Builtins {
                 return site.Target(site, scope, target, procArg, unsplat);
             });
 
-            var procDispatcher = new BlockDispatcherUnsplatProcN(0,
-                BlockDispatcher.MakeAttributes(
-                    BlockSignatureAttributes.HasUnsplatParameter | BlockSignatureAttributes.HasProcParameter, -1),
-                null, 0
-            );
-
+            var attributes = BlockDispatcher.MakeAttributes(
+                BlockSignatureAttributes.HasUnsplatParameter | BlockSignatureAttributes.HasProcParameter, -1);
+            BlockDispatcher procDispatcher = new BlockDispatcherUnsplatProcN(0, attributes, null, 0);
             procDispatcher.SetMethod(block);
             procDispatcher.ParameterSignature = SymbolProcSignature;
             // keywords given to the proc are the method's: the rest list keeps them marked, and the splat passes them on
             procDispatcher.Ruby2Keywords = true;
+            // calls with one to three arguments go to sites of their own, with no argument array (BlockDispatcherSymbol); the
+            // others to the dispatcher above, which keeps its own settings
+            if (SymbolProcSitesEnabled) {
+                procDispatcher = new BlockDispatcherSymbol(procDispatcher, methodName, scope, attributes);
+                procDispatcher.ParameterSignature = SymbolProcSignature;
+                procDispatcher.Ruby2Keywords = true;
+            }
 
             // MRI's symbol proc is a lambda: it reports #lambda? true, arity -2 and
             // [[:req], [:rest]] for #parameters

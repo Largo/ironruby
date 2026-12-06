@@ -8984,6 +8984,50 @@ p 40.times.map { |i| [p1.call(i % 2, k: i % 3), c.kw(i % 2), p2.call([i % 2, 1])
         }
 
         /// <summary>
+        /// A Proc made by Symbol#to_proc calls the method on its first argument with up to two more through sites of as many
+        /// (BlockDispatcherSymbol), with more through the splat: arguments, keywords, a block, iterators and yields, the
+        /// receiver, arity, visibility and keyword errors.
+        /// </summary>
+        public void Symbol_ToProcSites1() {
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message[/\A[^\n]*/]}""
+class S
+  def initialize(v) = (@v = v)
+  attr_reader :v
+  def one(a) = [@v, a]
+  def two(a, b) = [@v, a, b]
+  def kw(a = 0, k: 1) = [@v, a, k]
+  def blk = block_given? ? yield(@v) : :noblk
+  private def priv = :priv
+end
+s = S.new(1)
+def y2(o, a) = yield(o, a)
+p :v.to_proc.call(s), :one.to_proc.call(s, 2), :two.to_proc.call(s, 2, 3), :kw.to_proc.call(s, 2, k: 3), err { :kw.to_proc.call(s, 2, 3, k: 4) }
+p [s, S.new(2)].map(&:v), [[1, 2]].map(&:first), y2(s, 5, &:one), y2(5, 3, &:+), :blk.to_proc.call(s) { |x| x + 10 }
+p err { :v.to_proc.call }, err { :v.to_proc.call(s, 1) }, err { :priv.to_proc.call(s) }, err { :kw.to_proc.call(s, j: 1) }
+c = 0
+300.times { |i| c += :one.to_proc.call(s, i)[1] + [i].map(&:succ)[0] }
+p c
+", @"
+1
+[1, 2]
+[1, 2, 3]
+[1, 2, 3]
+""ArgumentError: wrong number of arguments (given 2, expected 0..1)""
+[1, 2]
+[1]
+[1, 5]
+8
+11
+""ArgumentError: no receiver given""
+""ArgumentError: wrong number of arguments (given 1, expected 0)""
+""NoMethodError: private method 'priv' called for an instance of S""
+""ArgumentError: unknown keyword: :j""
+90000
+");
+        }
+
+        /// <summary>
         /// A Proc made by Method#to_proc calls the method with up to three arguments through sites of as many
         /// (BlockDispatcherMethod), with more through the splat: arguments, keywords, a block, iterators (no auto-splat), the
         /// arity and keyword errors.

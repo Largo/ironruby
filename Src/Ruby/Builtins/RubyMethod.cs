@@ -164,11 +164,13 @@ namespace IronRuby.Builtins {
                 );
                 BlockDispatcher dispatcher = new BlockDispatcherUnsplatProcN(0, attributes, sourcePath, sourceLine);
                 dispatcher.SetMethod(block);
-                // calls with up to three arguments go to sites of their own, with no argument array (BlockDispatcherMethod)
+                dispatcher.ParameterSignature = _info.GetParameterSignature();
+                // calls with up to three arguments go to sites of their own, with no argument array (BlockDispatcherMethod);
+                // the others to the dispatcher above, which keeps its own settings
                 if (MethodProcSitesEnabled) {
                     dispatcher = new BlockDispatcherMethod(dispatcher, this, scope.RubyContext, attributes, sourcePath, sourceLine);
+                    dispatcher.ParameterSignature = _info.GetParameterSignature();
                 }
-                dispatcher.ParameterSignature = _info.GetParameterSignature();
                 dispatcher.WrapsMethod = true;
                 dispatcher.WrappedMethod = this;
                 _procDispatcher = dispatcher;
