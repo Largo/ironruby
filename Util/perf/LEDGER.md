@@ -1529,6 +1529,11 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     locals, and setters called as `o.x = v`, taken (`{ @h[name] }` 69.8 -> 53.3 ns, a `def` 49.7).
     Left: bodies that write a captured local (4 of 154 in the stdlib and gems), `yield`/`super`, and
     the `*args, &block` forwarders.
+    Round 17 (2026-12-06, see Landed, perf/dm17 steps one to five): the family measured
+    (`Util/bench/blockmeth-shapes.rb`); bodies with keywords taken (164 -> 83 ns with keywords, 124 -> 56 without, a def
+    52), `public_send`, `Method#to_proc` and `Symbol#to_proc` calls without an argument array. Left: `|*a|` bodies
+    (106 against a def's 71: the JIT takes no rest parameter of a block), `instance_exec`/`instance_eval` with a block
+    (1.5-1.8 times CRuby), a yield in general (64 against CRuby's 30).
 24. **Struct with `keyword_init: true`: creating an object is 3.2 times CRuby** (1162
     against 369 ns; positional creation is level at 142 against 131). And
     `h.each_pair { |k, v| }` / `each_with_index` are 1.6 to 1.9 times CRuby (gap 13 with
