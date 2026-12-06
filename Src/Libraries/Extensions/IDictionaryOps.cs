@@ -995,8 +995,8 @@ namespace IronRuby.Builtins {
             return self;
         }
 
-        [RubyMethod("to_s")]
         [RubyMethod("inspect")]
+        [RubyMethod("to_s")]
         public static MutableString/*!*/ ToMutableString(RubyContext/*!*/ context, IDictionary<object, object>/*!*/ self) {
             return Inspect(context, self, self);
         }
@@ -1075,8 +1075,8 @@ namespace IronRuby.Builtins {
     /// </summary>
     [RubyModule(Extends = typeof(IDictionary), Restrictions = ModuleRestrictions.None)]
     public static class NonGenericIDictionaryOps {
-        [RubyMethod("to_s")]
         [RubyMethod("inspect")]
+        [RubyMethod("to_s")]
         public static MutableString/*!*/ Inspect(RubyContext/*!*/ context, IDictionary/*!*/ self) {
             return IDictionaryOps.Inspect(context, self, Entries(self));
         }

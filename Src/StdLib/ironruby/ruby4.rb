@@ -8029,7 +8029,7 @@ class Data
   # has been redefined still inspects under its real path, and a class whose
   # path starts with '#' - anonymous, or nested inside something anonymous -
   # prints no name at all unless it is the recursive placeholder.
-  def to_s
+  def inspect
     path = ::Module.instance_method(:to_s).bind(self.class).call
     named = !path.start_with?("#")
     stack = (::Thread.current[:__data_inspect__] ||= [])
@@ -8049,7 +8049,7 @@ class Data
       stack.pop
     end
   end
-  alias :inspect :to_s
+  alias :to_s :inspect
 
   private
 
@@ -14409,6 +14409,20 @@ end
   methods.each do |mod, name|
     klass.send(:define_method, name, mod.instance_method(name)) unless klass.instance_methods(false).include?(name)
   end
+end
+
+# Names MRI defines as aliases of another method, which IronRuby's library defines under both names (or defines twice):
+# UnboundMethod#inspect shows `Array#to_s(inspect)', #original_name is the other name, and the frame of an error the
+# method raises - a wrong number of arguments too - is the other's, `Array#inspect' (the library method's first name).
+{
+  ::Module => { inspect: :to_s }, ::Array => { to_s: :inspect }, ::Hash => { to_s: :inspect }, ::Struct => { to_s: :inspect },
+  ::Symbol => { id2name: :to_s, intern: :to_sym }, ::Integer => { inspect: :to_s, magnitude: :abs },
+  ::Float => { inspect: :to_s, magnitude: :abs }, ::Proc => { inspect: :to_s }, ::Time => { iso8601: :xmlschema },
+  ::TrueClass => { inspect: :to_s }, ::FalseClass => { inspect: :to_s }, ::Thread => { inspect: :to_s },
+  ::IO => { to_i: :fileno }, ::Encoding => { to_s: :name },
+  ::Time.singleton_class => { gm: :utc, mktime: :local },
+}.each do |klass, aliases|
+  aliases.each { |new_name, old_name| klass.send(:alias_method, new_name, old_name) }
 end
 
 # Gem compatibility patches (see the file for the policy on adding one).

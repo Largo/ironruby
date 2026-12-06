@@ -2463,8 +2463,8 @@ namespace IronRuby.Builtins {
                 separator != null ? Protocols.CastToString(toStr, separator) : DefaultSeparator(conversions.Context));
         }
 
-        [RubyMethod("to_s")]
         [RubyMethod("inspect")]
+        [RubyMethod("to_s")]
         public static MutableString/*!*/ Inspect(RubyContext/*!*/ context, IList/*!*/ self) {
 
             using (IDisposable handle = RubyUtils.InfiniteInspectTracker.TrackObject(self)) {

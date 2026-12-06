@@ -1522,6 +1522,79 @@ true
         }
 
         /// <summary>
+        /// A name MRI defines as an alias of another (Array#to_s of #inspect, Integer#magnitude of #abs, Time.gm of Time.utc) is one
+        /// here too: UnboundMethod#inspect and #original_name show it, and a frame - an error the method raises, a wrong number of
+        /// arguments - is the original's, `Array#inspect'. Data#inspect is the method and #to_s its alias, as in MRI.
+        /// </summary>
+        public void Backtrace_AliasLabels1() {
+            TestOutput(@"
+require 'ruby4'
+class Odd; end
+ODD = Odd.new
+def labels
+  yield
+  nil
+rescue Exception => e
+  ""#{e.class}: "" + e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" && l !~ /\Ablock in Object#probe/ }.join("" < "")
+end
+def probe(name, &body)
+  seen = [labels(&body)]
+  300.times { labels(&body) }
+  v = labels(&body)
+  seen << v unless seen.include?(v)
+  puts ""#{name}: #{seen.join('  |  ')}""
+end
+class Bad; def inspect = raise(""x""); end
+probe(""Array#to_s(odd)"") { [1].to_s(ODD) }
+probe(""Array#to_s bad"") { [Bad.new].to_s }
+probe(""Struct#to_s(odd)"") { Struct.new(:a).new(1).to_s(ODD) }
+probe(""Integer#magnitude(odd)"") { 1.magnitude(ODD) }
+probe(""Float#inspect(odd)"") { 1.5.inspect(ODD) }
+probe(""Symbol#intern(odd)"") { :a.intern(ODD) }
+probe(""Proc#inspect(odd)"") { proc {}.inspect(ODD) }
+probe(""Data#to_s bad"") { Data.define(:a).new(a: Bad.new).to_s }
+p Array.instance_method(:to_s), Hash.instance_method(:to_s), Data.instance_method(:to_s), Module.instance_method(:inspect)
+p [[Struct, :to_s], [Symbol, :id2name], [Symbol, :intern], [Integer, :inspect], [Integer, :magnitude], [Float, :inspect],
+   [Float, :magnitude], [Proc, :inspect], [Time, :iso8601], [TrueClass, :inspect], [FalseClass, :inspect], [Thread, :inspect],
+   [IO, :to_i], [Encoding, :to_s]].map { |m, n| m.instance_method(n).original_name }
+p Time.method(:gm).original_name, Time.method(:mktime).original_name
+p [1].to_s, {a: 1}.to_s, Struct.new(:a).new(1).to_s, :a.id2name, :a.intern, 12.inspect, -1.magnitude, 1.5.inspect, -1.5.magnitude
+p true.inspect, false.inspect, Encoding::UTF_8.to_s, $stdin.to_i, Time.gm(2000).iso8601, Data.define(:a).new(a: 1).to_s
+", @"
+Array#to_s(odd): ArgumentError: Array#inspect < block in <main>
+Array#to_s bad: RuntimeError: Bad#inspect < Array#inspect < block in <main>
+Struct#to_s(odd): ArgumentError: Struct#inspect < block in <main>
+Integer#magnitude(odd): ArgumentError: Integer#abs < block in <main>
+Float#inspect(odd): ArgumentError: Float#to_s < block in <main>
+Symbol#intern(odd): ArgumentError: Symbol#to_sym < block in <main>
+Proc#inspect(odd): ArgumentError: Proc#to_s < block in <main>
+Data#to_s bad: RuntimeError: Bad#inspect < Data#inspect < block in <main>
+#<UnboundMethod: Array#to_s(inspect)()>
+#<UnboundMethod: Hash#to_s(inspect)()>
+#<UnboundMethod: Data#to_s(inspect)()>
+#<UnboundMethod: Module#inspect(to_s)()>
+[:inspect, :to_s, :to_sym, :to_s, :abs, :to_s, :abs, :to_s, :xmlschema, :to_s, :to_s, :to_s, :fileno, :name]
+:utc
+:local
+""[1]""
+""{a: 1}""
+""#<struct a=1>""
+""a""
+:a
+""12""
+1
+""1.5""
+1.5
+""true""
+""false""
+""UTF-8""
+0
+""2000-01-01T00:00:00Z""
+""#<data a=1>""
+");
+        }
+
+        /// <summary>
         /// The library frames of the backtrace tests above, in optimized code: a whole run of this suite in one process tiers the
         /// library methods up (.NET's tiered compilation), and their optimized code made the call each ends in a tail call, which
         /// took the frame with it - Kernel#public_send's, Kernel#Integer's, Enumerator#next's, and Kernel#send's, without which a
