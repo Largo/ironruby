@@ -11931,5 +11931,29 @@ events.each { |e| p e }
 [""c-call"", 5, :set_trace_func, Thread]
 ");
         }
+
+        /// <summary>
+        /// TracePoint#binding is nil for :c_call and :c_return, whose frame is a C function's (MRI's rb_tracearg_binding),
+        /// as set_trace_func's hook gets nil for them. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void TracePoint_CCallNoBinding1() {
+            TestOutput(@"
+r = []
+tp = TracePoint.new(:c_call, :c_return, :call) { |t| r << [t.event, t.method_id, t.binding.class] }
+def m = 1
+tp.enable { 1.+(2); m }
+p r
+b = []
+set_trace_func(proc { |ev, _, _, id, bnd, _| b << [ev, id, bnd.class] })
+x = 1 + 1
+set_trace_func(nil)
+p x
+p b
+", @"
+[[:c_call, :+, NilClass], [:c_return, :+, NilClass], [:call, :m, Binding]]
+2
+[[""c-return"", :set_trace_func, NilClass], [""line"", nil, Binding], [""c-call"", :+, NilClass], [""c-return"", :+, NilClass], [""line"", nil, Binding], [""c-call"", :set_trace_func, NilClass]]
+");
+        }
     }
 }

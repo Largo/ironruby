@@ -355,9 +355,16 @@ namespace IronRuby.Builtins {
             return info.DefinedClass;
         }
 
+        /// <summary>
+        /// The binding of the frame the event is in; nil for :c_call and :c_return, whose frame is a C function's (MRI's
+        /// rb_tracearg_binding), as set_trace_func's hook gets nil for them.
+        /// </summary>
         [RubyMethod("binding")]
         public static Binding GetBinding(TracePoint/*!*/ self) {
             var info = GetEvent(self);
+            if ((info.Event & (TraceEvents.CCall | TraceEvents.CReturn)) != 0) {
+                return null;
+            }
             return info.Scope != null ? Binding.Create(info.Scope, info.Scope.SelfObject) : null;
         }
 
