@@ -105,7 +105,7 @@ test_require_lib                    39 tests     0 failures     0 errors    0 sk
 test_rubyoptions                    68 tests    31 failures     1 errors    0 skips
 test_rubyvm                          3 tests     1 failures     2 errors    0 skips
 test_set                            63 tests     0 failures     0 errors    2 skips
-test_settracefunc                  102 tests    37 failures     6 errors    0 skips
+test_settracefunc                  102 tests    33 failures     5 errors    0 skips
 test_shapes                          0 tests     0 failures     0 errors    0 skips
 test_signal                         21 tests     1 failures     1 errors    1 skips
 test_sleep                           2 tests     0 failures     0 errors    0 skips
@@ -142,4 +142,4 @@ test_yjit_exit_locations             0 tests     0 failures     0 errors    0 sk
 test_zjit                            0 tests     0 failures     0 errors    0 skips
 
 142 files: 70 clean, 71 with failures, 1 without a summary
-10371 tests, 2865900 assertions, 388 failures, 3113 errors, 71 skips; 6799 passing
+10371 tests, 2865901 assertions, 384 failures, 3112 errors, 71 skips; 6804 passing
