@@ -615,6 +615,10 @@ namespace IronRuby.Runtime {
         // 200 keeps 90% of the instructions 500 saves on `gem list' and irb (Util/perf/LEDGER.md, gap 26).
         internal const int StartupCompilationThreshold = 200;
 
+        // IR_COMPILE_BACKLOG=n: at most n background compilations queued or running at once (default 64); 0: no bound, as before.
+        // Process-wide, as the queue is: every runtime sets the same value.
+        internal static readonly int MaxPendingCompilations = Int32.TryParse(Environment.GetEnvironmentVariable("IR_COMPILE_BACKLOG"), out int max) && max >= 0 ? max : 64;
+
         /// <summary>The trees of recently evaluated strings (PrismAstBridge.Parse); made at the first eval.</summary>
         internal EvalAstCache EvalAstCache;
 
@@ -823,6 +827,11 @@ namespace IronRuby.Runtime {
 
             // Compiled bodies load their call sites and sealed constants without a cast helper (CompiledConstantsRewriter).
             CompiledConstantsRewriter.Install();
+
+            // At most so many rules and lambdas wait to be compiled in the background at once (BackgroundCompilation.MaxPending): a site
+            // whose class versions keep changing built a rule for each, and queued its compilation, faster than the pool compiled
+            // them, each compilation holding a tree of some 4 KB - the heap grew 4 KB a method defined and removed while it went on.
+            Microsoft.Scripting.Interpreter.BackgroundCompilation.MaxPending = MaxPendingCompilations;
 
             // A lambda literal is light-compiled when it is first called, not with the method or file it is written in
             // (CompiledFrameExpression.IsCompiledOnFirstCall).

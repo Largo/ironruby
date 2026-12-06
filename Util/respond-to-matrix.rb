@@ -470,3 +470,23 @@ schk.class_eval { def c = 3 }
 class << SCP; remove_method :method_added; end
 schs.class_eval { def d = 4 }
 t('class singleton: method_added') { $scadded }
+
+# One hot site with a Symbol argument (a scoped site the DLR compiles with a typed delegate, served by
+# TypedScopeLibraryDispatcher; IR_TYPED_SCOPE_DISPATCH=0 builds a rule at each class version instead) asked
+# after each of 3000 changes of the class's methods: the answer must follow every change, whichever of
+# define, remove, private, public, undef, respond_to_missing? made it, and for the include_all argument too.
+class HC; end
+hobj = HC.new
+hlog = Hash.new(0)
+3000.times do |i|
+  case i % 6
+  when 0 then HC.class_eval { define_method(:hot) {} }
+  when 1 then HC.class_eval { private :hot }
+  when 2 then HC.class_eval { public :hot }
+  when 3 then HC.class_eval { remove_method :hot }
+  when 4 then HC.class_eval { def respond_to_missing?(n, p = false) = n == :hot }
+  when 5 then HC.class_eval { remove_method :respond_to_missing?; define_method(:hot) {}; undef_method :hot }
+  end
+  hlog[[i % 6, hobj.respond_to?(:hot), hobj.respond_to?(:hot, true), hobj.respond_to?(:other)]] += 1
+end
+t('hot site through 3000 changes') { hlog.sort }

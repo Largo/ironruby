@@ -2246,6 +2246,32 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/rtleak (2026-12-06, timed, not gated) - a respond_to? after each change of a class's methods: 158.5 -> 5.6 us a
+  call, and the heap that grew some 4 KB a change stays flat** (LibraryDispatcher.TypedScopeLibraryDispatcher, switch
+  `IR_TYPED_SCOPE_DISPATCH`; DLR patch 0114 and RubyContext.MaxPendingCompilations, switch `IR_COMPILE_BACKLOG`).
+  - **What grew, and what held it.** Once the DLR compiled the block, `tobj.respond_to?(:sym)` was a site of a typed
+    delegate with a scope (`Func<CallSite, RubyScope, object, RubySymbol, object>`), which LibraryDispatcher.TryCreate
+    refused (TryCreateTypedDispatcher took no scope): every class version - each define and remove, once respond_to? had
+    put the name in MissingMethodsCachedInSites - bound a full rule (~140 us). Nothing kept the rules: the site holds 10,
+    the binder 128, and what the site, the binder and the RubyContext reach stayed at ~3,600 objects from 5,000 binds to
+    60,000. A rule of a hot site has a compilation threshold of 2, and each queued its compilation on the thread pool
+    (CachedBindingInfo.CheckCompiled), a Task holding the rule's whole tree; the churn made them faster than the pool
+    compiled them, so the queue grew. Never compiling rules kept it flat; once the churn stopped the heap went from 99 MB
+    back to 18.5 MB in 10 s, as the queue drained - compilations of rules no site used any more.
+  - **What.** (1) TypedScopeLibraryDispatcher<TSelf[, T0[, T1]]>: the typed dispatcher for a site with a scope, so the
+    site gets a dispatcher and binds no rule at a new class version. (2) BackgroundCompilation.MaxPending (DLR patch
+    0114), set to 64 by IronRuby: a lambda or rule that reaches its threshold while 64 compilations are queued or running
+    counts again, as one held back does, instead of queueing another - for the shapes that still bind a rule a version.
+  - **Clock** (R2R, -X:NoJIT): respond_to? after a change 158.5 -> 5.6 us (CRuby well under 1 us). Under load (a CRuby
+    run of the matrix shared the 4 CPUs), two threads defining, asking, removing, asking for 20 s: dispatcher on 3.1M cycles, heap 19 MB
+    flat, either bound; dispatcher off and no bound 88,908 cycles, heap 20 -> 386 MB, RSS 255 -> 645 MB; dispatcher off
+    with the bound 125,557 cycles, heap 18-19 MB flat (the pool no longer compiles rules nobody runs).
+  - **Checks.** `Util/respond-to-matrix.rb` +1 row (a hot site through 3000 changes: define, private, public, remove,
+    respond_to_missing?, undef; with include_all): CRuby's 308 lines on, -X:NoJIT -X:NoOSR, IR_TYPED_SCOPE_DISPATCH=0,
+    IR_COMPILE_BACKLOG=0, both off, IR_LIGHT_FRAMES=0. IronRuby.Tests RespondToChurnBoundedMemory1 (the answers, and a
+    generous heap bound: how much it grew without the fixes depended on the pool's speed) and CompileBacklogBounded1 (400
+    lambdas reaching their thresholds in a row never have more than MaxPending compilations pending).
+
 - **perf/qualconstrecent (2026-12-06, timed, not gated) - the generic read of `expr::C` from the site's last four
   modules** (RubyOps.GetExpressionQualifiedConstant, ExpressionQualifiedConstantSiteCache.Recent; switch
   `IR_QUALIFIED_CONSTANT_RECENT`). Follows perf/jitqualconst, whose Recent the typed body used.
