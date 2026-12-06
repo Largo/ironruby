@@ -890,6 +890,9 @@ namespace IronRuby.Runtime.Calls {
         // of the dispatcher's own guards over many calls (Util/perf/gate-matrices.rb --mode). Settable for tests.
         internal static bool HoldCompiledRules = Environment.GetEnvironmentVariable("IR_SPENT_DISPATCHER") == "hold";
 
+        // Runs the compile of a hot call's rule (see AnswerUntilCompiled): on the thread pool. Settable for tests, which run it when they choose.
+        internal static Action<Action>/*!*/ ScheduleCompile = action => System.Threading.Tasks.Task.Run(action);
+
         // Set while the dispatcher answers a hot call whose rule is compiled in the background (see AnswerUntilCompiled):
         private volatile bool _awaitingRule;
 
@@ -911,7 +914,7 @@ namespace IronRuby.Runtime.Calls {
             _awaitingRule = true;
             _remaining = MinAsyncCompilationThreshold + 2;
             if (!HoldCompiledRules) {
-                _compileRule = () => System.Threading.Tasks.Task.Run(() => {
+                _compileRule = () => ScheduleCompile(() => {
                     binder.CacheCompiledRule(rule.Compile());
                     _awaitingRule = false;
                     Interlocked.Exchange(ref _remaining, 0);

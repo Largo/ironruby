@@ -547,11 +547,15 @@ obj.f");
         public void LibraryDispatcherSpent1() {
             int saved = LibraryDispatcher.BudgetOverride;
             bool savedBridge = RubyCallAction.DispatchWhileCompiling, savedHold = LibraryDispatcher.HoldCompiledRules;
+            var savedSchedule = LibraryDispatcher.ScheduleCompile;
             LibraryDispatcher.BudgetOverride = 3;
             RubyCallAction.DispatchWhileCompiling = true;
             try {
                 foreach (bool hold in new[] { true, false }) {
                     LibraryDispatcher.HoldCompiledRules = hold;
+                    // the compile runs when the test runs it, not on the thread pool, which could finish it in the middle of the loops below
+                    var scheduled = new System.Collections.Generic.List<Action>();
+                    LibraryDispatcher.ScheduleCompile = action => scheduled.Add(action);
                     var binder = new RubyCallAction(Context, "swapcase", RubyCallSignature.Simple(0));
                     var site = CallSite<Func<CallSite, object, object>>.Create(binder);
                     var str = MutableString.CreateAscii("aB");
@@ -561,33 +565,36 @@ obj.f");
                     }
                     var spent = site.Target.Target;
 
-                    // hot: a new dispatcher, past the calls that start the compile
+                    // hot: a new dispatcher, which starts the compile at the fourth call (as the interpreted rule would) and answers
+                    // the calls after it until the compile lands
                     for (int i = 0; i < 10; i++) {
                         Assert(CallsThroughDispatcher(site, str, "Ab"));
+                        Assert(site.Target.Target != spent);
+                        Assert(scheduled.Count == (hold || i < 3 ? 0 : 1));
                     }
-                    Assert(site.Target.Target != spent);
 
                     if (hold) {
                         for (int i = 0; i < 1000; i++) {
                             Assert(CallsThroughDispatcher(site, str, "Ab"));
                         }
+                        Assert(scheduled.Count == 0);
                         Assert(CallsThroughDispatcher(site, sym, "Ab"));
                         continue;
                     }
 
-                    var watch = System.Diagnostics.Stopwatch.StartNew();
-                    while (CallsThroughDispatcher(site, str, "Ab")) {
-                        Assert(watch.ElapsedMilliseconds < 30000);
-                        System.Threading.Thread.Sleep(1);
-                    }
+                    // the compile lands: the rule goes to the binder's cache, the dispatcher is spent
+                    scheduled[0]();
+                    Assert(!CallsThroughDispatcher(site, str, "Ab"));
                     Assert(!CallsThroughDispatcher(site, str, "Ab"));
                     var other = CallSite<Func<CallSite, object, object>>.Create(binder);
                     Assert(!CallsThroughDispatcher(other, str, "Ab"));
+                    Assert(scheduled.Count == 1);
                 }
             } finally {
                 LibraryDispatcher.BudgetOverride = saved;
                 RubyCallAction.DispatchWhileCompiling = savedBridge;
                 LibraryDispatcher.HoldCompiledRules = savedHold;
+                LibraryDispatcher.ScheduleCompile = savedSchedule;
             }
         }
 
