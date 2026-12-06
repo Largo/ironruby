@@ -721,6 +721,44 @@ p (1..4).map { Thread.new { 200.times.count { o = mk; o.x[1] == :base && o.y(1) 
         }
 
         /// <summary>
+        /// ObjectSpace.each_object finds the singleton classes of objects, which are not registered for it but found in their
+        /// superclasses' DependentClasses (RubyContext.GetObjectSpaceModules): of Ruby objects, an extended one, a String, an
+        /// Array, a clone's, each_object of a singleton class's singleton class, and singleton classes made by threads.
+        /// </summary>
+        public void Singletons_ObjectSpace1() {
+            TestOutput(@"
+class K; end
+class K2 < K; end
+module M; end
+objs = [K.new, K2.new, Object.new, K.new.extend(M), String.new(""str""), [1, 2]]
+objs.each(&:singleton_class)
+def (objs[2]).x = 1
+cl = objs[2].clone
+objs << cl
+mine = ObjectSpace.each_object(Class).select { |c| c.singleton_class? && objs.any? { |o| o.equal?(c.attached_object) rescue false } }
+p mine.size, mine.map { |c| c.attached_object.class }.sort_by(&:to_s)
+p ObjectSpace.each_object(Class).count { |c| c == objs[0].singleton_class }
+p ObjectSpace.each_object(Module).include?(objs[3].singleton_class), ObjectSpace.each_object(objs[3].singleton_class.singleton_class).to_a == [objs[3].singleton_class] rescue p $!
+p K.subclasses.sort_by(&:to_s), ObjectSpace.each_object(K.singleton_class).map { _1.to_s.sub(/0x\h+/, ""X"") }.sort
+t = (1..4).map { Thread.new { 300.times.map { o = K.new; o.singleton_class; o } } }
+found = ObjectSpace.each_object(Class).count { |c| c.singleton_class? && c.superclass == K }
+r = t.map(&:value).flatten
+p r.size, ObjectSpace.each_object(Class).count { |c| c.singleton_class? && r.any? { |o| o.equal?(c.attached_object) } } == r.size, found >= 0
+", @"
+7
+[Array, K, K, K2, Object, Object, String]
+1
+true
+true
+[K2]
+[""#<Class:#<K2:X>>"", ""#<Class:#<K:X>>"", ""#<Class:#<K:X>>"", ""K"", ""K2""]
+1200
+true
+true
+");
+        }
+
+        /// <summary>
         /// One site over many objects whose methods define_singleton_method made of blocks: their dispatchers (LibraryDispatcher)
         /// go into the site's megamorphic table (LibraryDispatcher.IsKeyedByReceiverVersion); the objects called again, some of
         /// the methods redefined, and one with an optional parameter.

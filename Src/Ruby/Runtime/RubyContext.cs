@@ -5170,7 +5170,26 @@ namespace IronRuby.Runtime {
         internal ObjectSpaceRegistry ObjectSpaceObjects;
 
         public List<object>/*!*/ GetObjectSpaceModules() {
-            return ObjectSpaceModules.GetObjects();
+            var result = ObjectSpaceModules.GetObjects();
+
+            // and the singleton classes of objects other than modules, which are not registered (see RubyClass's constructor):
+            // each is in the DependentClasses of its superclass, a registered class, and in no other's as a subclass
+            using (ClassHierarchyLocker()) {
+                int count = result.Count;
+                for (int i = 0; i < count; i++) {
+                    var dependents = (result[i] as RubyClass)?.DependentClassesOrNull;
+                    if (dependents == null) {
+                        continue;
+                    }
+                    foreach (RubyClass dependent in dependents) {
+                        if (dependent.SuperClass == result[i] &&
+                            RubyClass.IsObjectSingletonFoundByDependency(dependent.IsSingletonClass, dependent.SingletonClassOf, dependent.SuperClass)) {
+                            result.Add(dependent);
+                        }
+                    }
+                }
+            }
+            return result;
         }
 
         /// <summary>

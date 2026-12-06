@@ -461,7 +461,21 @@ namespace IronRuby.Builtins {
             } else {
                 _level = 0;
             }
+
+            // The singleton class of an object other than a module is in its superclass's DependentClasses, where
+            // RubyContext.GetObjectSpaceModules finds it, and nowhere else: the weak GC handle of a registration of its own,
+            // allocated here and freed once it is collected, was a third of what Object.new.singleton_class cost.
+            if (!IsObjectSingletonFoundByDependency(isSingletonClass, singletonClassOf, superClass)) {
+                context.ObjectSpaceModules.Add(this);
+            }
         }
+
+        internal static bool IsObjectSingletonFoundByDependency(bool isSingletonClass, object singletonClassOf, RubyClass superClass) {
+            return _ObjectSingletonsByDependency && isSingletonClass && superClass != null && !(singletonClassOf is RubyModule);
+        }
+
+        // IR_OBJECTSPACE_SINGLETONS=1: the singleton class of every object is registered for ObjectSpace itself, as a module is.
+        private static readonly bool _ObjectSingletonsByDependency = Environment.GetEnvironmentVariable("IR_OBJECTSPACE_SINGLETONS") != "1";
 
         #region Versioning
 

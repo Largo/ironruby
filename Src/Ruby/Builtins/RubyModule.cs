@@ -695,7 +695,11 @@ namespace IronRuby.Builtins {
             Version = new VersionHandle(Interlocked.Increment(ref _globalMethodVersion));
             Version.SetName(name);
             Id = Interlocked.Increment(ref _globalModuleId);
-            context.ObjectSpaceModules.Add(this);
+
+            // (a class registers itself at the end of its own constructor, see RubyClass)
+            if (!(this is RubyClass)) {
+                context.ObjectSpaceModules.Add(this);
+            }
         }
 
         #region Initialization (thread-safe)
