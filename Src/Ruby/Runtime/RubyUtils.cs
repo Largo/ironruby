@@ -1603,8 +1603,10 @@ namespace IronRuby.Runtime {
             }
             Debug.Assert(lambda != null);
 
+            bool compileTimed = PhaseTimer.Enter(PhaseTimer.EvalCompile);
             var compiled = (EvalEntryPointDelegate)RubyScriptCode.CompileLambda(lambda, context.DomainManager.Configuration.DebugMode,
                 context.Options.NoAdaptiveCompilation, context.EvalCompilationThreshold);
+            PhaseTimer.Exit(compileTimed);
             if (cacheKey != null && options.EvalCodeShareable && context.RuntimeErrorSink.WarningCount == warnings) {
                 if (context.EvalCodeCache == null) {
                     System.Threading.Interlocked.CompareExchange(ref context.EvalCodeCache, new EvalCodeCache(), null);
