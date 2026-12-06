@@ -568,5 +568,25 @@ p [s, s2, s3, call_x(q)]
 [600, 1800, 10501, 7]
 ");
         }
+
+        /// <summary>
+        /// Class#new at a light site (a method that runs without a scope) over a new class each call takes a construction dispatcher,
+        /// as a site with a scope does, rather than a rule per class (RubyCallAction.BindPrecompiled): an initializer that takes the
+        /// block, a BasicObject subclass, and a class whose new is its own.
+        /// </summary>
+        public void RuntimeClasses_LightSiteNew1() {
+            TestOutput(@"
+def make(k) = k.new(2) { |x| x * 5 }
+r = []
+300.times { k = Class.new { def initialize(a) = (@v = a + (block_given? ? yield(a) : 0)); attr_reader :v }; r << make(k).v }
+b = Class.new(BasicObject) { def initialize(a) = (@a = a); def get = @a }
+r << b.new(3).get
+o = Class.new { def self.new(*, &) = :custom }
+r << make(o)
+p r.uniq
+", @"
+[12, 3, :custom]
+");
+        }
     }
 }
