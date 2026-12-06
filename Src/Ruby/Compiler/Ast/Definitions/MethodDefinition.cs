@@ -593,6 +593,11 @@ namespace IronRuby.Compiler.Ast {
         /// </summary>
         internal static readonly bool LightInterpolationEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_INTERPOLATION") != "0";
 
+        // `:"get_#{name}"': an interpolated Symbol is the String's (its parts converted as "#{x}"'s are) interned in the
+        // runtime the code was compiled for, which the generic body found through its scope and a light frame takes as a
+        // constant (StringConstructor.SymbolFactory, RubyOps.CreateSymbolOf). IR_LIGHT_DSYM=0 keeps such bodies out, as before.
+        internal static readonly bool LightSymbolEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_DSYM") != "0";
+
         /// <summary>
         /// IR_LIGHT_HASH=0 keeps every method with a Hash literal (`{a: x}', `{}') out of light frames (see IsScopeFree and
         /// LightFrameRewriter.ScopeOperandIndex).
@@ -648,6 +653,15 @@ namespace IronRuby.Compiler.Ast {
         /// the declaring scope (see LightFrameRewriter.VisitMethodCall and OsrLoopSite.InLightFrame).
         /// </summary>
         internal static readonly bool LightOsrEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_OSR") != "0";
+
+        /// <summary>
+        /// `for x in list': `list.each' with a literal block whose variables are the method's own. In a light frame with literal
+        /// blocks (LightFrameRewriter.BlockLiterals) it is what such a call is: its site takes the scope made on demand, the
+        /// block is made over it and writes the method's locals there, and the frame reads them from it afterwards. A `for'
+        /// reached on every call keeps the scope made at entry, as a literal block's call does (EvaluatesLiteral). The first
+        /// step of the design in the ledger (perf/lightfor). IR_LIGHT_FOR=0 keeps every method with a `for' out, as before.
+        /// </summary>
+        internal static readonly bool LightForEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_FOR") != "0";
 
         /// <summary>
         /// IR_LIGHT_KEYWORDS=0 keeps every method with keyword parameters, a `**rest' or `**nil' out of light frames (see
@@ -1311,6 +1325,8 @@ namespace IronRuby.Compiler.Ast {
                         }
                     }
                     return false;
+                case ForLoopExpression forLoop:
+                    return LightForEnabled;
                 case SimpleAssignmentExpression assignment:
                     return assignment.Operation != Symbols.And && assignment.Operation != Symbols.Or &&
                         EvaluatesLiteral(assignment.Right);
@@ -1374,6 +1390,8 @@ namespace IronRuby.Compiler.Ast {
             }
 
             public override bool Enter(LambdaDefinition/*!*/ node) { Wide = true; return false; }
+            // a `for' body's variables are the method's: it reaches the frame through the scope
+            public override bool Enter(ForLoopExpression/*!*/ node) { Wide = true; return false; }
             public override bool Enter(MethodDefinition/*!*/ node) { Wide = true; return false; }
             public override bool Enter(ClassDefinition/*!*/ node) { Wide = true; return false; }
             public override bool Enter(ModuleDefinition/*!*/ node) { Wide = true; return false; }
@@ -1690,9 +1708,9 @@ namespace IronRuby.Compiler.Ast {
                     }
                     return IsScopeFree(range.Begin, false, why) && IsScopeFree(range.End, false, why);
                 }
-                // "#{x}" converts each part through a to_s site
+                // "#{x}" converts each part through a to_s site, :"#{x}" too (LightSymbolEnabled)
                 var interpolation = node as StringConstructor;
-                if (interpolation != null && interpolation.Kind == StringKind.Mutable) {
+                if (interpolation != null && (interpolation.Kind == StringKind.Mutable || interpolation.Kind == StringKind.Symbol && LightSymbolEnabled)) {
                     foreach (var part in interpolation.Parts) {
                         if (!IsScopeFree(part, blockLiterals, why)) {
                             return false;
@@ -1745,6 +1763,13 @@ namespace IronRuby.Compiler.Ast {
                         return Refuse(why, "LambdaDefinition made on every call");
                     }
                     return blockLiterals || Refuse(why, "LambdaDefinition");
+                }
+                var forLoop = node as ForLoopExpression;
+                if (forLoop != null) {
+                    if (!LightForEnabled) {
+                        return Refuse(why, "ForLoopExpression (IR_LIGHT_FOR=0)");
+                    }
+                    return (blockLiterals || Refuse(why, "ForLoopExpression")) && IsScopeFree(forLoop.List, blockLiterals, why);
                 }
                 var loop = node as WhileLoopExpression;
                 if (loop != null) {

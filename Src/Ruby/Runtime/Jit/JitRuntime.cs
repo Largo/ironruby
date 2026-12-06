@@ -1549,6 +1549,27 @@ namespace IronRuby.Runtime.Jit {
         }
 
         /// <summary>
+        /// The rest of `a, *r = array' (JitCompiler.EmitDestructuringAssignment): a new Array of the elements past the named
+        /// targets, empty past the end - read one at a time, so that an end another thread moves (no GVL) only ends it
+        /// early, as ElementOrNil does.
+        /// </summary>
+        public static RubyArray/*!*/ RestFrom(RubyArray/*!*/ array, int start) {
+            var rest = new RubyArray();
+            for (int i = start; i < array.Count; i++) {
+                object item;
+                try {
+                    item = array[i];
+                } catch (ArgumentOutOfRangeException) {
+                    break;
+                } catch (IndexOutOfRangeException) {
+                    break;
+                }
+                rest.Add(item);
+            }
+            return rest;
+        }
+
+        /// <summary>
         /// `defined?(@x)' (JitCompiler.EmitDefinedInstanceVariable): whether self has the variable, read as
         /// RubyOps.IsDefinedInstanceVariable reads it.
         /// </summary>
@@ -1556,6 +1577,22 @@ namespace IronRuby.Runtime.Jit {
             RubyInstanceData data = context.TryGetInstanceData(self);
             object value;
             return data != null && data.TryGetInstanceVariable(name, out value);
+        }
+
+        internal const int DefinedUnqualifiedConstant = 0, DefinedGlobalConstant = 1, DefinedQualifiedConstant = 2, DefinedQualifiedGlobalConstant = 3;
+
+        /// <summary>
+        /// `defined?(C)' and its qualified forms (JitCompiler.EmitDefinedConstantTest): what the generic body's cached read
+        /// answers - the site's value while it is current, else the helper it falls back to, given the method's declaring scope.
+        /// The version is read before the value, as Update writes them the other way round.
+        /// </summary>
+        public static bool IsDefinedConstant(RubyScope/*!*/ scope, IsDefinedConstantSiteCache/*!*/ site, object/*!*/ name, int kind) {
+            if (site.Version == scope.RubyContext.ConstantAccessVersion) { return site.Value; }
+            switch (kind) {
+                case DefinedUnqualifiedConstant: return RubyOps.IsDefinedUnqualifiedConstant(scope, site, (string)name);
+                case DefinedGlobalConstant: return RubyOps.IsDefinedGlobalConstant(scope, site, (string)name);
+                default: return RubyOps.IsDefinedQualifiedConstant(scope, site, (string[])name, kind == DefinedQualifiedGlobalConstant);
+            }
         }
 
         /// <summary>`!x' of an x speculated to be true, false or nil (JitCompiler.EmitNot).</summary>

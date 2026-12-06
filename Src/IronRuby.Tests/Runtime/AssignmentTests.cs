@@ -242,6 +242,34 @@ nil
         }
 
         /// <summary>
+        /// `a, b = *v': the splat is a new Array and the value of the assignment, not v (a plain Array of a subclass's
+        /// elements, not frozen), as CRuby's splatarray makes it.
+        /// </summary>
+        public void Scenario_ParallelAssignment11() {
+            TestOutput(@"
+v = [1, 2]
+r = (a, b = *v)
+p [r, r.equal?(v), a, b]
+class S < Array; end
+s = S[3, 4]
+r = (c, d = *s)
+p [r, r.class, r.equal?(s), c, d]
+f = [5].freeze
+r = (e, = *f)
+p [r.frozen?, e]
+p((g, h = *nil), (i, = *7))
+p [g, h, i]
+", @"
+[[1, 2], false, 1, 2]
+[[3, 4], Array, false, 3, 4]
+[false, 5]
+[]
+[7]
+[nil, nil, 7]
+");
+        }
+
+        /// <summary>
         /// ArrayItemAccess and AttributeAccess read target ones in an in-place assignment.
         /// </summary>
         public void SimpleInplaceAsignmentToIndirectLeftValues1() {
