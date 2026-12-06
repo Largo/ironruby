@@ -2895,6 +2895,49 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     whose `new` passes a block (OptionParser::Switch, `(S,0&)`), more than five arguments (`(S,8)`) or a splat, and an
     exception subclass with a library initialize. `String.new` and `Hash.new` are the prelude's.
 
+- **Round nineteen of the singleton line (2026-12-06, on claude/perf-singleton e1b358dc)** - not gated. What a singleton
+  class costs, measured with gen0 large enough that no collection falls in the window (callgrind, 5,000 after 3,000
+  warm-up runs; steady to a few instructions between processes): `Object.new` 3,216, `Object.new.singleton_class`
+  14,060. With parts of the creation taken out (a build for measuring only): without the ObjectSpace registration
+  9,290, without the HashSet of the superclass's DependentClasses 12,641, without both 7,852.
+  - **perf/osdep - the singleton class of an object is not registered for ObjectSpace.** Every module and class took a
+    weak GC handle in RubyContext.ObjectSpaceModules, allocated at its creation and freed by the compaction after it was
+    collected: ~4,800 instructions a singleton class, a third of it. The singleton class of an object other than a
+    module is in its superclass's DependentClasses and in no other's as a subclass, so RubyContext.GetObjectSpaceModules
+    now adds those it finds there, and they are not registered (`IR_OBJECTSPACE_SINGLETONS=1` registers them).
+    `Object.new.singleton_class` 14,109 -> 9,340 instructions; 200,000 (median of 6 alternating processes): 0.426 ->
+    0.377 s, `extend` 0.824 -> 0.796, `def o.x` with its call 1.425 -> 1.403, `define_singleton_method` with its call
+    0.712 -> 0.579. Test `Singletons_ObjectSpace1` (each_object of Class, Module and a singleton class's singleton
+    class; Ruby objects, an extended one, a String, an Array, a clone's; threads). Checks: gate-matrices on extend,
+    ivar, parked-scope, value-object (the matrices that call each_object), sdef, iter-singleton, dup, marshal,
+    clr-class, megamorphic, respond-to and hot-shapes in the six modes and the switch: 84 same. ruby/spec
+    core/objectspace, Class#subclasses, #attached_object, Kernel#singleton_class: as master (129 examples, the same
+    20 errors).
+  - **perf/lazyset - a WeakList makes its set for Contains on the first call.** Every list of dependents kept a HashSet
+    of its WeakReferences besides the list, for Contains (which made extending into many objects linear, gap 19). The
+    list of a class holds the singleton class of each of its instances that has one, and is never asked: each was
+    hashed for nothing. The set is now made from the list by the first Contains and kept from then on
+    (`IR_WEAKLIST_SET=1` keeps it from the start). Instructions: `Object.new.singleton_class` 9,369 -> 7,683,
+    `extend(M)` 17,482 -> 16,009. Time, 200,000, median (min) of 10 alternating processes: singleton_class 0.310
+    (0.295) -> 0.325 (0.302) s, within its spread; extend 0.715 (0.677) -> 0.722 (0.616); `def o.x` with its call
+    1.227 (1.206) -> 1.125 (1.079); define_singleton_method with its call 0.538 (0.499) -> 0.480 (0.446). Test
+    `Singletons_Dependents1`. Checks: gate-matrices on extend, prepend, refinement, sdef, iter-singleton,
+    respond-to, megamorphic, clr-class, hot-shapes, dmeth, value-object and delegate in the six modes and the
+    switch: 84 same.
+  - Measured, not changed: Class#new of each new class. `Class.new` 19,901 instructions, `Class.new.new` 37,091 (the
+    same window as above): 17,190 for the first `new` of a class, spread thin - virtual and interface dispatch stubs
+    ~3,000, memset ~1,200, BindPrecompiled ~450, and the walks that resolve `new` on the class's singleton class and
+    `initialize` on the class (ResolveMethodNoLock, FindMethodIn(Declared)AncestorsNoLock, TryGetMethod,
+    TryGetClrMember(NoTiming) on Object's and BasicObject's CLR types, TryGetDefinedMethod: 150-400 each, ~2,500 in
+    all), MegamorphicSite.Insert ~150, TryCreateConstruction ~135 of its own. No part is large enough for a change of
+    its own; a class with no methods of its own could answer `initialize` from its superclass's lookup cache as the
+    singleton classes do (InheritedLookups), but TryGetObjectConstruction resolves for a site (registering the
+    method for invalidation), not through that cache. The first call of a new singleton method past the JIT stub: a
+    factory-made body is not a light frame (TransformLightFrame bakes the module into its scope description), so it
+    makes a scope at each call - compiler work for /perf-frame, not taken this round. Tooling: the session's
+    callgrind symbol script lost the cost of functions first named in a form it did not parse (a large unnamed
+    bucket); `cgex.rb` in the session's notes keys exclusive cost by the raw name resolved through the perf map.
+
 - **perf/jit-guards (2026-11-30) - type tests the .NET JIT turns into a method-table compare** (gap analysis rank 4,
   "cheaper guards and constants"). Measured first: the LBR call targets of Towers, Permute and DeltaBlue had
   `Object.GetType` at 12%, 14% and 5% of all calls and `CastHelpers.IsInstanceOfClass` at 5-8%. None came from a guard
