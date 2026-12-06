@@ -715,6 +715,38 @@ p f.sum([]), f.range(0), f.mixed(a + [0.5]), f.mixed(a + [nil] + a)
         }
 
         /// <summary>
+        /// `self::C' and `k::C' in the typed body (JitRuntime.ExpressionQualifiedConstant): the constant the generic bodies cached
+        /// for the module, from the last few modules they read; a constant set again, removed or made private, a subclass's own,
+        /// and a qualifier that is not a module go back to the generic body, which answers as MRI does.
+        /// </summary>
+        public void JitCore_QualifiedConstant1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def tq(x) = (x.call rescue [$!.class, $!.message])
+class QA; C = :qa; def self.c = self::C; def m(k) = k::C; end
+class QB < QA; C = :qb; end
+class QC < QA; end
+r = nil
+400.times { |i| r = [QA.c, QB.c, QC.c, QA.new.m(i.odd? ? QA : QB)] }
+p r
+QC.const_set(:C, :qc)
+QA.send(:remove_const, :C); QA.const_set(:C, :qa2)
+p [QA.c, QB.c, QC.c]
+p tq(-> { QA.new.m(5) }), tq(-> { QA.new.m(nil) })
+QC.private_constant(:C)
+p tq(-> { QC.c })
+", @"
+[:qa, :qb, :qa, :qa]
+[:qa2, :qb, :qc]
+[TypeError, ""5 is not a class/module""]
+[TypeError, ""nil is not a class/module""]
+[NameError, ""private constant QC::C referenced""]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected 1)", specializedHere));
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>

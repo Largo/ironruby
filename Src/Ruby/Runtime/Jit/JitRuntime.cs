@@ -603,6 +603,31 @@ namespace IronRuby.Runtime.Jit {
         /// Anything else - a special variable, one not defined (the generic code warns), a non-main
         /// Ractor's isolation - deopts, and the generic code reads it as it always does.
         /// </summary>
+        /// <summary>
+        /// `expr::C' in a compiled body (JitCompiler.EmitExpressionQualifiedConstant): the constant a generic body that reads it
+        /// read for this module at the current constant version (RubyOps.GetExpressionQualifiedConstant, the cache they share with
+        /// this one, RubyContext.GetExpressionQualifiedConstantCache, with the last few modules it read: Recent). Anything else
+        /// deopts, and the generic body looks it up - autoload, const_missing, a private constant, a target that is not a module,
+        /// a value a Ractor checks - and caches it, which the next call here finds.
+        /// </summary>
+        public static object ExpressionQualifiedConstant(object target, ExpressionQualifiedConstantSiteCache/*!*/ cache, RubyContext/*!*/ context) {
+            var module = target as RubyModule;
+            if (module != null && module.Context == context) {
+                int version = context.ConstantAccessVersion;
+                foreach (var read in cache.Recent) {
+                    if (read.ModuleId == module.Id && read.Version == version) {
+                        if (read.Value.GetType() == typeof(RactorCheckedConstant)) { break; }
+                        return ConstantCacheValue(read.Value);
+                    }
+                }
+            }
+            throw Deopt();
+        }
+
+        private static object ConstantCacheValue(object/*!*/ value) {
+            return (value.GetType() == typeof(WeakReference)) ? ((WeakReference)value).Target : value;
+        }
+
         public static object GetGlobal(RubyContext/*!*/ context, GlobalVariableSite/*!*/ site, object variable) {
             return GetOrdinaryGlobal(context, site, variable).Value;
         }

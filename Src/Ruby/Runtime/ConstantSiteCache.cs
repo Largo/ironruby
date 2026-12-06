@@ -106,7 +106,40 @@ namespace IronRuby.Runtime {
             // another thread could read the value right after the version was set but before the Value field was initialized.
             Value = newValue;
             Condition = new VersionAndModule(newVersion, newModule.Id);
+
+            // the modules read before at this version, for the method JIT's typed body (JitRuntime.ExpressionQualifiedConstant):
+            // a site that sees a few modules in turn (`self::DEFAULT_PORT' of URI::HTTP and URI::HTTPS) finds each here, where
+            // Condition holds the last one only and a typed body would deopt on every change of module
+            var recent = Recent;
+            var kept = new RecentRead[Math.Min(recent.Length + 1, RecentCount)];
+            kept[0] = new RecentRead(newModule.Id, newVersion, newValue);
+            int k = 1;
+            foreach (var read in recent) {
+                if (k < kept.Length && read.Version == newVersion && read.ModuleId != newModule.Id) {
+                    kept[k++] = read;
+                }
+            }
+            if (k < kept.Length) {
+                Array.Resize(ref kept, k);
+            }
+            Recent = kept;
         }
+
+        internal const int RecentCount = 4;
+
+        internal sealed class RecentRead {
+            internal readonly int ModuleId, Version;
+            internal readonly object/*!*/ Value;
+
+            internal RecentRead(int moduleId, int version, object/*!*/ value) {
+                ModuleId = moduleId;
+                Version = version;
+                Value = value;
+            }
+        }
+
+        // replaced whole, never changed in place
+        internal volatile RecentRead[]/*!*/ Recent = new RecentRead[0];
     }
 
     public sealed class ExpressionQualifiedIsDefinedConstantSiteCache {

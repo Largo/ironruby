@@ -150,6 +150,35 @@ namespace IronRuby.Runtime.Jit {
             return Ast.Constant(value, typeof(object));
         }
 
+        /// <summary>IR_JIT_QUALIFIED_CONSTANT=0: `expr::C' keeps a method out of the typed body, as before.</summary>
+        internal static readonly bool QualifiedConstantsEnabled = Environment.GetEnvironmentVariable("IR_JIT_QUALIFIED_CONSTANT") != "0";
+
+        /// <summary>
+        /// `self::C', `x::C', `@m::C': a constant qualified by a value the typed body reads without a call. (`self.class::C' is
+        /// not: the typed body takes no call of `class', and the method would pass the screen only to be declined.)
+        /// </summary>
+        internal static bool IsExpressionQualified(ConstantVariable/*!*/ node) {
+            var q = node.Qualifier;
+            return QualifiedConstantsEnabled && (q is SelfReference || q is LocalVariable || q is InstanceVariable);
+        }
+
+        /// <summary>
+        /// `expr::C': the qualifier, then the constant the generic bodies read for that module before
+        /// (JitRuntime.ExpressionQualifiedConstant), a deopt on anything else. A constant no generic body has compiled yet is
+        /// declined: the typed body has nothing to read it from.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitExpressionQualifiedConstant(ConstantVariable/*!*/ node, out JT type) {
+            var cache = _context.TryGetExpressionQualifiedConstantCache(node);
+            if (cache == null) { throw Bail("constant " + node.Name + " qualified by a value no generic body has read"); }
+            JT qt;
+            var qualifier = Emit(node.Qualifier, out qt);
+            if (qt == JT.None || qt == JT.Never) { throw Bail("constant qualified by a value that jumps away"); }
+            _canDeopt = true;
+            type = JT.Obj;
+            return Ast.Call(JitRuntime.M("ExpressionQualifiedConstant"), Coerce(qualifier, qt, JT.Obj),
+                Ast.Constant(cache), Ast.Constant(_context));
+        }
+
         // the module the last constant ResolveConstant resolved was found in
         private RubyModule _resolvedConstantOwner;
 

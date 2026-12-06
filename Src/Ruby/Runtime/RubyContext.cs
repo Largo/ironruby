@@ -720,6 +720,26 @@ namespace IronRuby.Runtime {
         }
         private readonly Hash/*!*/ _omittedKeywordArguments;
 
+        // The site cache of each `expr::C' read (IronRuby.Compiler.Ast.ConstantVariable), one per node in this runtime, which the
+        // generic bodies that read it share with the method JIT's typed body (JitRuntime.ExpressionQualifiedConstant): the typed
+        // body takes the constant only from what a generic body has cached. Per runtime, as the module ids and the constant
+        // version the cache is keyed by are.
+        private ConditionalWeakTable<object, ExpressionQualifiedConstantSiteCache> _expressionQualifiedConstantCaches;
+
+        internal ExpressionQualifiedConstantSiteCache/*!*/ GetExpressionQualifiedConstantCache(object/*!*/ node, bool isCoreLibrary) {
+            var caches = Volatile.Read(ref _expressionQualifiedConstantCaches) ??
+                Interlocked.CompareExchange(ref _expressionQualifiedConstantCaches, new ConditionalWeakTable<object, ExpressionQualifiedConstantSiteCache>(), null) ??
+                _expressionQualifiedConstantCaches;
+            return caches.GetValue(node, _ => new ExpressionQualifiedConstantSiteCache(isCoreLibrary));
+        }
+
+        /// <summary>The cache of a node a generic body has compiled (GetExpressionQualifiedConstantCache), or null.</summary>
+        internal ExpressionQualifiedConstantSiteCache TryGetExpressionQualifiedConstantCache(object/*!*/ node) {
+            var caches = Volatile.Read(ref _expressionQualifiedConstantCaches);
+            ExpressionQualifiedConstantSiteCache cache;
+            return (caches != null && caches.TryGetValue(node, out cache)) ? cache : null;
+        }
+
         public override Version LanguageVersion {
             get { return new Version(IronRuby.CurrentVersion.Major, IronRuby.CurrentVersion.Minor, IronRuby.CurrentVersion.Micro); }
         }

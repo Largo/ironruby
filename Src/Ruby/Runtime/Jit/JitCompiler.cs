@@ -1605,7 +1605,9 @@ namespace IronRuby.Runtime.Jit {
             }
 
             var constant = node as ConstantVariable;
-            if (constant != null) { return EmitConstant(constant, out type); }
+            if (constant != null) {
+                return IsExpressionQualified(constant) ? EmitExpressionQualifiedConstant(constant, out type) : EmitConstant(constant, out type);
+            }
 
             var caseExpr = node as CaseExpression;
             if (caseExpr != null) { return EmitCase(caseExpr, out type); }
@@ -5307,7 +5309,7 @@ namespace IronRuby.Runtime.Jit {
             if (body != null) { return WalkBody(body); }
 
             var constant = node as ConstantVariable;
-            if (constant != null) { return WalkConstant(constant) || No(node); }
+            if (constant != null) { return WalkConstant(constant) || (JitCompiler.IsExpressionQualified(constant) && Walk(constant.Qualifier)) || No(node); }
 
             var caseExpr = node as CaseExpression;
             if (caseExpr != null) { return WalkCase(caseExpr); }

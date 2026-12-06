@@ -311,4 +311,74 @@ row("11. deprecate_constant: 3 reads") do |r|
   r.out << !$warnings.empty? << $warnings.uniq
 end
 
+# ---------------------------------------------------------------- 12. `expr::C' (JitRuntime.ExpressionQualifiedConstant)
+# The typed body reads what the generic bodies cached for the module (the last few modules), and deopts otherwise.
+
+def tq(x) = (x.call rescue [$!.class, $!.message])
+class QA; C = :qa; def self.c = self::C; def ic = self.class; def m(k) = k::C; def iv = @k::C; def initialize(k = QA) = (@k = k); end
+class QB < QA; C = :qb; end
+class QC < QA; end
+row("12a. self::C, then the constant set again") do |r|
+  r.warm { QA.c }
+  QA.send(:remove_const, :C); QA.const_set(:C, :qa2)
+  r.call { QA.c }; r.warm { QA.c }; r.call { QA.c }
+end
+row("12b. two modules in turn, then five") do |r|
+  r.warm { [QA.c, QB.c] }
+  ks = 5.times.map { |i| Class.new(QA).tap { |k| k.const_set(:C, i) } }
+  r.warm { ks.map(&:c) + [QA.c, QB.c] }
+  r.call { ks.map(&:c) }
+end
+row("12c. inherited, then the subclass's own") do |r|
+  r.warm { QC.c }
+  QC.const_set(:C, :qc)
+  r.call { QC.c }; r.warm { [QC.c, QA.c] }
+end
+class QD < QA; C = :tmp; end
+row("12d. removed, then const_missing") do |r|
+  k = QD
+  r.warm { k.c }
+  k.send(:remove_const, :C)
+  r.call { k.c }
+  QA.send(:remove_const, :C)
+  r.call { tq(-> { k.c }) }
+  def QA.const_missing(n) = [:missing, n]
+  r.call { k.c }; r.warm { k.c }
+  QA.singleton_class.send(:remove_method, :const_missing)
+  QA.const_set(:C, :qa3)
+  r.call { k.c }
+end
+class QP < QA; C = :p; end
+row("12e. a private constant") do |r|
+  k = QP
+  r.warm { k.c }
+  k.private_constant(:C)
+  r.call { tq(-> { k.c }) }; r.warm { tq(-> { k.c }) }
+end
+row("12f. a local and an instance variable, a value that is not a module") do |r|
+  o = QA.new(QB)
+  r.warm { [o.m(QA), o.m(QB), o.iv] }
+  r.call { tq(-> { o.m(5) }) }; r.call { tq(-> { o.m(nil) }) }; r.call { tq(-> { QA.new(:x).iv }) }
+  r.warm { o.m(QB) }
+end
+row("12g. Object's constants through a class and a module") do |r|
+  r.warm { [tq(-> { QA.new.m(Integer).nil? }), QA.new.m(Comparable)] } rescue r.out << :raised
+  Comparable.const_set(:C, :cmp)
+  r.call { QA.new.m(Comparable) }
+  r.call { tq(-> { QA.new.m(Integer) }) }
+end
+row("12h. autoload") do |r|
+  Dir.mktmpdir do |dir|
+    File.write(File.join(dir, "qlazy.rb"), "class QL; LAZY = :loaded; end")
+    ql = Class.new(QA) { def self.lazy = self::LAZY }
+    Object.const_set(:QL, ql)
+    QL.autoload(:LAZY, File.join(dir, "qlazy.rb")) rescue nil
+    r.call { tq(-> { QL.lazy }) }
+    r.warm { tq(-> { QL.lazy }) }
+  end
+end
+row("12i. threads, three modules") do |r|
+  r.call { 4.times.map { |t| Thread.new { (1..2000).map { |i| [QA, QB, QC][(i + t) % 3].c }.uniq.sort_by(&:to_s) } }.map(&:value) }
+end
+
 puts 'end'
