@@ -214,6 +214,9 @@ namespace IronRuby.Runtime.Jit {
         private readonly List<List<JT>> _interpLiveTypes = new List<List<JT>>();
         private readonly Dictionary<Node, int> _pointOf = new Dictionary<Node, int>();
         private HashSet<Statements> _resumeLists;
+        // a body that resumes has a while loop whose own statement is no resume point (EmitWhile): a deopt at its safe point
+        // does not enter the loop again from its start
+        private bool _loopWithoutPoint;
         private bool _stmtLocalWrite;
         private bool _effectSeen;
         private int _currentPoint = -1;
@@ -776,8 +779,10 @@ namespace IronRuby.Runtime.Jit {
                 // In a body that resumes, the deopt at the safe point of a loop whose body is a resume list resumes at the loop's
                 // own statement, which enters it again with the locals as they are: not a deopt after the effects of the
                 // iterations already run.
+                // (LoopsResume looks at the loops' bodies: a loop whose own statement has no point - one of a list where another
+                // statement has none - resumes at whatever point was last set, _loopWithoutPoint)
                 if (c._foldedInLoop) {
-                    if (c._interp && LoopsResume(ast, c._resumeLists)) { c._canDeoptValue = true; } else { c._canDeopt = true; }
+                    if (c._interp && !c._loopWithoutPoint && LoopsResume(ast, c._resumeLists)) { c._canDeoptValue = true; } else { c._canDeopt = true; }
                 }
 
                 // Writes held back that the body cannot keep (JitCompiler.Sink.cs): compile it storing them where they are.
@@ -2533,6 +2538,7 @@ namespace IronRuby.Runtime.Jit {
             if (_interp && (!_pure || _stmtLocalWrite)) { _canDeopt = true; }
             int whilePoint = -1;
             bool loopPoint = _interp && _pointOf.TryGetValue(node, out whilePoint);
+            if (_interp && !loopPoint) { _loopWithoutPoint = true; }
             JT ignored;
             int yieldIndex = (node == _loop && _yieldBlock != null) ? node.GetYieldIndex() : -1;
             int rubyCalls = _rubyCalls;
