@@ -132,6 +132,8 @@ end
 # the argument checking and the warning.
 class Module
   def ruby2_keywords(*names)
+    # rb_mod_ruby2_keywords: rb_check_arity(argc, 1, UNLIMITED_ARGUMENTS)
+    ::Kernel.raise(::ArgumentError, "wrong number of arguments (given 0, expected 1+)") if names.empty?
     names.each do |name|
       unless name.is_a?(::Symbol) || name.is_a?(::String)
         ::Kernel.raise(::TypeError, "#{name.inspect} is not a symbol nor a string")
@@ -315,6 +317,9 @@ module Enumerable
       else
         acc = acc + x
       end
+      # the block #each is given answers nil, as MRI's sum_i does: an #each that keeps it
+      # and calls it later sees nil, not the sum so far
+      nil
     end
     kb ? __kahan_result__(kb) : acc
   end unless method_defined?(:sum)
@@ -1287,10 +1292,24 @@ module Kernel
   # has no #nil? or #respond_to?, nothing it cannot answer.
   def __dig_step__(value, rest)
     return value if rest.empty? || nil.equal?(value)
-    unless __ir_responds_to__(value, :dig)
-      raise TypeError, "#{__ir_class_of__(value)} does not have #dig method"
-    end
+    return __dig_missing__(value, rest) unless __ir_responds_to__(value, :dig)
     value.__send__(:dig, *rest)
+  end
+
+  # rb_obj_dig for an element without #dig: rb_check_funcall still hands the call to a
+  # method_missing of its own (check_funcall_missing), the keys as they are - keywords given
+  # to #dig are the last of them, a Hash - and a NoMethodError from it means that there is no
+  # #dig after all, unless a respond_to_missing? of its own said there was (check_funcall_failed).
+  def __dig_missing__(value, rest)
+    missing = __ir_check_funcall_missing__(value, :dig)
+    if missing != 0
+      begin
+        return value.__send__(:dig, *rest)
+      rescue ::NoMethodError
+        ::Kernel.raise if missing == 2
+      end
+    end
+    raise TypeError, "#{__ir_class_of__(value)} does not have #dig method"
   end
 
   # shared by Hash#to_h and Struct#to_h: validate the [key, value] pair a block
@@ -1369,10 +1388,7 @@ class Array
   def dig(key, *rest)
     value = __ary_at__(::Integer === key ? key : __array_to_int__(key))
     return value if rest.empty? || nil.equal?(value)
-    unless __ir_responds_to__(value, :dig)
-      # not "#{...}": an interpolated call would make this method need its scope
-      raise TypeError, __ir_class_of__(value).to_s + " does not have #dig method"
-    end
+    return __dig_missing__(value, rest) unless __ir_responds_to__(value, :dig)
     return value.__send__(:dig, rest[0]) if rest.size == 1
     __dig_step__(value, rest)
   end unless method_defined?(:dig)
@@ -14430,9 +14446,12 @@ class Enumerator
       @__block__ = block
     end
 
-    def each(*args, &block)
-      producer = @__block__
-      ::Enumerator.new { |y| producer.call(y, *args) }.each(&block)
+    # MRI's generator_each: the block is called with a yielder and the arguments, keywords
+    # included (rb_proc_call_kw), and what it answers is the answer - without a block given to
+    # #each too, when it is only the yielder that cannot be yielded to.
+    ruby2_keywords def each(*args, &block)
+      block ||= ::Kernel.proc { |*| ::Kernel.raise(::LocalJumpError, "no block given") }
+      @__block__.call(::Enumerator::Yielder.new(&block), *args)
     end
   end unless const_defined?(:Generator, false)
 end

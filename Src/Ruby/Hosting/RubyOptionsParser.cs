@@ -392,6 +392,41 @@ namespace IronRuby.Hosting {
         }
 
         // -C (and -X) with no directory: MRI tries to chdir to nothing
+        private static bool IsHostSwitch(string/*!*/ arg) {
+            return arg == "-h" || arg == "-help" || arg == "-?" || arg == "-D" || arg.StartsWith("-X:", StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// MRI's "invalid option": a long option is named whole, a short one by its letter, which is escaped if it
+        /// cannot be printed (-\r, -\x01).
+        /// </summary>
+        private static InvalidOptionException/*!*/ InvalidSwitch(string/*!*/ arg) {
+            string name;
+            if (arg.StartsWith("--", StringComparison.Ordinal)) {
+                name = arg;
+            } else {
+                char c = arg[1];
+                switch (c) {
+                    case '\t': name = "-\\t"; break;
+                    case '\n': name = "-\\n"; break;
+                    case '\r': name = "-\\r"; break;
+                    case '\f': name = "-\\f"; break;
+                    case '\v': name = "-\\v"; break;
+                    case '\a': name = "-\\a"; break;
+                    case '\b': name = "-\\b"; break;
+                    case '\x1b': name = "-\\e"; break;
+                    default:
+                        if (c < 0x20 || c == 0x7f) {
+                            name = "-\\x" + ((int)c).ToString("X2", CultureInfo.InvariantCulture);
+                        } else {
+                            name = arg.Substring(0, (Char.IsHighSurrogate(c) && arg.Length > 2) ? 3 : 2);
+                        }
+                        break;
+                }
+            }
+            return new InvalidOptionException(String.Format("ruby: invalid option {0}  (-h will show valid options) (RuntimeError)", name));
+        }
+
         private static InvalidOptionException/*!*/ CannotChdir() {
             return new InvalidOptionException("ruby: Can't chdir (fatal)");
         }
@@ -401,6 +436,12 @@ namespace IronRuby.Hosting {
             ContractUtils.RequiresNotNull(arg, "arg");
 
             string mainFileFromPath = null;
+
+            // a carriage return ending a switch, as a shebang line written with DOS line ends has: MRI's
+            // proc_options takes "-\r" for nothing
+            if (arg == "-\r") {
+                return;
+            }
 
             // The flags that take no argument cluster with whatever follows them, as in MRI's proc_options,
             // which reads a cluster a letter at a time: -ne 'code' is -n -e 'code', -cw is -c -w, and
@@ -444,13 +485,59 @@ namespace IronRuby.Hosting {
                 return;
             }
 
-            // --dump (MRI's parser and compiler dumps) is not supported; that it needs an argument is said
-            // as MRI says it
-            if (arg == "--dump") {
-                if (PopNextArgOrNull() == null) {
-                    throw new InvalidOptionException("ruby: missing argument for --dump (RuntimeError)");
+            // --parser=prism / --parser=parse.y (MRI 3.3 on): IronRuby parses with prism, whichever is named
+            if (arg == "--parser" || arg.StartsWith("--parser=", StringComparison.Ordinal)) {
+                string parser = (arg == "--parser") ? PopArgumentOf(arg) : arg.Substring("--parser=".Length);
+                if (parser != "prism" && parser != "parse.y") {
+                    throw new InvalidOptionException(String.Format("ruby: unknown parser {0} (RuntimeError)", parser));
                 }
-                PushArgBack();
+                return;
+            }
+
+            // --debug=feature,... and --debug-feature name MRI's debugging aids, of which there is one; an empty
+            // --debug= is --debug, and --debug- names nothing (an invalid option, below).
+            if (arg.StartsWith("--debug=", StringComparison.Ordinal) ||
+                arg.StartsWith("--debug-", StringComparison.Ordinal) && arg.Length > "--debug-".Length) {
+                string features = arg.Substring("--debug=".Length);
+                if (features.Length == 0) {
+                    ParseArgument("--debug");
+                    return;
+                }
+                foreach (var feature in features.Split(',')) {
+                    if (feature.Replace('-', '_') == "frozen_string_literal") {
+                        LanguageSetup.Options["DebugFrozenStringLiteral"] = true;
+                    } else {
+                        Console.Error.WriteLine("ruby: warning: unknown argument for --debug: '{0}'", feature);
+                        Console.Error.WriteLine("ruby: warning: debug features are [frozen_string_literal].");
+                    }
+                }
+                return;
+            }
+
+            // --dump=item,... (MRI's process_options): what is dumped instead of running the program. version, usage
+            // and help are the switches of those names, syntax is -c and yydebug is -y; a parse tree and the
+            // instructions are MRI's own, and refused. An item's +modifiers (parsetree+error_tolerant) are dropped.
+            if (arg == "--dump" || arg.StartsWith("--dump=", StringComparison.Ordinal)) {
+                string items = (arg == "--dump") ? PopArgumentOf(arg) : arg.Substring("--dump=".Length);
+                foreach (var entry in items.Split(',')) {
+                    int plus = entry.IndexOf('+');
+                    string item = (plus >= 0) ? entry.Substring(0, plus) : entry;
+                    switch (item) {
+                        case "": break;
+                        case "version": ParseArgument("--version"); break;
+                        case "usage": case "help": ParseArgument("-h"); break;
+                        case "syntax": ParseArgument("-c"); break;
+                        case "yydebug": case "y": ParseArgument("-y"); break;
+                        case "copyright": ParseArgument("--copyright"); break;
+                        case "parsetree": case "parse": case "insns":
+                            throw new InvalidOptionException(String.Format("ruby: --dump={0} is not supported (RuntimeError)", item));
+                        default:
+                            Console.Error.WriteLine("ruby: warning: don't know how to dump '{0}',", item);
+                            Console.Error.WriteLine("ruby: warning: but only [version, copyright, usage, help, yydebug, syntax, parsetree, insns].");
+                            break;
+                    }
+                }
+                return;
             }
 
             // --backtrace-limit=N caps how many frames an uncaught exception prints; Ruby code
@@ -586,18 +673,22 @@ namespace IronRuby.Hosting {
 
             // -0 alone means "\0", -0<octal> names the byte, as in -072 for ':'; as in MRI a value of
             // 0 given in digits (-00) is paragraph mode ("") and one of 0400 or more (-0777) is nil.
+            // MRI's proc_options reads at most three digits (scan_oct), and what follows them is more
+            // switches: -0e is -0 -e, -0141e is -0141 -e.
             if (arg.StartsWith("-0", StringComparison.Ordinal)) {
                 int separator = 0;
-                for (int i = 2; i < arg.Length; i++) {
-                    if (arg[i] < '0' || arg[i] > '7') {
-                        throw new InvalidOptionException(String.Format("Option '{0}' not supported", arg));
-                    }
-                    separator = separator * 8 + (arg[i] - '0');
+                int end = 2;
+                while (end < arg.Length && end < 5 && arg[end] >= '0' && arg[end] <= '7') {
+                    separator = separator * 8 + (arg[end] - '0');
+                    end++;
                 }
                 if (separator >= 0x100) {
                     LanguageSetup.Options["NoInputRecordSeparator"] = true;
                 } else {
-                    LanguageSetup.Options["InputRecordSeparator"] = (separator == 0 && arg.Length > 2) ? "" : ((char)separator).ToString();
+                    LanguageSetup.Options["InputRecordSeparator"] = (separator == 0 && end > 2) ? "" : ((char)separator).ToString();
+                }
+                if (end < arg.Length) {
+                    ParseArgument("-" + arg.Substring(end));
                 }
                 return;
             }
@@ -674,6 +765,17 @@ namespace IronRuby.Hosting {
                 // -c: compile the program and report "Syntax OK" instead of running it
                 case "-c":
                     LanguageSetup.Options["CheckSyntaxOnly"] = true;
+                    LanguageSetup.Options.Remove("SyntaxCheckQuiet");
+                    break;
+
+                // -y and --yydebug trace MRI's parse.y parser; prism has no such trace, and `ruby -y' with prism parses
+                // the program and neither runs it nor prints anything. With -c as well, "Syntax OK" is still said.
+                case "-y":
+                case "--yydebug":
+                    if (!LanguageSetup.Options.ContainsKey("CheckSyntaxOnly")) {
+                        LanguageSetup.Options["CheckSyntaxOnly"] = true;
+                        LanguageSetup.Options["SyntaxCheckQuiet"] = true;
+                    }
                     break;
 
                 case "--copyright":
@@ -702,10 +804,6 @@ namespace IronRuby.Hosting {
                     LanguageSetup.Options["Verbosity"] = 2; // and $VERBOSE = true, as in MRI
                     // --debug turns on every debugging aid MRI has, which includes naming the
                     // place a string literal was written.
-                    LanguageSetup.Options["DebugFrozenStringLiteral"] = true;
-                    break;
-
-                case "--debug-frozen-string-literal":
                     LanguageSetup.Options["DebugFrozenStringLiteral"] = true;
                     break;
 
@@ -864,6 +962,11 @@ namespace IronRuby.Hosting {
                     goto default;
                     
                default:
+                    // MRI's proc_options: a switch it does not know is an error, not the name of the script. "-" is the
+                    // standard input; -h, -?, -D and the -X: options are the host's. -S comes here with the script it named.
+                    if (mainFileFromPath == null && arg.Length > 1 && arg[0] == '-' && !IsHostSwitch(arg)) {
+                        throw InvalidSwitch(arg);
+                    }
                     base.ParseArgument(arg);
 
                     if (ConsoleOptions.FileName != null) {

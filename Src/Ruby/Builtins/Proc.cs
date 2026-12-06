@@ -505,6 +505,13 @@ namespace IronRuby.Builtins {
             var resultVariable = metaBuilder.GetTemporary(typeof(object), "#result");
             ParameterExpression unwinder;
 
+            // A splat from a ruby2_keywords method (or a symbol proc) ends with its keywords as a marked Hash, which are
+            // keywords again for the method a define_method block makes, as for a def (RubyCallFlags.HasRuby2KeywordsSplat).
+            var splatted = args.GetSplattedArgumentExpression();
+            if (splatted != null && args.Signature.HasRuby2KeywordsSplat) {
+                splatted = Methods.SplatRuby2Keywords.OpCall(AstUtils.Convert(splatted, typeof(System.Collections.IList)));
+            }
+
             metaBuilder.Result = Ast.Block(
                 Ast.Assign(bfcVariable, Methods.CreateBfcForProcCall.OpCall(AstUtils.Convert(procExpression, typeof(Proc)))),
                 AstUtils.Try(
@@ -512,7 +519,7 @@ namespace IronRuby.Builtins {
                         AstFactory.YieldExpression(
                             args.RubyContext,
                             args.GetSimpleArgumentExpressions(),
-                            args.GetSplattedArgumentExpression(),
+                            splatted,
                             args.GetRhsArgumentExpression(),
                             args.GetBlockExpression(),
                             bfcVariable,
@@ -785,6 +792,18 @@ namespace IronRuby.Builtins {
             // keywords they were called with on (RB_PASS_CALLED_KEYWORDS).
             result.Dispatcher.Ruby2Keywords = true;
             return result;
+        }
+
+        /// <summary>
+        /// Whether a Ruby block is behind the proc, as behind MRI's block_type_iseq: not for a symbol proc, a proc made in C#
+        /// (curry, composition) or one made by Method#to_proc. Every compiled block has a parameter signature.
+        /// </summary>
+        public bool IsDefinedInRuby {
+            get {
+                var signature = Dispatcher.ParameterSignature;
+                return signature != null && !Dispatcher.WrapsMethod && SymbolName == null &&
+                    !ReferenceEquals(signature, NativeProcSignature) && !ReferenceEquals(signature, SymbolProcSignature);
+            }
         }
 
         private static readonly RubyParameterSignature/*!*/ NativeProcSignature = new RubyParameterSignature(

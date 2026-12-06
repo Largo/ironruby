@@ -1922,6 +1922,43 @@ namespace IronRuby.Builtins {
             return methodMissing.Found && !(methodMissing.Info.DeclaringModule == context.BasicObjectClass && methodMissing.Info is RubyLibraryMethodInfo);
         }
 
+        /// <summary>
+        /// MRI's check_funcall_missing, for a method <paramref name="obj"/> does not have (rb_check_funcall found none, and no
+        /// respond_to? of its own said it has one): whether the call goes to its method_missing all the same. Not to
+        /// BasicObject's, which could only raise; and, when the object has a respond_to_missing? of its own, only if that says
+        /// yes, asked with include_all false as MRI asks it. 0 is no; 1 is yes; 2 is yes because respond_to_missing? said so,
+        /// in which case a NoMethodError from method_missing is raised rather than taken for "no such method"
+        /// (check_funcall_failed). Array#dig, Hash#dig and Struct#dig ask it of an element without #dig (rb_obj_dig).
+        /// </summary>
+        public static int CheckFuncallMissing(CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToMissingStorage,
+            object obj, string/*!*/ name) {
+
+            var context = respondToMissingStorage.Context;
+            RubyClass cls = context.GetImmediateClassOf(obj);
+            var respondTo = cls.GetMethodLookup("respond_to?");
+            if (respondTo.Found && !(respondTo.Info is RubyLibraryMethodInfo && ReferenceEquals(respondTo.Info.DeclaringModule, context.KernelModule))) {
+                // check_funcall_respond_to: a respond_to? of the object's own has been asked, and said no
+                return 0;
+            }
+            var methodMissing = cls.GetMethodLookup(Symbols.MethodMissing);
+            if (!methodMissing.Found || methodMissing.Info.DeclaringModule == context.BasicObjectClass && methodMissing.Info is RubyLibraryMethodInfo) {
+                return 0;
+            }
+            var missing = cls.GetMethodLookup(Symbols.RespondToMissing);
+            if (!missing.Found || IsKernelRespondToMissing(missing.Info)) {
+                return 1;
+            }
+            var site = respondToMissingStorage.GetCallSite(Symbols.RespondToMissing, 2);
+            return Protocols.IsTrue(site.Target(site, obj, context.CreateSymbol(name, RubyEncoding.Binary), ScriptingRuntimeHelpers.False)) ? 2 : 0;
+        }
+
+        [RubyMethod("__ir_check_funcall_missing__", RubyMethodAttributes.PrivateInstance)]
+        public static int CheckFuncallMissing(ConversionStorage<string>/*!*/ stringCast,
+            CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToMissingStorage,
+            object self, object obj, object methodName) {
+            return CheckFuncallMissing(respondToMissingStorage, obj, Protocols.CastToSymbol(stringCast, methodName));
+        }
+
         [RubyMethod("__ir_clone_with_freeze__", RubyMethodAttributes.PrivateInstance)]
         public static object/*!*/ CloneWithFreeze(
             CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ initializeCopyStorage,
@@ -4127,9 +4164,13 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("set_trace_func", RubyMethodAttributes.PrivateInstance)]
         [RubyMethod("set_trace_func", RubyMethodAttributes.PublicSingleton)]
-        public static Proc SetTraceFunc(RubyContext/*!*/ context, object self, object traceFunc) {
+        public static Proc SetTraceFunc(RubyScope/*!*/ scope, object self, object traceFunc) {
             Proc proc = CastTraceFunc(traceFunc);
-            TracePoint.SetTraceFunc(context, proc, null);
+            bool ruleReports = TracePoint.CCallTracing;
+            TracePoint.SetTraceFunc(scope.RubyContext, proc, null);
+            if (proc != null) {
+                TracePoint.OnTraceFuncInstalled(ruleReports, scope, self, scope.RubyContext.KernelModule, "set_trace_func", proc);
+            }
             return proc;
         }
 

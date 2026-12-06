@@ -12204,5 +12204,403 @@ nil
 nil
 ");
         }
+
+        /// <summary>
+        /// Array#dig, Hash#dig and Struct#dig hand the call to an element's own method_missing when it has no #dig (rb_obj_dig's
+        /// rb_check_funcall), keywords as a last positional Hash; a NoMethodError from it is the TypeError, unless a
+        /// respond_to_missing? of its own said it answers. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Dig_MethodMissing1() {
+            TestOutput(@"
+require 'ruby4'
+class Missing
+  def method_missing(name, *args) = [name, *args]
+end
+class Refuses
+  def method_missing(name, *args) = name == :dig ? super : 1
+end
+class Answers
+  def method_missing(name, *args) = super
+  def respond_to_missing?(name, include_all) = name == :dig
+end
+m = Missing.new
+p [m].dig(0, 1)
+p [m].dig(0, a: 1)
+p [m].dig(0, 1, 2)
+p({k: m}.dig(:k, 1))
+p({k: m}.dig(:k, 1, 2, 3))
+p Struct.new(:a).new(m).dig(:a, 2)
+p [m].dig(0, **{}).class
+begin; [Refuses.new].dig(0, 1); rescue => e; p e; end
+begin; {k: Refuses.new}.dig(:k, 1); rescue => e; p e; end
+begin; [Answers.new].dig(0, 1); rescue => e; p e.class; end
+", @"
+[:dig, 1]
+[:dig, {a: 1}]
+[:dig, 1, 2]
+[:dig, 1]
+[:dig, 1, 2, 3]
+[:dig, 2]
+Missing
+#<TypeError: Refuses does not have #dig method>
+#<TypeError: Refuses does not have #dig method>
+NoMethodError
+");
+        }
+
+        /// <summary>
+        /// A splat from a ruby2_keywords method or a symbol proc passes its marked Hash on as keywords to a method define_method
+        /// made, as to a def (Proc.BuildCall). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Ruby2Keywords_SplatToDefineMethod1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new
+o.define_singleton_method(:kw) { |**kw| kw }
+o.define_singleton_method(:pos) { |*a| a }
+o.define_singleton_method(:opt) { |a = 0, k: 1| [a, k] }
+ruby2_keywords def fwd(o, name, *args) = o.send(name, *args)
+ruby2_keywords def via(o, name, *args) = o.__send__(name, *args)
+ruby2_keywords def direct(o, *args) = o.kw(*args)
+h = {a: 1}
+p direct(o, **h)
+p direct(o, a: 2)
+p fwd(o, :pos, 1, **h)
+p Hash.ruby2_keywords_hash?(fwd(o, :pos, **h).last)
+p fwd(o, :opt, k: 5)
+p via(o, :opt, 3)
+p :kw.to_proc.(o, **h)
+p :opt.to_proc.(o, 4, k: 6)
+l = lambda { |**kw| kw }
+ruby2_keywords def lcall(l, *args) = l.(*args)
+p lcall(l, b: 2)
+", @"
+{a: 1}
+{a: 2}
+[1, {a: 1}]
+false
+[0, 5]
+[3, 1]
+{a: 1}
+[4, 6]
+{b: 2}
+");
+        }
+
+        /// <summary>
+        /// Enumerator::Generator#each calls its block with a yielder and the arguments, keywords included, with or without a
+        /// block (generator_each); the yielder of a call without one raises LocalJumpError when yielded to. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Generator_EachWithoutBlock1() {
+            TestOutput(@"
+require 'ruby4'
+g = Enumerator::Generator.new { |y, *a| y << 1; y.yield 2, 3; [:done, a] }
+p g.each { |*x| p x }
+p g.each(4, 5) { |*x| p x }
+begin; g.each; rescue LocalJumpError => e; p e.message; end
+p Enumerator::Generator.new { |_| 7 }.each
+f = ->(_) { true }
+p Enumerator::Generator.new(&f).each(**{})
+begin; Enumerator::Generator.new(&f).each(a: 1); rescue ArgumentError => e; p e.message; end
+p Enumerator::Generator.new { |_, **kw| kw }.each(a: 1)
+", @"
+[1]
+[2, 3]
+[:done, []]
+[1]
+[2, 3]
+[:done, [4, 5]]
+""no block given""
+7
+true
+""wrong number of arguments (given 2, expected 1)""
+{a: 1}
+");
+        }
+
+        /// <summary>
+        /// Proc#ruby2_keywords refuses a frozen proc, and warns about a proc made by Method#to_proc and about one with no Ruby
+        /// block behind it (symbol, curried, composed) before it looks at the parameters (proc_ruby2_keywords). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Proc_Ruby2KeywordsWarnings1() {
+            TestOutput(@"
+require 'ruby4'
+require 'stringio'
+def warns
+  $stderr = StringIO.new
+  yield
+  $stderr.string.sub(/\A.*?warning: /, """")
+ensure
+  $stderr = STDERR
+end
+o = Object.new
+def o.foo(*args) = args
+puts warns { o.method(:foo).to_proc.ruby2_keywords }
+puts warns { :foo.to_proc.ruby2_keywords }
+puts warns { proc { |*a| a }.curry.ruby2_keywords }
+puts warns { (proc { |*a| a } >> proc { |*a| a }).ruby2_keywords }
+puts warns { ->(a) { a }.ruby2_keywords }
+l = ->(*a) { a }
+p l.ruby2_keywords.equal?(l)
+begin; ->(*a) { a }.freeze.ruby2_keywords; rescue => e; p e.class; end
+begin; :foo.to_proc.freeze.ruby2_keywords; rescue => e; p e.class; end
+", @"
+Skipping set of ruby2_keywords flag for proc (proc created from method)
+Skipping set of ruby2_keywords flag for proc (proc not defined in Ruby)
+Skipping set of ruby2_keywords flag for proc (proc not defined in Ruby)
+Skipping set of ruby2_keywords flag for proc (proc not defined in Ruby)
+Skipping set of ruby2_keywords flag for proc (proc accepts keywords or post arguments or proc does not accept argument splat)
+true
+FrozenError
+FrozenError
+", 0, 5);
+        }
+
+        /// <summary>
+        /// Module#ruby2_keywords takes at least one name (rb_mod_ruby2_keywords). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Module_Ruby2KeywordsArity1() {
+            TestOutput(@"
+require 'ruby4'
+begin; Class.new { ruby2_keywords }; rescue ArgumentError => e; p e.message; end
+begin; Module.new.send(:ruby2_keywords); rescue ArgumentError => e; p e.message; end
+c = Class.new { def m(*a) = a; p ruby2_keywords(:m) }
+p Hash.ruby2_keywords_hash?(c.new.m(k: 1).last)
+", @"
+""wrong number of arguments (given 0, expected 1+)""
+""wrong number of arguments (given 0, expected 1+)""
+nil
+true
+");
+        }
+
+        /// <summary>
+        /// require 'etc' with a constant Etc that is not a module raises the TypeError of CRuby's C extension
+        /// (rb_define_module), naming what it is. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Etc_NotAModule1() {
+            TestOutput(@"
+Etc = (class C1; self; end).new
+begin
+  require 'etc'
+rescue TypeError => e
+  p e.message
+end
+p $LOADED_FEATURES.any? { |f| f.end_with?(""/etc.rb"", ""/etc.so"") }
+", @"
+""Etc is not a module (C1)""
+false
+");
+        }
+
+        /// <summary>
+        /// The block Enumerable#sum gives #each answers nil, as MRI's sum_i does, so an #each that keeps it and calls it
+        /// later gets nil rather than the sum so far. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Enumerable_SumSavedBlock1() {
+            TestOutput(@"
+require 'ruby4'
+class Saved
+  include Enumerable
+  attr_reader :block
+  def each(&block) = @block = block
+end
+e = Saved.new
+yielded = []
+p e.sum { |x| yielded << x; x * 2 }
+p e.block.call(1), e.block.call(2.5), yielded
+e2 = Saved.new
+p e2.sum
+p e2.block.call(3)
+", @"
+0
+nil
+nil
+[1, 2.5]
+0
+nil
+");
+        }
+
+        /// <summary>
+        /// IO#read with a length past an Int32: a RangeError past a C long (NUM2LONG), "string size too big" when the length and
+        /// the buffer's terminator pass LONG_MAX (rb_str_modify_expand), and otherwise NoMemoryError. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReadHugeLength1() {
+            TestOutput(@"
+r, w = IO.pipe
+w.write ""foo\nbar""
+w.close
+r.gets
+max = 2**63 - 1
+[[max - 1, Encoding::UTF_16LE], [max - 3, Encoding::UTF_32LE], [2**64, nil], [-2**40, nil], [-2**70, nil], [2**62, Encoding::UTF_32LE], [max, nil]].each do |n, enc|
+  begin
+    enc ? r.read(n, String.new(encoding: enc)) : r.read(n)
+  rescue StandardError, NoMemoryError => e
+    p e
+  end
+end
+p r.read(3)
+", @"
+#<ArgumentError: string size too big>
+#<ArgumentError: string size too big>
+#<RangeError: bignum too big to convert into 'long'>
+#<ArgumentError: negative length -1099511627776 given>
+#<RangeError: bignum too big to convert into 'long'>
+#<NoMemoryError: failed to allocate memory>
+#<NoMemoryError: too large allocation size>
+""bar""
+");
+        }
+
+        /// <summary>
+        /// A super in a block run with a self of another class names, for a module's method, the class the module was mixed
+        /// into (MRI's RCLASS_INCLUDER of its iclass) as the expected class. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Super_WrongSelfIncluder1() {
+            TestOutput(@"
+class Sup; def foo = [:super, self]; end
+module Mod
+  def foo
+    x = Object.new
+    x.instance_eval { super() }
+  end
+end
+class Sub < Sup; include Mod; end
+begin
+  Sub.new.foo
+rescue TypeError => e
+  p e.message
+end
+class Sub2 < Sup
+  def foo
+    Object.new.instance_eval { super() }
+  end
+end
+begin
+  Sub2.new.foo
+rescue TypeError => e
+  p e.message
+end
+class SubSub < Sub; end
+begin
+  SubSub.new.foo
+rescue TypeError => e
+  p e.message
+end
+class Pre < Sup; prepend Mod; end
+begin
+  Pre.new.foo
+rescue TypeError => e
+  p e.message
+end
+module Outer; include Mod; end
+class ViaOuter < Sup; include Outer; end
+begin
+  ViaOuter.new.foo
+rescue TypeError => e
+  p e.message
+end
+", @"
+""self has wrong type to call super in this context: Object (expected Sub)""
+""self has wrong type to call super in this context: Object (expected Sub2)""
+""self has wrong type to call super in this context: Object (expected Sub)""
+""self has wrong type to call super in this context: Object (expected Pre)""
+""self has wrong type to call super in this context: Object (expected ViaOuter)""
+");
+        }
+
+        /// <summary>
+        /// set_trace_func and Thread#add_trace_func report their own c-return to the hook they installed, as MRI's do, also
+        /// when no hook traced library calls before (the rule of the installing call reports none). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void TraceFunc_InstallerReturn1() {
+            TestOutput(@"
+events = []
+name = ""traced""
+eval <<-EOF.gsub(/^.*?: /, """"), nil, name
+ 1: set_trace_func(Proc.new { |event, file, lineno, mid, binding, klass|
+ 2:   events << [event, lineno, mid, klass] if file == name
+ 3: })
+ 4: x = 1 + 1
+ 5: set_trace_func(nil)
+EOF
+events.each { |e| p e }
+events = []
+eval <<-EOF.gsub(/^.*?: /, """"), nil, name
+ 1: Thread.current.add_trace_func(Proc.new { |event, file, lineno, mid, binding, klass|
+ 2:   events << [event, lineno, mid, klass] if file == name
+ 3: })
+ 4: x = 2
+ 5: Thread.current.set_trace_func(nil)
+EOF
+events.each { |e| p e }
+", @"
+[""c-return"", 1, :set_trace_func, Kernel]
+[""line"", 4, nil, nil]
+[""c-call"", 4, :+, Integer]
+[""c-return"", 4, :+, Integer]
+[""line"", 5, nil, nil]
+[""c-call"", 5, :set_trace_func, Kernel]
+[""c-return"", 1, :add_trace_func, Thread]
+[""line"", 4, nil, nil]
+[""line"", 5, nil, nil]
+[""c-call"", 5, :current, Thread]
+[""c-return"", 5, :current, Thread]
+[""c-call"", 5, :set_trace_func, Thread]
+");
+        }
+
+        /// <summary>
+        /// TracePoint#binding is nil for :c_call and :c_return, whose frame is a C function's (MRI's rb_tracearg_binding),
+        /// as set_trace_func's hook gets nil for them. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void TracePoint_CCallNoBinding1() {
+            TestOutput(@"
+r = []
+tp = TracePoint.new(:c_call, :c_return, :call) { |t| r << [t.event, t.method_id, t.binding.class] }
+def m = 1
+tp.enable { 1.+(2); m }
+p r
+b = []
+set_trace_func(proc { |ev, _, _, id, bnd, _| b << [ev, id, bnd.class] })
+x = 1 + 1
+set_trace_func(nil)
+p x
+p b
+", @"
+[[:c_call, :+, NilClass], [:c_return, :+, NilClass], [:call, :m, Binding]]
+2
+[[""c-return"", :set_trace_func, NilClass], [""line"", nil, Binding], [""c-call"", :+, NilClass], [""c-return"", :+, NilClass], [""line"", nil, Binding], [""c-call"", :set_trace_func, NilClass]]
+");
+        }
+
+        /// <summary>
+        /// The method_id of a library method's c_call and c_return, and set_trace_func's id, is the name the method was
+        /// defined with when it is called by an alias; callee_id is the alias. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void TracePoint_AliasedCMethodId1() {
+            TestOutput(@"
+class AliasedCMethod < Hash
+  alias original_size size
+  def size = original_size
+end
+events = []
+aliased = AliasedCMethod.new
+TracePoint.new(:call, :return, :c_call, :c_return) { |tp| events << [tp.event, tp.method_id, tp.callee_id] }.enable { aliased.size }
+events.each { |e| p e }
+b = []
+set_trace_func(proc { |ev, _, _, id, _, _| b << [ev, id] if ev.start_with?(""c-"") })
+aliased.original_size
+set_trace_func(nil)
+p b
+", @"
+[:call, :size, :size]
+[:c_call, :size, :original_size]
+[:c_return, :size, :original_size]
+[:return, :size, :size]
+[[""c-return"", :set_trace_func], [""c-call"", :size], [""c-return"", :size], [""c-call"", :set_trace_func]]
+");
+        }
     }
 }

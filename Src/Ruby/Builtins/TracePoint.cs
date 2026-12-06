@@ -623,7 +623,8 @@ namespace IronRuby.Builtins {
                 Scope = scope,
                 Self = self,
                 ReturnValue = returnValue,
-                MethodName = name,
+                // an alias's method_id is the name the method was defined with, its callee_id the alias (MRI)
+                MethodName = method.OriginalName ?? name,
                 CalleeName = name,
                 DefinedClass = method.DeclaringModule,
                 Method = method,
@@ -644,6 +645,24 @@ namespace IronRuby.Builtins {
 
         [ThreadStatic]
         private static bool _inLibraryCallEvent;
+
+        /// <summary>
+        /// The :c_return of set_trace_func, Thread#set_trace_func or Thread#add_trace_func, to the hook it installed: MRI's hook
+        /// is in place when the C function returns, so it sees that return. A call-site rule reports it only if it was bound
+        /// while :c_return was traced (<paramref name="ruleReports"/>, <see cref="CCallTracing"/> before the hook went in);
+        /// otherwise the method reports it.
+        /// </summary>
+        public static void OnTraceFuncInstalled(bool ruleReports, RubyScope scope, object self, RubyModule/*!*/ module, string/*!*/ name,
+            object returnValue) {
+
+            if (ruleReports) {
+                return;
+            }
+            var method = module.ResolveMethod(name, VisibilityContext.AllVisible).Info;
+            if (method != null) {
+                OnLibraryCall(TraceEvents.CReturn, scope, self, method, name, returnValue);
+            }
+        }
 
         public static void OnThread(TraceEvents e, RubyContext/*!*/ context, Thread/*!*/ thread) {
             if (_currentEvent != null) {

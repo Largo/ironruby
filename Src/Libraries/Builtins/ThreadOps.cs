@@ -1885,19 +1885,25 @@ namespace IronRuby.Builtins {
 
         /// <summary>Kernel#set_trace_func for this thread only.</summary>
         [RubyMethod("set_trace_func")]
-        public static Proc SetTraceFunc(RubyContext/*!*/ context, Thread/*!*/ self, object traceFunc) {
+        public static Proc SetTraceFunc(RubyScope/*!*/ scope, Thread/*!*/ self, object traceFunc) {
             Proc proc = KernelOps.CastTraceFunc(traceFunc);
-            TracePoint.SetTraceFunc(context, proc, self);
+            bool ruleReports = TracePoint.CCallTracing;
+            TracePoint.SetTraceFunc(scope.RubyContext, proc, self);
+            if (proc != null) {
+                TracePoint.OnTraceFuncInstalled(ruleReports, scope, self, scope.RubyContext.GetClass(typeof(Thread)), "set_trace_func", proc);
+            }
             return proc;
         }
 
         [RubyMethod("add_trace_func")]
-        public static Proc AddTraceFunc(RubyContext/*!*/ context, Thread/*!*/ self, object traceFunc) {
+        public static Proc AddTraceFunc(RubyScope/*!*/ scope, Thread/*!*/ self, object traceFunc) {
             Proc proc = KernelOps.CastTraceFunc(traceFunc);
             if (proc == null) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("trace_func needs to be Proc"));
             }
-            TracePoint.AddTraceFunc(context, proc, self);
+            bool ruleReports = TracePoint.CCallTracing;
+            TracePoint.AddTraceFunc(scope.RubyContext, proc, self);
+            TracePoint.OnTraceFuncInstalled(ruleReports, scope, self, scope.RubyContext.GetClass(typeof(Thread)), "add_trace_func", proc);
             return proc;
         }
 
