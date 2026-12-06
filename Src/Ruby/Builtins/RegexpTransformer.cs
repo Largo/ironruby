@@ -805,6 +805,7 @@ namespace IronRuby.Builtins {
                 _absentDepth = 0;
                 _hasGAnchor = false;
                 _warnings = null;
+                _duplicatedRangeWarned = false;
                 _backrefCount = 0;
                 _characterClassMode = CharacterClassMode.Default;
                 _dotAll = (_clrOptions & RegexOptions.Singleline) != 0;
@@ -1948,7 +1949,7 @@ namespace IronRuby.Builtins {
                         break;
                     }
 
-                    var set = ParseCharacterEscape(escape);
+                    var set = ParseCharacterEscape(escape, false);
                     if ((escape == 'w' || escape == 'W') && _characterClassMode == CharacterClassMode.Unicode && !_state.AsciiCtype) {
                         // Outside a class Onigmo tests a (?u)\w below U+0100 against its ISO-8859-1
                         // ctype table, which also counts the superscripts and vulgar fractions
@@ -2427,7 +2428,7 @@ namespace IronRuby.Builtins {
             }
         }
 
-        private CharacterSet/*!*/ ParseCharacterEscape(int escape) {
+        private CharacterSet/*!*/ ParseCharacterEscape(int escape, bool inClass) {
             int result = ParseSingleByteCharacterEscape(escape);
             if (result != -1) {
                 return CharacterSet.MakeCharacter(result, Escape(result));
@@ -2465,6 +2466,12 @@ namespace IronRuby.Builtins {
                     return MakeAsciiAware("word", _asciiWord, "a-zA-Z0-9_", false);
 
                 default:
+                    // Onigmo's conv_backslash_value: a letter that means nothing escaped is itself, and $VERBOSE says so. \o
+                    // (as in \o{17}) does not, nor does \Q outside a class (ONIG_SYN_OP_ESC_CAPITAL_Q_QUOTE, which Ruby
+                    // turns off).
+                    if ((escape >= 'a' && escape <= 'z' || escape >= 'A' && escape <= 'Z') && escape != 'o' && (inClass || escape != 'Q')) {
+                        Warn("Unknown escape \\" + (char)escape + " is ignored", true);
+                    }
                     // ignore backslash unless needed
                     if (escape >= 0xd800 && escape <= 0xdbff && Peek() >= 0xdc00 && Peek() <= 0xdfff) {
                         return MakeCodePointSet(Char.ConvertToUtf32((char)escape, (char)Read()));
@@ -3225,6 +3232,8 @@ namespace IronRuby.Builtins {
         private CharacterSet ParseCharacterGroupUnion(bool afterAnd) {
             CharacterSet result = CharacterSet.Empty;
             bool firstMember = true;
+            // the members as written, before /i folds them, for Onigmo's warning about a duplicated range
+            CharacterSet written = CharacterSet.Empty;
             // Under /i each member takes the characters Onigmo folds into it, as it is added (FoldsCase): an intersection
             // then works on the folded operands, and a member that does not fold - \w, a nested class, which folded its own
             // members, a POSIX class of (?a) - takes nothing ([s\w]/i matches U+017F, which folds to s, but not U+212A).
@@ -3248,7 +3257,9 @@ namespace IronRuby.Builtins {
                     // \p{...} is an error there, and still is below: mayStartRange is false only
                     // for the nested-class case.)
                     if (!mayStartRange) {
-                        result = result.Union(set).Union(CharacterSet.MakeCharacter('-', @"\-"));
+                        var hyphen = CharacterSet.MakeCharacter('-', @"\-");
+                        written = CheckDuplicatedRange(CheckDuplicatedRange(written, set), hyphen);
+                        result = result.Union(set).Union(hyphen);
                         continue;
                     }
 
@@ -3262,7 +3273,9 @@ namespace IronRuby.Builtins {
                         if (Peek() != ']') {
                             WarnUnescapedInClass('-');
                         }
-                        result = result.Union(set).Union(CharacterSet.MakeCharacter('-', @"\-"));
+                        var hyphen = CharacterSet.MakeCharacter('-', @"\-");
+                        written = CheckDuplicatedRange(CheckDuplicatedRange(written, set), hyphen);
+                        result = result.Union(set).Union(hyphen);
                         break;
                     }
 
@@ -3294,6 +3307,7 @@ namespace IronRuby.Builtins {
                         set.Text + "-" + rangeEnd.Text);
                 }
 
+                written = CheckDuplicatedRange(written, set);
                 if (_memberFolds && FoldsCase) {
                     set = set.WithCaseFolds(true);
                 }
@@ -3301,6 +3315,18 @@ namespace IronRuby.Builtins {
             }
             return result;
         }
+
+        // Onigmo's CC_DUP_WARN: once a pattern, and only for $VERBOSE, a class member that overlaps one before it in the
+        // same operand ([aa], [a-cb], [\w\d], [[:^alpha:]0]). What /i folds into a member does not count ([aA]/i).
+        private CharacterSet/*!*/ CheckDuplicatedRange(CharacterSet/*!*/ written, CharacterSet/*!*/ member) {
+            if (!_duplicatedRangeWarned && !written.IsEmpty && !written.Intersect(member).IsEmpty) {
+                _duplicatedRangeWarned = true;
+                Warn("character class has duplicated range", true);
+            }
+            return written.Union(member);
+        }
+
+        private bool _duplicatedRangeWarned;
 
         // Where in a class the member ParseCharacter reads stands, for Onigmo's warnings about a '-' there.
         private const int HyphenAtStart = 0, HyphenAfterAnd = 1, HyphenAfterMember = 2, HyphenRangeEnd = 3;
@@ -3366,7 +3392,7 @@ namespace IronRuby.Builtins {
                     } else {
                         mayStartRange = true;
                         _memberFolds = !IsCtypeEscape(escape);
-                        return ParseCharacterEscape(escape);
+                        return ParseCharacterEscape(escape, true);
                     }
 
                 case '[': {

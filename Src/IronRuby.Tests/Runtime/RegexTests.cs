@@ -1141,7 +1141,7 @@ p ""\u{10428}"" =~ /\u{10400}/i, ""\u{10428}"" =~ /[\u{10400}]/i, ""a\u{10428}\u
 0
 0
 ""a--b""
-");
+", 1);
         }
 
         public void Regex_BinaryCtype1() {
@@ -1303,6 +1303,40 @@ regular expression has redundant nested repeat operator '*': /a**bbbbbbbbbbbbbbb
 regular expression has redundant nested repeat operator '*'
 regular expression has redundant nested repeat operator '*': /a**\//
 ", 0, 9);
+        }
+
+        /// <summary>
+        /// The warnings Onigmo gives only with $VERBOSE: a class member that overlaps one before it in the same operand (once a
+        /// pattern, CC_DUP_WARN; not what /i folds into a member), and an escaped letter that means nothing (conv_backslash_value's
+        /// UNKNOWN_ESC_WARN; not \o, nor \Q outside a class). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_VerboseWarnings1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+$VERBOSE = true
+%w([aa] [a-cb-d] [\w\d] [[:^alpha:]0] [a[a]] [a-z&&aa] [aA] [ab] [a-c&&b] [aabb] \j [\j] \Q [\Q] \o \E).each do |s|
+  Regexp.new(s)
+end
+Regexp.new(""[aa]"", Regexp::IGNORECASE)
+eval('/\A\Qfoo\E\z/')
+$VERBOSE = false
+Regexp.new(""[aa]"")
+Regexp.new(""\\j"")
+", @"
+character class has duplicated range: /[aa]/
+character class has duplicated range: /[a-cb-d]/
+character class has duplicated range: /[\w\d]/
+character class has duplicated range: /[[:^alpha:]0]/
+character class has duplicated range: /[a[a]]/
+character class has duplicated range: /[a-z&&aa]/
+character class has duplicated range: /[aabb]/
+Unknown escape \j is ignored: /\j/
+Unknown escape \j is ignored: /[\j]/
+Unknown escape \Q is ignored: /[\Q]/
+Unknown escape \E is ignored: /\E/
+character class has duplicated range: /[aa]/
+Unknown escape \E is ignored: /\A\Qfoo\E\z/
+", 0, 13);
         }
     }
 }

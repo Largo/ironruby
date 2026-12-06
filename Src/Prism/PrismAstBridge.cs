@@ -1270,10 +1270,13 @@ namespace IronRuby.Prism {
                 return;
             }
             string text = System.Text.Encoding.UTF8.GetString(pattern);
-            if (!MayWarnAboutRegexp(text)) {
+            // The warnings only $VERBOSE shows (a duplicated range in a class, an unknown escape) are not looked for
+            // without it; with it every literal is checked.
+            bool verbose = _sourceUnit.LanguageContext is RubyContext context && context.Verbose is bool b && b;
+            if (!verbose && !MayWarnAboutRegexp(text)) {
                 return;
             }
-            var warnings = RegexpTransformer.GetWarnings(text, options);
+            var warnings = RubyRegex.GetLiteralWarnings(pattern, encoding, options);
             if (warnings != null) {
                 foreach (var warning in warnings) {
                     Report(RubyRegex.FormatWarning(warning.Message, pattern, encoding), span,
@@ -1287,7 +1290,8 @@ namespace IronRuby.Prism {
         /// applied to another, directly (`a**`, `a{2}*`, `a*{0,1}`) or through a (?:...) group (`(?:a?)?`), needs two
         /// quantifier characters in a row or a ')' and a quantifier; a '-' it warns about is the second in a class or
         /// stands next to `&&`; a ']' without escape is outside a class or opens one (`[]a]`). Whitespace or a comment
-        /// may sit anywhere in extended mode, so a pattern with either is always checked.
+        /// may sit anywhere in extended mode, so a pattern with either is always checked. (The warnings only $VERBOSE
+        /// shows are not looked for here.)
         /// </summary>
         private static bool MayWarnAboutRegexp(string/*!*/ pattern) {
             int depth = 0;

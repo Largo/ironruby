@@ -220,6 +220,25 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// The warnings Onigmo gives about a regexp literal's pattern, read as Regexp.new reads it (a run of byte escapes
+        /// that spells a character is that character: GetClrPatternSource). Null if there are none or the pattern is
+        /// refused, which compiling it reports.
+        /// </summary>
+        internal static List<RegexpWarning> GetLiteralWarnings(byte[]/*!*/ pattern, RubyEncoding/*!*/ encoding, RubyRegexOptions options) {
+            var regex = new RubyRegex();
+            regex._options = options & ~RubyRegexOptions.Once;
+            RubyEncoding fixedEncoding = RubyEncoding.GetRegexEncoding(options);
+            regex._pattern = MutableString.CreateBinary(pattern, fixedEncoding ?? encoding);
+            string source;
+            try {
+                source = regex.GetClrPatternSource();
+            } catch (Exception) {
+                return null;
+            }
+            return RegexpTransformer.GetWarnings(source, options);
+        }
+
+        /// <summary>
         /// MRI's rb_reg_preprocess: a regexp is in one encoding, so in a pattern of an encoding
         /// other than UTF-8 a \u escape above 0x7f (which can only mean UTF-8) cannot meet a
         /// character of the pattern's own encoding outside ASCII, raw or written as \xHH or octal

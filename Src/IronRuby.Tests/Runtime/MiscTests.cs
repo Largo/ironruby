@@ -11346,7 +11346,7 @@ ok x{} false
 ok a{1,2,3} false
 ok [a{100001}] true
 ok a\{100001} false
-");
+", 0, 1);
         }
 
         /// <summary>
