@@ -388,6 +388,41 @@ namespace IronRuby.Hosting {
         }
 
         // -C (and -X) with no directory: MRI tries to chdir to nothing
+        private static bool IsHostSwitch(string/*!*/ arg) {
+            return arg == "-h" || arg == "-help" || arg == "-?" || arg == "-D" || arg.StartsWith("-X:", StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// MRI's "invalid option": a long option is named whole, a short one by its letter, which is escaped if it
+        /// cannot be printed (-\r, -\x01).
+        /// </summary>
+        private static InvalidOptionException/*!*/ InvalidSwitch(string/*!*/ arg) {
+            string name;
+            if (arg.StartsWith("--", StringComparison.Ordinal)) {
+                name = arg;
+            } else {
+                char c = arg[1];
+                switch (c) {
+                    case '\t': name = "-\\t"; break;
+                    case '\n': name = "-\\n"; break;
+                    case '\r': name = "-\\r"; break;
+                    case '\f': name = "-\\f"; break;
+                    case '\v': name = "-\\v"; break;
+                    case '\a': name = "-\\a"; break;
+                    case '\b': name = "-\\b"; break;
+                    case '\x1b': name = "-\\e"; break;
+                    default:
+                        if (c < 0x20 || c == 0x7f) {
+                            name = "-\\x" + ((int)c).ToString("X2", CultureInfo.InvariantCulture);
+                        } else {
+                            name = arg.Substring(0, (Char.IsHighSurrogate(c) && arg.Length > 2) ? 3 : 2);
+                        }
+                        break;
+                }
+            }
+            return new InvalidOptionException(String.Format("ruby: invalid option {0}  (-h will show valid options) (RuntimeError)", name));
+        }
+
         private static InvalidOptionException/*!*/ CannotChdir() {
             return new InvalidOptionException("ruby: Can't chdir (fatal)");
         }
@@ -397,6 +432,12 @@ namespace IronRuby.Hosting {
             ContractUtils.RequiresNotNull(arg, "arg");
 
             string mainFileFromPath = null;
+
+            // a carriage return ending a switch, as a shebang line written with DOS line ends has: MRI's
+            // proc_options takes "-\r" for nothing
+            if (arg == "-\r") {
+                return;
+            }
 
             // The flags that take no argument cluster with whatever follows them, as in MRI's proc_options,
             // which reads a cluster a letter at a time: -ne 'code' is -n -e 'code', -cw is -c -w, and
@@ -860,6 +901,11 @@ namespace IronRuby.Hosting {
                     goto default;
                     
                default:
+                    // MRI's proc_options: a switch it does not know is an error, not the name of the script. "-" is the
+                    // standard input; -h, -?, -D and the -X: options are the host's. -S comes here with the script it named.
+                    if (mainFileFromPath == null && arg.Length > 1 && arg[0] == '-' && !IsHostSwitch(arg)) {
+                        throw InvalidSwitch(arg);
+                    }
                     base.ParseArgument(arg);
 
                     if (ConsoleOptions.FileName != null) {

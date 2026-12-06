@@ -942,5 +942,29 @@ end
             props[0].SetValue(obj, "abc");
             Assert(Engine.Operations.InvokeMember(obj, "a").Equals("abc"));
         }
+
+        /// <summary>
+        /// A switch MRI's proc_options does not know is "invalid option", not the name of the script: a long option named
+        /// whole, a short one by its letter, escaped if it cannot be printed. A lone "-\r" (a shebang line with DOS line
+        /// ends) is nothing, and -S still names its script. CRuby's TestRubyOptions#test_invalid_option and #test_debug.
+        /// </summary>
+        public void HostingInvalidSwitch1() {
+            foreach (var pair in new[] {
+                new[] { "--foobarbazqux", "--foobarbazqux" }, new[] { "-Z", "-Z" }, new[] { "-Zabc", "-Z" },
+                new[] { "-\x01", "-\\x01" }, new[] { "-\rx", "-\\r" }, new[] { "--debug-", "--debug-" }, new[] { "--debugx", "--debugx" },
+                new[] { "--versionx", "--versionx" }, new[] { "-wZ", "-Z" },
+            }) {
+                string message = null;
+                try {
+                    ParseRubyOptions(pair[0], "-e", "1");
+                } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                    message = e.Message;
+                }
+                Assert(message == "ruby: invalid option " + pair[1] + "  (-h will show valid options) (RuntimeError)");
+            }
+            Assert((string)ParseRubyOptions("-\r", "-e", "1").Options["MainFile"] == "-e");
+            Assert((string)ParseRubyOptions("-e", "1", "--", "--foo").Options["MainFile"] == "-e");
+            Assert((string)ParseRubyOptions("-e", "1", "x", "--foo").Options["MainFile"] == "-e");
+        }
     }
 }
