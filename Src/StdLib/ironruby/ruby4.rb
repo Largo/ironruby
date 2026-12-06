@@ -2340,7 +2340,7 @@ class IO
       end
     end
 
-    ::File.open(name, mode, *(perm ? [perm] : [])) do |io|
+    ::File.open(__ir_path_value__(name), mode, *(perm ? [perm] : [])) do |io|
       io.set_encoding(encoding) if encoding
       io.seek(offset) if offset
       io.write(string)
@@ -2360,7 +2360,7 @@ class IO
   end
 
   def self.binread(name, length = nil, offset = 0)
-    ::File.open(name, "rb") do |io|
+    ::File.open(__ir_path_value__(name), "rb") do |io|
       # a negative offset is seek's EINVAL, as in MRI
       io.seek(offset) if offset && offset != 0
       length ? io.read(length) : io.read
@@ -11560,6 +11560,8 @@ class IO
       length = args[0]
       offset = args[1]
       ::Kernel.raise(::ArgumentError, "negative offset #{offset} given") if offset && offset < 0
+      # the name between the two, as in MRI (rb_io_s_read checks the offset, open_key_args the name, io_read the length)
+      name = __ir_path_value__(name)
       ::Kernel.raise(::ArgumentError, "negative length #{length} given") if length && length < 0
 
       open_args = __ir_open_args__(options)&.flatten(1)
@@ -11983,7 +11985,7 @@ class IO
         open_pos = []
         open_opts = options.reject { |k, _| k == :chomp }
       end
-      ::File.open(name, *open_pos, **open_opts) do |io|
+      ::File.open(__ir_path_value__(name), *open_pos, **open_opts) do |io|
         io.readlines(*args, **chomp)
       end
     end
@@ -12013,6 +12015,12 @@ class IO
     end
     private :__ir_open_args__
 
+    # MRI's FilePathValue: the name of the file IO.read, .readlines, .foreach, .write and .binread open is a path (#to_path,
+    # #to_str), not a descriptor, which File.open would take - File.write(1, "x") wrote to standard output, where MRI says
+    # "no implicit conversion of Integer into String"
+    def __ir_path_value__(name) = ::File.path(name)
+    private :__ir_path_value__
+
     # IO.foreach itself is a built-in (IoOps.cs) that calls this with the separator and
     # limit in an Array and the keywords in a Hash, and then sees to its caller's $_.
     def __ir_foreach__(name, args, options, &block)
@@ -12030,7 +12038,7 @@ class IO
         open_pos = []
         open_opts = options.reject { |k, _| k == :chomp }
       end
-      ::File.open(name, *open_pos, **open_opts) do |io|
+      ::File.open(__ir_path_value__(name), *open_pos, **open_opts) do |io|
         io.each_line(*args, **chomp, &block)
       end
       # MRI's IO.foreach answers nil when it was given a block.
