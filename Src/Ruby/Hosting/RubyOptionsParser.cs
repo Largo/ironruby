@@ -490,6 +490,26 @@ namespace IronRuby.Hosting {
                 return;
             }
 
+            // --debug=feature,... and --debug-feature name MRI's debugging aids, of which there is one; an empty
+            // --debug= is --debug, and --debug- names nothing (an invalid option, below).
+            if (arg.StartsWith("--debug=", StringComparison.Ordinal) ||
+                arg.StartsWith("--debug-", StringComparison.Ordinal) && arg.Length > "--debug-".Length) {
+                string features = arg.Substring("--debug=".Length);
+                if (features.Length == 0) {
+                    ParseArgument("--debug");
+                    return;
+                }
+                foreach (var feature in features.Split(',')) {
+                    if (feature.Replace('-', '_') == "frozen_string_literal") {
+                        LanguageSetup.Options["DebugFrozenStringLiteral"] = true;
+                    } else {
+                        Console.Error.WriteLine("ruby: warning: unknown argument for --debug: '{0}'", feature);
+                        Console.Error.WriteLine("ruby: warning: debug features are [frozen_string_literal].");
+                    }
+                }
+                return;
+            }
+
             // --dump (MRI's parser and compiler dumps) is not supported; that it needs an argument is said
             // as MRI says it
             if (arg == "--dump") {
@@ -752,10 +772,6 @@ namespace IronRuby.Hosting {
                     LanguageSetup.Options["Verbosity"] = 2; // and $VERBOSE = true, as in MRI
                     // --debug turns on every debugging aid MRI has, which includes naming the
                     // place a string literal was written.
-                    LanguageSetup.Options["DebugFrozenStringLiteral"] = true;
-                    break;
-
-                case "--debug-frozen-string-literal":
                     LanguageSetup.Options["DebugFrozenStringLiteral"] = true;
                     break;
 

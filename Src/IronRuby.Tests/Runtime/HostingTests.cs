@@ -1012,5 +1012,17 @@ end
                 Assert(message == pair[1]);
             }
         }
+
+        /// <summary>
+        /// --debug=feature,... and --debug-feature name MRI's debugging aids, of which there is one, frozen-string-literal
+        /// (or frozen_string_literal); an empty --debug= is --debug. CRuby's TestRubyOptions#test_frozen_string_literal_debug.
+        /// </summary>
+        public void HostingDebugFeatures1() {
+            foreach (var option in new[] { "--debug=frozen-string-literal", "--debug=frozen_string_literal", "--debug-frozen-string-literal", "--debug-frozen_string_literal" }) {
+                var options = ParseRubyOptions(option, "-e", "1").Options;
+                Assert((bool)options["DebugFrozenStringLiteral"] && !options.ContainsKey("DebugVariable"));
+            }
+            Assert((bool)ParseRubyOptions("--debug=", "-e", "1").Options["DebugVariable"]);
+        }
     }
 }
