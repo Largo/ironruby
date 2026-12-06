@@ -332,6 +332,23 @@ namespace IronRuby.Runtime.Calls {
         internal abstract BlockDispatcher/*!*/ SetMethod(object/*!*/ method);
 
         public string SourcePath { get { return _sourcePath; } }
+
+        // Whether the block is in the core library written in Ruby (RubyStackTraceBuilder.IsInternalFile of SourcePath): 0 not
+        // known yet, 1 no, 2 yes. Asked each time define_method or define_singleton_method makes a method of the block
+        // (RubyLambdaMethodInfo), where the path's suffix tests were some 1,500 instructions a definition. Two threads may both
+        // work it out; they store the same answer.
+        private int _isCoreLibrary;
+
+        internal bool IsCoreLibrary {
+            get {
+                int known = System.Threading.Volatile.Read(ref _isCoreLibrary);
+                if (known == 0) {
+                    known = RubyStackTraceBuilder.IsInternalFile(_sourcePath) ? 2 : 1;
+                    System.Threading.Volatile.Write(ref _isCoreLibrary, known);
+                }
+                return known == 2;
+            }
+        }
         public int SourceLine { get { return _sourceLine; } }
 
         public abstract object Invoke(BlockParam/*!*/ param, object self, Proc procArg);
