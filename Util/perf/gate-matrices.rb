@@ -115,7 +115,7 @@ LAUNCHERS = {}
 TREES.each do |who, tree|
   MODES.each do |mode, spec|
     words = spec.split
-    env = words.take_while { |w| w =~ /\A[A-Z_][A-Z0-9_]*=/ }
+    env = words.take_while { |w| w =~ /\A[A-Za-z_][A-Za-z0-9_]*=/ }
     args = words.drop(env.size)
     env.unshift('IR_CONFIG=Release') unless env.any? { |e| e.start_with?('IR_CONFIG=') }
     path = File.join(OUT, '.launchers', "#{who}-#{mode}")
