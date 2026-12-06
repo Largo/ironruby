@@ -11955,5 +11955,33 @@ p b
 [[""c-return"", :set_trace_func, NilClass], [""line"", nil, Binding], [""c-call"", :+, NilClass], [""c-return"", :+, NilClass], [""line"", nil, Binding], [""c-call"", :set_trace_func, NilClass]]
 ");
         }
+
+        /// <summary>
+        /// The method_id of a library method's c_call and c_return, and set_trace_func's id, is the name the method was
+        /// defined with when it is called by an alias; callee_id is the alias. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void TracePoint_AliasedCMethodId1() {
+            TestOutput(@"
+class AliasedCMethod < Hash
+  alias original_size size
+  def size = original_size
+end
+events = []
+aliased = AliasedCMethod.new
+TracePoint.new(:call, :return, :c_call, :c_return) { |tp| events << [tp.event, tp.method_id, tp.callee_id] }.enable { aliased.size }
+events.each { |e| p e }
+b = []
+set_trace_func(proc { |ev, _, _, id, _, _| b << [ev, id] if ev.start_with?(""c-"") })
+aliased.original_size
+set_trace_func(nil)
+p b
+", @"
+[:call, :size, :size]
+[:c_call, :size, :original_size]
+[:c_return, :size, :original_size]
+[:return, :size, :size]
+[[""c-return"", :set_trace_func], [""c-call"", :size], [""c-return"", :size], [""c-call"", :set_trace_func]]
+");
+        }
     }
 }

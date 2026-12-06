@@ -623,7 +623,8 @@ namespace IronRuby.Builtins {
                 Scope = scope,
                 Self = self,
                 ReturnValue = returnValue,
-                MethodName = name,
+                // an alias's method_id is the name the method was defined with, its callee_id the alias (MRI)
+                MethodName = method.OriginalName ?? name,
                 CalleeName = name,
                 DefinedClass = method.DeclaringModule,
                 Method = method,
