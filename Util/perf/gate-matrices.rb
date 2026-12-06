@@ -91,14 +91,16 @@ files =
   end
 abort 'no matrix files' if files.empty?
 
-# The ReadyToRun host counts only if it is at least as new as the Release build beside it:
+# The ReadyToRun host counts only if it is at least as new as every assembly of the Release build beside it:
 # ir.sh falls back to nothing, and an older host is the tree before the change.
 skipped = []
 if opts[:modes].any? { |_, spec| spec.include?('IR_CONFIG=R2R') }
   stale = TREES.reject do |_, t|
     r2r = File.join(t, 'Src/Console/bin/R2R/net10.0/ir.dll')
-    rel = File.join(t, 'Src/Console/bin/Release/net10.0/ir.dll')
-    File.exist?(r2r) && File.exist?(rel) && File.mtime(r2r) >= File.mtime(rel)
+    # every assembly of the Release build, not ir.dll alone: a quick rebuild that copies in a new
+    # IronRuby.dll leaves ir.dll as old as it was, and the host would pass for current
+    rel = Dir[File.join(t, 'Src/Console/bin/Release/net10.0/{ir,IronRuby*,Microsoft.Dynamic,Microsoft.Scripting*}.dll')]
+    File.exist?(r2r) && !rel.empty? && rel.all? { |f| File.mtime(r2r) >= File.mtime(f) }
   end
   unless stale.empty?
     opts[:modes].reject! { |n, spec| spec.include?('IR_CONFIG=R2R') && skipped << n }
