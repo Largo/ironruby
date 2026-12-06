@@ -26,6 +26,7 @@ class IntTests
   end
   def fnilq(o) = o.nil?
   def fisa(o) = o.is_a?(Float)
+  def oisa(o) = o.is_a?(IntTests)
 end
 
 class Integer
@@ -40,6 +41,7 @@ end
 class IntArgs
   def add(a, b) = a + b
   def fmul(a, b) = a * b
+  def same(a, b) = a.equal?(b)
 end
 
 def run(name, n)
@@ -56,6 +58,8 @@ def run(name, n)
   when 'whenmod' then while i < n; c += t.whenmod(i); i += 1; end
   when 'fnilq' then f = 0.5; while i < n; c += 1 if t.fnilq(f); i += 1; end
   when 'fisa' then f = 0.5; while i < n; c += 1 if t.fisa(f); i += 1; end
+  when 'oisa' then while i < n; c += 1 if t.oisa(t); i += 1; end
+  when 'obj_args' then while i < n; c += 1 if g.same(t, t); i += 1; end
   when 'int_recv' then while i < n; c += i.ir_twice; i += 1; end
   when 'int_arg' then while i < n; c += i.ir_plus(3); i += 1; end
   when 'flt_recv' then f = 1.5; while i < n; c += 1 if f.ir_half > 0.5; i += 1; end
@@ -66,7 +70,7 @@ def run(name, n)
   c
 end
 
-SHAPES = %w[nilq isa kindof insof caseeq whenmod fnilq fisa int_recv int_arg flt_recv int_args flt_args]
+SHAPES = %w[nilq isa kindof insof caseeq whenmod fnilq fisa oisa obj_args int_recv int_arg flt_recv int_args flt_args]
 
 def run_shape(name)
   best = nil
