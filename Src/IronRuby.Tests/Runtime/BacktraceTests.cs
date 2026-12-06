@@ -1377,6 +1377,7 @@ probe(""Range#first(odd)"") { (1..3).public_send(:first, ODD) }
 probe(""Range#last(odd)"") { (1..3).public_send(:last, ODD) }
 probe(""Rational#*(odd)"") { 3r.public_send(:*, ODD) }
 probe(""Time#round(odd)"") { Time.at(0).utc.public_send(:round, ODD) }
+probe(""File.join(odd)"") { File.join(ODD) }
 ", @"
 Array#max {raise}: RuntimeError: block (2 levels) in <main> < Array#max < Kernel#public_send < block in <main>
 Array#min(odd): TypeError: Array#min < Kernel#public_send < block in <main>
@@ -1399,6 +1400,7 @@ Range#first(odd): TypeError: Range#first < Kernel#public_send < block in <main>
 Range#last(odd): TypeError: Range#last < Kernel#public_send < block in <main>
 Rational#*(odd): TypeError: Rational#* < Kernel#public_send < block in <main>
 Time#round(odd): TypeError: Time#round < Kernel#public_send < block in <main>
+File.join(odd): TypeError: File.join < block in <main>
 ");
         }
 
