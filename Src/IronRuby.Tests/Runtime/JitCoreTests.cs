@@ -447,5 +447,40 @@ p (1..100).map { |i| own.find(i % 50 == 0 ? 2 : 1) }.uniq
             int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
             Assert(specializedHere >= 3, System.String.Format("methods specialized: {0} (expected at least 3)", specializedHere));
         }
+
+        /// <summary>
+        /// `@x = ...' in a typed body run in a non-main Ractor, self a class or a String: the cached store of an IRubyObject that
+        /// is not a RubyObject skipped RactorIsolation's check (the class's variable was set), and after a call that may run Ruby
+        /// code (JitRuntime.SetIVarAfterCall) a deopt made the call, and the construction, again.
+        /// </summary>
+        public void JitCore_RactorIVarStore1() {
+            TestOutput(RactorPrologue + @"
+Ractor.new { 1 }.value
+class RiProbe
+  def initialize(log = nil) = (log << 1 if log)
+end
+class RiHolder
+  def self.mk = 1
+  def self.store = @x = RiProbe.new
+  def self.store_inlined = @x = mk
+end
+class String
+  def ri_stash(log) = @x = RiProbe.new(log)
+end
+300.times { RiHolder.store; RiHolder.store_inlined; (+'a').ri_stash([]) }
+p Ractor.new {
+  r = [:store, :store_inlined].map { |m| begin; RiHolder.send(m); :stored; rescue Ractor::IsolationError => e; e.message; end }
+  log = []
+  s = +'b'
+  s.ri_stash(log)
+  r << log << s.instance_variable_get(:@x).class
+}.value
+p RiHolder.store.class, RiHolder.instance_variable_get(:@x).class
+", @"
+[""can not set instance variables of classes/modules by non-main Ractors"", ""can not set instance variables of classes/modules by non-main Ractors"", [1], RiProbe]
+RiProbe
+RiProbe
+");
+        }
     }
 }

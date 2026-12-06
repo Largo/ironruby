@@ -1112,8 +1112,10 @@ namespace IronRuby.Runtime.Jit {
                 if (!data._frozen && data.TrySetCached(site.Cache, value, obj)) {
                     return value;
                 }
-            } else if (RubyOps.TrySetRubyObjectInstanceVariable(self, value, site)) {
-                // an instance of a Ruby subclass of Array, Hash, Exception, Enumerator...
+            } else if (!IsolationCheckApplies(context, self, site) && RubyOps.TrySetRubyObjectInstanceVariable(self, value, site)) {
+                // an instance of a Ruby subclass of Array, Hash, Exception, Enumerator... In a non-main Ractor the cached
+                // store would skip what RactorIsolation says (a class's or module's variables are not its to set), so the
+                // generic body stores it, as RubyOps.SetInstanceVariableUncached checks before its own cached store.
                 return value;
             }
             // A frozen receiver raises FrozenError, and a typed body has no frame to raise it from:
@@ -1142,10 +1144,16 @@ namespace IronRuby.Runtime.Jit {
                 if (!data._frozen && data.TrySetCached(site.Cache, value, robj)) {
                     return value;
                 }
-            } else if (RubyOps.TrySetRubyObjectInstanceVariable(self, value, site)) {
-                return value;
+            } else {
+                // What RubyOps.SetInstanceVariableUncached checks, before the cached store too: raised from here, as a
+                // deopt would make the call on the right again.
+                if (context.RactorsStarted && !site.IsCoreLibrary) {
+                    RactorIsolation.CheckInstanceVariableWrite(context, self);
+                }
+                if (RubyOps.TrySetRubyObjectInstanceVariable(self, value, site)) {
+                    return value;
+                }
             }
-            RequireIsolationCheckFree(context, self, site);
             context.SetInstanceVariable(self, value, site);
             return value;
         }
