@@ -119,9 +119,12 @@ namespace IronRuby.Runtime.Calls {
             _method = method;
         }
 
-        // `call' on the Method object, with HasScope - the scope taken from the Proc (see RubyMethod.ToProc) - and the block
+        // `call' on the Method object, with HasScope - the scope taken from the Proc (see RubyMethod.ToProc) - and the block.
+        // An interop call: MRI's Proc of a Method calls the method itself, with no Method#call frame (MethodCallFrames leaves
+        // it out of such a site's rule, as of the generic dispatcher's).
         private static RubyCallSignature Signature(int argumentCount) {
-            return new RubyCallSignature(argumentCount, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock);
+            return new RubyCallSignature(argumentCount,
+                RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock | RubyCallFlags.IsInteropCall);
         }
 
         public override object Invoke(BlockParam/*!*/ param, object self, Proc procArg) {
