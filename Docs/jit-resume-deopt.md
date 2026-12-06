@@ -72,8 +72,9 @@ two: the generic body both back ends already run.
 - **Calls on other receivers and constructions anywhere** (`JitCompiler.Calls.cs`, `Util/direct-call-matrix.rb`): `o.m(a)`, o a
   local or an instance variable, binds m's typed body on the class the profile saw o hold (`JitStub.BindCallee`), behind a check of
   o's exact class; public methods only, no refinements where the caller was written. Where a call that may run Ruby code may be
-  (it ends a statement of a body that resumes, is the value of `x = ...` or `@x = ...` there, or is the body's value), a miss is
-  not a deopt: the call is made through a site with an explicit receiver, as the generic body makes it (`JitSelfCallSite`,
+  (it ends a statement of a body that resumes, is the value of `x = ...` or `@x = ...` there, or is the body's value; not
+  `x = o.m(...)` that is itself the body's value) and passes at most three arguments (`JitSelfCallSite.MaxArity`), a miss is
+  not a deopt (with four or more, or in the middle of an expression, it is): the call is made through a site with an explicit receiver, as the generic body makes it (`JitSelfCallSite`,
   `InvokeLight0..3`), and the body goes on under the stale-caller rule - the next statement checks the world. A value the body's
   local cannot hold (a Float where it holds an Integer) is handed to the resume at the next statement as that local's value, a
   block's local too (`JitCallScope.Keep`, `JitKeptSlot`). The typed body never makes a scope the generic frame would have to agree

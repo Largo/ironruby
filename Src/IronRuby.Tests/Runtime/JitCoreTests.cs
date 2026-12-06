@@ -449,6 +449,50 @@ p (1..100).map { |i| own.find(i % 50 == 0 ? 2 : 1) }.uniq
         }
 
         /// <summary>
+        /// A call on another receiver made through its site on a class miss (JitCompiler.EmitReceiverSiteCall): `x = o.m(...)'
+        /// that is itself the body's value has no next statement to resume at with a value x cannot hold, so it is not taken as
+        /// a site call (it returned 0, x's default, for m's String); and a construction that is not the value of a method with
+        /// optional parameters, which no body that resumes is compiled for, is turned down by the screen.
+        /// </summary>
+        public void JitCore_ReceiverSiteReview1() {
+            TestOutput(@"
+class RsC
+  def m(a) = (@k = a; a + 1)
+end
+class RsD
+  def m(a) = ""s#{a}""
+end
+class RsPt
+  attr_reader :y
+  def initialize(a) = @y = a
+end
+def rs_f(o) = (_x = o.m(1))
+def rs_g(o, n)
+  y = n
+  _x = o.m(y)
+end
+def rs_k(o, c)
+  if c
+    _x = o.m(2)
+  else
+    0
+  end
+end
+def rs_opt(a, b = 1)
+  x = RsPt.new(a)
+  x.y + b
+end
+c = RsC.new
+300.times { |i| rs_f(c); rs_g(c, i); rs_k(c, true); rs_opt(i) }
+p [rs_f(RsD.new), rs_g(RsD.new, 3), rs_k(RsD.new, true), rs_k(RsD.new, false)]
+p [rs_f(c), rs_g(c, 3), rs_k(c, true), rs_opt(4), rs_opt(4, 2)]
+", @"
+[""s1"", ""s3"", ""s2"", 0]
+[2, 4, 3, 5, 6]
+");
+        }
+
+        /// <summary>
         /// `@x = ...' in a typed body run in a non-main Ractor, self a class or a String: the cached store of an IRubyObject that
         /// is not a RubyObject skipped RactorIsolation's check (the class's variable was set), and after a call that may run Ruby
         /// code (JitRuntime.SetIVarAfterCall) a deopt made the call, and the construction, again.

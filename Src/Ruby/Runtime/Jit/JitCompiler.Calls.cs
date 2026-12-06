@@ -160,8 +160,22 @@ namespace IronRuby.Runtime.Jit {
             // only one whose arguments are only read may (EmitSiteCall); otherwise a miss deopts before them, as in an expression
             if (!PureSiteCall(node)) { return ReceiverSiteUse.None; }
             if (_valueDropped.Contains(node)) { return ReceiverSiteUse.Dropped; }
-            if (AssignedLocal(node) != null) { return ReceiverSiteUse.Local; }
+            if (AssignedLocal(node) != null) {
+                // `x = o.m(...)' that is the body's value (`def f(o); x = o.m(1); end'): a value x cannot hold would be kept for a
+                // resume at the next statement (KeepInLocal), and there is none, so the body would return x's default. A miss
+                // deopts before the call instead, and the generic body makes it.
+                return AssignmentReturned(node) ? ReceiverSiteUse.None : ReceiverSiteUse.Local;
+            }
             return ReceiverSiteUse.Value;
+        }
+
+        // Whether the assignment of <paramref name="node"/>'s value to a local is the body's value (ClassifyResultUses).
+        private bool AssignmentReturned(MethodCall/*!*/ node) {
+            foreach (var returned in _valueReturned) {
+                var assign = returned as SimpleAssignmentExpression;
+                if (assign != null && assign.Right == node) { return true; }
+            }
+            return false;
         }
 
         /// <summary>
