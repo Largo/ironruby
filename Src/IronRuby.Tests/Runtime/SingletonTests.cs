@@ -759,6 +759,39 @@ true
         }
 
         /// <summary>
+        /// The dependents of a module and of a class (WeakList, whose set for Contains is made by its first call): a module
+        /// extended into many objects, some twice, then changed; a class whose instances have singleton classes, changed; a
+        /// module included twice; many classes including a module, some twice, then the module changed; threads.
+        /// </summary>
+        public void Singletons_Dependents1() {
+            TestOutput(@"
+module M; def m = :m1; end
+class K; end
+objs = 300.times.map { o = K.new; o.extend(M); o }
+objs.first(50).each { |o| o.extend(M) }
+r = [objs.map(&:m).uniq, objs[0].singleton_class.ancestors.count(M)]
+M.send(:remove_method, :m)
+module M; def m = :m2; def n = :n; end
+r << objs.map(&:m).uniq << objs[123].n
+class K; def k = :k; end
+r << objs.map(&:k).uniq
+module N; def m = :nm; end
+class K; include N; include N; end
+r << K.ancestors.take(3) << objs[5].m << K.new.m
+k2 = 200.times.map { Class.new(K) { include M } }
+k2.first(20).each { |c| c.include(M) }
+M.send(:remove_method, :m)
+module M; def m = :m3; end
+r << k2.map { |c| c.new.m }.uniq << objs.map(&:m).uniq
+p r
+p (1..4).map { Thread.new { 200.times.count { K.new.extend(M).m == :m3 } } }.map(&:value)
+", @"
+[[:m1], 1, [:m2], :n, [:k], [K, N, Object], :m2, :nm, [:m3], [:m3]]
+[200, 200, 200, 200]
+");
+        }
+
+        /// <summary>
         /// One site over many objects whose methods define_singleton_method made of blocks: their dispatchers (LibraryDispatcher)
         /// go into the site's megamorphic table (LibraryDispatcher.IsKeyedByReceiverVersion); the objects called again, some of
         /// the methods redefined, and one with an optional parameter.

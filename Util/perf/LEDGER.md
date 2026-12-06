@@ -2352,6 +2352,17 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     clr-class, megamorphic, respond-to and hot-shapes in the six modes and the switch: 84 same. ruby/spec
     core/objectspace, Class#subclasses, #attached_object, Kernel#singleton_class: as master (129 examples, the same
     20 errors).
+  - **perf/lazyset - a WeakList makes its set for Contains on the first call.** Every list of dependents kept a HashSet
+    of its WeakReferences besides the list, for Contains (which made extending into many objects linear, gap 19). The
+    list of a class holds the singleton class of each of its instances that has one, and is never asked: each was
+    hashed for nothing. The set is now made from the list by the first Contains and kept from then on
+    (`IR_WEAKLIST_SET=1` keeps it from the start). Instructions: `Object.new.singleton_class` 9,369 -> 7,683,
+    `extend(M)` 17,482 -> 16,009. Time, 200,000, median (min) of 10 alternating processes: singleton_class 0.310
+    (0.295) -> 0.325 (0.302) s, within its spread; extend 0.715 (0.677) -> 0.722 (0.616); `def o.x` with its call
+    1.227 (1.206) -> 1.125 (1.079); define_singleton_method with its call 0.538 (0.499) -> 0.480 (0.446). Test
+    `Singletons_Dependents1`. Checks: gate-matrices on extend, prepend, refinement, sdef, iter-singleton,
+    respond-to, megamorphic, clr-class, hot-shapes, dmeth, value-object and delegate in the six modes and the
+    switch: 84 same.
 
 - **perf/jit-guards (2026-11-30) - type tests the .NET JIT turns into a method-table compare** (gap analysis rank 4,
   "cheaper guards and constants"). Measured first: the LBR call targets of Towers, Permute and DeltaBlue had

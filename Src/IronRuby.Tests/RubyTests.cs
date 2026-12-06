@@ -968,6 +968,7 @@ namespace IronRuby.Tests {
                 Singletons_LazyMetaclass1,
                 Singletons_MethodVariants1,
                 Singletons_ObjectSpace1,
+                Singletons_Dependents1,
                 RuntimeClasses_LightSiteNew1,
 
                 Refinements1,

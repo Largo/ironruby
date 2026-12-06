@@ -26,13 +26,21 @@ namespace IronRuby.Runtime {
         // class in its list per object, and a linear search per extend made extending quadratic (gap 19).
         // WeakReference does not override Equals, so this is a set of references by identity; it works because
         // a module hands out one WeakReference for itself (RubyModule.WeakSelf).
-        private readonly HashSet<WeakReference/*!*/> _set = new HashSet<WeakReference>();
+        // Made by the first Contains and kept from then on: a list nobody asks (the list of a class, which holds the singleton
+        // class of each of its instances that has one) hashed each of its items for nothing.
+        private HashSet<WeakReference/*!*/> _set;
+
+        // IR_WEAKLIST_SET=1: the set is kept from the first item on.
+        private static readonly bool _LazySet = Environment.GetEnvironmentVariable("IR_WEAKLIST_SET") != "1";
 
         // Add prunes when the list has doubled since the last prune, so entries whose targets died are dropped
         // even if nothing ever enumerates the list, at amortized constant cost per Add.
         private int _pruneAt = 16;
 
         public WeakList() {
+            if (!_LazySet) {
+                _set = new HashSet<WeakReference>();
+            }
         }
 
         // Enumerations of this list in progress (they nest: a walk of the dependents may reach the same
@@ -74,7 +82,7 @@ namespace IronRuby.Runtime {
                 _pruneAt = Math.Max(16, _list.Count * 2);
             }
             _list.Add(item);
-            _set.Add(item);
+            _set?.Add(item);
         }
 
         /// <summary>
@@ -82,6 +90,9 @@ namespace IronRuby.Runtime {
         /// still be found, which is harmless since a dead target cannot be added again.
         /// </summary>
         public bool Contains(WeakReference item) {
+            if (_set == null) {
+                _set = new HashSet<WeakReference>(_list);
+            }
             return _set.Contains(item);
         }
 
@@ -94,7 +105,7 @@ namespace IronRuby.Runtime {
                     }
                     j++;
                 } else {
-                    _set.Remove(_list[i]);
+                    _set?.Remove(_list[i]);
                 }
                 i++;
             }
