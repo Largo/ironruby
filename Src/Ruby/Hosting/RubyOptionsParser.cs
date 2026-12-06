@@ -28,7 +28,10 @@ using Microsoft.Scripting.Utils;
 
 namespace IronRuby.Hosting {
     public sealed class RubyConsoleOptions : ConsoleOptions {
+        // where the -C options lead, all of them taken together
         public string ChangeDirectory;
+        // each -C's directory as written, in order: the console enters them one by one, and names the one it cannot enter
+        public readonly List<string>/*!*/ ChangeDirectorySteps = new List<string>();
         public bool DisplayVersion;
     }
 
@@ -385,6 +388,7 @@ namespace IronRuby.Hosting {
             }
             string current = ConsoleOptions.ChangeDirectory;
             ConsoleOptions.ChangeDirectory = (current == null) ? directory : Path.Combine(current, directory);
+            ConsoleOptions.ChangeDirectorySteps.Add(directory);
         }
 
         // -C (and -X) with no directory: MRI tries to chdir to nothing

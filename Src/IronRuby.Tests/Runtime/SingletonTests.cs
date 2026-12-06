@@ -402,7 +402,7 @@ $SM.c_c rescue p $!
 
 p $SM.c_m
 ", @"
-#<NameError: undefined method 'c_c' for class 'Class'>
+#<NameError: undefined method 'c_c' for class '#<Class:Module>'>
 #<NoMethodError: undefined method 'c_c' for class #<Class:M>>
 :c_m
 ");

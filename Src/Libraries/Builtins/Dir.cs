@@ -532,8 +532,10 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("glob", RubyMethodAttributes.PublicSingleton)]
         public static object Glob(ConversionStorage<MutableString>/*!*/ toPath, ConversionStorage<int>/*!*/ toInt, BlockParam block,
-            RubyClass/*!*/ self, [NotNull]params object[]/*!*/ args) {
+            RubyClass/*!*/ self, params object[]/*!*/ args) {
 
+            // (not [NotNull]: on a params array the binder refuses a nil element, "into Object"; a nil pattern is the
+            // TypeError CastToPath gives, "no implicit conversion of nil into String", as MRI's)
             var options = ParseGlobOptions(toPath, toInt, ref args, true);
             if (args.Length < 1 || args.Length > 2) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..2)", args.Length));
@@ -562,8 +564,9 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("[]", RubyMethodAttributes.PublicSingleton)]
         public static RubyArray/*!*/ Glob(ConversionStorage<MutableString>/*!*/ toPath, ConversionStorage<int>/*!*/ toInt,
-            RubyClass/*!*/ self, [NotNull]params object[]/*!*/ args) {
+            RubyClass/*!*/ self, params object[]/*!*/ args) {
 
+            // (a nil pattern: see Glob above)
             // Dir.[] takes any number of patterns but no flags, positional or keyword.
             var options = ParseGlobOptions(toPath, toInt, ref args, false);
 

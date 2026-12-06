@@ -303,16 +303,47 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
-        /// How MRI names a module in an error message. A metaclass is reported as the class or
-        /// module it is attached to ("for class 'String'" rather than "#&lt;Class:String&gt;"),
-        /// but the singleton class of an ordinary object keeps its own description. An anonymous
-        /// module has no Name at all, so it falls back to #to_s - which is what the specs
-        /// interpolate into their expected messages.
+        /// undef_method's and `undef''s NameError, MRI's rb_method_name_error: a metaclass is named as the class or module it
+        /// is attached to ("for class 'String'", "for class 'Kernel'"), where alias_method, instance_method, Kernel#method and
+        /// the rest name it as it is ("for class '#&lt;Class:String&gt;'").
+        /// </summary>
+        public static Exception/*!*/ CreateUndefMethodError(RubyModule/*!*/ module, string/*!*/ methodName) {
+            RubyModule named = (module.IsSingletonClass && ((RubyClass)module).SingletonClassOf is RubyModule attached) ? attached : module;
+            return WithNameAndReceiver(module.Context,
+                CreateNameError("undefined method '{0}' for {2} '{1}'",
+                    methodName, GetModuleErrorName(named), module.IsClass ? "class" : "module"),
+                methodName, module);
+        }
+
+        /// <summary>
+        /// The class Kernel#method and #public_method name in their NameError, MRI's CLASS_OF(obj): the receiver's singleton
+        /// class where it has one ("for class '#&lt;Class:#&lt;Object:0x...&gt;&gt;'", "'#&lt;Class:String&gt;'"). A module
+        /// here has one from the start, where MRI makes one for its first singleton method or extend: Comparable has none
+        /// ("for class 'Module'"), Kernel has its module functions.
+        /// </summary>
+        public static RubyModule/*!*/ GetMethodErrorClass(RubyContext/*!*/ context, object self) {
+            RubyClass immediate = context.GetImmediateClassOf(self);
+            if (immediate.IsSingletonClass && self is RubyModule module && !module.IsClass) {
+                bool used;
+                using (context.ClassHierarchyLocker()) {
+                    used = immediate.Mixins.Length > 0 || immediate.EnumerateMethods((owner, name, info) =>
+                        !info.IsUndefined && !info.IsHidden && !ReferenceEquals(info, RubyMemberInfo.InteropMember) &&
+                        // a helper of the prelude's (Comparable.__cmp_operand__), which MRI writes in C
+                        !RubyModule.IsHelperName(name));
+                }
+                if (!used) {
+                    return context.GetClassOf(self);
+                }
+            }
+            return immediate;
+        }
+
+        /// <summary>
+        /// How MRI names a module in an error message: its name, or for one without (a singleton class, an anonymous module)
+        /// its #to_s - "#&lt;Class:String&gt;", "#&lt;Module:0x...&gt;" - which is what the specs interpolate into their
+        /// expected messages.
         /// </summary>
         public static string/*!*/ GetModuleErrorName(RubyModule/*!*/ module) {
-            if (module.IsSingletonClass && ((RubyClass)module).SingletonClassOf is RubyModule attached) {
-                module = attached;
-            }
             return module.Name ?? module.GetDisplayName(module.Context, false).ToString();
         }
 

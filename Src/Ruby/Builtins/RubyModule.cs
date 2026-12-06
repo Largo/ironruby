@@ -485,7 +485,7 @@ namespace IronRuby.Builtins {
                 // activated - which is exactly what a `using' at that place would have done.
                 var scope = new RubyModuleScope(method.DeclaringScope, this);
                 scope.ActivateRefinements(_refinementHolder);
-                SetMethodNoEvent(Context, name, method.CopyWithScope(scope, this));
+                SetMethodNoEvent(Context, name, method.CopyWithScope(scope, this, method.Flags));
                 return;
             }
 
@@ -902,6 +902,15 @@ namespace IronRuby.Builtins {
                         continue;
                     }
 
+                    // MRI's clone_method puts each method in the copy with rb_method_entry_set, which makes initialize,
+                    // initialize_copy, initialize_clone, initialize_dup and respond_to_missing? private whatever they were
+                    // (rb_method_entry_make, the copy not being flagged a singleton class yet): a public one is private in
+                    // a copy of a class, of a module, and of a singleton class, whose `def o.initialize_copy' is public.
+                    RubyMemberFlags flags = method.Value.Flags;
+                    if (RubyUtils.IsForcedPrivateMethod(method.Key)) {
+                        flags = (flags & ~RubyMemberFlags.VisibilityMask) | RubyMemberFlags.Private;
+                    }
+
                     // A method written in the body of the module being copied looks its constants up in the copy, as
                     // CRuby's rb_vm_rewrite_cref makes it do: the copy gets the same scope with the copy in place of
                     // the original module ([Bug #15877]). Methods written elsewhere (in a block, in another module's
@@ -918,9 +927,9 @@ namespace IronRuby.Builtins {
                         if (!rewrittenScopes.TryGetValue(moduleScope, out scope)) {
                             rewrittenScopes[moduleScope] = scope = moduleScope.CopyFor(this);
                         }
-                        _methods[method.Key] = rubyMethod.CopyWithScope(scope, this);
+                        _methods[method.Key] = rubyMethod.CopyWithScope(scope, this, flags);
                     } else {
-                        _methods[method.Key] = method.Value.Copy(method.Value.Flags, this);
+                        _methods[method.Key] = method.Value.Copy(flags, this);
                     }
                 }
             } else {

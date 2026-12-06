@@ -1111,7 +1111,10 @@ class Range
     if !block && from.is_a?(::Integer) && to.is_a?(::Integer) && !(::Float === init)
       to -= 1 if exclude_end?
       return init if to < from
-      return init + (from + to) * (to - from + 1) / 2
+      # MRI's int_range_sum adds with rb_int_plus(init, n): an init that is not an Integer is coerced by n, and
+      # Integer#coerce makes a Rational (or a Complex, a String...) a Float - (1..10).sum(1r) is 56.0
+      x, y = ((from + to) * (to - from + 1) / 2).coerce(init)
+      return x + y
     end
     super
   end
@@ -13279,7 +13282,14 @@ class Exception
 
     # a multi-line message carries the class on its first line only; a message
     # that ends right after its first line's newline loses that newline
-    lines = text.split("\n", -1)
+    # MRI's rb_decorate_message finds the newlines with memchr, so a message that is not valid in its encoding (a
+    # SyntaxError drawing a line of a US-ASCII source with other bytes in it) has lines too; String#split would refuse it
+    lines = if text.valid_encoding?
+      text.split("\n", -1)
+    else
+      encoding = text.encoding
+      text.b.split("\n", -1).each { |line| line.force_encoding(encoding) }
+    end
     first = lines.shift
     lines = [] if lines == [""]
     if highlight

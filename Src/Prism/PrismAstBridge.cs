@@ -203,7 +203,9 @@ namespace IronRuby.Prism {
                 // from its bytes. Re-encode those as UTF-8 to recover the original byte sequence,
                 // but tell prism to interpret that sequence as ASCII-8BIT. Using BinaryEncoding
                 // itself would reject every character above U+00FF before prism sees it.
-                if (evalSourceEncoding == RubyEncoding.Binary) {
+                // A US-ASCII one too: its bytes are read as UTF-8 as well (RubyContext.SourceDefaultEncoding), and
+                // prism reports one above 0x7F, as MRI does, where US-ASCII could not encode the character back.
+                if (evalSourceEncoding == RubyEncoding.Binary || evalSourceEncoding == RubyEncoding.Ascii) {
                     sourceEncoding = RubyEncoding.UTF8;
                     encodingName = evalSourceEncoding.Name;
                 } else {
@@ -237,10 +239,11 @@ namespace IronRuby.Prism {
             // Coverage measures: its walk of the tree wants every body.
             bool deferBodies = !isEval && context != null && context.Coverage == null && !_EagerDefBodies;
 
-            // A UTF-8 source may hold bytes that are not UTF-8, read in as escapes (see
-            // RubyContext.GetSourceReader); the escaping encoding gives prism those bytes back.
+            // A source may hold bytes that are not of its encoding, read in as escapes (see RubyContext.ReadSource, and a
+            // String's characters for an eval); the escaping encoding gives prism those bytes back, and prism reports them
+            // as MRI does. (A dummy encoding's escaping one is BINARY, which would refuse the characters above U+00FF.)
             PrismParseResult result = PrismParser.Parse(code, path, startLine <= 0 ? 1 : startLine, outerLocalNames,
-                frozenStringLiteral, sourceEncoding == RubyEncoding.UTF8 ? sourceEncoding.EscapingEncoding : sourceEncoding.Encoding,
+                frozenStringLiteral, sourceEncoding.IsDummy ? sourceEncoding.Encoding : sourceEncoding.EscapingEncoding,
                 encodingName, commandLine, mainScript, evalSourceEncoding != null && declaredEncodingName == null, deferBodies);
 
             // An eval'd string without a magic comment is in the string's own encoding, which its

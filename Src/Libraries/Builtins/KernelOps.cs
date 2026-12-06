@@ -2954,7 +2954,7 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(context.GetClassOf(self), name));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(RubyExceptions.GetMethodErrorClass(context, self), name));
         }
 
         /// <summary>
@@ -2976,7 +2976,7 @@ namespace IronRuby.Builtins {
                     return new RubyMethod(self, info, name);
                 }
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("method '{0}' for class '{1}' is {2}",
-                    name, context.GetClassDisplayName(self),
+                    name, RubyExceptions.GetModuleErrorName(RubyExceptions.GetMethodErrorClass(context, self)),
                     info.Visibility == RubyMethodVisibility.Private ? "private" : "protected"));
             }
 
@@ -2992,7 +2992,7 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(context.GetClassOf(self), name));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(RubyExceptions.GetMethodErrorClass(context, self), name));
         }
 
         /// <summary>

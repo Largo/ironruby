@@ -231,6 +231,134 @@ true
         }
 
         /// <summary>
+        /// A copy of a class, a module or a singleton class has initialize, initialize_copy, initialize_clone, initialize_dup and
+        /// respond_to_missing? private whatever they were in the original (MRI's clone_method through rb_method_entry_make): a
+        /// public one (public :initialize, or a singleton's def o.initialize_dup) is private in the copy.
+        /// </summary>
+        public void CopyForcedPrivateMethods1() {
+            TestOutput(@"
+class K; def initialize; end; public :initialize; def respond_to_missing?(*) = super; public :respond_to_missing?; end
+p K.public_method_defined?(:initialize), K.dup.public_method_defined?(:initialize), K.clone.public_method_defined?(:respond_to_missing?)
+module M; def self.initialize_copy(x) = super; def initialize_dup(x) = super; public :initialize_dup; end
+p M.singleton_class.public_method_defined?(:initialize_copy), M.dup.singleton_class.public_method_defined?(:initialize_copy), M.clone.singleton_class.public_method_defined?(:initialize_copy)
+p M.public_method_defined?(:initialize_dup), M.dup.public_method_defined?(:initialize_dup)
+o = Object.new
+def o.initialize_dup(x) = super
+p o.singleton_class.public_method_defined?(:initialize_dup), o.clone.singleton_class.public_method_defined?(:initialize_dup)
+c = Class.new { def self.initialize(*) = nil }
+p c.singleton_class.public_method_defined?(:initialize), c.dup.singleton_class.public_method_defined?(:initialize)
+# alias/visibility of others untouched
+def o.other = 1
+p o.clone.singleton_class.public_method_defined?(:other)
+", @"
+true
+false
+false
+true
+false
+false
+true
+false
+true
+false
+true
+false
+true
+");
+        }
+
+        /// <summary>
+        /// The class a NameError about a method names. Kernel#method and #public_method name the receiver's singleton class where it
+        /// has one (MRI's CLASS_OF; a module only once it has singleton methods), and instance_method, alias_method, public and
+        /// remove_method name a metaclass as it is ('#<Class:String>'); only undef_method and undef name the class it is attached to.
+        /// </summary>
+        public void MethodNameErrorClass1() {
+            TestOutput(@"
+require 'ruby4'
+def t; yield; rescue NameError, TypeError => e; puts e.message.gsub(/0x\h+/, ""XX""); end
+t { method(:nope) }
+o = Object.new
+t { o.method(:nope) }
+def o.x; end
+t { o.method(:nope) }
+t { o.singleton_method(:nope) }
+t { o.public_method(:nope) }
+t { String.instance_method(:nope) }
+t { String.method(:nope) }
+t { 1.method(:nope) }
+t { Kernel.method(:nope) }
+t { Comparable.method(:nope) }
+t { String.singleton_class.instance_method(:nope) }
+t { String.singleton_class.method(:nope) }
+t { Class.new.method(:nope) }
+t { Module.new.public_method(:nope) }
+t { :sym.method(:nope) }
+t { nil.method(:nope) }
+o = Object.new; def o.x; end
+t { o.public_method(:nope) }
+t { o.singleton_class.instance_method(:nope) }
+class << String; undef_method :new rescue p $!; end
+t { String.method(:new) }
+t { String.public_method(:allocate) }
+t { 1.public_method(:puts) }
+t { o.public_method(:puts) }
+t { class << String; undef_method :zz; end }
+t { class << String; remove_method :zz; end }
+t { class << String; alias_method :a, :zz; end }
+t { String.singleton_class.public_instance_method(:zz) }
+t { class << String; public :zz; end }
+t { String.singleton_class.instance_method(:zz) }
+t { Kernel.singleton_class.instance_method(:zz) }
+t { o = Object.new; o.singleton_class.send(:undef_method, :zz) }
+t { String.singleton_method(:zz) }
+t { Module.new.extend(Comparable).method(:nope) }
+m = Module.new; def m.x; end
+t { m.method(:nope) }
+t { Enumerable.method(:nope) }
+t { Math.method(:nope) }
+t { Process.method(:nope) }
+t { Object.method(:nope) }
+", @"
+undefined method 'nope' for class '#<Class:#<Object:XX>>'
+undefined method 'nope' for class 'Object'
+undefined method 'nope' for class '#<Class:#<Object:XX>>'
+undefined singleton method 'nope' for '#<Object:XX>'
+undefined method 'nope' for class '#<Class:#<Object:XX>>'
+undefined method 'nope' for class 'String'
+undefined method 'nope' for class '#<Class:String>'
+undefined method 'nope' for class 'Integer'
+undefined method 'nope' for class '#<Class:Kernel>'
+undefined method 'nope' for class 'Module'
+undefined method 'nope' for class '#<Class:String>'
+undefined method 'nope' for class '#<Class:#<Class:String>>'
+undefined method 'nope' for class '#<Class:#<Class:XX>>'
+undefined method 'nope' for class 'Module'
+undefined method 'nope' for class 'Symbol'
+undefined method 'nope' for class 'NilClass'
+undefined method 'nope' for class '#<Class:#<Object:XX>>'
+undefined method 'nope' for class '#<Class:#<Object:XX>>'
+undefined method 'new' for class '#<Class:String>'
+method 'puts' for class 'Integer' is private
+method 'puts' for class '#<Class:#<Object:XX>>' is private
+undefined method 'zz' for class 'String'
+method 'zz' not defined in #<Class:String>
+undefined method 'zz' for class '#<Class:String>'
+undefined method 'zz' for class '#<Class:String>'
+undefined method 'zz' for class '#<Class:String>'
+undefined method 'zz' for class '#<Class:String>'
+undefined method 'zz' for class '#<Class:Kernel>'
+undefined method 'zz' for class '#<Class:#<Object:XX>>'
+undefined singleton method 'zz' for 'String'
+undefined method 'nope' for class '#<Class:#<Module:XX>>'
+undefined method 'nope' for class '#<Class:#<Module:XX>>'
+undefined method 'nope' for class 'Module'
+undefined method 'nope' for class '#<Class:Math>'
+undefined method 'nope' for class '#<Class:Process>'
+undefined method 'nope' for class '#<Class:Object>'
+");
+        }
+
+        /// <summary>
         /// MatchData#initialize_copy refuses a frozen receiver (match_init_copy's rb_check_frozen; CRuby's
         /// TestObject#test_bad_initialize_copy).
         /// </summary>

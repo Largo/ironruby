@@ -5338,6 +5338,26 @@ link still there: :ok
         }
 
         /// <summary>
+        /// Dir.glob and Dir.[] with a nil pattern: the TypeError names String, as MRI's FilePathValue does, not the Object of the
+        /// binder's [NotNull] on a params array.
+        /// </summary>
+        public void Dir_GlobNilPattern1() {
+            TestOutput(@"
+[-> { Dir.glob(nil) }, -> { Dir.glob(nil, 0) }, -> { Dir[nil] }, -> { Dir[""*"", nil] }, -> { Dir.glob([nil]) }].each do |f|
+  f.call
+rescue TypeError => e
+  puts e.message
+end
+", @"
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+");
+        }
+
+        /// <summary>
         /// Under the C locale the filesystem encoding is US-ASCII. A non-ASCII file name still opens,
         /// and comes back from Dir as its UTF-8 bytes in a BINARY string, from File.readlink in a
         /// US-ASCII one, as in MRI (it was Errno::EINVAL, and Dir.children left the name out).
@@ -7612,6 +7632,44 @@ rstep excl: [1, 4, 7]
 rstep endless: [1, 6, 11]
 rstep ret: true
 rstep float: [1.0, 1.5, 2.0]
+");
+        }
+
+        /// <summary>
+        /// Range#sum of Integers with an init that is not an Integer or a Float: MRI's int_range_sum adds with rb_int_plus(init, n),
+        /// which asks n.coerce(init), and Integer#coerce makes a Rational a Float: (1..10).sum(1r) is 56.0.
+        /// </summary>
+        public void Range_SumCoercedInit1() {
+            TestOutput(@"
+require 'ruby4'
+[1r, Rational(1,2), ""2"", 2**70, -1, Complex(1,0), 1.5].each { |i| p (1..10).sum(i) }
+["""", nil, Object.new, Complex(1, 1)].each do |i|
+  begin
+    p (1..10).sum(i)
+  rescue => e
+    p [e.class, e.message]
+  end
+end
+p (1..0).sum(1r), (5...5).sum(1r), (1...10).sum(1r), (1..10).sum(1r) { |x| x }
+Integer.prepend(Module.new { def coerce(o) = [o, 100] })
+p (1..10).sum(1r)
+", @"
+56.0
+55.5
+57.0
+1180591620717411303479
+54
+56.0
+56.5
+[ArgumentError, ""invalid value for Float(): \""\""""]
+[TypeError, ""can't convert nil into Float""]
+[TypeError, ""can't convert Object into Float""]
+[RangeError, ""can't convert 1+1i into Float""]
+(1/1)
+(1/1)
+46.0
+(56/1)
+(101/1)
 ");
         }
 
@@ -10426,6 +10484,24 @@ true
         }
 
         /// <summary>
+        /// Exception#detailed_message of a message that is not valid in its encoding: MRI's rb_decorate_message finds its lines
+        /// with memchr, where String#split refused it (an ArgumentError, and the report of such a SyntaxError said only its class).
+        /// </summary>
+        public void Exception_DetailedMessageInvalidBytes1() {
+            TestOutput(@"
+require 'ruby4'
+e = SyntaxError.new(""x.rb:2: syntax error found\n> 2 | p \""Stra\xC3\x9Fe\""\n"".b.force_encoding(""US-ASCII""))
+p e.detailed_message(highlight: false)
+p e.detailed_message(highlight: false).encoding
+p RuntimeError.new(""a\xFF\nb"").detailed_message(highlight: true)
+", @"
+""x.rb:2: syntax error found (SyntaxError)\n> 2 | p \""Stra\xC3\x9Fe\""\n""
+#<Encoding:US-ASCII>
+""\e[1ma\xFF (\e[1;4mRuntimeError\e[m\e[1m)\e[m\n\e[1mb\e[m""
+");
+        }
+
+        /// <summary>
         /// Encoding::UNICODE_VERSION, which the standard library's unicode_normalize checks its tables against
         /// (CRuby's TestRequireLib for unicode_normalize/normalize and tables).
         /// </summary>
@@ -10512,6 +10588,39 @@ p Marshal.load(Marshal.dump([u, u])).map { |x| x.instance_variable_get(:@w) }
 ", @"
 ""can't dump recursive object using _dump()""
 [[1, 2], [1, 2]]
+");
+        }
+
+        /// <summary>
+        /// Bytes that are not of a source's encoding are prism's to report, as MRI's SyntaxError 'invalid multibyte character':
+        /// an eval of a US-ASCII String with a byte above 0x7F (it was taken as UTF-8), an EUC-JP one (a DecoderFallbackException),
+        /// and a file whose magic comment says us-ascii (a DecoderFallbackException as it was read).
+        /// </summary>
+        public void Source_InvalidBytesInEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+def try
+  p yield
+rescue SyntaxError => e
+  puts ""#{e.class}: #{e.message.b[/invalid .*/]}""
+end
+try { eval(""\""Stra\xC3\x9Fe\"""".b.force_encoding(""US-ASCII"")) }
+try { eval(""\""\xFF\"""".b.force_encoding(""EUC-JP"")) }
+try { eval(""'\xA4\xA2'"".b.force_encoding(""EUC-JP"")).bytes }
+try { eval(""__ENCODING__"".b.force_encoding(""US-ASCII"")) }
+path = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_source_encoding_#{$$}.rb"")
+File.binwrite(path, ""# encoding: us-ascii\np \""Stra\xC3\x9Fe\""\n"")
+begin
+  try { load path }
+ensure
+  File.delete(path)
+end
+", @"
+SyntaxError: invalid multibyte character 0xC3
+SyntaxError: invalid multibyte character 0xFF
+[164, 162]
+#<Encoding:US-ASCII>
+SyntaxError: invalid multibyte character 0xC3
 ");
         }
 

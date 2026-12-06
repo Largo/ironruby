@@ -5490,8 +5490,8 @@ namespace IronRuby.Runtime {
             try {
                 var site = RubyUtils.GetCallSite(ref _detailedMessageSite, this, "__detailed__", 3);
                 var detailed = site.Target(site, _exceptionClass, exception, ScriptingRuntimeHelpers.False, new Hash(this)) as MutableString;
-                if (detailed != null && IsReportable(detailed)) {
-                    return detailed.ToString();
+                if (detailed != null) {
+                    return ToReportedText(detailed);
                 }
             } catch (Exception) {
                 // no prelude, or a #detailed_message that raises: report #message
@@ -5509,6 +5509,28 @@ namespace IronRuby.Runtime {
                 (!message.IsBinary || message.Encoding == RubyEncoding.UTF8 || message.IsAscii());
         }
 
+        /// <summary>
+        /// A message as the report writes it. MRI writes its bytes as they are, whatever the encoding says: a SyntaxError
+        /// about a US-ASCII source draws the line with the bytes that are not US-ASCII in it, which a UTF-8 terminal shows
+        /// as the characters they are. The report is text, so bytes that are UTF-8 are taken as its characters, and the
+        /// others are shown escaped ("\xFF"), as all of such a message was (its lines run together, its newlines escaped).
+        /// </summary>
+        private static string/*!*/ ToReportedText(MutableString/*!*/ message) {
+            if (IsReportable(message)) {
+                return message.ToString();
+            }
+            string text = RubyEncoding.UTF8.EscapingEncoding.GetString(message.ToByteArray());
+            var result = new StringBuilder(text.Length);
+            foreach (char c in text) {
+                if (c >= EscapingEncoding.EscapeBase && c <= EscapingEncoding.EscapeBase + 0xFF) {
+                    result.Append("\\x").Append(((int)(c - EscapingEncoding.EscapeBase)).ToString("X2"));
+                } else {
+                    result.Append(c);
+                }
+            }
+            return result.ToString();
+        }
+
         private void AppendExceptionReport(StringBuilder/*!*/ sb, Exception/*!*/ exception) {
             var exceptionClass = GetClassOf(exception);
             RubyExceptionData data = RubyExceptionData.GetInstance(exception);
@@ -5523,9 +5545,7 @@ namespace IronRuby.Runtime {
             } else {
                 object reported = GetReportedMessage(exception, data);
                 var rawMessage = reported as MutableString;
-                message = (rawMessage != null && IsReportable(rawMessage))
-                    ? rawMessage.ToString()
-                    : RubyExceptionData.GetClrMessage(this, reported);
+                message = (rawMessage != null) ? ToReportedText(rawMessage) : RubyExceptionData.GetClrMessage(this, reported);
             }
 
             // an exception that reached the host from a method with no Ruby frame to handle it:
@@ -5704,24 +5724,22 @@ namespace IronRuby.Runtime {
             // US-ASCII and a magic comment was required for anything else. A magic
             // comment or a BOM still wins.
             var encoding = rubyPreambleEncoding ?? preambleEncoding ?? SourceDefaultEncoding(defaultEncoding);
-            if (encoding == RubyEncoding.UTF8.StrictEncoding) {
-                // Bytes that are not UTF-8 are prism's to report, as the syntax error MRI gives for
-                // them, so they have to survive being read: they are decoded to the escapes
-                // RubyEncoding.EscapingEncoding turns back into the same bytes, which is what the
-                // parser is handed. Decoding them strictly threw a bare DecoderFallbackException.
-                // the stream seeks (see GetSourceReader above), so the rest of it is read into an array of its size
-                // rather than grown in a MemoryStream and copied out
-                var data = new byte[checked((int)(stream.Length - stream.Position))];
-                stream.ReadExactly(data);
-                string text;
-                try {
-                    text = encoding.GetString(data);
-                } catch (DecoderFallbackException) {
-                    text = RubyEncoding.UTF8.EscapingEncoding.GetString(data);
-                }
-                return new SourceCodeReader(new StringReader(text), encoding);
+
+            // Bytes that are not of the source's encoding (UTF-8, or the magic comment's) are prism's to report, as the
+            // syntax error MRI gives for them ("invalid multibyte character"), so they have to survive being read: they are
+            // decoded to the escapes RubyEncoding.EscapingEncoding turns back into the same bytes, which is what the parser
+            // is handed (PrismAstBridge.ParseText). Decoding them strictly threw a bare DecoderFallbackException.
+            // The stream seeks (see GetSourceReader above), so the rest of it is read into an array of its size rather than
+            // grown in a MemoryStream and copied out.
+            var data = new byte[checked((int)(stream.Length - stream.Position))];
+            stream.ReadExactly(data);
+            string text;
+            try {
+                text = encoding.GetString(data);
+            } catch (DecoderFallbackException) {
+                text = RubyEncoding.GetRubyEncoding(encoding).EscapingEncoding.GetString(data);
             }
-            return new SourceCodeReader(new StreamReader(stream, encoding, false), encoding);
+            return new SourceCodeReader(new StringReader(text), encoding);
         }
 
         /// <summary>

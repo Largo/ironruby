@@ -2131,6 +2131,9 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     singleton class makes `initialize`, `initialize_copy` and `respond_to_missing?` private in the copy;
     and an explicit `obj.method_missing(:w)` after a private call's error says "private method 'w'
     called" in CRuby (its method_missing_reason is never cleared), "undefined method" here.
+    Round 17 (see Landed, perf/crubydiff): the copy's private initialize, initialize_copy, initialize_clone,
+    initialize_dup and respond_to_missing? are fixed (in copies of classes and modules too); the explicit
+    method_missing already says "private method 'method_missing' called", as CRuby 4.0 does.
 
 38. **A keyword call into a method with a rest parameter, and the keyword prologue, outside
     the method JIT** (perf/lexical3, measured with `Util/perf/callgrind/count.sh`, instructions
@@ -6126,6 +6129,27 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   Dir.exist? not asking a custom PAL is as meant: it is File.directory?, which on Linux never asked one.
   Round 16's probe: with $VERBOSE set and :deprecated off, an overridden Warning.warn gets "respond_to? is defined
   here" alone, as MRI's rb_category_compile_warn sends it (Protocol_OneParameterRespondToDefinedHere1).
+  Round 17 (2026-12-06, on master 98266398), one commit each with CRuby 4.0's output:
+  - Range#sum of Integers with an init that is not an Integer adds through n.coerce(init), as MRI's int_range_sum
+    (rb_int_plus): (1..10).sum(1r) is 56.0. Range_SumCoercedInit1.
+  - A copy of a class, a module or a singleton class makes initialize and its kin private (gap 37's leftover).
+    CopyForcedPrivateMethods1.
+  - `ir -C base -C x` names x, the -C it cannot enter, as MRI does as it reads each -C. HostingChdirOption2.
+  - A source's bytes that are not of its encoding reach prism in any encoding: a us-ascii or euc-jp file (was a bare
+    DecoderFallbackException), an EUC-JP eval (the same), a US-ASCII eval (ran UTF-8 as '?'). Source_InvalidBytesInEncoding1.
+  - Exception#detailed_message of a message not valid in its encoding splits it as bytes (MRI's memchr), and the
+    host's report writes such a message's UTF-8 bytes as characters: the report of such a SyntaxError said its class
+    alone. Exception_DetailedMessageInvalidBytes1.
+  - Dir.glob(nil) and Dir[nil]: "into String", not the binder's "into Object". Dir_GlobNilPattern1.
+  - Kernel#method / #public_method name the receiver's singleton class, and instance_method, alias_method, public and
+    remove_method a metaclass as it is; only undef names the attached class. MethodNameErrorClass1.
+  Util/spec-known-failures.txt: nothing to take - the ObjectSpace entries are by design (-X:ObjectSpace), the wording
+  ones are CLAUDE.md's `into`, the last a timing flake. Left, with the reason: a `:line` event for a parenthesized
+  expression (`def f(x = (1))`, `z = [\n (1),`: CRuby's events follow prism's newline flags, which the bridge does not
+  carry); StringIO's IO::generic_readable/generic_writable (the methods would move out of the C# class); the IO.open
+  frame of File.open (File.open is File's own here); sort_by's Array#each frame, Integer#step (C# fast paths, as
+  before); full_message of a message not valid in its encoding is UTF-8 here; a lone non-UTF-8 byte in a report is
+  \xFF, MRI writes the byte; SyntaxError#detailed_message is highlighted by default in CRuby (syntax_suggest).
 - **perf/json (2026-11-27) - `case` over String literals looks its subject up once while String#===
   is the library's (gap 7)** - gated 2026-11-28 (round 6's gate entry). Commit 0a78877 on `claude/perf-strsearch`, based on
   claude/happy-gauss-95wm2j 15285eb with 0518f08 merged in. Measured first: a perf profile of AWFY
