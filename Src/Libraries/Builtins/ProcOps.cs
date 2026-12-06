@@ -207,12 +207,25 @@ namespace IronRuby.Builtins {
         /// <summary>
         /// The flag only means something for a proc whose whole argument list is a rest parameter,
         /// since that is the only shape that can hand a trailing hash on untouched. MRI warns and
-        /// does nothing for anything else.
+        /// does nothing for anything else (proc_ruby2_keywords): after refusing a frozen proc, it
+        /// names a proc made by Method#to_proc, then one that has no Ruby block behind it - a symbol
+        /// proc, a curried or composed one - and then the shapes that cannot take the flag.
         /// </summary>
         [RubyMethod("ruby2_keywords")]
         public static Proc/*!*/ Ruby2Keywords(RubyContext/*!*/ context, Proc/*!*/ self) {
+            if (context.IsObjectFrozen(self)) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(context, self));
+            }
+            if (self.Dispatcher.WrapsMethod) {
+                context.ReportWarning("Skipping set of ruby2_keywords flag for proc (proc created from method)");
+                return self;
+            }
+            if (!self.IsDefinedInRuby) {
+                context.ReportWarning("Skipping set of ruby2_keywords flag for proc (proc not defined in Ruby)");
+                return self;
+            }
             var signature = self.Dispatcher.ParameterSignature;
-            if (signature == null || !signature.AcceptsRuby2Keywords) {
+            if (!signature.AcceptsRuby2Keywords) {
                 context.ReportWarning(
                     "Skipping set of ruby2_keywords flag for proc (proc accepts keywords or post arguments or proc does not accept argument splat)"
                 );

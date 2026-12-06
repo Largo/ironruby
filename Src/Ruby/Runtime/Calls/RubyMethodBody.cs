@@ -111,7 +111,7 @@ namespace IronRuby.Runtime.Calls {
         private RubyModule[] _singletonLexicalModules;
         private List<KeyValuePair<RubyModule[], Delegate>> _lexicalVariants;
 
-        internal Delegate GetDelegate(RubyScope/*!*/ declaringScope, RubyModule/*!*/ declaringModule) {
+        private Delegate/*!*/ GetPrimaryDelegate(RubyScope/*!*/ declaringScope, RubyModule/*!*/ declaringModule) {
             Delegate primary = _delegate;
             if (primary == null) {
                 lock (this) {
@@ -124,6 +124,53 @@ namespace IronRuby.Runtime.Calls {
                     }
                 }
             }
+            return primary;
+        }
+
+        /// <summary>
+        /// A compilation of the body for a module other than the one it was first compiled for, kept by the method it was made
+        /// for (RubyMethodInfo), as of a generation of the body's compilations.
+        /// </summary>
+        internal sealed class ModuleVariant {
+            internal readonly Delegate/*!*/ Delegate;
+            internal readonly int Generation;
+
+            internal ModuleVariant(Delegate/*!*/ compiled, int generation) {
+                Delegate = compiled;
+                Generation = generation;
+            }
+        }
+
+        // Moves on (under lock (this)) when the compilations are dropped (SetDefinitionRefinements): a ModuleVariant a method
+        // keeps from before is then not used.
+        private int _generation;
+
+        /// <summary>
+        /// GetDelegate for a method that keeps the compilation for its module in <paramref name="variantCache"/>, instead of the
+        /// body's table of compilations by module: a method of the singleton class of each new object (`def o.x' in a loop,
+        /// `Class.new { def a; end }') filed one in that table - a weak entry keyed by the module, a dependent GC handle each -
+        /// and looked it up under the body's lock for each dispatcher made, though no other method asks for that module's.
+        /// </summary>
+        internal Delegate GetDelegate(RubyScope/*!*/ declaringScope, RubyModule/*!*/ declaringModule, ref ModuleVariant variantCache) {
+            var cached = System.Threading.Volatile.Read(ref variantCache);
+            if (cached != null && cached.Generation == System.Threading.Volatile.Read(ref _generation)) {
+                return cached.Delegate;
+            }
+
+            Delegate primary = GetPrimaryDelegate(declaringScope, declaringModule);
+            if (declaringModule != _delegateModule && _singletonLexicalModules == null) {
+                lock (this) {
+                    var result = (++_moduleVariantCount >= ModuleFactoryAfter ? FromModuleFactory(declaringScope, declaringModule) : null)
+                        ?? Compile(declaringScope, declaringModule);
+                    System.Threading.Volatile.Write(ref variantCache, new ModuleVariant(result, _generation));
+                    return result;
+                }
+            }
+            return GetDelegate(declaringScope, declaringModule);
+        }
+
+        internal Delegate GetDelegate(RubyScope/*!*/ declaringScope, RubyModule/*!*/ declaringModule) {
+            Delegate primary = GetPrimaryDelegate(declaringScope, declaringModule);
 
             // The declaring module is baked in as well, and `super' looks up from it. A `def' run
             // for more than one module - `Class.new { def initialize; super; end }' made twice,
@@ -324,6 +371,7 @@ namespace IronRuby.Runtime.Calls {
                     // The same `def' ran again after a refinement came into existence: drop the
                     // compilations that cannot see it (callers re-bind: the def replaces the method).
                     _compiledWithoutDefinitionRefinements = false;
+                    System.Threading.Volatile.Write(ref _generation, _generation + 1);
                     _delegate = null;
                     _delegateModule = null;
                     _moduleVariants = null;

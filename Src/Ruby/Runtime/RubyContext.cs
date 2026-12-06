@@ -1938,6 +1938,9 @@ namespace IronRuby.Runtime {
             return GetOrCreateInstanceSingleton(obj, null, null, null, null);
         }
 
+        // IR_LAZY_SINGLETON_META=0: the singleton class of an object is made with its own singleton class, as a class's is.
+        private static readonly bool _LazySingletonMeta = Environment.GetEnvironmentVariable("IR_LAZY_SINGLETON_META") != "0";
+
         internal RubyClass/*!*/ GetOrCreateMainSingleton(object obj, RubyModule/*!*/[] expandedMixins) {
             return GetOrCreateInstanceSingleton(obj, _mainSingletonTrait, null, null, expandedMixins);
         }
@@ -1962,10 +1965,23 @@ namespace IronRuby.Runtime {
                 return immediate;
             }
 
-            RubyClass result = CreateClass(
-                null, null, obj, instanceTrait, classTrait, constantsInitializer, null,
-                immediate, expandedMixins, null, null, true, true, ModuleRestrictions.None
-            );
+            RubyClass result;
+            if (classTrait == null && _LazySingletonMeta) {
+                // The singleton class of an object can have no subclasses, so its own singleton class need not be made with it (as a
+                // class's is, see RubyModule.InitializeImmediateClass): until something asks for it, the dummy singleton of the
+                // object's class stands in, whose superclass is the class's singleton class - what the singleton class of the
+                // singleton class descends from - and which takes no methods. RubyModule.GetOrCreateSingletonClass makes the real one
+                // as CreateClass would have. MRI makes it on demand too (rb_singleton_class of a singleton class). Each
+                // Object.new.singleton_class, extend or `def o.x' made two classes.
+                result = new RubyClass(this, null, null, obj, instanceTrait, constantsInitializer, null, immediate, expandedMixins,
+                    null, null, true, true, ModuleRestrictions.None);
+                result.InitializeImmediateClass(immediate.GetDummySingletonClass());
+            } else {
+                result = CreateClass(
+                    null, null, obj, instanceTrait, classTrait, constantsInitializer, null,
+                    immediate, expandedMixins, null, null, true, true, ModuleRestrictions.None
+                );
+            }
 
             using (ClassHierarchyLocker()) {
                 // singleton might have been created by another thread:
@@ -4938,7 +4954,7 @@ namespace IronRuby.Runtime {
         internal static readonly string[]/*!*/ WarmStartProgramOptions = new[] {
             "LoopOverInput", "PrintEachLine", "AutoSplit", "ChopLines",
             "NoInputRecordSeparator", "InputRecordSeparator",
-            "SkipToRubyShebang", "ScriptSwitches", "CheckSyntaxOnly",
+            "SkipToRubyShebang", "ScriptSwitches", "CheckSyntaxOnly", "SyntaxCheckQuiet",
             "Verbosity", "WarningCategoryFlags", "BacktraceLimit",
         };
 
@@ -5112,8 +5128,10 @@ namespace IronRuby.Runtime {
 
                 // -c: parsing (and compiling) the program is all that is asked for
                 if (RubyOptions.CheckSyntaxOnly) {
-                    Console.Out.Write("Syntax OK\n");
-                    Console.Out.Flush();
+                    if (!RubyOptions.SyntaxCheckQuiet) {
+                        Console.Out.Write("Syntax OK\n");
+                        Console.Out.Flush();
+                    }
                     return 0;
                 }
                 Scope warmScope = TakeWarmMainScope();

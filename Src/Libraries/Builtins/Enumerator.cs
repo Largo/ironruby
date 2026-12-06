@@ -845,6 +845,10 @@ namespace IronRuby.Builtins {
             internal RubyMemberInfo FlatMap;
             internal RubyMemberInfo CollectConcat;
             internal RubyMemberInfo EachWithObject;
+            internal RubyMemberInfo ArrayCycle;
+            internal RubyMemberInfo ArithmeticSequenceEach;
+            internal RubyMemberInfo EachEntry;
+            internal RubyMemberInfo StringEachLine;
         }
 
         private static readonly object _preludeMethodsKey = new object();
@@ -866,6 +870,8 @@ namespace IronRuby.Builtins {
                     methods.EachWithIndex = method.Info;
                 } else if (name == "each" && module.Name == "Enumerator::Lazy") {
                     methods.LazyEach = method.Info;
+                } else if (name == "each" && module.Name == "Enumerator::ArithmeticSequence") {
+                    methods.ArithmeticSequenceEach = method.Info;
                 } else if (name == "each") {
                     methods.StructEach = method.Info;
                 } else if (name == "each_slice") {
@@ -880,6 +886,12 @@ namespace IronRuby.Builtins {
                     methods.CollectConcat = method.Info;
                 } else if (name == "each_with_object") {
                     methods.EachWithObject = method.Info;
+                } else if (name == "cycle") {
+                    methods.ArrayCycle = method.Info;
+                } else if (name == "each_entry") {
+                    methods.EachEntry = method.Info;
+                } else if (name == "each_line") {
+                    methods.StringEachLine = method.Info;
                 } else if (name == "result") {
                     methods.StopIterationResult = method.Info;
                 }
@@ -909,7 +921,7 @@ namespace IronRuby.Builtins {
 
             object generator;
             if (context.TryGetInstanceVariable(self, RubyUtils.GetCoreStateInstanceVariableName("@__generator__"), out generator) && generator != null) {
-                return TryCreateIndexCursor(context, self, generator);
+                return TryCreateIndexCursor(context, self, generator) ?? TryCreateArithmeticCursor(context, self);
             }
 
             if (!IsBuiltinMethod(context, self, "each", typeof(Enumerator), "EachFromCaller")) {
@@ -932,6 +944,9 @@ namespace IronRuby.Builtins {
             }
             if (args.Length == 1 && args[0] is int && (name == "each_slice" || name == "each_cons")) {
                 return TryCreateSliceCursor(context, target, name, (int)args[0]);
+            }
+            if (args.Length <= 1 && name == "cycle") {
+                return TryCreateCycleCursor(context, target, args.Length == 0 ? null : args[0]);
             }
             if (args.Length == 1 && name == "each_with_object") {
                 return TryCreateEachWithObjectCursor(context, target, args[0]);
@@ -960,6 +975,12 @@ namespace IronRuby.Builtins {
 
                 case "reject":
                     return TryCreateCollectCursor(context, target, name, CollectReject);
+
+                case "each_entry":
+                    return TryCreateEachEntryCursor(context, target);
+
+                case "each_line":
+                    return TryCreateLinesCursor(context, target);
 
                 case "filter_map":
                     return TryCreatePreludeCollectCursor(context, target, name, GetPreludeMethods(context).FilterMap, CollectFilterMap);
@@ -1139,7 +1160,183 @@ namespace IronRuby.Builtins {
                 return IsPreludeMethod(context, target, "each", GetPreludeMethods(context).StructEach) &&
                     IsBuiltinMethod(context, target, "__struct_each__", typeof(RubyStructOps), "Each") ? new StructCursor(rubyStruct) : null;
             }
+            // Another enumerator (`e.to_enum`, `e.each_entry`, the sources Enumerable#zip makes with to_enum(:each)): its #each
+            // is a fresh iteration of what it walks, so a cursor of its own does - when it has one (TryCreateCursor checks its
+            // #each is the built-in one). Its result is what that iteration answers.
+            var enumerator = target as Enumerator;
+            if (enumerator != null && _fastNext) {
+                return TryCreateCursor(context, enumerator);
+            }
             return null;
+        }
+
+        // Enumerator::ArithmeticSequence (Integer#step, Range#step, Range#%) over Integers: the prelude's
+        // ArithmeticSequence.__step_each__ loop for Integers, which the sequence's generator runs - from the begin, by the step,
+        // while it has not passed the end (or for ever, with no end or a step of 0) - and the sequence itself for
+        // StopIteration#result, which #each answers.
+        private sealed class ArithmeticCursor : ExternalCursor {
+            private long _next;
+            private readonly long _end;
+            private readonly long _step;
+            private readonly bool _endless, _excludeEnd;
+
+            internal ArithmeticCursor(object sequence, long begin, long end, long step, bool endless, bool excludeEnd) : base(sequence) {
+                _next = begin;
+                _end = end;
+                _step = step;
+                _endless = endless || step == 0;
+                _excludeEnd = excludeEnd;
+            }
+
+            internal override bool MoveNext(out object value) {
+                long i = _next;
+                if (!_endless && (_step < 0 ? (_excludeEnd ? i <= _end : i < _end) : (_excludeEnd ? i >= _end : i > _end))) {
+                    value = null;
+                    return false;
+                }
+                value = (i >= Int32.MinValue && i <= Int32.MaxValue) ? ScriptingRuntimeHelpers.Int32ToObject((int)i) : (object)(BigInteger)i;
+                _next = i + _step;
+                return true;
+            }
+        }
+
+        // An ArithmeticSequence and nothing more, whose #each is the prelude's, of Fixnums (an end that is nil or a Fixnum).
+        private static ExternalCursor TryCreateArithmeticCursor(RubyContext/*!*/ context, Enumerator/*!*/ self) {
+            RubyMemberInfo each = GetPreludeMethods(context).ArithmeticSequenceEach;
+            if (!_fastNext || each == null || context.GetImmediateClassOf(self) != each.DeclaringModule ||
+                !IsPreludeMethod(context, self, "each", each)) {
+                return null;
+            }
+            object begin, end, step, excludeEnd;
+            if (!context.TryGetInstanceVariable(self, RubyUtils.GetCoreStateInstanceVariableName("@__begin__"), out begin) || !(begin is int) ||
+                !context.TryGetInstanceVariable(self, RubyUtils.GetCoreStateInstanceVariableName("@__step__"), out step) || !(step is int)) {
+                return null;
+            }
+            context.TryGetInstanceVariable(self, RubyUtils.GetCoreStateInstanceVariableName("@__end__"), out end);
+            if (end != null && !(end is int)) {
+                return null;
+            }
+            context.TryGetInstanceVariable(self, RubyUtils.GetCoreStateInstanceVariableName("@__exclude_end__"), out excludeEnd);
+            return new ArithmeticCursor(self, (int)begin, end == null ? 0 : (int)end, (int)step, end == null, Protocols.IsTrue(excludeEnd));
+        }
+
+        // Enumerable#each_entry (the prelude's) over a cursor of the receiver's #each: the values of a step as one, packed into
+        // an Array when there are several (MRI's each_entry_i), and the receiver for StopIteration#result.
+        private sealed class EntryCursor : ExternalCursor {
+            private readonly ExternalCursor/*!*/ _inner;
+
+            internal EntryCursor(object receiver, ExternalCursor/*!*/ inner) : base(receiver) {
+                _inner = inner;
+            }
+
+            internal override bool MoveNext(out object value) {
+                if (!_inner.MoveNext(out value)) {
+                    return false;
+                }
+                if (_inner.Multiple) {
+                    var values = (RubyArray)value;
+                    value = (values.Count == 1) ? values[0] : new RubyArray(values);
+                }
+                return true;
+            }
+
+            internal override void Finish() {
+                _inner.Finish();
+            }
+        }
+
+        private static ExternalCursor TryCreateEachEntryCursor(RubyContext/*!*/ context, object target) {
+            if (!_fastNext || !IsPreludeMethod(context, target, "each_entry", GetPreludeMethods(context).EachEntry)) {
+                return null;
+            }
+            ExternalCursor inner = TryCreateEachCursor(context, target);
+            return inner != null ? new EntryCursor(target, inner) : null;
+        }
+
+        // String#each_line with no arguments (the prelude's): as the prelude's #each_line does for $/ in an ASCII-compatible
+        // String, the lines are split up front (__ir_lines__, MutableStringOps.GetLines) when the iteration starts, and handed
+        // out one per step; the String itself is StopIteration#result.
+        private sealed class LinesCursor : ExternalCursor {
+            private readonly RubyArray/*!*/ _lines;
+            private int _index;
+
+            internal LinesCursor(MutableString/*!*/ str, RubyArray/*!*/ lines) : base(str) {
+                _lines = lines;
+            }
+
+            internal override bool MoveNext(out object value) {
+                if (_index < _lines.Count) {
+                    value = _lines[_index++];
+                    return true;
+                }
+                value = null;
+                return false;
+            }
+        }
+
+        // `str.each_line` without arguments: the prelude's #each_line and the built-in __ir_lines__, $/ a String that is not
+        // empty (nil and "" - whole string, paragraphs - are the prelude's), an ASCII-compatible receiver.
+        private static ExternalCursor TryCreateLinesCursor(RubyContext/*!*/ context, object target) {
+            MutableString str = target as MutableString;
+            MutableString separator = context.InputSeparator;
+            if (!_fastNext || str == null || separator == null || separator.IsEmpty || !str.Encoding.IsAsciiIdentity ||
+                !IsPreludeMethod(context, target, "each_line", GetPreludeMethods(context).StringEachLine) ||
+                !IsBuiltinMethod(context, target, "__ir_lines__", typeof(MutableStringOps), "GetLines")) {
+                return null;
+            }
+            return new LinesCursor(str, MutableStringOps.GetLines(str, separator));
+        }
+
+        // Array#cycle (the prelude's, MRI's rb_ary_cycle): the Array as it is on each pass, for ever or for a count of passes,
+        // while the Array is not empty; it answers nil.
+        private sealed class CycleCursor : ExternalCursor {
+            private readonly RubyArray/*!*/ _array;
+            // passes left; -1 for ever
+            private long _passes;
+            private int _index;
+            private bool _inPass;
+
+            internal CycleCursor(RubyArray/*!*/ array, long passes) : base(array) {
+                _array = array;
+                _passes = passes;
+            }
+
+            internal override bool MoveNext(out object value) {
+                while (true) {
+                    if (!_inPass) {
+                        if (_array.Count == 0 || _passes == 0) {
+                            value = null;
+                            return false;
+                        }
+                        if (_passes > 0) {
+                            _passes--;
+                        }
+                        _inPass = true;
+                        _index = 0;
+                    }
+                    if (_index < _array.Count) {
+                        value = _array[_index++];
+                        return true;
+                    }
+                    _inPass = false;
+                }
+            }
+
+            internal override object Result {
+                get { return null; }
+            }
+        }
+
+        // Array#cycle, the prelude's, with no count, nil, or a Fixnum: another count is converted with #to_int, Ruby code the
+        // fiber runs.
+        private static ExternalCursor TryCreateCycleCursor(RubyContext/*!*/ context, object target, object count) {
+            RubyArray array = target as RubyArray;
+            if (!_fastNext || array == null || (count != null && !(count is int)) ||
+                !IsPreludeMethod(context, target, "cycle", GetPreludeMethods(context).ArrayCycle)) {
+                return null;
+            }
+            int n = count == null ? -1 : (int)count;
+            return new CycleCursor(array, n < 0 ? (count == null ? -1 : 0) : n);
         }
 
         // Enumerable#each_slice / #each_cons (the prelude's, over the built-in ones) of a receiver whose

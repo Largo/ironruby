@@ -960,5 +960,112 @@ end
             props[0].SetValue(obj, "abc");
             Assert(Engine.Operations.InvokeMember(obj, "a").Equals("abc"));
         }
+
+        /// <summary>
+        /// A switch MRI's proc_options does not know is "invalid option", not the name of the script: a long option named
+        /// whole, a short one by its letter, escaped if it cannot be printed. A lone "-\r" (a shebang line with DOS line
+        /// ends) is nothing, and -S still names its script. CRuby's TestRubyOptions#test_invalid_option and #test_debug.
+        /// </summary>
+        public void HostingInvalidSwitch1() {
+            foreach (var pair in new[] {
+                new[] { "--foobarbazqux", "--foobarbazqux" }, new[] { "-Z", "-Z" }, new[] { "-Zabc", "-Z" },
+                new[] { "-\x01", "-\\x01" }, new[] { "-\rx", "-\\r" }, new[] { "--debug-", "--debug-" }, new[] { "--debugx", "--debugx" },
+                new[] { "--versionx", "--versionx" }, new[] { "-wZ", "-Z" },
+            }) {
+                string message = null;
+                try {
+                    ParseRubyOptions(pair[0], "-e", "1");
+                } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                    message = e.Message;
+                }
+                Assert(message == "ruby: invalid option " + pair[1] + "  (-h will show valid options) (RuntimeError)");
+            }
+            Assert((string)ParseRubyOptions("-\r", "-e", "1").Options["MainFile"] == "-e");
+            Assert((string)ParseRubyOptions("-e", "1", "--", "--foo").Options["MainFile"] == "-e");
+            Assert((string)ParseRubyOptions("-e", "1", "x", "--foo").Options["MainFile"] == "-e");
+        }
+
+        /// <summary>
+        /// -0 reads at most three octal digits, and what follows them is more switches, as in MRI's proc_options (scan_oct):
+        /// -0e is -0 -e, -0141e is -0141 -e. CRuby's TestRubyOptions#test_separator.
+        /// </summary>
+        public void HostingSeparatorCluster1() {
+            var options = ParseRubyOptions("-0e", "1").Options;
+            Assert((string)options["InputRecordSeparator"] == "\0" && (string)options["MainFile"] == "-e");
+            options = ParseRubyOptions("-0141e", "1").Options;
+            Assert((string)options["InputRecordSeparator"] == "a" && (string)options["MainFile"] == "-e");
+            options = ParseRubyOptions("-00", "-e", "1").Options;
+            Assert((string)options["InputRecordSeparator"] == "");
+            string message = null;
+            try {
+                ParseRubyOptions("-01414", "-e", "1");
+            } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                message = e.Message;
+            }
+            Assert(message == "ruby: invalid option -4  (-h will show valid options) (RuntimeError)");
+        }
+
+        /// <summary>
+        /// --parser=prism and --parser=parse.y are accepted (IronRuby parses with prism either way), --parser takes the next
+        /// word, and any other parser is "unknown parser", as in MRI 3.3 on. CRuby's TestRubyOptions#test_parser_flag.
+        /// </summary>
+        public void HostingParserOption1() {
+            ParseRubyOptions("--parser=prism", "-e", "1");
+            ParseRubyOptions("--parser=parse.y", "-e", "1");
+            ParseRubyOptions("--parser", "prism", "-e", "1");
+            foreach (var pair in new[] {
+                new[] { "--parser=notreal", "ruby: unknown parser notreal (RuntimeError)" },
+                new[] { "--parser", "ruby: missing argument for --parser (RuntimeError)" },
+            }) {
+                string message = null;
+                try {
+                    if (pair[0] == "--parser") {
+                        ParseRubyOptions(pair[0]);
+                    } else {
+                        ParseRubyOptions(pair[0], "-e", "1");
+                    }
+                } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                    message = e.Message;
+                }
+                Assert(message == pair[1]);
+            }
+        }
+
+        /// <summary>
+        /// --debug=feature,... and --debug-feature name MRI's debugging aids, of which there is one, frozen-string-literal
+        /// (or frozen_string_literal); an empty --debug= is --debug. CRuby's TestRubyOptions#test_frozen_string_literal_debug.
+        /// </summary>
+        public void HostingDebugFeatures1() {
+            foreach (var option in new[] { "--debug=frozen-string-literal", "--debug=frozen_string_literal", "--debug-frozen-string-literal", "--debug-frozen_string_literal" }) {
+                var options = ParseRubyOptions(option, "-e", "1").Options;
+                Assert((bool)options["DebugFrozenStringLiteral"] && !options.ContainsKey("DebugVariable"));
+            }
+            Assert((bool)ParseRubyOptions("--debug=", "-e", "1").Options["DebugVariable"]);
+        }
+
+        /// <summary>
+        /// -y and --yydebug (MRI's parse.y trace, which prism has not) parse the program and neither run it nor print
+        /// anything, unless -c asks for "Syntax OK"; --dump=syntax is -c and --dump=yydebug -y, and a dump of MRI's own (a
+        /// parse tree, instructions) is refused. CRuby's TestRubyOptions#test_dump_syntax_with_rflag and
+        /// #test_dump_yydebug_with_rflag.
+        /// </summary>
+        public void HostingDumpOption1() {
+            foreach (var args in new[] { new[] { "-y", "-e", "1" }, new[] { "--yydebug", "-e", "1" }, new[] { "--dump=yydebug", "-e", "1" }, new[] { "--dump", "y", "-e", "1" } }) {
+                var options = ParseRubyOptions(args).Options;
+                Assert((bool)options["CheckSyntaxOnly"] && (bool)options["SyntaxCheckQuiet"]);
+            }
+            foreach (var args in new[] { new[] { "-c", "-y", "-e", "1" }, new[] { "-y", "-c", "-e", "1" }, new[] { "--dump=syntax,yydebug", "-e", "1" }, new[] { "--dump=syntax", "-e", "1" } }) {
+                var options = ParseRubyOptions(args).Options;
+                Assert((bool)options["CheckSyntaxOnly"] && !options.ContainsKey("SyntaxCheckQuiet"));
+            }
+            Assert(!ParseRubyOptions("--dump=+error_tolerant", "-e", "1").Options.ContainsKey("CheckSyntaxOnly"));
+            string message = null;
+            try {
+                ParseRubyOptions("--dump=parsetree+error_tolerant", "-e", "1");
+            } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                message = e.Message;
+            }
+            Assert(message == "ruby: --dump=parsetree is not supported (RuntimeError)");
+        }
     }
 }

@@ -248,8 +248,15 @@ namespace IronRuby.Runtime.Calls {
         internal Delegate/*!*/ GetDelegate() {
             return _isModuleFunctionCopy
                 ? _body.GetModuleFunctionDelegate(_declaringScope, DeclaringModule)
-                : _body.GetDelegate(_declaringScope, BodyModule);
+                : _VariantCache ? _body.GetDelegate(_declaringScope, BodyModule, ref _moduleVariant) : _body.GetDelegate(_declaringScope, BodyModule);
         }
+
+        // The body's compilation for BodyModule, where that is not the module the body was first compiled for (see
+        // RubyMethodBody.GetDelegate); null until made.
+        private RubyMethodBody.ModuleVariant _moduleVariant;
+
+        // IR_METHOD_VARIANT_CACHE=0: the compilations for other modules are filed in the body's table by module, as before.
+        private static readonly bool _VariantCache = Environment.GetEnvironmentVariable("IR_METHOD_VARIANT_CACHE") != "0";
 
         #region Dynamic Sites
 

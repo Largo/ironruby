@@ -945,6 +945,6 @@ end
 # for a number with a Float, Rational or polar part.
 
 class Complex
-  private :__ir_add_slow__, :__ir_sub_slow__, :__ir_mul_slow__, :__ir_div_slow__,
-          :__ir_eqeq_slow__, :__ir_hash_slow__, :__ir_abs_slow__
+  private(*%i[__ir_add_slow__ __ir_sub_slow__ __ir_mul_slow__ __ir_div_slow__
+          __ir_eqeq_slow__ __ir_hash_slow__ __ir_abs_slow__])
 end

@@ -444,3 +444,29 @@ end
 (qs + [definer]).each(&:join)
 t('free-running: non-boolean answers') { odd }
 t('free-running: settled') { [td.respond_to?(:flip), TD.method_defined?(:flip)] }
+
+# The singleton classes of classes and modules (RubyModule.InheritsMethodLookupsNoLock): a class method
+# asked of a subclass before and after the superclass defines it, makes it private, removes it; a
+# module extended; Module's methods seen by a module's singleton; the method_added hook of new classes.
+class SCP; end
+scc = Class.new(SCP)
+scm = Module.new
+t('class singleton: before') { [scc.respond_to?(:scf), scm.respond_to?(:scmf), scc.respond_to?(:scmx)] }
+def SCP.scf = :scf
+class Module; def scmf = :scmf; end
+t('class singleton: defined above') { [scc.respond_to?(:scf), scc.scf, scm.respond_to?(:scmf), scm.scmf] }
+class << SCP; private :scf; end
+t('class singleton: made private') { [scc.respond_to?(:scf), scc.respond_to?(:scf, true)] }
+class << SCP; remove_method :scf; end
+class Module; remove_method :scmf; end
+t('class singleton: removed') { [scc.respond_to?(:scf), scm.respond_to?(:scmf)] }
+scc.extend(Module.new { def scmx = :scmx })
+t('class singleton: extended') { [scc.respond_to?(:scmx), Class.new(scc).respond_to?(:scmx)] }
+$scadded = []
+schk = Class.new { def a = 1 }
+SCP.define_singleton_method(:method_added) { |n| $scadded << n }
+schs = Class.new(SCP) { def b = 2 }
+schk.class_eval { def c = 3 }
+class << SCP; remove_method :method_added; end
+schs.class_eval { def d = 4 }
+t('class singleton: method_added') { $scadded }

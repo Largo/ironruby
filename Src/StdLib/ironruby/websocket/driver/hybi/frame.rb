@@ -3,16 +3,16 @@ module WebSocket
     class Hybi
 
       class Frame
-        attr_accessor :final,
-                      :rsv1,
-                      :rsv2,
-                      :rsv3,
-                      :opcode,
-                      :masked,
-                      :masking_key,
-                      :length_bytes,
-                      :length,
-                      :payload
+        attr_accessor(*%i[final
+                      rsv1
+                      rsv2
+                      rsv3
+                      opcode
+                      masked
+                      masking_key
+                      length_bytes
+                      length
+                      payload])
       end
 
     end

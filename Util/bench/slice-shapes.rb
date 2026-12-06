@@ -26,3 +26,12 @@ N = (ENV["N"] || 1_000_000).to_i
 t("tail", N)      { |n| i = 0; r = 0; while i < n; r += o.tail(STR).size; i += 1; end; r }
 t("head", N)      { |n| i = 0; r = 0; while i < n; r += o.head(ARY).size; i += 1; end; r }
 t("window", N)    { |n| i = 0; r = 0; while i < n; r += o.window.size; i += 1; end; r }
+# one end left open (JitCompiler.IsOpenEnd): `s[a..]', `s[...b]'; IR_JIT_OPEN_RANGE_SLICE=0 the off arm
+class SLS
+  def tail(s, a) = s[a..]
+  def head(s, b) = s[...b]
+end
+sls = SLS.new
+OPEN_S = "abcdefghij"
+t("open_from", N) { |n| i = 0; r = 0; while i < n; r += sls.tail(OPEN_S, i & 7).size; i += 1; end; r }
+t("open_below", N) { |n| i = 0; r = 0; while i < n; r += sls.head(OPEN_S, i & 7).size; i += 1; end; r }
