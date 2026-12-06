@@ -96,8 +96,8 @@ namespace IronRuby.Runtime.Calls {
         /// The same body written as if it had been defined in another lexical place, which is what
         /// Refinement#import_methods needs - see RubyModule.ImportMethod.
         /// </summary>
-        internal RubyMethodInfo/*!*/ CopyWithScope(RubyScope/*!*/ scope, RubyModule/*!*/ module) {
-            return new RubyMethodInfo(_body, scope, module, Flags);
+        internal RubyMethodInfo/*!*/ CopyWithScope(RubyScope/*!*/ scope, RubyModule/*!*/ module, RubyMemberFlags flags) {
+            return new RubyMethodInfo(_body, scope, module, flags);
         }
 
         public override bool IsEquivalentTo(RubyMemberInfo/*!*/ other) {
@@ -248,8 +248,15 @@ namespace IronRuby.Runtime.Calls {
         internal Delegate/*!*/ GetDelegate() {
             return _isModuleFunctionCopy
                 ? _body.GetModuleFunctionDelegate(_declaringScope, DeclaringModule)
-                : _body.GetDelegate(_declaringScope, BodyModule);
+                : _VariantCache ? _body.GetDelegate(_declaringScope, BodyModule, ref _moduleVariant) : _body.GetDelegate(_declaringScope, BodyModule);
         }
+
+        // The body's compilation for BodyModule, where that is not the module the body was first compiled for (see
+        // RubyMethodBody.GetDelegate); null until made.
+        private RubyMethodBody.ModuleVariant _moduleVariant;
+
+        // IR_METHOD_VARIANT_CACHE=0: the compilations for other modules are filed in the body's table by module, as before.
+        private static readonly bool _VariantCache = Environment.GetEnvironmentVariable("IR_METHOD_VARIANT_CACHE") != "0";
 
         #region Dynamic Sites
 

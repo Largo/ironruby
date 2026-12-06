@@ -6,6 +6,172 @@ namespace IronRuby.Tests {
         // be indistinguishable from MRI's fiber: the values, StopIteration and its result and cause,
         // #feed, a receiver changed half way, a hash that stays iterated, a method redefined before
         // the iteration starts, another thread. Util/enum-next-matrix.rb has the full matrix.
+        // An enumerator over another enumerator (to_enum of an Enumerator, the sources Enumerable#zip makes) takes #next on a
+        // cursor of the inner one's iteration, a fresh one, when the inner one has a cursor; a singleton #each keeps the fiber.
+        public void Enumerator_ExternalCursorOfEnumerator1() {
+            TestOutput(@"
+require 'ruby4'
+def drain(e)
+  r = []
+  loop { r << e.next }
+  r
+end
+def stop_of(e)
+  loop { e.next }
+  begin; e.next; rescue StopIteration => s; s; end
+end
+a = [1, 2]
+e = a.each.to_enum
+p drain(a.each.to_enum), stop_of(e).result.equal?(a)
+m = [1, 2].map.to_enum
+m.next; m.feed :x; m.next
+p stop_of(m).result
+p drain([:a, :b].each_with_index.to_enum), drain([1, 2].each.to_enum.to_enum)
+i = [1, 2, 3].each
+i.next
+j = i.to_enum
+p [j.next, j.next, i.next]
+s = [1, 2].each
+def s.each; yield :own; :own_r; end
+p [s.to_enum.next, stop_of(s.to_enum).result]
+p [1, 2, 3].zip([4, 5].each), [1, 2].zip([3].each, (5..6).each)
+", @"
+[1, 2]
+true
+[:x, nil]
+[[:a, 0], [:b, 1]]
+[1, 2]
+[1, 2, 2]
+[:own, :own_r]
+[[1, 4], [2, 5], [3, nil]]
+[[1, 3, 5], [2, nil, 6]]
+");
+        }
+
+        // Array#cycle takes #next on a cursor: the Array as it is on each pass, for ever or a count of passes.
+        public void Enumerator_ExternalCursorCycle1() {
+            TestOutput(@"
+require 'ruby4'
+def drain(e)
+  r = []
+  loop { r << e.next }
+  r
+end
+e = [1, 2].cycle
+p [e.next, e.next, e.next, e.peek]
+p drain([1, 2].cycle(2)), drain([1].cycle(0)), drain([:a].cycle(1.5)), drain([].cycle)
+a = [1, 2, 3]
+c = a.cycle
+x = c.next
+a.clear
+p [x, (c.next rescue :stop)]
+b = [1]
+d = b.cycle(2)
+r = [d.next]
+b << 2
+r << d.next << d.next << d.next
+p r, (d.next rescue $!.result)
+", @"
+[1, 2, 1, 2]
+[1, 2, 1, 2]
+[]
+[:a]
+[]
+[1, :stop]
+[1, 2, 1, 2]
+nil
+");
+        }
+
+        // An arithmetic sequence of Integers (Integer#step, Range#step, Range#%) takes #next on a cursor; a Float one keeps the fiber.
+        public void Enumerator_ExternalCursorArithmeticSequence1() {
+            TestOutput(@"
+require 'ruby4'
+def drain(e)
+  r = []
+  loop { r << e.next }
+  r
+end
+p drain(1.step(9, 3)), drain(10.step(1, -4)), drain((1...7).step(2)), drain((1..7) % 3)
+e = 1.step(nil, 5)
+p [e.next, e.next]
+s = 1.step(3)
+drain(s)
+p((s.next rescue $!.result).equal?(s))
+p drain(1.0.step(2.0, 0.5)), drain((2**31 - 2).step(2**31 + 1))
+t = 1.step(7, 3)
+p [t.peek, t.next, t.next_values, t.size]
+", @"
+[1, 4, 7]
+[10, 6, 2]
+[1, 3, 5]
+[1, 4, 7]
+[1, 6]
+true
+[1.0, 1.5, 2.0]
+[2147483646, 2147483647, 2147483648, 2147483649]
+[1, 1, [4], 3]
+");
+        }
+
+        // Enumerable#each_entry takes #next on a cursor of the receiver's #each: several values packed into one.
+        public void Enumerator_ExternalCursorEachEntry1() {
+            TestOutput(@"
+require 'ruby4'
+def drain(e)
+  r = []
+  loop { r << e.next }
+  r
+end
+a = [1, [2, 3]]
+e = a.each_entry
+p drain(a.each_entry)
+loop { e.next }
+p((e.next rescue $!.result).equal?(a))
+h = { a: 1 }
+p drain(h.each_entry), h.each_entry.next_values, drain((1..3).each_entry), drain([:a, :b].each_with_index.each_entry)
+", @"
+[1, [2, 3]]
+true
+[[:a, 1]]
+[[:a, 1]]
+[1, 2, 3]
+[[:a, 0], [:b, 1]]
+");
+        }
+
+        // String#each_line with no arguments takes #next on a cursor: the lines split when the iteration starts, as the
+        // prelude's #each_line splits them; with arguments or chomp: it keeps the fiber.
+        public void Enumerator_ExternalCursorEachLine1() {
+            TestOutput(@"
+require 'ruby4'
+def drain(e)
+  r = []
+  loop { r << e.next }
+  r
+end
+s = ""a\nbb\nc""
+e = s.each_line
+p drain(s.each_line)
+loop { e.next }
+p((e.next rescue $!.result).equal?(s))
+p drain("""".each_line), drain(""a\r\nb"".each_line), drain(""a,b"".each_line("","")), drain(""a\nb\n"".each_line(chomp: true))
+m = +""a\nb""
+f = m.each_line
+x = f.next
+m << ""\nc""
+p [x, f.next, (f.next rescue :stop)]
+", @"
+[""a\n"", ""bb\n"", ""c""]
+true
+[]
+[""a\r\n"", ""b""]
+[""a,"", ""b""]
+[""a"", ""b""]
+[""a\n"", ""b"", :stop]
+");
+        }
+
         public void Enumerator_ExternalCursor1() {
             TestOutput(@"
 require 'ruby4'

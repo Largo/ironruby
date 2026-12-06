@@ -1569,5 +1569,252 @@ p $target.setbyte(1, 66), $target
 ""aBc""
 ");
         }
+
+        /// <summary>
+        /// #partition and #rpartition with a String separator are answered in C# (rb_str_partition): the separator in the
+        /// answer is the argument itself, the other pieces are plain Strings of the receiver's encoding, and the empty
+        /// pieces of a separator that is not found are two Strings.
+        /// </summary>
+        public void String_PartitionString1() {
+            TestOutput(@"
+class PS < String; end
+q = '""'
+r = 'ab""cd""e'.partition(q)
+p r, r[1].equal?(q)
+r = 'ab""cd""e'.rpartition(q)
+p r, r[1].equal?(q)
+f = '""'.freeze
+p 'a""b'.partition(f)[1].frozen?, 'a""b'.rpartition(f)[1].equal?(f)
+s = PS.new(""éa\""日cd"")
+r = s.partition(PS.new('""'))
+p r.map(&:size), r.map(&:class)
+r = s.partition('#')
+p r.map(&:size), r.map(&:class), r[0].equal?(s), r[1].equal?(r[2])
+r = s.rpartition('#')
+p r.map(&:size), r.map(&:class), r[2].equal?(s)
+p 'abc'.partition(''), 'abc'.rpartition('')
+p ""ab\""\xE9"".b.partition('""'), ""a\xFF\""b\"""".rpartition('""')
+p((begin; ""é\"""".partition(""\xE9"".b); rescue => e; e.class; end))
+", @"
+[""ab"", ""\"""", ""cd\""e""]
+true
+[""ab\""cd"", ""\"""", ""e""]
+true
+true
+true
+[2, 1, 3]
+[String, PS, String]
+[6, 0, 0]
+[String, String, String]
+false
+false
+[0, 0, 6]
+[String, String, String]
+false
+["""", """", ""abc""]
+[""abc"", """", """"]
+[""ab"", ""\"""", ""\xE9""]
+[""a\xFF\""b"", ""\"""", """"]
+Encoding::CompatibilityError
+");
+        }
+
+        /// <summary>
+        /// #end_with? with one String suffix takes no scope, and an ASCII suffix on a UTF-8 or single byte receiver is compared
+        /// where the two strings are (MutableString.EndsWithAscii); in the encodings where an ASCII byte can be the second
+        /// byte of a character, and for a suffix that is not ASCII, the suffix still has to start on a character boundary.
+        /// </summary>
+        public void String_EndWithString1() {
+            TestOutput(@"
+class ES < String; end
+def ew(s, x) = s.end_with?(x)
+u = ""café 日本-end""
+p ew('hello', 'llo'), ew('hello', 'o'), ew('hello', ''), ew('hello', 'hello'), ew('hello', 'xhello'), ew('hello', 'ell')
+p ew(u, '-end'), ew(u, 'd'), ew(u, ""本-end""), ew(u, 'end '), ew(u.b, '-end'), ew(u, '-end'.b)
+p ew(ES.new('abc'), ES.new('bc')), ew(+'', ''), ew(+'', 'a')
+# a suffix has to start on a character boundary
+p ew(""é"", ""\xA9"".b) rescue p $!.class
+p ew(""é"", ""\xA9"".dup.force_encoding('UTF-8')), ew(""a\xE9b"".dup.force_encoding('UTF-8'), 'b')
+p ew(""Abc\x83\x41"".dup.force_encoding('Shift_JIS'), 'A'), ew(""\xA4\xA2a"".dup.force_encoding('EUC-JP'), 'a')
+p ew(""ab\xFF"".b, ""\xFF"".b), ew(""ab\xFFc"".b, 'c'), ew('abc'.dup.force_encoding('US-ASCII'), 'bc')
+p ew('abc'.encode('UTF-16LE'), 'c'.encode('UTF-16LE'))
+p((begin; ew('abc'.encode('UTF-16LE'), 'c'); rescue => e; e.class; end))
+p 'hello'.end_with?('x', 'lo'), 'hello'.end_with?, ew(u, u.dup)
+x = +'abc'; x << ""é""; x.size
+p ew(x, 'c'), ew(x, ""cé""), x.encoding, x.size
+", @"
+true
+true
+true
+true
+false
+false
+true
+true
+true
+false
+true
+true
+true
+true
+false
+Encoding::CompatibilityError
+false
+true
+false
+true
+true
+true
+true
+true
+Encoding::CompatibilityError
+true
+false
+true
+false
+true
+#<Encoding:UTF-8>
+4
+");
+        }
+
+        /// <summary>
+        /// #count with one set that is a single ASCII character counts it without building the selectors (rb_str_count's own
+        /// shortcut); a lone ^, - or \ is the character itself, a broken receiver raises, and Shift_JIS's second bytes are not
+        /// counted.
+        /// </summary>
+        public void String_CountOneCharacter1() {
+            TestOutput(@"
+class CS < String; end
+def c(s, x) = s.count(x)
+u = ""café-日本-a^b\\c \u{1F600}a""
+p c('hello world', 'l'), c('hello', 'z'), c(+'', 'a'), c('a-b-c', '-'), c('a^b^', '^'), c('a\\b', '\\')
+p c(u, 'a'), c(u, '-'), c(u, '^'), c(u, '\\'), c(u.b, 'a'), c(u, 'a'.b), c(CS.new(u), CS.new('a'))
+p c(u, ""é""), c(u, ""\u{1F600}""), c(u, 'a-c'), c(u, '^a'), c(u, ''), 'hello'.count('l', 'lo'), 'hello'.count('a-z', '^l')
+p c(""a\xE9a"".b, 'a'), c(""a\xE9a"".b, ""\xE9"".b), c('aba'.dup.force_encoding('US-ASCII'), 'a')
+p c(""\xA4\xA2A\x83\x41"".dup.force_encoding('Shift_JIS'), 'A') rescue p $!.class
+p c(""a\x83\x41A"".dup.force_encoding('Shift_JIS'), 'A')
+p c('aba'.encode('UTF-16LE'), 'a'.encode('UTF-16LE'))
+[[""a\xFFa"".dup.force_encoding('UTF-8'), 'a'], ['aba'.encode('UTF-16LE'), 'a'], ['aba', nil], ['aba', 1]].each do |s, x|
+  begin
+    p c(s, x)
+  rescue => e
+    puts ""#{e.class}: #{e.message}""
+  end
+end
+begin; 'aba'.count; rescue => e; puts ""#{e.class}: #{e.message}""; end
+o = Object.new; def o.to_str = 'a'
+p c('aba', o)
+x = +'ab'; x << 'a'; x.setbyte(1, 97)
+p c(x, 'a')
+", @"
+3
+0
+0
+2
+2
+1
+3
+2
+1
+1
+3
+3
+3
+1
+1
+6
+13
+0
+2
+3
+2
+1
+2
+1
+1
+2
+ArgumentError: invalid byte sequence in UTF-8
+Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+ArgumentError: wrong number of arguments (given 0, expected 1+)
+2
+3
+");
+        }
+
+        /// <summary>
+        /// #tr of one ASCII character for another copies the receiver with the one replaced, without a map of the two sets:
+        /// a lone ^ or - is the character itself, the answer is a plain String in the receiver's encoding, a second byte of a
+        /// Shift_JIS character is not replaced, and a broken receiver raises.
+        /// </summary>
+        public void String_TrOneCharacter1() {
+            TestOutput(@"
+class TS < String; end
+def tr1(s, a, b) = s.tr(a, b)
+u = ""café-日本-a^b \u{1F600}-""
+p tr1('a-b-c', '-', '_'), tr1('abc', 'x', 'y'), tr1(+'', 'a', 'b'), tr1('a^b', '^', '-'), tr1('a-b', '-', '^'), tr1('a\\b', '\\', '/')
+r = tr1(u, '-', '_')
+p r.size, r.count('_'), r.count('-'), r.encoding, r.valid_encoding?, r.equal?(u), u.count('-')
+r = tr1(u.b, '-', '_'); p r.count('_'), r.encoding, r.bytesize
+s = TS.new('a-b'); r = tr1(s, '-', '_'); p r, r.class, s
+r = tr1(s, 'x', '_'); r << '!'; p r, r.class, s, r.equal?(s)
+p tr1('a-b', '-'.b, '_'), tr1('a-b', '-', '_'.b).encoding, tr1('a-b'.dup.force_encoding('US-ASCII'), '-', '_').encoding
+p tr1('a-b'.freeze, '-', '_').frozen?, tr1(""a\xE9-"".b, '-', '_')
+p tr1(""\x83\x5F_"".dup.force_encoding(""Shift_JIS""), ""_"", ""-"").bytes
+p tr1('a-b', '-', ""é"").bytes, tr1(""aéb"", ""é"", '-'), tr1('a--b', '-', ''), 'a--b'.tr_s('-', '_'), tr1('abc', 'a-b', '_')
+[[""a\xFF-"".dup.force_encoding('UTF-8'), '-', '_'], ['a-b'.encode('UTF-16LE'), '-', '_'], ['a-b', nil, '_'], ['a-b', '-', 1]].each do |x, a, b|
+  begin
+    p tr1(x, a, b)
+  rescue => e
+    puts ""#{e.class}: #{e.message}""
+  end
+end
+x = +'a-b'; p x.tr!('-', '_'), x, x.tr!('-', '_')
+", @"
+""a_b_c""
+""abc""
+""""
+""a-b""
+""a^b""
+""a/b""
+14
+3
+0
+#<Encoding:UTF-8>
+true
+false
+3
+3
+#<Encoding:BINARY (ASCII-8BIT)>
+22
+""a_b""
+String
+""a-b""
+""a-b!""
+String
+""a-b""
+false
+""a_b""
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+false
+""a\xE9_""
+[131, 95, 45]
+[97, 195, 169, 98]
+""a-b""
+""ab""
+""a_b""
+""__c""
+ArgumentError: invalid byte sequence in UTF-8
+Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+""a_b""
+""a_b""
+nil
+");
+        }
     }
 }

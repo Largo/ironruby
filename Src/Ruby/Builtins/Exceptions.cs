@@ -36,7 +36,7 @@ namespace IronRuby.Builtins {
 
         /// <summary>
         /// LocalJumpError#reason: the jump that had nowhere to go ("break", "next", "redo",
-        /// "retry" or "return"), or null for MRI's :noreason.
+        /// "retry" or "return"), "noreason" for the runtime's "no block given", or null for one LocalJumpError.new made (nil).
         /// </summary>
         public string Reason {
             get { return _reason; }

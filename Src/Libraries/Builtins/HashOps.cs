@@ -318,54 +318,82 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("dig")]
         public static object Dig(BinaryOpStorage/*!*/ defaultStorage, RespondToStorage/*!*/ respondTo,
+            CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToMissingStorage,
             CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ digStorage,
             Hash/*!*/ self, object key, object key2) {
             object value = GetElement(defaultStorage, self, key);
             if (value == null) {
                 return null;
             }
-            RequireDig(respondTo, value);
+            int missing = RequireDig(respondTo, respondToMissingStorage, value);
             var site = digStorage.GetCallSite("dig", 1);
-            return site.Target(site, value, key2);
+            try {
+                return site.Target(site, value, key2);
+            } catch (MissingMethodException) when (missing == 1) {
+                throw NoDigMethod(respondTo.Context, value);
+            }
         }
 
         [RubyMethod("dig")]
         public static object Dig(BinaryOpStorage/*!*/ defaultStorage, RespondToStorage/*!*/ respondTo,
+            CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToMissingStorage,
             CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ digStorage,
             Hash/*!*/ self, object key, object key2, object key3) {
             object value = GetElement(defaultStorage, self, key);
             if (value == null) {
                 return null;
             }
-            RequireDig(respondTo, value);
+            int missing = RequireDig(respondTo, respondToMissingStorage, value);
             var site = digStorage.GetCallSite("dig", 2);
-            return site.Target(site, value, key2, key3);
+            try {
+                return site.Target(site, value, key2, key3);
+            } catch (MissingMethodException) when (missing == 1) {
+                throw NoDigMethod(respondTo.Context, value);
+            }
         }
 
         [RubyMethod("dig")]
         public static object Dig(BinaryOpStorage/*!*/ defaultStorage, RespondToStorage/*!*/ respondTo,
+            CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToMissingStorage,
             CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ digStorage,
             Hash/*!*/ self, object key, params object[]/*!*/ rest) {
             object value = GetElement(defaultStorage, self, key);
             if (rest.Length == 0 || value == null) {
                 return value;
             }
-            RequireDig(respondTo, value);
+            int missing = RequireDig(respondTo, respondToMissingStorage, value);
             var list = new RubyArray(rest.Length - 1);
             for (int i = 1; i < rest.Length; i++) {
                 list.Add(rest[i]);
             }
             var site = digStorage.GetCallSite("dig", RubyCallSignature.WithSplat(1));
-            return site.Target(site, value, rest[0], list);
+            try {
+                return site.Target(site, value, rest[0], list);
+            } catch (MissingMethodException) when (missing == 1) {
+                throw NoDigMethod(respondTo.Context, value);
+            }
         }
 
-        private static void RequireDig(RespondToStorage/*!*/ respondTo, object value) {
+        // 0 when the value has #dig. An element without one still goes to a method_missing of its own (rb_obj_dig calls
+        // it with rb_check_funcall): 1 when it does, and a NoMethodError from it then means "no #dig" after all; 2 when a
+        // respond_to_missing? of its own said it has one, and a NoMethodError is raised as it is (check_funcall_failed).
+        private static int RequireDig(RespondToStorage/*!*/ respondTo,
+            CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToMissingStorage, object value) {
             // A Hash or an Array whose #dig is the built-in one is known to have it. Anything else is asked, as
             // respond_to? may be overridden - a Hash or an Array included, when its class, a module in it or the
             // object itself redefines #dig: rb_obj_dig takes its short cut only while rb_method_basic_definition_p.
-            if (!HasBuiltinDig(respondTo.Context, value) && !Protocols.RespondTo(respondTo, value, "dig")) {
-                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("{0} does not have #dig method", respondTo.Context.GetClassName(value)));
+            if (HasBuiltinDig(respondTo.Context, value) || Protocols.RespondTo(respondTo, value, "dig")) {
+                return 0;
             }
+            int missing = KernelOps.CheckFuncallMissing(respondToMissingStorage, value, "dig");
+            if (missing == 0) {
+                throw NoDigMethod(respondTo.Context, value);
+            }
+            return missing;
+        }
+
+        private static Exception/*!*/ NoDigMethod(RubyContext/*!*/ context, object value) {
+            return IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("{0} does not have #dig method", context.GetClassName(value)));
         }
 
         // Whether #dig of a Hash or an Array resolves to the built-in definition (the lookup is the class's cached

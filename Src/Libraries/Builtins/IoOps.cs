@@ -2147,6 +2147,29 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// A length no string here can hold. MRI takes it as a C long (NUM2LONG: a RangeError past one) and, in io_setstrbuf,
+        /// makes room for it: in a buffer given, whose rb_str_modify_expand refuses a length that with the encoding's
+        /// terminator passes LONG_MAX ("string size too big"), or in a new string; and then fails to allocate it, the
+        /// length and terminator together too large a size for xmalloc when they pass LONG_MAX.
+        /// </summary>
+        [RubyMethod("read")]
+        public static MutableString Read(RubyIO/*!*/ self, [NotNull]BigInteger bytes, [DefaultProtocol, Optional]MutableString buffer) {
+            self.RequireReadable();
+            if (bytes > Int64.MaxValue || bytes < Int64.MinValue) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
+            }
+            if (bytes.Sign < 0) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative length {0} given", bytes));
+            }
+            int terminator = (buffer != null) ? buffer.Encoding.MinBytesPerChar : 1;
+            bool overflows = (long)bytes > Int64.MaxValue - terminator;
+            if (buffer != null && overflows) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string size too big"));
+            }
+            throw new OutOfMemoryException(overflows ? "too large allocation size" : "failed to allocate memory");
+        }
+
+        /// <summary>
         /// IO#read(n) reads n bytes, or what is left before the end of the stream: a pipe or a
         /// socket hands back what it has so far, and the rest is waited for (each wait bounded by
         /// IO#timeout). #sysread is a single read, and answers what that one read brought.

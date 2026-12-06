@@ -178,6 +178,13 @@ namespace IronRuby.Runtime.Calls {
         }
 
         /// <summary>
+        /// The block hands its arguments to a method as they came, as MRI's symbol proc does (a C function): keywords as
+        /// keywords, a positional Hash as a positional argument, whether or not it is a ruby2_keywords hash. See
+        /// <see cref="RubyOps.NormalizePassedOnRestArgument"/>.
+        /// </summary>
+        internal bool PassesArgumentsOn { get; set; }
+
+        /// <summary>
         /// The local variables of enclosing scopes the block body (nested blocks included) reads or
         /// assigns, in order of first use; null if there are none. Ractor.new refuses a block that
         /// has any, and Ractor.make_shareable checks their values.
@@ -245,7 +252,7 @@ namespace IronRuby.Runtime.Calls {
             if (signature != null && !signature.AcceptsRuby2Keywords) {
                 return array;
             }
-            return RubyOps.NormalizeRestArgument(array, _ruby2Keywords);
+            return PassesArgumentsOn ? RubyOps.NormalizePassedOnRestArgument(array) : RubyOps.NormalizeRestArgument(array, _ruby2Keywords);
         }
 
         private readonly BlockSignatureAttributes _attributesAndArity;
@@ -332,6 +339,23 @@ namespace IronRuby.Runtime.Calls {
         internal abstract BlockDispatcher/*!*/ SetMethod(object/*!*/ method);
 
         public string SourcePath { get { return _sourcePath; } }
+
+        // Whether the block is in the core library written in Ruby (RubyStackTraceBuilder.IsInternalFile of SourcePath): 0 not
+        // known yet, 1 no, 2 yes. Asked each time define_method or define_singleton_method makes a method of the block
+        // (RubyLambdaMethodInfo), where the path's suffix tests were some 1,500 instructions a definition. Two threads may both
+        // work it out; they store the same answer.
+        private int _isCoreLibrary;
+
+        internal bool IsCoreLibrary {
+            get {
+                int known = System.Threading.Volatile.Read(ref _isCoreLibrary);
+                if (known == 0) {
+                    known = RubyStackTraceBuilder.IsInternalFile(_sourcePath) ? 2 : 1;
+                    System.Threading.Volatile.Write(ref _isCoreLibrary, known);
+                }
+                return known == 2;
+            }
+        }
         public int SourceLine { get { return _sourceLine; } }
 
         public abstract object Invoke(BlockParam/*!*/ param, object self, Proc procArg);

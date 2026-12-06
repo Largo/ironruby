@@ -18,6 +18,13 @@
 # requires it down with it. It is now plain Ruby over /etc/passwd and /etc/group,
 # which is what the C extension falls back to reading anyway when NSS is file-backed.
 
+# CRuby's etc is a C extension, whose rb_define_module finds a constant Etc that is not a
+# module and says what it is instead: "Etc is not a module (Integer)", rather than the
+# "previous definition of Etc was here" of a `module Etc' written in Ruby.
+if ::Object.const_defined?(:Etc, false) && !(::Module === ::Object.const_get(:Etc, false))
+  ::Kernel.raise(::TypeError, "Etc is not a module (#{::Object.const_get(:Etc, false).class})")
+end
+
 module Etc
   # The version of the etc gem whose interface this library provides.
   VERSION = "1.4.6"

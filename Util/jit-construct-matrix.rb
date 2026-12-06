@@ -702,4 +702,22 @@ warm_up { |i| ar.an_ref(i % 3) }
 # Only what the two agree on is printed.
 t('arr: refined new') { r = ar.an_ref(2); [r.class, r[0].class, r[1]] }
 
+# Class#new at light sites (methods that run without a scope) over a new class each call: a construction dispatcher, as at a
+# site with a scope, not a rule per class (RubyCallAction.BindPrecompiled). Each kind of construction, many classes deep.
+def lc_new0(k) = k.new
+def lc_new2(k) = k.new(1, 2)
+def lc_newb(k) = k.new { |x| x * 3 }
+def lc_newkw(k) = k.new(a: 4)
+def lc_many(n, &mk) = (r = []; n.times { |i| r << mk.(i) }; r.uniq)
+t('light new: plain classes') { lc_many(400) { |i| lc_new0(Class.new { define_method(:v) { i % 3 } }).v } }
+t('light new: initialize with arguments') { lc_many(400) { lc_new2(Class.new { def initialize(a, b) = (@s = a + b); attr_reader :s }).s } }
+t('light new: a block to initialize') { lc_many(400) { lc_newb(Class.new { def initialize = (@v = yield 2); attr_reader :v }).v } }
+t('light new: break from the block') { lc_many(300) { Class.new { def initialize = yield }.then { |k| k.new { break :broke } } } }
+t('light new: initialize raises') { lc_many(300) { (lc_new0(Class.new { def initialize = raise(ArgumentError, "no") }) rescue $!.message) } }
+t('light new: private initialize, keywords') { lc_many(300) { lc_newkw(Class.new { private def initialize(a:) = (@a = a); attr_reader :a }).a } }
+t('light new: new overridden') { lc_many(300) { lc_new0(Class.new { def self.new = :overridden }) } }
+t('light new: subclasses of Array and String') { lc_many(300) { |i| [lc_new0(Class.new(Array)).class.superclass, lc_new2(Class.new(String) { def initialize(*) = super("s") }).to_s] } }
+t('light new: BasicObject subclass') { lc_many(300) { lc_new0(Class.new(BasicObject) { def kind = :basic }).kind } }
+t('light new: a class that gains initialize later') { k = Class.new { attr_reader :x }; r = lc_many(200) { lc_new0(k).x }; k.class_eval { def initialize = (@x = 7) }; r + [lc_new0(k).x] }
+
 exit 1 if $check_failed

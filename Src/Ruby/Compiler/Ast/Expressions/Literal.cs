@@ -13,6 +13,7 @@
  *
  * ***************************************************************************/
 
+using System;
 using MSA = System.Linq.Expressions;
 
 using Microsoft.Scripting;
@@ -62,7 +63,20 @@ namespace IronRuby.Compiler.Ast {
             return new Literal(ScriptingRuntimeHelpers.False, location);
         }
 
+        /// <summary>
+        /// IR_LITERAL_BOXES=0: a Float literal, or an Integer literal that fits in 64 bits, is a typed constant, boxed again wherever it
+        /// goes as an object - an argument, a local, an array element - as it was.
+        /// </summary>
+        internal static readonly bool SharedBoxesEnabled = Environment.GetEnvironmentVariable("IR_LITERAL_BOXES") != "0";
+
         internal override MSA.Expression/*!*/ TransformReadCore(AstGenerator/*!*/ gen) {
+            // A numeric literal is an object constant holding the one box made when the literal was parsed: typed as a
+            // double (or int, long) the constant was converted to object wherever it was used, which allocated a new box on
+            // every evaluation (`system.advance(0.01)', NBody's 24 bytes per call). The box is never written - Floats and
+            // Integers are immutable - and CRuby's flonums and fixnums are the same object at every evaluation too.
+            if (SharedBoxesEnabled && (_value is double || _value is int || _value is long)) {
+                return MSA.Expression.Constant(_value, typeof(object));
+            }
             return AstUtils.Constant(_value);
         }
 

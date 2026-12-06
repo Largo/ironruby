@@ -184,6 +184,9 @@ namespace IronRuby.Builtins {
         // IR_SINGLETON_LOOKUP=0: a singleton class's lookups are filed in its own cache as any class's (see InheritedLookups).
         private static readonly bool _InheritLookups = Environment.GetEnvironmentVariable("IR_SINGLETON_LOOKUP") != "0";
 
+        // IR_MODULE_SINGLETON_LOOKUP=0: only the singleton classes of plain objects (not of classes and modules) do so.
+        private static readonly bool _InheritModuleLookups = Environment.GetEnvironmentVariable("IR_MODULE_SINGLETON_LOOKUP") != "0";
+
         /// <summary>
         /// The names in the method table of a singleton class that answers every other lookup from its superclass's cache
         /// (see <see cref="InheritsMethodLookupsNoLock"/>), as of a method version of the class.
@@ -234,15 +237,23 @@ namespace IronRuby.Builtins {
         private const int MaxInheritedLookupOwnNames = 16;
 
         /// <summary>
-        /// True if this is the singleton class of a plain Ruby object (not a module) that has no modules included in it or
-        /// prepended to it, nor many methods of its own: a walk from it for a name it has no entry for is its superclass's walk
-        /// (FindMethodInAncestorsNoLock), and finds the same method and owner. See <see cref="InheritedLookups"/>.
+        /// True if this is the singleton class of a plain Ruby object, or of a class or module (not a CLR type's, whose static
+        /// members its lookups find, not a singleton class's, nor the dummy at the end of a chain), that has no modules included
+        /// in it or prepended to it, nor many methods of its own: a walk from it for a name it has no entry for is its
+        /// superclass's walk (FindMethodInAncestorsNoLock), and finds the same method and owner. See <see cref="InheritedLookups"/>.
         /// </summary>
+        /// <remarks>
+        /// The singleton class of every new class: a `def' in `Class.new { }' asks it for method_added (RubyContext.IsDefaultHook),
+        /// and the first ask walked its ancestors and copied the class's empty cache to file the answer (~6,700 instructions).
+        /// </remarks>
         private bool InheritsMethodLookupsNoLock() {
             var cls = this as RubyClass;
-            if (!_InheritLookups || cls == null || !cls.IsSingletonClass || cls.SuperClass == null ||
-                !(cls.SingletonClassOf is IRubyObject) || cls.SingletonClassOf is RubyModule || TypeTracker != null ||
-                _prepends.Length != 0 || _mixins.Length != 0) {
+            if (!_InheritLookups || cls == null || !cls.IsSingletonClass || cls.IsDummySingletonClass || cls.SuperClass == null ||
+                !(cls.SingletonClassOf is IRubyObject) || TypeTracker != null || _prepends.Length != 0 || _mixins.Length != 0) {
+                return false;
+            }
+            if (cls.SingletonClassOf is RubyModule owner &&
+                (!_InheritModuleLookups || owner.TypeTracker != null || owner.NamespaceTracker != null || owner is RubyClass ownerClass && ownerClass.IsSingletonClass)) {
                 return false;
             }
             InitializeMethodsNoLock();
