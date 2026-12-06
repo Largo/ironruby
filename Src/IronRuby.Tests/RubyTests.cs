@@ -1438,6 +1438,7 @@ namespace IronRuby.Tests {
                 CloneConstantLookup1,
                 ModuleCopyBeforeInitializeCopy1,
                 MatchDataInitializeCopyFrozen1,
+                MethodNameErrorClass1,
                 CopyForcedPrivateMethods1,
                 Structs1,
                 MetaModules1,

@@ -186,13 +186,13 @@ module N
   end
 end
 
-p method(:m_kernel) rescue p $!
-p method(:m_object) rescue p $!
+p method(:m_kernel) rescue puts $!.inspect.sub(/0x\h+/, ""0x"")
+p method(:m_object) rescue puts $!.inspect.sub(/0x\h+/, ""0x"")
 ", @"
 #<Method: Object(Kernel)#m_kernel() UndefMethodLookup2.rb:2>
 #<Method: Object#m_object() UndefMethodLookup2.rb:3>
-#<NameError: undefined method 'm_kernel' for class 'Object'>
-#<NameError: undefined method 'm_object' for class 'Object'>
+#<NameError: undefined method 'm_kernel' for class '#<Class:#<Object:0x>>'>
+#<NameError: undefined method 'm_object' for class '#<Class:#<Object:0x>>'>
 ");
         }
 
@@ -217,12 +217,12 @@ p d.method(:f)
 d.undef_f
 puts '---'
 p D.instance_method(:f)
-p d.method(:f) rescue p $!
+p d.method(:f) rescue puts $!.inspect.sub(/0x\h+/, ""0x"")
 ", @"
 #<Method: D#f() UndefMethodLookup3.rb:3>
 ---
 #<UnboundMethod: D#f() UndefMethodLookup3.rb:3>
-#<NameError: undefined method 'f' for class 'D'>
+#<NameError: undefined method 'f' for class '#<Class:#<D:0x>>'>
 ");
         }
 
