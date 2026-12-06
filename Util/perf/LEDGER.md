@@ -2205,6 +2205,18 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/jitclasscall (2026-12-06, census counted and timed, not gated) - `v.class` and `self.class::C` in the method
+  JIT's typed body** (MethodCall class, the screen's first refusal in 82 methods; switch `IR_JIT_CLASS_CALL`).
+  - **What.** `v.class` as the identity calls are taken (JitRuntime.IdentityCallSite: the receiver's class resolves
+    `class` to Kernel#class under the method version), answering RubyContext.GetClassOf; a deopt otherwise, a refinement
+    refused. `self.class` (and a local's, an ivar's) may qualify a constant (perf/jitqualconst). JitCompiler.cs: two lines.
+  - **Census** (switch off -> on): compiles 3589 -> 3598, maybe 3697 -> 3710, never 21111 -> 21089; 25 up, none down.
+    Fewer than 82: most of them have other refusals behind the call of `class`.
+  - **Clock** (R2R, alternating runs): `self.class::C` 65 -> 52 ns; `v.class` alone and `o.class == self.class` unchanged.
+  - **Checks.** `Util/jit-const-matrix.rb` +5 rows: CRuby's output on, both switches off, -X:NoJIT -X:NoOSR, -X:NoJITCalls,
+    IR_LIGHT_FRAMES=0; jit, jit-calls, jit-objops, jit-isa, jit-caseeq, jit-defined CRuby's. IronRuby.Tests
+    JitCore_ClassCall1; 163 related tests pass.
+
 - **perf/jitqualconst (2026-12-06, census counted and timed, not gated) - `self::C`, `x::C` and `@m::C` in the method
   JIT's typed body** (ConstantVariable, the screen's refusal alone in 40 methods; switch `IR_JIT_QUALIFIED_CONSTANT`).
   - **What.** A typed body reads what the generic bodies cached: one ExpressionQualifiedConstantSiteCache per node and
