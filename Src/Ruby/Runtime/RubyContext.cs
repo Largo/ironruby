@@ -4543,10 +4543,17 @@ namespace IronRuby.Runtime {
         /// instead of a CLR stack walk. They have every Ruby frame that can be the innermost one with a scope - the frame of
         /// an eval - but not the library methods between them, which a location never names anyway.
         /// </param>
+        // IR_EVAL_LOCATION=0: the place of an eval is read from the frames the record walk makes, as before.
+        private static readonly bool _EvalLocationWalk = Environment.GetEnvironmentVariable("IR_EVAL_LOCATION") != "0";
+
         internal bool TryGetCurrentSourceLocation(bool fromFrameRecords, out string path, out int line) {
             path = null;
             line = 0;
             try {
+                if (fromFrameRecords && _EvalLocationWalk) {
+                    return RubyStackTraceBuilder.TryGetFirstRecordedLocation(this, 8, out path, out line);
+                }
+
                 // A few frames: those without a file are passed over, and a record walk of the whole stack costs what the
                 // stack is deep.
                 var backtrace = fromFrameRecords ? RubyExceptionData.GetRecordedFrames(this, 8) : RubyExceptionData.CreateBacktrace(this, 0);

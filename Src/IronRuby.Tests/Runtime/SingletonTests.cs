@@ -792,6 +792,47 @@ p (1..4).map { Thread.new { 200.times.count { K.new.extend(M).m == :m3 } } }.map
         }
 
         /// <summary>
+        /// The file and line an eval told no file name is named after: the innermost frame with a file, read from the frame
+        /// records without making the frames (RubyStackTraceBuilder.TryGetFirstRecordedLocation) - in a method, a block, nested
+        /// evals, instance_eval and class_eval, a binding, a given file and negative line, 30 frames deep, a backtrace.
+        /// </summary>
+        public void Eval_DefaultLocation1() {
+            TestOutput(@"
+def m = eval(""[__FILE__, __LINE__]"")
+p m.map { _1.to_s.sub(/\/.*\//, '') }
+p eval(""__FILE__"").sub(/\/.*\//, '')
+p eval(""eval('__FILE__')"").sub(/\/.*\//, '')
+p [1].map { eval(""__LINE__"") }
+p instance_eval(""__FILE__"").sub(/\/.*\//, '')
+class K; end
+p K.class_eval(""__FILE__"").sub(/\/.*\//, '')
+p eval(""__FILE__"", binding).sub(/\/.*\//, '')
+p eval(""__FILE__"", nil, ""given.rb"", -5), eval(""__LINE__"", nil, ""given.rb"", -5)
+def deep(n) = n == 0 ? eval(""__FILE__ + ':' + __LINE__.to_s"") : deep(n - 1)
+p deep(30).sub(/\/.*\//, '')
+p (begin; eval(""\n\nraise 'x'""); rescue => e; e.backtrace.first.sub(/\/.*\//, ''); end)
+p [:a].each_with_object([]) { |_, a| a << eval(""__FILE__"").sub(/\/.*\//, '') }
+p Struct.new(:a).new(1).instance_eval(""__FILE__"").sub(/\/.*\//, '')
+p [1, 2, 3].map { |i| eval(""#{i} + __LINE__"") }
+", @"
+[""(eval at Eval_DefaultLocation1.rb:2)"", ""1""]
+""(eval at Eval_DefaultLocation1.rb:4)""
+""(eval at (eval at Eval_DefaultLocation1.rb:5):1)""
+[1]
+""(eval at Eval_DefaultLocation1.rb:7)""
+""(eval at Eval_DefaultLocation1.rb:9)""
+""(eval at Eval_DefaultLocation1.rb:10)""
+""given.rb""
+-5
+""(eval at Eval_DefaultLocation1.rb:12):1""
+""(eval at Eval_DefaultLocation1.rb:14):3:in '<main>'""
+[""(eval at Eval_DefaultLocation1.rb:15)""]
+""(eval at Eval_DefaultLocation1.rb:16)""
+[2, 3, 4]
+");
+        }
+
+        /// <summary>
         /// One site over many objects whose methods define_singleton_method made of blocks: their dispatchers (LibraryDispatcher)
         /// go into the site's megamorphic table (LibraryDispatcher.IsKeyedByReceiverVersion); the objects called again, some of
         /// the methods redefined, and one with an optional parameter.

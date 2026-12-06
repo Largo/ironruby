@@ -2334,6 +2334,27 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     whose `new` passes a block (OptionParser::Switch, `(S,0&)`), more than five arguments (`(S,8)`) or a splat, and an
     exception subclass with a library initialize. `String.new` and `Hash.new` are the prelude's.
 
+- **Round twenty: an eval of a new text (gap 31) (2026-12-06, on claude/perf-singleton 228303ea)** - not gated. Measured
+  first: a short new text each time, 2,000 in a loop (time per eval, CRuby in brackets): `C.class_eval "def m#{i};
+  @m#{i}; end"` 117 us (7.9), `o.instance_eval "@a + #{i}"` 130 (4.7), `eval "#{i} + 1"` 105 (6.3); the same text
+  each time (`eval "1 + 1"`, shared code) 21 (6.1). The phase timer puts most of a new text in "run (everything
+  else)", so instructions instead (callgrind, 1,000 new texts after 3,000, gen0 large enough that no collection falls
+  in the window): about 275,000 an eval for all three. Inclusive, of `eval "#{i} + 1"`: RubyContext.ParseSourceCode
+  131K (PrismAstBridge.ParseText 48K, of it PrismParser.Parse 32K; TransformTree 69K), RubyScriptCode.CompileLambda
+  (light compile) 89K, RubyUtils.DefaultEvalFileName 23K (a RubyStackTraceBuilder of eight frames, 20K, for the
+  "(eval at f:l)" name), SourceUnitTree.GetEncodedName 11K (the frame name escaped from the file name), the run 9K.
+  - **perf/evalloc - the place of an eval is read from the frame records without making frames.** DefaultEvalFileName
+    made up to eight Ruby frames as strings ("file:line:in 'label'", with the label escaped and the path encoded) and
+    parsed the first that names a file back into a path and a line. RubyStackTraceBuilder.TryGetFirstRecordedLocation
+    walks the same records and stops at that frame's file and line (`IR_EVAL_LOCATION=0`). `eval "#{i} + 1"` 272,081
+    -> 254,922 instructions, `instance_eval` 275,855 -> 258,070 (-6.3%); 5,000 of them, median of 5 alternating
+    processes: 117.4 -> 112.5 us, 109.6 -> 94.8. Test `Eval_DefaultLocation1` (in a method, a block, nested evals,
+    instance_eval, class_eval, a binding, a given file, 30 frames deep, a backtrace). The harness gives
+    `(eval at g.rb:1)` for an eval with file "g.rb" and line -2 inside another, on master too, where `ir` gives CRuby's
+    `g.rb:-2`: left out of the test. Checks: gate-matrices on eval, eval-literals, eval-locals, eval-defined,
+    binding-lvar, caller, raise, thread-backtrace, full-message and set-backtrace in the six modes and the switch: 56
+    same, 14 baseline.
+
 - **Round nineteen of the singleton line (2026-12-06, on claude/perf-singleton e1b358dc)** - not gated. What a singleton
   class costs, measured with gen0 large enough that no collection falls in the window (callgrind, 5,000 after 3,000
   warm-up runs; steady to a few instructions between processes): `Object.new` 3,216, `Object.new.singleton_class`
