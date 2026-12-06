@@ -71,15 +71,15 @@ namespace IronRuby.Runtime.CApi {
                     return null;
                 }
                 string what = obj == null ? "nil" : obj is bool b ? (b ? "true" : "false") : ClassName(obj);
-                throw RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into {1}", what, typeName));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into {1}", what, typeName)));
             }
             object result = Call(obj, method);
             if (result == null && !raise) {
                 return null;
             }
             if (!HasType(result, type)) {
-                throw RubyExceptions.CreateTypeError(String.Format("can't convert {0} to {1} ({0}#{2} gives {3})",
-                    ClassName(obj), typeName, method, ClassName(result)));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("can't convert {0} to {1} ({0}#{2} gives {3})",
+                    ClassName(obj), typeName, method, ClassName(result))));
             }
             return result;
         }
@@ -196,7 +196,7 @@ namespace IronRuby.Runtime.CApi {
             object x = FromValue(lhs);
             var pair = Call(FromValue(rhs), "coerce", x) as RubyArray;
             if (pair == null || pair.Count != 2) {
-                throw RubyExceptions.CreateTypeError("coerce must return [x, y]");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("coerce must return [x, y]"));
             }
             y = pair[1];
             return pair[0];
@@ -454,11 +454,11 @@ namespace IronRuby.Runtime.CApi {
                 rb_error_arity(argc, 0, 3);
             }
             if (!RespondTo(first, "exception")) {
-                throw RubyExceptions.CreateTypeError("exception class/object expected");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("exception class/object expected"));
             }
             object exc = argc == 1 ? Call(first, "exception") : Call(first, "exception", FromValue(argv[1]));
             if (!(exc is Exception)) {
-                throw RubyExceptions.CreateTypeError("exception object expected");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("exception object expected"));
             }
             if (argc == 3) {
                 Call(exc, "set_backtrace", FromValue(argv[2]));
@@ -501,7 +501,7 @@ namespace IronRuby.Runtime.CApi {
         internal static VALUE rb_block_lambda() {
             var block = _frame?.Block;
             if (block == null) {
-                throw RubyExceptions.CreateArgumentError("tried to create Proc object without a block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("tried to create Proc object without a block"));
             }
             if (block.Kind == ProcKind.Lambda || _frame.Bfc != null && !_frame.Bfc.IsLiteralBlock) {
                 // a Proc passed with &: CRuby hands it back as it is, lambda or not
@@ -513,7 +513,7 @@ namespace IronRuby.Runtime.CApi {
         internal static VALUE rb_yield_splat(VALUE ary) {
             var array = FromValue(ary) as RubyArray;
             if (array == null) {
-                throw RubyExceptions.CreateArgumentError("not an array");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("not an array"));
             }
             return Yield(array.ToArray());
         }
@@ -639,10 +639,10 @@ namespace IronRuby.Runtime.CApi {
         internal static VALUE rb_gc_latest_gc_info(VALUE key) {
             object k = FromValue(key);
             if (!(k is RubySymbol) && !(k is IDictionary<object, object>)) {
-                throw RubyExceptions.CreateTypeError("non-hash or symbol given");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("non-hash or symbol given"));
             }
             if (k is RubySymbol sym && !((IDictionary<object, object>)Call(Constant("GC"), "latest_gc_info")).ContainsKey(sym)) {
-                throw RubyExceptions.CreateArgumentError("unknown key: " + sym);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown key: " + sym));
             }
             return ToValue(Call(Constant("GC"), "latest_gc_info", k));
         }
@@ -654,11 +654,11 @@ namespace IronRuby.Runtime.CApi {
             if (data != null && _context.IsKindOf(obj, data)) {
                 // a Data object takes its members positionally here, the missing ones nil, and is frozen after
                 if (_context.IsObjectFrozen(obj)) {
-                    throw RubyExceptions.CreateObjectFrozenError(_context, obj);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(_context, obj));
                 }
                 var members = (RubyArray)Call(_context.GetClassOf(obj), "members");
                 if (args.Length > members.Count) {
-                    throw RubyExceptions.CreateArgumentError("struct size differs");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("struct size differs"));
                 }
                 var keywords = new Hash(_context.EqualityComparer, members.Count);
                 for (int i = 0; i < members.Count; i++) {
@@ -711,7 +711,7 @@ namespace IronRuby.Runtime.CApi {
             }
             VALUE r = RangeComponentBegLen(b, e, excl, begp, lenp, len, err);
             if (r == Qnil && err != 0) {
-                throw RubyExceptions.CreateRangeError(String.Format("{0} out of range", ToMutableString(rb_inspect(range))));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("{0} out of range", ToMutableString(rb_inspect(range)))));
             }
             return r;
         }
@@ -786,7 +786,7 @@ namespace IronRuby.Runtime.CApi {
         internal static VALUE rb_arithmetic_sequence_beg_len_step(VALUE obj, System.Runtime.InteropServices.CLong* begp,
             System.Runtime.InteropServices.CLong* lenp, System.Runtime.InteropServices.CLong* stepp, long len, int err) {
             if (begp == null || lenp == null || stepp == null) {
-                throw RubyExceptions.CreateArgumentError("NULL pointer given");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("NULL pointer given"));
             }
             ArithmeticSequenceComponents aseq;
             if (rb_arithmetic_sequence_extract(obj, &aseq) == 0) {
@@ -829,7 +829,7 @@ namespace IronRuby.Runtime.CApi {
                 }
                 return result;
             }
-            throw RubyExceptions.CreateRangeError(String.Format("{0} out of range", ToMutableString(rb_inspect(obj))));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("{0} out of range", ToMutableString(rb_inspect(obj)))));
         }
 
         internal static VALUE rb_reg_new(byte* src, long len, int opts) {
@@ -993,7 +993,7 @@ namespace IronRuby.Runtime.CApi {
             if (len < 0) {
                 len += array.Count;
                 if (len < 0) {
-                    throw RubyExceptions.CreateIndexError(String.Format("index {0} too small for array; minimum: -{1}", len - array.Count, array.Count));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError(String.Format("index {0} too small for array; minimum: -{1}", len - array.Count, array.Count)));
                 }
             }
             while (array.Count > len) {
@@ -1226,8 +1226,8 @@ namespace IronRuby.Runtime.CApi {
                 }
             }
             if (missing.Count > 0) {
-                throw RubyExceptions.CreateArgumentError(String.Format("missing keyword{0}: {1}", missing.Count > 1 ? "s" : "",
-                    String.Join(", ", missing.ConvertAll(k => ":" + k))));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("missing keyword{0}: {1}", missing.Count > 1 ? "s" : "",
+                    String.Join(", ", missing.ConvertAll(k => ":" + k)))));
             }
             if (!rest && hash != null && hash.Count > (values != null ? 0 : found)) {
                 var known = new HashSet<object>();
@@ -1241,7 +1241,7 @@ namespace IronRuby.Runtime.CApi {
                     }
                 }
                 if (unknown.Count > 0) {
-                    throw RubyExceptions.CreateArgumentError(String.Format("unknown keyword{0}: {1}", unknown.Count > 1 ? "s" : "", String.Join(", ", unknown)));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("unknown keyword{0}: {1}", unknown.Count > 1 ? "s" : "", String.Join(", ", unknown))));
                 }
             }
             return found;

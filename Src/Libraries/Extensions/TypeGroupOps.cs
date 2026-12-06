@@ -34,7 +34,7 @@ namespace IronRuby.Builtins {
             TypeTracker tracker = self.GetTypeForArity(typeArgs.Length);
 
             if (tracker == null) {
-                throw RubyExceptions.CreateArgumentError("Invalid number of type arguments for '{0}'", self.Name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("Invalid number of type arguments for '{0}'", self.Name));
             }
 
             Type concreteType;
@@ -52,7 +52,7 @@ namespace IronRuby.Builtins {
         public static RubyModule/*!*/ Of(RubyContext/*!*/ context, TypeGroup/*!*/ self, int genericArity) {
             TypeTracker tracker = self.GetTypeForArity(genericArity);
             if (tracker == null) {
-                throw RubyExceptions.CreateArgumentError("Type group '{0}' does not contain a type of generic arity {1}", self.Name, genericArity);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("Type group '{0}' does not contain a type of generic arity {1}", self.Name, genericArity));
             }
 
             return context.GetModule(tracker.Type);
@@ -106,7 +106,7 @@ namespace IronRuby.Builtins {
         private static Type/*!*/ GetNonGenericType(TypeGroup/*!*/ self) {
             TypeTracker type = self.GetTypeForArity(0);
             if (type == null) {
-                throw RubyExceptions.CreateTypeError("type group doesn't include non-generic type");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("type group doesn't include non-generic type"));
             }
 
             return type.Type;
@@ -116,7 +116,7 @@ namespace IronRuby.Builtins {
         public static RubyClass/*!*/ GetNonGenericClass(RubyContext/*!*/ context, TypeGroup/*!*/ typeGroup) {
             Type type = GetNonGenericType(typeGroup);
             if (type.IsInterface) {
-                throw RubyExceptions.CreateTypeError("cannot instantiate an interface");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("cannot instantiate an interface"));
             }
             return context.GetClass(type);
         }

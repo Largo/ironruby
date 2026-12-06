@@ -62,7 +62,7 @@ namespace IronRuby.Builtins {
             //  200000 -  3FFFFFF  111110vv 10vvvvzz 10zzzzyy 10yyyyyy 10xxxxxx
             // 4000000 - 7FFFFFFF  1111110v 10vvvvuu 10uuuuzz 10zzzzyy 10yyyyxx 10xxxxxx
             if (codepoint < 0) {
-                throw RubyExceptions.CreateRangeError("pack(U): value out of range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("pack(U): value out of range"));
             }
             int count, mark;
             GetCodePointByteCount(codepoint, out count, out mark);
@@ -103,19 +103,19 @@ namespace IronRuby.Builtins {
                 count = 6;
                 mask = 0x01;
             } else {
-                throw RubyExceptions.CreateArgumentError("malformed UTF-8 character");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("malformed UTF-8 character"));
             }
 
             int codepoint = b & mask;
             for (int i = 1; i < count; i++) {
                 if (index >= length) {
-                    throw RubyExceptions.CreateArgumentError(
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
                         "malformed UTF-8 character (expected {0} bytes, given {1} bytes)", count, i
-                    );
+                    ));
                 }
                 b = data.GetByte(index++);
                 if ((b & 0xc0) != 0x80) {
-                    throw RubyExceptions.CreateArgumentError("malformed UTF-8 character");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("malformed UTF-8 character"));
                 }
 
                 codepoint = (codepoint << 6) | (b & 0x3f);
@@ -125,7 +125,7 @@ namespace IronRuby.Builtins {
             int mark;
             GetCodePointByteCount(codepoint, out requiredCount, out mark);
             if (requiredCount != count) {
-                throw RubyExceptions.CreateArgumentError("redundant UTF-8 sequence");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("redundant UTF-8 sequence"));
             }
             return codepoint;
         }
@@ -137,7 +137,7 @@ namespace IronRuby.Builtins {
         private static void WriteBer(Stream/*!*/ stream, IntegerValue value) {
             if (value.IsFixnum) {
                 if (value.Fixnum < 0) {
-                    throw RubyExceptions.CreateArgumentError("can't compress negative numbers");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can't compress negative numbers"));
                 }
                 int f = value.Fixnum;
                 bool write = false;
@@ -152,7 +152,7 @@ namespace IronRuby.Builtins {
             } else {
                 BigInteger bignum = value.Bignum;
                 if (bignum.Sign < 0) {
-                    throw RubyExceptions.CreateArgumentError("can't compress negative numbers");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can't compress negative numbers"));
                 }
 
                 // not very efficient but good enough:
@@ -369,7 +369,7 @@ namespace IronRuby.Builtins {
 
                 int value = Base64Value(c);
                 if (value < 0 || padding > 0) {
-                    throw RubyExceptions.CreateArgumentError("invalid base64");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid base64"));
                 }
 
                 buffer = (buffer << 6) | value;
@@ -384,34 +384,34 @@ namespace IronRuby.Builtins {
             }
 
             if (consumed % 4 != 0) {
-                throw RubyExceptions.CreateArgumentError("invalid base64");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid base64"));
             }
 
             switch (bits) {
                 case 0:
                     if (padding != 0) {
-                        throw RubyExceptions.CreateArgumentError("invalid base64");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid base64"));
                     }
                     break;
 
                 case 12:
                     // MRI's strict decoder also rejects a final character whose unused bits are set
                     if (padding != 2 || (buffer & 0xf) != 0) {
-                        throw RubyExceptions.CreateArgumentError("invalid base64");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid base64"));
                     }
                     result.Append((byte)((buffer >> 4) & 0xff));
                     break;
 
                 case 18:
                     if (padding != 1 || (buffer & 0x3) != 0) {
-                        throw RubyExceptions.CreateArgumentError("invalid base64");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid base64"));
                     }
                     result.Append((byte)((buffer >> 10) & 0xff));
                     result.Append((byte)((buffer >> 2) & 0xff));
                     break;
 
                 default:
-                    throw RubyExceptions.CreateArgumentError("invalid base64");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid base64"));
             }
 
             return result;
@@ -902,7 +902,16 @@ namespace IronRuby.Builtins {
 
         private static double ToPackFloat(ConversionStorage<double>/*!*/ floatConversion, object value) {
             if (value is MutableString) {
-                throw RubyExceptions.CreateTypeError("can't convert String into Float");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert String into Float"));
+            }
+            // MRI's rb_to_float: only a Numeric is asked for to_f; anything else is "can't convert ToF into Float" (nil, true
+            // and false by value)
+            if (!(value is int || value is long || value is double || value is BigInteger)) {
+                var context = floatConversion.Context;
+                if (!context.GetClassOf(value).IsSubclassOf(context.GetClass(typeof(Numeric)))) {
+                    string name = (value == null || value is bool) ? context.Inspect(value).ToString() : context.GetClassOf(value).GetNonSingletonClass().Name;
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} into Float", name));
+                }
             }
             double result = Protocols.CastToFloat(floatConversion, value);
             // the CLR's NaN has its sign bit set; MRI packs the positive quiet NaN
@@ -915,7 +924,7 @@ namespace IronRuby.Builtins {
             for (int j = 0; j < count; j++) {
                 object value = GetPackArg(self, i + j);
                 if (value == null) {
-                    throw RubyExceptions.CreateTypeError("no implicit conversion of nil into Integer");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of nil into Integer"));
                 }
 
                 // a Fixnum, by far the most common, without the conversion site
@@ -1031,7 +1040,7 @@ namespace IronRuby.Builtins {
 
             private static void RequireModifiable(char directive, char modifier) {
                 if (ModifiableTypes.IndexOf(directive) < 0) {
-                    throw RubyExceptions.CreateArgumentError("'{0}' allowed only after types {1}", modifier, ModifiableTypes);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("'{0}' allowed only after types {1}", modifier, ModifiableTypes));
                 }
             }
 
@@ -1147,7 +1156,7 @@ namespace IronRuby.Builtins {
                 for (int i = 0; i < format.Length; i++) {
                     char c = format[i];
                     if (c == '%') {
-                        throw RubyExceptions.CreateArgumentError("% is not supported");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("% is not supported"));
                     }
 
                     if (c == '#') {
@@ -1178,7 +1187,7 @@ namespace IronRuby.Builtins {
                         if (modifier == '<' || modifier == '>') {
                             RequireModifiable(c, modifier);
                             if (order != Endianness.Native) {
-                                throw RubyExceptions.CreateRangeError("Can't use both '<' and '>'");
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("Can't use both '<' and '>'"));
                             }
                             order = modifier == '<' ? Endianness.Little : Endianness.Big;
                         } else if (modifier == '!' || modifier == '_') {
@@ -1211,18 +1220,21 @@ namespace IronRuby.Builtins {
                         // an error, and one that fits a long but not an int cannot be satisfied anyway.
                         long longCount;
                         if (!Int64.TryParse(format.Substring(pos1, (i - pos1)), NumberStyles.None, CultureInfo.InvariantCulture, out longCount)) {
-                            throw RubyExceptions.CreateRangeError("pack length too big");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("pack length too big"));
                         }
                         count = (int)Math.Min(longCount, Int32.MaxValue);
                         i--;
                     } else if (c2 == '*') {
                         count = null;
                     } else {
+                        bool last = i >= format.Length;
                         i--;
-                        if (c == '@' && !packing) {
+                        if (c == '@' && !packing && !last) {
                             // "@" with no count is the one place the two directions part company:
                             // pack seeks to 1, like every other directive's default count, while
-                            // unpack seeks to the start.
+                            // unpack seeks to the start - unless the "@" ends the format, where MRI's
+                            // unpack takes the count as 1 too (p >= pend: len = 1), so "".unpack("@")
+                            // is "@ outside of string" while "".unpack("@C") is [nil].
                             count = 0;
                         }
                     }
@@ -1240,6 +1252,19 @@ namespace IronRuby.Builtins {
         /// comes before it has been done, as it was when the format was read as the work went along (MRI
         /// reads it so too: ["x"].pack("Cy") is a TypeError for the "x", not the unknown 'y').
         /// </summary>
+        // Whether the format goes on past its last directive with whitespace or a comment, which
+        // no directive contains.
+        private static bool EndsOutsideDirective(string/*!*/ format) {
+            if (format.Length == 0) {
+                return false;
+            }
+            if (Char.IsWhiteSpace(format[format.Length - 1])) {
+                return true;
+            }
+            int comment = format.LastIndexOf('#');
+            return comment >= 0 && format.IndexOf('\n', comment) < 0;
+        }
+
         private sealed class ParsedFormat {
             internal readonly FormatDirective[]/*!*/ Directives;
             private readonly bool _invalid;
@@ -1290,7 +1315,7 @@ namespace IronRuby.Builtins {
                     // MRI's pack_pack checks, before each directive, that a conversion (#to_int,
                     // #to_str) has not resized the format it is reading.
                     if (format.GetByteCount() != formatLength) {
-                        throw RubyExceptions.CreateRuntimeError("format string modified");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("format string modified"));
                     }
                     int count = directive.Count ?? self.Count - i;
 
@@ -1418,7 +1443,7 @@ namespace IronRuby.Builtins {
 
                         case 'm': // Base64
                             if (GetPackArg(self, i) == null) {
-                                throw RubyExceptions.CreateImplicitConversionError("nil", "String");
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "String"));
                             }
                             WriteBase64(stream, ToMutableString(stringCast, GetPackArg(self, i)),
                                 // count 0 means a single unbroken line; 1 and 2 fall back to the default 45
@@ -1440,7 +1465,7 @@ namespace IronRuby.Builtins {
 
                         case 'u': // UU-encoded
                             if (GetPackArg(self, i) == null) {
-                                throw RubyExceptions.CreateImplicitConversionError("nil", "String");
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "String"));
                             }
                             RubyEncoder.EncodeUU(ToMutableString(stringCast, GetPackArg(self, i)).ToByteArray(), 
                                 (directive.Count.HasValue && directive.Count.Value > 2) ? directive.Count.Value : 45, 
@@ -1466,10 +1491,10 @@ namespace IronRuby.Builtins {
                                 } else {
                                     // MRI converts to long first, so a value that does not even fit
                                     // there is reported as a conversion failure, not a bad code point.
-                                    throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+                                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
                                 }
                                 if (scalar < 0 || scalar > 0x7fffffff) {
-                                    throw RubyExceptions.CreateRangeError("pack(U): value out of range");
+                                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("pack(U): value out of range"));
                                 }
                                 RubyEncoder.WriteUtf8CodePoint(stream, (int)scalar);
                             }
@@ -1479,7 +1504,7 @@ namespace IronRuby.Builtins {
                             count = 0;
                             int len3 = directive.Count.HasValue ? directive.Count.Value : 0;
                             if (len3 > stream.Position) {
-                                throw RubyExceptions.CreateArgumentError("X outside of string");
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("X outside of string"));
                             }
                             stream.String.Write((int)stream.Position - len3, 0, len3);
                             stream.Position -= len3;
@@ -1505,8 +1530,8 @@ namespace IronRuby.Builtins {
                                 if (target != null && directive.Directive == 'P') {
                                     int needed = directive.Count ?? 1;
                                     if (target.GetByteCount() < needed) {
-                                        throw RubyExceptions.CreateArgumentError(
-                                            "too short buffer for P({0} for {1})", target.GetByteCount(), needed);
+                                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
+                                            "too short buffer for P({0} for {1})", target.GetByteCount(), needed));
                                     }
                                 }
                                 if (target != null) {
@@ -1536,9 +1561,11 @@ namespace IronRuby.Builtins {
                     i += count;
                 }
                 // The directive MRI cannot read is reached through the same check as the others,
-                // so a format a conversion has resized fails on that first.
-                if (parsed.IsInvalid && format.GetByteCount() != formatLength) {
-                    throw RubyExceptions.CreateRuntimeError("format string modified");
+                // so a format a conversion has resized fails on that first. So does whitespace or a
+                // comment after the last directive: pack_pack checks on every byte of the format
+                // it steps over, not only before a directive.
+                if ((parsed.IsInvalid || EndsOutsideDirective(formatString)) && format.GetByteCount() != formatLength) {
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("format string modified"));
                 }
                 parsed.ThrowIfInvalid(formatString, true);
                 stream.SetLength(stream.Position);
@@ -1599,7 +1626,7 @@ namespace IronRuby.Builtins {
                 }
             }
             if (target == null) {
-                throw RubyExceptions.CreateArgumentError("no associated pointer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no associated pointer"));
             }
 
             if (directive.Directive == 'p') {
@@ -1619,7 +1646,7 @@ namespace IronRuby.Builtins {
 
         private static object GetPackArg(RubyArray/*!*/ array, int index) {
             if (index >= array.Count) {
-                throw RubyExceptions.CreateArgumentError("too few arguments");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("too few arguments"));
             }
             return array[index];                    
         }
@@ -1719,7 +1746,7 @@ namespace IronRuby.Builtins {
                     case '@':
                         if (directive.Count.HasValue) {
                             if (directive.Count.Value > length) {
-                                throw RubyExceptions.CreateArgumentError("@ outside of string");
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("@ outside of string"));
                             }
                             position = directive.Count.Value > 0 ? directive.Count.Value : 0;
                         } else {
@@ -1931,7 +1958,7 @@ namespace IronRuby.Builtins {
                     case 'X':
                         int len3 = directive.Count.HasValue ? directive.Count.Value : (int)(length - position);
                         if (len3 > position) {
-                            throw RubyExceptions.CreateArgumentError("X outside of string");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("X outside of string"));
                         }
                         position -= len3;
                         break;
@@ -1939,7 +1966,7 @@ namespace IronRuby.Builtins {
                     case 'x':
                         int newPos = directive.Count.HasValue ? (int)position + directive.Count.Value : (int)length;
                         if (newPos > length) {
-                            throw RubyExceptions.CreateArgumentError("x outside of string");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("x outside of string"));
                         }
                         position = newPos;
                         break;

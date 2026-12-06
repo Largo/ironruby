@@ -33,8 +33,9 @@
 module Instructions
   SYS_PERF_EVENT_OPEN = { 'x86_64' => 298, 'aarch64' => 241, 'arm64' => 241 }[RUBY_PLATFORM[/\A[^-]+/]]
 
-  # The counter of the thread that calls this, running from now on.
-  def self.open
+  # The counter of the thread that calls this, running from now on: instructions, or another event of
+  # the perf_event_attr type and config given (Util/perf/awfy-instr.rb counts near calls, raw 0x02c4).
+  def self.open(type = 0, config = 1)
     return nil unless SYS_PERF_EVENT_OPEN && RUBY_PLATFORM.include?('linux')
     require 'fiddle'
     libc = Fiddle::Handle::DEFAULT
@@ -47,7 +48,7 @@ module Instructions
     # whatever else is counting (another perf, a profiler) and then holds the instructions of
     # part of a section with nothing to say so. A pinned event that cannot have its counter
     # stops instead, and every read of it from then on is an end of file: .read is nil.
-    attr = [0, 64, 1, 0, 0, 0, 0x64, 0, 0, 0].pack('LLQQQQQLLQ')
+    attr = [type, 64, config, 0, 0, 0, 0x64, 0, 0, 0].pack('LLQQQQQLLQ')
     # pid 0 and cpu -1: this thread, on whichever CPU it runs
     @fd = syscall.call(SYS_PERF_EVENT_OPEN, attr, 0, -1, -1, 0)
     return nil if @fd < 0

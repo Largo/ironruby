@@ -167,7 +167,7 @@ namespace IronRuby.StandardLibrary.Date {
             }
             Frac f;
             if (!TryToFrac(toR, num, den, value, out f)) {
-                throw RubyExceptions.CreateTypeError(String.Format("invalid {0} (not numeric)", field));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("invalid {0} (not numeric)", field)));
             }
             // MRI's *_trunc uses floor division, so the fraction is always in [0,1).
             BigInteger whole = f.Floor;
@@ -275,7 +275,7 @@ namespace IronRuby.StandardLibrary.Date {
             if (second == null) {
                 sec = Frac.Zero;
             } else if (!TryToFrac(toR, num, den, second, out sec)) {
-                throw RubyExceptions.CreateTypeError("expected numeric");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("expected numeric"));
             }
             long j = jd == null ? 0 : ToLong(jd);
             BigInteger sWhole = sec.Floor;
@@ -305,7 +305,7 @@ namespace IronRuby.StandardLibrary.Date {
             if (second == null) {
                 sec = Frac.Zero;
             } else if (!TryToFrac(toR, num, den, second, out sec)) {
-                throw RubyExceptions.CreateTypeError("expected numeric");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("expected numeric"));
             }
             BigInteger sWhole = sec.Floor;
             var result = Allocate(self);
@@ -335,7 +335,7 @@ namespace IronRuby.StandardLibrary.Date {
             if (second == null) {
                 sec = Frac.Zero;
             } else if (!TryToFrac(toR, num, den, second, out sec)) {
-                throw RubyExceptions.CreateTypeError("expected numeric");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("expected numeric"));
             }
             BigInteger sWhole = sec.Floor;
             var result = Allocate(self);

@@ -57,6 +57,17 @@ namespace IronRuby.Builtins {
             // and the way the call was made (implicit receiver or not) is what #private_call? reports
             bool variableCall = RubyOps.MethodMissingVariableCall && args.Length == 0;
             RubyOps.MethodMissingVariableCall = false;
+            // a private or protected method the call found (MRI's raise_method_missing: MISSING_PRIVATE first)
+            var visibility = RubyOps.MethodMissingVisibility;
+            RubyOps.MethodMissingVisibility = RubyMethodVisibility.None;
+            if (visibility == RubyMethodVisibility.Private || visibility == RubyMethodVisibility.Protected) {
+                var visibilityError = NoMethodErrorOps.SetArguments((visibility == RubyMethodVisibility.Private) ?
+                    RubyExceptions.CreatePrivateMethodCalled(context, self, name.ToString()) :
+                    RubyExceptions.CreateProtectedMethodCalled(context, self, name.ToString()), args);
+                RubyExceptionData.GetInstance(visibilityError).PrivateCall = RubyOps.MethodMissingPrivateCall;
+                RubyOps.MethodMissingPrivateCall = false;
+                throw RubyExceptionData.MarkUnkept(visibilityError);
+            }
             if (variableCall) {
                 // a bare name: MRI's NameError, as the call would have raised without a method_missing
                 RubyOps.MethodMissingPrivateCall = false;
@@ -74,14 +85,14 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("method_missing", RubyMethodAttributes.PrivateInstance)]
         public static object MethodMissing(object/*!*/ self) {
-            throw RubyExceptions.CreateArgumentError("no method name given");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no method name given"));
         }
 
         // rb_method_missing checks the name before anything else
         [RubyMethod("method_missing", RubyMethodAttributes.PrivateInstance)]
         public static object MethodMissing(RubyContext/*!*/ context, object/*!*/ self, object name, params object[]/*!*/ args) {
-            throw RubyExceptions.CreateArgumentError("method name must be a Symbol but {0} is given",
-                context.GetClassOf(name).GetNonNullName(context));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("method name must be a Symbol but {0} is given",
+                context.GetClassOf(name).GetNonNullName(context)));
         }
 
         #endregion
@@ -89,12 +100,14 @@ namespace IronRuby.Builtins {
         #region __send__
 
         [RubyMethod("__send__")]
+        [RubyStackTraceHidden]
         public static object SendMessage(RubyScope/*!*/ scope, object self) {
             return KernelOps.SendMessage(scope, self);
         }
 
         // ARGS: 0
         [RubyMethod("__send__")]
+        [RubyStackTraceHidden]
         [ReceivesKeywords]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName) {
@@ -103,6 +116,7 @@ namespace IronRuby.Builtins {
 
         // ARGS: 0&
         [RubyMethod("__send__")]
+        [RubyStackTraceHidden]
         [ReceivesKeywords]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName) {
@@ -111,6 +125,7 @@ namespace IronRuby.Builtins {
 
         // ARGS: 1
         [RubyMethod("__send__")]
+        [RubyStackTraceHidden]
         [ReceivesKeywords]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
@@ -120,6 +135,7 @@ namespace IronRuby.Builtins {
 
         // ARGS: 1&
         [RubyMethod("__send__")]
+        [RubyStackTraceHidden]
         [ReceivesKeywords]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
@@ -129,6 +145,7 @@ namespace IronRuby.Builtins {
 
         // ARGS: 2
         [RubyMethod("__send__")]
+        [RubyStackTraceHidden]
         [ReceivesKeywords]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
@@ -138,6 +155,7 @@ namespace IronRuby.Builtins {
 
         // ARGS: 2&
         [RubyMethod("__send__")]
+        [RubyStackTraceHidden]
         [ReceivesKeywords]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
@@ -147,6 +165,7 @@ namespace IronRuby.Builtins {
 
         // ARGS: 3
         [RubyMethod("__send__")]
+        [RubyStackTraceHidden]
         [ReceivesKeywords]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
@@ -156,6 +175,7 @@ namespace IronRuby.Builtins {
 
         // ARGS: 3&
         [RubyMethod("__send__")]
+        [RubyStackTraceHidden]
         [ReceivesKeywords]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
@@ -165,6 +185,7 @@ namespace IronRuby.Builtins {
 
         // ARGS: N
         [RubyMethod("__send__")]
+        [RubyStackTraceHidden]
         [ReceivesKeywords]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, RubyArray, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
@@ -174,6 +195,7 @@ namespace IronRuby.Builtins {
 
         // ARGS: N&
         [RubyMethod("__send__")]
+        [RubyStackTraceHidden]
         [ReceivesKeywords]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, RubyArray, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
@@ -260,16 +282,16 @@ namespace IronRuby.Builtins {
 
             if (block != null) {
                 if (args.Length != 0) {
-                    throw RubyExceptions.CreateArgumentError(
-                        "wrong number of arguments (given {0}, expected 0)", args.Length);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
+                        "wrong number of arguments (given {0}, expected 0)", args.Length));
                 }
                 // The receiver is passed to the block: `obj.instance_eval { |o| o }` is obj.
                 return RubyUtils.EvaluateInSingleton(self, block, new object[] { self });
             }
 
             if (args.Length < 1 || args.Length > 3) {
-                throw RubyExceptions.CreateArgumentError(
-                    "wrong number of arguments (given {0}, expected 1..3)", args.Length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
+                    "wrong number of arguments (given {0}, expected 1..3)", args.Length));
             }
 
             MutableString code = Protocols.CastToString(toStr, args[0]);
@@ -293,7 +315,7 @@ namespace IronRuby.Builtins {
         public static object InstanceExec(BlockParam block, object self, params object[] args) {
             args = args ?? new object[] { null };
             if (block == null) {
-                throw RubyExceptions.CreateLocalJumpError("no block given");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLocalJumpError("no block given"));
             }
             return RubyUtils.EvaluateInSingleton(self, block, args);
         }

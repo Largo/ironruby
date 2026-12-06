@@ -344,5 +344,49 @@ super
 
 ");
         }
+
+        /// <summary>
+        /// Parentheses that held more than one statement, all but one of them empty included, are an "expression" to
+        /// defined?; empty ones are "nil" (CRuby's TestDefined#test_defined_paren_void_stmts).
+        /// </summary>
+        public void DefinedOperator_Parens1() {
+            TestOutput(@"
+p defined? (;x)
+p defined? (x;)
+p defined?((;))
+p defined?((x))
+p defined?((;;String))
+p defined?((a = 1; a))
+p a
+", @"
+""expression""
+""expression""
+""nil""
+nil
+""expression""
+""expression""
+nil
+");
+        }
+
+        /// <summary>
+        /// defined?(super) outside any method - at the top level, in a class body, in a block or eval there - is nil, not
+        /// the NoMethodError a super call raises there (CRuby's TestDefined#test_super_toplevel).
+        /// </summary>
+        public void DefinedOperator_SuperOutsideMethod1() {
+            TestOutput(@"
+p defined?(super)
+p eval(""defined?(super)"")
+class Foo; p defined?(super); end
+p [1].map { defined?(super) }
+p Object.new.instance_eval { defined?(super) }
+", @"
+nil
+nil
+nil
+[nil]
+nil
+");
+        }
     }
 }

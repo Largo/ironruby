@@ -86,7 +86,7 @@ namespace IronRuby.Builtins {
         public static Range/*!*/ InitializeCopy(RubyContext/*!*/ context, Range/*!*/ self, object other) {
             var range = other as Range;
             if (range == null) {
-                throw RubyExceptions.CreateTypeError("initialize_copy should take same class object");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("initialize_copy should take same class object"));
             }
             self.InitializeCopy(context, range);
             return self;
@@ -111,7 +111,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("first")]
         public static object First([NotNull]Range/*!*/ self) {
             if (self.Begin == null) {
-                throw RubyExceptions.CreateRangeError("cannot get the first element of beginless range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("cannot get the first element of beginless range"));
             }
             return self.Begin;
         }
@@ -137,7 +137,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("last")]
         public static object Last([NotNull]Range/*!*/ self) {
             if (self.End == null) {
-                throw RubyExceptions.CreateRangeError("cannot get the last element of endless range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("cannot get the last element of endless range"));
             }
             return self.End;
         }
@@ -212,9 +212,9 @@ namespace IronRuby.Builtins {
                     return (count.Sign <= 0) ? ScriptingRuntimeHelpers.Int32ToObject(0) : Protocols.Normalize(count);
                 }
             } else if (begin == null) {
-                throw RubyExceptions.CreateTypeError("can't iterate from NilClass");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't iterate from NilClass"));
             } else if (begin is double) {
-                throw RubyExceptions.CreateTypeError("can't iterate from Float");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't iterate from Float"));
             }
             var site = slow.GetCallSite("__size__", 0);
             return site.Target(site, self);
@@ -282,7 +282,7 @@ namespace IronRuby.Builtins {
         // MRI counts the arguments of #first, #last, #min and #max against a single count: "expected 1".
         [RubyMethod("first"), RubyMethod("last"), RubyMethod("min"), RubyMethod("max")]
         public static object CountArity([NotNull]Range/*!*/ self, object count, object extra, params object[]/*!*/ more) {
-            throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1)", 2 + more.Length);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1)", 2 + more.Length));
         }
 
         /// <summary>
@@ -598,8 +598,8 @@ namespace IronRuby.Builtins {
         public static bool Overlap(ComparisonStorage/*!*/ comparisonStorage, [NotNull]Range/*!*/ self, object other) {
             var otherRange = other as Range;
             if (otherRange == null) {
-                throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected Range)",
-                    comparisonStorage.Context.GetClassDisplayName(other));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected Range)",
+                    comparisonStorage.Context.GetClassDisplayName(other)));
             }
             return Overlap(comparisonStorage, self, otherRange);
         }
@@ -735,8 +735,8 @@ namespace IronRuby.Builtins {
         [RubyMethod("bsearch")]
         public static object BinarySearch(ConversionStorage<int>/*!*/ fixnumCast, [NotNull]BlockParam/*!*/ block, Range/*!*/ self) {
             if (!(self.Begin is int || self.Begin == null) || !(self.End is int || self.End == null)) {
-                throw RubyExceptions.CreateTypeError("can't do binary search for {0}",
-                    block.RubyContext.GetClassName(self.Begin ?? self.End));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't do binary search for {0}",
+                    block.RubyContext.GetClassName(self.Begin ?? self.End)));
             }
 
             // long rather than int throughout: an endless range's upper bound starts at
@@ -839,8 +839,8 @@ namespace IronRuby.Builtins {
             } else if (result == null) {
                 searchLower = false;
             } else {
-                throw RubyExceptions.CreateTypeError("wrong argument type {0} (must be numeric, true, false or nil)",
-                    block.RubyContext.GetClassName(result));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (must be numeric, true, false or nil)",
+                    block.RubyContext.GetClassName(result)));
             }
             return true;
         }
@@ -850,9 +850,22 @@ namespace IronRuby.Builtins {
         /// You can only iterate if the start object of the range supports the succ method
         /// (which means that you can�t iterate over ranges of Float objects). 
         /// </summary>
+        // Range#each yields from the helper each kind of range has (EachFixnum, StepEndless...), which it calls last. Optimized
+        // code - the ReadyToRun image, a tiered-up method - made that call a tail call, and the frame named Range#each went with it
+        // (the helper's own is no library method's): `(1..2).each { [1].each { raise } }` had no Range#each in its backtrace on the
+        // R2R host. The body is EachRange, and the GC.KeepAlive after its call, which generates no code, keeps the call from being
+        // the last thing this frame does. Not inlined, which would leave no frame either: the rule that calls it would have the
+        // body (as for Enumerable#all?).
         [RubyMethod("each")]
         [BlockNotKept]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static object Each(EachStorage/*!*/ storage, [NotNull]BlockParam/*!*/ block, Range/*!*/ self) {
+            object result = EachRange(storage, block, self);
+            GC.KeepAlive(block);
+            return result;
+        }
+
+        private static object EachRange(EachStorage/*!*/ storage, BlockParam/*!*/ block, Range/*!*/ self) {
             MutableString str;
             if (self.End == null) {
                 return StepEndless(storage, block, self, self.Begin, 1);
@@ -1217,10 +1230,10 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static void CheckStep(int step) {
             if (step == 0) {
-                throw RubyExceptions.CreateArgumentError("step can't be 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("step can't be 0"));
             }
             if (step < 0) {
-                throw RubyExceptions.CreateArgumentError("step can't be negative");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("step can't be negative"));
             }
         }
 
@@ -1230,12 +1243,12 @@ namespace IronRuby.Builtins {
         private static void CheckStep(EachStorage/*!*/ storage, object step) {
             var equals = storage.EqualsSite;
             if (Protocols.IsTrue(equals.Target(equals, step, 0))) {
-                throw RubyExceptions.CreateArgumentError("step can't be 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("step can't be 0"));
             }
 
             var lessThan = storage.LessThanSite;
             if (RubyOps.IsTrue(lessThan.Target(lessThan, step, 0))) {
-                throw RubyExceptions.CreateArgumentError("step can't be negative");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("step can't be negative"));
             }
         }
 
@@ -1244,7 +1257,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static void CheckBegin(EachStorage/*!*/ storage, object begin) {
             if (!Protocols.RespondTo(storage.RespondToSite, storage.Context, begin, "succ")) {
-                throw RubyExceptions.CreateTypeError("can't iterate from {0}", storage.Context.GetClassDisplayName(begin));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't iterate from {0}", storage.Context.GetClassDisplayName(begin)));
             }
         }
 

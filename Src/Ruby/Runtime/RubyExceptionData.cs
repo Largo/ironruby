@@ -80,6 +80,30 @@ namespace IronRuby.Runtime {
         /// have kept (<see cref="RaisedUnkept"/>): its catch-site walk may then wait for it to be exposed, as that of an
         /// exception Kernel#raise made does. Only for a throw site that keeps no reference to the exception.
         /// </summary>
+        /// <summary>IR_UNKEPT_LIB=0: a rule's error and the throw sites marked in perf/unkept are walked for at once, as before.</summary>
+        public static readonly bool UnkeptLibraryErrors = Environment.GetEnvironmentVariable("IR_UNKEPT_LIB") != "0";
+
+        /// <summary>MarkUnkept for a throw site of a library method, under <see cref="UnkeptLibraryErrors"/>.</summary>
+        public static Exception/*!*/ Unkept(Exception/*!*/ exception) {
+            return UnkeptLibraryErrors ? MarkUnkept(exception) : exception;
+        }
+
+        /// <summary>
+        /// Code that keeps an exception to hand it to Ruby again later - a thread's, re-raised by every Thread#join and #value, one a
+        /// callback threw for a library to throw after, one the C API holds - calls this as it keeps it: whatever made it, it is no
+        /// longer one nothing can have kept (<see cref="RaisedUnkept"/>), so a rescue of it later takes its catch-site walk at once.
+        /// </summary>
+        public static Exception MarkKept(Exception exception) {
+            var data = (exception != null) ? TryGetInstance(exception) : null;
+            if (data != null) {
+                if (data._pendingCatchSite != null) {
+                    data.ResolveCatchSite();
+                }
+                data.RaisedUnkept = false;
+            }
+            return exception;
+        }
+
         public static Exception/*!*/ MarkUnkept(Exception/*!*/ exception) {
             GetInstance(exception).RaisedUnkept = true;
             return exception;
@@ -516,6 +540,16 @@ namespace IronRuby.Runtime {
             }
         }
 
+        /// <summary>
+        /// <see cref="ResolveCatchSite(Exception)"/> for a library that keeps an exception it threw as one nothing had kept
+        /// (<see cref="MarkUnkept"/>) and hands it to Ruby code later: an Enumerator's external iteration keeps the StopIteration
+        /// of its end, to be the cause of the ones it raises after it. The walk is taken from where this is called, which has the
+        /// catching frame's callers below it for as long as that frame lives.
+        /// </summary>
+        public static void ExposeCatchSite(Exception exception) {
+            ResolveCatchSite(exception);
+        }
+
         internal static bool IsCatchSitePending(Exception/*!*/ exception) {
             var data = TryGetInstance(exception);
             return data != null && data._pendingCatchSite != null;
@@ -768,7 +802,18 @@ namespace IronRuby.Runtime {
                         // "Attempted to divide by zero."; MRI says "divided by 0".
                         clrMessage = "divided by 0";
                     }
-                    _message = MutableString.Create(clrMessage, RubyEncoding.UTF8);
+                    if (_exception is UndefinedConversionError || _exception is InvalidByteSequenceError ||
+                        _exception is ConverterNotFoundError) {
+                        // MRI builds the transcoders' messages with rb_sprintf into binary strings
+                        // ("\"\xFF\" on UTF-8", "code converter not found (x to y)").
+                        _message = MutableString.CreateBinary(System.Text.Encoding.UTF8.GetBytes(clrMessage));
+                    } else if (_exception is MemberAccessException && clrMessage.IsAscii()) {
+                        // NameError and NoMethodError: MRI's name_err_mesg_to_str builds "undefined method 'foo' for
+                        // nil", "uninitialized constant X"... in US-ASCII, and in UTF-8 only for a name that is not ASCII
+                        _message = MutableString.Create(clrMessage, RubyEncoding.Ascii);
+                    } else {
+                        _message = MutableString.Create(clrMessage, RubyEncoding.UTF8);
+                    }
                 }
                 return _message;
             }
@@ -949,7 +994,54 @@ namespace IronRuby.Runtime {
             return exception;
         }
 
+        // IR_DEFER_ERRNO=0: an exception HandleException makes again always takes its whole trace there, as before perf/errnodefer.
+        private static readonly bool DeferHandledTrace = Environment.GetEnvironmentVariable("IR_DEFER_ERRNO") != "0";
+
+        // A method of IronRuby's own: built in, or the core prelude's (ruby4.rb), which keeps no exception it makes.
+        private static bool IsOwnMethod(RubyMemberInfo method) {
+            if (IsBuiltin(method)) {
+                return true;
+            }
+            var rubyMethod = method as RubyMethodInfo;
+            var file = (rubyMethod != null && rubyMethod.Document != null) ? rubyMethod.Document.FileName : null;
+            return file != null && file.Replace('\\', '/').EndsWith("/ironruby/ruby4.rb", StringComparison.Ordinal);
+        }
+
+        // HandleException's #new of the class and the #initialize it runs are IronRuby's own (SystemCallError.new is the prelude's):
+        // what they make is handed to nothing else, as an exception Kernel#raise makes from a class whose methods are built in.
+        // Not only the two methods the calls resolve to: the prelude's SystemCallError.new and #initialize go on with `super', so
+        // every #new the class's singleton ancestors define and every #initialize its ancestors define has to be IronRuby's own
+        // too - a program's StandardError#initialize that keeps self would otherwise keep an exception whose catch-site walk waits.
+        private static bool MakesUnkeptHandledException(RubyClass/*!*/ exceptionClass) {
+            using (exceptionClass.Context.ClassHierarchyLocker()) {
+                return AllDefinitionsOwn(exceptionClass.ImmediateClass, "new") && AllDefinitionsOwn(exceptionClass, "initialize");
+            }
+        }
+
+        private static bool AllDefinitionsOwn(RubyModule/*!*/ module, string/*!*/ name) {
+            bool own = true;
+            module.ForEachAncestor(true, m => {
+                RubyMemberInfo method;
+                if (m.TryGetDefinedMethod(name, out method) && !method.IsHidden && !IsOwnMethod(method)) {
+                    own = false;
+                    return true;
+                }
+                return false;
+            });
+            return own;
+        }
+
         internal static Exception/*!*/ HandleException(RubyScope/*!*/ scope, Exception/*!*/ exception) {
+            return HandleException(scope, exception, false, -1);
+        }
+
+        /// <param name="deferTrace">
+        /// The caller is a rescue that may wait for the catch-site walk (RubyOps.CanRescueCore: the exception is one nothing can have
+        /// kept, and no ensure clause took part of its trace): if the exception made again here is made by IronRuby's own methods
+        /// too, the walk waits as TryDeferCatchSite lets it for an exception that is not made again - the compiled frames' lines
+        /// are taken now, before #new runs Ruby code, and the new exception gets the pending catch site with the trace (perf/errnodefer).
+        /// </param>
+        internal static Exception/*!*/ HandleException(RubyScope/*!*/ scope, Exception/*!*/ exception, bool deferTrace, int frameDepth) {
             var context = scope.RubyContext;
             // already handled:
             var instanceData = GetInstance(exception);
@@ -968,21 +1060,31 @@ namespace IronRuby.Runtime {
             // a redefined #new reads the message (DescribeForContext)
             instanceData.DescribeForContext(context);
             object message = instanceData.Message;
+            object function = null;
             // Errno classes extend CLR exceptions of several roots (ExternalException,
             // IOException, ...), so SystemCallError membership is decided on the Ruby side.
             if (exceptionClass.IsSubclassOf(context.GetClass(typeof(System.Runtime.InteropServices.ExternalException)))) {
-                message = StripSystemCallErrorPrefix(exceptionClass, message);
+                message = StripSystemCallErrorPrefix(exceptionClass, message, out function);
             }
 
             // The new exception is never thrown and has no trace of its own: it gets the one the thrown exception has come by
             // so far (an Errno raised by a library method had none at all when rescued). Taken before "new" runs Ruby code,
             // which would reuse the PrecompiledFrames slots of the compiled frames the exception left (and their lines).
-            bool captured = instanceData.CaptureTrace(scope, instanceData.TakePassedEnsureCapture());
+            var passedEnsure = instanceData.TakePassedEnsureCapture();
+            bool captured = (DeferHandledTrace && deferTrace && passedEnsure == null && instanceData.RaisedUnkept && !instanceData.HasBacktrace &&
+                    instanceData._raiseBacktrace == null && MakesUnkeptHandledException(exceptionClass) &&
+                    instanceData.TryDeferCatchSite(scope, frameDepth, null))
+                || instanceData.CaptureTrace(scope, passedEnsure);
 
-            var site = exceptionClass.NewSite;
             Exception newException;
             try {
-                newException = site.Target(site, exceptionClass, message) as Exception;
+                if (function == null) {
+                    var site = exceptionClass.NewSite;
+                    newException = site.Target(site, exceptionClass, message) as Exception;
+                } else {
+                    var site = exceptionClass.NewSite2;
+                    newException = site.Target(site, exceptionClass, message, function) as Exception;
+                }
             } catch (Exception e) {
                 // MRI: this can lead to stack overflow:
                 return HandleException(scope, e);
@@ -1016,8 +1118,11 @@ namespace IronRuby.Runtime {
         /// the prelude's SystemCallError#initialize - builds that same form from the detail, so it
         /// gets the detail alone, or the error would name itself twice: "No such file or directory
         /// - No such file or directory - path". The class's strerror text is its hidden @__message__ (see the prelude's Errno).
+        /// "&lt;strerror&gt; @ &lt;function&gt; - &lt;detail&gt;", the form of an error MRI names the C function of (rb_sysopen), is
+        /// handed on as the detail and the function, initialize's two arguments, which make that form again.
         /// </summary>
-        private static object StripSystemCallErrorPrefix(RubyClass/*!*/ exceptionClass, object message) {
+        private static object StripSystemCallErrorPrefix(RubyClass/*!*/ exceptionClass, object message, out object function) {
+            function = null;
             var text = message as MutableString;
             if (text == null) {
                 return message;
@@ -1036,6 +1141,13 @@ namespace IronRuby.Runtime {
                     }
                     if (s.StartsWith(p + " - ", StringComparison.Ordinal)) {
                         return MutableString.Create(s.Substring(p.Length + 3), text.Encoding);
+                    }
+                    if (s.StartsWith(p + " @ ", StringComparison.Ordinal)) {
+                        int dash = s.IndexOf(" - ", p.Length + 3, StringComparison.Ordinal);
+                        if (dash > 0) {
+                            function = MutableString.Create(s.Substring(p.Length + 3, dash - p.Length - 3), RubyEncoding.UTF8);
+                            return MutableString.Create(s.Substring(dash + 3), text.Encoding);
+                        }
                     }
                     return message;
                 }

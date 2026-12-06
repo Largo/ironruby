@@ -24,7 +24,7 @@ namespace IronRuby.Runtime.CApi {
 
         internal static VALUE rb_ary_new_capa(long capa) {
             if (capa < 0) {
-                throw RubyExceptions.CreateArgumentError("negative array size (or size too big)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative array size (or size too big)"));
             }
             return ToValue(new RubyArray((int)Math.Min(capa, 1 << 20)));
         }
@@ -60,7 +60,7 @@ namespace IronRuby.Runtime.CApi {
             if (idx < 0) {
                 idx += len;
                 if (idx < 0) {
-                    throw RubyExceptions.CreateIndexError(String.Format("index {0} too small for array; minimum: -{1}", idx - len, len));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIndexError(String.Format("index {0} too small for array; minimum: -{1}", idx - len, len)));
                 }
             }
             object value = FromValue(val);
@@ -173,7 +173,7 @@ namespace IronRuby.Runtime.CApi {
         internal static VALUE rb_hash_lookup2(VALUE hash, VALUE key, VALUE def) {
             var h = FromValue(hash) as IDictionary<object, object>;
             if (h == null) {
-                throw RubyExceptions.CreateTypeError("wrong argument type (expected Hash)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type (expected Hash)"));
             }
             object value;
             if (Protocols.IsTrue(Send(h, "key?", null, FromValue(key)))) {

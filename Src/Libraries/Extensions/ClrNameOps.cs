@@ -123,7 +123,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("=~")]
         public static object Match(ClrName/*!*/ self, [NotNull]ClrName/*!*/ str) {
-            throw RubyExceptions.CreateTypeError("type mismatch: ClrName given");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("type mismatch: ClrName given"));
         }
 
         [RubyMethod("=~")]

@@ -110,8 +110,60 @@ namespace IronRuby.Compiler.Ast {
         }
 
         internal override MSA.Expression/*!*/ Transform(AstGenerator/*!*/ gen) {
+            if (gen.InIterBlockBody) {
+                return TransformBranches(gen, ResultOperation.Ignore);
+            }
             // do not mark a sequence point wrapping the entire condition:
             return TransformRead(gen);
+        }
+
+        internal override MSA.Expression/*!*/ TransformResult(AstGenerator/*!*/ gen, ResultOperation resultOperation) {
+            if (gen.InIterBlockBody) {
+                return TransformBranches(gen, resultOperation);
+            }
+            return base.TransformResult(gen, resultOperation);
+        }
+
+        /// <summary>
+        /// IR_JIT_INLINE_BLOCKS: in a block a typed body may run inline, the branches are statement lists of their own, each doing
+        /// what is done with the value, so that a continuation can jump to a statement in one (Runtime/Jit/JitIterators.cs): a
+        /// jump into an operand of an assignment or a conversion is not allowed.
+        /// </summary>
+        private MSA.Expression/*!*/ TransformBranches(AstGenerator/*!*/ gen, ResultOperation resultOperation) {
+            var traces = new MSA.Expression[_elseIfClauses.Count];
+            for (int j = 0; j < _elseIfClauses.Count; j++) {
+                if (_elseIfClauses[j].IsElsif) {
+                    traces[j] = gen.TraceLine(_elseIfClauses[j].Location.Start.Line);
+                }
+            }
+
+            int i = _elseIfClauses.Count - 1;
+            MSA.Expression result;
+            if (i >= 0 && _elseIfClauses[i].Condition == null) {
+                result = gen.TransformStatements(_elseIfClauses[i].Statements ?? Statements.Empty, resultOperation);
+                i--;
+            } else {
+                result = gen.TransformStatements(Statements.Empty, resultOperation);
+            }
+
+            while (i >= 0) {
+                var clause = _elseIfClauses[i];
+                var condition = clause.Condition.TransformCondition(gen, true);
+                if (traces[i] != null) {
+                    condition = MSA.Expression.Block(traces[i], condition);
+                }
+                if (clause.IsElsif) {
+                    gen.SetLastTracedLine(clause.Location.Start.Line);
+                }
+                result = MSA.Expression.IfThenElse(condition, gen.TransformStatements(clause.Statements ?? Statements.Empty, resultOperation), result);
+                i--;
+            }
+
+            return MSA.Expression.IfThenElse(
+                _condition.TransformCondition(gen, true),
+                gen.TransformStatements(_body ?? Statements.Empty, resultOperation),
+                result
+            );
         }
     }
 }

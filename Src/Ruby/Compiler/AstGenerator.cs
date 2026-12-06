@@ -76,6 +76,32 @@ namespace IronRuby.Compiler.Ast {
         // keeps (a Regexp literal, `/.../o', an Integer Range literal): two compilations of it answer two objects.
         internal bool HasLiteralState { get; set; }
 
+        // A plain string eval whose text has a regexp or Integer range literal (IR_EVAL_LITERALS): the top level's hidden
+        // variable that holds the eval's literals (IronRuby.Runtime.EvalLiterals), and how many slots the code takes.
+        internal MSA.ParameterExpression EvalLiteralsVariable { get; set; }
+        internal int EvalLiteralCount { get; set; }
+
+        /// <summary>
+        /// The eval's literals as the code being transformed reaches them: the top level's variable, or in a block of the text
+        /// the Proc its BlockParam belongs to; null outside such a text, in a def or a class body in it (which the eval cache
+        /// refuses), where a literal keeps its object in the compiled code as before.
+        /// </summary>
+        internal MSA.Expression GetEvalLiterals() {
+            if (EvalLiteralsVariable == null || CurrentMethod != TopLevelScope || GetEnclosingModuleFrame() != null) {
+                return null;
+            }
+            return (CurrentBlock == null) ? (MSA.Expression)EvalLiteralsVariable : Methods.GetBlockEvalLiterals.OpCall(CurrentBlock.BfcVariable);
+        }
+
+        /// <summary>The cache box of a regexp literal: one per eval of a shared text (<see cref="GetEvalLiterals"/>), else one of the code.</summary>
+        internal MSA.Expression/*!*/ RegexCacheBox() {
+            var literals = GetEvalLiterals();
+            if (literals != null) {
+                return Methods.GetEvalRegexBox.OpCall(literals, AstUtils.Constant(EvalLiteralCount++));
+            }
+            return AstUtils.Constant(new StrongBox<RubyRegex>(null));
+        }
+
         public RubyCompilerOptions/*!*/ CompilerOptions { 
             get { return _compilerOptions; } 
         }
@@ -356,6 +382,21 @@ namespace IronRuby.Compiler.Ast {
             // A block literal (or lambda) is nested in this one: its Proc captures this block's scope.
             public bool HasNestedBlock;
 
+            // The hidden variables that hold the last Proc of each block literal written directly in this block's body, which
+            // the block keeps with its scope when it reuses that (BlockDefinition.ParkedBlockScopesEnabled); and whether a literal
+            // nested in it cannot be kept so: a lambda, a literal that does not reuse its Proc, one in a module body in the block.
+            internal List<MSA.Expression> ParkProcVariables;
+            internal bool HasUnparkableNestedBlock;
+
+            // This block may be outlined into an iterator's loop (BlockLoopInfo), which runs the nested iterators it holds in
+            // place and makes no Proc of their literals: its own Proc may be reused all the same (IR_NESTED_PROCS), and a literal
+            // nested in it keeps the enclosing Procs from being made again when it does make one (RubyOps.KeepEnclosingProcs).
+            public bool ReusesProcWithNested;
+
+            // IR_JIT_INLINE_BLOCKS: the block is the literal of a core iterator call a typed body may run inline
+            // (Runtime/Jit/JitIterators.cs): its statements get the labels a continuation jumps to (ResumeMark)
+            internal IronRuby.Runtime.Jit.JitIterBlock IterBlock;
+
             // The lexical depth of the block's own scope (LexicalScope.Depth): a local defined at a
             // smaller depth belongs to an enclosing scope.
             internal int LexicalDepth;
@@ -380,6 +421,8 @@ namespace IronRuby.Compiler.Ast {
         }
 
         public sealed class MethodScope : FrameScope {
+            // IR_JIT_RESUME_INTERP: the resume points of the body (Runtime/Jit/JitResumeInterp.cs); null when it has none
+            internal IronRuby.Runtime.Jit.ResumeTable Resume;
             private readonly MSA.Expression _blockVariable;
             private readonly string _methodName;
             private readonly Parameters _parameters;
@@ -432,9 +475,17 @@ namespace IronRuby.Compiler.Ast {
             // that makes it calls them, so a light frame of the method keeps its stack check (MethodDefinition.LightFrame.MakesCalls).
             internal bool HasHashCallingKeys;
 
+            // The splat that passes the method's rest parameter on where nothing can see the Array again (ForwardedRest): its site
+            // says the splat is fresh, and a rest parameter of the callee takes the Array itself.
+            internal SplattedArgument ForwardedRestSplat;
+
             // The slot the method's literals take their parked Procs from (BlockDefinition), set by MethodDefinition before the
             // body is transformed if the method may have one at all; it is disabled afterwards if the body turns out not to qualify.
             internal ParkedScopeSlot ParkSlot;
+
+            // The method's block parameter, if the method only passes it on (JitStub.BlockParameterOnlyPassed, IR_PASSED_BLOCKS):
+            // each call it is passed to holds it until the receiver confirms that it keeps nothing (MethodCall, RubyOps.HoldPassedBlock).
+            internal LocalVariable PassedBlock;
             internal readonly List<MSA.Expression> ParkProcVariables = new List<MSA.Expression>();
             // the ParkedProcs the call took (RubyOps.TakeParkedScope), or null
             internal MSA.ParameterExpression ParkedVariable;
@@ -1002,11 +1053,13 @@ namespace IronRuby.Compiler.Ast {
                 }
 
                 if (resultOperation.IsIgnore) {
+                    var mark = ResumeMark(statements, 0);
                     var trace = TraceLine(statements, 0);
-                    return Traced(trace, statements.First.Transform(this));
+                    return Marked(mark, Traced(trace, statements.First.Transform(this)));
                 } else {
+                    var mark = ResumeMark(statements, 0);
                     var trace = TraceLine(statements, 0);
-                    return Traced(trace, statements.First.TransformResult(this, resultOperation));
+                    return Marked(mark, Traced(trace, statements.First.TransformResult(this, resultOperation)));
                 }
 
             } else {
@@ -1019,16 +1072,18 @@ namespace IronRuby.Compiler.Ast {
                 // transform all but the last statement if it is an expression stmt:
                 int last = statements.Count - 1;
                 for (int i = 0; i < last; i++) {
+                    var mark = ResumeMark(statements, i);
                     var trace = TraceLine(statements, i);
-                    result.Add(Traced(trace, statements[i].Transform(this)));
+                    result.Add(Marked(mark, Traced(trace, statements[i].Transform(this))));
                 }
 
                 if (statements.Count > 0) {
+                    var mark = ResumeMark(statements, last);
                     var trace = TraceLine(statements, last);
                     if (resultOperation.IsIgnore) {
-                        result.Add(Traced(trace, statements.Last.Transform(this)));
+                        result.Add(Marked(mark, Traced(trace, statements.Last.Transform(this))));
                     } else {
-                        result.Add(Traced(trace, statements.Last.TransformResult(this, resultOperation)));
+                        result.Add(Marked(mark, Traced(trace, statements.Last.TransformResult(this, resultOperation))));
                     }
                 }
 
@@ -1061,20 +1116,24 @@ namespace IronRuby.Compiler.Ast {
 
             int lastIndex = statements.Count - 1;
             if (statements.Count == 1) {
+                var only = toBoolean ? null : ResumeMark(statements, 0);
                 var trace = TraceLine(statements, 0);
-                return Traced(trace, toBoolean ? statements.Last.TransformCondition(this, positive) : statements.Last.TransformReadStep(this));
+                return Marked(only, Traced(trace, toBoolean ? statements.Last.TransformCondition(this, positive) : statements.Last.TransformReadStep(this)));
             }
 
             // the last statement is transformed first (as it always has been), but its hook is
             // claimed after the others', in source order
+            var lastMark = toBoolean ? null : ResumeMark(statements, lastIndex);
             var last = toBoolean ? statements.Last.TransformCondition(this, positive) : statements.Last.TransformReadStep(this);
+            var lastIter = TakeIterStatement();
 
             var result = new AstBlock();
             for (int i = 0; i < lastIndex; i++) {
+                var mark = toBoolean ? null : ResumeMark(statements, i);
                 var trace = TraceLine(statements, i);
-                result.Add(Traced(trace, statements[i].Transform(this)));
+                result.Add(Marked(mark, Traced(trace, statements[i].Transform(this))));
             }
-            result.Add(Traced(TraceLine(statements, lastIndex), last));
+            result.Add(Marked(lastMark, Traced(TraceLine(statements, lastIndex), last, lastIter)));
 
             return result;
         }
@@ -1137,13 +1196,111 @@ namespace IronRuby.Compiler.Ast {
         internal MethodCoverage MethodCoverage { get; set; }
 
         /// <summary>
+        /// IR_JIT_RESUME_INTERP: the resume points of the last method body this generator transformed, for the generic delegate
+        /// compiled from it (RubyMethodBody.CompileFromSyntaxTree, JitResumeInterp.Attach); null if it has none.
+        /// </summary>
+        internal IronRuby.Runtime.Jit.ResumeTable ResumeTable { get; set; }
+
+        /// <summary>
+        /// IR_JIT_INLINE_BLOCKS: the block literal of the iterator call being transformed, if a typed body may run it inline
+        /// (MethodCall.TransformRead, BlockDefinition.Transform), and its kind.
+        /// </summary>
+        internal BlockDefinition IterCandidate { get; set; }
+
+        /// <summary>IR_JIT_INLINE_BLOCKS: transforming the statements of a block a typed body may run inline (JitIterators).</summary>
+        internal bool InIterBlockBody {
+            get { return _currentBlock != null && _currentBlock.IterBlock != null && CurrentScope == _currentBlock.Builder; }
+        }
+        internal IronRuby.Runtime.Jit.JitIterKind IterCandidateKind { get; set; }
+
+        /// <summary>
         /// The census (JitCensus) this generator transforms one method body for: it is told why the body is not a light
         /// frame, if it is not, and which of the body's blocks run without a scope. Null wherever code is compiled to run.
         /// </summary>
         internal IronRuby.Runtime.Jit.JitCensus Census { get; set; }
 
-        private static MSA.Expression/*!*/ Traced(MSA.Expression trace, MSA.Expression/*!*/ transformed) {
+        private MSA.Expression/*!*/ Traced(MSA.Expression trace, MSA.Expression/*!*/ transformed) {
+            return Traced(trace, transformed, TakeIterStatement());
+        }
+
+        // (iterContinuation: the statement just transformed is an iterator call that takes a continuation, IterContinuation)
+        private static MSA.Expression/*!*/ Traced(MSA.Expression trace, MSA.Expression/*!*/ transformed, MSA.Expression iterContinuation) {
+            if (trace != null && iterContinuation != null) {
+                // A frame resumed with a continuation jumps to the start of the iterator's statement in the middle of an iteration:
+                // the statement's :line event was before the iteration began (CRuby has none here), and Ruby code run between the
+                // jump and the call would be a hook's that could call the method again.
+                trace = Ast.IfThen(Ast.Equal(iterContinuation, AstUtils.Constant(null)), trace);
+            }
             return trace != null ? Ast.Block(trace, transformed) : transformed;
+        }
+
+        // set by the iterator call of a statement being transformed that takes a continuation (IterContinuation), for its :line hook
+        private MSA.ParameterExpression _iterStatement;
+
+        internal void ForgetIterStatement() {
+            _iterStatement = null;
+        }
+
+        private MSA.ParameterExpression TakeIterStatement() {
+            var result = _iterStatement;
+            _iterStatement = null;
+            return result;
+        }
+
+        /// <summary>
+        /// IR_JIT_INLINE_BLOCKS: the variable of the method's frame that holds the continuation of an iteration a typed body gave up
+        /// in, for its iterator call (MethodCall.TransformRead): the resume's dispatch writes it (ResumeTable.IterContinuation). The
+        /// call is its statement, or the value of the statement's `x = call', which Traced is told of.
+        /// </summary>
+        internal MSA.ParameterExpression/*!*/ IterContinuation() {
+            var table = CurrentResumeTable;
+            var result = table.IterContinuation ??= CurrentScope.DefineHiddenVariable("#iter-continuation", typeof(object));
+            _iterStatement = result;
+            return result;
+        }
+
+        /// <summary>
+        /// IR_JIT_RESUME_INTERP: the resume point at the start of a statement of the method's own code - not of a block's, not
+        /// in a rescue, else or ensure clause (ResumeTable.Excluded) - or null (Runtime/Jit/JitResumeInterp.cs). Every statement
+        /// list of a body comes through TransformStatements or TransformStatementsToExpression, and so through here.
+        /// </summary>
+        private MSA.Expression ResumeMark(Statements/*!*/ statements, int index) {
+            // a statement of a block a typed body may run inline: the label a continuation of the body's iteration jumps to
+            // (Runtime/Jit/JitIterators.cs)
+            var iter = (_currentBlock != null) ? _currentBlock.IterBlock : null;
+            if (iter != null) {
+                if (CurrentScope != _currentBlock.Builder) { return null; }
+                int i = iter.Points.IndexOf(statements[index]);
+                if (i < 0) { return null; }
+                if (iter.Labels[i] != null) {
+                    // transformed twice: not one place to jump to
+                    iter.Broken = true;
+                    return null;
+                }
+                iter.Labels[i] = Ast.Label("#iter-point" + i);
+                return Ast.Label(iter.Labels[i]);
+            }
+            var table = CurrentResumeTable;
+            if (table == null || table.Excluded > 0 || CurrentScope.EnsureDepth > 0) {
+                return null;
+            }
+            var point = table.MakePoint(statements[index]);
+            return (point != null) ? SourceLineMarker.CreateResumePoint(point) : null;
+        }
+
+        /// <summary>
+        /// IR_JIT_RESUME_INTERP: the resume points of the method whose own code is being transformed, or null: in a block, in a
+        /// singleton class body, or in a method without them.
+        /// </summary>
+        internal IronRuby.Runtime.Jit.ResumeTable CurrentResumeTable {
+            get {
+                var table = (_currentMethod != null) ? _currentMethod.Resume : null;
+                return (table != null && _currentBlock == null && CurrentScope == table.Scope) ? table : null;
+            }
+        }
+
+        private static MSA.Expression/*!*/ Marked(MSA.Expression mark, MSA.Expression/*!*/ transformed) {
+            return mark != null ? Ast.Block(mark, transformed) : transformed;
         }
 
         internal AstExpressions/*!*/ TransformMapletsToExpressions(IList<Maplet>/*!*/ maplets) {
@@ -1218,6 +1375,45 @@ namespace IronRuby.Compiler.Ast {
 
         internal MSA.Expression ClearDebugInfo() {
             return _sequencePointClearance;
+        }
+
+        /// <summary>
+        /// IR_CALL_LINES=0: a call on a later line of a statement that spans lines reports the statement's first line, as
+        /// it used to (see AddCallLine).
+        /// </summary>
+        internal static readonly bool CallLines = Environment.GetEnvironmentVariable("IR_CALL_LINES") != "0";
+
+        /// <summary>The line the frame reports at the point being transformed (ScopeBuilder.CurrentLine); -1 if unknown.</summary>
+        internal int CurrentLine {
+            get { return CurrentScope.CurrentLine; }
+            set { CurrentScope.CurrentLine = value; }
+        }
+
+        /// <summary>
+        /// A call on a line other than the one the frame is at (a statement that spans lines: `[1,\n  eval(s)]'): MRI reports
+        /// a call at its own line - in its backtrace, caller, binding, an eval's file name - so the frame's line becomes the
+        /// call's before it and goes back to <paramref name="restoreLine"/> after it, for the code of the statement that
+        /// follows on that line (not when that is unknown, -1). A sequence point and a SourceLineMarker each, as a statement
+        /// has: the interpreter maps its instructions to the sequence points and pays nothing at run time, compiled code
+        /// stores the line in its frame record. A statement on one line has no call to mark.
+        /// </summary>
+        internal MSA.Expression/*!*/ AddCallLine(MSA.Expression/*!*/ call, int line, int restoreLine) {
+            if (_document == null) {
+                return call;
+            }
+            var loop = _currentLoop;
+            var loopLineVariable = (loop != null && loop.LoopLineScope == CurrentScope) ? loop.LoopLineVariable : null;
+            bool inEnsure = CurrentScope.EnsureDepth > 0;
+            var before = Ast.Block(Ast.DebugInfo(_document, line, 1, line, 1), SourceLineMarker.Create(line, loopLineVariable, inEnsure));
+            if (restoreLine <= 0) {
+                return Ast.Block(before, call);
+            }
+            var after = Ast.Block(Ast.DebugInfo(_document, restoreLine, 1, restoreLine, 1), SourceLineMarker.Create(restoreLine, loopLineVariable, inEnsure));
+            if (call.Type == typeof(void)) {
+                return Ast.Block(before, call, after);
+            }
+            var result = Ast.Variable(call.Type, "#callLine");
+            return Ast.Block(new[] { result }, before, Ast.Assign(result, call), after, result);
         }
 
         internal MSA.Expression/*!*/ AddDebugInfo(MSA.Expression/*!*/ expression, SourceSpan location) {

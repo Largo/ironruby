@@ -137,6 +137,45 @@ false
         }
 
         /// <summary>
+        /// An alias statement marks its own line: the method redefinition warning it gives is reported there,
+        /// not at the line of the statement before it.
+        /// </summary>
+        public void AliasRedefinitionWarningLine1() {
+            TestOutput(@"
+$w = []
+def Warning.warn(m, **) = $w << m.lines.first[/:(\d+: warning: .*)/, 1]
+B = Class.new
+B.class_eval do
+  def m; end
+  def n; end
+  alias m n
+  def o; end
+end
+p $w
+", @"
+[""8: warning: method redefined; discarding old m""]
+", 0, 1);
+        }
+
+        /// <summary>
+        /// A top-level alias that redefines a method warns once, though a hosted top level makes it in two
+        /// modules, main's singleton class and Object (RubyOps.AliasMethod).
+        /// </summary>
+        public void AliasTopLevelWarnsOnce1() {
+            TestOutput(@"
+$w = []
+def Warning.warn(m, **) = $w << m.lines.first[/:(\d+: warning: .*)/, 1]
+def m; end
+def n; end
+alias m n
+def o; end
+p $w
+", @"
+[""6: warning: method redefined; discarding old m""]
+", 0, 1);
+        }
+
+        /// <summary>
         /// Alias (unlike undef) looks up the method in Object.
         /// </summary>
         public void AliasMethodLookup1() {
@@ -310,6 +349,34 @@ end
 ", @"
 [:ab, :c, :d]
 [:d]
+");
+        }
+
+        /// <summary>
+        /// alias_method of a name a module only made private (a super forwarder) needs a method above the module to lead
+        /// to: rb_alias follows the ZSUPER entry without falling back to Object, so Module.new { private :class } has no
+        /// #class to alias (CRuby's TestAlias#test_undef_method_error_message_with_zsuper_method).
+        /// </summary>
+        public void Alias_SuperForwarderWithoutTarget1() {
+            TestOutput(@"
+class A; def x; :ax; end; end
+class B < A; private :x; alias y x; public :y; end
+p B.new.y, B.private_method_defined?(:x)
+class Foo; private :inspect; alias_method :insp, :inspect; end
+p Foo.private_method_defined?(:insp)
+m = Module.new { private :class }
+begin; m.alias_method :xyz, :class; rescue NameError => e; p e.class; end
+m2 = Module.new { prepend Module.new { private :class } }
+begin; m2.alias_method :xyz, :class; rescue NameError => e; p e.class; end
+c = Class.new { private :class; alias_method :klass, :class }
+p c.private_method_defined?(:klass)
+", @"
+:ax
+true
+true
+NameError
+NameError
+true
 ");
         }
     }

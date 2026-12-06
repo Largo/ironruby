@@ -144,7 +144,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
                     if (_typeNames.TryGetValue(name, out code)) {
                         return code;
                     }
-                    throw RubyExceptions.CreateTypeError("unknown type: " + name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("unknown type: " + name));
                 }
 
                 return Protocols.CastToFixnum(fixnumCast, value);
@@ -153,13 +153,13 @@ namespace IronRuby.StandardLibrary.Fiddle {
             internal static int[]/*!*/ ReadTypes(ConversionStorage<int>/*!*/ fixnumCast, object types) {
                 var list = types as IList;
                 if (list == null) {
-                    throw RubyExceptions.CreateTypeError("no implicit conversion into Array");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion into Array"));
                 }
                 var result = new int[list.Count];
                 for (int i = 0; i < list.Count; i++) {
                     result[i] = ToTypeCode(fixnumCast, list[i]);
                     if (result[i] == FiddleType.Variadic && i != list.Count - 1) {
-                        throw RubyExceptions.CreateArgumentError("TYPE_VARIADIC must be the last argument type");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("TYPE_VARIADIC must be the last argument type"));
                     }
                 }
                 // [TYPE_VOID] is C's f(void): a list of no arguments, not one void argument.
@@ -186,7 +186,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
                 NativeCall.ClrType(returnType);
                 for (int i = 0; i < self._argTypes.Length - (self._variadic ? 1 : 0); i++) {
                     if (NativeCall.ClrType(self._argTypes[i]) == typeof(void)) {
-                        throw RubyExceptions.CreateTypeError("void is not a valid argument type");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("void is not a valid argument type"));
                     }
                 }
 
@@ -271,8 +271,8 @@ namespace IronRuby.StandardLibrary.Fiddle {
                     SplitVariadic(fixnumCast, self, args, out types, out values);
                 } else {
                     if (args.Length != self._argTypes.Length) {
-                        throw RubyExceptions.CreateArgumentError(
-                            String.Format("wrong number of arguments (given {0}, expected {1})", args.Length, self._argTypes.Length));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
+                            String.Format("wrong number of arguments (given {0}, expected {1})", args.Length, self._argTypes.Length)));
                     }
                     types = self._argTypes;
                     values = args;
@@ -374,9 +374,9 @@ namespace IronRuby.StandardLibrary.Fiddle {
 
                 int fixedCount = self._argTypes.Length - 1;
                 if (args.Length < fixedCount || ((args.Length - fixedCount) % 2) != 0) {
-                    throw RubyExceptions.CreateArgumentError(
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
                         String.Format("wrong number of arguments (given {0}, expected {1}+ and type/value pairs after them)",
-                            args.Length, fixedCount));
+                            args.Length, fixedCount)));
                 }
 
                 int variadicCount = (args.Length - fixedCount) / 2;
@@ -389,8 +389,8 @@ namespace IronRuby.StandardLibrary.Fiddle {
                 for (int i = 0; i < variadicCount; i++) {
                     int type = ToTypeCode(fixnumCast, args[fixedCount + i * 2]);
                     if (NativeCall.IsFloating(type)) {
-                        throw RubyExceptions.CreateArgumentError(
-                            "a floating-point variadic argument cannot be passed reliably on IronRuby");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
+                            "a floating-point variadic argument cannot be passed reliably on IronRuby"));
                     }
                     types[fixedCount + i] = type;
                     values[fixedCount + i] = args[fixedCount + i * 2 + 1];

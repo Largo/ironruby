@@ -42,6 +42,33 @@ namespace IronRuby.Runtime {
         }
     }
 
+    /// <summary>
+    /// Applied to a library assembly, by the initializer generator, for each module a class of it copies in
+    /// (<see cref="IncludesAttribute.Copy"/>) whose <see cref="RubyModuleAttribute"/> gives it a Ruby name of its own:
+    /// IListOps into Array, ClrInteger into Integer. A backtrace names a copied module's method by the class
+    /// (RubyStackTraceBuilder.GetCopyingClassName), and these say which without reading every type's attributes.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Assembly, AllowMultiple = true)]
+    public sealed class RubyCopiedModuleAttribute : Attribute {
+        private readonly Type/*!*/ _module;
+        private readonly Type/*!*/ _copyingClass;
+
+        public Type/*!*/ Module {
+            get { return _module; }
+        }
+
+        public Type/*!*/ CopyingClass {
+            get { return _copyingClass; }
+        }
+
+        public RubyCopiedModuleAttribute(Type/*!*/ module, Type/*!*/ copyingClass) {
+            ContractUtils.RequiresNotNull(module, "module");
+            ContractUtils.RequiresNotNull(copyingClass, "copyingClass");
+            _module = module;
+            _copyingClass = copyingClass;
+        }
+    }
+
     [AttributeUsage(AttributeTargets.Field | AttributeTargets.Class | AttributeTargets.Interface | AttributeTargets.Method, AllowMultiple = true)]
     public sealed class RubyConstantAttribute : RubyAttribute {
         private readonly string _name;
@@ -313,6 +340,47 @@ namespace IronRuby.Runtime {
 
     [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
     public sealed class RubyStackTraceHiddenAttribute : Attribute {
+    }
+
+    /// <summary>
+    /// A frame a backtrace labels as the core method it stands for: JitIterators' continuations of an iterator call a typed
+    /// body gave up in ('Integer#downto'), reported at the line of the frame below, as a library method's.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
+    public sealed class RubyStackTraceLabelAttribute : Attribute {
+        public string Label { get; }
+
+        public RubyStackTraceLabelAttribute(string label) {
+            Label = label;
+        }
+    }
+
+    /// <summary>
+    /// A PlatformAdaptationLayer whose files are the operating system's own, as the DLR's default is: it changes how they are
+    /// shared, perhaps, but not where a path leads. The runtime may then ask the operating system about a path itself (open(2)
+    /// of a path with `..' in it, faccessat(2) before an open: RubyFile), which it does not behind a host's own layer.
+    /// </summary>
+    public interface IOperatingSystemFileSystem {
+    }
+
+    /// <summary>
+    /// A library method that MRI runs inside its caller's frame when Ruby code calls it as an operator: opt_ltlt, opt_aref and
+    /// opt_aset do the work of String#&lt;&lt;, Array#&lt;&lt;, Array#[], Array#[]=, Hash#[] and Hash#[]= themselves, so an
+    /// exception raised there, or a backtrace taken in a Hash's default proc, has no frame for the method. Called any other
+    /// way - by send, or by another library method - it has one, as here (RubyStackTraceBuilder).
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
+    public sealed class RubyStackTraceOperatorAttribute : Attribute {
+    }
+
+    /// <summary>
+    /// Marks a library method that needs a Ruby caller's frame and that MRI refuses to run for a
+    /// caller that is not Ruby code: Kernel#binding called through a Method object
+    /// (Method#call, UnboundMethod#bind_call, Method#to_proc) raises RuntimeError "Cannot create
+    /// Binding object for non-Ruby caller". Checked when the Method's call rule is built.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
+    public sealed class RequiresRubyCallerAttribute : Attribute {
     }
 
     [AttributeUsage(AttributeTargets.Parameter, AllowMultiple = false)]

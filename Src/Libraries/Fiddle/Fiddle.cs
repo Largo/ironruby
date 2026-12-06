@@ -134,7 +134,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
 
         internal static IntPtr Allocate(long size) {
             if (size < 0) {
-                throw RubyExceptions.CreateArgumentError("negative size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative size"));
             }
             IntPtr result = (_malloc != null) ? _malloc((IntPtr)size) : Marshal.AllocHGlobal((IntPtr)Math.Max(size, 1));
             if (result == IntPtr.Zero) {
@@ -493,7 +493,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
             if (closure != null) {
                 return closure.Address;
             }
-            throw RubyExceptions.CreateTypeError("cannot convert to an address");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("cannot convert to an address"));
         }
 
         #endregion

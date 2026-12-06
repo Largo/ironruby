@@ -40,6 +40,28 @@ namespace IronRuby.Runtime.Jit {
         internal static readonly bool Verbose = Environment.GetEnvironmentVariable("IR_JIT_VERBOSE") == "1";
 
         /// <summary>
+        /// IR_JIT_DEADCONST (on unless =0): a statement guarded by a constant whose value makes it dead when the body is
+        /// compiled - `trace(x) if TRACING' with TRACING false - is left out of the typed body and of a loop's copy, under
+        /// the constant's revalidation (JitCompiler.TryEmitConstantGuarded), and the screen does not refuse the body for it.
+        /// </summary>
+        internal static readonly bool DeadConstants = Environment.GetEnvironmentVariable("IR_JIT_DEADCONST") != "0";
+
+        /// <summary>
+        /// IR_JIT_UNSAMPLED (on unless =0): a call on a local of the method that the profile has no sample of is
+        /// inlined for the classes that define an inlinable method of the name, under checks of their classes
+        /// (JitCompiler.UnsampledCallees).
+        /// </summary>
+        internal static readonly bool InlineUnsampled = Environment.GetEnvironmentVariable("IR_JIT_UNSAMPLED") != "0";
+
+        /// <summary>
+        /// IR_JIT_NESTED (on unless =0): the candidates of an unsampled call (JitStub.ClassesDefining, JitCompiler.UnsampledCallees)
+        /// are every subclass of Object that defines the method, not only those that are constants of Object: most classes of
+        /// real code are nested in a module, and a nested receiver whose method's name a top-level class also defines was
+        /// inlined for the top-level class alone and deopted on every call.
+        /// </summary>
+        internal static readonly bool NestedClasses = Environment.GetEnvironmentVariable("IR_JIT_NESTED") != "0";
+
+        /// <summary>
         /// Statistics, printed by -X:JITStats.
         /// </summary>
         internal static int Specialized, Rejected, Deopts, Invalidations, ScreenRejected, DeoptRetired, DeoptRetried;
@@ -72,9 +94,10 @@ namespace IronRuby.Runtime.Jit {
         internal static void HookStats() {
             if (!Verbose || System.Threading.Interlocked.Exchange(ref _statsHooked, 1) != 0) { return; }
             AppDomain.CurrentDomain.ProcessExit += (s, e) => {
-                Console.Error.WriteLine("[jit] specialized={0} rejected={1} screen-rejected={2} deopts={3} invalidations={4} retired={5} retried={6} direct-calls={8} resume-bodies={9} fallbacks={10} compile={7:F1}ms",
+                Console.Error.WriteLine("[jit] specialized={0} rejected={1} screen-rejected={2} deopts={3} invalidations={4} retired={5} retried={6} direct-calls={8} resume-bodies={9} fallbacks={10} compile={7:F1}ms{11}",
                     Specialized, Rejected, ScreenRejected, Deopts, Invalidations, DeoptRetired, DeoptRetried,
-                    CompileTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, DirectCallBodies, ResumeBodies, FallbackCount);
+                    CompileTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, DirectCallBodies, ResumeBodies, FallbackCount,
+                    JitResumeInterp.Enabled ? " resumed=" + JitResumeInterp.Resumes : "");
                 PrintScreenReasons();
             };
         }
@@ -114,6 +137,51 @@ namespace IronRuby.Runtime.Jit {
             int i = (int)r;
             if (i != r) { throw Deopt(); }
             return i;
+        }
+
+        // The branching forms of the helpers a body that resumes makes most (JitCompiler.BranchingGuards): the same test,
+        // answering false - or Missed, for a value - where the helper throws a deopt, so that the body jumps to its handler
+        // instead of throwing a CLR exception, which is most of what a deopt costs.
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool AddIntBranch(int a, int b, out int result) {
+            long r = (long)a + b;
+            result = (int)r;
+            return result == r;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool SubIntBranch(int a, int b, out int result) {
+            long r = (long)a - b;
+            result = (int)r;
+            return result == r;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool MulIntBranch(int a, int b, out int result) {
+            long r = (long)a * b;
+            result = (int)r;
+            return result == r;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool AddLongBranch(long a, long b, out long result) {
+            result = unchecked(a + b);
+            return ((a ^ result) & (b ^ result)) >= 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool SubLongBranch(long a, long b, out long result) {
+            result = unchecked(a - b);
+            return ((a ^ b) & (a ^ result)) >= 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool MulLongBranch(long a, long b, out long result) {
+            long low;
+            long high = Math.BigMul(a, b, out low);
+            result = low;
+            return high == (low >> 63);
         }
 
         /// <summary>
@@ -274,8 +342,12 @@ namespace IronRuby.Runtime.Jit {
             return a / b;
         }
 
-        /// <summary>Ruby Float#% takes the sign of the divisor (IEEE remainder does not).</summary>
+        /// <summary>
+        /// Ruby Float#% takes the sign of the divisor (IEEE remainder does not). A zero divisor (0.0 or -0.0) raises
+        /// ZeroDivisionError whatever the receiver (flodivmod); IEEE would answer NaN, so it deopts and the generic call raises.
+        /// </summary>
         public static double ModDouble(double a, double b) {
+            if (b == 0.0) { throw Deopt(); }
             double m = a % b;
             if (m != 0.0 && ((m < 0.0) != (b < 0.0))) { m += b; }
             return m;
@@ -295,6 +367,11 @@ namespace IronRuby.Runtime.Jit {
         // the exception cost (EntryDeopted). Zero once taken.
         [ThreadStatic]
         private static long _deoptThrown;
+
+        // A deopt a typed body resumed itself (JitResumeInterp.ResumeTyped) is taken there, not by an entry.
+        internal static void ForgetDeoptThrown() {
+            _deoptThrown = 0;
+        }
 
         // ---- safe points -----------------------------------------------------------------
 
@@ -346,6 +423,12 @@ namespace IronRuby.Runtime.Jit {
             // read before the versions: a change after this read moves the word past it again
             long epoch = RubyUtils.CodeEpoch;
             if (guard.Stale) {
+                // only constants moved, and each the body folded is what it was: the body is current (as at its entry,
+                // JitStub.RevalidateConstants), and the loop goes on
+                if (guard.ConstantsStillHold()) {
+                    guard.Epoch = epoch;
+                    return epoch;
+                }
                 if (guard.MayDeopt) {
                     if (Verbose) { Console.Error.WriteLine("[jit] safe point: a method or a constant the body was compiled under changed, deopt"); }
                     throw SafePointDeopt();
@@ -376,6 +459,26 @@ namespace IronRuby.Runtime.Jit {
             return RubyModule.GlobalMethodVersion == snapshot;
         }
 
+        /// <summary>
+        /// After a call of a body that may have run Ruby code (JitCompiler.RubyCall), at the next statement: whether a method or a
+        /// constant the caller was compiled under changed meanwhile (the code epoch moved past the one last found current, and
+        /// <paramref name="guard"/> says it matters), or a TracePoint is on. The caller then resumes in the interpreter.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static bool CallReturnStale(JitLoopGuard/*!*/ guard) {
+            if (TracePoint.ActiveEvents != 0) { return true; }
+            // read before the versions: a change after this read moves the word past it again
+            long epoch = RubyUtils.CodeEpoch;
+            if (guard.Stale && !guard.ConstantsStillHold()) { return true; }
+            System.Threading.Volatile.Write(ref guard.Epoch, epoch);
+            return false;
+        }
+
+        /// <summary>CallReturnStale said so: a deopt at the start of a statement, which a body that resumes takes as a jump.</summary>
+        public static void CallReturnDeopt() {
+            throw Deopt();
+        }
+
         /// <summary>A method entry's VersionOk failed, or its ConstantsCurrent: it is stale for good (see JitStub.VersionChanged).</summary>
         public static void EntryStale(object/*!*/ specialization) {
             var spec = (JitStub.Specialization)specialization;
@@ -398,6 +501,40 @@ namespace IronRuby.Runtime.Jit {
         public static object OsrVersionStale() {
             if (Osr.OsrLoopSite.Verbose) { Console.Error.WriteLine("[osr]   guard failed: method version"); }
             return Osr.OsrLoopSite.Retry;
+        }
+
+        /// <summary>
+        /// After a yield in an outlined loop (JitCompiler.EmitYieldLoopBody): whether the block left by a jump - `break', or a
+        /// `return' or `retry' aimed at the caller - which the generic loop's post-yield test (MethodYield) turns into what the
+        /// generic yield does.
+        /// </summary>
+        public static bool YieldJumped(BlockParam/*!*/ bfc) {
+            return bfc.ReturnReason != BlockReturnReason.Undefined;
+        }
+
+        /// <summary>
+        /// After a yield in an outlined loop: whether something the copy was built on changed while the block ran (a method or
+        /// a constant: the code epoch it was compiled at moved) or a TracePoint is on, either of which the statements after the
+        /// yield must see as the generic code would (OsrYieldOutcome.RunTail).
+        /// </summary>
+        public static bool YieldWorldChanged(long epoch) {
+            return RubyUtils.CodeEpoch != epoch || TracePoint.ActiveEvents != 0;
+        }
+
+        /// <summary>`__ary_size__' in an outlined loop whose self is a plain Array (JitCompiler.EmitCall): Array#length.</summary>
+        public static int SelfArrayLength(object self) {
+            var array = self as RubyArray;
+            if (array == null || self.GetType() != typeof(RubyArray)) { throw Deopt(); }
+            return array.Count;
+        }
+
+        /// <summary>`__ary_at__(i)' in an outlined loop whose self is a plain Array: Array#at, nil past either end.</summary>
+        public static object SelfArrayAt(object self, long index) {
+            var array = self as RubyArray;
+            if (array == null || self.GetType() != typeof(RubyArray)) { throw Deopt(); }
+            int count = array.Count;
+            if (index < 0) { index += count; }
+            return (index < 0 || index >= count) ? null : array[(int)index];
         }
 
         /// <summary>An entry guard of an outlined loop did not hold; hand the loop back.</summary>
@@ -432,6 +569,11 @@ namespace IronRuby.Runtime.Jit {
         /// <summary>The value the prologue binds keyword number <paramref name="index"/> to.</summary>
         public static object KeywordValue(object/*!*/ keywords, object kw, int index) {
             return ((JitKeywords)keywords).Value(kw, index);
+        }
+
+        /// <summary>The **rest of a method with keywords (JitKeywords.Rest).</summary>
+        public static object KeywordRest(object/*!*/ keywords, object kw, bool take) {
+            return ((JitKeywords)keywords).Rest(kw, take);
         }
 
         // KeywordsMatch and KeywordValue in one call, for a method with up to three keywords.
@@ -496,7 +638,7 @@ namespace IronRuby.Runtime.Jit {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static object GetIVar(RubyContext/*!*/ context, object self, InstanceVariableSite/*!*/ site) {
             object value;
-            if (self is RubyObject obj && RubyOps.TryReadCached(obj._instanceData, site, out value)) {
+            if (RubyOps.AsRubyObject(self) is RubyObject obj && RubyOps.TryReadCached(obj._instanceData, site, out value)) {
                 return value;
             }
             return GetIVarUncached(context, self, site);
@@ -513,9 +655,13 @@ namespace IronRuby.Runtime.Jit {
         /// generic code does what RactorIsolation says about it, raising from a frame of its own.
         /// </summary>
         private static void RequireIsolationCheckFree(RubyContext/*!*/ context, object self, InstanceVariableSite/*!*/ site) {
-            if (context.RactorsStarted && !(self is RubyObject) && !site.IsCoreLibrary && RactorIsolation.IsNonMain(context)) {
+            if (IsolationCheckApplies(context, self, site)) {
                 throw Deopt();
             }
+        }
+
+        private static bool IsolationCheckApplies(RubyContext/*!*/ context, object self, InstanceVariableSite/*!*/ site) {
+            return context.RactorsStarted && !(self is RubyObject) && !site.IsCoreLibrary && RactorIsolation.IsNonMain(context);
         }
 
         /// <summary>
@@ -588,7 +734,11 @@ namespace IronRuby.Runtime.Jit {
                 var resolved = Resolve(cls, name, publicOnly);
                 if (!resolved.Found) { return null; }
                 var reader = resolved.Info as IronRuby.Runtime.Calls.RubyAttributeReaderInfo;
-                return (reader != null) ? reader.InstanceVariableName : TrivialAccessorVariable(cls, resolved.Info, false);
+                if (reader != null) {
+                    // an attr_reader is a C method to TracePoint's :c_call, which a read of the variable would not report
+                    return TracePoint.CCallTracing ? null : reader.InstanceVariableName;
+                }
+                return TrivialAccessorVariable(cls, resolved.Info, false);
             }
 
             /// <summary>
@@ -599,7 +749,10 @@ namespace IronRuby.Runtime.Jit {
                 var resolved = Resolve(cls, name, publicOnly);
                 if (!resolved.Found) { return null; }
                 var writer = resolved.Info as IronRuby.Runtime.Calls.RubyAttributeWriterInfo;
-                return (writer != null) ? writer.InstanceVariableName : TrivialAccessorVariable(cls, resolved.Info, true);
+                if (writer != null) {
+                    return TracePoint.CCallTracing ? null : writer.InstanceVariableName;
+                }
+                return TrivialAccessorVariable(cls, resolved.Info, true);
             }
 
             /// <summary>
@@ -661,7 +814,7 @@ namespace IronRuby.Runtime.Jit {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static object ReadSelfAttr(RubyContext/*!*/ context, object self, SelfAttrSite/*!*/ site) {
             object value;
-            if (self is RubyObject obj && site.IsBoundTo(obj.ImmediateClass) && RubyOps.TryReadCached(obj._instanceData, site.Variable, out value)) {
+            if (RubyOps.AsRubyObject(self) is RubyObject obj && site.IsBoundTo(obj.ImmediateClass) && RubyOps.TryReadCached(obj._instanceData, site.Variable, out value)) {
                 return value;
             }
             return ReadSelfAttrUncached(context, self, site);
@@ -669,10 +822,27 @@ namespace IronRuby.Runtime.Jit {
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static object ReadSelfAttrUncached(RubyContext/*!*/ context, object self, SelfAttrSite/*!*/ site) {
+            object result = ReadSelfAttrUncachedOrMissed(context, self, site);
+            if (result == Missed) { throw Deopt(); }
+            return result;
+        }
+
+        /// <summary>ReadSelfAttr, answering false where it deopts (BranchingGuards).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool ReadSelfAttrBranch(RubyContext/*!*/ context, object self, SelfAttrSite/*!*/ site, out object value) {
+            if (RubyOps.AsRubyObject(self) is RubyObject obj && site.IsBoundTo(obj.ImmediateClass) && RubyOps.TryReadCached(obj._instanceData, site.Variable, out value)) {
+                return true;
+            }
+            value = ReadSelfAttrUncachedOrMissed(context, self, site);
+            return value != Missed;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static object ReadSelfAttrUncachedOrMissed(RubyContext/*!*/ context, object self, SelfAttrSite/*!*/ site) {
             var obj = self as RubyObject;
             RubyClass cls = (obj != null) ? obj.ImmediateClass : ClassOf(context, self);
             if (!site.IsBoundTo(cls) && !site.Bind(cls)) {
-                throw Deopt();
+                return Missed;
             }
             if (obj != null) {
                 var data = obj._instanceData;
@@ -697,7 +867,7 @@ namespace IronRuby.Runtime.Jit {
                 }
                 return data.GetInstanceVariable(site.Variable);
             }
-            RequireIsolationCheckFree(context, self, site.Variable);
+            if (IsolationCheckApplies(context, self, site.Variable)) { return Missed; }
             return RubyOps.ReadInstanceVariable(context, self, site.Variable);
         }
 
@@ -713,7 +883,7 @@ namespace IronRuby.Runtime.Jit {
         // RubyInstanceData's write protocol.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void WriteAttr(RubyContext/*!*/ context, object self, object value, SelfAttrSite/*!*/ site) {
-            if (self is RubyObject obj && site.IsBoundTo(obj.ImmediateClass) && RubyOps.TryWriteCached(obj._instanceData, value, site.Variable)) {
+            if (RubyOps.AsRubyObject(self) is RubyObject obj && site.IsBoundTo(obj.ImmediateClass) && RubyOps.TryWriteCached(obj._instanceData, value, site.Variable)) {
                 return;
             }
             WriteAttrUncached(context, self, value, site);
@@ -721,15 +891,30 @@ namespace IronRuby.Runtime.Jit {
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void WriteAttrUncached(RubyContext/*!*/ context, object self, object value, SelfAttrSite/*!*/ site) {
+            if (!WriteAttrUncachedBranch(context, self, value, site)) { throw Deopt(); }
+        }
+
+        /// <summary>WriteAttr, answering false where it deopts, before it writes (BranchingGuards).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool WriteAttrBranch(RubyContext/*!*/ context, object self, object value, SelfAttrSite/*!*/ site) {
+            if (RubyOps.AsRubyObject(self) is RubyObject obj && site.IsBoundTo(obj.ImmediateClass) && RubyOps.TryWriteCached(obj._instanceData, value, site.Variable)) {
+                return true;
+            }
+            return WriteAttrUncachedBranch(context, self, value, site);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool WriteAttrUncachedBranch(RubyContext/*!*/ context, object self, object value, SelfAttrSite/*!*/ site) {
             var obj = self as RubyObject;
             if (obj == null || (!site.IsBoundTo(obj.ImmediateClass) && !site.Bind(obj.ImmediateClass))) {
-                throw Deopt();
+                return false;
             }
             var data = obj._instanceData;
             if (data != null && data._frozen) {
-                throw Deopt();
+                return false;
             }
             SetIVar(context, self, value, site.Variable);
+            return true;
         }
 
         /// <summary>
@@ -744,13 +929,30 @@ namespace IronRuby.Runtime.Jit {
             if (obj == null || (!site.IsBoundTo(obj.ImmediateClass) && !site.Bind(obj.ImmediateClass))) {
                 throw Deopt();
             }
+            WriteLoggedIVar(obj, value, site.Variable, log);
+        }
+
+        /// <summary>
+        /// `@x = v' in an outlined loop (JitCompiler.EmitLoopIVarWrite): WriteSelfAttr's store into self's variable,
+        /// with no writer method to check - the same undo log entry, and the same deopts before anything is written
+        /// (self not a plain Ruby object, frozen, the variable not there yet, a full log), so that a deopt later in
+        /// the iteration takes the write back and the generic code makes it once.
+        /// </summary>
+        public static void WriteSelfIVar(object self, object value, InstanceVariableSite/*!*/ site, JitUndoLog/*!*/ log) {
+            var obj = self as RubyObject;
+            if (obj == null) {
+                throw Deopt();
+            }
+            WriteLoggedIVar(obj, value, site, log);
+        }
+
+        private static void WriteLoggedIVar(RubyObject/*!*/ obj, object value, InstanceVariableSite/*!*/ variable, JitUndoLog/*!*/ log) {
             var data = obj._instanceData;
-            if (data == null || data._frozen || log.IsFull) {
+            if (data == null || data._frozen || log != null && log.IsFull) {
                 throw Deopt();
             }
             object[] slots = data._ivars;
             var shape = RubyInstanceData.ShapeOf(slots);
-            var variable = site.Variable;
             var entry = variable.Cache;
             int index;
             if (shape == entry.Shape && entry.Next == null) {
@@ -774,7 +976,7 @@ namespace IronRuby.Runtime.Jit {
                 // make the write again where they are now; the variable exists, so it is a store
                 data.SetInstanceVariable(variable.Name, value);
             }
-            log.Replaced(data, variable.Name, old);
+            log?.Replaced(data, variable.Name, old);
         }
 
         /// <summary>
@@ -833,9 +1035,27 @@ namespace IronRuby.Runtime.Jit {
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static object ReadStructMemberUncached(object self, StructMemberSite/*!*/ site) {
+            object result = ReadStructMemberUncachedOrMissed(self, site);
+            if (result == Missed) { throw Deopt(); }
+            return result;
+        }
+
+        /// <summary>ReadStructMember, answering false where it deopts (BranchingGuards).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool ReadStructMemberBranch(object self, StructMemberSite/*!*/ site, out object value) {
+            if (self is RubyStruct s && site.IsBoundTo(s.ImmediateClass)) {
+                value = RubyStruct.GetValue(s, site.Index);
+                return true;
+            }
+            value = ReadStructMemberUncachedOrMissed(self, site);
+            return value != Missed;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static object ReadStructMemberUncachedOrMissed(object self, StructMemberSite/*!*/ site) {
             var s = self as RubyStruct;
             if (s == null || (!site.IsBoundTo(s.ImmediateClass) && !site.Bind(s.ImmediateClass))) {
-                throw Deopt();
+                return Missed;
             }
             return RubyStruct.GetValue(s, site.Index);
         }
@@ -851,18 +1071,34 @@ namespace IronRuby.Runtime.Jit {
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void WriteStructMemberUncached(object self, object value, StructMemberSite/*!*/ site) {
+            if (!WriteStructMemberUncachedBranch(self, value, site)) { throw Deopt(); }
+        }
+
+        /// <summary>WriteStructMember, answering false where it deopts, before it writes (BranchingGuards).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool WriteStructMemberBranch(object self, object value, StructMemberSite/*!*/ site) {
+            if (self is RubyStruct s && site.IsBoundTo(s.ImmediateClass) && !s.IsFrozen) {
+                RubyStruct.SetValue(s, site.Index, value);
+                return true;
+            }
+            return WriteStructMemberUncachedBranch(self, value, site);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool WriteStructMemberUncachedBranch(object self, object value, StructMemberSite/*!*/ site) {
             var s = self as RubyStruct;
             if (s == null || (!site.IsBoundTo(s.ImmediateClass) && !site.Bind(s.ImmediateClass)) || s.IsFrozen) {
-                throw Deopt();
+                return false;
             }
             RubyStruct.SetValue(s, site.Index, value);
+            return true;
         }
 
         // The store into an existing variable of a plain Ruby object, at the slot the site has
         // seen, is inlined into the body (RubyOps.TryWriteCached keeps RubyInstanceData's protocol).
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static object SetIVar(RubyContext/*!*/ context, object self, object value, InstanceVariableSite/*!*/ site) {
-            if (self is RubyObject obj && RubyOps.TryWriteCached(obj._instanceData, value, site)) {
+            if (RubyOps.AsRubyObject(self) is RubyObject obj && RubyOps.TryWriteCached(obj._instanceData, value, site)) {
                 return value;
             }
             return SetIVarUncached(context, self, value, site);
@@ -1124,7 +1360,7 @@ namespace IronRuby.Runtime.Jit {
                 throw Deopt();
             }
             var data = obj._instanceData;
-            if (data == null || data._frozen || log.IsFull) {
+            if (data == null || data._frozen || log != null && log.IsFull) {
                 throw Deopt();
             }
             object[] slots = data._ivars;
@@ -1151,16 +1387,16 @@ namespace IronRuby.Runtime.Jit {
                 if (location != null) {
                     // read and written by this thread alone here; another thread's store in between is
                     // a race the generic code has too (the rollback would then undo it)
-                    log.ReplacedFloat(data, variable.Name, location.Value);
+                    log?.ReplacedFloat(data, variable.Name, location.Value);
                 } else {
-                    log.Replaced(data, variable.Name, old);
+                    log?.Replaced(data, variable.Name, old);
                 }
                 if (RubyInstanceData.TryWriteFloat(slots, shape, index, value)) {
                     return;
                 }
             } else {
                 // a boxed store, or the object's promotion (RubyInstanceData.TryWriteFloatPlain)
-                log.Replaced(data, variable.Name, old);
+                log?.Replaced(data, variable.Name, old);
                 var now = data.TryWriteFloatPlain(slots, plain, index, value, obj.ImmediateClass);
                 if (now != null) {
                     if (now != plain) {
@@ -1176,11 +1412,169 @@ namespace IronRuby.Runtime.Jit {
         // An instance variable used as a numeric operand of an outlined loop (JitCompiler.NumericIVar):
         // unboxed while it holds the type it held when the loop was compiled, a deopt once it does not.
 
+        /// <summary>
+        /// A class variable access in a typed body (JitCompiler.EmitClassVariableRead and EmitClassVariableWrite): the method's
+        /// innermost lexical module the lookup starts from, the name, and the module the lookup last found the variable in, kept
+        /// with the RubyContext.ClassVariableVersion it was found under. While the version stays, the variable is still there
+        /// and nothing above it has one of the name (no variable added or removed, no mixin), so an access goes straight to that
+        /// module's table; the value is never kept. Several threads share a site: the pair is one object, replaced whole.
+        /// </summary>
+        public sealed class ClassVariableSite {
+            public readonly RubyModule/*!*/ Owner;
+            public readonly string/*!*/ Name;
+            private Resolution _resolved;
+
+            private sealed class Resolution {
+                public readonly RubyModule/*!*/ Target;
+                public readonly int Version;
+                public Resolution(RubyModule/*!*/ target, int version) { Target = target; Version = version; }
+            }
+
+            public ClassVariableSite(RubyModule/*!*/ owner, string/*!*/ name) {
+                Owner = owner;
+                Name = name;
+            }
+
+            /// <summary>The module the variable was found in, if nothing has moved the version since; else null.</summary>
+            internal RubyModule Cached(int version) {
+                if (!ClassVariableCache) { return null; }
+                var resolved = System.Threading.Volatile.Read(ref _resolved);
+                return (resolved != null && resolved.Version == version) ? resolved.Target : null;
+            }
+
+            /// <summary><paramref name="version"/> is the one read before the lookup: a change during it leaves the entry stale.</summary>
+            internal void Remember(RubyModule/*!*/ target, int version) {
+                System.Threading.Volatile.Write(ref _resolved, new Resolution(target, version));
+            }
+        }
+
+        // IR_JIT_CVAR_CACHE=0: every class variable access in a typed body looks the variable up (ClassVariableSite.Cached)
+        internal static readonly bool ClassVariableCache = Environment.GetEnvironmentVariable("IR_JIT_CVAR_CACHE") != "0";
+
+        /// <summary>
+        /// `@@x' (JitCompiler.EmitClassVariableRead): the variable as RubyOps.GetClassVariable finds it from the site's owner,
+        /// the method's innermost lexical module (its singleton classes passed over), or from the module the site found it in
+        /// (ClassVariableSite). One that is not defined, one "overtaken" (defined below the module that has it, which CRuby
+        /// raises for) and one read while Ractors run deopt: the generic body raises the NameError or RuntimeError, or checks
+        /// the Ractor.
+        /// </summary>
+        public static object ClassVariableRead(ClassVariableSite/*!*/ site) {
+            var owner = site.Owner;
+            var context = owner.Context;
+            if (context.RactorsStarted) { throw Deopt(); }
+            int version = System.Threading.Volatile.Read(ref context.ClassVariableVersion);
+            object value;
+            var cached = site.Cached(version);
+            if (cached != null && cached.TryGetClassVariable(site.Name, out value)) { return value; }
+            RubyModule front;
+            RubyModule target = owner.TryResolveClassVariableNoRaise(site.Name, out value, out front);
+            if (target == null || front != target) { throw Deopt(); }
+            site.Remember(target, version);
+            return value;
+        }
+
+        /// <summary>
+        /// `@@x = v' (JitCompiler.EmitClassVariableWrite): stored where RubyOps.SetClassVariable stores it - in the module that
+        /// already has the variable (the one the site found it in, while that holds), or in the site's owner. An overtaken
+        /// variable, a frozen module and a running Ractor deopt before anything is stored.
+        /// </summary>
+        public static object ClassVariableWrite(ClassVariableSite/*!*/ site, object value) {
+            var owner = site.Owner;
+            var context = owner.Context;
+            if (context.RactorsStarted) { throw Deopt(); }
+            int version = System.Threading.Volatile.Read(ref context.ClassVariableVersion);
+            var into = site.Cached(version);
+            if (into == null) {
+                object oldValue;
+                RubyModule front;
+                RubyModule target = owner.TryResolveClassVariableNoRaise(site.Name, out oldValue, out front);
+                if (front != target) { throw Deopt(); }
+                // a variable new here is added below, which moves the version: nothing to keep
+                if (target != null) { site.Remember(target, version); }
+                into = target ?? owner;
+            }
+            if (into.IsFrozen || into.IsDummySingletonClass) { throw Deopt(); }
+            into.SetClassVariable(site.Name, value);
+            return value;
+        }
+
+        /// <summary>The Array an Array literal with a splat is built in (JitCompiler.EmitSplattingArrayLiteral).</summary>
+        public static RubyArray/*!*/ NewArrayOfCapacity(int capacity) {
+            return new RubyArray(capacity);
+        }
+
+        /// <summary>An item of an Array literal with a splat, appended to the Array being built.</summary>
+        public static void ArrayAppend(RubyArray/*!*/ list, object item) {
+            list.Add(item);
+        }
+
+        /// <summary>
+        /// `*x' in an Array literal: the elements of an Array of any class, as CRuby's splat takes a T_ARRAY without to_a.
+        /// Anything else deopts (its to_a is the generic body's), and so does an Array another thread changes under the
+        /// copy: nothing but a deopt leaves this helper.
+        /// </summary>
+        public static void SplatAppend(RubyArray/*!*/ list, object value) {
+            var array = value as RubyArray;
+            if (array == null) { throw Deopt(); }
+            try {
+                list.AddRange(array, 0, array.Count);
+            } catch (Exception e) when (!(e is JitDeoptException)) {
+                throw Deopt();
+            }
+        }
+
+        /// <summary>
+        /// The value `a, b = v' destructures (JitCompiler.EmitDestructuringAssignment): an Array of any class as it is, which
+        /// CRuby takes without calling to_ary; anything else deopts, before any target is written.
+        /// </summary>
+        public static RubyArray/*!*/ DestructuredArray(object value) {
+            var array = value as RubyArray;
+            if (array == null) { throw Deopt(); }
+            return array;
+        }
+
+        /// <summary>
+        /// The element a target of `a, b = array' gets: the one at its index, or nil past the end - also past an end another
+        /// thread has just moved (no GVL): nothing but a deopt may leave a typed body's helper.
+        /// </summary>
+        public static object ElementOrNil(RubyArray/*!*/ array, int index) {
+            if (index >= array.Count) { return null; }
+            try {
+                return array[index];
+            } catch (ArgumentOutOfRangeException) {
+                return null;
+            } catch (IndexOutOfRangeException) {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// `defined?(@x)' (JitCompiler.EmitDefinedInstanceVariable): whether self has the variable, read as
+        /// RubyOps.IsDefinedInstanceVariable reads it.
+        /// </summary>
+        public static bool HasInstanceVariable(RubyContext/*!*/ context, object self, string/*!*/ name) {
+            RubyInstanceData data = context.TryGetInstanceData(self);
+            object value;
+            return data != null && data.TryGetInstanceVariable(name, out value);
+        }
+
         /// <summary>`!x' of an x speculated to be true, false or nil (JitCompiler.EmitNot).</summary>
         public static bool NotBoolean(object value) {
             if (value == null) { return true; }
             if (value is bool) { return !(bool)value; }
             throw Deopt();
+        }
+
+        /// <summary>
+        /// `!x' of any x (JitCompiler.EmitNot): true, false and nil as NotBoolean, and anything else false - BasicObject#!,
+        /// rb_obj_not - once the site found x's class (its singleton class included) to resolve `!' to it; a class with a #!
+        /// of its own deopts.
+        /// </summary>
+        public static bool NotObject(RubyContext/*!*/ context, object value, KernelMethodSite/*!*/ site) {
+            if (value == null) { return true; }
+            if (value is bool) { return !(bool)value; }
+            if (!site.Resolves(ClassOf(context, value))) { throw Deopt(); }
+            return false;
         }
 
         // The guards are inlined into the body; the deopt is thrown out of line.
@@ -1201,6 +1595,39 @@ namespace IronRuby.Runtime.Jit {
         public static double GuardDouble(object value) {
             if (value is double) { return (double)value; }
             return ThrowDeopt<double>();
+        }
+
+        // The guards above as tests, for a typed body that resumes in the interpreter: where one fails, the body branches to
+        // its handler instead of throwing a deopt (JitCompiler.BranchingGuards), which costs some 3 us a resume.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryGuardInt(object value, out int result) {
+            if (value is int) { result = (int)value; return true; }
+            result = 0;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryGuardLong(object value, out long result) {
+            if (value is int) { result = (int)value; return true; }
+            if (value is long) { result = (long)value; return true; }
+            result = 0;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryGuardDouble(object value, out double result) {
+            if (value is double) { result = (double)value; return true; }
+            result = 0;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TrySpeculateDouble(object value, out double result) {
+            if (value is double) { result = (double)value; return true; }
+            if (value is int) { result = (int)value; return true; }
+            if (value is long) { result = (long)value; return true; }
+            result = 0;
+            return false;
         }
 
         /// <summary>The receiver of an inlined call (JitCompiler.TryInlineCall) is of the class the call was resolved on.</summary>
@@ -1252,6 +1679,47 @@ namespace IronRuby.Runtime.Jit {
 
         // ---- reflection handles the compiler emits ---------------------------------------
 
+        // `{k => v, ...}' in a typed body (JitCompiler.EmitHashLiteral): the Hash RubyOps.MakeHash and MakeSymbolHash1..3
+        // make, of the comparer of the runtime the body was compiled for. The keys are plain literals (a Symbol, String,
+        // Integer, nil, true or false), which the comparer hashes without calling #hash: no Ruby code runs.
+        public static object NewHash(RubyContext/*!*/ context, object[]/*!*/ items) {
+            return RubyUtils.SetHashElements(context, new Hash(context.EqualityComparer, items.Length / 2), items);
+        }
+
+        public static object NewSymbolHash1(RubyContext/*!*/ context, object key1, object value1) {
+            var result = Hash.CreateUnlinked(context.EqualityComparer, 1);
+            result.AppendUnlinked(key1, value1);
+            return result;
+        }
+
+        public static object NewSymbolHash2(RubyContext/*!*/ context, object key1, object value1, object key2, object value2) {
+            var result = Hash.CreateUnlinked(context.EqualityComparer, 2);
+            result.AppendUnlinked(key1, value1);
+            result.AppendUnlinked(key2, value2);
+            return result;
+        }
+
+        public static object NewSymbolHash3(RubyContext/*!*/ context, object key1, object value1, object key2, object value2,
+            object key3, object value3) {
+            var result = Hash.CreateUnlinked(context.EqualityComparer, 3);
+            result.AppendUnlinked(key1, value1);
+            result.AppendUnlinked(key2, value2);
+            result.AppendUnlinked(key3, value3);
+            return result;
+        }
+
+        /// <summary>
+        /// The block of a call whose typed body returned, for a method that never uses its block (JitStub: the body ignored it):
+        /// a literal one is marked as the generic body's light frame would have left it (Proc.MarkIgnored), so that the caller
+        /// may make it again and park its scope with it (perf/ignoredblock). Without this the literal stayed a plain block nothing
+        /// had converted, which StageParkedProc cannot tell from one a callee kept: `nb { }' never parked.
+        /// </summary>
+        public static void IgnoredBlock(Proc block) {
+            if (block != null && block.Kind == ProcKind.Block) {
+                block.MarkIgnored();
+            }
+        }
+
         internal static MethodInfo/*!*/ M(string/*!*/ name) {
             return typeof(JitRuntime).GetMethod(name, BindingFlags.Public | BindingFlags.Static);
         }
@@ -1274,6 +1742,10 @@ namespace IronRuby.Runtime.Jit {
         internal RubyContext ConstantsOf;
         // a typed method body may deopt at its loop's safe point (see MethodLoopSafePointSlow)
         internal bool MayDeopt;
+        // what the typed method body folded (JitCode.FoldedConstants), for its loops' safe points to look up again, or what
+        // an outlined loop's copy folded, for its entry to (JitRuntime.LoopConstantsCurrent); null if it folded none or
+        // some it did not record. Set before the code runs.
+        internal JitFoldedConstant[] Folded;
 
         internal static readonly System.Reflection.FieldInfo/*!*/ EpochField = typeof(JitLoopGuard).GetField("Epoch");
 
@@ -1286,6 +1758,43 @@ namespace IronRuby.Runtime.Jit {
             ConstantsOf = constantsOf;
             ConstantVersion = constantVersion;
             System.Threading.Volatile.Write(ref Epoch, epoch);
+        }
+
+        /// <summary>
+        /// The method version is the one the code was compiled under, and each constant it folded resolves as it did
+        /// (JitFoldedConstant.StillHolds): what moved the constant version was nothing the code folded, and the version
+        /// read before the lookups is recorded as current. As JitStub.RevalidateConstants: a change between the read
+        /// and the store has moved the version past the one stored, so the next safe point looks again.
+        /// </summary>
+        internal bool ConstantsStillHold() {
+            var context = ConstantsOf;
+            var folded = Folded;
+            if (context == null || folded == null || RubyModule.GlobalMethodVersion != Version) { return false; }
+            int version = System.Threading.Volatile.Read(ref context.ConstantAccessVersion);
+            foreach (var constant in folded) {
+                if (!constant.StillHolds(context)) { return false; }
+            }
+            if (context.IsAutoloadInProgress) { return false; }
+            System.Threading.Volatile.Write(ref ConstantVersion, version);
+            return true;
+        }
+
+        /// <summary>
+        /// An outlined copy was handed back at its safe point, or failed its entry guard: if the method version is still the
+        /// one it was compiled under and each constant it folded resolves as it did (or the constant version has not moved),
+        /// the copy is current, and its safe points compare with the epoch read before these checks from now on. False
+        /// if anything it was built on changed.
+        /// </summary>
+        internal bool TryKeep() {
+            long epoch = RubyUtils.CodeEpoch;
+            if (RubyModule.GlobalMethodVersion != Version) { return false; }
+            var context = ConstantsOf;
+            if (context != null && System.Threading.Volatile.Read(ref context.ConstantAccessVersion) != System.Threading.Volatile.Read(ref ConstantVersion) &&
+                !ConstantsStillHold()) {
+                return false;
+            }
+            System.Threading.Volatile.Write(ref Epoch, epoch);
+            return true;
         }
 
         /// <summary>A method table or a constant the code was built on has changed since.</summary>

@@ -97,7 +97,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
                 NativeCall.ClrType(returnCode);
                 for (int i = 0; i < self._argTypes.Length; i++) {
                     if (NativeCall.ClrType(self._argTypes[i]) == typeof(void)) {
-                        throw RubyExceptions.CreateTypeError("void is not a valid argument type");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("void is not a valid argument type"));
                     }
                 }
 
@@ -203,7 +203,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
                 } catch (Exception e) {
                     // thrown again from Fiddle::Function#call, which starts its CLR trace over:
                     RubyExceptionData.GetInstance(e).CaptureExceptionTrace(self._context);
-                    _pendingCallbackError = e;
+                    _pendingCallbackError = RubyExceptionData.MarkKept(e);
                     return NativeCall.IsFloating(self._returnType) ? (object)0.0 : (object)0L;
                 }
             }

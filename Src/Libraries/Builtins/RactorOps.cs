@@ -115,6 +115,11 @@ namespace IronRuby.Builtins {
             internal int LastId;
             internal int Alive = 1;
             internal int Activated;
+            // the thread giving the first Ractor's warning (its managed id), or 0
+            internal int Warner;
+            // 1 once the first Ractor's warning has been given
+            internal int Warned;
+            // the thread holding the registry's lock is warning and activating (RubyRactor.Create)
         }
 
         private static readonly object RegistryKey = new object();
@@ -339,7 +344,7 @@ namespace IronRuby.Builtins {
                 }
                 _terminated = true;
                 _value = value;
-                _exception = exception;
+                _exception = RubyExceptionData.MarkKept(exception);
                 foreach (var port in _openPorts) {
                     port.Closed = true;
                 }
@@ -426,12 +431,12 @@ namespace IronRuby.Builtins {
                     foreach (var entry in options) {
                         var key = entry.Key as RubySymbol;
                         if (key == null || key.ToString() != "name") {
-                            throw RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key));
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key)));
                         }
                         if (entry.Value != null) {
                             name = Protocols.CastToString(toStr, entry.Value);
                             if (!name.Encoding.IsAsciiIdentity) {
-                                throw RubyExceptions.CreateArgumentError("ASCII incompatible encoding ({0})", name.Encoding.Name);
+                                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("ASCII incompatible encoding ({0})", name.Encoding.Name));
                             }
                             name = name.Clone();
                             name.Freeze();
@@ -441,15 +446,43 @@ namespace IronRuby.Builtins {
             }
 
             if (block == null) {
-                throw RubyExceptions.CreateArgumentError("must be called with a block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("must be called with a block"));
             }
             var registry = GetRegistry(context);
-            if (Volatile.Read(ref registry.Alive) == 1) {
-                context.ReportCategoryWarning("experimental", "Ractor API is experimental and may change in future versions of Ruby.");
-            }
-            if (Interlocked.Exchange(ref registry.Activated, 1) == 0) {
-                var activate = activateStorage.GetCallSite("_activated", RubyCallSignature.WithImplicitSelf(0));
-                activate.Target(activate, self);
+            // only before the first Ractor, as MRI warns while ruby_single_main_ractor is set, which the
+            // first Ractor.new clears for good (cancel_single_ractor_mode): not each time the others have ended
+            // The first Ractor warns, and has Ractor._activated route a Ractor's require, before it starts. Two threads
+            // making the first Ractors together warned twice, so one of them claims the warning (Warner) and Warned says
+            // that it was given; the other does not wait for it (a Warning.warn that joins a thread making a Ractor would
+            // wait for ever) but activates itself, under the registry's lock, so that no Ractor starts before _activated
+            // is done. Whether to warn does not depend on Activated, which the other thread can set while this one holds
+            // the claim. A Warning.warn that raises leaves Warned and the mode as they were, as MRI's does (it warns
+            // before it cancels), and the next Ractor warns again. A Warning.warn that makes a Ractor itself is warned
+            // again, as in MRI.
+            if (Volatile.Read(ref registry.Activated) == 0) {
+                if (Volatile.Read(ref registry.Warned) == 0) {
+                    int me = Environment.CurrentManagedThreadId;
+                    int warner = Interlocked.CompareExchange(ref registry.Warner, me, 0);
+                    if (warner == 0) {
+                        try {
+                            if (Volatile.Read(ref registry.Warned) == 0) {
+                                context.ReportCategoryWarning("experimental", "Ractor API is experimental and may change in future versions of Ruby.");
+                                Volatile.Write(ref registry.Warned, 1);
+                            }
+                        } finally {
+                            Volatile.Write(ref registry.Warner, 0);
+                        }
+                    } else if (warner == me) {
+                        context.ReportCategoryWarning("experimental", "Ractor API is experimental and may change in future versions of Ruby.");
+                    }
+                }
+                lock (registry) {
+                    if (registry.Activated == 0) {
+                        var activate = activateStorage.GetCallSite("_activated", RubyCallSignature.WithImplicitSelf(0));
+                        activate.Target(activate, self);
+                        Volatile.Write(ref registry.Activated, 1);
+                    }
+                }
             }
 
             // MRI has made the Ractor (and used up its id) by the time it finds the block is not isolated
@@ -478,15 +511,15 @@ namespace IronRuby.Builtins {
         internal static void Isolate(Proc/*!*/ proc) {
             var names = proc.Dispatcher.OuterVariableNames;
             if (names != null && names.Length > 0) {
-                throw RubyExceptions.CreateArgumentError("{0}",
-                    "can not isolate a Proc because it accesses outer variables (" + String.Join(", ", names) + ").");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("{0}",
+                    "can not isolate a Proc because it accesses outer variables (" + String.Join(", ", names) + ")."));
             }
             proc.IsIsolated = true;
         }
 
         [RubyMethod("allocate", RubyMethodAttributes.PublicSingleton)]
         public static RubyRactor/*!*/ Allocate(RubyClass/*!*/ self) {
-            throw RubyExceptions.CreateTypeError("allocator undefined for Ractor");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("allocator undefined for Ractor"));
         }
 
         [RubyMethod("current", RubyMethodAttributes.PublicSingleton)]
@@ -528,7 +561,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("select", RubyMethodAttributes.PublicSingleton)]
         public static RubyArray/*!*/ Select(RubyClass/*!*/ self, params object[]/*!*/ sources) {
             if (sources.Length == 0) {
-                throw RubyExceptions.CreateArgumentError("specify at least one Ractor::Port or Ractor");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("specify at least one Ractor::Port or Ractor"));
             }
 
             var context = self.Context;
@@ -545,7 +578,7 @@ namespace IronRuby.Builtins {
                         ractor.AddMonitor(port);
                         ports[i] = port;
                     } else if ((ports[i] = sources[i] as RactorPort) == null) {
-                        throw RubyExceptions.CreateArgumentError("should be Ractor::Port or Ractor");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("should be Ractor::Port or Ractor"));
                     }
                     ports[i].RequireReceiver(current);
                 }
@@ -653,7 +686,7 @@ namespace IronRuby.Builtins {
             if (str != null) {
                 return context.CreateSymbol(str);
             }
-            throw RubyExceptions.CreateTypeError("{0}", context.Inspect(key) + " is not a symbol nor a string");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("{0}", context.Inspect(key) + " is not a symbol nor a string"));
         }
 
         private object GetLocal(RubySymbol/*!*/ key) {
@@ -741,7 +774,7 @@ namespace IronRuby.Builtins {
                 foreach (var entry in options) {
                     var key = entry.Key as RubySymbol;
                     if (!options.IsKeywordArguments || key == null || key.ToString() != "copy") {
-                        throw RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key)));
                     }
                     copy = RubyOps.IsTrue(entry.Value);
                 }
@@ -772,13 +805,13 @@ namespace IronRuby.Builtins {
                 foreach (var entry in options) {
                     var key = entry.Key as RubySymbol;
                     if (!options.IsKeywordArguments || key == null || key.ToString() != "self") {
-                        throw RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key)));
                     }
                     procSelf = entry.Value;
                 }
             }
             if (block == null) {
-                throw RubyExceptions.CreateArgumentError("tried to create Proc object without a block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("tried to create Proc object without a block"));
             }
             if (!Shareability.IsShareable(context, procSelf)) {
                 // MRI formats it with #to_s
@@ -921,7 +954,7 @@ namespace IronRuby.Builtins {
                 foreach (var entry in options) {
                     var key = entry.Key as RubySymbol;
                     if (!options.IsKeywordArguments || key == null || key.ToString() != "move") {
-                        throw RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(entry.Key)));
                     }
                     move = RubyOps.IsTrue(entry.Value);
                 }
@@ -1171,8 +1204,8 @@ namespace IronRuby.Builtins {
         internal static void CheckProc(RubyContext/*!*/ context, Proc/*!*/ proc, string/*!*/ operation) {
             var assigned = proc.Dispatcher.AssignedOuterVariableNames;
             if (assigned != null && assigned.Length > 0) {
-                throw RubyExceptions.CreateArgumentError("{0}",
-                    "can not " + operation + " because it accesses outer variables (" + String.Join(", ", assigned) + ").");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("{0}",
+                    "can not " + operation + " because it accesses outer variables (" + String.Join(", ", assigned) + ")."));
             }
             var names = proc.Dispatcher.OuterVariableNames;
             if (names != null) {
@@ -1302,7 +1335,7 @@ namespace IronRuby.Builtins {
             }
             // a copy is a clone, and MRI's rb_obj_clone has no allocator for these
             if (obj is Proc || obj is RubyMethod || obj is UnboundMethod || obj is Thread || obj is Binding) {
-                throw RubyExceptions.CreateTypeError("allocator undefined for {0}", _context.GetClassDisplayName(obj));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("allocator undefined for {0}", _context.GetClassDisplayName(obj)));
             }
             if (!structural && Shareability.IsNeverShareable(_context, obj)) {
                 throw new RactorError(String.Format("can not copy {0} object.", _context.GetClassDisplayName(obj)));

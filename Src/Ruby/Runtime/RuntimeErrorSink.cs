@@ -34,6 +34,14 @@ namespace IronRuby.Runtime {
             _context = context;
         }
 
+        /// <summary>
+        /// Counts a warning that was written without going through <see cref="Add"/>, as one that did would have been
+        /// (RubyContext.ReportMethodRedefinitionWarning).
+        /// </summary>
+        internal void CountWarning() {
+            CountError(Severity.Warning);
+        }
+
         private CallSite<Func<CallSite, object, object, object>> _WriteSite;
 
         internal void WriteMessage(MutableString/*!*/ message) {
@@ -74,6 +82,10 @@ namespace IronRuby.Runtime {
                 throw new SyntaxError(message, path, line);
             } else {
                 if (sourceUnit != null) {
+                    // an eval told to start at a line below 1 names its code with the offset encoded in the
+                    // path (RubyUtils.EncodeEvalLineOffset), which a backtrace takes back out; so does a
+                    // warning (a syntax error's line is put back by RubyUtils.Evaluate, which catches it)
+                    line += RubyUtils.DecodeEvalLineOffset(ref path);
                     using (SourceCodeReader reader = sourceUnit.GetReader()) {
                         if (reader.Encoding != null) {
                             encoding = RubyEncoding.GetRubyEncoding(reader.Encoding);

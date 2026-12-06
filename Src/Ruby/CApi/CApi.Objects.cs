@@ -58,7 +58,7 @@ namespace IronRuby.Runtime.CApi {
         private static RubyClass/*!*/ DefineClassUnder(RubyModule/*!*/ owner, string/*!*/ name, VALUE super) {
             if (super == 0) {
                 // NULL, as opposed to Qnil
-                throw RubyExceptions.CreateArgumentError(String.Format("no super class for '{0}'", name));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("no super class for '{0}'", name)));
             }
             object superObject = FromValue(super);
             RubyClass superClass = RubyClass.CheckInheritable(_context, superObject);
@@ -67,10 +67,10 @@ namespace IronRuby.Runtime.CApi {
             if (found) {
                 var cls = existing as RubyClass;
                 if (cls == null || !cls.IsClass) {
-                    throw RubyExceptions.CreateTypeError(String.Format("{0} is not a class ({1})", name, ClassName(existing)));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("{0} is not a class ({1})", name, ClassName(existing))));
                 }
                 if (!ReferenceEquals(cls.SuperClass, superClass)) {
-                    throw RubyExceptions.CreateTypeError(String.Format("superclass mismatch for class {0}", name));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("superclass mismatch for class {0}", name)));
                 }
                 return cls;
             }
@@ -83,7 +83,7 @@ namespace IronRuby.Runtime.CApi {
             if (found) {
                 var module = existing as RubyModule;
                 if (module == null || module.IsClass) {
-                    throw RubyExceptions.CreateTypeError(String.Format("{0} is not a module ({1})", name, ClassName(existing)));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("{0} is not a module ({1})", name, ClassName(existing))));
                 }
                 return module;
             }
@@ -126,7 +126,7 @@ namespace IronRuby.Runtime.CApi {
 
         internal static VALUE rb_class_inherited_p(VALUE scion, VALUE ascendant) {
             if (!(FromValue(ascendant) is RubyModule)) {
-                throw RubyExceptions.CreateTypeError("compared with non class/module");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("compared with non class/module"));
             }
             return ToValue(Send(FromValue(scion), "<=", null, FromValue(ascendant)));
         }
@@ -159,12 +159,12 @@ namespace IronRuby.Runtime.CApi {
                 var module = current as RubyModule;
                 // const_get loads an autoload, as CRuby's rb_path_to_class does
                 if (module == null || !Protocols.IsTrue(Send(module, "const_defined?", null, _context.EncodeIdentifier(name), false))) {
-                    throw RubyExceptions.CreateArgumentError(String.Format("undefined class/module {0}", p));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("undefined class/module {0}", p)));
                 }
                 current = Send(module, "const_get", null, _context.EncodeIdentifier(name), false);
             }
             if (!(current is RubyModule)) {
-                throw RubyExceptions.CreateTypeError(String.Format("{0} does not refer to class/module", p));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("{0} does not refer to class/module", p)));
             }
             return ToValue(current);
         }
@@ -389,9 +389,9 @@ namespace IronRuby.Runtime.CApi {
         internal static void rb_unexpected_type(VALUE self, int t) {
             string expected;
             if (!_typeNames.TryGetValue(t, out expected)) {
-                throw RubyExceptions.CreateRuntimeError(String.Format("unknown type 0x{0:x} ({1} given)", t, ClassName(FromValue(self))));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError(String.Format("unknown type 0x{0:x} ({1} given)", t, ClassName(FromValue(self)))));
             }
-            throw RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected {1})", ClassName(FromValue(self)), expected));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected {1})", ClassName(FromValue(self)), expected)));
         }
 
         #endregion
@@ -418,7 +418,7 @@ namespace IronRuby.Runtime.CApi {
             var str = name as MutableString;
             if (str == null) {
                 if (!RespondTo(name, "to_str")) {
-                    throw RubyExceptions.CreateTypeError(String.Format("{0} is not a symbol nor a string", Inspect(name)));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("{0} is not a symbol nor a string", Inspect(name))));
                 }
                 str = (MutableString)ConvertType(name, T_STRING, "String", "to_str", true);
                 *namep = ToValue(str);
@@ -456,7 +456,7 @@ namespace IronRuby.Runtime.CApi {
             if (o is MutableString str) {
                 return SymbolToId(_context.CreateSymbol(str));
             }
-            throw RubyExceptions.CreateTypeError(String.Format("{0} is not a symbol nor a string", Inspect(o)));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("{0} is not a symbol nor a string", Inspect(o))));
         }
 
         internal static VALUE rb_id2sym(VALUE id) {
@@ -469,7 +469,7 @@ namespace IronRuby.Runtime.CApi {
             }
             var sym = FromValue(obj) as RubySymbol;
             if (sym == null) {
-                throw RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected Symbol)", ClassName(FromValue(obj))));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected Symbol)", ClassName(FromValue(obj)))));
             }
             return SymbolToId(sym);
         }
@@ -540,7 +540,7 @@ namespace IronRuby.Runtime.CApi {
             // raised on: the rescue that catches it is Ruby's, which leaves ec->errinfo nil in CRuby
             _errinfo = null;
             if (e == null) {
-                throw RubyExceptions.CreateRuntimeError(String.Format("rb_jump_tag({0}) with nothing to rethrow", state));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError(String.Format("rb_jump_tag({0}) with nothing to rethrow", state)));
             }
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e).Throw();
         }
@@ -557,7 +557,7 @@ namespace IronRuby.Runtime.CApi {
                     // as a rescue clause naming something else does: the exception is lost
                     _caught = null;
                     _errinfo = null;
-                    throw RubyExceptions.CreateTypeError("class or module required for rescue clause");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("class or module required for rescue clause"));
                 }
                 if (!matched && _context.IsKindOf(RubyUtils.GetVisibleException(e), module)) {
                     matched = true;
@@ -573,7 +573,7 @@ namespace IronRuby.Runtime.CApi {
         internal static void rb_set_errinfo(VALUE err) {
             object e = FromValue(err);
             if (e != null && !(e is Exception)) {
-                throw RubyExceptions.CreateTypeError("assigning non-exception to $!");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("assigning non-exception to $!"));
             }
             _errinfo = (Exception)e;
         }
@@ -631,26 +631,26 @@ namespace IronRuby.Runtime.CApi {
 
         internal static void rb_error_arity(int argc, int min, int max) {
             string expected = min == max ? min.ToString() : max == -1 || max == Int32.MaxValue ? min + "+" : min + ".." + max;
-            throw RubyExceptions.CreateArgumentError(String.Format("wrong number of arguments (given {0}, expected {1})", argc, expected));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("wrong number of arguments (given {0}, expected {1})", argc, expected)));
         }
 
         internal static void rb_error_frozen_object(VALUE what) {
             object o = FromValue(what);
-            throw RubyExceptions.CreateObjectFrozenError(_context, o);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(_context, o));
         }
 
         internal static void rb_scan_args_bad_format(byte* fmt) {
-            throw RubyExceptions.CreateRuntimeError(String.Format("bad scan arg format: {0}", FromCString(fmt)));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError(String.Format("bad scan arg format: {0}", FromCString(fmt))));
         }
 
         internal static void rb_scan_args_length_mismatch(byte* fmt, int argc) {
-            throw RubyExceptions.CreateRuntimeError(String.Format("variable argument length mismatch: {0} {1}", argc, FromCString(fmt)));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError(String.Format("variable argument length mismatch: {0} {1}", argc, FromCString(fmt))));
         }
 
         internal static void rb_cmperr(VALUE a, VALUE b) {
             object y = FromValue(b);
             string what = (y == null || y is bool || y is int || y is double) ? Inspect(y) : ClassName(y);
-            throw RubyExceptions.CreateArgumentError(String.Format("comparison of {0} with {1} failed", ClassName(FromValue(a)), what));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("comparison of {0} with {1} failed", ClassName(FromValue(a)), what)));
         }
 
         internal static int rb_cmpint(VALUE val, VALUE a, VALUE b) {
@@ -675,7 +675,7 @@ namespace IronRuby.Runtime.CApi {
         }
 
         internal static void rb_ir_raise_notimp(byte* name) {
-            throw RubyExceptions.CreateNotImplementedError(String.Format("{0}() is not implemented by IronRuby's C API yet", FromCString(name)));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNotImplementedError(String.Format("{0}() is not implemented by IronRuby's C API yet", FromCString(name))));
         }
 
         internal static void rb_ir_bug(byte* message) {

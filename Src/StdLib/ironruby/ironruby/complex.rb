@@ -1,3 +1,5 @@
+# encoding: us-ascii
+# The strings this file makes are US-ASCII, as the C ones are (nurat_to_s, f_format: rb_usascii_str_new).
 # Complex, ported from Ruby 4.0's complex.c, together with the methods complex.c defines
 # on Numeric, Float and String, and Kernel#Complex. Loaded by ruby4.rb as part of the
 # core prelude, after rational.rb.
@@ -810,7 +812,9 @@ class Complex < Numeric
   # to_complex: rb_convert_type(val, T_COMPLEX, "Complex", "to_c")
   def self.__to_complex__(value)
     unless __ir_responds_to__(value, :to_c)
-      ::Kernel.raise(::TypeError, "can't convert #{nil.equal?(value) ? 'nil' : __ir_class_of__(value)} into Complex")
+      # (convert_type_err names nil, true and false by value)
+      special = nil.equal?(value) || true.equal?(value) || false.equal?(value)
+      ::Kernel.raise(::TypeError, "can't convert #{special ? value.inspect : __ir_class_of__(value)} into Complex")
     end
     result = value.to_c
     unless ::Complex === result

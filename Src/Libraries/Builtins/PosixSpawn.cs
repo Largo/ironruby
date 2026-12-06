@@ -287,7 +287,7 @@ namespace IronRuby.Builtins {
                             spare = LowSpareDescriptor(source, used);
                         }
                         if (spare < 0) {
-                            throw RubyExceptions.CreateErrno(context, LastErrno(), null);
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateErrno(context, LastErrno(), null));
                         }
                     } else {
                         if (spare < 0) {
@@ -801,7 +801,7 @@ namespace IronRuby.Builtins {
             int[] fds = new int[2];
             int errno = CloseOnExecPipe(fds);
             if (errno != 0) {
-                throw RubyExceptions.CreateErrno(context, errno, null);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateErrno(context, errno, null));
             }
             // Not a FileStream: a read that is already blocked has to be interruptible by a
             // close from another thread, which is what Ruby's IO#close promises.
@@ -940,7 +940,7 @@ namespace IronRuby.Builtins {
             int[] fds = new int[2];
             int errno = CloseOnExecPipe(fds);
             if (errno != 0) {
-                throw RubyExceptions.CreateErrno(context, errno, null);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateErrno(context, errno, null));
             }
 
             int pid;
@@ -957,7 +957,7 @@ namespace IronRuby.Builtins {
 
                 pid = ToInt(SpawnPrimitive(context, null, file, argv, envp, redirected, null, false));
                 if (pid < 0) {
-                    throw RubyExceptions.CreateENOENT(file.ToString());
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(file.ToString()));
                 }
             } catch {
                 SysClose(fds[0]);

@@ -38,7 +38,7 @@ namespace IronRuby.Runtime {
         private readonly bool _skipToRubyShebang;
         private readonly int _frozenStringLiteral;
         private readonly bool _debugFrozenStringLiteral;
-        private readonly int _backtraceLimit;
+        private readonly long _backtraceLimit;
         private readonly bool _checkSyntaxOnly;
         private readonly ReadOnlyCollection<string>/*!*/ _warningCategoryFlags;
         private readonly string _standardLibraryPath;
@@ -136,7 +136,7 @@ namespace IronRuby.Runtime {
         /// --backtrace-limit=N: the most frames an uncaught exception prints. -1 (the default)
         /// means no limit. Thread::Backtrace.limit reads it back.
         /// </summary>
-        public int BacktraceLimit {
+        public long BacktraceLimit {
             get { return _backtraceLimit; }
         }
 
@@ -307,7 +307,7 @@ namespace IronRuby.Runtime {
             _skipToRubyShebang = GetOption(options, "SkipToRubyShebang", false);
             _frozenStringLiteral = GetOption(options, "FrozenStringLiteral", 0);
             _debugFrozenStringLiteral = GetOption(options, "DebugFrozenStringLiteral", false);
-            _backtraceLimit = GetOption(options, "BacktraceLimit", -1);
+            _backtraceLimit = GetOption(options, "BacktraceLimit", -1L);
             _checkSyntaxOnly = GetOption(options, "CheckSyntaxOnly", false);
             _warningCategoryFlags = GetStringCollectionOption(options, "WarningCategoryFlags") ?? EmptyStringCollection;
 

@@ -67,10 +67,16 @@ namespace IronRuby.Compiler.Ast {
             MSA.Expression invoke;
             Arguments arguments = Arguments ?? EvalImplicitArguments(gen);
             KeywordArgumentSplat keywordSplat = TrailingKeywordSplat(arguments);
+
+            // `super(args, &blk)': MRI evaluates the arguments - #to_a of a splat, #to_hash of a **
+            // - before the block argument's #to_proc, which MakeCallWithBlockRetryable computes
+            // first (for a literal block's retry). So, as for a method call, they are evaluated into
+            // temporaries up front.
+            List<MSA.Expression> hoisted = (Block != null && !Block.IsDefinition && Arguments != null) ? new List<MSA.Expression>() : null;
             if (keywordSplat != null) {
-                invoke = TransformKeywordSplatCall(gen, blockArgVariable, arguments, keywordSplat);
+                invoke = TransformKeywordSplatCall(gen, blockArgVariable, arguments, keywordSplat, hoisted);
             } else {
-                invoke = TransformCall(gen, blockArgVariable, arguments);
+                invoke = TransformCall(gen, blockArgVariable, arguments, hoisted);
             }
 
             // block:
@@ -86,13 +92,15 @@ namespace IronRuby.Compiler.Ast {
                     invoke,
                     blockArgVariable, 
                     transformedBlock,
-                    Block != null && Block.IsDefinition
+                    Block != null && Block.IsDefinition,
+                    (hoisted != null && hoisted.Count > 0) ? Ast.Block(typeof(void), hoisted) : null
                 ),
                 "#RB: super call ('" + gen.CurrentMethod.MethodName + "')"
             );
         }
 
-        private MSA.Expression/*!*/ TransformCall(AstGenerator/*!*/ gen, MSA.Expression/*!*/ blockArgVariable, Arguments arguments) {
+        private MSA.Expression/*!*/ TransformCall(AstGenerator/*!*/ gen, MSA.Expression/*!*/ blockArgVariable, Arguments arguments,
+            List<MSA.Expression> hoisted) {
             // invoke super member action:
             var siteBuilder = new CallSiteBuilder(gen, gen.CurrentSelfVariable, blockArgVariable);
 
@@ -117,6 +125,32 @@ namespace IronRuby.Compiler.Ast {
                     }
                 } else {
                     // this means we are not inside any method scope -> an exception will be thrown at the call site
+                }
+            } else if (hoisted != null) {
+                // see TransformReadCore: each argument, and the splat expanded into a fresh array, goes
+                // into a temporary first (MethodCall does the same for `recv.m(args, &blk)')
+                var scratch = new CallSiteBuilder(gen, gen.CurrentSelfVariable, blockArgVariable);
+                arguments.TransformToCall(gen, scratch);
+                siteBuilder.HasExplicitKeywords = scratch.HasExplicitKeywords;
+                int index = 0;
+                foreach (var argument in scratch) {
+                    // skip the scope, the instance and the block
+                    if (index++ < 3) {
+                        continue;
+                    }
+                    var temp = gen.CurrentScope.DefineHiddenVariable("#super-arg", argument.Type);
+                    hoisted.Add(Ast.Assign(temp, argument));
+                    siteBuilder.Add(temp);
+                }
+                if (scratch.SplattedArgument != null) {
+                    var temp = gen.CurrentScope.DefineHiddenVariable("#super-splat", typeof(RubyArray));
+                    var list = AstUtils.Convert(scratch.SplattedArgument, typeof(IList));
+                    hoisted.Add(Ast.Assign(temp, scratch.SplattedArgumentIsFresh ?
+                        (MSA.Expression)Methods.TakeFreshSplat.OpCall(list) :
+                        Ast.New(typeof(RubyArray).GetConstructor(new[] { typeof(IList) }), list)
+                    ));
+                    siteBuilder.SplattedArgument = temp;
+                    siteBuilder.SplattedArgumentIsFresh = true;
                 }
             } else {
                 arguments.TransformToCall(gen, siteBuilder);
@@ -151,7 +185,7 @@ namespace IronRuby.Compiler.Ast {
         /// those are read where they are passed.
         /// </summary>
         private MSA.Expression/*!*/ TransformKeywordSplatCall(AstGenerator/*!*/ gen, MSA.Expression/*!*/ blockArgVariable,
-            Arguments/*!*/ arguments, KeywordArgumentSplat/*!*/ keywordSplat) {
+            Arguments/*!*/ arguments, KeywordArgumentSplat/*!*/ keywordSplat, List<MSA.Expression> hoisted) {
 
             var expressions = arguments.Expressions;
             int count = expressions.Length - 1;
@@ -163,21 +197,31 @@ namespace IronRuby.Compiler.Ast {
                 var expression = expressions[i];
                 splatted[i] = expression is SplattedArgument;
                 if (splatted[i]) {
-                    var temp = Ast.Variable(typeof(IList), "#super-splat" + i);
-                    temps.Add(temp);
+                    var temp = NewTemp(gen, temps, hoisted, typeof(IList), "#super-splat" + i);
                     body.Add(Ast.Assign(temp, AstUtils.Convert(expression.TransformRead(gen), typeof(IList))));
                     values[i] = temp;
                 } else if (_argumentsAreImplicit && expression is LocalVariable) {
                     values[i] = AstUtils.Box(expression.TransformRead(gen));
                 } else {
-                    var temp = Ast.Variable(typeof(object), "#super-arg" + i);
-                    temps.Add(temp);
+                    var temp = NewTemp(gen, temps, hoisted, typeof(object), "#super-arg" + i);
                     body.Add(Ast.Assign(temp, AstUtils.Box(expression.TransformRead(gen))));
                     values[i] = temp;
                 }
             }
 
-            return MakeKeywordsCall(gen, blockArgVariable, temps, body, values, splatted, keywordSplat.TransformToArgument(gen));
+            return MakeKeywordsCall(gen, blockArgVariable, temps, body, values, splatted, keywordSplat.TransformToArgument(gen), hoisted);
+        }
+
+        // A temporary of the keyword splat call: a local of its own block, or, when the arguments are hoisted
+        // ahead of the block argument (TransformReadCore), a hidden variable of the scope.
+        private static MSA.ParameterExpression/*!*/ NewTemp(AstGenerator/*!*/ gen, List<MSA.ParameterExpression>/*!*/ temps,
+            List<MSA.Expression> hoisted, System.Type/*!*/ type, string/*!*/ name) {
+            if (hoisted != null) {
+                return gen.CurrentScope.DefineHiddenVariable(name, type);
+            }
+            var temp = Ast.Variable(type, name);
+            temps.Add(temp);
+            return temp;
         }
 
         #region Parameterless super in eval
@@ -256,7 +300,12 @@ namespace IronRuby.Compiler.Ast {
                         }
                         break;
                     case "rest":
-                        arguments.Add(new SplattedArgument(ReadLocal(parameter.Name, span)));
+                        // an anonymous `*' is read back from the hidden local the prologue binds it to, as a `super' in the
+                        // method itself reads it (PrismAstBridge.CanReadBackPositionals), which no longer keeps ?superargs?
+                        // for it
+                        arguments.Add(new SplattedArgument(ReadLocal(
+                            parameter.Name == "*" && gen.CompilerOptions.LocalNames != null &&
+                            gen.CompilerOptions.LocalNames.Contains(Symbols.RestArgsLocal) ? Symbols.RestArgsLocal : parameter.Name, span)));
                         break;
                     case "keyreq":
                     case "key":
@@ -296,23 +345,30 @@ namespace IronRuby.Compiler.Ast {
         /// </summary>
         private MSA.Expression/*!*/ MakeKeywordsCall(AstGenerator/*!*/ gen, MSA.Expression/*!*/ blockArgVariable,
             List<MSA.ParameterExpression>/*!*/ temps, List<MSA.Expression>/*!*/ body, MSA.Expression/*!*/[]/*!*/ values,
-            bool[]/*!*/ splatted, MSA.Expression/*!*/ keywordsValue) {
+            bool[]/*!*/ splatted, MSA.Expression/*!*/ keywordsValue, List<MSA.Expression> hoisted) {
 
-            var keywords = Ast.Variable(typeof(Hash), "#super-keywords");
-            temps.Add(keywords);
+            var keywords = NewTemp(gen, temps, hoisted, typeof(Hash), "#super-keywords");
             body.Add(Ast.Assign(keywords, keywordsValue));
 
-            var without = new CallSiteBuilder(gen, gen.CurrentSelfVariable, blockArgVariable);
+            // both pass their keywords explicitly - a `**' that passes nothing, or the hash - so a ruby2_keywords hash ending
+            // the positionals stays one (RubyCallFlags.HasExplicitKeywords)
+            var without = new CallSiteBuilder(gen, gen.CurrentSelfVariable, blockArgVariable) { HasExplicitKeywords = true };
             AddArguments(without, values, splatted, null);
-            var with = new CallSiteBuilder(gen, gen.CurrentSelfVariable, blockArgVariable);
+            var with = new CallSiteBuilder(gen, gen.CurrentSelfVariable, blockArgVariable) { HasExplicitKeywords = true };
             AddArguments(with, values, splatted, keywords);
 
-            body.Add(Ast.Condition(
+            var call = Ast.Condition(
                 Ast.ReferenceEqual(keywords, AstUtils.Constant(null)),
                 AstUtils.Convert(without.MakeSuperCallAction(gen.CurrentFrame.UniqueId, _argumentsAreImplicit), typeof(object)),
                 AstUtils.Convert(with.MakeSuperCallAction(gen.CurrentFrame.UniqueId, _argumentsAreImplicit), typeof(object)),
                 typeof(object)
-            ));
+            );
+            if (hoisted != null) {
+                // the arguments and the keywords are evaluated ahead of the block argument; the call is what is left
+                hoisted.AddRange(body);
+                return call;
+            }
+            body.Add(call);
             return Ast.Block(typeof(object), temps, body);
         }
 

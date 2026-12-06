@@ -627,12 +627,12 @@ namespace IronRuby.StandardLibrary.BCrypt {
             private static byte[]/*!*/ CString(RubyContext/*!*/ context, object value) {
                 var str = value as MutableString;
                 if (str == null) {
-                    throw RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected String)",
-                        value == null ? "nil" : context.GetClassDisplayName(value)));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected String)",
+                        value == null ? "nil" : context.GetClassDisplayName(value))));
                 }
                 byte[] bytes = str.ToByteArray();
                 if (Array.IndexOf(bytes, (byte)0) >= 0) {
-                    throw RubyExceptions.CreateArgumentError("string contains null byte");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string contains null byte"));
                 }
                 return bytes;
             }
@@ -662,21 +662,21 @@ namespace IronRuby.StandardLibrary.BCrypt {
                 } else if (count is BigInteger) {
                     var big = (BigInteger)count;
                     if (big > ulong.MaxValue || big < long.MinValue) {
-                        throw RubyExceptions.CreateRangeError("bignum out of range of unsigned long");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum out of range of unsigned long"));
                     }
                     n = big.Sign < 0 ? unchecked((ulong)(long)big) : (ulong)big;
                 } else if (count is double) {
                     n = unchecked((ulong)(long)(double)count);
                 } else {
-                    throw RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into Integer",
-                        context.GetClassDisplayName(count)));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into Integer",
+                        context.GetClassDisplayName(count))));
                 }
                 byte[] i = null;
                 if (input != null) {
                     var str = input as MutableString;
                     if (str == null) {
-                        throw RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected String)",
-                            context.GetClassDisplayName(input)));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected String)",
+                            context.GetClassDisplayName(input))));
                     }
                     i = str.ToByteArray();
                 }

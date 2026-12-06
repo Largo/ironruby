@@ -255,7 +255,50 @@ namespace IronRuby.Builtins {
             if (value == Undefined) {
                 return;
             }
+            var definition = value as RubyModule;
+            if (definition != null) {
+                CheckNestedDefinition(module, name, definition);
+            }
             module.SetConstant(name, value);
+        }
+
+        /// <summary>
+        /// A library's class or module nested in another (Zlib::Error) meets what a program may already have put
+        /// under that name, as MRI's rb_define_class_id_under and rb_define_module_id_under do: a constant that is
+        /// no class (no module) is a TypeError, and so is a class with another superclass - worded as MRI words it,
+        /// the superclass the existing class has first.
+        /// </summary>
+        private static void CheckNestedDefinition(RubyModule/*!*/ owner, string/*!*/ name, RubyModule/*!*/ definition) {
+            var context = owner.Context;
+            object existing;
+            using (context.ClassHierarchyLocker()) {
+                // not running the owner's constant initializer, which may be what is setting this one
+                ConstantStorage storage;
+                if (!owner.TryGetConstantNoAutoloadNoInit(name, out storage)) {
+                    return;
+                }
+                existing = storage.Value;
+            }
+            if (existing == null || ReferenceEquals(existing, definition) || RubyModule.IsAutoload(existing)) {
+                return;
+            }
+            string path = context.GetModuleDisplayName(owner) + "::" + name;
+            var existingModule = existing as RubyModule;
+            if (existingModule == null || existingModule.IsClass != definition.IsClass) {
+                throw RubyExceptions.CreateTypeError("{0} is not a {1} ({2})", path, definition.IsClass ? "class" : "module",
+                    context.GetClassName(existing));
+            }
+            if (definition.IsClass) {
+                RubyClass existingSuper = ((RubyClass)existingModule).SuperClass, definedSuper = ((RubyClass)definition).SuperClass;
+                while (existingSuper != null && existingSuper.IsSingletonClass) {
+                    existingSuper = existingSuper.SuperClass;
+                }
+                if (existingSuper != definedSuper) {
+                    throw RubyExceptions.CreateTypeError("superclass mismatch for class {0} ({1} is given but was {2})", path,
+                        existingSuper != null ? context.GetModuleDisplayName(existingSuper) : "nil",
+                        definedSuper != null ? context.GetModuleDisplayName(definedSuper) : "nil");
+                }
+            }
         }
 
         #endregion

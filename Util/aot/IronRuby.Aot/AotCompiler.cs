@@ -77,6 +77,8 @@ namespace IronRuby.Aot {
         // a path under Root in something other than a string constant (a symbol, a frozen string's bytes): the library
         // then only runs from where it was compiled
         private bool _unrelocatable;
+        // compiling an eval's text (CompileEvals), not a file
+        private bool _compilingEval;
         private readonly Dictionary<string, Expression> _rootedStrings = new();
 
         private string RootPrefix => Root == null ? null : Root + "/";
@@ -229,6 +231,10 @@ namespace IronRuby.Aot {
                 if (Environment.GetEnvironmentVariable("IR_AOT_CHECK_BRANCHES") == "1") CheckBranches();
             }
 
+            if (Library && Evals != null) {
+                CompileEvals(paths.Length, extended);
+            }
+
             // load-time initialization of the constants, in chunks to keep methods a sane size
             const int ChunkSize = 200;
             int chunks = 0;
@@ -284,9 +290,14 @@ namespace IronRuby.Aot {
         /// and the JIT compiles it optimized at its first call). ReadyToRun code is only replaced by optimized code after it has
         /// been called often enough, and never while it runs: a loop that runs long in a method called once - Kernel#loop,
         /// a fiber thread's loop - would run as ReadyToRun code to the end, calling every helper the JIT would have inlined.
-        /// File and class bodies, which run once, keep their ReadyToRun code. IR_AOT_LOOP_JIT=0 turns this off.
+        /// File and class bodies, which run once, keep their ReadyToRun code. IR_AOT_LOOP_JIT=1 turns this on.
+        /// Off by default: it was off in effect from #246 on (the encoded frame names changed, and IsMethodOrBlock found none),
+        /// and once that was fixed it made `gem list' take 10-11 s instead of 0.86: the JIT spent 10.5 s on a handful of these
+        /// methods compiled FullOpts at their first call (optparse's parse_in_order block, 21 KB of IL; Gem::Version#<=>,
+        /// String#each_line, about 10 KB each). A hot method of the library is compiled from source by then anyway
+        /// (RubyMethodBody's tier-up, PrecompiledTierStub), and its loops get their OSR copies there.
         /// </summary>
-        public bool LoopMethodsJitted = Environment.GetEnvironmentVariable("IR_AOT_LOOP_JIT") != "0";
+        public bool LoopMethodsJitted = Environment.GetEnvironmentVariable("IR_AOT_LOOP_JIT") == "1";
 
         /// <summary>
         /// A method of at least this many bytes of IL - a file's top level, or a method or block (prism/serialize.rb's
@@ -515,10 +526,21 @@ namespace IronRuby.Aot {
         }
 
         private static bool IsMethodOrBlock(LambdaExpression lambda) {
-            // the encoded Ruby frame name: "\u2111\u211c:" + label; file and class bodies are labelled <top (required)>, <main>, <class:X>...
-            const string prefix = "\u2111\u211c:";
-            return lambda.Name != null && lambda.Name.StartsWith(prefix, StringComparison.Ordinal) &&
-                lambda.Name.Length > prefix.Length && lambda.Name[prefix.Length] != '<';
+            // the encoded Ruby frame name (RubyStackTraceBuilder.EncodeMethodName), read by the runtime's own parser: its format
+            // changed (#246: "IR|label|line|id|file"), and a copy of the old one here made every lambda fail this test - no
+            // def or block got its frame for other threads' backtraces (ThreadFrameAdder) and none with a loop was left to the
+            // JIT (LoopMethodsJitted). File and class bodies are labelled <top (required)>, <main>, <class:X>...
+            string label = lambda.Name, file = null;
+            int line = 0;
+            return label != null && RubyStackTraceBuilder.TryParseRubyMethodName(ref label, ref file, ref line) &&
+                label != null && label.Length > 0 && label[0] != '<';
+        }
+
+        // the line of the def or block an encoded frame name was made for (RubyStackTraceBuilder.EncodeMethodName); 0 if none
+        private static int EncodedLine(string name) {
+            string file = null;
+            int line = 0;
+            return name != null && RubyStackTraceBuilder.TryParseRubyMethodName(ref name, ref file, ref line) ? line : 0;
         }
 
         // a loop in the lambda's own code, not in the lambdas nested in it
@@ -544,6 +566,107 @@ namespace IronRuby.Aot {
         }
 
         /// <summary>
+        /// A string eval a startup command ran (Util/aot/startup-evals.txt, which IR_EVAL_RECORD records): its text and what it
+        /// was compiled for (RubyUtils.Evaluate, CreateCompilerOptionsForEval).
+        /// </summary>
+        public sealed class EvalUnit {
+            public byte[] Code;
+            public string Encoding, Path, BaseLabel, MethodName;
+            // a module_eval's module (its name), null for a plain eval
+            public string Module;
+            public int Line, Verbosity, BlockLevels;
+            public bool InMethod, HasUnsplat;
+            public string[] ParameterNames, LocalNames, ModuleNames;
+        }
+
+        /// <summary>A library's evals, compiled after its files (see PrecompiledEvalsAttribute).</summary>
+        public List<EvalUnit> Evals;
+
+        private readonly List<MethodBuilder> _evalEntryMethods = new();
+        private readonly List<string> _evalKeys = new(), _evalCodes = new();
+        private int _firstEvalClass;
+
+        /// <summary>
+        /// Each eval as RubyUtils.Evaluate compiles it - the same options, from the same record - into a class of its own after
+        /// the files' (RubyStartup&lt;firstClass + i&gt;, with its line table), its entry an EvalEntryPointDelegate. An eval the
+        /// compiler leaves out (refinements, a syntax error, a text it cannot transform) is compiled from its text at run time.
+        /// </summary>
+        private void CompileEvals(int firstClass, HashSet<string> extended) {
+            _firstEvalClass = firstClass;
+            foreach (var e in Evals) {
+                var encoding = RubyEncoding.FindByName(e.Encoding);
+                if (encoding == null) {
+                    Console.Error.WriteLine($"left out eval at {e.Path}:{e.Line}: encoding {e.Encoding}");
+                    continue;
+                }
+                // CreateCompilerOptionsForEval, from the record
+                var options = new RubyCompilerOptions() {
+                    IsEval = true,
+                    EvalFrameBaseLabel = e.BaseLabel,
+                    EvalFrameBlockLevels = e.BlockLevels,
+                    FactoryKind = e.Module != null ? TopScopeFactoryKind.ModuleEval : TopScopeFactoryKind.None,
+                    LocalNames = e.LocalNames != null ? new List<string>(e.LocalNames) : null,
+                    TopLevelMethodName = e.InMethod ? e.MethodName : null,
+                    TopLevelParameterNames = e.InMethod ? e.ParameterNames : null,
+                    TopLevelHasUnsplatParameter = e.InMethod && e.HasUnsplat,
+                    InitialLocation = new SourceLocation(0, e.Line <= 0 ? 1 : e.Line, 1),
+                    EvalSourceEncoding = e.Code.Length >= 3 && encoding.IsAsciiIdentity && e.Code[0] == 0xEF && e.Code[1] == 0xBB && e.Code[2] == 0xBF ? RubyEncoding.UTF8 : encoding,
+                };
+                var unit = _context.CreateSourceUnit(new BinaryContentProvider(e.Code), e.Path, encoding.Encoding, SourceCodeKind.File);
+                SourceUnitTree ast;
+                Expression<Func<RubyScope, object, RubyModule, Proc, object>> lambda;
+                try {
+                    ast = IronRuby.Prism.PrismAstBridge.Parse(unit, options, ErrorSink.Default);
+                    if (ast == null) throw new InvalidOperationException("syntax error");
+                    if (UnsupportedFinder.Find(ast) is string why) throw new InvalidOperationException(why);
+                    new ExtendWalker(extended).Walk(ast);
+                    // a module_eval's defs are the module's methods, as a module body's are
+                    var labels = new FrameLabelWalker(_frameOwners, _context, extended);
+                    if (e.Module != null) labels.EnterModule(e.Module);
+                    labels.Walk(ast);
+                    lambda = _context.TransformTree<Func<RubyScope, object, RubyModule, Proc, object>>(ast, unit, options);
+                } catch (Exception ex) {
+                    Console.Error.WriteLine($"left out eval at {e.Path}:{e.Line}: {ex.Message}");
+                    continue;
+                }
+                int index = firstClass + _evalEntryMethods.Count;
+                _lines.Add(new Dictionary<string, List<int>>());
+                _type = _module.DefineType("RubyStartup" + index, TypeAttributes.Public | TypeAttributes.Class | TypeAttributes.Abstract | TypeAttributes.Sealed);
+                _constantFields.Clear();
+                _rootedStrings.Clear();
+                _boxedLiterals.Clear();
+                var method = _type.DefineMethod(lambda.Name, MethodAttributes.Public | MethodAttributes.Static);
+                bool unrelocatable = _unrelocatable;
+                _compilingEval = true;
+                try {
+                    ExpressionCompiler.CompileToMethod((LambdaExpression)Rewrite(lambda), method);
+                } finally {
+                    _compilingEval = false;
+                }
+                DefineLineTable(_lines[_lines.Count - 1]);
+                _type.CreateType();
+                _evalEntryMethods.Add(method);
+                // an eval that would tie the library to this tree (a symbol naming it) is not worth the library's other code
+                // in a tree that has moved: it stays in the assembly, under a key no eval computes
+                if (_unrelocatable && !unrelocatable) {
+                    _unrelocatable = false;
+                    Console.Error.WriteLine($"left out eval at {e.Path}:{e.Line}: it names the tree where it cannot move with it");
+                    _evalKeys.Add("\u0003");
+                    _evalCodes.Add("");
+                    continue;
+                }
+                // the key the runtime computes for the eval (PrecompiledCode.EvalKey), with the tree's root as the marker that
+                // PrecompiledCode.Rooted replaces by the tree the library runs from
+                string path = RootPrefix != null ? e.Path.Replace(RootPrefix, PrecompiledCode.RootMarker.ToString()) : e.Path;
+                _evalKeys.Add(PrecompiledCode.EvalKey(e.Encoding, path, e.Line, e.Verbosity, e.InMethod, e.BaseLabel, e.BlockLevels,
+                    e.MethodName, e.ParameterNames, e.HasUnsplat, e.LocalNames, e.ModuleNames, e.Module));
+                _evalCodes.Add(PrecompiledCode.HashEvalCode(e.Code, RootPrefix));
+                Count("evals compiled");
+                Console.Error.WriteLine($"compiled eval at {e.Path}:{e.Line} ({e.Code.Length} bytes)");
+            }
+        }
+
+        /// <summary>
         /// RubyStartupIndex, the library's small entry class (the files' code is in RubyStartup&lt;i&gt;, one class per
         /// file, which is loaded when the file is), carrying the PrecompiledFilesAttribute:
         ///   Entry(i): the delegate of file i's top level, in PrecompiledFilesAttribute order;
@@ -566,6 +689,27 @@ namespace IronRuby.Aot {
                 il.Emit(OpCodes.Ldftn, _entryMethods[i]);
                 il.Emit(OpCodes.Newobj, funcType.GetConstructor(new[] { typeof(object), typeof(IntPtr) }));
                 il.Emit(OpCodes.Ret);
+            }
+
+            // EvalEntry(i): the delegate of eval i's code, in PrecompiledEvalsAttribute order
+            if (_evalEntryMethods.Count > 0) {
+                index.SetCustomAttribute(new CustomAttributeBuilder(typeof(PrecompiledEvalsAttribute).GetConstructors()[0],
+                    new object[] { _evalKeys.ToArray(), _evalCodes.ToArray(), _firstEvalClass }));
+                var evalType = typeof(Func<RubyScope, object, RubyModule, Proc, object>);
+                var evalEntry = index.DefineMethod("EvalEntry", MethodAttributes.Public | MethodAttributes.Static, evalType, new[] { typeof(int) });
+                var eil = evalEntry.GetILGenerator();
+                var evalLabels = _evalEntryMethods.Select(_ => eil.DefineLabel()).ToArray();
+                eil.Emit(OpCodes.Ldarg_0);
+                eil.Emit(OpCodes.Switch, evalLabels);
+                eil.Emit(OpCodes.Ldnull);
+                eil.Emit(OpCodes.Ret);
+                for (int i = 0; i < _evalEntryMethods.Count; i++) {
+                    eil.MarkLabel(evalLabels[i]);
+                    eil.Emit(OpCodes.Ldnull);
+                    eil.Emit(OpCodes.Ldftn, _evalEntryMethods[i]);
+                    eil.Emit(OpCodes.Newobj, evalType.GetConstructor(new[] { typeof(object), typeof(IntPtr) }));
+                    eil.Emit(OpCodes.Ret);
+                }
             }
 
             index.CreateType();
@@ -997,6 +1141,14 @@ namespace IronRuby.Aot {
                     // literal parts of an interpolated string: frozen, only ever copied from; made of what the compiler
                     // made them of, characters or bytes (appending one kind to the other converts)
                     hint = "str";
+                    // An eval's text that names the tree was made from a location in it (Forwardable's delegators), and
+                    // it is claimed only by the same text in the tree the library runs from (PrecompiledCode.HashEvalCode):
+                    // its strings name that tree.
+                    if (_compilingEval && !str.IsBinary && IsRooted(str.ToString())) {
+                        Count("eval strings moved with the tree");
+                        return Expression.Call(typeof(PrecompiledCode).GetMethod("FrozenString", new[] { typeof(string), typeof(RubyEncoding) }),
+                            StringExpression(str.ToString()), ConstantField(str.Encoding, typeof(RubyEncoding)));
+                    }
                     CheckUnrelocatable("string literal", str.ToString());
                     if (!str.IsBinary) {
                         Count("frozen strings (characters)");
@@ -1035,6 +1187,12 @@ namespace IronRuby.Aot {
                 case ArrayExtremeSite extreme:
                     hint = "extreme";
                     return Expression.New(typeof(ArrayExtremeSite).GetConstructor(new[] { typeof(bool) }), Expression.Constant(extreme.IsMax));
+
+                case CaseStringSite caseSite:
+                    hint = "casestr";
+                    return Expression.New(typeof(CaseStringSite).GetConstructor(new[] { typeof(string[]), typeof(int[]) }),
+                        Expression.NewArrayInit(typeof(string), caseSite.Literals.Select(l => (Expression)Expression.Constant(l))),
+                        Expression.NewArrayInit(typeof(int), caseSite.Clauses.Select(c => (Expression)Expression.Constant(c))));
 
                 case BinaryOpStorage:
                     hint = "opstorage";
@@ -1117,11 +1275,17 @@ namespace IronRuby.Aot {
                 Expression.Constant(ps.Unsplat != null ? ((LocalVariable)ps.Unsplat).Name : null, typeof(string)),
                 Expression.Constant(ps.Block?.Name, typeof(string)),
                 SerializeSignature(ps.Signature));
+            // A def with a loop is compiled from its source at run time, where OSR is on, after fewer calls than another
+            // (PrecompiledTierStub.LoopCalls): this compilation has none of the loops' OSR sites, which hold runtime objects.
+            // Its compiled body still serves the calls before, -X:NoOSR, and a file edited since this compilation.
+            bool hasLoops = WhileFinder.HasLoop(ast);
+            if (hasLoops) Count("method bodies with a loop, compiled from source sooner where OSR is on");
             return Expression.Call(typeof(PrecompiledCode).GetMethod("CreateMethodBody",
-                    new[] { typeof(MethodDefinition), typeof(string), typeof(RubyEncoding), typeof(Func<RubyScope, RubyModule, Delegate>), typeof(string), typeof(string) }),
+                    new[] { typeof(MethodDefinition), typeof(string), typeof(RubyEncoding), typeof(Func<RubyScope, RubyModule, Delegate>), typeof(string), typeof(string), typeof(bool) }),
                 header, StringExpression(body.Document?.FileName),
                 ConstantField(AotHost.GetEncoding(body), typeof(RubyEncoding)), factory,
-                Expression.Constant(JitSource(body, ast), typeof(string)), Expression.Constant(label, typeof(string)));
+                Expression.Constant(JitSource(body, ast), typeof(string)), Expression.Constant(label, typeof(string)),
+                Expression.Constant(hasLoops));
         }
 
         /// <summary>
@@ -1154,9 +1318,7 @@ namespace IronRuby.Aot {
                 if (!IsMethodOrBlock(node) || !(isMethod && _hasBlockParameter || YieldFinder.Yields(node.Body) || LoopFinder.HasLoop(node))) {
                     return body == node.Body ? node : Expression.Lambda<T>(body, node.Name, node.TailCall, node.Parameters);
                 }
-                // the encoded name: "\u2111\u211c:" + label + U+2236 + line + U+2236 + id + U+2236 + file
-                var parts = node.Name.Split('\u2236');
-                int line = parts.Length > 1 && int.TryParse(parts[1], out int l) ? l : 0;
+                int line = EncodedLine(node.Name);
                 var frames = Expression.Variable(typeof(PrecompiledFrames), "#frames");
                 var depth = Expression.Variable(typeof(int), "#frameDepth");
                 body = new LineSetter(frames, depth).Visit(body);
@@ -1315,6 +1477,29 @@ namespace IronRuby.Aot {
             }
         }
 
+        // a `while' or `until' loop in a def's body or in a block in it, not in a nested def (see SerializeMethodBody)
+        private sealed class WhileFinder : Walker {
+            public bool Found;
+
+            public static bool HasLoop(MethodDefinition def) {
+                var finder = new WhileFinder();
+                def.Body.Walk(finder);
+                return finder.Found;
+            }
+
+            public override bool Enter(WhileLoopExpression node) {
+                Found = true;
+                return false;
+            }
+
+            public override bool Enter(MethodDefinition node) => false;
+
+            public override bool Enter(MethodCall node) {
+                if (node.Block is BlockDefinition block) block.Walk(this);
+                return !Found;
+            }
+        }
+
         // the modules `extend M' names, by their last segment
         private sealed class ExtendWalker : Walker {
             private readonly HashSet<string> _names;
@@ -1378,6 +1563,11 @@ namespace IronRuby.Aot {
             }
 
             private Frame Top => _frames.Count == 0 ? null : _frames[_frames.Count - 1];
+
+            /// <summary>Walks what follows as if in the body of the module of that full name (a module_eval's code).</summary>
+            public void EnterModule(string path) {
+                _frames.Add(new Frame { Path = path });
+            }
             private string Enclosing => Top?.Path;
 
             private static List<string> Segments(ConstantVariable c, out bool global) {

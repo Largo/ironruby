@@ -411,7 +411,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__ir_set_parts__", RubyMethodAttributes.PrivateInstance)]
         public static RubyComplex/*!*/ SetParts(RubyContext/*!*/ context, RubyComplex/*!*/ self, object real, object imaginary) {
             if (self.IsFrozen) {
-                throw RubyExceptions.CreateObjectFrozenError(context, self);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(context, self));
             }
             self._real = real;
             self._imaginary = imaginary;

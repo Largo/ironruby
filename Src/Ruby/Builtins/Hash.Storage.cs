@@ -475,7 +475,7 @@ namespace IronRuby.Builtins {
             }
 
             if (_iterationLevel > 0) {
-                throw RubyExceptions.CreateRuntimeError("can't add a new key into hash during iteration");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("can't add a new key into hash during iteration"));
             }
 
             if (_count == _entries.Length) {
@@ -633,7 +633,7 @@ namespace IronRuby.Builtins {
             }
             if (_iterationLevel > 0) {
                 // what the first this[key] = value would raise
-                throw RubyExceptions.CreateRuntimeError("can't add a new key into hash during iteration");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("can't add a new key into hash during iteration"));
             }
 
             int size = GetPrime(liveCount);

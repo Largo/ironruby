@@ -213,7 +213,7 @@ namespace IronRuby.StandardLibrary.Date {
                 if (hasWidth && width > MaxWidth) {
                     // CRuby raises Errno::ERANGE here; the point is not to try to
                     // allocate the string, which would take the process down.
-                    throw RubyExceptions.CreateArgumentError("width too big");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("width too big"));
                 }
 
                 int colons = 0;

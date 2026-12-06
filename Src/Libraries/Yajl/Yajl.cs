@@ -230,7 +230,7 @@ namespace IronRuby.StandardLibrary.Yajl {
             private YajlHandle/*!*/ Handle {
                 get {
                     if (_handle == null) {
-                        throw RubyExceptions.CreateTypeError("uninitialized Yajl::Parser");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("uninitialized Yajl::Parser"));
                     }
                     return _handle;
                 }
@@ -703,7 +703,7 @@ namespace IronRuby.StandardLibrary.Yajl {
                         throw Rb.ParseError("unexpected colon while constructing value");
                     default:
                         // the C calls rb_bug here
-                        throw RubyExceptions.CreateRuntimeError("[BUG] we should never get here");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("[BUG] we should never get here"));
                 }
             }
 
@@ -762,7 +762,7 @@ namespace IronRuby.StandardLibrary.Yajl {
             private YajlGen/*!*/ Gen {
                 get {
                     if (_gen == null) {
-                        throw RubyExceptions.CreateTypeError("uninitialized Yajl::Encoder");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("uninitialized Yajl::Encoder"));
                     }
                     return _gen;
                 }

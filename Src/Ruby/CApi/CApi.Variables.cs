@@ -57,7 +57,7 @@ namespace IronRuby.Runtime.CApi {
         // offset INT_MAX: local time; INT_MAX - 1: UTC; otherwise seconds east of UTC
         internal static VALUE rb_time_timespec_new(TimeSpec* ts, int offset) {
             if (offset != Int32.MaxValue && offset != Int32.MaxValue - 1 && (offset <= -86400 || offset >= 86400)) {
-                throw RubyExceptions.CreateArgumentError("utc_offset out of range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("utc_offset out of range"));
             }
             object t = TimeFromParts(ts->tv_sec, ts->tv_nsec, 1000000000);
             if (offset == Int32.MaxValue) {
@@ -72,7 +72,7 @@ namespace IronRuby.Runtime.CApi {
         private static void TimeParts(object obj, bool interval, out long sec, out long nsec) {
             if (_context.GetClassOf(obj).GetNonSingletonClass() == Constant("Time")) {
                 if (interval) {
-                    throw RubyExceptions.CreateTypeError("can't convert Time into time interval");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert Time into time interval"));
                 }
                 sec = Convert.ToInt64(Call(obj, "to_i"));
                 nsec = Convert.ToInt64(Call(obj, "nsec"));
@@ -81,7 +81,7 @@ namespace IronRuby.Runtime.CApi {
             var i = AsInteger(obj);
             if (i.HasValue) {
                 if (interval && i.Value < 0) {
-                    throw RubyExceptions.CreateArgumentError("time interval must not be negative");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("time interval must not be negative"));
                 }
                 sec = (long)i.Value;
                 nsec = 0;
@@ -89,7 +89,7 @@ namespace IronRuby.Runtime.CApi {
             }
             if (obj is double d) {
                 if (interval && d < 0) {
-                    throw RubyExceptions.CreateArgumentError("time interval must not be negative");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("time interval must not be negative"));
                 }
                 double f = Math.Floor(d);
                 sec = (long)f;
@@ -97,10 +97,10 @@ namespace IronRuby.Runtime.CApi {
                 return;
             }
             if (obj == null || obj is bool || obj is MutableString || !RespondTo(obj, "divmod")) {
-                throw RubyExceptions.CreateTypeError(String.Format("can't convert {0} into time{1}", ClassName(obj), interval ? " interval" : ""));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("can't convert {0} into time{1}", ClassName(obj), interval ? " interval" : "")));
             }
             if (interval && Protocols.IsTrue(Call(obj, "<", 0))) {
-                throw RubyExceptions.CreateArgumentError("time interval must not be negative");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("time interval must not be negative"));
             }
             var parts = (RubyArray)Call(obj, "divmod", 1);
             sec = Convert.ToInt64(parts[0]);
@@ -152,7 +152,7 @@ namespace IronRuby.Runtime.CApi {
         internal static void rb_define_class_variable(VALUE klass, byte* name, VALUE val) {
             string n = FromCString(name);
             if (!n.StartsWith("@@", StringComparison.Ordinal)) {
-                throw RubyExceptions.CreateNameError(String.Format("wrong class variable name {0}", n));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("wrong class variable name {0}", n)));
             }
             Call(FromValue(klass), "class_variable_set", ClassVariableName(n), FromValue(val));
         }
@@ -198,7 +198,7 @@ namespace IronRuby.Runtime.CApi {
 
             public override void SetValue(RubyContext/*!*/ context, RubyScope scope, string/*!*/ name, object value) {
                 if (ReadOnly) {
-                    throw RubyExceptions.CreateNameError(String.Format("${0} is a read-only variable", Name));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError(String.Format("${0} is a read-only variable", Name)));
                 }
                 if (Setter == IntPtr.Zero) {
                     if (Var != null) {
@@ -273,7 +273,7 @@ namespace IronRuby.Runtime.CApi {
 
         internal static VALUE rb_hash_new_capa(long capa) {
             if (capa < 0) {
-                throw RubyExceptions.CreateRuntimeError("st_table too big");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("st_table too big"));
             }
             return rb_hash_new();
         }

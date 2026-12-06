@@ -179,9 +179,9 @@ namespace IronRuby.Builtins {
                     i++;
                     char last = str.GetChar(i++);
                     if (c > last) {
-                        throw RubyExceptions.CreateArgumentError(
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
                             String.Format("invalid range \"{0}-{1}\" in string transliteration", c, last)
-                        );
+                        ));
                     }
                     for (char expanded = c; ; expanded++) {
                         yield return expanded;

@@ -35,6 +35,14 @@ namespace IronRuby.Builtins {
     [RubyClass("Array", Extends = typeof(RubyArray), Inherits = typeof(object)), Includes(typeof(IList), Copy = true)]
     public static class ArrayOps {
 
+        // MRI defines #freeze on Array itself (#owner, instance_methods(false), super), with Kernel's behaviour; a C#
+        // method rather than a copy of Kernel's, which a call cannot bind as quickly.
+        [RubyMethod("freeze")]
+        public static RubyArray/*!*/ Freeze(RubyContext/*!*/ context, RubyArray/*!*/ self) {
+            KernelOps.Freeze(context, self);
+            return self;
+        }
+
         #region Constructors
 
         // MRI defines new on the class itself (String.singleton_methods(false) includes it); it
@@ -160,12 +168,12 @@ namespace IronRuby.Builtins {
         // Array.new(nil) is a size that is not an Integer, not a missing array.
         [RubyConstructor]
         public static RubyArray/*!*/ CreateArray(RubyClass/*!*/ self, DynamicNull size) {
-            throw RubyExceptions.CreateImplicitConversionError("nil", "Integer");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "Integer"));
         }
 
         [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
         public static RubyArray/*!*/ Reinitialize(RubyArray/*!*/ self, DynamicNull size) {
-            throw RubyExceptions.CreateImplicitConversionError("nil", "Integer");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "Integer"));
         }
 
         [RubyConstructor]
@@ -191,11 +199,11 @@ namespace IronRuby.Builtins {
 
         private static void CheckArraySize(int size) {
             if (size < 0) {
-                throw RubyExceptions.CreateArgumentError("negative array size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative array size"));
             }
 
             if (size > Int32.MaxValue / 8) {
-                throw RubyExceptions.CreateArgumentError("array size too big");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("array size too big"));
             }
         }
 
@@ -206,10 +214,10 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static int CheckArraySize(BigInteger size) {
             if (size.Sign < 0) {
-                throw RubyExceptions.CreateArgumentError("negative array size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative array size"));
             }
             if (size > Int32.MaxValue / 8) {
-                throw RubyExceptions.CreateArgumentError("array size too big");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("array size too big"));
             }
             return (int)size;
         }
@@ -283,7 +291,7 @@ namespace IronRuby.Builtins {
                 foreach (var option in options) {
                     var key = option.Key as RubySymbol;
                     if (key == null || key.ToString() != "buffer") {
-                        throw RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(option.Key));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword: {0}", context.Inspect(option.Key)));
                     }
                     // buffer: nil is no buffer
                     if (option.Value == null) {
@@ -291,8 +299,8 @@ namespace IronRuby.Builtins {
                     }
                     buffer = option.Value as MutableString;
                     if (buffer == null) {
-                        throw RubyExceptions.CreateTypeError("buffer must be String, not {0}",
-                            context.GetClassDisplayName(option.Value));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("buffer must be String, not {0}",
+                            context.GetClassDisplayName(option.Value)));
                     }
                     buffer.RequireNotFrozen();
                 }
@@ -308,15 +316,24 @@ namespace IronRuby.Builtins {
         private sealed class BreakException : Exception {
         }
 
+        // The frame of Array#sort is what a backtrace in its block shows (MRI's, sort_2 under rb_ary_sort): the call of #sort!'s
+        // method is not the last thing it does (optimized code - the ReadyToRun image - made `return SortInPlace(...)' a tail
+        // call, and the frame was Array#sort!'s), and it is not inlined into the rule that calls it.
+        // SortInPlace only yields to the block while it sorts, so #sort and #sort! keep nothing: [BlockNotKept] (see IListOps.Sort).
         [RubyMethod("sort")]
+        [BlockNotKept]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static object Sort(ComparisonStorage/*!*/ comparisonStorage, BlockParam block, RubyArray/*!*/ self) {
             // Since Ruby 3.0 #sort hands back a plain Array, not the receiver's subclass.
             RubyArray result = new RubyArray();
             IListOps.Replace(result, self);
-            return SortInPlace(comparisonStorage, block, result);
+            object sorted = SortInPlace(comparisonStorage, block, result);
+            GC.KeepAlive(result);
+            return sorted;
         }
 
         [RubyMethod("sort!")]
+        [BlockNotKept]
         public static object SortInPlace(ComparisonStorage/*!*/ comparisonStorage, BlockParam block, RubyArray/*!*/ self) {
             // An array with fewer than two elements is already sorted, but MRI still refuses
             // to sort a frozen one.
@@ -357,7 +374,7 @@ namespace IronRuby.Builtins {
                         }
 
                         if (result == null) {
-                            throw RubyExceptions.MakeComparisonError(context, x, y);
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.MakeComparisonError(context, x, y));
                         }
 
                         return Protocols.ConvertCompareResult(comparisonStorage, result);
@@ -668,7 +685,7 @@ namespace IronRuby.Builtins {
             }
             long value;
             if (!count.Bignum.AsInt64(out value)) {
-                throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
             }
             return value;
         }
@@ -692,6 +709,68 @@ namespace IronRuby.Builtins {
 
         #region sum
 
+        // IR_INT_BLOCK_SUM=0: Array#sum with a block is the prelude's __array_sum__, as before perf/sumblock.
+        private static readonly bool IntBlockSumEnabled = Environment.GetEnvironmentVariable("IR_INT_BLOCK_SUM") != "0";
+
+        /// <summary>
+        /// Array#sum with a block (the prelude's #sum hands it here): the block called for each element as #each calls it, and
+        /// what it gives added here while that and the sum so far are Integers, as MRI's rb_ary_sum adds them (rb_fix_plus,
+        /// rb_big_plus: no Integer#+ a program has defined, as __exact_add__). At the first value that is not an Integer - a
+        /// Float, a Rational, anything else - the rest is the prelude's __array_sum_from__ (the exact sum with Rationals, the
+        /// compensated one from the first Float, __sum_rest__), from the sum so far, that value and the index after its
+        /// element. The prelude's Integer loop, compiled with its yield, took 300 ns for four elements against CRuby's 190.
+        /// The block is not kept; a break out of it ends the call with its value.
+        /// </summary>
+        [RubyMethod("__int_block_sum__", RubyMethodAttributes.PrivateInstance)]
+        [BlockNotKept]
+        public static object IntBlockSum(CallSiteStorage<Func<CallSite, object, Proc, object, object, object, object>>/*!*/ fromStorage,
+            CallSiteStorage<Func<CallSite, object, Proc, object, object>>/*!*/ wholeStorage,
+            [NotNull]BlockParam/*!*/ block, IList/*!*/ self, object init) {
+
+            if (!IntBlockSumEnabled) {
+                var whole = wholeStorage.GetCallSite("__array_sum__", new RubyCallSignature(1, RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock));
+                return whole.Target(whole, self, block.Proc, init);
+            }
+            bool fold = init is int || init is long || init is BigInteger;
+            long total = (init is int) ? (int)init : (init is long) ? (long)init : 0;
+            BigInteger bigTotal = (init is BigInteger) ? (BigInteger)init : BigInteger.Zero;
+            bool big = init is BigInteger;
+            for (int i = 0; i < self.Count; i++) {
+                object x;
+                if (block.Yield(self[i], out x)) {
+                    return x;
+                }
+                if (fold && (x is int || x is long)) {
+                    long value = (x is int) ? (int)x : (long)x;
+                    if (big) {
+                        bigTotal += value;
+                    } else {
+                        long r = unchecked(total + value);
+                        if (((total ^ r) & (value ^ r)) < 0) {
+                            bigTotal = (BigInteger)total + value;
+                            big = true;
+                        } else {
+                            total = r;
+                        }
+                    }
+                    continue;
+                }
+                if (fold && x is BigInteger) {
+                    if (!big) {
+                        bigTotal = total;
+                        big = true;
+                    }
+                    bigTotal += (BigInteger)x;
+                    continue;
+                }
+                object acc = !fold ? init : big ? Protocols.Normalize(bigTotal) : Protocols.Normalize(total);
+                var site = fromStorage.GetCallSite("__array_sum_from__",
+                    new RubyCallSignature(3, RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock));
+                return site.Target(site, self, block.Proc, acc, x, ScriptingRuntimeHelpers.Int32ToObject(i + 1));
+            }
+            return !fold ? init : big ? Protocols.Normalize(bigTotal) : Protocols.Normalize(total);
+        }
+
         /// <summary>
         /// Array#sum (no block) of an Array of Integers and Floats, starting from an Integer or Float,
         /// as MRI's rb_ary_sum computes it, in one pass over the storage instead of a block call per
@@ -701,9 +780,8 @@ namespace IronRuby.Builtins {
         /// sum if no Float follows, otherwise as the first addend of the compensated sum, which starts
         /// from the exact sum - so that [10**16, 1, -10**16].sum(0.0) is 1.0, not 0.0.
         /// Answers nil, having changed nothing, when an element or the initial value is anything else
-        /// (the prelude then does the whole sum), or when, from an Integer, Integer#+ or Float#+ is
-        /// not the built-in one: the prelude's Enumerable#sum calls a redefined one. From a Float,
-        /// MRI calls no #+ on a number at all, and neither does this.
+        /// (the prelude then does the whole sum). MRI calls no #+ on a number, whatever Integer#+ and
+        /// Float#+ are now, and neither does this.
         /// </summary>
         [RubyMethod("__numeric_sum__", RubyMethodAttributes.PrivateInstance)]
         public static object NumericSum(RubyContext/*!*/ context, IList/*!*/ self, object init) {
@@ -711,9 +789,6 @@ namespace IronRuby.Builtins {
                 return null;
             }
             bool floatInit = init is double;
-            if (!floatInit && (!IListOps.IsBuiltinMethod(context.IntegerClass, "+") || !IListOps.IsBuiltinMethod(context.GetClass(typeof(double)), "+"))) {
-                return null;
-            }
 
             int count = self.Count;
             if (count == 0) {
@@ -781,7 +856,7 @@ namespace IronRuby.Builtins {
         /// the sum unless the sum is the other infinity, and a finite number adds nothing to an
         /// infinite sum.
         /// </summary>
-        private static void KahanBabuskaAdd(ref double sum, ref double compensation, double value) {
+        internal static void KahanBabuskaAdd(ref double sum, ref double compensation, double value) {
             if (Double.IsNaN(sum)) {
                 return;
             } else if (Double.IsNaN(value)) {
@@ -803,11 +878,10 @@ namespace IronRuby.Builtins {
 
         /// <summary>
         /// a + b for Integers and Rationals, with the built-in arithmetic whatever Integer#+ and
-        /// Rational#+ are now: the exact part of Array#sum from a Float initial value (the prelude's
-        /// __float_init_sum__), which MRI's rb_ary_sum adds with rb_big_plus and rb_rational_plus.
+        /// Rational#+ are now, as MRI's rb_ary_sum and enum_sum add them (rb_fix_plus, rb_big_plus,
+        /// rb_rational_plus): Enumerable#__exact_add__.
         /// </summary>
-        [RubyMethod("__exact_add__", RubyMethodAttributes.PrivateInstance)]
-        public static object ExactAdd(IList/*!*/ self, object a, object b) {
+        internal static object ExactAdd(object a, object b) {
             RubyRational ra = a as RubyRational, rb = b as RubyRational;
             if (ra != null) {
                 return rb != null ? RubyRational.Add(ra, rb) : ra.AddInteger(b);
@@ -834,7 +908,7 @@ namespace IronRuby.Builtins {
             return x is int || x is double || x is BigInteger || x is long;
         }
 
-        private static double SummandToDouble(object x) {
+        internal static double SummandToDouble(object x) {
             if (x is int) {
                 return (int)x;
             } else if (x is double) {

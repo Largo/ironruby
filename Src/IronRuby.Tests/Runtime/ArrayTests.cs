@@ -360,6 +360,54 @@ TypeError
         }
 
         /// <summary>
+        /// Array#sum and Enumerable#sum add Integers, Floats and Rationals with the built-in arithmetic, whatever Integer#+,
+        /// Float#+ and Rational#+ are now (MRI's rb_ary_sum and enum_sum); only a value that is not a number is added with #+, and
+        /// a Float initial value to an exact sum with a Rational in it with the Float's. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Array_SumRedefinedPlus1() {
+            TestOutput(@"
+require 'ruby4'
+$n = []
+[Integer, Float, Rational].each do |c|
+  c.class_eval do
+    alias_method :__old_plus, :+
+    define_method(:+) { |o| $n << c; __old_plus(o) }
+  end
+end
+def counted
+  $n.clear
+  r = yield
+  [r, $n.dup]
+end
+p counted { [1, 2, 3].sum }
+p counted { [1, 2, 3].sum { |x| x } }
+p counted { [0.5, 1.5].sum }
+p counted { [1, 0.5].sum { |x| x } }
+p counted { [1r, 2].sum }
+p counted { [1r, 2].sum(0.0) }
+p counted { [1, 2].sum(0.0) }
+p counted { [1, 2].each.sum }
+p counted { [0.5, 1, 1r].each.sum }
+p counted { {a: 1, b: 2}.sum { |k, v| v } }
+p counted { (1..3).sum { |x| x } }
+p counted { [1, ""a""].sum rescue $!.class }
+", @"
+[6, []]
+[6, []]
+[2.0, []]
+[1.5, []]
+[(3/1), []]
+[3.0, [Float]]
+[3.0, []]
+[3, []]
+[2.5, []]
+[3, []]
+[6, []]
+[TypeError, [Integer]]
+");
+        }
+
+        /// <summary>
         /// Enumerable#tally and #group_by over an Array whose #each is the built-in one run in C#
         /// (Enumerable.ListTally, ListGroupBy); a subclass or singleton #each, or another Enumerable,
         /// still goes through #each. #tally stores the element itself as the key, as MRI's tally_up
@@ -678,6 +726,38 @@ p [u, [1]].join.encoding
 #<Encoding:UTF-8>
 #<Encoding:US-ASCII>
 #<Encoding:UTF-8>
+");
+        }
+
+        /// <summary>
+        /// Array#pack checks on every byte of the format it steps over that a conversion did not resize the format,
+        /// so whitespace or a comment after the last directive notices too (CRuby's TestPack#test_format_string_modified_by_to_str).
+        /// </summary>
+        public void Pack_FormatModifiedTrailing1() {
+            TestOutput(@"
+fmt = +""a  ""
+o = Object.new
+o.define_singleton_method(:to_str) do
+  fmt.clear
+  ""A""
+end
+begin
+  [o].pack(fmt)
+rescue => e
+  p e
+end
+fmt = +""a# comment""
+begin
+  [o].pack(fmt)
+rescue => e
+  p e
+end
+fmt = +""a""
+p [o].pack(fmt)
+", @"
+#<RuntimeError: format string modified>
+#<RuntimeError: format string modified>
+""A""
 ");
         }
     }

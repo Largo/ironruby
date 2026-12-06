@@ -622,6 +622,38 @@ D.new.bar rescue p $!
 ");
         }
 
+        /// <summary>
+        /// A call of a private or protected method from outside that goes to a method_missing calling super ends in MRI's
+        /// "private method 'x' called" (MISSING_PRIVATE, MISSING_PROTECTED): the reason reaches BasicObject#method_missing.
+        /// </summary>
+        public void SuperAndMethodMissing3() {
+            TestOutput(@"
+require 'ruby4'
+class C
+  def method_missing(n, *a) = super
+  def respond_to_missing?(*) = super
+  private def x(*) = 1
+  protected def y = 2
+  def z = x
+end
+def err = yield.then { :none } rescue [$!.class, $!.message, $!.name, ($!.args rescue :na), ($!.private_call? rescue :na)]
+c = C.new
+p err { c.x }, err { c.x(1, 2) }, err { c.y }, err { c.nope }, err { c.z }
+p err { c.instance_eval { nope2 } }, err { c.instance_eval { nope3() } }, err { c.x }
+p Thread.new { err { c.y } }.value
+", @"
+[NoMethodError, ""private method 'x' called for an instance of C"", :x, [], false]
+[NoMethodError, ""private method 'x' called for an instance of C"", :x, [1, 2], false]
+[NoMethodError, ""protected method 'y' called for an instance of C"", :y, [], false]
+[NoMethodError, ""undefined method 'nope' for an instance of C"", :nope, [], false]
+:none
+[NameError, ""undefined local variable or method 'nope2' for an instance of C"", :nope2, :na, :na]
+[NoMethodError, ""undefined method 'nope3' for an instance of C"", :nope3, [], true]
+[NoMethodError, ""private method 'x' called for an instance of C"", :x, [], false]
+[NoMethodError, ""protected method 'y' called for an instance of C"", :y, [], false]
+");
+        }
+
         public void SuperCaching1() {
             AssertOutput(() => CompilerTest(@"
 module M
@@ -1040,6 +1072,61 @@ P
 L
 nil
 :k
+");
+        }
+
+        /// <summary>
+        /// super(args, &blk) evaluates the arguments - #to_a of a splat, #to_hash of a ** - before the block argument's
+        /// #to_proc, as a method call does (CRuby's TestCall#test_kwsplat_block_order_super).
+        /// </summary>
+        public void Super_ArgumentsBeforeBlockArgument1() {
+            TestOutput(@"
+class P; def t(...) end; def u(...) end; end
+class C < P
+  def t(splat)
+    o = Object.new
+    ary = []
+    o.define_singleton_method(:to_a) {ary << :to_a; []}
+    o.define_singleton_method(:to_hash) {ary << :to_hash; {}}
+    o.define_singleton_method(:to_proc) {ary << :to_proc; lambda{}}
+    if splat
+      super(*o, **o, &o)
+    else
+      super(**o, &o)
+    end
+    ary
+  end
+  def u(splat)
+    o = Object.new
+    ary = []
+    o.define_singleton_method(:to_a) {ary << :to_a; []}
+    o.define_singleton_method(:to_hash) {ary << :to_hash; {}}
+    o.define_singleton_method(:to_proc) {ary << :to_proc; lambda{}}
+    splat ? P.new.u(*o, **o, &o) : P.new.u(**o, &o)
+    ary
+  end
+end
+p C.new.t(false), C.new.t(true), C.new.u(false), C.new.u(true)
+class P2; def m(*a, **k, &b) = [a, k, b&.call]; end
+class C2 < P2
+  def m(x)
+    log = []
+    o = Object.new
+    o.define_singleton_method(:to_proc) { log << :to_proc; -> { :blk } }
+    r = super(log << :arg1 && 1, *(log << :splat; [2]), &o)
+    r2 = super(x, k: (log << :kw; 3), &o)
+    r3 = super(&o)
+    r4 = super { :lit }
+    [r, r2, r3, r4, log]
+  end
+end
+p C2.new.m(9)
+", @"
+[:to_hash, :to_proc]
+[:to_a, :to_hash, :to_proc]
+[:to_hash, :to_proc]
+[:to_a, :to_hash, :to_proc]
+[[[1, 2], {}, :blk], [[9], {k: 3}, :blk], [[], {}, :blk], [[9], {}, :lit], [:arg1, :splat, :to_proc, :kw, :to_proc, :to_proc]]
 ");
         }
     }

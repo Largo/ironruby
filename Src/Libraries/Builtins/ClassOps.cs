@@ -35,24 +35,22 @@ namespace IronRuby.Builtins {
         [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
         public static void Reinitialize(BlockParam body, RubyClass/*!*/ self, [Optional]RubyClass superClass) {
             // Class cannot be subclassed, so this can only be called directly on an already initialized class:
-            throw RubyExceptions.CreateTypeError("already initialized class");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("already initialized class"));
         }
 
-        // MRI's order: frozen, then the same class of object, then a copy only into the class #dup or
-        // #clone made - an existing class is left as it is (#138).
-        [RubyMethod("initialize_copy", RubyMethodAttributes.PrivateInstance)]
-        public static RubyClass/*!*/ InitializeCopy(RubyClass/*!*/ self, object other) {
-            if (self.IsFrozen) {
-                throw RubyExceptions.CreateObjectFrozenError(self.Context, self);
-            }
-            var otherClass = other as RubyClass;
-            if (otherClass == null || self.Context.GetClassOf(otherClass) != self.Context.GetClassOf(self)) {
-                throw RubyExceptions.CreateTypeError("initialize_copy should take same class object");
-            }
-            self.InitializeClassCopy(otherClass);
-            return self;
-        }
+        // No initialize_copy: #dup and #clone fill in a class's copy before they call it (RubyClass's IDuplicable.Duplicate),
+        // as MRI 4.0's init_copy does, and Kernel#initialize_copy is what a class has.
         
+        /// <summary>
+        /// MRI's rb_undef_alloc_func, for a core class the prelude writes in Ruby: allocate of this class (not of a subclass)
+        /// raises "allocator undefined", as Data.allocate does, without a singleton method allocate that Data.singleton_methods
+        /// would list.
+        /// </summary>
+        [RubyMethod("__ir_undef_alloc__", RubyMethodAttributes.PrivateInstance)]
+        public static void UndefineAllocator(RubyClass/*!*/ self) {
+            self.UndefineAllocator();
+        }
+
         [RubyMethod("allocate")]
         public static RuleGenerator/*!*/ Allocate() {
             return new RuleGenerator(RuleGenerators.InstanceAllocator);
@@ -78,7 +76,7 @@ namespace IronRuby.Builtins {
             // the singleton class of a plain object has the object's class. That is exactly what
             // the class hierarchy already records, so there is nothing special to do here.
             if (self.IsUninitializedAllocation) {
-                throw RubyExceptions.CreateTypeError("uninitialized class");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("uninitialized class"));
             }
             return self.SuperClass;
         }
@@ -108,7 +106,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("attached_object")]
         public static object GetAttachedObject(RubyClass/*!*/ self) {
             if (!self.IsSingletonClass || self.IsDummySingletonClass) {
-                throw RubyExceptions.CreateTypeError("'{0}' is not a singleton class", self.GetNonNullName(self.Context));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("'{0}' is not a singleton class", self.GetNonNullName(self.Context)));
             }
             return self.SingletonClassOf;
         }
@@ -128,7 +126,7 @@ namespace IronRuby.Builtins {
             RubyMemberInfo info;
 
             if (self.TypeTracker == null) {
-                throw RubyExceptions.CreateNotClrTypeError(self);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNotClrTypeError(self));
             }
 
             if (!self.TryGetClrConstructor(out info)) {

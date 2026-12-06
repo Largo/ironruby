@@ -16,6 +16,7 @@
 using System;
 using System.IO;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using IronRuby.Runtime;
 using Microsoft.Scripting;
@@ -82,8 +83,8 @@ namespace IronRuby.Builtins {
                 }
             }
             if (unknown.Count > 0) {
-                throw RubyExceptions.CreateArgumentError(
-                    (unknown.Count == 1 ? "unknown keyword: " : "unknown keywords: ") + String.Join(", ", unknown));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(
+                    (unknown.Count == 1 ? "unknown keyword: " : "unknown keywords: ") + String.Join(", ", unknown)));
             }
             return result;
         }
@@ -151,7 +152,7 @@ namespace IronRuby.Builtins {
                 defaultDirectory = RubyUtils.GetHomeDirectory(pal);
             }
             if (defaultDirectory == null) {
-                throw RubyExceptions.CreateArgumentError("HOME/LOGDIR not set");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("HOME/LOGDIR not set"));
             }
 
             return ChangeDirectory(self.Context, defaultDirectory, self.Context.EncodePath(defaultDirectory), block);
@@ -225,7 +226,7 @@ namespace IronRuby.Builtins {
                     chdirLock.Blocking = 1;
                     chdirLock.Thread = System.Threading.Thread.CurrentThread;
                 } else if (chdirLock.Thread != System.Threading.Thread.CurrentThread) {
-                    throw RubyExceptions.CreateRuntimeError("conflicting chdir during another chdir block");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("conflicting chdir during another chdir block"));
                 } else if (blockGiven) {
                     chdirLock.Blocking++;
                     return true;
@@ -361,10 +362,13 @@ namespace IronRuby.Builtins {
             }
         }
 
-        [RubyMethod("exist?", RubyMethodAttributes.PublicSingleton)]
         // #exists? was deprecated in 2.1 and removed in 3.9.
-        public static bool Exists(ConversionStorage<MutableString>/*!*/ toPath, RubyModule/*!*/ self, object path) {
-            return RubyFileOps.DirectoryExists(self.Context, Protocols.CastToPath(toPath, path));
+        // MRI's rb_file_directory_p, which is File.directory?: stat(2) of the path as written (so `sub/..' with no sub is
+        // false, where the CLR's Directory.Exists folded it away as text), or fstat(2) of an IO.
+        [RubyMethod("exist?", RubyMethodAttributes.PublicSingleton)]
+        public static bool Exists(RespondToStorage/*!*/ respondToStorage, CallSiteStorage<Func<CallSite, object, object>>/*!*/ toIoStorage,
+            ConversionStorage<MutableString>/*!*/ toPath, RubyModule/*!*/ self, object path) {
+            return FileTest.IsDirectory(respondToStorage, toIoStorage, toPath, self, path);
         }
 
         [RubyMethod("delete", RubyMethodAttributes.PublicSingleton)]
@@ -460,8 +464,8 @@ namespace IronRuby.Builtins {
                         if (entry.Value is bool) {
                             options.Sort = (bool)entry.Value;
                         } else {
-                            throw RubyExceptions.CreateArgumentError("expected true or false as sort: {0}",
-                                toPath.Context.Inspect(entry.Value));
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("expected true or false as sort: {0}",
+                                toPath.Context.Inspect(entry.Value)));
                         }
                         break;
 
@@ -474,7 +478,7 @@ namespace IronRuby.Builtins {
                         break;
 
                     default:
-                        throw RubyExceptions.CreateArgumentError("unknown keyword: :{0}", key ?? toPath.Context.Inspect(entry.Key).ToString());
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown keyword: :{0}", key ?? toPath.Context.Inspect(entry.Key).ToString()));
                 }
             }
 
@@ -502,7 +506,7 @@ namespace IronRuby.Builtins {
             } catch (ArgumentException e) when (single && e.Message == "path name contains null byte") {
                 // A lone glob pattern reports an embedded NUL in its own words; one of several
                 // patterns (an Array, or Dir.[] with more arguments) is an ordinary path name.
-                throw RubyExceptions.CreateArgumentError("nul-separated glob pattern is deprecated");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("nul-separated glob pattern is deprecated"));
             }
         }
 
@@ -532,7 +536,7 @@ namespace IronRuby.Builtins {
 
             var options = ParseGlobOptions(toPath, toInt, ref args, true);
             if (args.Length < 1 || args.Length > 2) {
-                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..2)", args.Length);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..2)", args.Length));
             }
             if (args.Length == 2) {
                 options.Flags = Protocols.CastToFixnum(toInt, args[1]);
@@ -583,7 +587,7 @@ namespace IronRuby.Builtins {
 
             string strDir = self.Context.DecodePath(Protocols.CastToPath(toPath, dirname));
             if (platform.FileExists(strDir) || platform.DirectoryExists(strDir)) {
-                throw RubyExceptions.CreateEEXIST(strDir);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEEXIST(strDir));
             }
 
             string containingDir = platform.GetDirectoryName(strDir);
@@ -593,7 +597,7 @@ namespace IronRuby.Builtins {
             }
             if (!String.IsNullOrEmpty(containingDir) && !platform.DirectoryExists(containingDir)) {
                 // mkdir(2) reports the path it was given, not the missing parent
-                throw RubyExceptions.CreateENOENT("No such file or directory - {0}", strDir);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT("No such file or directory - {0}", strDir));
             }
                 
             // The permission argument is not decoration: Dir.mkdir(path, 01755) has to
@@ -700,7 +704,7 @@ namespace IronRuby.Builtins {
                 result.Append(self._dirName);
             }
             result.Append('>');
-            return result;
+            return RubyUtils.BinaryIfAscii(result);
         }
 
         [RubyMethod("pos")]
@@ -843,7 +847,7 @@ namespace IronRuby.Builtins {
 
         private void ThrowIfClosed() {
             if (Closed) {
-                throw RubyExceptions.CreateIOError("closed directory");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("closed directory"));
             }
         }
 

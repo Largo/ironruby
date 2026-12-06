@@ -127,6 +127,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("[]")]
+        [RubyStackTraceOperator]
         public static object GetElement(RubyContext/*!*/ context, IDictionary<object, object>/*!*/ self, object key) {
             object result;
             if (!self.TryGetValue(CustomStringDictionary.NullToObj(key), out result)) {
@@ -137,16 +138,33 @@ namespace IronRuby.Builtins {
 
         // The Hash overload exists for the frozen check: Hash's indexer does not make it (see Hash).
         [RubyMethod("[]=")]
-        [RubyMethod("store")]
+        [RubyStackTraceOperator]
         public static object SetElement(RubyContext/*!*/ context, Hash/*!*/ self, object key, object value) {
             self.RequireNotFrozen();
             return RubyUtils.SetHashElement(context, self, key, value);
         }
 
         [RubyMethod("[]=")]
-        [RubyMethod("store")]
+        [RubyStackTraceOperator]
         public static object SetElement(RubyContext/*!*/ context, IDictionary<object, object>/*!*/ self, object key, object value) {
             return RubyUtils.SetHashElement(context, self, key, value);
+        }
+
+        // #store: #[]='s, in a frame of its own, as MRI's Hash#store has one where Hash#[]= has none
+        // (RubyStackTraceOperatorAttribute). Not inlined, which would leave the frame of #[]= in its place.
+
+        [RubyMethod("store")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("SetElement")]
+        public static object Store(RubyContext/*!*/ context, Hash/*!*/ self, object key, object value) {
+            return SetElement(context, self, key, value);
+        }
+
+        [RubyMethod("store")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("SetElement")]
+        public static object Store(RubyContext/*!*/ context, IDictionary<object, object>/*!*/ self, object key, object value) {
+            return SetElement(context, self, key, value);
         }
 
         // The Hash overload exists for the frozen check: Hash.Clear does not make it (see Hash).
@@ -392,6 +410,98 @@ namespace IronRuby.Builtins {
 
             return self;
         }
+
+        #region any?
+
+        // Hash's own #any?, as MRI's rb_hash_any_p (all? and none? are Enumerable's there too). It walks the
+        // table as #each does - adding a key in the block raises, a deleted key is skipped - but never calls
+        // #each: a subclass's, a singleton's or a prepended #each, or a redefined Hash#each, is not used, and
+        // a backtrace from the block shows Hash#any? under it. Enumerable#any? went through #each and a block
+        // of ours, a Proc and a call per entry: {...}.any? { |k, v| } was 3.8x MRI. Not inlined, so that the
+        // frame is there to be named.
+
+        [RubyMethod("any?")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [BlockNotKept]
+        public static object Any(BlockParam predicate, IDictionary<object, object>/*!*/ self) {
+            if (self.Count == 0) {
+                return ScriptingRuntimeHelpers.False;
+            }
+            // a pair is never false or nil
+            if (predicate == null) {
+                return ScriptingRuntimeHelpers.True;
+            }
+            return AnyEntry(predicate, null, null, self);
+        }
+
+        // The pattern form: pattern === [key, value] for each entry (any_p_i_pattern), the block never called.
+        [RubyMethod("any?")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static object Any(BinaryOpStorage/*!*/ caseEquals, BlockParam predicate, IDictionary<object, object>/*!*/ self, object pattern) {
+            if (self.Count == 0) {
+                return ScriptingRuntimeHelpers.False;
+            }
+            if (predicate != null) {
+                caseEquals.Context.ReportWarning("given block not used");
+            }
+            // MRI calls #=== with rb_funcall, which a private #=== answers too, as this site's does.
+            return AnyEntry(null, caseEquals.GetCallSite("==="), pattern, self);
+        }
+
+        // Either the block is given each entry - key and value as two values to a block that takes two or
+        // more (any_p_i_fast), the pair to any other (any_p_i) - or, with a site, the pattern is matched with
+        // the pair.
+        private static object AnyEntry(BlockParam predicate, CallSite<Func<CallSite, object, object, object>> site, object pattern,
+            IDictionary<object, object>/*!*/ self) {
+            bool yieldPair = predicate != null && IsPairYieldOptimizable(predicate);
+            var hash = self as Hash;
+            if (hash != null) {
+                hash.BeginIteration();
+                try {
+                    int index = 0;
+                    object key, value;
+                    while (hash.TryGetNextEntry(ref index, out key, out value)) {
+                        object result;
+                        if (site != null) {
+                            result = site.Target(site, pattern, MakeArray(key, value));
+                        } else if (yieldPair
+                            ? predicate.Yield(CustomStringDictionary.ObjToNull(key), value, out result)
+                            : predicate.Yield(MakeArray(key, value), out result)) {
+                            return result;
+                        }
+                        if (Protocols.IsTrue(result)) {
+                            return ScriptingRuntimeHelpers.True;
+                        }
+                    }
+                } finally {
+                    hash.EndIteration();
+                }
+                return ScriptingRuntimeHelpers.False;
+            }
+
+            // Any other IDictionary: as Each walks one.
+            var pairs = CopyKeyValuePairs(self);
+            for (int i = 0; i < pairs.Length; i++) {
+                object value;
+                if (!TryGetCurrentValue(self, pairs, i, out value)) {
+                    continue;
+                }
+                object result;
+                if (site != null) {
+                    result = site.Target(site, pattern, MakeArray(pairs[i].Key, value));
+                } else if (yieldPair
+                    ? predicate.Yield(CustomStringDictionary.ObjToNull(pairs[i].Key), value, out result)
+                    : predicate.Yield(MakeArray(pairs[i].Key, value), out result)) {
+                    return result;
+                }
+                if (Protocols.IsTrue(result)) {
+                    return ScriptingRuntimeHelpers.True;
+                }
+            }
+            return ScriptingRuntimeHelpers.False;
+        }
+
+        #endregion
 
         /// <summary>
         /// MRI's rb_block_pair_yield_optimizable: a non-lambda block that needs at least two
@@ -698,7 +808,7 @@ namespace IronRuby.Builtins {
         public static IDictionary<object, object> Rehash(Hash/*!*/ self) {
             self.RequireNotFrozen();
             if (self.IsIterating) {
-                throw RubyExceptions.CreateRuntimeError("rehash during iteration");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("rehash during iteration"));
             }
             // MRI builds the new table while the old one is still in place and swaps them (rb_hash_rehash):
             // a key that is the hash itself is hashed as the full hash, not as one emptied for the rebuild,
@@ -732,7 +842,7 @@ namespace IronRuby.Builtins {
         public static Hash/*!*/ Replace(RubyContext/*!*/ context, Hash/*!*/ self, [DefaultProtocol, NotNull]IDictionary<object, object>/*!*/ other) {
             self.RequireNotFrozen();
             if (self.IsIterating) {
-                throw RubyExceptions.CreateRuntimeError("can't replace hash during iteration");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("can't replace hash during iteration"));
             }
             return IDictionaryOps.ReplaceData(self, other);
         }

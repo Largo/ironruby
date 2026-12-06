@@ -175,7 +175,7 @@ namespace IronRuby.Builtins {
             if (self is BigInteger) {
                 return (BigInteger)self;
             }
-            throw RubyExceptions.CreateTypeError("can't convert {0} into Integer", self == null ? "nil" : self.GetType().Name);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} into Integer", self == null ? "nil" : self.GetType().Name));
         }
 
         #endregion
@@ -225,9 +225,9 @@ namespace IronRuby.Builtins {
                 // "bignum" is what MRI calls a number that is no Fixnum there, one beyond 62 bits:
                 // 2**32 is named.
                 if (self.IsFixnum || value >= -(BigInteger.One << 62) && value < (BigInteger.One << 62)) {
-                    throw RubyExceptions.CreateRangeError("{0} out of char range", value);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0} out of char range", value));
                 }
-                throw RubyExceptions.CreateRangeError("bignum out of char range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum out of char range"));
             }
             uint codepoint = (uint)value;
 
@@ -240,7 +240,7 @@ namespace IronRuby.Builtins {
                 }
                 var internalEncoding = toStr.Context.DefaultInternalEncoding;
                 if (internalEncoding == null) {
-                    throw RubyExceptions.CreateRangeError("{0} out of char range", codepoint);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0} out of char range", codepoint));
                 }
                 return ToChr(internalEncoding, internalEncoding, codepoint);
             }
@@ -251,7 +251,7 @@ namespace IronRuby.Builtins {
 
         internal static MutableString/*!*/ ToChr(RubyEncoding/*!*/ encoding, RubyEncoding/*!*/ resultEncoding, int codepoint) {
             if (codepoint < 0) {
-                throw RubyExceptions.CreateRangeError("{0} out of char range", codepoint);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0} out of char range", codepoint));
             }
             return ToChr(encoding, resultEncoding, (uint)codepoint);
         }
@@ -379,9 +379,13 @@ namespace IronRuby.Builtins {
             }
 
             if (encoding.IsSingleByteCharacterSet || encoding.StrictEncoding.IsSingleByte) {
-                // onigenc_single_byte_code_to_mbc
+                // onigenc_single_byte_code_to_mbc. CRuby 4.0's codelen has no length for a code above 0xFF (ONIGERR_INVALID_CODE_POINT_VALUE):
+                // "invalid character", but for BINARY and US-ASCII, whose %c rb_str_format writes as a byte ("256 out of char range").
                 if (code > 0xff) {
-                    throw OutOfCharRange(code);
+                    if (encoding == RubyEncoding.Binary || encoding == RubyEncoding.Ascii) {
+                        throw OutOfCharRange(code);
+                    }
+                    return null;
                 }
                 return new[] { (byte)code };
             }
@@ -417,17 +421,8 @@ namespace IronRuby.Builtins {
                 case RubyEncoding.CodePageUTF32BE:
                 case RubyEncoding.CodePageUTF32LE:
                     // A UTF-32 character is four bytes whatever the number, so one that is too
-                    // large is an invalid codepoint, not one out of range. MRI compares the
-                    // number as a signed one, though: from 0x80000000 up it passes for a small
-                    // one, and comes out as its four bytes.
-                    if (codepoint >= 0x80000000) {
-                        bool bigEndian = encoding.CodePage == RubyEncoding.CodePageUTF32BE;
-                        var raw = new byte[4];
-                        for (int i = 0; i < 4; i++) {
-                            raw[bigEndian ? i : 3 - i] = (byte)(codepoint >> (8 * (3 - i)));
-                        }
-                        return MutableString.CreateBinary(raw, resultEncoding);
-                    }
+                    // large is an invalid codepoint, not one out of range - from 0x80000000 up too in
+                    // CRuby 4.0 (older MRIs compared the number as a signed one and let it through).
                     if (codepoint > 0x10ffff || codepoint >= 0xd800 && codepoint <= 0xdfff) {
                         throw InvalidCodePoint(encoding, codepoint);
                     }
@@ -487,9 +482,7 @@ namespace IronRuby.Builtins {
                     return MutableString.CreateMutable(Tokenizer.UnicodeCodePointToString((int)codepoint), resultEncoding);
 
                 case RubyEncoding.CodePageAscii:
-                    if (codepoint > 0xff) {
-                        throw OutOfCharRange(codepoint);
-                    }
+                    // (any code above 0x7F, 0x100 too: see the default case)
                     if (codepoint > 0x7f) {
                         throw InvalidCodePoint(encoding, codepoint);
                     }
@@ -572,21 +565,24 @@ namespace IronRuby.Builtins {
                         if (codepoint <= 0xffff) {
                             return MutableString.CreateBinary(new[] { (byte)(codepoint >> 8), (byte)(codepoint & 0xff) }, resultEncoding);
                         }
-                        throw RubyExceptions.CreateRangeError("{0} out of char range", codepoint);
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0} out of char range", codepoint));
                     }
-                    // Everything else - single byte encodings, dummy encodings, and anything whose
-                    // structure we don't model - has no character this wide. MRI's rb_enc_uint_chr
-                    // reports exactly that rather than refusing to answer: rb_enc_codelen returns
-                    // ONIGERR_TOO_BIG_WIDE_CHAR_VALUE and it raises "out of char range".
-                    throw OutOfCharRange(codepoint);
+                    // Everything else - single byte encodings (BINARY too), dummy encodings, and anything
+                    // whose structure we don't model - has no character this wide. CRuby 4.0's onigmo
+                    // answers ONIGERR_INVALID_CODE_POINT_VALUE for it (a single byte encoding's
+                    // code_to_mbclen), so rb_enc_uint_chr raises "invalid codepoint 0x100 in US-ASCII".
+                    // (String#<< onto a BINARY or US-ASCII string says "256 out of char range": see
+                    // MutableStringOps.Append.)
+                    throw InvalidCodePoint(encoding, codepoint);
             }
         }
 
         /// <summary>
         /// MRI distinguishes two RangeErrors: a code point that is wider than the encoding's
         /// longest character is "out of char range", while one that fits but is not assigned is
-        /// "invalid codepoint". So 0x100.chr("US-ASCII") is "256 out of char range" but
-        /// 0x80.chr("US-ASCII") is "invalid codepoint 0x80 in US-ASCII".
+        /// "invalid codepoint". A single byte encoding calls a code above 0xFF invalid in CRuby
+        /// 4.0, as it does an unassigned one: 0x100.chr("US-ASCII") and 0x80.chr("US-ASCII") are both
+        /// "invalid codepoint ... in US-ASCII".
         /// </summary>
         private static Exception/*!*/ InvalidCodePoint(RubyEncoding/*!*/ encoding, uint codepoint) {
             return RubyExceptions.CreateRangeError("invalid codepoint 0x{0:X} in {1}", codepoint, encoding.Name);
@@ -1119,7 +1115,7 @@ namespace IronRuby.Builtins {
 
                 // If the comparison failed (i.e. returned null) then we throw an error.
                 if (compare == null) {
-                    throw RubyExceptions.MakeComparisonError(greaterThanStorage.Context, i, other);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.MakeComparisonError(greaterThanStorage.Context, i, other));
                 }
 
                 // If the comparison worked but returned false then we carry on
@@ -1153,7 +1149,10 @@ namespace IronRuby.Builtins {
         /// <remarks>
         /// Since both self and other are Fixnum then this algorithm doesn't need to worry about overflowing into Bignum.
         /// </remarks>
+        // Only yields to its block: a literal block's Proc, and the method's scope with it, can be made again for the next
+        // call ([BlockNotKept], as Integer#times; MethodDefinition.NeverParkedIterators).
         [RubyMethod("downto")]
+        [BlockNotKept]
         public static object DownTo(BlockParam block, int self, int other) {
             return (block != null) ? DownToImpl(block, self, other) : new Enumerator(self, "downto", other);
         }
@@ -1189,6 +1188,7 @@ namespace IronRuby.Builtins {
         /// This approach automatically deals with Floats and overflow/underflow between Fixnum and Bignum.
         /// </remarks>
         [RubyMethod("downto")]
+        [BlockNotKept]
         public static object DownTo(BinaryOpStorage/*!*/ lessThanStorage, BinaryOpStorage/*!*/ subtractStorage,
             BlockParam block, object/*!*/ self, object other) {
 
@@ -1208,7 +1208,7 @@ namespace IronRuby.Builtins {
 
                 // If the comparison failed (i.e. returned null) then we throw an error.
                 if (compare == null) {
-                    throw RubyExceptions.MakeComparisonError(lessThanStorage.Context, i, other);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.MakeComparisonError(lessThanStorage.Context, i, other));
                 }
 
                 // If the comparison worked but returned false then we 
@@ -1274,7 +1274,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("gcd")]
         public static object/*!*/ Gcd(object/*!*/ self, object other) {
-            throw RubyExceptions.CreateTypeError("not an integer");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("not an integer"));
         }
 
         [RubyMethod("lcm")]
@@ -1289,7 +1289,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("lcm")]
         public static object/*!*/ Lcm(object/*!*/ self, object other) {
-            throw RubyExceptions.CreateTypeError("not an integer");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("not an integer"));
         }
 
         [RubyMethod("gcdlcm")]
@@ -1306,7 +1306,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("gcdlcm")]
         public static RubyArray/*!*/ GcdLcm(object/*!*/ self, object other) {
-            throw RubyExceptions.CreateTypeError("not an integer");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("not an integer"));
         }
 
         #endregion
@@ -1494,7 +1494,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("pow")]
         public static object Pow(int self, int exponent, int modulus) {
             if (exponent < 0) {
-                throw RubyExceptions.CreateRangeError("Integer#pow() 1st argument cannot be negative when 2nd argument specified");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("Integer#pow() 1st argument cannot be negative when 2nd argument specified"));
             }
             // MRI's shortcut: 0 ** x is 0 for any modulus, 0 included, unless x is 0
             if (self == 0 && exponent != 0) {
@@ -1502,7 +1502,7 @@ namespace IronRuby.Builtins {
             }
             long m = Math.Abs((long)modulus);
             if (m == 0) {
-                throw new DivideByZeroException("divided by 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
             }
             if (m == 1) {
                 return ClrInteger.Zero;
@@ -1532,13 +1532,13 @@ namespace IronRuby.Builtins {
         public static object Pow(object/*!*/ self, object exponent, object modulus) {
             BigInteger b, m;
             if (!TryGetInteger(exponent, out b)) {
-                throw RubyExceptions.CreateTypeError("Integer#pow() 2nd argument not allowed unless a 1st argument is integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("Integer#pow() 2nd argument not allowed unless a 1st argument is integer"));
             }
             if (b.Sign < 0) {
-                throw RubyExceptions.CreateRangeError("Integer#pow() 1st argument cannot be negative when 2nd argument specified");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("Integer#pow() 1st argument cannot be negative when 2nd argument specified"));
             }
             if (!TryGetInteger(modulus, out m)) {
-                throw RubyExceptions.CreateTypeError("Integer#pow() 2nd argument not allowed unless all arguments are integers");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("Integer#pow() 2nd argument not allowed unless all arguments are integers"));
             }
             BigInteger a;
             TryGetInteger(self, out a);
@@ -1551,7 +1551,7 @@ namespace IronRuby.Builtins {
                 m = -m;
             }
             if (m.IsZero) {
-                throw new DivideByZeroException("divided by 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
             }
             if (m.IsOne) {
                 return ClrInteger.Zero;
@@ -1584,10 +1584,10 @@ namespace IronRuby.Builtins {
 
             BigInteger radixValue = (radix == Missing.Value) ? new BigInteger(10) : CastToBigInteger(integerCast, radix);
             if (radixValue.Sign < 0) {
-                throw RubyExceptions.CreateArgumentError("negative radix");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative radix"));
             }
             if (radixValue < 2) {
-                throw RubyExceptions.CreateArgumentError(String.Format("invalid radix {0}", radixValue));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("invalid radix {0}", radixValue)));
             }
 
             var result = new RubyArray();

@@ -896,12 +896,254 @@ translated: [RegexpError, ""unmatched close parenthesis: /\\xC3\\xA9)/""]
         }
 
         /// <summary>
+        /// From a scan pointer inside a character of a valid subject, MRI's strscan matches the rest as a
+        /// string of its own: the split character's bytes are characters there ("\xA9llo"). A subject that
+        /// is broken as a whole still raises.
+        /// </summary>
+        public void StringScanner_InsideCharacter1() {
+            TestOutput(@"
+require 'strscan'
+s = StringScanner.new(""h\u00e9llo w, x"")
+s.pos = 2
+p s.scan(/\S+/), s.pos, s.matched, s.pre_match.bytes, s[0]
+s.pos = 2
+p s.skip(/\s+/), s.exist?(/ /), s.match?(/\w+/), s.scan_until(/,/), s.pos
+e = StringScanner.new(""\xA4\xA2a b"".dup.force_encoding(""EUC-JP""))
+e.pos = 1
+p e.scan(/\S+/), e.pos, e.rest
+e.pos = 1
+p e.scan_until(/ /), e.charpos
+b = StringScanner.new(""ab\xE9c d"".dup.force_encoding(""UTF-8""))
+b.pos = 2
+p((b.scan(/\S+/) rescue $!))
+", @"
+""\xA9llo""
+6
+""\xA9llo""
+[104, 195]
+""\xA9llo""
+nil
+5
+nil
+""\xA9llo w,""
+9
+""\xA2a""
+3
+"" b""
+""\xA2a ""
+3
+#<ArgumentError: invalid byte sequence in UTF-8>
+");
+        }
+
+        /// <summary>
+        /// A subject replaced by a shorter one under the scan pointer: MRI's scans answer nil, #rest is
+        /// empty, #bol? is nil and #charpos counts the bytes beyond the end as characters.
+        /// </summary>
+        public void StringScanner_ShorterSubject1() {
+            TestOutput(@"
+require 'strscan'
+s = +""hello world""
+ss = StringScanner.new(s)
+ss.scan(/\S+/); ss.skip(/\s+/)
+s.replace(""a b"")
+p [ss.scan(/\S+/), ss[0], ss.pos, ss.matched, ss.pre_match, ss.rest, ss.charpos, ss.getch, ss.bol?, ss.eos?]
+p [ss.peek(2), ss.rest_size, ss.check(/x/), ss.skip(""a""), ss.exist?(/a/), ss.rest?, ss.inspect]
+", @"
+[nil, nil, 6, nil, nil, """", 6, nil, nil, true]
+["""", 0, nil, nil, nil, false, ""#<StringScanner fin>""]
+");
+        }
+
+        /// <summary>
+        /// A String pattern whose encoding is incompatible with the subject's is an error to MRI's strscan
+        /// (rb_enc_check), not a miss; an ASCII pattern, or an ASCII-only subject, is compatible.
+        /// </summary>
+        public void StringScanner_LiteralEncoding1() {
+            TestOutput(@"
+require 'strscan'
+b = StringScanner.new(""ab\xE9c"".b)
+p((b.scan(""\u00e9"") rescue $!), (b.scan(""a"") rescue $!), (b.skip_until(""\u00e9"") rescue $!))
+e = StringScanner.new(""\xA4\xA2a"".dup.force_encoding(""EUC-JP""))
+e.pos = 3
+p((e.scan(""\u00e9"") rescue $!), (e.check("""") rescue $!))
+a = StringScanner.new(""abc"")
+p((a.scan(""\u00e9"") rescue $!))
+u = StringScanner.new(""h\u00e9"")
+p((u.scan(""\xE9"".b) rescue $!))
+", @"
+#<Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8>
+""a""
+#<Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8>
+#<Encoding::CompatibilityError: incompatible character encodings: EUC-JP and UTF-8>
+""""
+nil
+#<Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)>
+");
+        }
+
+        /// <summary>
+        /// From a scan pointer inside a character, '.' (and \A., (?m:.)) matches a byte of the split character
+        /// as a character of its own, as Onigmo does: such a byte reaches .NET as a lone U+DC00-U+DCFF.
+        /// </summary>
+        public void StringScanner_DotOnSplitByte1() {
+            TestOutput(@"
+require 'ruby4'
+require 'strscan'
+def at(s, pos) = StringScanner.new(s).tap { |x| x.pos = pos }
+p at(""h\u00e9llo"", 2).check(/./), at(""h\u00e9llo"", 2).scan(/\A./), at(""h\u00e9llo"", 2).scan_full(/./, false, true)
+p at(""a\u{1F600}b"", 2).scan(/./), at(""a\u{1F600}b"", 3).scan(/(?m:.)/), at(""a\u{1F600}b"", 4).scan(/./)
+e = at(""\xA4\xA2a"".dup.force_encoding(""EUC-JP""), 1)
+p e.check(/./), e.scan(/\A.a/)
+p at(""h\u00e9llo"", 2).scan(/.l/), at(""h\u00e9llo"", 2).scan(/..+/)
+", @"
+""\xA9""
+""\xA9""
+""\xA9""
+""\x9F""
+""\x98""
+""\x80""
+""\xA2""
+""\xA2a""
+""\xA9l""
+""\xA9llo""
+");
+        }
+
+        /// <summary>
+        /// From a scan pointer inside a character, Onigmo matches a byte of the split character with a negated escape
+        /// (\S \D \W \H), a class negated at its top ([^l]) and \X, but not with a positive class ([\S], \w, \p{Any}).
+        /// </summary>
+        public void StringScanner_NegatedClassOnSplitByte1() {
+            TestOutput(@"
+require 'ruby4'
+require 'strscan'
+def at(s, pos) = StringScanner.new(s).tap { |x| x.pos = pos }
+p ['.', (at(""h\u00e9llo"", 2).scan(Regexp.new('.')) rescue $!.class)]
+p ['\\S', (at(""h\u00e9llo"", 2).scan(Regexp.new('\\S')) rescue $!.class)]
+p ['[^l]', (at(""h\u00e9llo"", 2).scan(Regexp.new('[^l]')) rescue $!.class)]
+p ['[^a-z]', (at(""h\u00e9llo"", 2).scan(Regexp.new('[^a-z]')) rescue $!.class)]
+p ['\\D', (at(""h\u00e9llo"", 2).scan(Regexp.new('\\D')) rescue $!.class)]
+p ['\\W', (at(""h\u00e9llo"", 2).scan(Regexp.new('\\W')) rescue $!.class)]
+p ['\\H', (at(""h\u00e9llo"", 2).scan(Regexp.new('\\H')) rescue $!.class)]
+p ['[[:^space:]]', (at(""h\u00e9llo"", 2).scan(Regexp.new('[[:^space:]]')) rescue $!.class)]
+p ['[^\\s]', (at(""h\u00e9llo"", 2).scan(Regexp.new('[^\\s]')) rescue $!.class)]
+p ['P{Space}', (at(""h\u00e9llo"", 2).scan(Regexp.new('P{Space}')) rescue $!.class)]
+p ['[\\s\\S]', (at(""h\u00e9llo"", 2).scan(Regexp.new('[\\s\\S]')) rescue $!.class)]
+p ['[\\S]', (at(""h\u00e9llo"", 2).scan(Regexp.new('[\\S]')) rescue $!.class)]
+p ['\\w', (at(""h\u00e9llo"", 2).scan(Regexp.new('\\w')) rescue $!.class)]
+p ['\\s', (at(""h\u00e9llo"", 2).scan(Regexp.new('\\s')) rescue $!.class)]
+p ['[^\\w]', (at(""h\u00e9llo"", 2).scan(Regexp.new('[^\\w]')) rescue $!.class)]
+p ['[\\W]', (at(""h\u00e9llo"", 2).scan(Regexp.new('[\\W]')) rescue $!.class)]
+p ['[^l]+', (at(""h\u00e9llo"", 2).scan(Regexp.new('[^l]+')) rescue $!.class)]
+p ['\\S+', (at(""h\u00e9llo"", 2).scan(Regexp.new('\\S+')) rescue $!.class)]
+p ['\\X', (at(""h\u00e9llo"", 2).scan(Regexp.new('\\X')) rescue $!.class)]
+p ['\\R', (at(""h\u00e9llo"", 2).scan(Regexp.new('\\R')) rescue $!.class)]
+p ['[^\\n]', (at(""h\u00e9llo"", 2).scan(Regexp.new('[^\\n]')) rescue $!.class)]
+p ['(?i)[^l]', (at(""h\u00e9llo"", 2).scan(Regexp.new('(?i)[^l]')) rescue $!.class)]
+p ['[^\\u00e9]', (at(""h\u00e9llo"", 2).scan(Regexp.new('[^\\u00e9]')) rescue $!.class)]
+p ['\\p{Any}', (at(""h\u00e9llo"", 2).scan(Regexp.new('\\p{Any}')) rescue $!.class)]
+p ['[\\x80-\\xff]', (at(""h\u00e9llo"", 2).scan(Regexp.new('[\\x80-\\xff]')) rescue $!.class)]
+p ['[^l\\u3042]', (at(""h\u00e9llo"", 2).scan(Regexp.new('[^l\\u3042]')) rescue $!.class)]
+", @"
+[""."", ""\xA9""]
+[""\\S"", ""\xA9""]
+[""[^l]"", ""\xA9""]
+[""[^a-z]"", ""\xA9""]
+[""\\D"", ""\xA9""]
+[""\\W"", ""\xA9""]
+[""\\H"", ""\xA9""]
+[""[[:^space:]]"", nil]
+[""[^\\s]"", ""\xA9""]
+[""P{Space}"", nil]
+[""[\\s\\S]"", nil]
+[""[\\S]"", nil]
+[""\\w"", nil]
+[""\\s"", nil]
+[""[^\\w]"", ""\xA9""]
+[""[\\W]"", nil]
+[""[^l]+"", ""\xA9""]
+[""\\S+"", ""\xA9llo""]
+[""\\X"", ""\xA9""]
+[""\\R"", nil]
+[""[^\\n]"", ""\xA9""]
+[""(?i)[^l]"", ""\xA9""]
+[""[^\\u00e9]"", ""\xA9""]
+[""\\p{Any}"", nil]
+[""[\\x80-\\xff]"", RegexpError]
+[""[^l\\u3042]"", ""\xA9""]
+");
+        }
+
+        /// <summary>
         /// A BINARY subject is matched with Onigmo's ASCII-8BIT ctype table (MRI's
         /// rb_reg_prepare_enc compiles a regexp that is not fixed-encoding for the subject's
         /// encoding): no letters, punctuation, word characters or case pairs above 0x7F, where .NET
         /// sees U+0080-U+00FF. ISO-8859-1 and UTF-8 subjects keep their own letters, and a BINARY
         /// regexp's \p{Punct} is [[:punct:]] even on ASCII text.
         /// </summary>
+        /// <summary>
+        /// Against an ISO-8859-1 subject Onigmo uses its ISO-8859-1 ctype table, not Unicode's:
+        /// the superscripts and vulgar fractions are word characters, U+00A7 and U+00B6 are not
+        /// punctuation but the soft hyphen is, U+0085 is neither a space nor a line break, and
+        /// /i folds no case pair onto U+00DF, U+00FF or U+00B5.
+        /// </summary>
+        public void Regex_Latin1Ctype1() {
+            TestOutput(@"
+def l(s) = s.dup.force_encoding(""ISO-8859-1"")
+s = l(""\xAA\xA7\xB2\xA0\xD7\xB6\xAD\xBC"")
+p s.scan(/[[:word:]]/).map(&:ord)
+p s.scan(/(?u)\w/).map(&:ord)
+p s.scan(/[[:punct:]]/).map(&:ord)
+p s.scan(/[[:space:]]|\s/).map(&:ord)
+p s.scan(/(?a)[[:alpha:]]/).map(&:ord)
+p s.scan(/\b./).map(&:ord)
+p l(""a\x85"").scan(/\R/).size
+p l(""\xDF\xFF\xB5\xC0"").scan(/[[:upper:]]/i).map(&:ord)
+p l(""abc"").scan(/\w/).size
+", @"
+[170, 178, 188]
+[170, 178, 188]
+[173]
+[160]
+[170]
+[170, 167, 178, 160, 188]
+0
+[192]
+3
+");
+        }
+
+        /// <summary>
+        /// Under /i a character or class takes the characters Onigmo's case folding takes for it, which .NET's IgnoreCase
+        /// leaves out in part: U+017F folds to s, U+00B5 to mu, U+212A to k, astral letters to their pairs. The ASCII
+        /// ctypes (\w) fold nothing, and a class takes nothing .NET would add (U+212A into \w).
+        /// </summary>
+        public void Regex_CaseFoldGroups1() {
+            TestOutput(@"
+c = [""µ"", ""ſ"", ""K"", ""ͅ"", ""ς"", ""ı"", ""s"", ""k""]
+[/[[:upper:]]/i, /[a-z]/i, /[^[:upper:]]/i, /\w/i, /[s\w]/i, /[a-z&&\w]/i, /s/i, /Μ/i, /\p{Lu}/i, /(?i:s)/, /(?i)(?-i:s)/].each_with_index do |r, i|
+  puts ""#{i}: #{c.map { |x| (x =~ r) ? 1 : 0 }.join}""
+end
+p ""\u{10428}"" =~ /\u{10400}/i, ""\u{10428}"" =~ /[\u{10400}]/i, ""a\u{10428}\u{10400}b"".gsub(/\u{10400}/i, ""-"")
+", @"
+0: 11111011
+1: 01100011
+2: 00000100
+3: 00000011
+4: 01000011
+5: 00000011
+6: 01000010
+7: 10000000
+8: 11111011
+9: 01000010
+10: 00000010
+0
+0
+""a--b""
+");
+        }
+
         public void Regex_BinaryCtype1() {
             TestOutput(@"
 require 'ruby4'
@@ -949,6 +1191,37 @@ one regexp: [true, false, true, true]
 iso-8859-1: [0, 0]
 utf-8: [0, 0]
 absent /i: [""\xE9"", ""a"", ""\xC9a"", ""\xE9a""]
+");
+        }
+
+        /// <summary>
+        /// MRI keeps a regexp timeout as nanoseconds in a uint64 (double2hrtime) and answers it back in seconds: from
+        /// 2**63 s up it is the largest count, a product of 10**9 too big for a uint64 is 0, and under a nanosecond is no
+        /// timeout (CRuby's TestRegexp#test_s_timeout_corner_cases, #test_timeout_corner_cases).
+        /// </summary>
+        public void Regex_TimeoutNanoseconds1() {
+            TestOutput(@"
+require 'ruby4'
+Regexp.timeout = Float::INFINITY
+p Regexp.timeout
+Regexp.timeout = 1e300
+p Regexp.timeout
+Regexp.timeout = 1.23456789012
+p Regexp.timeout
+Regexp.timeout = 1e-10
+p Regexp.timeout
+Regexp.timeout = 1e11
+p Regexp.timeout
+Regexp.timeout = nil
+p Regexp.new(""a"", timeout: Float::INFINITY).timeout, Regexp.new(""a"", timeout: 2.5).timeout
+", @"
+18446744073.709553
+18446744073.709553
+1.23456789
+nil
+nil
+18446744073.709553
+2.5
 ");
         }
     }

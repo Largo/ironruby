@@ -154,7 +154,7 @@ namespace IronRuby.Runtime.CApi {
                 case Qfalse: return ScriptingRuntimeHelpers.False;
                 case Qnil: return null;
                 case Qtrue: return ScriptingRuntimeHelpers.True;
-                case Qundef: throw RubyExceptions.CreateArgumentError("Qundef passed where a Ruby object is expected");
+                case Qundef: throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("Qundef passed where a Ruby object is expected"));
             }
             if ((value & 3) == 2) {
                 return FlonumToDouble(value);
@@ -172,12 +172,12 @@ namespace IronRuby.Runtime.CApi {
                     }
                 }
             }
-            throw RubyExceptions.CreateArgumentError(String.Format("0x{0:x16} is not a VALUE IronRuby handed out", value));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("0x{0:x16} is not a VALUE IronRuby handed out", value)));
         }
 
         internal static object[]/*!*/ FromValues(int argc, VALUE* argv) {
             if (argc < 0) {
-                throw RubyExceptions.CreateArgumentError("negative argument count");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative argument count"));
             }
             var result = new object[argc];
             for (int i = 0; i < argc; i++) {
@@ -257,7 +257,7 @@ namespace IronRuby.Runtime.CApi {
                     return _symbols[(int)serial];
                 }
             }
-            throw RubyExceptions.CreateArgumentError(String.Format("{0} is not an ID IronRuby handed out", id));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("{0} is not an ID IronRuby handed out", id)));
         }
 
         internal static string/*!*/ IdToString(VALUE id) {

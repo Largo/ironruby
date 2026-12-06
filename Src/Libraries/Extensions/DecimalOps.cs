@@ -26,7 +26,7 @@ namespace IronRuby.Builtins {
             try {
                 return (decimal)value;
             } catch (OverflowException) {
-                throw RubyExceptions.CreateRangeError("number too big or to small to convert into System::Decimal");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("number too big or to small to convert into System::Decimal"));
             }
         }
 

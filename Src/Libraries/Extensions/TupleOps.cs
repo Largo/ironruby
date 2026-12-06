@@ -46,7 +46,7 @@ namespace IronRuby.Builtins {
             }
             IList list = keys as IList;
             if (list == null) {
-                throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected Array or nil)", context.GetClassDisplayName(keys));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected Array or nil)", context.GetClassDisplayName(keys)));
             }
             return list;
         }
@@ -159,7 +159,7 @@ namespace IronRuby.Builtins {
             Type type = self != null ? self.GetType() : null;
             // the module can also be included into a Ruby class
             if (type == null || !type.IsGenericType || type.GetGenericTypeDefinition() != typeof(KeyValuePair<,>)) {
-                throw RubyExceptions.CreateTypeError("{0} is not a KeyValuePair", context.GetClassDisplayName(self));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("{0} is not a KeyValuePair", context.GetClassDisplayName(self)));
             }
 
             var unbox = _unboxers.GetOrAdd(type, t =>

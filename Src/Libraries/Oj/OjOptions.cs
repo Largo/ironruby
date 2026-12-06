@@ -238,7 +238,7 @@ namespace IronRuby.StandardLibrary.Oj {
                     return false;
             }
             if (v == '?') {
-                throw RubyExceptions.CreateArgumentError(String.Format("{0} must be true, false, or nil.", name));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("{0} must be true, false, or nil.", name)));
             }
             switch (name) {
                 case "circular": Circular = v; break;
@@ -273,7 +273,7 @@ namespace IronRuby.StandardLibrary.Oj {
             }
             byte[] bytes = str.ToByteArray();
             if (bytes.Length >= limit) {
-                throw RubyExceptions.CreateArgumentError(String.Format("{0} string is limited to {1} characters.", what, limit));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("{0} string is limited to {1} characters.", what, limit)));
             }
             // strcpy stops at the first NUL
             int nul = Array.IndexOf(bytes, (byte)0);
@@ -302,7 +302,7 @@ namespace IronRuby.StandardLibrary.Oj {
                     } else if (x is MutableString) {
                         names.Add(((MutableString)x).ToString());
                     } else {
-                        throw RubyExceptions.CreateArgumentError(":only and :except must be nil, symbol, string, or array.");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":only and :except must be nil, symbol, string, or array."));
                     }
                 }
                 int size = 0;
@@ -324,7 +324,7 @@ namespace IronRuby.StandardLibrary.Oj {
             if (v is RubySymbol) {
                 return ":" + ((RubySymbol)v).ToString() + ":";
             }
-            throw RubyExceptions.CreateArgumentError(":only and zzz :except must be nil, symbol, string, or array.");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":only and zzz :except must be nil, symbol, string, or array."));
         }
 
         private static void ValidateFloatFormat(string/*!*/ str) {
@@ -338,7 +338,7 @@ namespace IronRuby.StandardLibrary.Oj {
                     continue;
                 }
                 if (1 < ++cnt) {
-                    throw RubyExceptions.CreateArgumentError(":float_format must not have more than one directive.");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":float_format must not have more than one directive."));
                 }
                 for (; s < str.Length && "-+ #0".IndexOf(str[s]) >= 0; s++) {
                 }
@@ -352,7 +352,7 @@ namespace IronRuby.StandardLibrary.Oj {
                     s++;
                 }
                 if (str.Length <= s || "aAeEfgG".IndexOf(str[s]) < 0) {
-                    throw RubyExceptions.CreateArgumentError(":float_format directive must be one of aAeEfgG and take no argument of its own.");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":float_format directive must be one of aAeEfgG and take no argument of its own."));
                 }
             }
         }
@@ -374,24 +374,24 @@ namespace IronRuby.StandardLibrary.Oj {
                     } else if (v is int) {
                         IndentStr = Empty;
                         if (16 < (int)v) {
-                            throw RubyExceptions.CreateArgumentError("indent is limited to 16 characters.");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("indent is limited to 16 characters."));
                         }
                         Indent = (int)v;
                     } else if (v is MutableString) {
                         byte[] bytes = ((MutableString)v).ToByteArray();
                         if (16 <= bytes.Length) {
-                            throw RubyExceptions.CreateArgumentError("indent string is limited to 16 characters.");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("indent string is limited to 16 characters."));
                         }
                         IndentStr = bytes;
                         Indent = 0;
                     } else {
-                        throw RubyExceptions.CreateTypeError("indent must be a Fixnum, String, or nil.");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("indent must be a Fixnum, String, or nil."));
                     }
                     break;
 
                 case "float_precision": {
                         if (!(v is int || v is BigInteger)) {
-                            throw RubyExceptions.CreateArgumentError(":float_precision must be a Integer.");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":float_precision must be a Integer."));
                         }
                         int n = Sites.ToInt(context, v);
                         if (0 >= n) {
@@ -410,7 +410,7 @@ namespace IronRuby.StandardLibrary.Oj {
                 case "cache_str":
                 case "cache_string": {
                         if (!(v is int || v is BigInteger)) {
-                            throw RubyExceptions.CreateArgumentError(":cache_str must be a Integer.");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":cache_str must be a Integer."));
                         }
                         int n = Sites.ToInt(context, v);
                         CacheStr = n <= 0 ? 0 : Math.Min(n, 32);
@@ -419,7 +419,7 @@ namespace IronRuby.StandardLibrary.Oj {
 
                 case "second_precision": {
                         if (!(v is int || v is BigInteger)) {
-                            throw RubyExceptions.CreateArgumentError(":second_precision must be a Integer.");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":second_precision must be a Integer."));
                         }
                         int n = Sites.ToInt(context, v);
                         if (0 > n) {
@@ -449,7 +449,7 @@ namespace IronRuby.StandardLibrary.Oj {
                     } else if (Is(context, v, "ruby")) {
                         TimeFormat = 'r';
                     } else {
-                        throw RubyExceptions.CreateArgumentError(":time_format must be :unix, :unix_zone, :xmlschema, or :ruby.");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":time_format must be :unix, :unix_zone, :xmlschema, or :ruby."));
                     }
                     break;
 
@@ -467,7 +467,7 @@ namespace IronRuby.StandardLibrary.Oj {
                     } else if (Is(context, v, "unicode_xss")) {
                         EscapeMode = Esc.JX;
                     } else {
-                        throw RubyExceptions.CreateArgumentError(":encoding must be :newline, :json, :xss_safe, :unicode_xss, or :ascii.");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":encoding must be :newline, :json, :xss_safe, :unicode_xss, or :ascii."));
                     }
                     break;
 
@@ -484,7 +484,7 @@ namespace IronRuby.StandardLibrary.Oj {
                     } else if (Is(context, v, "auto") || (v is bool && !(bool)v)) {
                         BigdecLoad = BigLoad.AutoDec;
                     } else {
-                        throw RubyExceptions.CreateArgumentError(":bigdecimal_load must be :bigdecimal, :float, or :auto.");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":bigdecimal_load must be :bigdecimal, :float, or :auto."));
                     }
                     break;
 
@@ -501,7 +501,7 @@ namespace IronRuby.StandardLibrary.Oj {
                     } else if (ReferenceEquals(v, OjState.BigDecimalClass(context))) {
                         CompatBigdec = true;
                     } else {
-                        throw RubyExceptions.CreateArgumentError(":decimal_class must be BigDecimal or Float.");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":decimal_class must be BigDecimal or Float."));
                     }
                     break;
 
@@ -511,7 +511,7 @@ namespace IronRuby.StandardLibrary.Oj {
                     } else if (v is MutableString) {
                         CreateId = ((MutableString)v).ToByteArray();
                     } else {
-                        throw RubyExceptions.CreateArgumentError(":create_id must be string.");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":create_id must be string."));
                     }
                     break;
 
@@ -543,7 +543,7 @@ namespace IronRuby.StandardLibrary.Oj {
                     } else if (Is(context, v, "auto")) {
                         NanDump = Nan.Auto;
                     } else {
-                        throw RubyExceptions.CreateArgumentError(":nan must be :null, :huge, :word, :raise, or :auto.");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":nan must be :null, :huge, :word, :raise, or :auto."));
                     }
                     break;
 
@@ -552,7 +552,7 @@ namespace IronRuby.StandardLibrary.Oj {
                         return true;
                     }
                     if (!(v is bool)) {
-                        throw RubyExceptions.CreateArgumentError(":omit_nil must be true or false.");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":omit_nil must be true or false."));
                     }
                     OmitNil = (bool)v;
                     break;
@@ -562,7 +562,7 @@ namespace IronRuby.StandardLibrary.Oj {
                         return true;
                     }
                     if (!(v is bool)) {
-                        throw RubyExceptions.CreateArgumentError(":omit_null_byte must be true or false.");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":omit_null_byte must be true or false."));
                     }
                     OmitNullByte = (bool)v;
                     break;
@@ -613,12 +613,12 @@ namespace IronRuby.StandardLibrary.Oj {
                         object min = Sites.Call(context, v, "begin");
                         object max = Sites.Call(context, v, "end");
                         if (!IsFixnum(min) || !IsFixnum(max)) {
-                            throw RubyExceptions.CreateArgumentError(":integer_range range bounds is not Fixnum.");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":integer_range range bounds is not Fixnum."));
                         }
                         IntRangeMin = ToLong(min);
                         IntRangeMax = ToLong(max);
                     } else if (!(v is bool && !(bool)v)) {
-                        throw RubyExceptions.CreateArgumentError(":integer_range must be a range of Fixnum.");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":integer_range must be a range of Fixnum."));
                     }
                     break;
 
@@ -628,11 +628,11 @@ namespace IronRuby.StandardLibrary.Oj {
                     } else if (IsFixnum(v)) {
                         long n = ToLong(v);
                         if (n < 0) {
-                            throw RubyExceptions.CreateArgumentError(":max_integer_digits must be >= 0.");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":max_integer_digits must be >= 0."));
                         }
                         MaxIntegerDigits = n;
                     } else {
-                        throw RubyExceptions.CreateArgumentError(":max_integer_digits must be a non-negative Integer.");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":max_integer_digits must be a non-negative Integer."));
                     }
                     break;
 
@@ -665,7 +665,7 @@ namespace IronRuby.StandardLibrary.Oj {
                             throw Sites.WrongType(context, v, "String");
                         }
                         if (6 < str.GetByteCount()) {
-                            throw RubyExceptions.CreateArgumentError(":float_format must be 6 bytes or less.");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":float_format must be 6 bytes or less."));
                         }
                         ValidateFloatFormat(str.ToString());
                         FloatFmt = str.ToString();
@@ -720,7 +720,7 @@ namespace IronRuby.StandardLibrary.Oj {
             } else if (Is(context, v, "rails")) {
                 return OjMode.Rails;
             }
-            throw RubyExceptions.CreateArgumentError(":mode must be :object, :strict, :compat, :null, :custom, :rails, or :wab.");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(":mode must be :object, :strict, :compat, :null, :custom, :rails, or :wab."));
         }
 
         /// <summary>oj_parse_options_consumed.</summary>
@@ -759,19 +759,19 @@ namespace IronRuby.StandardLibrary.Oj {
             foreach (var pair in hash) {
                 object key = CustomStringDictionary.ObjToNull(pair.Key);
                 if (!(pair.Value is RubyClass)) {
-                    throw RubyExceptions.CreateArgumentError("for :match_string, the hash values must be a Class.");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("for :match_string, the hash values must be a Class."));
                 }
                 if (key is RubyRegex) {
                     rx.Entries.Add(new KeyValuePair<object, object>(key, pair.Value));
                 } else if (key is MutableString) {
                     if (((MutableString)key).GetByteCount() >= 256) {
-                        throw RubyExceptions.CreateArgumentError("expressions must be less than 256 characters");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("expressions must be less than 256 characters"));
                     }
                     // Upstream compiles these with POSIX regcomp (and with Ruby's Regexp on Windows).
                     object regex = Sites.Call(context, context.GetClass(typeof(RubyRegex)), "new", key);
                     rx.Entries.Add(new KeyValuePair<object, object>(regex, pair.Value));
                 } else {
-                    throw RubyExceptions.CreateArgumentError("for :match_string, keys must either a String or RegExp.");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("for :match_string, keys must either a String or RegExp."));
                 }
             }
             StrRx = rx;

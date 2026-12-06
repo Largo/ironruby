@@ -673,5 +673,33 @@ foo
 1
 1");
         }
+
+        /// <summary>
+        /// eval of code in an ASCII-incompatible encoding is an ArgumentError, as MRI's parser has it
+        /// (must_be_ascii_compatible; CRuby's TestEval#test_eval_ascii_incompatible).
+        /// </summary>
+        public void EvalSourceEncoding1() {
+            TestOutput(@"
+[""UTF-16BE"", ""UTF-16LE"", ""UTF-32BE"", ""UTF-32LE""].each do |enc|
+  eval(""__ENCODING__"".encode(enc))
+rescue ArgumentError => e
+  p e
+end
+begin
+  Object.new.instance_eval(""1"".encode(""UTF-16LE""))
+rescue ArgumentError => e
+  p e
+end
+p eval(""__ENCODING__"".encode(""Shift_JIS"")), eval(""1 + 1"".b)
+", @"
+#<ArgumentError: invalid source encoding>
+#<ArgumentError: invalid source encoding>
+#<ArgumentError: invalid source encoding>
+#<ArgumentError: invalid source encoding>
+#<ArgumentError: invalid source encoding>
+#<Encoding:Shift_JIS>
+2
+");
+        }
     }
 }

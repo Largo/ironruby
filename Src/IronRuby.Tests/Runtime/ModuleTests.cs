@@ -1022,5 +1022,93 @@ NoMethodError
 NoMethodError
 ");
         }
+
+        /// <summary>
+        /// Module#const_set refuses a name in an ASCII-incompatible encoding, whatever its characters decode to
+        /// (CRuby's TestModule#test_const_set_invalid_name).
+        /// </summary>
+        public void ConstSet_AsciiIncompatibleName1() {
+            TestOutput(@"
+require 'ruby4'
+c = Class.new
+[""utf-16be"", ""utf-16le"", ""utf-32be"", ""utf-32le""].each do |enc|
+  c.const_set(""X\u{3042}"".encode(enc), 1)
+rescue NameError => e
+  p e.class
+end
+p c.const_set(""X\u{3042}"", 2), c.constants == [:""X\u{3042}""]
+begin
+  c.const_set(""foo"", 1)
+rescue NameError => e
+  p e.message
+end
+", @"
+NameError
+NameError
+NameError
+NameError
+2
+true
+""wrong constant name foo""
+");
+        }
+
+        /// <summary>
+        /// A class variable of a class's singleton class is looked for in the class and its ancestors, not in the modules
+        /// the class was extended with (MRI's cvar_front_klass); an object's singleton class goes up its own ancestors
+        /// (CRuby's TestVariable#test_singleton_class_included_class_variable).
+        /// </summary>
+        public void ClassVariable_SingletonOfClass1() {
+            TestOutput(@"
+module Olympians; @@rule = ""Zeus""; end
+c = Class.new
+c.extend(Olympians)
+sc = c.singleton_class
+p sc.class_variables, (sc.class_variable_get(:@@rule) rescue $!.class), sc.class_variable_defined?(:@@rule)
+c.class_variable_set(:@@foo, 1)
+p sc.class_variables, sc.class_variable_get(:@@foo), sc.class_variable_defined?(:@@foo)
+d = Class.new(c)
+p d.singleton_class.class_variables, d.singleton_class.class_variable_get(:@@foo)
+o = Object.new; o.extend(Olympians)
+p o.singleton_class.class_variables, (o.singleton_class.class_variable_get(:@@rule) rescue $!.class)
+class << c; p class_variable_defined?(:@@foo); end
+", @"
+[]
+NameError
+false
+[:@@foo]
+1
+true
+[:@@foo]
+1
+[:@@rule]
+""Zeus""
+true
+");
+        }
+
+        /// <summary>
+        /// A constant set in a frozen object's singleton class is refused naming the singleton class (rb_const_set's
+        /// rb_check_frozen), where a method defined there names the object (CRuby's TestFrozenError#test_receiver).
+        /// </summary>
+        public void ConstSet_FrozenSingletonReceiver1() {
+            TestOutput(@"
+o = Object.new.freeze
+begin; o.singleton_class.const_set(:A, 2); rescue FrozenError => e; p e.message.sub(/0x\h+/, """"), e.receiver.equal?(o.singleton_class); end
+begin; def o.foo; end; rescue FrozenError => e; p e.message.sub(/0x\h+/, """"), e.receiver.equal?(o); end
+begin; class << o; B = 1; end; rescue FrozenError => e; p e.message.sub(/0x\h+/, """"), e.receiver.equal?(o.singleton_class); end
+M = Module.new.freeze
+begin; M.const_set(:C, 1); rescue FrozenError => e; p e.message.sub(/0x\h+/, """"), e.receiver.equal?(M); end
+", @"
+""can't modify frozen Class: #<Class:#<Object:>>""
+true
+""can't modify frozen Object: #<Object:>""
+true
+""can't modify frozen Class: #<Class:#<Object:>>""
+true
+""can't modify frozen Module: M""
+true
+");
+        }
     }
 }

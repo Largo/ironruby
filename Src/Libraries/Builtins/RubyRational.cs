@@ -70,7 +70,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__ir_set_parts__", RubyMethodAttributes.PrivateInstance)]
         public static RubyRational/*!*/ SetParts(RubyContext/*!*/ context, RubyRational/*!*/ self, object numerator, object denominator) {
             if (self.IsFrozen) {
-                throw RubyExceptions.CreateObjectFrozenError(context, self);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(context, self));
             }
             self._numerator = numerator;
             self._denominator = denominator;
@@ -127,7 +127,7 @@ namespace IronRuby.Builtins {
                 num = -num;
                 den = -den;
             } else if (den == 0) {
-                throw new DivideByZeroException("divided by 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
             }
             return new RubyRational(RationalClass, Protocols.Normalize(num), Protocols.Normalize(den));
         }
@@ -137,7 +137,7 @@ namespace IronRuby.Builtins {
                 num = -num;
                 den = -den;
             } else if (den.IsZero) {
-                throw new DivideByZeroException("divided by 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
             }
             return new RubyRational(RationalClass, Protocols.Normalize(num), Protocols.Normalize(den));
         }
@@ -266,7 +266,7 @@ namespace IronRuby.Builtins {
         public static object Divide(CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ coerce, RubyRational/*!*/ self, object other) {
             if (IsIntegerValue(other)) {
                 if (Big(other).IsZero) {
-                    throw new DivideByZeroException("divided by 0");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
                 }
                 return self.MulDiv(self._numerator, self._denominator, other, 1, true);
             }
@@ -276,7 +276,7 @@ namespace IronRuby.Builtins {
             var r = other as RubyRational;
             if (r != null) {
                 if (Big(r._numerator).IsZero) {
-                    throw new DivideByZeroException("divided by 0");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
                 }
                 if (IsOne(self._numerator) && IsOne(self._denominator)) {
                     return self.NoReduce(Big(r._denominator), Big(r._numerator));
@@ -305,7 +305,7 @@ namespace IronRuby.Builtins {
                     n = -n;
                     d = -d;
                 } else if (d == 0) {
-                    throw new DivideByZeroException("divided by 0");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
                 }
                 if (n != 1 && d != 1) {
                     long g = Gcd(n, d);
@@ -321,7 +321,7 @@ namespace IronRuby.Builtins {
                 N = -N;
                 D = -D;
             } else if (D.IsZero) {
-                throw new DivideByZeroException("divided by 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
             }
             if (!N.IsOne && !D.IsOne) {
                 BigInteger G = BigInteger.GreatestCommonDivisor(N, D);

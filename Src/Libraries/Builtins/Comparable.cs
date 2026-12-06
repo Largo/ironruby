@@ -55,7 +55,7 @@ namespace IronRuby.Builtins {
                 return Protocols.ConvertCompareResult(comparisonStorage, compareResult);
             } 
 
-            throw RubyExceptions.MakeComparisonError(comparisonStorage.Context, lhs, rhs);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.MakeComparisonError(comparisonStorage.Context, lhs, rhs));
         }
 
         #region clamp
@@ -68,13 +68,13 @@ namespace IronRuby.Builtins {
         // others do not, and raises MRI's error for them.
         [RubyMethod("clamp")]
         public static object Clamp(object self, params object[]/*!*/ args) {
-            throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..2)", args.Length);
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..2)", args.Length));
         }
 
         [RubyMethod("clamp")]
         public static object Clamp(ComparisonStorage/*!*/ comparisonStorage, object self, object min, object max) {
             if (min != null && max != null && CompareOrRaise(comparisonStorage, min, max) > 0) {
-                throw RubyExceptions.CreateArgumentError("min argument must be less than or equal to max argument");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("min argument must be less than or equal to max argument"));
             }
 
             if (min != null) {
@@ -113,7 +113,7 @@ namespace IronRuby.Builtins {
 
                 string name = range == null ? "nil" : range is bool ? ((bool)range ? "true" : "false") :
                     comparisonStorage.Context.GetClassOf(range).GetNonNullName(comparisonStorage.Context);
-                throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected Range)", name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected Range)", name));
             }
 
             var beginSite = beginStorage.GetCallSite("begin", 0);
@@ -126,7 +126,7 @@ namespace IronRuby.Builtins {
 
         private static object ClampToRange(ComparisonStorage/*!*/ comparisonStorage, object self, object min, object max, bool excludeEnd) {
             if (excludeEnd && max != null) {
-                throw RubyExceptions.CreateArgumentError("cannot clamp with an exclusive range");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("cannot clamp with an exclusive range"));
             }
             return Clamp(comparisonStorage, self, min, max);
         }
@@ -138,7 +138,7 @@ namespace IronRuby.Builtins {
             var compare = comparisonStorage.CompareSite;
             object compareResult = compare.Target(compare, lhs, rhs);
             if (compareResult == null) {
-                throw RubyExceptions.MakeComparisonError(comparisonStorage.Context, lhs, rhs);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.MakeComparisonError(comparisonStorage.Context, lhs, rhs));
             }
             return Protocols.ConvertCompareResult(comparisonStorage, compareResult);
         }

@@ -196,7 +196,7 @@ namespace IronRuby.Builtins {
                 _pushBackCapacity = Math.Max(count, MinPushBackCapacity);
             }
             if (_pushBackCapacity < _bufferCount + count) {
-                throw RubyExceptions.CreateIOError("ungetbyte failed");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("ungetbyte failed"));
             }
         }
 

@@ -260,7 +260,7 @@ namespace IronRuby.Builtins {
         private bool _hasFeed;
 
         // __iter_slow__'s operations.
-        private const int SlowAdvance = 0, SlowPeek = 1, SlowAcrossThreads = 2;
+        private const int SlowAdvance = 0, SlowPeek = 1, SlowAcrossThreads = 2, SlowResumeCurrent = 3, SlowRaiseEnd = 4;
 
         /// <summary>
         /// Where the iteration of a built-in method has got to. A cursor belongs to the Ruby thread
@@ -291,6 +291,197 @@ namespace IronRuby.Builtins {
 
             /// <summary>The method has returned: what it does on its way out.</summary>
             internal virtual void Finish() {
+            }
+
+            /// <summary>
+            /// The yield of the last step has returned, with the value fed to it (Enumerator#feed) or nil: what the method's
+            /// block would have answered.
+            /// </summary>
+            internal virtual void Resume(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ sites, object fed) {
+            }
+
+            /// <summary>
+            /// Its <see cref="Resume"/> runs Ruby code (#flat_map's Array.try_convert): CursorStep calls it before it takes the
+            /// lock, on the thread that owns the cursor, and an error it raises ends the iteration as an error in the method would.
+            /// </summary>
+            internal virtual bool ResumesWithRubyCode {
+                get { return false; }
+            }
+
+            // Resume has run for the step about to be taken, outside the lock (CursorStep); it is running.
+            internal bool ResumedEarly, Resuming;
+
+            /// <summary>What the method answers (StopIteration#result), once it has returned.</summary>
+            internal virtual object Result {
+                get { return Receiver; }
+            }
+        }
+
+        // What a collecting method does with what its block answers, the block being the suspended yield of #next: #map
+        // keeps the answers, #select (#filter, #find_all) the elements it answered true for, #reject the others.
+        // #filter_map keeps the answers that are true, #flat_map (#collect_concat) the elements of each answer that is an
+        // Array or converts to one (Array.try_convert, MRI's rb_check_array_type), and any other answer itself.
+        private const int CollectMap = 0, CollectSelect = 1, CollectReject = 2, CollectFilterMap = 3, CollectFlatMap = 4;
+
+        // Array#map, #collect, #select, #filter and #reject (IListOps): the length is read at each step, as Array#each's
+        // is; #select keeps the element as it is once the block has run (MRI's rb_ary_elt), #reject the one it yielded.
+        private sealed class ArrayCollectCursor : ExternalCursor {
+            private readonly RubyArray/*!*/ _array;
+            private readonly int _kind;
+            private readonly RubyArray/*!*/ _result = new RubyArray();
+            private int _index;
+            private object _current;
+
+            internal ArrayCollectCursor(RubyArray/*!*/ array, int kind) : base(array) {
+                _array = array;
+                _kind = kind;
+            }
+
+            internal override bool MoveNext(out object value) {
+                int index = _index;
+                if (index < _array.Count) {
+                    _index = index + 1;
+                    value = _current = _array[index];
+                    return true;
+                }
+                value = _current = null;
+                return false;
+            }
+
+            internal override void Resume(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ sites, object fed) {
+                if (_kind == CollectMap) {
+                    _result.Add(fed);
+                } else if (_kind == CollectSelect) {
+                    if (Protocols.IsTrue(fed)) {
+                        int index = _index - 1;
+                        _result.Add(index < _array.Count ? _array[index] : null);
+                    }
+                } else if (!Protocols.IsTrue(fed)) {
+                    _result.Add(_current);
+                }
+            }
+
+            internal override object Result {
+                get { return _result; }
+            }
+        }
+
+        // Enumerable#map, #collect, #select, #filter, #find_all and #reject over a cursor of the receiver's #each (a Range,
+        // a Hash's #map and #find_all, a Struct): the element kept is the one yielded, packed before the block runs (FilterImpl).
+        private sealed class EnumerableCollectCursor : ExternalCursor {
+            private readonly ExternalCursor/*!*/ _inner;
+            private readonly int _kind;
+            private readonly RubyArray/*!*/ _result = new RubyArray();
+            private object _current;
+
+            internal EnumerableCollectCursor(object receiver, ExternalCursor/*!*/ inner, int kind) : base(receiver) {
+                _inner = inner;
+                _kind = kind;
+            }
+
+            internal override bool Multiple {
+                get { return _inner.Multiple; }
+            }
+
+            internal override bool MoveNext(out object value) {
+                if (_inner.MoveNext(out value)) {
+                    _current = value;
+                    return true;
+                }
+                _current = null;
+                return false;
+            }
+
+            internal override void Resume(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ sites, object fed) {
+                switch (_kind) {
+                    case CollectMap:
+                        _result.Add(fed);
+                        break;
+                    case CollectFilterMap:
+                        if (Protocols.IsTrue(fed)) {
+                            _result.Add(fed);
+                        }
+                        break;
+                    case CollectFlatMap:
+                        var array = fed as RubyArray;
+                        if (array == null && fed != null) {
+                            var site = sites.GetCallSite("try_convert", 1);
+                            array = site.Target(site, sites.Context.GetClass(typeof(RubyArray)), fed) as RubyArray;
+                        }
+                        if (array != null) {
+                            _result.AddRange(array);
+                        } else {
+                            _result.Add(fed);
+                        }
+                        break;
+                    default:
+                        if (Protocols.IsTrue(fed) == (_kind == CollectSelect)) {
+                            _result.Add(_current);
+                        }
+                        break;
+                }
+            }
+
+            internal override bool ResumesWithRubyCode {
+                get { return _kind == CollectFlatMap; }
+            }
+
+            internal override void Finish() {
+                _inner.Finish();
+            }
+
+            internal override object Result {
+                get { return _result; }
+            }
+        }
+
+        // Hash#select, #filter and #reject (IDictionaryOps.Filter): as MRI's rb_hash_select, the receiver is copied - a plain
+        // Hash with its compare_by_identity, the entries with their hash codes - when the method starts, the copy is walked,
+        // and a pair the block's answer does not keep is dropped from it. The steps are key and value, two values.
+        private sealed class HashFilterCursor : ExternalCursor {
+            private readonly Hash/*!*/ _result;
+            private readonly bool _keepWhen;
+            private int _index;
+
+            private HashFilterCursor(Hash/*!*/ receiver, Hash/*!*/ result, bool keepWhen) : base(receiver) {
+                _result = result;
+                _keepWhen = keepWhen;
+            }
+
+            // null where Filter would not copy the entries (and copies the pairs one by one instead)
+            internal static HashFilterCursor TryCreate(RubyContext/*!*/ context, Hash/*!*/ receiver, bool keepWhen) {
+                var result = new Hash(context);
+                if (receiver.ComparesByIdentity) {
+                    result.CompareByIdentity();
+                }
+                return result.TryCopyEntriesFrom(receiver) ? new HashFilterCursor(receiver, result, keepWhen) : null;
+            }
+
+            internal override bool Multiple {
+                get { return true; }
+            }
+
+            internal override bool MoveNext(out object value) {
+                object key, entryValue;
+                if (_result.TryGetNextEntry(ref _index, out key, out entryValue)) {
+                    var values = new RubyArray(2);
+                    values.Add(CustomStringDictionary.ObjToNull(key));
+                    values.Add(entryValue);
+                    value = values;
+                    return true;
+                }
+                value = null;
+                return false;
+            }
+
+            internal override void Resume(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ sites, object fed) {
+                if (Protocols.IsTrue(fed) != _keepWhen) {
+                    _result.RemoveEntryAt(_index - 1);
+                }
+            }
+
+            internal override object Result {
+                get { return _result; }
             }
         }
 
@@ -394,6 +585,75 @@ namespace IronRuby.Builtins {
                 }
                 value = null;
                 return false;
+            }
+        }
+
+        // Enumerator#with_index, #each_with_index and #with_object made without a block (the prelude's generators, marked by
+        // __iter_index_source__), and Enumerable#each_with_index over a receiver whose #each a cursor walks: the source's step
+        // with its index, or the memo, beside it - [value, index], the values of a step of several packed into an Array as the
+        // generator's `a.size <= 1 ? a.first : a` packs them. What the block answers goes on to the source's suspended yield
+        // (with_index_i and with_object_i answer it), so `map.with_index` collects it.
+        private sealed class IndexCursor : ExternalCursor {
+            private readonly ExternalCursor/*!*/ _inner;
+            private readonly bool _withObject;
+            private readonly object _memo;
+            // the generator answers what the source's #each answers; Enumerable#each_with_index answers its receiver
+            private readonly bool _answersReceiver;
+            private long _index;
+
+            internal IndexCursor(object receiver, ExternalCursor/*!*/ inner, long offset, bool answersReceiver) : base(receiver) {
+                _inner = inner;
+                _index = offset;
+                _answersReceiver = answersReceiver;
+            }
+
+            internal IndexCursor(object receiver, ExternalCursor/*!*/ inner, object memo) : base(receiver) {
+                _inner = inner;
+                _withObject = true;
+                _memo = memo;
+            }
+
+            internal override bool Multiple {
+                get { return true; }
+            }
+
+            internal override bool MoveNext(out object value) {
+                object step;
+                if (!_inner.MoveNext(out step)) {
+                    value = null;
+                    return false;
+                }
+                if (_inner.Multiple) {
+                    var stepValues = (RubyArray)step;
+                    step = (stepValues.Count == 0) ? null : (stepValues.Count == 1) ? stepValues[0] : new RubyArray(stepValues);
+                }
+                var values = new RubyArray(2);
+                values.Add(step);
+                if (_withObject) {
+                    values.Add(_memo);
+                } else {
+                    long index = _index++;
+                    values.Add((index >= Int32.MinValue && index <= Int32.MaxValue) ?
+                        ScriptingRuntimeHelpers.Int32ToObject((int)index) : (object)(BigInteger)index);
+                }
+                value = values;
+                return true;
+            }
+
+            internal override void Resume(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ sites, object fed) {
+                _inner.Resume(sites, fed);
+            }
+
+            internal override bool ResumesWithRubyCode {
+                get { return _inner.ResumesWithRubyCode; }
+            }
+
+            internal override void Finish() {
+                _inner.Finish();
+            }
+
+            internal override object Result {
+                get { return _withObject ? _memo : _answersReceiver ? Receiver : _inner.Result; }
             }
         }
 
@@ -579,6 +839,12 @@ namespace IronRuby.Builtins {
             internal RubyMemberInfo StructEach;
             internal RubyMemberInfo EachSlice;
             internal RubyMemberInfo EachCons;
+            internal RubyMemberInfo StopIterationResult;
+            internal RubyMemberInfo LazyEach;
+            internal RubyMemberInfo FilterMap;
+            internal RubyMemberInfo FlatMap;
+            internal RubyMemberInfo CollectConcat;
+            internal RubyMemberInfo EachWithObject;
         }
 
         private static readonly object _preludeMethodsKey = new object();
@@ -598,12 +864,24 @@ namespace IronRuby.Builtins {
                 var methods = GetPreludeMethods(context);
                 if (name == "each_with_index") {
                     methods.EachWithIndex = method.Info;
+                } else if (name == "each" && module.Name == "Enumerator::Lazy") {
+                    methods.LazyEach = method.Info;
                 } else if (name == "each") {
                     methods.StructEach = method.Info;
                 } else if (name == "each_slice") {
                     methods.EachSlice = method.Info;
                 } else if (name == "each_cons") {
                     methods.EachCons = method.Info;
+                } else if (name == "filter_map") {
+                    methods.FilterMap = method.Info;
+                } else if (name == "flat_map") {
+                    methods.FlatMap = method.Info;
+                } else if (name == "collect_concat") {
+                    methods.CollectConcat = method.Info;
+                } else if (name == "each_with_object") {
+                    methods.EachWithObject = method.Info;
+                } else if (name == "result") {
+                    methods.StopIterationResult = method.Info;
                 }
             }
             return null;
@@ -631,7 +909,7 @@ namespace IronRuby.Builtins {
 
             object generator;
             if (context.TryGetInstanceVariable(self, RubyUtils.GetCoreStateInstanceVariableName("@__generator__"), out generator) && generator != null) {
-                return null;
+                return TryCreateIndexCursor(context, self, generator);
             }
 
             if (!IsBuiltinMethod(context, self, "each", typeof(Enumerator), "EachFromCaller")) {
@@ -655,6 +933,9 @@ namespace IronRuby.Builtins {
             if (args.Length == 1 && args[0] is int && (name == "each_slice" || name == "each_cons")) {
                 return TryCreateSliceCursor(context, target, name, (int)args[0]);
             }
+            if (args.Length == 1 && name == "each_with_object") {
+                return TryCreateEachWithObjectCursor(context, target, args[0]);
+            }
             if (args.Length != 0) {
                 return null;
             }
@@ -667,6 +948,27 @@ namespace IronRuby.Builtins {
             switch (name) {
                 case "each":
                     return TryCreateEachCursor(context, target);
+
+                case "map":
+                case "collect":
+                    return TryCreateCollectCursor(context, target, name, CollectMap);
+
+                case "select":
+                case "filter":
+                case "find_all":
+                    return TryCreateCollectCursor(context, target, name, CollectSelect);
+
+                case "reject":
+                    return TryCreateCollectCursor(context, target, name, CollectReject);
+
+                case "filter_map":
+                    return TryCreatePreludeCollectCursor(context, target, name, GetPreludeMethods(context).FilterMap, CollectFilterMap);
+
+                case "flat_map":
+                    return TryCreatePreludeCollectCursor(context, target, name, GetPreludeMethods(context).FlatMap, CollectFlatMap);
+
+                case "collect_concat":
+                    return TryCreatePreludeCollectCursor(context, target, name, GetPreludeMethods(context).CollectConcat, CollectFlatMap);
 
                 case "each_pair":
                     return (hash = target as Hash) != null && IsBuiltinMethod(context, target, name, typeof(IDictionaryOps), "Each", "EachPair") ?
@@ -690,10 +992,19 @@ namespace IronRuby.Builtins {
 
                 case "each_with_index":
                     // the prelude's #each_with_index, the built-in one it hands a block to, and the #each that one calls
-                    return (array = target as RubyArray) != null &&
-                        IsPreludeMethod(context, target, name, GetPreludeMethods(context).EachWithIndex) &&
-                        IsBuiltinMethod(context, target, "__each_with_index_without_args__", typeof(Enumerable), "GetEachWithIndexEnumerator", "EachWithIndex") &&
-                        IsBuiltinMethod(context, target, "each", typeof(IListOps), "Each") ? new ArrayWithIndexCursor(array) : null;
+                    if (!IsPreludeMethod(context, target, name, GetPreludeMethods(context).EachWithIndex) ||
+                        !IsBuiltinMethod(context, target, "__each_with_index_without_args__", typeof(Enumerable), "GetEachWithIndexEnumerator", "EachWithIndex")) {
+                        return null;
+                    }
+                    if ((array = target as RubyArray) != null) {
+                        return IsBuiltinMethod(context, target, "each", typeof(IListOps), "Each") ? new ArrayWithIndexCursor(array) : null;
+                    }
+                    // a Hash, a Range, a Struct: the steps of its #each with their index, and the receiver for the result
+                    if (!_fastNext) {
+                        return null;
+                    }
+                    ExternalCursor eachCursor = TryCreateEachCursor(context, target);
+                    return eachCursor != null ? new IndexCursor(target, eachCursor, 0, true) : null;
 
                 case "times":
                     if (target is int && IsBuiltinMethod(context, target, name, typeof(Integer), "Times")) {
@@ -711,6 +1022,102 @@ namespace IronRuby.Builtins {
                         new CharCursor(str) : null;
             }
             return null;
+        }
+
+        // A collecting method (#map, #select...) that is Array's own over an Array, or Enumerable's over a receiver whose #each
+        // a cursor can do. IR_FAST_NEXT=0 leaves them to the fiber.
+        private static ExternalCursor TryCreateCollectCursor(RubyContext/*!*/ context, object target, string/*!*/ name, int kind) {
+            if (!_fastNext) {
+                return null;
+            }
+            // Hash's own, whose result is a Hash
+            Hash hash = target as Hash;
+            if (hash != null && kind != CollectMap && name != "find_all") {
+                return IsBuiltinMethod(context, target, name, typeof(IDictionaryOps), "Select", kind == CollectReject ? "Reject" : name == "filter" ? "Filter" : "Select") ?
+                    HashFilterCursor.TryCreate(context, hash, kind == CollectSelect) : null;
+            }
+            // the C# methods of the name: the blockless one that made the enumerator, and the one with a block it stands for
+            string impl = (kind == CollectMap) ? (name == "collect" ? "Collect" : "Map") :
+                (kind == CollectReject) ? "Reject" : (name == "filter" ? "Filter" : name == "find_all" ? "FindAll" : "Select");
+            RubyArray array = target as RubyArray;
+            if (array != null && name != "find_all") {
+                return IsBuiltinMethod(context, target, name, typeof(IListOps),
+                    kind == CollectMap ? "GetMapEnumerator" : kind == CollectSelect ? "GetSelectEnumerator" : "Reject", impl) ?
+                    new ArrayCollectCursor(array, kind) : null;
+            }
+            if (!IsBuiltinMethod(context, target, name, typeof(Enumerable), kind == CollectMap ? "GetMapEnumerator" : impl, impl)) {
+                return null;
+            }
+            ExternalCursor inner = TryCreateEachCursor(context, target);
+            return inner != null ? new EnumerableCollectCursor(target, inner, kind) : null;
+        }
+
+        // What the prelude's #with_index (#each_with_index) and #with_object made without a block are over, while their generator
+        // is the one they made (an #initialize again replaces it; a copy has no mark): see __iter_index_source__.
+        private Enumerator _indexSource;
+        private object _indexArgument;
+        private bool _indexWithObject;
+        private object _indexGenerator;
+
+        /// <summary>
+        /// Marks the generator enumerator the prelude's #with_index or #with_object has just made as one over <paramref name="source"/>,
+        /// so that #next walks it with a cursor over the source's when the source has one, rather than on a fiber.
+        /// </summary>
+        [RubyMethod("__iter_index_source__", RubyMethodAttributes.PrivateInstance)]
+        public static Enumerator/*!*/ MarkIndexSource(RubyContext/*!*/ context, Enumerator/*!*/ self, object source, object argument, bool withObject) {
+            var enumerator = source as Enumerator;
+            object generator;
+            if (enumerator != null && self._indexGenerator == null &&
+                context.TryGetInstanceVariable(self, RubyUtils.GetCoreStateInstanceVariableName("@__generator__"), out generator) && generator != null) {
+                self._indexSource = enumerator;
+                self._indexArgument = argument;
+                self._indexWithObject = withObject;
+                self._indexGenerator = generator;
+            }
+            return self;
+        }
+
+        // A marked generator enumerator whose #each is the built-in one, over a source that has a cursor of its own; an index
+        // that is not a Fixnum leaves it to the fiber. IR_FAST_NEXT=0 leaves them all to it.
+        private static ExternalCursor TryCreateIndexCursor(RubyContext/*!*/ context, Enumerator/*!*/ self, object generator) {
+            if (!_fastNext || self._indexGenerator == null || !ReferenceEquals(generator, self._indexGenerator) ||
+                (!self._indexWithObject && !(self._indexArgument is int)) ||
+                !IsBuiltinMethod(context, self, "each", typeof(Enumerator), "EachFromCaller")) {
+                return null;
+            }
+            ExternalCursor inner = TryCreateCursor(context, self._indexSource);
+            if (inner == null) {
+                return null;
+            }
+            return self._indexWithObject ? new IndexCursor(self, inner, self._indexArgument) :
+                new IndexCursor(self, inner, (int)self._indexArgument, false);
+        }
+
+        // Enumerable#filter_map, #flat_map and #collect_concat, the prelude's, over a receiver whose #each a cursor walks.
+        private static ExternalCursor TryCreatePreludeCollectCursor(RubyContext/*!*/ context, object target, string/*!*/ name,
+            RubyMemberInfo expected, int kind) {
+            if (!_fastNext || !IsPreludeMethod(context, target, name, expected)) {
+                return null;
+            }
+            ExternalCursor inner = TryCreateEachCursor(context, target);
+            return inner != null ? new EnumerableCollectCursor(target, inner, kind) : null;
+        }
+
+        // #each_with_object: Array's own (IListOps, which reads the length at each step, as #each does), or Enumerable's, the
+        // prelude's, over a receiver whose #each a cursor walks: [element, memo], and the memo at the end.
+        private static ExternalCursor TryCreateEachWithObjectCursor(RubyContext/*!*/ context, object target, object memo) {
+            if (!_fastNext) {
+                return null;
+            }
+            RubyArray array = target as RubyArray;
+            if (array != null && IsBuiltinMethod(context, target, "each_with_object", typeof(IListOps), "GetEachWithObjectEnumerator", "EachWithObject")) {
+                return new IndexCursor(target, new ArrayCursor(array, false), memo);
+            }
+            if (!IsPreludeMethod(context, target, "each_with_object", GetPreludeMethods(context).EachWithObject)) {
+                return null;
+            }
+            ExternalCursor inner = TryCreateEachCursor(context, target);
+            return inner != null ? new IndexCursor(target, inner, memo) : null;
         }
 
         // The receiver's own #each, when it is a built-in one a cursor can do.
@@ -795,6 +1202,19 @@ namespace IronRuby.Builtins {
             return source;
         }
 
+        /// <summary>
+        /// Whether a lazy enumerator's #next may run its #each on a copy of it (the prelude's Lazy#__enum_iteration_source__):
+        /// it is an Enumerator::Lazy and nothing more (no singleton class, no subclass), and its #each is the prelude's, which
+        /// reads only the instance variables the copy is given. The fiber then holds no reference to the lazy the program
+        /// has, and an abandoned one is reclaimed (its handle collected) as an Enumerator's is. IR_FAST_NEXT=0 keeps the lazy.
+        /// </summary>
+        [RubyMethod("__iter_detachable_lazy__", RubyMethodAttributes.PublicSingleton)]
+        public static bool IsDetachableLazy(RubyContext/*!*/ context, object self, object lazy) {
+            RubyMemberInfo expected = GetPreludeMethods(context).LazyEach;
+            return _fastNext && expected != null && context.GetImmediateClassOf(lazy) == expected.DeclaringModule &&
+                IsPreludeMethod(context, lazy, "each", expected);
+        }
+
         private static bool IsBuiltinMethod(RubyContext/*!*/ context, object target, string/*!*/ name, Type/*!*/ declaringType, params string[]/*!*/ clrNames) {
             var method = context.ResolveMethod(target, name, VisibilityContext.AllVisible);
             if (!method.Found || !(method.Info is RubyLibraryMethodInfo)) {
@@ -820,7 +1240,7 @@ namespace IronRuby.Builtins {
         private static ExternalCursor GetCursor(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slowStorage, Enumerator/*!*/ self) {
             RubyContext context = slowStorage.Context;
             if (context.IsObjectFrozen(self)) {
-                throw RubyExceptions.CreateObjectFrozenError(context, self);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(context, self));
             }
 
             ExternalCursor cursor = self._cursor;
@@ -851,12 +1271,21 @@ namespace IronRuby.Builtins {
         /// Ends with the cursor's lock released: everything that can raise happens outside it.
         /// </summary>
         private static object CursorStep(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slowStorage,
-            Enumerator/*!*/ self, ExternalCursor/*!*/ cursor, bool consume) {
+            CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ convertStorage, Enumerator/*!*/ self, ExternalCursor/*!*/ cursor,
+            bool consume) {
 
             RubyContext context = slowStorage.Context;
             StopIteration stop = null;
             bool first = false, acrossThreads = false;
             object value;
+
+            // The suspended yield returns: a cursor whose Resume runs Ruby code has it run here, before the lock. Only the owner
+            // advances the iteration, and only when no value is waiting (a thread that is not the owner takes a peeked one, and
+            // nothing else). An error ends the iteration, and the next #next starts a fresh one (MRI's next_init).
+            if (cursor.ResumesWithRubyCode) {
+                ResumeWithRubyCode(slowStorage, convertStorage, self, cursor);
+            }
+
             using (new RubyUtils.UninterruptedLock(cursor)) {
                 if (!cursor.Peeked) {
                     if (cursor.Done) {
@@ -869,6 +1298,11 @@ namespace IronRuby.Builtins {
                     } else {
                         // the suspended yield returns (next_ii), taking the fed value with it
                         if (cursor.Started) {
+                            if (cursor.ResumedEarly) {
+                                cursor.ResumedEarly = false;
+                            } else {
+                                cursor.Resume(convertStorage, self._hasFeed ? self._feedValue : null);
+                            }
                             self._feedValue = null;
                             self._hasFeed = false;
                         }
@@ -881,7 +1315,7 @@ namespace IronRuby.Builtins {
                             cursor.Finish();
                             self._feedValue = null;
                             self._hasFeed = false;
-                            stop = cursor.StopException = CreateStopIteration(context, cursor.Receiver, null);
+                            stop = cursor.StopException = CreateStopIteration(context, cursor.Result, null);
                             first = true;
                         }
                     }
@@ -902,9 +1336,116 @@ namespace IronRuby.Builtins {
                 SlowStep(slowStorage, self, SlowAcrossThreads);
             }
 
+            if (!RubyExceptionData.MakesUnkeptException(context.GetClass(typeof(StopIteration)))) {
+                // MRI makes it with rb_exc_new, which calls a #new or #initialize of the program's: the prelude's
+                // __iter_stop__ does (and keeps the first one as the cause of the next), as for an iteration on the fiber -
+                // made here, the object the program rescued was another than the one kept
+                context.SetInstanceVariable(self, RubyUtils.GetCoreStateInstanceVariableName("@__iter_result__"), cursor.Result);
+                SlowStep(slowStorage, self, SlowRaiseEnd);
+            }
+
             // get_next_values: the end is raised once as such, and from then on as a new StopIteration
             // whose cause is the first one
-            throw first ? stop : CreateStopIteration(context, cursor.Receiver, stop);
+            if (first) {
+                throw Raising(context, stop);
+            }
+            // the first one is handed to Ruby code now (Exception#cause): if it was rescued and dropped, the walk for its
+            // backtrace is still to be taken, and is taken here, as close to where it was rescued as there is
+            RubyExceptionData.ExposeCatchSite(stop);
+            var again = CreateStopIteration(context, cursor.Result, stop);
+            throw Raising(context, again);
+        }
+
+        // IR_FAST_NEXT=0 throws the StopIteration of a cursor as before, the stack walked as soon as a frame rescues it.
+        private static readonly bool _fastNext = Environment.GetEnvironmentVariable("IR_FAST_NEXT") != "0";
+
+        /// <summary>
+        /// The StopIteration a cursor throws is one nothing can have kept, as one Kernel#raise makes (RaisedUnkept): it is made
+        /// here, of the built-in class, with no Ruby code run, and thrown at once. So the frame that rescues it may leave the walk
+        /// of the stack below it - most of what a raise costs here, and an iteration ends with one - until the exception is
+        /// exposed, and a `loop { e.next }` or a `rescue StopIteration` that drops it never takes the walk. The first one the cursor
+        /// does keep, to be the cause of the ones after it, and takes the walk when it hands it out as one (CursorStep). Not while a
+        /// TracePoint is enabled, which may see it go by and keep it.
+        /// </summary>
+        private static bool ThrowsUnkept() {
+            return _fastNext && TracePoint.ActiveEvents == 0;
+        }
+
+        /// <summary>
+        /// The StopIteration about to be thrown, marked unkept (<see cref="ThrowsUnkept"/>), after a TracePoint on :raise has seen
+        /// it go by, as MRI's rb_exc_raise shows it (and as Hash#fetch's KeyError is shown, IDictionaryOps).
+        /// </summary>
+        private static StopIteration/*!*/ Raising(RubyContext/*!*/ context, StopIteration/*!*/ stop) {
+            if ((TracePoint.ActiveEvents & (int)TraceEvents.Raise) != 0) {
+                TracePoint.OnException(TraceEvents.Raise, null, context, stop);
+            }
+            if (ThrowsUnkept()) {
+                RubyExceptionData.MarkUnkept(stop);
+            }
+            return stop;
+        }
+
+        // CursorStep's part for a cursor whose Resume runs Ruby code, in a method of its own: the handler here would otherwise be
+        // CursorStep's, which every StopIteration is thrown from.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void ResumeWithRubyCode(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slowStorage,
+            CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ convertStorage, Enumerator/*!*/ self, ExternalCursor/*!*/ cursor) {
+
+            if (cursor.Thread != RubyUtils.CurrentRubyThread) {
+                return;
+            }
+            if (cursor.Resuming) {
+                // the Ruby code Resume runs is the method's, between two of its yields: the iteration is under way on this
+                // thread, as MRI's fiber is running
+                SlowStep(slowStorage, self, SlowResumeCurrent);
+            }
+            if (!cursor.Started || cursor.Peeked || cursor.Done || cursor.ResumedEarly) {
+                return;
+            }
+            object fed = self._hasFeed ? self._feedValue : null;
+            try {
+                cursor.Resuming = true;
+                cursor.Resume(convertStorage, fed);
+            } catch {
+                cursor.Resuming = false;
+                using (new RubyUtils.UninterruptedLock(cursor)) {
+                    cursor.Done = true;
+                    cursor.Finish();
+                }
+                Interlocked.CompareExchange(ref self._cursor, null, cursor);
+                self._feedValue = null;
+                self._hasFeed = false;
+                throw;
+            }
+            cursor.Resuming = false;
+            cursor.ResumedEarly = true;
+        }
+
+        // The StopIteration that ended the fiber's iteration (__iter_raise_stop__), the cause of the ones raised after it.
+        private StopIteration _fiberStop;
+
+        /// <summary>
+        /// The end of an iteration that runs on the prelude's fiber (Enumerator#__iter_stop__), raised as a cursor's is
+        /// (CursorStep): once as such, and from then on as a new StopIteration whose cause is the first, each one unkept, so that
+        /// the frame that rescues it may leave the walk of the stack below it (perf/extiter). Raised by the prelude it was an
+        /// exception Ruby code had made - Kernel#raise of an instance - and every end of such an iteration took the walk.
+        /// </summary>
+        [RubyMethod("__iter_raise_stop__", RubyMethodAttributes.PrivateInstance)]
+        public static object RaiseFiberStop(RubyContext/*!*/ context, Enumerator/*!*/ self, object result) {
+            // MRI makes it with rb_exc_new, which calls a #new or #initialize of the program's: the prelude does then
+            // (and keeps the first one itself)
+            if (!RubyExceptionData.MakesUnkeptException(context.GetClass(typeof(StopIteration)))) {
+                return null;
+            }
+            StopIteration first = self._fiberStop;
+            if (first == null) {
+                var stop = self._fiberStop = CreateStopIteration(context, result, null);
+                throw Raising(context, stop);
+            }
+            // handed to Ruby code now (Exception#cause): the walk left for it is taken here
+            RubyExceptionData.ExposeCatchSite(first);
+            var again = CreateStopIteration(context, result, first);
+            throw Raising(context, again);
         }
 
         private static StopIteration/*!*/ CreateStopIteration(RubyContext/*!*/ context, object result, StopIteration cause) {
@@ -940,40 +1481,44 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("next")]
-        public static object Next(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slowStorage, Enumerator/*!*/ self) {
+        public static object Next(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slowStorage,
+            CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ convertStorage, Enumerator/*!*/ self) {
             var cursor = GetCursor(slowStorage, self);
             if (cursor == null) {
                 return ValuesToValue(SlowStep(slowStorage, self, SlowAdvance), false);
             }
-            return CursorStep(slowStorage, self, cursor, true);
+            return CursorStep(slowStorage, convertStorage, self, cursor, true);
         }
 
         [RubyMethod("peek")]
-        public static object Peek(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slowStorage, Enumerator/*!*/ self) {
+        public static object Peek(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slowStorage,
+            CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ convertStorage, Enumerator/*!*/ self) {
             var cursor = GetCursor(slowStorage, self);
             if (cursor == null) {
                 return ValuesToValue(SlowStep(slowStorage, self, SlowPeek), true);
             }
-            object value = CursorStep(slowStorage, self, cursor, false);
+            object value = CursorStep(slowStorage, convertStorage, self, cursor, false);
             return cursor.Multiple ? new RubyArray((RubyArray)value) : value;
         }
 
         [RubyMethod("next_values")]
-        public static RubyArray/*!*/ NextValues(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slowStorage, Enumerator/*!*/ self) {
+        public static RubyArray/*!*/ NextValues(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slowStorage,
+            CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ convertStorage, Enumerator/*!*/ self) {
             var cursor = GetCursor(slowStorage, self);
             if (cursor == null) {
                 return SlowStep(slowStorage, self, SlowAdvance);
             }
-            return CursorValues(cursor, CursorStep(slowStorage, self, cursor, true), false);
+            return CursorValues(cursor, CursorStep(slowStorage, convertStorage, self, cursor, true), false);
         }
 
         [RubyMethod("peek_values")]
-        public static RubyArray/*!*/ PeekValues(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slowStorage, Enumerator/*!*/ self) {
+        public static RubyArray/*!*/ PeekValues(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slowStorage,
+            CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ convertStorage, Enumerator/*!*/ self) {
             var cursor = GetCursor(slowStorage, self);
             if (cursor == null) {
                 return new RubyArray(SlowStep(slowStorage, self, SlowPeek));
             }
-            return CursorValues(cursor, CursorStep(slowStorage, self, cursor, false), true);
+            return CursorValues(cursor, CursorStep(slowStorage, convertStorage, self, cursor, false), true);
         }
 
         /// <summary>
@@ -983,14 +1528,34 @@ namespace IronRuby.Builtins {
         [RubyMethod("feed")]
         public static object Feed(RubyContext/*!*/ context, Enumerator/*!*/ self, object value) {
             if (context.IsObjectFrozen(self)) {
-                throw RubyExceptions.CreateObjectFrozenError(context, self);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(context, self));
             }
             if (self._hasFeed) {
-                throw RubyExceptions.CreateTypeError("feed value already set");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("feed value already set"));
             }
             self._feedValue = value;
             self._hasFeed = true;
             return null;
+        }
+
+        /// <summary>
+        /// Kernel#loop's `rescue StopIteration => stop; stop.result`, without the `=> stop`: that hands the exception to Ruby code,
+        /// which takes the walk of the stack for its backtrace (RubyExceptionData.TryDeferCatchSite), and the walk is most of what
+        /// ending a `loop { e.next }` costs. The result is read here from the exception being rescued ($!), which nothing sees;
+        /// unless #result is not the prelude's own (redefined, or a subclass's or a singleton's), which is then called with the
+        /// exception, exposed first as `=> stop` would have.
+        /// </summary>
+        [RubyMethod("__rescued_stop_result__", RubyMethodAttributes.PublicSingleton)]
+        public static object GetRescuedStopResult(CallSiteStorage<Func<CallSite, object, object>>/*!*/ resultStorage, RubyClass/*!*/ self) {
+            RubyContext context = resultStorage.Context;
+            Exception stop = context.CurrentExceptionNoExpose;
+            object result;
+            if (_fastNext && stop is StopIteration &&
+                IsPreludeMethod(context, stop, "result", GetPreludeMethods(context).StopIterationResult)) {
+                return context.TryGetInstanceVariable(stop, RubyUtils.GetCoreStateInstanceVariableName("@__result__"), out result) ? result : null;
+            }
+            var site = resultStorage.GetCallSite("result", 0);
+            return site.Target(site, context.CurrentException);
         }
 
         /// <summary>
@@ -1011,6 +1576,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__iter_reset__", RubyMethodAttributes.PrivateInstance)]
         public static object ResetExternalIteration(Enumerator/*!*/ self) {
             self._cursor = null;
+            self._fiberStop = null;
             self._onFiber = false;
             self._feedValue = null;
             self._hasFeed = false;

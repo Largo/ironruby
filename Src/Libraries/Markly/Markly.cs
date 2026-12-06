@@ -177,14 +177,14 @@ namespace IronRuby.StandardLibrary.Markly {
                 try {
                     version = CmarkNative.markly_shim_version();
                 } catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException || e is BadImageFormatException) {
-                    throw RubyExceptions.CreateLoadError(
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(
                         "cannot load such file -- markly/markly (IronRuby runs markly's cmark-gfm as a native library, " +
-                        "libmarkly_cmark, and it was not found: build it with Util/build-markly.sh; " + e.Message + ")");
+                        "libmarkly_cmark, and it was not found: build it with Util/build-markly.sh; " + e.Message + ")"));
                 }
                 if (version != CmarkNative.ShimVersion) {
-                    throw RubyExceptions.CreateLoadError(String.Format(
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLoadError(String.Format(
                         "cannot load such file -- markly/markly (libmarkly_cmark is shim version {0}, this IronRuby expects {1}: " +
-                        "rebuild it with Util/build-markly.sh)", version, CmarkNative.ShimVersion));
+                        "rebuild it with Util/build-markly.sh)", version, CmarkNative.ShimVersion)));
                 }
                 CmarkNative.markly_shim_init();
                 _initialized = true;
@@ -235,7 +235,7 @@ namespace IronRuby.StandardLibrary.Markly {
         internal static byte[]/*!*/ CString(MutableString/*!*/ str) {
             byte[] bytes = str.ToByteArray();
             if (Array.IndexOf(bytes, (byte)0) >= 0) {
-                throw RubyExceptions.CreateArgumentError("string contains null byte");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string contains null byte"));
             }
             return Terminated(bytes);
         }
@@ -258,8 +258,8 @@ namespace IronRuby.StandardLibrary.Markly {
             } else {
                 throw WrongArgumentType(context, value, "Integer");
             }
-            throw RubyExceptions.CreateRangeError(String.Format("integer {0} too {1} to convert to 'int'",
-                big, big.Sign < 0 ? "small" : "big"));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("integer {0} too {1} to convert to 'int'",
+                big, big.Sign < 0 ? "small" : "big")));
         }
 
         /// <summary>Check_Type(value, T_SYMBOL): the symbol's name.</summary>
@@ -335,7 +335,7 @@ namespace IronRuby.StandardLibrary.Markly {
                 get {
                     if (_parser == IntPtr.Zero) {
                         // markly.c would hand cmark a NULL parser here and crash.
-                        throw RubyExceptions.CreateTypeError("uninitialized Markly::Parser");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("uninitialized Markly::Parser"));
                     }
                     return _parser;
                 }
@@ -365,7 +365,7 @@ namespace IronRuby.StandardLibrary.Markly {
                 IntPtr parser = self.Handle;
                 IntPtr ext = FindExtension(name);
                 if (ext == IntPtr.Zero) {
-                    throw RubyExceptions.CreateArgumentError(String.Format("extension {0} not found", name));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("extension {0} not found", name)));
                 }
                 CmarkNative.cmark_parser_attach_syntax_extension(parser, ext);
                 GC.KeepAlive(self);
@@ -375,7 +375,7 @@ namespace IronRuby.StandardLibrary.Markly {
             [RubyMethod("parse")]
             public static object Parse(RubyContext/*!*/ context, Parser/*!*/ self, [DefaultProtocol]MutableString text) {
                 if (text == null) {
-                    throw RubyExceptions.CreateTypeError("no implicit conversion of nil into String");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of nil into String"));
                 }
                 IntPtr parser = self.Handle;
                 byte[] bytes = text.ToByteArray();
@@ -524,7 +524,7 @@ namespace IronRuby.StandardLibrary.Markly {
             }
 
             protected override RubyObject/*!*/ CreateInstance() {
-                throw RubyExceptions.CreateAllocatorUndefinedError(ImmediateClass.NominalClass);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateAllocatorUndefinedError(ImmediateClass.NominalClass));
             }
 
             // The neighbour is read, and wrapped in the tree that owns self, under Tree.Lock - as Insert,
@@ -1009,13 +1009,13 @@ namespace IronRuby.StandardLibrary.Markly {
                 for (int i = 0; i < result.Length; i++) {
                     var sym = extensions[i] as RubySymbol;
                     if (sym == null) {
-                        throw RubyExceptions.CreateTypeError(String.Format("extension names should be Symbols; got a {0}",
-                            context.GetClassName(extensions[i])));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("extension names should be Symbols; got a {0}",
+                            context.GetClassName(extensions[i]))));
                     }
                     string name = sym.ToString();
                     IntPtr ext = FindExtension(name);
                     if (ext == IntPtr.Zero) {
-                        throw RubyExceptions.CreateArgumentError(String.Format("extension {0} not found\n", name));
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("extension {0} not found\n", name)));
                     }
                     result[i] = ext;
                 }
@@ -1047,7 +1047,7 @@ namespace IronRuby.StandardLibrary.Markly {
             /// <summary>rb_scan_args(argc, argv, "11", &amp;options, &amp;width), width defaulting to 120.</summary>
             private static void ScanRenderArgs(RubyContext/*!*/ context, object[]/*!*/ args, out int options, out int width) {
                 if (args.Length < 1 || args.Length > 2) {
-                    throw RubyExceptions.CreateArgumentError(String.Format("wrong number of arguments (given {0}, expected 1..2)", args.Length));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("wrong number of arguments (given {0}, expected 1..2)", args.Length)));
                 }
                 width = 120;
                 if (args.Length == 2 && args[1] != null) {

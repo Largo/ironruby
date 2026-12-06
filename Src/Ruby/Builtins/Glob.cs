@@ -55,6 +55,8 @@ namespace IronRuby.Builtins {
 
         private class CharClass {
             private readonly StringBuilder/*!*/ _chars = new StringBuilder();
+            // which of _chars were escaped with '\': "[a\-c]" is 'a', '-' and 'c', not a range
+            private readonly List<bool>/*!*/ _escaped = new List<bool>();
             private bool _negated;
             private bool _empty = true;
 
@@ -65,13 +67,18 @@ namespace IronRuby.Builtins {
             /// excluding it.
             /// </summary>
             internal void Add(char c) {
-                if (_empty && (c == '!' || c == '^')) {
+                Add(c, false);
+            }
+
+            internal void Add(char c, bool escaped) {
+                if (_empty && !escaped && (c == '!' || c == '^')) {
                     _negated = true;
                     _empty = false;
                     return;
                 }
                 _empty = false;
                 _chars.Append(c);
+                _escaped.Add(escaped);
             }
 
             private static void AppendLiteral(StringBuilder/*!*/ builder, char c) {
@@ -91,7 +98,7 @@ namespace IronRuby.Builtins {
                     // "a-z" is a range; "z-a" is not - glob(7) leaves a reversed range
                     // undefined and CRuby falls back to three literal characters, while
                     // the CLR regex engine would throw.
-                    if (i + 2 < _chars.Length && _chars[i + 1] == '-' && _chars[i] <= _chars[i + 2]) {
+                    if (i + 2 < _chars.Length && _chars[i + 1] == '-' && !_escaped[i + 1] && _chars[i] <= _chars[i + 2]) {
                         AppendLiteral(result, _chars[i]);
                         result.Append('-');
                         AppendLiteral(result, _chars[i + 2]);
@@ -145,7 +152,7 @@ namespace IronRuby.Builtins {
 
                 if (inEscape) {
                     if (charClass != null) {
-                        charClass.Add(c);
+                        charClass.Add(c, true);
                     } else {
                         AppendExplicitRegexChar(result, c);
                     }

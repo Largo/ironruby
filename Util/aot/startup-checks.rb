@@ -28,6 +28,8 @@ require "time"
 puts "FileUtils.mkdir_p: " + frames { FileUtils.mkdir_p("/proc/startup-checks/x") }
 puts "Time.parse: " + frames(1) { Time.parse("garbage!!") }
 puts "Time.iso8601: " + frames(1) { Time.iso8601("bad") }
+# the line of a raise in an if's branch of a precompiled method with a loop (its frame record's line, not the line table's)
+puts "Time.strptime: " + frames(1) { Time.strptime("x", "%Y") }
 puts "Integer: " + frames(2) { Integer("zz") }
 puts "Kernel.Integer: " + frames(2) { Kernel.Integer("zz") }
 puts "Dir::Tmpname.create: " + frames(4) { Dir::Tmpname.create("x", "/proc/startup-checks") { |p| Dir.mkdir(p) } }

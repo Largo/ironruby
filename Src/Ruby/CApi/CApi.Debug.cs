@@ -53,7 +53,7 @@ namespace IronRuby.Runtime.CApi {
         private static TracePoint/*!*/ ToTracePoint(VALUE tpval) {
             var tp = FromValue(tpval) as TracePoint;
             if (tp == null) {
-                throw RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected tracepoint)", ClassName(FromValue(tpval))));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected tracepoint)", ClassName(FromValue(tpval)))));
             }
             return tp;
         }
@@ -179,7 +179,7 @@ namespace IronRuby.Runtime.CApi {
             var frames = (InspectedFrame[])GCHandle.FromIntPtr((IntPtr)dc).Target;
             long i = index;
             if (i < 0 || i >= frames.Length) {
-                throw RubyExceptions.CreateArgumentError("no such frame");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no such frame"));
             }
             return frames[i];
         }

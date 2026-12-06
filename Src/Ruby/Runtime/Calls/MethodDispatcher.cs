@@ -119,6 +119,15 @@ namespace IronRuby.Runtime.Calls {
             }
         }
 
+        /// <summary>
+        /// Whether the dispatcher serves the Ruby objects whose class has the method version Version and no other receiver, so that a
+        /// table can find it by that version (see MegamorphicSite.KeyOf): a Ruby method's, an attribute accessor's or a Struct
+        /// reader's for a Ruby object. A library method's dispatcher tests its receiver its own way.
+        /// </summary>
+        internal bool IsKeyedByClassVersion {
+            get { return _clrType == null && (this is MethodDispatcher || this is AttributeDispatcher || this is RubyStructReaderDispatcher); }
+        }
+
         internal void SetClrReceiver(object target, RubyClass/*!*/ targetClass) {
             _clrType = (target != null) ? target.GetType() : typeof(Microsoft.Scripting.Runtime.DynamicNull);
             _boolValue = target is bool && (bool)target;
@@ -137,14 +146,16 @@ namespace IronRuby.Runtime.Calls {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal bool IsCurrentFor(object self) {
             if (self != null) {
-                Type type = self.GetType();
-                if (type == typeof(RubyObject)) {
+                // each test reads self's GetType() again: RyuJIT folds `x.GetType() == typeof(T)' into a method-table
+                // compare, but a Type kept in a local is a real call to Object.GetType
+                if (self.GetType() == typeof(RubyObject)) {
                     return Unsafe.As<RubyObject>(self).ImmediateClass.Version.Method == Version;
                 }
                 // a class or module receiver - Foo.new, Math.sqrt, any class method:
-                if (type == typeof(RubyClass) || type == typeof(RubyModule)) {
+                if (self.GetType() == typeof(RubyClass) || self.GetType() == typeof(RubyModule)) {
                     return Unsafe.As<RubyModule>(self).ImmediateClass.Version.Method == Version;
                 }
+                Type type = self.GetType();
                 if (type == _clrType) {
                     return _classVersion.Method == Version && (type != typeof(bool) || (bool)self == _boolValue);
                 }
@@ -412,6 +423,30 @@ namespace IronRuby.Runtime.Calls {
             } else {
                 return Miss<Func<CallSite, TScope, object, T0, object>>(callSite)(callSite, scope, self, arg0);
             }
+        }
+    }
+
+    /// <summary>A Struct member's reader (RubyCustomMethodInfo.GetDispatcher): the member at its index, for a receiver of the class the call resolved for.</summary>
+    public sealed class RubyStructReaderDispatcher : MemberDispatcher {
+        private readonly int _index;
+
+        internal RubyStructReaderDispatcher(int index, int version) {
+            _index = index;
+            Version = version;
+        }
+
+        public override object/*!*/ CreateDelegate(bool isUntyped) {
+            return isUntyped ?
+                (object)new Func<CallSite, object, object, object>(Invoke<object>) :
+                (object)new Func<CallSite, RubyScope, object, object>(Invoke<RubyScope>);
+        }
+
+        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self) {
+            var s = self as RubyStruct;
+            if (s != null && s.ImmediateClass.Version.Method == Version) {
+                return RubyStruct.GetValue(s, _index);
+            }
+            return Miss<Func<CallSite, TScope, object, object>>(callSite)(callSite, scope, self);
         }
     }
 }

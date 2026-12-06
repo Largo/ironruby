@@ -46,15 +46,15 @@ namespace IronRuby.Runtime.CApi {
             }
             if (obj is double d) {
                 if (Double.IsNaN(d) || Double.IsInfinity(d) || Math.Truncate(d) > 9.3e18 || Math.Truncate(d) < -9.3e18) {
-                    throw RubyExceptions.CreateRangeError(String.Format("float {0} out of range of integer", FormatFloat(d)));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("float {0} out of range of integer", FormatFloat(d))));
                 }
                 return new BigInteger(Math.Truncate(d));
             }
             if (obj == null) {
-                throw RubyExceptions.CreateTypeError("no implicit conversion from nil to integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion from nil to integer"));
             }
             if (obj is bool b) {
-                throw RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into Integer", b ? "true" : "false"));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into Integer", b ? "true" : "false")));
             }
             // a String is no Integer to C (rb_to_int), whatever Kernel#Integer would make of it
             if (!(obj is MutableString)) {
@@ -63,11 +63,12 @@ namespace IronRuby.Runtime.CApi {
                     return r.Value;
                 }
             }
-            throw RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into Integer", ClassName(obj)));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into Integer", ClassName(obj))));
         }
 
+        // rb_num2long's "%-.10g"
         private static string/*!*/ FormatFloat(double d) {
-            return _context.Inspect(d).ToString();
+            return RubyUtils.FormatFloatG10(d);
         }
 
         // C's long: 64-bit on Unix, 32-bit on Windows
@@ -82,7 +83,7 @@ namespace IronRuby.Runtime.CApi {
             object obj = FromValue(value);
             BigInteger b = ToBigInteger(obj, ctype);
             if (b < min || b > max) {
-                throw RubyExceptions.CreateRangeError(String.Format("bignum too big to convert into '{0}'", ctype));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("bignum too big to convert into '{0}'", ctype)));
             }
             return (long)b;
         }
@@ -94,7 +95,7 @@ namespace IronRuby.Runtime.CApi {
             BigInteger b = ToBigInteger(FromValue(value), ctype);
             // CRuby accepts the negative values of the signed type and wraps them
             if (b < -(BigInteger)max / 2 - 1 || b > max) {
-                throw RubyExceptions.CreateRangeError(String.Format("bignum out of range of {0}", ctype));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("bignum out of range of {0}", ctype)));
             }
             return b < 0 ? (ulong)(long)b & max : (ulong)b;
         }
@@ -117,7 +118,7 @@ namespace IronRuby.Runtime.CApi {
 
         private static void CheckInt(long n, string ctype, long min, long max) {
             if (n < min || n > max) {
-                throw RubyExceptions.CreateRangeError(String.Format("integer {0} too {1} to convert to '{2}'", n, n < min ? "small" : "big", ctype));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("integer {0} too {1} to convert to '{2}'", n, n < min ? "small" : "big", ctype)));
             }
         }
 
@@ -139,7 +140,7 @@ namespace IronRuby.Runtime.CApi {
             long n = ToLong(num, "unsigned int");
             // CRuby accepts INT_MIN..UINT_MAX and wraps the negatives (check_uint)
             if (n < Int32.MinValue || n > UInt32.MaxValue) {
-                throw RubyExceptions.CreateRangeError(String.Format("integer {0} too {1} to convert to 'unsigned int'", n, n < 0 ? "small" : "big"));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("integer {0} too {1} to convert to 'unsigned int'", n, n < 0 ? "small" : "big")));
             }
             return (ulong)n;
         }
@@ -157,7 +158,7 @@ namespace IronRuby.Runtime.CApi {
         internal static ushort rb_num2ushort(VALUE num) {
             long n = ToLong(num, "unsigned short");
             if (n < -UInt16.MaxValue || n > UInt16.MaxValue) {
-                throw RubyExceptions.CreateRangeError(String.Format("integer {0} too {1} to convert to 'unsigned short'", n, n < 0 ? "small" : "big"));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("integer {0} too {1} to convert to 'unsigned short'", n, n < 0 ? "small" : "big")));
             }
             return (ushort)n;
         }
@@ -168,7 +169,7 @@ namespace IronRuby.Runtime.CApi {
             }
             long n = rb_num2long(val);
             if (n < FixnumMin || n > FixnumMax) {
-                throw RubyExceptions.CreateRangeError(String.Format("integer {0} out of range of fixnum", n));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("integer {0} out of range of fixnum", n)));
             }
             return ((VALUE)n << 1) | 1;
         }
@@ -192,15 +193,15 @@ namespace IronRuby.Runtime.CApi {
                 case int i: return i;
                 case long l: return l;
                 case BigInteger b: return (double)b;
-                case null: throw RubyExceptions.CreateTypeError("no implicit conversion to float from nil");
-                case bool b: throw RubyExceptions.CreateTypeError(String.Format("no implicit conversion to float from {0}", b ? "true" : "false"));
-                case MutableString _: throw RubyExceptions.CreateTypeError("no implicit conversion to float from string");
+                case null: throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion to float from nil"));
+                case bool b: throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("no implicit conversion to float from {0}", b ? "true" : "false")));
+                case MutableString _: throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion to float from string"));
             }
             object f = Send(obj, "to_f", null);
             if (f is double r) {
                 return r;
             }
-            throw RubyExceptions.CreateTypeError(String.Format("can't convert {0} into Float", ClassName(obj)));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("can't convert {0} into Float", ClassName(obj))));
         }
 
         internal static VALUE rb_float_new(double d) {
@@ -216,7 +217,7 @@ namespace IronRuby.Runtime.CApi {
             if (obj is double d) {
                 return d;
             }
-            throw RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected Float)", ClassName(obj)));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("wrong argument type {0} (expected Float)", ClassName(obj))));
         }
 
         internal static VALUE rb_dbl2big(double d) {
@@ -232,7 +233,7 @@ namespace IronRuby.Runtime.CApi {
         internal static double rb_big2dbl(VALUE x) {
             var b = AsInteger(FromValue(x));
             if (!b.HasValue) {
-                throw RubyExceptions.CreateTypeError("wrong argument type (expected Integer)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type (expected Integer)"));
             }
             return (double)b.Value;
         }
@@ -288,9 +289,9 @@ namespace IronRuby.Runtime.CApi {
                 if (AsInteger(r).HasValue) {
                     return ToValue(r);
                 }
-                throw RubyExceptions.CreateTypeError(String.Format("can't convert {0} to Integer ({0}#to_int gives {1})", ClassName(obj), ClassName(r)));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("can't convert {0} to Integer ({0}#to_int gives {1})", ClassName(obj), ClassName(r))));
             }
-            throw RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into Integer", obj == null ? "nil" : ClassName(obj)));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into Integer", obj == null ? "nil" : ClassName(obj))));
         }
 
         internal static VALUE rb_cstr_to_inum(byte* str, int base_, int badcheck) {
@@ -340,7 +341,7 @@ namespace IronRuby.Runtime.CApi {
         /// </summary>
         internal static int rb_integer_pack(VALUE val, void* words, nuint numwords, nuint wordsize, nuint nails, int flags) {
             if (nails != 0) {
-                throw RubyExceptions.CreateNotImplementedError("rb_integer_pack with nails is not implemented by IronRuby's C API yet");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNotImplementedError("rb_integer_pack with nails is not implemented by IronRuby's C API yet"));
             }
             BigInteger value = ToBigInteger(FromValue(val), "integer");
             int sign = value.Sign;

@@ -82,16 +82,10 @@ namespace IronRuby.Runtime.Jit {
                     var frame = Expression.Parameter(typeof(JitFrame), "frame");
                     var site = Expression.Parameter(typeof(object), "site");
                     var a = Expression.Parameter(typeof(object), "a");
-                    var result = Expression.Variable(typeof(object), "#result");
-                    // GC.KeepAlive after the call keeps it out of tail position, where RyuJIT would make it a jump and the
-                    // frame would be gone from the stack (JitCompiler.KeepOutOfTailPosition)
+                    // (not a tail call, or the frame would be gone from the stack while the call runs)
                     slow = Expression.Lambda<Func<int, JitFrame, object, object, object>>(
-                        Expression.Block(typeof(object), new[] { result },
-                            Expression.Assign(result, Expression.Call(typeof(JitRuntime).GetMethod("ResumeSlowCall"), kind, frame, site, a)),
-                            Expression.Call(typeof(GC).GetMethod("KeepAlive"), frame),
-                            result
-                        ), FrameName,
-                        new[] { kind, frame, site, a }
+                        JitCompiler.KeepOutOfTailPosition(Expression.Call(typeof(JitRuntime).GetMethod("ResumeSlowCall"), kind, frame, site, a), frame),
+                        FrameName, new[] { kind, frame, site, a }
                     ).Compile();
                     Volatile.Write(ref _slow, slow);
                 }

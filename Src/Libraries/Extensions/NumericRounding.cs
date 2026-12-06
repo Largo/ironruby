@@ -65,7 +65,7 @@ namespace IronRuby.Builtins {
                     if (str != null) {
                         // rb_num_get_rounding_option: rb_must_asciicompat
                         if (!str.Encoding.IsAsciiIdentity) {
-                            throw RubyExceptions.CreateAsciiIncompatibleEncodingError(str.Encoding);
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateAsciiIncompatibleEncodingError(str.Encoding));
                         }
                         mode = str.ToString();
                     }
@@ -77,8 +77,8 @@ namespace IronRuby.Builtins {
                     case "even": return Half.Even;
                 }
 
-                throw RubyExceptions.CreateArgumentError("invalid rounding mode: {0}",
-                    mode ?? context.Inspect(value).ToString());
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid rounding mode: {0}",
+                    mode ?? context.Inspect(value).ToString()));
             }
 
             return Half.Up;
@@ -90,18 +90,21 @@ namespace IronRuby.Builtins {
         /// </summary>
         internal static int GetNDigits(ConversionStorage<IntegerValue>/*!*/ integerCast, object ndigits) {
             if (ndigits == null) {
-                throw RubyExceptions.CreateTypeError("no implicit conversion of nil into Integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of nil into Integer"));
             }
 
             if (ndigits is double) {
                 double d = (double)ndigits;
-                if (Double.IsNaN(d)) {
-                    throw new FloatDomainError("NaN");
+                // rb_num2int of a Float: to a long first ("float NaN out of range of integer"), then to an int
+                // ("integer 3000000000 too big to convert to 'int'")
+                if (Double.IsNaN(d) || d >= 9223372036854775808.0 || d < -9223372036854775808.0) {
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("float {0} out of range of integer", RubyUtils.FormatFloatG10(d))));
                 }
-                if (d >= 2147483648.0 || d <= -2147483649.0) {
-                    throw RubyExceptions.CreateRangeError("float {0} out of range of integer", d);
+                long whole = (long)d;
+                if (whole > Int32.MaxValue || whole < Int32.MinValue) {
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("integer {0} too {1} to convert to 'int'", whole, whole < 0 ? "small" : "big")));
                 }
-                return (int)d;
+                return (int)whole;
             }
 
             IntegerValue value = Protocols.CastToInteger(integerCast, ndigits);
@@ -109,9 +112,9 @@ namespace IronRuby.Builtins {
                 // MRI's NUM2INT narrows to a C long first, and a value too large for one fails there.
                 BigInteger big = value.Bignum;
                 if (big > Int64.MaxValue || big < Int64.MinValue) {
-                    throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
                 }
-                throw RubyExceptions.CreateRangeError("integer {0} too {1} to convert to 'int'", big, big.Sign < 0 ? "small" : "big");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("integer {0} too {1} to convert to 'int'", big, big.Sign < 0 ? "small" : "big"));
             }
             return value.Fixnum;
         }

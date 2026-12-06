@@ -77,7 +77,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("*")]
         public static string/*!*/ Repeat(string/*!*/ self, [DefaultProtocol]int times) {
             if (times < 0) {
-                throw RubyExceptions.CreateArgumentError("negative argument");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative argument"));
             }
 
             var result = new StringBuilder();
@@ -303,7 +303,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("=~")]
         public static object Match(string/*!*/ self, [NotNull]string/*!*/ str) {
-            throw RubyExceptions.CreateTypeError("type mismatch: String given");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("type mismatch: String given"));
         }
 
         [RubyMethod("=~")]
@@ -345,7 +345,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("to_i")]
         public static object/*!*/ ToInteger(string/*!*/ self, [DefaultProtocol, DefaultParameterValue(10)]int @base) {
             if (@base == 1 || @base < 0 || @base > 36) {
-                throw RubyExceptions.CreateArgumentError("invalid radix {0}", @base);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid radix {0}", @base));
             }
             return Tokenizer.ParseInteger(self, @base).ToObject();
         }
@@ -501,7 +501,7 @@ namespace IronRuby.Builtins {
         public static RubySymbol/*!*/ ToSymbol(RubyContext/*!*/ context, string/*!*/ self) {
             // Cannot convert a string that contains \0 to a symbol
             if (self.IndexOf('\0') >= 0) {
-                throw RubyExceptions.CreateArgumentError("symbol string may not contain '\0'");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("symbol string may not contain '\0'"));
             }
 
             return context.CreateSymbol(self, RubyEncoding.UTF8);
@@ -538,9 +538,9 @@ namespace IronRuby.Builtins {
                 var context = scope.RubyContext;
                 string methodName = name.ToString();
                 if (context.GetClass(typeof(MutableString)).ResolveMethod(methodName, VisibilityContext.AllVisible).Found) {
-                    throw RubyExceptions.CreateTypeError("Mutating method '{0}' called for an immutable string (System::String)", name);
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("Mutating method '{0}' called for an immutable string (System::String)", name));
                 }
-                throw RubyExceptions.CreateMethodMissing(context, self, methodName);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateMethodMissing(context, self, methodName));
             }
 
             // TODO: forward to MutableString until we implement the methods here:

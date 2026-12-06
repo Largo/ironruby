@@ -790,7 +790,7 @@ namespace IronRuby.Builtins {
 
             IntPtr read, write;
             if (!CreatePipe(out read, out write, ref attributes, 0)) {
-                throw RubyExceptions.CreateEINVAL("pipe");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL("pipe"));
             }
             SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0);
             SetHandleInformation(write, HANDLE_FLAG_INHERIT, 0);
@@ -843,7 +843,7 @@ namespace IronRuby.Builtins {
 
             IntPtr read, write;
             if (!CreatePipe(out read, out write, ref attributes, 0)) {
-                throw RubyExceptions.CreateEINVAL("pipe");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL("pipe"));
             }
 
             int pid;
@@ -851,7 +851,7 @@ namespace IronRuby.Builtins {
                 if (plan.Error != 0) {
                     CloseHandle(read);
                     CloseHandle(write);
-                    throw RubyExceptions.CreateENOENT(file.ToString());
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT(file.ToString()));
                 }
 
                 IntPtr stdIn = Inheritable(plan.StdIn);

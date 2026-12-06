@@ -54,12 +54,32 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         internal MSA.ParameterExpression Assigned;
         internal MSA.ParameterExpression AssignedSnapshot;
+        /// <summary>The local the slot is.</summary>
+        internal LocalVariable Local;
     }
 
     internal static class JitLoopCompiler {
-        /// <summary>The boxed form a slot's value goes home as.</summary>
+        // IR_LOOP_CONSTANTS=0: an outlined loop that folded constants is handed back after any constant change, as before.
+        private static readonly bool _RevalidateConstants = Environment.GetEnvironmentVariable("IR_LOOP_CONSTANTS") != "0";
+
+        /// <summary>
+        /// IR_LOOP_EXITS=0: an Int32 goes home as a new box, and a block loop's copy stores its block's own locals at its exits
+        /// (see Box, TryCompile's deadAtExit), as they did.
+        /// </summary>
+        internal static readonly bool LeanExitsEnabled = Environment.GetEnvironmentVariable("IR_LOOP_EXITS") != "0";
+
+        /// <summary>
+        /// The boxed form a slot's value goes home as: an Int32 through the small-integer cache, as the generic code boxes
+        /// one (a loop's counter left at 5 cost a 24-byte box at every exit - three per NBody `advance').
+        /// </summary>
         private static MSA.Expression/*!*/ Box(MSA.Expression/*!*/ value, bool isLong) {
-            return isLong ? Ast.Call(JitRuntime.M("NarrowLong"), value) : (MSA.Expression)Ast.Convert(value, typeof(object));
+            if (isLong) {
+                return Ast.Call(JitRuntime.M("NarrowLong"), value);
+            }
+            if (value.Type == typeof(int) && LeanExitsEnabled) {
+                return Ast.Call(typeof(Microsoft.Scripting.Runtime.ScriptingRuntimeHelpers).GetMethod("Int32ToObject"), value);
+            }
+            return Ast.Convert(value, typeof(object));
         }
 
         /// <summary>
@@ -72,7 +92,8 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         internal static Func<object[], object> TryCompile(WhileLoopExpression/*!*/ loop, RubyContext/*!*/ context,
             int scopeDepth, Dictionary<int, int>/*!*/ tupleArgIndex, object[]/*!*/ args, int selfArgIndex, int scopeArgIndex,
-            out JitLoopGuard loopGuard, bool longRuns = false, bool lightFrame = false) {
+            out JitLoopGuard loopGuard, bool longRuns = false, bool lightFrame = false, ICollection<LocalVariable> deadAtExit = null,
+            int blockArgIndex = -1) {
 
             loopGuard = null;
 
@@ -175,6 +196,7 @@ namespace IronRuby.Runtime.Jit {
                     Accessor = accessor,
                     Assigned = writeFirst ? Ast.Parameter(typeof(bool), local.Name + "#set") : null,
                     AssignedSnapshot = writeFirst ? Ast.Parameter(typeof(bool), local.Name + "#set-snap") : null,
+                    Local = local,
                 };
             };
 
@@ -207,8 +229,10 @@ namespace IronRuby.Runtime.Jit {
                 hints.Self = (args[selfArgIndex] == null) ? typeof(void) : args[selfArgIndex].GetType();
                 hints.LoopSelf = args[selfArgIndex];
             }
+            // the method's block, which a yield in the loop's body yields to (OsrLoopSite.BlockArgIndex)
+            MSA.ParameterExpression yieldBlock = (blockArgIndex >= 0 && blockArgIndex < args.Length) ? Ast.Parameter(typeof(Proc), "#block") : null;
             MSA.Expression body = JitCompiler.TryCompileLoop(loop, context, scopeDepth, bind, self, ivarProfile, attrProfile, peek, scope, hints,
-                refinements, out slots, out canDeopt, out facts, epoch);
+                refinements, out slots, out canDeopt, out facts, epoch, yieldBlock);
             if (body == null || slots.Count == 0) {
                 if (OsrLoopSite.Verbose) { Console.Error.WriteLine("[osr]   emitter gave up (body={0} slots={1})", body != null, slots == null ? -1 : slots.Count); }
                 return null;
@@ -230,6 +254,11 @@ namespace IronRuby.Runtime.Jit {
             if (facts.UndoLog != null) {
                 locals.Add(facts.UndoLog);
                 locals.Add(facts.UndoMark);
+            }
+            if (facts.YieldExit != null) {
+                locals.Add(yieldBlock);
+                locals.Add(facts.YieldOutcome);
+                locals.Add(facts.YieldBfc);
             }
 
             // The scope this loop belongs to always makes tuples of the same shape, but nothing
@@ -267,10 +296,16 @@ namespace IronRuby.Runtime.Jit {
                 Ast.Not(Ast.Call(JitRuntime.M("VersionOk"), Ast.Constant(version))),
                 Ast.Return(exit, Ast.Call(JitRuntime.M("OsrVersionStale")))
             ));
-            // and no constant may have changed since the ones the body folded were read
+            // and no constant may have changed since the ones the body folded were read - or each of those is still what
+            // it was (JitRuntime.LoopConstantsCurrent): a new constant elsewhere, an extend, a singleton class or a
+            // require moves the one constant version, and each handed the loop back for a rebuild at its next entry
             if (facts.UsesConstants) {
+                bool revalidate = facts.FoldedConstants != null && _RevalidateConstants;
+                if (revalidate) { facts.Guard.Folded = facts.FoldedConstants; }
                 prologue.Add(Ast.IfThen(
-                    Ast.Not(Ast.Call(JitRuntime.M("ConstantsOk"), Ast.Constant(context), Ast.Constant(constantVersion))),
+                    Ast.Not(revalidate
+                        ? Ast.Call(JitRuntime.M("LoopConstantsCurrent"), Ast.Constant(facts.Guard))
+                        : Ast.Call(JitRuntime.M("ConstantsOk"), Ast.Constant(context), Ast.Constant(constantVersion))),
                     Ast.Return(exit, Ast.Call(JitRuntime.M("OsrVersionStale")))
                 ));
             }
@@ -339,6 +374,11 @@ namespace IronRuby.Runtime.Jit {
                     prologue.Add(Ast.Assign(slot.Variable, read));
                     prologue.Add(Ast.Assign(slot.Snapshot, slot.Variable));
                 }
+                if (LeanExitsEnabled && (deadAtExit != null && deadAtExit.Contains(slot.Local) || !AssignsVariable.In(body, slot.Variable))) {
+                    // nothing reads it after the copy, however the copy ends, or the copy never changes it (`dt' of NBody's
+                    // `advance', read in every iteration): the tuple holds what it should, and no box is made for it
+                    continue;
+                }
                 storeCurrent.Add(store);
                 storeSnapshot.Add(storeSnap);
             }
@@ -348,6 +388,20 @@ namespace IronRuby.Runtime.Jit {
             MSA.Expression run = Ast.Block(typeof(object),
                 body, Ast.Block(storeCurrent.ToArray()), Ast.Constant(null, typeof(object))
             );
+            if (facts.YieldExit != null) {
+                // A loop with a yield (JitCompiler.EmitYieldLoopBody) leaves after its yield with an OsrYieldOutcome for the generic
+                // loop to finish the iteration, its locals at home; an exception through the yield - the block's raise or throw,
+                // a `return' from it, Thread#kill - takes them home too, for the method's rescue and ensure to read.
+                prologue.Add(Ast.Assign(yieldBlock, Ast.TypeAs(Ast.ArrayIndex(argsParameter, Ast.Constant(blockArgIndex)), typeof(Proc))));
+                prologue.Add(Ast.Assign(facts.YieldOutcome, Ast.Constant(null, typeof(OsrYieldOutcome))));
+                prologue.Add(Ast.Assign(facts.YieldBfc, Ast.Constant(null, typeof(BlockParam))));
+                MSA.Expression goHome = (storeCurrent.Count > 0) ? (MSA.Expression)Ast.Block(typeof(void), storeCurrent.ToArray()) : Ast.Empty();
+                run = Ast.Block(typeof(object),
+                    Ast.TryFault(Ast.Block(typeof(void), body, Ast.Label(facts.YieldExit)), goHome),
+                    goHome,
+                    Ast.Convert(facts.YieldOutcome, typeof(object))
+                );
+            }
 
             if (canDeopt) {
                 if (facts.UndoLog != null) {
@@ -380,6 +434,72 @@ namespace IronRuby.Runtime.Jit {
             facts.Guard.Set(epoch, version, facts.UsesConstants ? context : null, constantVersion);
             loopGuard = facts.Guard;
             return compiled;
+        }
+    }
+
+    /// <summary>
+    /// Whether an expression tree may change a given variable: an assignment to it (compound and increments included), or
+    /// a call that takes it by reference.
+    /// </summary>
+    internal sealed class AssignsVariable : MSA.ExpressionVisitor {
+        private readonly MSA.ParameterExpression/*!*/ _variable;
+        private bool _found;
+
+        private AssignsVariable(MSA.ParameterExpression/*!*/ variable) {
+            _variable = variable;
+        }
+
+        internal static bool In(MSA.Expression/*!*/ tree, MSA.ParameterExpression/*!*/ variable) {
+            var finder = new AssignsVariable(variable);
+            finder.Visit(tree);
+            return finder._found;
+        }
+
+        public override MSA.Expression Visit(MSA.Expression node) {
+            return _found ? node : base.Visit(node);
+        }
+
+        protected override MSA.Expression VisitBinary(MSA.BinaryExpression/*!*/ node) {
+            switch (node.NodeType) {
+                case MSA.ExpressionType.Assign:
+                case MSA.ExpressionType.AddAssign: case MSA.ExpressionType.AddAssignChecked:
+                case MSA.ExpressionType.SubtractAssign: case MSA.ExpressionType.SubtractAssignChecked:
+                case MSA.ExpressionType.MultiplyAssign: case MSA.ExpressionType.MultiplyAssignChecked:
+                case MSA.ExpressionType.DivideAssign: case MSA.ExpressionType.ModuloAssign: case MSA.ExpressionType.PowerAssign:
+                case MSA.ExpressionType.AndAssign: case MSA.ExpressionType.OrAssign: case MSA.ExpressionType.ExclusiveOrAssign:
+                case MSA.ExpressionType.LeftShiftAssign: case MSA.ExpressionType.RightShiftAssign:
+                    if (node.Left == _variable) { _found = true; return node; }
+                    break;
+            }
+            return base.VisitBinary(node);
+        }
+
+        protected override MSA.Expression VisitUnary(MSA.UnaryExpression/*!*/ node) {
+            switch (node.NodeType) {
+                case MSA.ExpressionType.PreIncrementAssign: case MSA.ExpressionType.PreDecrementAssign:
+                case MSA.ExpressionType.PostIncrementAssign: case MSA.ExpressionType.PostDecrementAssign:
+                    if (node.Operand == _variable) { _found = true; return node; }
+                    break;
+            }
+            return base.VisitUnary(node);
+        }
+
+        protected override MSA.Expression VisitMethodCall(MSA.MethodCallExpression/*!*/ node) {
+            var parameters = node.Method.GetParameters();
+            for (int i = 0; i < parameters.Length && i < node.Arguments.Count; i++) {
+                if (parameters[i].ParameterType.IsByRef && node.Arguments[i] == _variable) { _found = true; return node; }
+            }
+            return base.VisitMethodCall(node);
+        }
+
+        protected override MSA.Expression VisitExtension(MSA.Expression/*!*/ node) {
+            // an extension node (the DLR's) may write anything it holds: reduce it and look at what it is
+            return node.CanReduce ? Visit(node.Reduce()) : MarkFound(node);
+        }
+
+        private MSA.Expression MarkFound(MSA.Expression node) {
+            _found = true;
+            return node;
         }
     }
 

@@ -262,7 +262,7 @@ namespace IronRuby.Builtins {
             var entries = self.GetLiveEntries();
             if (entries.Count > 0 && block == null) {
                 // wmap_each and friends yield from C: MRI's message has no "(yield)"
-                throw RubyExceptions.CreateLocalJumpError("no block given");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLocalJumpError("no block given"));
             }
             foreach (var entry in entries) {
                 object result;
@@ -277,7 +277,7 @@ namespace IronRuby.Builtins {
         public static object EachKey(BlockParam block, WeakMap/*!*/ self) {
             var entries = self.GetLiveEntries();
             if (entries.Count > 0 && block == null) {
-                throw RubyExceptions.CreateLocalJumpError("no block given");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLocalJumpError("no block given"));
             }
             foreach (var entry in entries) {
                 object result;
@@ -292,7 +292,7 @@ namespace IronRuby.Builtins {
         public static object EachValue(BlockParam block, WeakMap/*!*/ self) {
             var entries = self.GetLiveEntries();
             if (entries.Count > 0 && block == null) {
-                throw RubyExceptions.CreateLocalJumpError("no block given");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLocalJumpError("no block given"));
             }
             foreach (var entry in entries) {
                 object result;

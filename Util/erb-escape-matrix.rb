@@ -105,3 +105,38 @@ t("integer") { ERB::Escape.html_escape(42) }
 t("nil") { ERB::Escape.html_escape(nil) }
 t("hot") { r = nil; 5000.times { |i| r = ERB::Escape.html_escape(i.even? ? "<#{i}>" : P4.new) }; r }
 t("util") { require "erb"; [ERB::Util.html_escape("<&>"), ERB::Util.h(P5.new)] }
+# The String read in place, held as characters or as bytes (perf/erbesc): IronRuby keeps a String either way, and
+# escapes either without converting it.
+i = 7
+held = {
+  "interpolated" => "Task <#{i}> & 'more' \"x\"",
+  "bytes" => "Task <7> & 'more'".b.force_encoding("UTF-8"),
+  "setbyte" => (s = +"Task  7> & more"; s.setbyte(5, 60); s),
+  "invalid" => "\xff<\xfe>&".dup.force_encoding("UTF-8"),
+  "slice" => "xx<yy>&zz"[1..],
+  "astral" => "😀<😀>&é'",
+  "edges" => "<>&\"'",
+  "only" => "&",
+  "none long" => "plain text " * 40,
+  "long" => "a<b>&c" * 300,
+  "ascii-8bit" => "\x80<\x81>".b,
+  "latin1" => "\xe9<\xe8>".dup.force_encoding("ISO-8859-1"),
+}
+held.each do |label, s|
+  t("held #{label}") do
+    r = ERB::Escape.html_escape(s)
+    [r.bytesize, r.encoding.name, r.valid_encoding?, r.frozen?, r.equal?(s), r.bytes.sum, r.length]
+  end
+end
+t("result is its own") { s = +"<a>"; r = ERB::Escape.html_escape(s); r << "!"; s << "?"; [s, r] }
+t("frozen input") { s = "<a>".freeze; r = ERB::Escape.html_escape(s); [r, r.frozen?] }
+t("chilled literal") { r = ERB::Escape.html_escape("<lit>"); r << "x"; r }
+t("subclass escaped") { r = ERB::Escape.html_escape(SubS.new("<s>")); [r, r.class] }
+t("race") do
+  s = +("a<b>&c" * 200)
+  writer = Thread.new { 2000.times { |k| s.setbyte(k % s.bytesize, k.even? ? 60 : 97) } }
+  bad = 0
+  2000.times { r = ERB::Escape.html_escape(s); bad += 1 if r.include?("<") }
+  writer.join
+  bad
+end

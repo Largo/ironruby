@@ -185,7 +185,7 @@ namespace IronRuby.StandardLibrary.Strptime {
                                 case 'y': isns.Add(OpY2); break;
                                 case 'z': isns.Add(OpZ); break;
                                 default:
-                                    throw RubyExceptions.CreateArgumentError("invalid format");
+                                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid format"));
                             }
                             fi++;
                             break;
@@ -483,7 +483,7 @@ namespace IronRuby.StandardLibrary.Strptime {
         internal static StrftimeProgram/*!*/ Compile(byte[]/*!*/ fmt) {
             int flen = fmt.Length;
             if (flen > 65535) {
-                throw RubyExceptions.CreateArgumentError("too long format string (>65335)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("too long format string (>65335)"));
             }
             var isns = new System.Collections.Generic.List<long>(flen + 2);
             int fi = 0, rlen = 0;
@@ -504,7 +504,7 @@ namespace IronRuby.StandardLibrary.Strptime {
                         case 'y': rlen += 2; break;
                         case 'z': rlen += 5; break;
                         default:
-                            throw RubyExceptions.CreateArgumentError("invalid format");
+                            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("invalid format"));
                     }
                     isns.Add(c);
                     fi++;
@@ -702,10 +702,10 @@ namespace IronRuby.StandardLibrary.Strptime {
                 if (str != null) {
                     return str;
                 }
-                throw RubyExceptions.CreateTypeError("can't convert {0} to String ({0}#to_str gives {1})",
-                    TypeName(context, obj), TypeName(context, converted));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to String ({0}#to_str gives {1})",
+                    TypeName(context, obj), TypeName(context, converted)));
             }
-            throw RubyExceptions.CreateTypeError("no implicit conversion of {0} into String", TypeName(context, obj));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of {0} into String", TypeName(context, obj)));
         }
 
         internal static bool IsRational(RubyContext/*!*/ context, object value) {
@@ -728,7 +728,7 @@ namespace IronRuby.StandardLibrary.Strptime {
                     }
                 }
                 if (nul) {
-                    throw RubyExceptions.CreateArgumentError("string contains null byte");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string contains null byte"));
                 }
             }
             return str;
@@ -773,7 +773,7 @@ namespace IronRuby.StandardLibrary.Strptime {
         internal static CompiledFormat<TProgram>/*!*/ Get(RubyContext/*!*/ context, object self) {
             var result = Find(self);
             if (result == null || result.Program == null) {
-                throw RubyExceptions.CreateTypeError("uninitialized {0}", context.GetClassName(self));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("uninitialized {0}", context.GetClassName(self)));
             }
             return result;
         }
@@ -784,12 +784,12 @@ namespace IronRuby.StandardLibrary.Strptime {
                 return self;
             }
             if (context.GetClassOf(other) != context.GetClassOf(self)) {
-                throw RubyExceptions.CreateTypeError("initialize_copy should take same class object");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("initialize_copy should take same class object"));
             }
             var source = Get(context, other);
             var target = Find(self);
             if (target != null && target.Program != null) {
-                throw RubyExceptions.CreateTypeError("already initialized {0}", context.GetClassName(self));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("already initialized {0}", context.GetClassName(self)));
             }
             target = GetOrCreate(self);
             target.Program = source.Program;
@@ -825,7 +825,7 @@ namespace IronRuby.StandardLibrary.Strptime {
             var s = Support.StringValue(context, str);
             var state = CompiledFormat<StrptimeProgram>.Get(context, self);
             if (!state.Program.Exec(s.ToByteArray(), out t, out nsec, out gmtoff)) {
-                throw RubyExceptions.CreateArgumentError("string doesn't match");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string doesn't match"));
             }
         }
 
@@ -864,7 +864,7 @@ namespace IronRuby.StandardLibrary.Strptime {
             if (offset == Int32.MaxValue - 1) {
                 return new RubyTime(sec, subsec, RubyTimeZoneKind.Utc, ExactNum.Zero);
             }
-            throw RubyExceptions.CreateArgumentError("utc_offset out of range");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("utc_offset out of range"));
         }
     }
 
@@ -899,7 +899,7 @@ namespace IronRuby.StandardLibrary.Strptime {
         public static MutableString/*!*/ Exec(RubyContext/*!*/ context, object self, object time) {
             var t = time as RubyTime;
             if (t == null) {
-                throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected time)", Support.TypeName(context, time));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected time)", Support.TypeName(context, time)));
             }
             var state = CompiledFormat<StrftimeProgram>.Get(context, self);
             return Result(state, state.Program.Exec(t.Seconds, t.Nanoseconds, unchecked((int)t.UtcOffsetSeconds)));
@@ -932,7 +932,7 @@ namespace IronRuby.StandardLibrary.Strptime {
                 nsec = (int)ToLong(context, Support.Call(context, m, "to_int"));
             } else {
                 // the C leaves the timespec uninitialized here; say what it was given instead
-                throw RubyExceptions.CreateTypeError("can't convert {0} into an exact number", Support.TypeName(context, epoch));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} into an exact number", Support.TypeName(context, epoch)));
             }
             return Result(state, state.Program.Exec(sec, nsec, 0));
         }
@@ -947,11 +947,11 @@ namespace IronRuby.StandardLibrary.Strptime {
             if (value is BigInteger) {
                 var big = (BigInteger)value;
                 if (big > long.MaxValue || big < long.MinValue) {
-                    throw RubyExceptions.CreateRangeError("bignum too big to convert into 'long'");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
                 }
                 return (long)big;
             }
-            throw RubyExceptions.CreateTypeError("no implicit conversion of {0} into Integer", Support.TypeName(context, value));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of {0} into Integer", Support.TypeName(context, value)));
         }
 
         [RubyMethod("source")]

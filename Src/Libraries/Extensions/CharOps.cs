@@ -31,7 +31,7 @@ namespace IronRuby.Builtins {
             try {
                 return checked((char)utf16);
             } catch (OverflowException) {
-                throw RubyExceptions.CreateRangeError("{0} is not a valid UTF-16 character code", utf16);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("{0} is not a valid UTF-16 character code", utf16));
             }
         }
 

@@ -33,21 +33,20 @@ namespace IronRuby.Builtins {
     [RubyModule("Warning")]
     public static class WarningOps {
 
+        // Warning[], Warning[]= and Warning.categories are the module's own (rb_define_singleton_method):
+        // only #warn is an instance method, for a module that extends Warning to override.
         [RubyMethod("[]", RubyMethodAttributes.PublicSingleton)]
-        [RubyMethod("[]", RubyMethodAttributes.PublicInstance)]
         public static bool GetCategory(RubyContext/*!*/ context, object self, [NotNull]RubySymbol/*!*/ category) {
             return context.IsWarningEnabled(CheckCategory(category));
         }
 
         [RubyMethod("[]=", RubyMethodAttributes.PublicSingleton)]
-        [RubyMethod("[]=", RubyMethodAttributes.PublicInstance)]
         public static object SetCategory(RubyContext/*!*/ context, object self, [NotNull]RubySymbol/*!*/ category, object flag) {
             context.SetWarningEnabled(CheckCategory(category), RubyOps.IsTrue(flag));
             return flag;
         }
 
         [RubyMethod("categories", RubyMethodAttributes.PublicSingleton)]
-        [RubyMethod("categories", RubyMethodAttributes.PublicInstance)]
         public static RubyArray/*!*/ GetCategories(RubyContext/*!*/ context, object self) {
             var result = new RubyArray(RubyContext.WarningCategories.Length);
             foreach (string category in RubyContext.WarningCategories) {
@@ -67,19 +66,19 @@ namespace IronRuby.Builtins {
 
             MutableString str = message as MutableString;
             if (str == null) {
-                throw RubyExceptions.CreateUnexpectedTypeError(context, message, "String");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUnexpectedTypeError(context, message, "String"));
             }
             // rb_must_asciicompat
             if (!str.Encoding.IsAsciiIdentity) {
-                throw RubyExceptions.CreateAsciiIncompatibleEncodingError(str.Encoding);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateAsciiIncompatibleEncodingError(str.Encoding));
             }
 
             object category;
             if (options != null && options.TryGetValue(context.CreateAsciiSymbol("category"), out category) && category != null) {
                 var symbol = category as RubySymbol;
                 if (symbol == null) {
-                    throw RubyExceptions.CreateTypeError("wrong argument type {0} (expected Symbol)",
-                        context.GetClassDisplayName(category));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type {0} (expected Symbol)",
+                        context.GetClassDisplayName(category)));
                 }
                 if (!context.IsWarningEnabled(CheckCategory(symbol))) {
                     return null;
@@ -95,7 +94,7 @@ namespace IronRuby.Builtins {
         private static string/*!*/ CheckCategory(RubySymbol/*!*/ category) {
             string name = category.ToString();
             if (Array.IndexOf(RubyContext.WarningCategories, name) < 0) {
-                throw RubyExceptions.CreateArgumentError("unknown category: {0}", name);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("unknown category: {0}", name));
             }
             return name;
         }

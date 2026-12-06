@@ -64,7 +64,7 @@ namespace IronRuby.Runtime.CApi {
             lock (_encodingLock) {
                 InitializeEncodings();
                 if (index < 0 || index >= _encodings.Count) {
-                    throw RubyExceptions.CreateArgumentError(String.Format("invalid encoding index {0}", index));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("invalid encoding index {0}", index)));
                 }
                 return _encodings[index];
             }
@@ -129,7 +129,7 @@ namespace IronRuby.Runtime.CApi {
                     }
                 }
             }
-            throw RubyExceptions.CreateArgumentError("not an rb_encoding IronRuby handed out");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("not an rb_encoding IronRuby handed out"));
         }
 
         private static RubyEncoding GetEncoding(object obj) {
@@ -167,9 +167,9 @@ namespace IronRuby.Runtime.CApi {
                     }
                     return;
                 case RubySymbol _:
-                    throw RubyExceptions.CreateRuntimeError("cannot modify the encoding of a Symbol");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("cannot modify the encoding of a Symbol"));
             }
-            throw RubyExceptions.CreateArgumentError(String.Format("cannot set encoding on non-encoding capable object"));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("cannot set encoding on non-encoding capable object")));
         }
 
         internal static void* rb_enc_get(VALUE obj) {
@@ -226,7 +226,7 @@ namespace IronRuby.Runtime.CApi {
             var name = FromValue(rb_str_to_str(obj)).ToString();
             var found = FindEncoding(name);
             if (found == null) {
-                throw RubyExceptions.CreateArgumentError(String.Format("unknown encoding name - {0}", name));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("unknown encoding name - {0}", name)));
             }
             return NativeEncoding(found);
         }
@@ -238,7 +238,7 @@ namespace IronRuby.Runtime.CApi {
         internal static VALUE rb_obj_encoding(VALUE obj) {
             var e = GetEncoding(FromValue(obj));
             if (e == null) {
-                throw RubyExceptions.CreateTypeError("unknown encoding");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("unknown encoding"));
             }
             return ToValue(e);
         }
@@ -437,9 +437,9 @@ namespace IronRuby.Runtime.CApi {
                 if (r is MutableString rs) {
                     return rs;
                 }
-                throw RubyExceptions.CreateTypeError(String.Format("can't convert {0} to String ({0}#to_str gives {1})", ClassName(o), ClassName(r)));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("can't convert {0} to String ({0}#to_str gives {1})", ClassName(o), ClassName(r))));
             }
-            throw RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into String", ClassName(o)));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into String", ClassName(o))));
         }
 
         internal static VALUE rb_string_value(VALUE* ptr) {
@@ -461,7 +461,7 @@ namespace IronRuby.Runtime.CApi {
                     nul &= bytes[i + j] == 0;
                 }
                 if (nul) {
-                    throw RubyExceptions.CreateArgumentError("string contains null byte");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string contains null byte"));
                 }
             }
             return GetStringMirror(s).Ptr;
@@ -480,7 +480,7 @@ namespace IronRuby.Runtime.CApi {
                 if (r is MutableString) {
                     return ToValue(r);
                 }
-                throw RubyExceptions.CreateTypeError(String.Format("can't convert {0} to String ({0}#to_str gives {1})", ClassName(o), ClassName(r)));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("can't convert {0} to String ({0}#to_str gives {1})", ClassName(o), ClassName(r))));
             }
             return Qnil;
         }
@@ -610,7 +610,7 @@ namespace IronRuby.Runtime.CApi {
             var s = ToMutableString(dst);
             s.RequireNotFrozen();
             if (srclen < 0) {
-                throw RubyExceptions.CreateArgumentError("negative string size (or size too big)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative string size (or size too big)"));
             }
             s.Append(Bytes(src, srclen));
             return dst;
@@ -650,7 +650,7 @@ namespace IronRuby.Runtime.CApi {
             var s = ToMutableString(str);
             s.RequireNotFrozen();
             if (expand < 0) {
-                throw RubyExceptions.CreateArgumentError("negative expanding string size");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative expanding string size"));
             }
             GetStringMirror(s).EnsureCapacity(checked(s.GetByteCount() + (int)expand));
         }
@@ -660,7 +660,7 @@ namespace IronRuby.Runtime.CApi {
             s.RequireNotFrozen();
             var mirror = GetStringMirror(s);
             if (len < 0 || len > mirror.Capacity) {
-                throw RubyExceptions.CreateArgumentError(String.Format("probable buffer overflow: {0} for {1}", len, mirror.Capacity));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("probable buffer overflow: {0} for {1}", len, mirror.Capacity)));
             }
             mirror.SetLength((int)len);
         }
@@ -668,7 +668,7 @@ namespace IronRuby.Runtime.CApi {
         internal static VALUE rb_str_resize(VALUE str, long len) {
             var s = ToMutableString(str);
             if (len < 0) {
-                throw RubyExceptions.CreateArgumentError("negative string size (or size too big)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative string size (or size too big)"));
             }
             if (len != s.GetByteCount()) {
                 s.RequireNotFrozen();
@@ -682,7 +682,7 @@ namespace IronRuby.Runtime.CApi {
         internal static VALUE rb_str_locktmp(VALUE str) {
             var s = ToMutableString(str);
             if (s.IsTemporarilyLocked) {
-                throw RubyExceptions.CreateRuntimeError("temporal locking already locked string");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("temporal locking already locked string"));
             }
             s.LockTemporarily();
             return str;
@@ -691,10 +691,10 @@ namespace IronRuby.Runtime.CApi {
         internal static VALUE rb_str_unlocktmp(VALUE str) {
             var s = ToMutableString(str);
             if (s.IsFrozen) {
-                throw RubyExceptions.CreateObjectFrozenError(_context, s);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateObjectFrozenError(_context, s));
             }
             if (!s.IsTemporarilyLocked) {
-                throw RubyExceptions.CreateRuntimeError("temporal unlocking already unlocked string");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("temporal unlocking already unlocked string"));
             }
             s.UnlockTemporarily();
             return str;

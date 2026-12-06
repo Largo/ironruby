@@ -311,7 +311,7 @@ namespace IronRuby.StandardLibrary.Puma {
                         }
                     } catch (Exception e) {
                         lock (_sync) {
-                            _error = e;
+                            _error = RubyExceptionData.MarkKept(e);
                         }
                     } finally {
                         bool dispose;

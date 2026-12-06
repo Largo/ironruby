@@ -90,7 +90,7 @@ namespace IronRuby.StandardLibrary.Iconv {
             [DefaultProtocol, NotNull, DefaultParameterValue(-1)]int length) {
 
             if (self._isClosed) {
-                throw RubyExceptions.CreateArgumentError("closed stream");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("closed stream"));
             }
 
             if (str == null) {

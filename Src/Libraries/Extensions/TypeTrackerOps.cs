@@ -27,7 +27,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("to_class")]
         public static RubyClass/*!*/ ToClass(RubyContext/*!*/ context, TypeTracker/*!*/ self) {
             if (self.Type.IsInterface) {
-                throw RubyExceptions.CreateTypeError("Cannot convert a CLR interface to a Ruby class");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("Cannot convert a CLR interface to a Ruby class"));
             }
             return context.GetClrTypeModule(self.Type) as RubyClass ?? context.GetClass(self.Type);
         }

@@ -149,7 +149,7 @@ namespace IronRuby.Runtime.CApi {
 
         private static void DefineMethod(RubyModule/*!*/ module, string/*!*/ name, IntPtr func, int arity, RubyMemberFlags visibility) {
             if (arity < -2 || arity > 15) {
-                throw RubyExceptions.CreateArgumentError(String.Format("arity out of range: {0} for -2..15", arity));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(String.Format("arity out of range: {0} for -2..15", arity)));
             }
             // MRI's rb_define_method makes these private whatever it is asked (vm_method.c)
             if (name == "initialize" || name == "initialize_copy" || name == "initialize_clone" ||
@@ -165,7 +165,7 @@ namespace IronRuby.Runtime.CApi {
         private static RubyModule/*!*/ ToModule(VALUE value) {
             var module = FromValue(value) as RubyModule;
             if (module == null) {
-                throw RubyExceptions.CreateTypeError(String.Format("{0} is not a class/module", Inspect(FromValue(value))));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("{0} is not a class/module", Inspect(FromValue(value)))));
             }
             return module;
         }
@@ -223,14 +223,14 @@ namespace IronRuby.Runtime.CApi {
         internal static void rb_define_alloc_func(VALUE klass, IntPtr func) {
             var cls = FromValue(klass) as RubyClass;
             if (cls == null) {
-                throw RubyExceptions.CreateTypeError("allocator for a module");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("allocator for a module"));
             }
             _allocFuncs.AddOrUpdate(cls, new StrongBox<IntPtr>(func));
             var code = CurrentCode();
             cls.SetCAllocator(c => {
                 object obj = FromValue(CallFunc1(func, ToValue(c), code));
                 if (obj == null || !ReferenceEquals(_context.GetClassOf(obj).GetNonSingletonClass(), c) && !(obj is DataObject)) {
-                    throw RubyExceptions.CreateTypeError(String.Format("wrong instance allocation"));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("wrong instance allocation")));
                 }
                 return obj;
             });
@@ -241,7 +241,7 @@ namespace IronRuby.Runtime.CApi {
             if (cls != null) {
                 _allocFuncs.AddOrUpdate(cls, new StrongBox<IntPtr>(IntPtr.Zero));
                 cls.SetCAllocator(c => {
-                    throw RubyExceptions.CreateTypeError(String.Format("allocator undefined for {0}", c.Name));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("allocator undefined for {0}", c.Name)));
                 });
             }
         }
@@ -262,7 +262,7 @@ namespace IronRuby.Runtime.CApi {
         internal static VALUE rb_ir_allocate_builtin(VALUE klass) {
             var cls = FromValue(klass) as RubyClass;
             if (cls == null) {
-                throw RubyExceptions.CreateTypeError("wrong argument type (expected Class)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type (expected Class)"));
             }
             return ToValue(cls.AllocateBuiltin());
         }
@@ -274,7 +274,7 @@ namespace IronRuby.Runtime.CApi {
         internal static VALUE rb_ir_data_new(VALUE klass, int typed) {
             var cls = klass == 0 ? _context.ObjectClass : FromValue(klass) as RubyClass;
             if (cls == null) {
-                throw RubyExceptions.CreateTypeError("wrong argument type (expected Class)");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type (expected Class)"));
             }
             var obj = new DataObject(cls.GetNonSingletonClass(), typed != 0, CurrentCode());
             VALUE value = ToValue(obj);
@@ -309,7 +309,7 @@ namespace IronRuby.Runtime.CApi {
             RubyScope scope = (_frame != null ? _frame.Scope : null) ?? _context.EmptyScope;
             if (name == "binding" && _frame != null && IsKernelBinding(target)) {
                 // Kernel#binding would capture the frame of the C method's caller
-                throw RubyExceptions.CreateRuntimeError("Can't create Binding from C level function");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("Can't create Binding from C level function"));
             }
             var released = ReleaseForRuby();
             try {
@@ -367,11 +367,11 @@ namespace IronRuby.Runtime.CApi {
                 object converted = Send(last, "to_hash", null);
                 hash = converted as IDictionary<object, object>;
                 if (hash == null) {
-                    throw RubyExceptions.CreateTypeError(String.Format("can't convert {0} into Hash ({0}#to_hash gives {1})",
-                        _context.GetClassDisplayName(last), _context.GetClassDisplayName(converted)));
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("can't convert {0} into Hash ({0}#to_hash gives {1})",
+                        _context.GetClassDisplayName(last), _context.GetClassDisplayName(converted))));
                 }
             } else if (hash == null) {
-                throw RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into Hash", _context.GetClassDisplayName(last)));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("no implicit conversion of {0} into Hash", _context.GetClassDisplayName(last))));
             }
             if (hash.Count == 0) {
                 Array.Resize(ref args, args.Length - 1);
@@ -407,7 +407,7 @@ namespace IronRuby.Runtime.CApi {
         private static VALUE CallSuper(object[]/*!*/ args) {
             var frame = _frame;
             if (frame == null) {
-                throw RubyExceptions.CreateRuntimeError("super called outside of method");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("super called outside of method"));
             }
             object unbound = Send(frame.Method.Owner, "instance_method", null, _context.EncodeIdentifier(frame.Method.Name));
             object super = Send(unbound, "super_method", null);
@@ -471,7 +471,7 @@ namespace IronRuby.Runtime.CApi {
         internal static VALUE rb_block_proc() {
             var block = _frame?.Block;
             if (block == null) {
-                throw RubyExceptions.CreateArgumentError("tried to create Proc object without a block");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("tried to create Proc object without a block"));
             }
             return ToValue(block);
         }

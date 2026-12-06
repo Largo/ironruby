@@ -1247,7 +1247,7 @@ namespace IronRuby.Builtins {
             if (Double.IsNaN(other)) {
                 div = mod = other;
             } else if (other == 0.0) {
-                throw new DivideByZeroException("divided by 0");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new DivideByZeroException("divided by 0"));
             } else {
                 if (self == 0.0 || (Double.IsInfinity(other) && !Double.IsInfinity(self))) {
                     mod = self;
@@ -1257,7 +1257,8 @@ namespace IronRuby.Builtins {
                 }
 
                 if (Double.IsInfinity(self) && !Double.IsInfinity(other)) {
-                    div = self / other;
+                    // flodivmod: div = x, whatever the divisor's sign - Float::INFINITY.divmod(-2) is "Infinity"
+                    div = self;
                 } else {
                     div = Math.Round((self - mod) / other, MidpointRounding.AwayFromZero);
                 }

@@ -99,7 +99,7 @@ namespace IronRuby.Runtime {
             if (IsFixnum) {
                 result = _fixnum;
             } else if (!_bignum.Value.AsInt32(out result)) {
-                throw RubyExceptions.CreateRangeError("Integer too big to convert into 32-bit signed integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("Integer too big to convert into 32-bit signed integer"));
             }
             return result;
         }
@@ -109,7 +109,7 @@ namespace IronRuby.Runtime {
             if (IsFixnum) {
                 result = _fixnum;
             } else if (!_bignum.Value.AsInt64(out result)) {
-                throw RubyExceptions.CreateRangeError("Integer too big to convert into 64-bit signed integer");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("Integer too big to convert into 64-bit signed integer"));
             }
             return result;
         }
@@ -125,7 +125,7 @@ namespace IronRuby.Runtime {
             if (_bignum.Value.AsUInt32(out u)) {
                 return u;
             }
-            throw RubyExceptions.CreateRangeError("bignum too big to convert into 32-bit unsigned integer");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 32-bit unsigned integer"));
         }
 
         public bool Equals(IntegerValue other) {

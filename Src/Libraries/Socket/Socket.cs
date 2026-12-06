@@ -188,7 +188,7 @@ namespace IronRuby.StandardLibrary.Sockets {
         public static RubyArray/*!*/ GetNameInfo(ConversionStorage<MutableString>/*!*/ stringCast, ConversionStorage<int>/*!*/ fixnumCast,
             RubyClass/*!*/ self, [NotNull]RubyArray/*!*/ hostInfo, [Optional]object flags) {
             if (hostInfo.Count < 3 || hostInfo.Count > 4) {
-                throw RubyExceptions.CreateArgumentError("First parameter must be a 3 or 4 element array");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("First parameter must be a 3 or 4 element array"));
             }
 
             RubyContext context = self.Context;
@@ -846,7 +846,7 @@ namespace IronRuby.StandardLibrary.Sockets {
                     return isNegative ? -value.Fixnum : value.Fixnum;
                 }
             }
-            throw RubyExceptions.CreateImplicitConversionError("String", "Integer");
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("String", "Integer"));
         }
 
         private static readonly System.Text.RegularExpressions.Regex IntegerLiteral = new System.Text.RegularExpressions.Regex(

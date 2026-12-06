@@ -145,7 +145,7 @@ namespace IronRuby.Builtins {
             // the module can also be included into a Ruby class
             var each = _eachers.GetOrAdd(self.GetType(), MakeEacher);
             if (each == null) {
-                throw RubyExceptions.CreateTypeError("{0} is not an IAsyncEnumerable", context.GetClassDisplayName(self));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("{0} is not an IAsyncEnumerable", context.GetClassDisplayName(self)));
             }
             return each(block, self);
         }

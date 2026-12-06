@@ -153,6 +153,8 @@ namespace IronRuby.Runtime.Jit {
         // body (it is profiling or cooling down, or its entry is stale). The method then goes on
         // profiling, as for a callee it would inline (ReceiverHints.CalleeNotReady, MaxInlineWaits).
         private bool _calleeNotReady;
+        // A call the stub profiled had a block: a body compiled for calls without one is declined (JitCode.AssumesNoBlock).
+        protected bool _calledWithBlock;
 
         protected JitStub(MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, RubyModule/*!*/ declaringModule, Delegate/*!*/ generic, int arity,
             JitKeywords keywords) {
@@ -248,12 +250,25 @@ namespace IronRuby.Runtime.Jit {
             if (compiled.GetType() == _generic.GetType()) {
                 Volatile.Write(ref _compiledGeneric, compiled);
             }
+            Volatile.Write(ref _compiledAt, Stopwatch.GetTimestamp());
             _genericCompiled = true;
+            lock (_sync) {
+                if (_genericCostInterpreted) {
+                    // The generic cost was the interpreter's - a probe waits only MaxProbeDelays windows for the compile,
+                    // which go by in microseconds when every other call deopts - and many times the compiled body's: it
+                    // made an entry that deopts on every other call look worth keeping (4 us against 0.16, perf/jitprobe).
+                    // Forget it, so that the next window times the compiled body (Probe).
+                    _genericCost = 0;
+                    _genericCostInterpreted = false;
+                    _probeAfter = 0;
+                }
+            }
             if (_compiledGeneric == null) { return; }
             bool settled;
             lock (_sync) {
                 settled = _state == Settled;
-                if (settled) { Install(compiled); }
+                // a retired entry's rest holds the generic body too (StartResting)
+                if (settled || _state == Cooling && _resting) { Install(compiled); }
             }
             if (settled) { NotifyOwner(); }
         }
@@ -308,6 +323,22 @@ namespace IronRuby.Runtime.Jit {
             // -X:JITCalls: the body as a delegate, for a caller to call (BindCallee). Made when the method
             // calls itself, or when the first caller asks.
             internal Delegate Typed;
+            // Trampolines to Typed by line, for the callers that call it from more than one line (LineTrampoline).
+            internal Dictionary<int, Delegate> LineTrampolines;
+
+            // IR_JIT_RESUME_INTERP: the specializations of the callers that call this one's body directly, when it resumes
+            // its own deopts (JitCode.InterpResumes): such a deopt never reaches their entries, so this one's retirement is
+            // what tells them (CallersLeave). Locked on itself.
+            internal List<Specialization> Callers;
+
+            internal void AddCaller(Specialization/*!*/ caller) {
+                var callers = Callers;
+                if (callers == null) {
+                    System.Threading.Interlocked.CompareExchange(ref Callers, new List<Specialization>(), null);
+                    callers = Callers;
+                }
+                lock (callers) { callers.Add(caller); }
+            }
 
             internal Specialization(JitStub/*!*/ stub) {
                 Stub = stub;
@@ -350,7 +381,8 @@ namespace IronRuby.Runtime.Jit {
             if (_receiverClass == null) { _receiverClass = cls; } else if (_receiverClass != cls) { _polymorphicReceiver = true; }
             ObserveType(ref _selfClrType, self);
 
-            if (++_calls < Threshold) { return; }
+            // a method that passes its block parameter on and was called with a block declines now (TrySpecialize)
+            if (++_calls < Threshold && !(_calledWithBlock && _ast.Parameters.Block != null)) { return; }
             _calls = 0;
 
             if (Interlocked.CompareExchange(ref _compiling, 1, 0) != 0) { return; }
@@ -365,7 +397,8 @@ namespace IronRuby.Runtime.Jit {
                 if (!TrySpecialize()) {
                     GiveUp();
                 }
-            } catch (Exception) {
+            } catch (Exception e) {
+                if (JitRuntime.Verbose && _declineReason == null) { _declineReason = "an exception: " + e.GetType().Name + ": " + e.Message; }
                 GiveUp();
             } finally {
                 _selfSample = null;
@@ -430,6 +463,9 @@ namespace IronRuby.Runtime.Jit {
 
         // Under _sync: the generic body, for good.
         private void Settle() {
+            _resting = false;
+            _restTimer?.Dispose();
+            _restTimer = null;
             _state = Settled;
             _current = null;
             _direct = null;
@@ -572,6 +608,12 @@ namespace IronRuby.Runtime.Jit {
         // CoolDownMs and doubles at each retirement. A retry that fails again costs one more window
         // of deopts, about 0.2 ms, against a cool-down of at least 8 ms; after MaxRetirements the
         // method keeps its generic body for good.
+        //
+        // The cool-down costs nothing per call (StartResting): the fast slot holds the generic body
+        // itself, as a settled method's does, and a timer ends it with a probe (ProbeCalls generic
+        // calls, each timed), whose CoolDownCheck puts the entry back. A stand-in that counted every
+        // call and timed one in 8 for the whole cool-down cost a method that keeps deopting 10-16%
+        // over the generic body for the two seconds before it settled (perf/jitsettle).
         internal const int MaxDeopts = 16;
         private const int DeoptWindow = MaxDeopts * 64;
         private const int MaxRetirements = 8;
@@ -605,8 +647,16 @@ namespace IronRuby.Runtime.Jit {
         // never interpreted. A probe waits for it, for at most MaxProbeDelays windows.
         private volatile bool _genericCompiled;
         private int _probeDelays;
+        // _genericCost was timed before the generic body was compiled (GenericCompiled forgets it).
+        private bool _genericCostInterpreted;
+        // When GenericCompiled ran (Stopwatch ticks), and the probes taken before the compiled body warmed up (Probe).
+        private long _compiledAt;
+        private int _warmProbes;
+        private const int WarmMs = 100;
+        private const int WarmProbeIntervalMs = 10;
+        private const int MaxWarmProbes = 16;
 
-        private static MSA.Expression/*!*/ CountEntry(Specialization/*!*/ spec) {
+        internal static MSA.Expression/*!*/ CountEntry(Specialization/*!*/ spec) {
             var countdown = Ast.Field(Ast.Constant(spec), Specialization.CountdownField);
             return Ast.IfThen(Ast.GreaterThan(countdown, Ast.Constant(0)), Ast.PreDecrementAssign(countdown));
         }
@@ -646,8 +696,10 @@ namespace IronRuby.Runtime.Jit {
                 // Time the generic body: it has not been yet, or it may have got faster since - the
                 // runtime methods it calls start out in the CLR's quick first-tier code, which is
                 // replaced some 100 ms on.
-                if (_probes < MaxProbes && Stopwatch.GetTimestamp() >= _probeAfter && (_genericCompiled || ++_probeDelays > MaxProbeDelays)) {
-                    Probe(spec, entries, deopt);
+                if (_probes < MaxProbes && Stopwatch.GetTimestamp() >= _probeAfter && (_genericCompiled || ++_probeDelays > MaxProbeDelays) &&
+                    Probe(spec, entries, deopt)) {
+                    // the probe times calls through the entry: those a caller makes directly come there while it profiles
+                    CallersLeave(spec);
                 }
                 return;
             }
@@ -666,27 +718,60 @@ namespace IronRuby.Runtime.Jit {
                     }
                     settled = Respecialize(spec);
                 }
+                CallersLeave(spec);
                 if (settled) { NotifyOwner(); }
                 return;
             }
 
+            bool final;
             lock (_sync) {
                 if (_state != Specialized || spec != _current) { return; }
                 JitRuntime.DeoptRetired++;
-                bool final = ++_retirements > MaxRetirements;
+                final = ++_retirements > MaxRetirements;
                 if (JitRuntime.Verbose) {
                     Console.Error.WriteLine("[jit] retired {0}/{1} arity {2}: {3} deopts in {4} calls ({5}){6}",
                         _declaringModule.Name ?? "main", _ast.Name, _arity, spec.WindowDeopts, entries, Costs(deopt, generic),
                         final ? ", for good" : String.Format(", retry in {0} ms", CoolDownMs << (_retirements - 1)));
                 }
                 if (!final) {
-                    StartCooling(Stopwatch.GetTimestamp() + (Stopwatch.Frequency * CoolDownMs / 1000) * (1L << (_retirements - 1)),
-                        CoolCheckCalls, CoolSampleMask);
-                    return;
+                    if (RestEnabled) {
+                        StartResting(CoolDownMs << (_retirements - 1));
+                    } else {
+                        StartCooling(Stopwatch.GetTimestamp() + (Stopwatch.Frequency * CoolDownMs / 1000) * (1L << (_retirements - 1)),
+                            CoolCheckCalls, CoolSampleMask);
+                    }
+                    final = false;
+                } else {
+                    Settle();
                 }
-                Settle();
             }
-            NotifyOwner();
+            CallersLeave(spec);
+            if (final) { NotifyOwner(); }
+        }
+
+        /// <summary>
+        /// IR_JIT_RESUME_INTERP: a specialization whose body resumes its own deopts has left (retired, profiled again): the
+        /// callers that call that body directly are profiled again too, as the entry of each would be had the deopts reached
+        /// it (they do not: they resume where they happen). Otherwise a caller goes on calling a body its own stub has given
+        /// up on, and resuming in it on every call.
+        /// </summary>
+        private static void CallersLeave(Specialization/*!*/ spec) {
+            var callers = spec.Callers;
+            if (callers == null) { return; }
+            Specialization[] all;
+            lock (callers) {
+                all = callers.ToArray();
+                callers.Clear();
+            }
+            foreach (var caller in all) {
+                if (caller.Stub.IsCurrent(caller)) {
+                    if (JitRuntime.Verbose) {
+                        Console.Error.WriteLine("[jit] profiling {0}/{1} arity {2} again: a body it calls directly left",
+                            caller.Stub._declaringModule.Name ?? "main", caller.Stub._ast.Name, caller.Stub._arity);
+                    }
+                    caller.Stub.VersionChanged(caller);
+                }
+            }
         }
 
         /// <summary>
@@ -694,16 +779,59 @@ namespace IronRuby.Runtime.Jit {
         /// A probe costs what the typed body would have saved on those calls; there are at most
         /// MaxProbes, ProbeIntervalMs apart and then twice as far each time.
         /// </summary>
-        private void Probe(Specialization/*!*/ spec, int entries, long deopt) {
+        private bool Probe(Specialization/*!*/ spec, int entries, long deopt) {
             lock (_sync) {
-                if (_state != Specialized || spec != _current || _probes >= MaxProbes) { return; }
-                _probeAfter = Stopwatch.GetTimestamp() + (Stopwatch.Frequency * ProbeIntervalMs / 1000) * (1L << _probes);
-                _probes++;
+                if (_state != Specialized || spec != _current || _probes >= MaxProbes) { return false; }
+                // While the generic body is not compiled, or compiled WarmMs ago or less - its first calls run the CLR's
+                // quick first-tier code - a probe reads it high, which keeps an entry that deopts on every other call
+                // (1.75 us a generic call 2 ms after the compile, 0.12 at 100 ms; perf/jitprobe). Such a probe takes
+                // none of the MaxProbes, and the next may come WarmProbeIntervalMs on: the cost is the least any probe
+                // read, so it comes down to the warm one's soon. At most MaxWarmProbes of them.
+                long now = Stopwatch.GetTimestamp();
+                bool warm = _warmProbes < MaxWarmProbes &&
+                    (!_genericCompiled || now - Volatile.Read(ref _compiledAt) < Stopwatch.Frequency * WarmMs / 1000);
+                if (warm) {
+                    _warmProbes++;
+                    _probeAfter = now + Stopwatch.Frequency * WarmProbeIntervalMs / 1000;
+                } else {
+                    _probeAfter = now + (Stopwatch.Frequency * ProbeIntervalMs / 1000) * (1L << _probes);
+                    _probes++;
+                }
                 if (JitRuntime.Verbose) {
                     Console.Error.WriteLine("[jit] timing the generic body of {0}/{1} arity {2}: {3} deopts in {4} calls (deopt {5:F1} us){6}",
                         _declaringModule.Name ?? "main", _ast.Name, _arity, spec.WindowDeopts, entries, deopt * 1e6 / Stopwatch.Frequency,
                         _genericCompiled ? "" : ", not known to be compiled");
                 }
+                StartCooling(0, ProbeCalls, 0);
+                return true;
+            }
+        }
+
+        // A retired entry's cool-down (OnDeopt): the generic body itself in the fast slot, nothing
+        // counted or timed, until a timer starts the probe that ends it (EndRest). _restGeneration
+        // names the rest a timer was set for, so that one left over from an earlier rest - the state
+        // moved on, and back to Cooling - does nothing.
+        // IR_JIT_REST=0: the counted, sampled cool-down of before (StartCooling for the whole of it).
+        internal static readonly bool RestEnabled = Environment.GetEnvironmentVariable("IR_JIT_REST") != "0";
+        private bool _resting;
+        private int _restGeneration;
+        private Timer _restTimer;
+
+        // Under _sync.
+        private void StartResting(int ms) {
+            _direct = null;
+            _state = Cooling;
+            _resting = true;
+            int generation = ++_restGeneration;
+            Install(BestGeneric);
+            _restTimer?.Dispose();
+            _restTimer = new Timer(state => ((JitStub)state).EndRest(generation), this, ms, Timeout.Infinite);
+        }
+
+        private void EndRest(int generation) {
+            lock (_sync) {
+                if (_state != Cooling || !_resting || generation != _restGeneration) { return; }
+                // time the generic body on the next calls, then put the entry back (CoolDownCheck)
                 StartCooling(0, ProbeCalls, 0);
             }
         }
@@ -711,6 +839,9 @@ namespace IronRuby.Runtime.Jit {
         // Under _sync: the generic body until `until' and `calls' generic calls have passed, timing
         // the calls Cool picks with `mask'.
         private void StartCooling(long until, int calls, int mask) {
+            _resting = false;
+            _restTimer?.Dispose();
+            _restTimer = null;
             _direct = null;
             _coolUntil = until;
             _coolCalls = calls;
@@ -771,6 +902,7 @@ namespace IronRuby.Runtime.Jit {
         /// the entry back once its cool-down is over.
         /// </summary>
         protected void CoolDownCheck() {
+            bool settled = false;
             lock (_sync) {
                 if (_state != Cooling) { return; }
                 _coolCalls = CoolCheckCalls;
@@ -778,11 +910,25 @@ namespace IronRuby.Runtime.Jit {
 
                 if (_coolSampleCount > 0) {
                     long median = Median(_coolSamples, Math.Min(_coolSampleCount, MaxDeopts));
-                    if (_genericCost == 0 || median < _genericCost) { _genericCost = median; }
+                    if (_genericCost == 0 || median < _genericCost) { _genericCost = median; _genericCostInterpreted = !_genericCompiled; }
                 } else if (_coolRaisedCount > 0 && _genericCost == 0) {
                     _genericCost = Median(_coolRaised, Math.Min(_coolRaisedCount, MaxDeopts));
+                    _genericCostInterpreted = !_genericCompiled;
                 }
                 var spec = _current;
+                // A callee the body calls directly has been compiled again since (profiled again for a second class
+                // of an argument, say): the body bound the one that deopted, and would deopt again as it did. Compile
+                // it again instead, binding the callee's current body (RedBlackTree#get over find_node in CD).
+                if (HasReplacedCallee(spec)) {
+                    if (JitRuntime.Verbose) {
+                        Console.Error.WriteLine("[jit] profiling {0}/{1} arity {2} again: a callee it calls directly was compiled again",
+                            _declaringModule.Name ?? "main", _ast.Name, _arity);
+                    }
+                    // (Respecialize drops the entry it is given, which is the one being cooled)
+                    _state = Specialized;
+                    settled = Respecialize(spec);
+                    goto done;
+                }
                 spec.Countdown = 0;
                 spec.WindowDeopts = 0;
                 JitRuntime.DeoptRetried++;
@@ -794,6 +940,23 @@ namespace IronRuby.Runtime.Jit {
                 _direct = spec.Direct;
                 Install(spec.Entry);
             }
+            done:
+            if (settled) { NotifyOwner(); }
+        }
+
+        // Some specialization the body bound (JitCode.BoundCallees) is no longer its stub's current one.
+        private static bool HasReplacedCallee(Specialization/*!*/ spec) {
+            var bound = (spec.Code != null) ? spec.Code.BoundCallees : null;
+            if (bound == null) { return false; }
+            foreach (var callee in bound) {
+                if (!callee.Stub.IsCurrent(callee)) { return true; }
+            }
+            return false;
+        }
+
+        // A hint, read without the lock: the specialization is the one this stub runs now.
+        private bool IsCurrent(Specialization/*!*/ spec) {
+            return _state == Specialized && ReferenceEquals(System.Threading.Volatile.Read(ref _current), spec);
         }
 
         private bool TrySpecialize() {
@@ -805,6 +968,12 @@ namespace IronRuby.Runtime.Jit {
                 if (refinements == null) { return false; }
             }
             if (_perCountMandatory >= 0) { return TrySpecializePerCount(refinements); }
+
+            // a body for calls without a block (BlockParameterOnlyPassed) is not compiled for a method called with one
+            if (_calledWithBlock && _ast.Parameters.Block != null) {
+                _declineReason = "called with a block";
+                return false;
+            }
 
             var types = ProfiledTypes(_typedCount);
 
@@ -822,6 +991,11 @@ namespace IronRuby.Runtime.Jit {
             var hints = Hints();
             var code = Named(JitCompiler.TryCompile(_ast, _context, types, _keywords, refinements, -1, _declaringScope, hints,
                 Callees(refinements, version, constantVersion), epoch), epoch, version, constantVersion);
+            if (code != null && code.AssumesNoBlock && _calledWithBlock) {
+                // the entry would send each call that has a block to the generic body, past its guards
+                _declineReason = "called with a block";
+                return false;
+            }
             if (code == null) {
                 // A call the body could inline - or, with -X:JITCalls, bind - is of a method that has not been
                 // specialized yet: a caller called once per call of its callee turns hot first. Profile on, a
@@ -834,6 +1008,14 @@ namespace IronRuby.Runtime.Jit {
                 }
                 // (a bailout has printed its `rejected' line already)
                 _declineReason = JitCompiler.LastDecline ?? "the compiler bailed out (see the `rejected' line)";
+                return false;
+            }
+
+            // A **rest the typed body would bind as a copy, since it can deopt into the generic body, which binds from the call's
+            // hash again (JitKeywords.Rest): the copy costs more than the typed body saves - `def m(k: 0, **o) = ($g = k)' took
+            // 131 ns specialized against 104 in the generic body, which takes the call's hash over. That body stays.
+            if (_keywords != null && _keywords.HasRest && code.CanDeopt) {
+                _declineReason = "a **rest whose body can deopt (it would be a copy)";
                 return false;
             }
 
@@ -872,10 +1054,20 @@ namespace IronRuby.Runtime.Jit {
             spec.PinnedClass = needsClassGuard ? _receiverClass : null;
             spec.Typed = typed;
             if (code.Resume != null) { code.Resume.Specialization = spec; }
+            if (code.InterpInfo != null) { code.InterpInfo.Specialization = spec; }
+            if (code.BoundCallees != null) {
+                foreach (var bound in code.BoundCallees) {
+                    if (bound.Code != null && bound.Code.InterpResumes) { bound.AddCaller(spec); }
+                }
+            }
             spec.Entry = CompileEntry(BuildEntry(code, callee, version, needsClassGuard ? _receiverClass : null, spec));
+            // a body made part of its entry has its frame there (JitFrames)
+            bool embedded = EmbedsBody(code, callee);
+            if (embedded) { JitFrames.Register(spec.Entry, code); }
             if (_keywords != null && !needsClassGuard && _positional <= JitKeywordCall.MaxPositional &&
-                _keywords.Count <= JitKeywordCall.MaxKeywords) {
+                _keywords.Count <= JitKeywordCall.MaxKeywords && !_keywords.HasRest) {
                 spec.Direct = BuildDirectEntry(code, callee, version, spec).Compile();
+                if (embedded) { JitFrames.Register(spec.Direct, code); }
             }
 
             lock (_sync) {
@@ -954,8 +1146,9 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         internal JitCallee BindCallee(RubyClass/*!*/ receiverClass, int argc, int version, int constantVersion, out bool retry) {
             retry = false;
-            // the body takes exactly the arguments the call passes, in order
-            if (_keywords != null || _perCountMandatory >= 0 || argc != _arity) { return null; }
+            // the body takes exactly the arguments the call passes, in order - not a rest (IsTypedRest), whose slot _arity
+            // counts but which takes the Array of what is left, not an argument of the call
+            if (_keywords != null || _perCountMandatory >= 0 || _ast.Parameters.Unsplat != null || argc != _arity) { return null; }
             Specialization spec;
             int state;
             lock (_sync) {
@@ -982,7 +1175,8 @@ namespace IronRuby.Runtime.Jit {
             // Element writes are undone by the entry's undo log, or are the last thing the body does; a
             // construction runs an initialize, which may redefine what the caller has bound. A body with
             // fallbacks (-X:JITResume) takes the block and makes its frame, which its entry is for.
-            if (code.WritesElements || code.Construction || code.Resume != null) { return null; }
+            // (A body that resumes in the interpreter makes its stores in place and resumes its own deopts.)
+            if ((code.WritesElements && !code.InterpResumes) || code.Construction || code.Resume != null) { return null; }
             // The body's own inlined and direct calls were resolved from the class its entry pins.
             if (spec.PinnedClass != null && spec.PinnedClass != receiverClass) { return null; }
 
@@ -991,7 +1185,7 @@ namespace IronRuby.Runtime.Jit {
                 // (a body that does not call itself was made part of its entry, and not compiled on its own)
                 typed = spec.Typed ?? (spec.Typed = CompileTyped(code));
             }
-            return new JitCallee { Code = code, Target = Ast.Constant(typed, typed.GetType()) };
+            return new JitCallee { Code = code, Target = Ast.Constant(typed, typed.GetType()), Spec = spec };
         }
 
         /// <summary>
@@ -1002,8 +1196,42 @@ namespace IronRuby.Runtime.Jit {
             var emitter = JitMethodEmitter.For(_context);
             Delegate typed = (emitter != null) ? emitter.EmitTyped(code) : null;
             if (typed == null) { typed = code.Lambda.Compile(); }
+            JitFrames.Register(typed, code);
+            // the self-calls on lines past the first go through trampolines, so that a backtrace can tell them apart (JitFrames)
+            if (code.ExtraSelfCells != null) {
+                foreach (var cell in code.ExtraSelfCells) {
+                    if (cell.Value.Value == null) { cell.Value.Value = JitCompiler.LineTrampoline(typed, cell.Key); }
+                }
+            }
             code.SelfCell.Value = typed;
             return typed;
+        }
+
+        /// <summary>
+        /// Whether an entry that calls <paramref name="callee"/> for <paramref name="code"/> runs the body in its own frame: the
+        /// body's lambda, or the wrapping of a typed body that resumes (JitCode.EntryLambda), which the entry runs instead of
+        /// the typed delegate. That frame is the method's outermost activation in a backtrace (JitFrames).
+        /// </summary>
+        private static bool EmbedsBody(JitCode/*!*/ code, MSA.Expression/*!*/ callee) {
+            return callee is MSA.LambdaExpression || code.EntryLambda != null;
+        }
+
+        /// <summary>The name of a trampoline a typed body calls a helper through (JitCompiler.HelperCall); no backtrace shows it.</summary>
+        internal const string LineTrampolinePrefix = "jitline$";
+
+        /// <summary>
+        /// The trampoline a caller that calls the typed body of <paramref name="spec"/> (<paramref name="typed"/>) from several
+        /// lines calls on <paramref name="line"/>, past the first (JitCompiler.CalleeFor), shared by every such caller.
+        /// </summary>
+        internal Delegate/*!*/ LineTrampoline(Specialization/*!*/ spec, Delegate/*!*/ typed, int line) {
+            lock (spec) {
+                if (spec.LineTrampolines == null) { spec.LineTrampolines = new Dictionary<int, Delegate>(); }
+                Delegate trampoline;
+                if (!spec.LineTrampolines.TryGetValue(line, out trampoline)) {
+                    spec.LineTrampolines.Add(line, trampoline = JitCompiler.LineTrampoline(typed, line));
+                }
+                return trampoline;
+            }
         }
 
         private Delegate/*!*/ CompileEntry(MSA.LambdaExpression/*!*/ entry) {
@@ -1022,8 +1250,14 @@ namespace IronRuby.Runtime.Jit {
         }
 
         private JitCompiler.ReceiverHints/*!*/ Hints() {
+            // IR_JIT_RESUME_INTERP: the resume points of the generic body, for a body that may resume in it (JitCompiler.ResumeInterp.cs)
+            var interpTable = JitResumeInterp.Enabled ? JitResumeInterp.FindTable(_generic) : null;
+            if (JitResumeInterp.Verbose && JitResumeInterp.Enabled && interpTable == null) {
+                Console.Error.WriteLine("[resume] {0}: the generic body has no resume points", _ast.Name);
+            }
             return new JitCompiler.ReceiverHints { Parameters = (Type[])_argClrType.Clone(), Self = _selfClrType, SelfSample = _selfSample, ArgSamples = _argSample,
-                ArgClasses = ArgClasses(), Resume = ResumeInfo() };
+                ArgClasses = ArgClasses(), Resume = ResumeInfo(),
+                InterpTable = (interpTable != null && _keywords == null && _hasDefault == null && _perCountMandatory < 0) ? interpTable : null };
         }
 
         /// <summary>
@@ -1101,9 +1335,17 @@ namespace IronRuby.Runtime.Jit {
                 if ((_countsSeen & (1 << k)) == 0) { continue; }
                 var code = Named(JitCompiler.TryCompile(_ast, _context, ProfiledTypes(_perCountMandatory + k), null, refinements, k, _declaringScope, Hints(),
                     bind, epoch), epoch, version, constantVersion);
-                if (code == null) { continue; }
+                if (code == null) {
+                    // IR_JIT_VERBOSE=1: why, as TrySpecialize records it (the last count's, if none compiles)
+                    _declineReason = JitCompiler.LastDecline ?? "the compiler bailed out (see the `rejected' line)";
+                    continue;
+                }
                 if (code.EmittedSelfCall) {
-                    if (_receiverClass == null || _polymorphicReceiver || !SelfCallResolvesHere(_receiverClass, refinements)) { continue; }
+                    if (_receiverClass == null || _polymorphicReceiver || !SelfCallResolvesHere(_receiverClass, refinements)) {
+                        _declineReason = (_receiverClass == null || _polymorphicReceiver) ? "a class guard on a receiver of several classes"
+                            : "the self-call resolves elsewhere";
+                        continue;
+                    }
                     pinned = true;
                 }
                 if (code.DirectCalls) { pinned = true; }
@@ -1129,6 +1371,11 @@ namespace IronRuby.Runtime.Jit {
             spec.ConstantVersion = constantVersion;
             FoldedBy(spec, codes);
             spec.Entry = CompileEntry(BuildPerCountEntry(codes, callees, version, pinned ? _receiverClass : null, spec));
+            var inEntry = new JitCode[codes.Length];
+            for (int k = 0; k < codes.Length; k++) {
+                if (EmbedsBody(codes[k], callees[k])) { inEntry[k] = codes[k]; }
+            }
+            JitFrames.Register(spec.Entry, inEntry);
 
             lock (_sync) {
                 // as in TrySpecialize
@@ -1182,7 +1429,12 @@ namespace IronRuby.Runtime.Jit {
             var resolved = cls.ResolveMethod(_ast.Name, VisibilityContext.AllVisible, refinements);
             if (!resolved.Found) { return false; }
             var info = resolved.Info as RubyMethodInfo;
-            return info != null && ReferenceEquals(info.GetSyntaxTree(), _ast);
+            if (info == null) {
+                // a method made by define_method calling itself: the def its block was taken as (JitBlockMethod)
+                var lambda = resolved.Info as RubyLambdaMethodInfo;
+                return lambda != null && ReferenceEquals(lambda.JitAst, _ast);
+            }
+            return ReferenceEquals(info.GetSyntaxTree(), _ast);
         }
 
         // ---- entry lambda ------------------------------------------------------------------
@@ -1239,6 +1491,10 @@ namespace IronRuby.Runtime.Jit {
                     Ast.Call(JitRuntime.M("ClassOf"), Ast.Constant(_context), self),
                     Ast.Constant(pinnedClass, typeof(RubyClass))));
             }
+            // a body compiled for a call without a block (BlockParameterOnlyPassed, JitCompiler.EmitBlockGiven)
+            if (code.AssumesNoBlock) {
+                test = And(test, Ast.ReferenceEqual(blk, Ast.Constant(null, typeof(Proc))));
+            }
 
             MSA.ParameterExpression[] keywordValues = null;
             if (_keywords != null) {
@@ -1254,7 +1510,7 @@ namespace IronRuby.Runtime.Jit {
                     values[_positional + j] = keywordValues[j] = Ast.Variable(typeof(object), "kw" + j);
                 }
                 var info = Ast.Constant(_keywords, typeof(object));
-                if (keywordValues.Length <= 3) {
+                if (keywordValues.Length <= 3 && !_keywords.HasRest) {
                     // match and bind in one call, the values coming back through out parameters
                     var readArgs = new MSA.Expression[keywordValues.Length + 2];
                     readArgs[0] = info;
@@ -1263,7 +1519,8 @@ namespace IronRuby.Runtime.Jit {
                     test = And(test, Ast.Call(JitRuntime.M("KeywordsRead" + keywordValues.Length), readArgs));
                 } else {
                     test = And(test, Ast.Call(JitRuntime.M("KeywordsMatch"), info, kw));
-                    for (int j = 0; j < keywordValues.Length; j++) {
+                    // the **rest is bound once every guard has passed (below)
+                    for (int j = 0; j < keywordValues.Length - (_keywords.HasRest ? 1 : 0); j++) {
                         test = And(test, Ast.Block(
                             Ast.Assign(keywordValues[j], Ast.Call(JitRuntime.M("KeywordValue"), info, kw, Ast.Constant(j))),
                             Ast.Constant(true)));
@@ -1295,14 +1552,26 @@ namespace IronRuby.Runtime.Jit {
                 }
             }
 
-            MSA.Expression fast = Ast.Invoke(callee, typedArgs);
-            if (code.ReturnType == JT.Lng) {
+            // a body that resumes and is typed: the wrapping that boxes its value, a resumed one too (JitCode.EntryLambda)
+            MSA.Expression fast = Ast.Invoke((code.EntryLambda != null) ? code.EntryLambda : callee, typedArgs);
+            if (keywordValues != null && _keywords.HasRest) {
+                // The **rest, now that the typed body is going to run: the call's own hash taken over, as the generic body
+                // takes it, unless the body can deopt into the generic body, which binds the parameters from that hash again.
+                fast = Ast.Block(
+                    Ast.Assign(keywordValues[keywordValues.Length - 1], Ast.Call(JitRuntime.M("KeywordRest"),
+                        Ast.Constant(_keywords, typeof(object)), args[_positional], Ast.Constant(!code.CanDeopt))),
+                    fast
+                );
+            }
+            if (fast.Type == typeof(object)) {
+            } else if (code.ReturnType == JT.Lng) {
                 // The one place a specialized method's value becomes a Ruby object: it leaves
                 // through the representation funnel, so a result that fits in an Int32 is one.
                 fast = Ast.Call(JitRuntime.M("NarrowLong"), fast);
             } else if (fast.Type != typeof(object)) {
                 fast = JitRuntime.BoxResult(fast);
             }
+            if (code.EntryLambda == null) { fast = JitResumeInterp.CatchResumeResult(code, fast); }
 
             if (code.CanDeopt) {
                 // The generic body runs after the handler, not inside it: an exception it raises
@@ -1322,6 +1591,18 @@ namespace IronRuby.Runtime.Jit {
                         ))
                     )),
                     Ast.Condition(Ast.ReferenceEqual(result, deopted), GenericCall(self, blk, args), result, typeof(object))
+                );
+            }
+
+            // A method that never uses its block: the typed body ignores it, where the generic body's light frame converted a literal
+            // one and left it reusable. Marked so once the body has returned (JitRuntime.IgnoredBlock); a deopt that ran the generic
+            // body has converted it already, and one the stub declined (AssumesNoBlock) never gets here with a block.
+            if (!_ast.UsesBlock && _ast.Parameters.Block == null && !code.AssumesNoBlock) {
+                var value = Ast.Variable(typeof(object), "#value");
+                fast = Ast.Block(typeof(object), new[] { value },
+                    Ast.Assign(value, fast),
+                    Ast.Call(JitRuntime.M("IgnoredBlock"), blk),
+                    value
                 );
             }
 
@@ -1402,12 +1683,15 @@ namespace IronRuby.Runtime.Jit {
                 if (PassedBoxed(i)) { typedArgs[i + 1] = values[i]; }
             }
 
-            MSA.Expression fast = Ast.Invoke(callee, typedArgs);
-            if (code.ReturnType == JT.Lng) {
+            // a body that resumes and is typed: the wrapping that boxes its value, a resumed one too (JitCode.EntryLambda)
+            MSA.Expression fast = Ast.Invoke((code.EntryLambda != null) ? code.EntryLambda : callee, typedArgs);
+            if (fast.Type == typeof(object)) {
+            } else if (code.ReturnType == JT.Lng) {
                 fast = Ast.Call(JitRuntime.M("NarrowLong"), fast);
             } else if (fast.Type != typeof(object)) {
                 fast = JitRuntime.BoxResult(fast);
             }
+            if (code.EntryLambda == null) { fast = JitResumeInterp.CatchResumeResult(code, fast); }
             var noDirect = Ast.Field(null, typeof(JitKeywordCall).GetField("NoDirect"));
             if (code.CanDeopt) {
                 fast = Ast.Block(
@@ -1509,12 +1793,15 @@ namespace IronRuby.Runtime.Jit {
                 }
             }
 
-            MSA.Expression fast = Ast.Invoke(callee, typedArgs);
-            if (code.ReturnType == JT.Lng) {
+            // a body that resumes and is typed: the wrapping that boxes its value, a resumed one too (JitCode.EntryLambda)
+            MSA.Expression fast = Ast.Invoke((code.EntryLambda != null) ? code.EntryLambda : callee, typedArgs);
+            if (fast.Type == typeof(object)) {
+            } else if (code.ReturnType == JT.Lng) {
                 fast = Ast.Call(JitRuntime.M("NarrowLong"), fast);
             } else if (fast.Type != typeof(object)) {
                 fast = JitRuntime.BoxResult(fast);
             }
+            if (code.EntryLambda == null) { fast = JitResumeInterp.CatchResumeResult(code, fast); }
 
             if (code.CanDeopt) {
                 // as in BuildEntry: the generic body runs after the handler, not inside it, and the
@@ -1647,9 +1934,12 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         internal static string ParameterShape(MethodDeclaration/*!*/ ast) {
             var ps = ast.Parameters;
-            if (ps.Unsplat != null) { return "rest parameter"; }
-            if (ps.Block != null) { return "block parameter"; }
-            if (ast.UsesBlock) { return "uses its block"; }
+            if (ps.Unsplat != null && !IsTypedRest(ast)) { return "rest parameter"; }
+            if (ps.Block != null) {
+                if (!BlockParameterOnlyPassed(ast)) { return "block parameter"; }
+            } else if (ast.UsesBlock) {
+                return "uses its block";
+            }
             if (ps.Mandatory.Length + ps.Optional.Length > MaxArity) { return "more than " + MaxArity + " parameters"; }
             for (int i = 0; i < ps.Mandatory.Length; i++) {
                 if (!(ps.Mandatory[i] is LocalVariable)) { return "destructuring parameter"; }
@@ -1657,11 +1947,195 @@ namespace IronRuby.Runtime.Jit {
             return null;
         }
 
+        // IR_JIT_REST=0 turns IsTypedRest off
+        internal static readonly bool TypedRest = Environment.GetEnvironmentVariable("IR_JIT_REST") != "0";
+
+        /// <summary>
+        /// A rest parameter the typed body takes as one more parameter, the last: `def m(a, *r)'. The generic delegate has it there
+        /// already, the Array the call made for this method (RubyMethodInfo binds `*r' to a fresh Array, which the callee may
+        /// change), so the entry hands it over as it does a mandatory argument and the typed body has it as an object. After
+        /// leading mandatory parameters and optional ones whose defaults are literals the entry fills in (Screen: nil, true,
+        /// false, a Fixnum, a Float; a call that leaves one out passes RubyOps.DefaultArgument for it and an empty rest) - not
+        /// after one with any other default, whose per-count bodies (TrySpecializePerCount) count every parameter past the
+        /// mandatory ones as optional, nor with a post, keyword or block parameter, which the delegate orders and lowers
+        /// differently (PrismAstBridge.LowerGeneralParameters); and only a named one the body may read.
+        /// </summary>
+        internal static bool IsTypedRest(MethodDeclaration/*!*/ ast) {
+            var ps = ast.Parameters;
+            var rest = ps.Unsplat as LocalVariable;
+            if (!TypedRest || rest == null || ps.Block != null || ast.UsesBlock || ps.SuperSplat != null ||
+                ps.LeadingMandatoryCount != ps.Mandatory.Length || ps.Mandatory.Length + ps.Optional.Length + 1 > MaxArity) {
+                return false;
+            }
+            foreach (var optional in ps.Optional) {
+                var literal = optional.Right as Literal;
+                object v = (literal != null) ? literal.Value : null;
+                if (!(optional.Left is LocalVariable) || literal == null || !(v == null || v is bool || v is int || v is double)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // IR_JIT_BLOCK_PARAM=0 turns it off
+        private static readonly bool _blockParameters = Environment.GetEnvironmentVariable("IR_JIT_BLOCK_PARAM") != "0";
+
+        /// <summary>
+        /// A method with a block parameter that does nothing with it but pass it on, `def w(a, b, &amp;k) = @t.m(a, b, &amp;k)': the
+        /// parameter is never read otherwise nor assigned, the method does not yield or call super (which passes it on too), and
+        /// it has only mandatory parameters. Called without a block, k is nil and `&amp;k' passes no block, as `&amp;nil' does; the
+        /// typed body is made for that call (JitCode.AssumesNoBlock: the entry takes it only when the block is null, and a method
+        /// the profile saw called with one is declined), and compiles `&amp;k' as no block at all (JitScreen.PassesNoBlock).
+        /// A call with a block runs the generic body, which passes it on.
+        /// </summary>
+        internal static bool BlockParameterOnlyPassed(MethodDeclaration/*!*/ ast) {
+            var ps = ast.Parameters;
+            if (!_blockParameters || ps.Block == null || ps.Optional.Length > 0 || ps.Unsplat != null || ast.Body == null) { return false; }
+            var finder = new BlockPassFinder(ps.Block);
+            ast.Body.Walk(finder);
+            return !finder.Refused;
+        }
+
+        // IR_PASSED_BLOCK_PARAMS=0: the frame's test takes only what the JIT's does (mandatory parameters)
+        private static readonly bool _passedBlockAnyParameters = Environment.GetEnvironmentVariable("IR_PASSED_BLOCK_PARAMS") != "0";
+
+        /// <summary>
+        /// BlockParameterOnlyPassed for the frame (MethodDefinition's PassedBlock, RubyOps.EnterLightMethodPassingBlock): the
+        /// block parameter is only passed on, or not used at all, whatever else the parameter list has. The JIT's test takes only
+        /// mandatory parameters, which its typed bodies need; the frame's handling of the block does not depend on them, and with
+        /// optional, rest or keyword parameters (lowered onto optional and rest ones, and taken apart in the body) a literal block
+        /// given to `def sum(init = 0, &amp;block) = __array_sum__(init, &amp;block)' or `def m(x = nil, &amp;b)' was converted as
+        /// a frame that names it, which may keep it: never reusable, about 300 bytes a call. A default that yields or calls super
+        /// refuses it, as the body does (a default cannot name the block parameter, which is bound after it).
+        /// The frame also takes a block parameter tested for truth in the body itself - `return to_enum(:take_while) unless
+        /// block', `block ? to_a.sort(&amp;block) : to_a.sort' - which no method is called for and which keeps nothing: the
+        /// condition of an if, unless, elsif or `?:' (not `!b', a call of BasicObject#!, which may be redefined). Uses inside a
+        /// nested block are not seen here: such a block reads the parameter from the method's scope, so the method is never a
+        /// light frame (Docs/block-parameter-calls.md). IR_PASSED_BLOCK_TESTS=0 takes tests out.
+        /// With <paramref name="allowCalls"/> (no refinement where the method is defined), also a block parameter called:
+        /// `b.call(args)', `b.(args)', `b.yield(args)' with no block argument and arguments that do not read it, each call
+        /// guarded by RubyOps.CheckCalledBlock (MethodCall). IR_PASSED_BLOCK_CALLS=0 takes calls out.
+        /// </summary>
+        internal static bool BlockParameterOnlyPassedByFrame(MethodDeclaration/*!*/ ast) {
+            return BlockParameterOnlyPassedByFrame(ast, false);
+        }
+
+        internal static bool BlockParameterOnlyPassedByFrame(MethodDeclaration/*!*/ ast, bool allowCalls) {
+            var ps = ast.Parameters;
+            if (!_passedBlockAnyParameters) {
+                return BlockParameterOnlyPassed(ast);
+            }
+            if (ps.Block == null || ast.Body == null) { return false; }
+            var finder = new BlockPassFinder(ps.Block) { AllowTests = _passedBlockTests, AllowCalls = allowCalls && PassedBlockCallsEnabled };
+            foreach (var optional in ps.Optional) {
+                optional.Right.Walk(finder);
+            }
+            ast.Body.Walk(finder);
+            return !finder.Refused;
+        }
+
+        // IR_PASSED_BLOCK_CALLS=0: the frame's test takes no call of the block parameter (BlockParameterOnlyPassedByFrame)
+        internal static readonly bool PassedBlockCallsEnabled = Environment.GetEnvironmentVariable("IR_PASSED_BLOCK_CALLS") != "0";
+
+        // `b.call(args)', `b.(args)' (a call of #call) and `b.yield(args)' (BlockParameterOnlyPassedByFrame, MethodCall)
+        internal static bool IsBlockCallName(string/*!*/ name) => name == "call" || name == "yield";
+
+        // IR_PASSED_BLOCK_TESTS=0: the frame's test takes no truth test of the block parameter (BlockParameterOnlyPassedByFrame)
+        private static readonly bool _passedBlockTests = Environment.GetEnvironmentVariable("IR_PASSED_BLOCK_TESTS") != "0";
+
+        private sealed class BlockPassFinder : Walker {
+            private readonly string/*!*/ _name;
+            private readonly int _depth;
+            internal bool Refused;
+            // the parameter may be the condition of an if, unless, elsif or `?:' (BlockParameterOnlyPassedByFrame)
+            internal bool AllowTests;
+            // the parameter may be called: `b.call(args)', `b.yield(args)' (BlockParameterOnlyPassedByFrame)
+            internal bool AllowCalls;
+
+            internal BlockPassFinder(LocalVariable/*!*/ parameter) {
+                _name = parameter.Name;
+                _depth = parameter.DefinitionLexicalDepth;
+            }
+
+            private bool IsParameter(Expression node) {
+                var local = node as LocalVariable;
+                return local != null && local.Name == _name && local.DefinitionLexicalDepth == _depth;
+            }
+
+            public override bool Enter(BlockReference/*!*/ node) {
+                // `&k': the parameter passed on, and not otherwise read
+                return !IsParameter(node.Expression);
+            }
+
+            // the right side too, which Walker.Walk(ParallelAssignmentExpression) leaves out: `a, c = b, nil' reads the
+            // parameter, and `a' may then keep it
+            public override bool Enter(ParallelAssignmentExpression/*!*/ node) {
+                foreach (var value in node.Right) {
+                    value.Walk(this);
+                }
+                return true;
+            }
+
+            // a call of the parameter: its arguments are walked (one that reads the parameter refuses it), its receiver is not
+            public override bool Enter(MethodCall/*!*/ node) {
+                // Walker.Walk(MethodCall) leaves the block argument out, which is right for `&k' and for a literal block (a read
+                // there keeps the method's scope); `m(&($saved = k))' reads the parameter, and the global then keeps it
+                var passed = node.Block as BlockReference;
+                if (passed != null && !IsParameter(passed.Expression)) {
+                    passed.Expression.Walk(this);
+                }
+                if (!AllowCalls || node.Target == null || !IsParameter(node.Target) || !IsBlockCallName(node.MethodName) ||
+                    node.Block != null) {
+                    return true;
+                }
+                if (node.Arguments != null) {
+                    VisitList(node.Arguments.Expressions);
+                }
+                return false;
+            }
+
+            // a truth test of the parameter: the rest of the node is walked, its condition is not
+            public override bool Enter(IfExpression/*!*/ node) {
+                if (!AllowTests || !IsParameter(node.Condition)) { return true; }
+                VisitOptionalList(node.Body);
+                VisitOptionalList(node.ElseIfClauses);
+                return false;
+            }
+
+            public override bool Enter(ElseIfClause/*!*/ node) {
+                if (!AllowTests || node.Condition == null || !IsParameter(node.Condition)) { return true; }
+                VisitOptionalList(node.Statements);
+                return false;
+            }
+
+            public override bool Enter(UnlessExpression/*!*/ node) {
+                if (!AllowTests || !IsParameter(node.Condition)) { return true; }
+                VisitOptionalList(node.Statements);
+                if (node.ElseClause != null) { node.ElseClause.Walk(this); }
+                return false;
+            }
+
+            public override bool Enter(ConditionalExpression/*!*/ node) {
+                if (!AllowTests || !IsParameter(node.Condition)) { return true; }
+                node.TrueExpression.Walk(this);
+                node.FalseExpression.Walk(this);
+                return false;
+            }
+
+            // any other read, or an assignment
+            public override bool Enter(LocalVariable/*!*/ node) { if (IsParameter(node)) { Refused = true; } return true; }
+            public override bool Enter(YieldCall/*!*/ node) { Refused = true; return true; }
+            public override bool Enter(SuperCall/*!*/ node) { Refused = true; return true; }
+            // a method defined inside has variables of its own
+            public override bool Enter(MethodDefinition/*!*/ node) { return false; }
+        }
+
         // The static part of Wrap's decision; rejectedBy is set when the screen (not the parameter list) refused the body.
         // isLeafCallee: the census's answer in place of the declaring module's (CensusScreen).
+        // constantTruth: what a constant guarding a statement is now (JitScreen.CanEverCompile); null where it is not known.
         private static bool Screen(MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, RubyModule declaringModule, out JitKeywords keywords, out bool[] hasDefault,
             out object[] defaults, out bool perCount, out bool[] storedOnly, out int arity, out string rejectedBy,
-            Func<string, bool, bool> isLeafCallee = null) {
+            Func<string, bool, bool> isLeafCallee = null, Func<ConstantVariable, bool?> constantTruth = null) {
             keywords = null;
             hasDefault = null;
             defaults = null;
@@ -1672,7 +2146,7 @@ namespace IronRuby.Runtime.Jit {
 
             var ps = ast.Parameters;
             int mandatoryCount = ps.Mandatory.Length;
-            arity = mandatoryCount + ps.Optional.Length;
+            arity = mandatoryCount + ps.Optional.Length + ((ps.Unsplat != null) ? 1 : 0);
             if (ParameterShape(ast) != null) { return false; }
 
             // An optional parameter is taken when its default is a literal the typed body could
@@ -1710,6 +2184,8 @@ namespace IronRuby.Runtime.Jit {
                     defaults[mandatoryCount + i] = keywords.OptionalDefaults[i];
                 }
             }
+            // a rest is taken only with no keywords (JitStub.IsTypedRest): their lowering beside a rest is a splat the body reads
+            if (ps.Unsplat != null && (keywords != null || perCount)) { return false; }
             // A method whose keywords follow optional positionals is only taken as a keyword method:
             // the entry has to move a misplaced keyword hash first, which only that kind does.
             if (ps.KeywordsAfterOptionals && keywords == null) { return false; }
@@ -1723,17 +2199,19 @@ namespace IronRuby.Runtime.Jit {
                 (isLeafCallee != null) ? isLeafCallee : (declaringModule != null)
                     ? (name, onSelf) => IsLeafMethod(declaringModule, name, onSelf) ||
                         (onSelf && context.RubyOptions.JitCalls && IsCallableMethod(declaringModule, name, 0))
-                    : (Func<string, bool, bool>)((name, onSelf) => true), out rejectedBy, out otherUses)) {
+                    : (Func<string, bool, bool>)((name, onSelf) => true), out rejectedBy, out otherUses, constantTruth)) {
                 return false;
             }
 
-            // over the typed body's parameters: the positionals, then a keyword method's keyword locals
+            // over the typed body's parameters: the positionals, then a keyword method's keyword locals, or a rest (IsTypedRest)
             int positionalCount = mandatoryCount + ((keywords != null) ? keywords.OptionalPositionals : 0);
-            int typedCount = positionalCount + ((keywords != null) ? keywords.Count : ps.Optional.Length);
+            var rest = (keywords == null) ? ps.Unsplat as LocalVariable : null;
+            int typedCount = positionalCount + ((keywords != null) ? keywords.Count : ps.Optional.Length) + ((rest != null) ? 1 : 0);
             for (int i = 0; i < typedCount; i++) {
                 string name = (i < mandatoryCount) ? ((LocalVariable)ps.Mandatory[i]).Name
                     : (i < positionalCount) ? ((LocalVariable)ps.Optional[i - mandatoryCount].Left).Name
                     : (keywords != null) ? keywords.LocalNames[i - positionalCount]
+                    : (rest != null && i == typedCount - 1) ? rest.Name
                     : ((LocalVariable)ps.Optional[i - mandatoryCount].Left).Name;
                 if (!otherUses.Contains(name)) {
                     if (storedOnly == null) { storedOnly = new bool[typedCount]; }
@@ -1838,22 +2316,65 @@ namespace IronRuby.Runtime.Jit {
 
         /// <summary>A class that is a constant of Object defines a Ruby method of this name that may be inlined.</summary>
         internal static bool IsLeafMethodOfSomeClass(RubyContext/*!*/ context, string/*!*/ name) {
+            // Only the classes that are constants of Object: with every class (ClassesDefining's walk) the hint is more often
+            // yes for a receiver that is an Array or a Hash (some nested class has a leaf `push'), and such a caller is
+            // wrapped to be declined (app-shapes: CSV::Parser::Scanner#keep_start), with nothing more specialized.
+            // The method tables are read under the class hierarchy lock (another thread may be defining a method), the
+            // leaf test of what they hold outside it, as before ClassesDefining (round 6's gate: the Debug build's
+            // RequiresClassHierarchyLock aborted the TLS tests here).
             var candidates = new List<RubyMethodInfo>();
             using (context.ClassHierarchyLocker()) {
-                context.ObjectClass.EnumerateConstants((module, constantName, value) => {
-                    var cls = value as RubyClass;
+                foreach (var cls in ClassesDefining(context, name, false)) {
                     RubyMemberInfo method;
-                    if (cls != null && cls.Context == context && !cls.IsSingletonClass && cls.TryGetDefinedMethod(name, out method)) {
-                        var info = method as RubyMethodInfo;
-                        if (info != null) { candidates.Add(info); }
-                    }
-                    return false;
-                });
+                    if (cls.TryGetDefinedMethod(name, out method) && method is RubyMethodInfo info) { candidates.Add(info); }
+                }
             }
             foreach (var info in candidates) {
                 if (IsLeafMethod(info, true)) { return true; }
             }
             return false;
+        }
+
+        /// <summary>
+        /// The classes that define a Ruby method of the name themselves (not singleton classes): with IR_JIT_NESTED
+        /// (on unless =0) and <paramref name="nested"/> every subclass of Object, found down the subclass lists (RubyModule.DependentClasses, which
+        /// a class joins in its superclass's), so a class nested in a module (`Foo::Entry`) is one; without it the
+        /// classes that are constants of Object, as it was. Under the class hierarchy lock.
+        /// </summary>
+        internal static List<RubyClass>/*!*/ ClassesDefining(RubyContext/*!*/ context, string/*!*/ name, bool nested = true, bool anyMember = false) {
+            var result = new List<RubyClass>();
+            using (context.ClassHierarchyLocker()) {
+                if (!nested || !JitRuntime.NestedClasses) {
+                    context.ObjectClass.EnumerateConstants((module, constantName, value) => {
+                        var cls = value as RubyClass;
+                        if (cls != null && !result.Contains(cls) && Defines(context, cls, name, anyMember)) { result.Add(cls); }
+                        return false;
+                    });
+                    return result;
+                }
+                var seen = new HashSet<RubyClass>();
+                var work = new Stack<RubyClass>();
+                work.Push(context.ObjectClass);
+                while (work.Count > 0) {
+                    var cls = work.Pop();
+                    if (!seen.Add(cls)) { continue; }
+                    if (Defines(context, cls, name, anyMember)) { result.Add(cls); }
+                    var subs = cls.DependentClassesOrNull;
+                    if (subs == null) { continue; }
+                    foreach (var sub in subs) {
+                        // a class's list holds its subclasses (and, through them, nothing else: a mixin's holds its includers)
+                        if (sub != null && !sub.IsSingletonClass && ReferenceEquals(sub.SuperClass, cls)) { work.Push(sub); }
+                    }
+                }
+            }
+            return result;
+        }
+
+        // anyMember: an attr_reader or attr_writer counts too, not only a Ruby method
+        private static bool Defines(RubyContext/*!*/ context, RubyClass/*!*/ cls, string/*!*/ name, bool anyMember) {
+            RubyMemberInfo method;
+            return cls.Context == context && !cls.IsSingletonClass && cls.TryGetDefinedMethod(name, out method) &&
+                (anyMember ? !method.IsUndefined && !method.IsHidden : method is RubyMethodInfo);
         }
 
         /// <summary>
@@ -1872,6 +2393,7 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         private JitCode Named(JitCode code, long epoch, int version, int constantVersion) {
             if (code != null) {
+                code.LoopGuard.Folded = code.FoldedConstants;
                 code.LoopGuard.Set(epoch, version, code.UsesConstants ? _context : null, constantVersion);
             }
             if (code != null && _frameName != null) {
@@ -1898,7 +2420,18 @@ namespace IronRuby.Runtime.Jit {
             bool perCount;
             int arity;
             string rejectedBy;
-            if (!Screen(ast, context, declaringModule, out keywords, out hasDefault, out defaults, out perCount, out storedOnly, out arity, out rejectedBy)) {
+            // A constant guarding a statement is looked up where the compiler will fold it (JitCompiler.TryEmitConstantGuarded):
+            // a guard that leaves the statement dead now does not keep the method out. One that cannot be folded is
+            // walked as any condition; without the scope none can be.
+            Func<ConstantVariable, bool?> constantTruth = guard => {
+                object value;
+                RubyModule owner;
+                if (declaringScope == null || JitFoldedConstant.Resolve(context, declaringScope, guard, out value, out owner) != null ||
+                    !RactorIsolation.IsTriviallyShareable(value)) { return null; }
+                return RubyOps.IsTrue(value);
+            };
+            if (!Screen(ast, context, declaringModule, out keywords, out hasDefault, out defaults, out perCount, out storedOnly, out arity, out rejectedBy,
+                null, constantTruth)) {
                 if (rejectedBy != null) {
                     JitRuntime.RecordScreenRejection(rejectedBy);
                     if (JitRuntime.Verbose) {
@@ -1975,6 +2508,7 @@ namespace IronRuby.Runtime.Jit {
         private object Call(object self, Proc block) {
             var f = _fast;
             if (f != null) { return f(self, block); }
+            if (block != null) { _calledWithBlock = true; }
             Profile(self, Args0);
             f = _fast;
             return (f != null) ? f(self, block) : _gen(self, block);
@@ -2015,6 +2549,7 @@ namespace IronRuby.Runtime.Jit {
         private object Call(object self, Proc block, object a0) {
             var f = _fast;
             if (f != null) { return f(self, block, a0); }
+            if (block != null) { _calledWithBlock = true; }
             Profile(self, new[] { a0 });
             f = _fast;
             return (f != null) ? f(self, block, a0) : _gen(self, block, a0);
@@ -2055,6 +2590,7 @@ namespace IronRuby.Runtime.Jit {
         private object Call(object self, Proc block, object a0, object a1) {
             var f = _fast;
             if (f != null) { return f(self, block, a0, a1); }
+            if (block != null) { _calledWithBlock = true; }
             Profile(self, new[] { a0, a1 });
             f = _fast;
             return (f != null) ? f(self, block, a0, a1) : _gen(self, block, a0, a1);
@@ -2095,6 +2631,7 @@ namespace IronRuby.Runtime.Jit {
         private object Call(object self, Proc block, object a0, object a1, object a2) {
             var f = _fast;
             if (f != null) { return f(self, block, a0, a1, a2); }
+            if (block != null) { _calledWithBlock = true; }
             Profile(self, new[] { a0, a1, a2 });
             f = _fast;
             return (f != null) ? f(self, block, a0, a1, a2) : _gen(self, block, a0, a1, a2);
@@ -2135,6 +2672,7 @@ namespace IronRuby.Runtime.Jit {
         private object Call(object self, Proc block, object a0, object a1, object a2, object a3) {
             var f = _fast;
             if (f != null) { return f(self, block, a0, a1, a2, a3); }
+            if (block != null) { _calledWithBlock = true; }
             Profile(self, new[] { a0, a1, a2, a3 });
             f = _fast;
             return (f != null) ? f(self, block, a0, a1, a2, a3) : _gen(self, block, a0, a1, a2, a3);
@@ -2175,6 +2713,7 @@ namespace IronRuby.Runtime.Jit {
         private object Call(object self, Proc block, object a0, object a1, object a2, object a3, object a4) {
             var f = _fast;
             if (f != null) { return f(self, block, a0, a1, a2, a3, a4); }
+            if (block != null) { _calledWithBlock = true; }
             Profile(self, new[] { a0, a1, a2, a3, a4 });
             f = _fast;
             return (f != null) ? f(self, block, a0, a1, a2, a3, a4) : _gen(self, block, a0, a1, a2, a3, a4);
@@ -2215,6 +2754,7 @@ namespace IronRuby.Runtime.Jit {
         private object Call(object self, Proc block, object a0, object a1, object a2, object a3, object a4, object a5) {
             var f = _fast;
             if (f != null) { return f(self, block, a0, a1, a2, a3, a4, a5); }
+            if (block != null) { _calledWithBlock = true; }
             Profile(self, new[] { a0, a1, a2, a3, a4, a5 });
             f = _fast;
             return (f != null) ? f(self, block, a0, a1, a2, a3, a4, a5) : _gen(self, block, a0, a1, a2, a3, a4, a5);

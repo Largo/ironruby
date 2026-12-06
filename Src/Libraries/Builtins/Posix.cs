@@ -264,6 +264,12 @@ namespace IronRuby.Builtins {
         [DllImport("libc", EntryPoint = "readlink", SetLastError = true)]
         private static extern IntPtr sys_readlink(byte[] path, byte[] buf, IntPtr bufsiz);
 
+        [DllImport("libc", EntryPoint = "realpath", SetLastError = true)]
+        private static extern IntPtr sys_realpath(byte[] path, IntPtr resolved);
+
+        [DllImport("libc", EntryPoint = "free")]
+        private static extern void sys_free(IntPtr ptr);
+
         [DllImport("libc", EntryPoint = "mkfifo", SetLastError = true)]
         private static extern int sys_mkfifo(byte[] path, int mode);
 
@@ -571,6 +577,32 @@ namespace IronRuby.Builtins {
             }
             int errno;
             return Run(() => sys_access(ToPath(path), mode), out errno) == 0;
+        }
+
+        /// <summary>realpath(3), with the result allocated by it; null and the errno where it fails.</summary>
+        internal static string RealPath(string path, out int errno) {
+            errno = 0;
+            if (!IsAvailable || path.IndexOf('\0') >= 0) {
+                errno = EINVAL;
+                return null;
+            }
+            IntPtr resolved;
+            try {
+                Marshal.SetLastSystemError(0);
+                resolved = sys_realpath(ToPath(path), IntPtr.Zero);
+            } catch (EntryPointNotFoundException) {
+                errno = EINVAL;
+                return null;
+            }
+            if (resolved == IntPtr.Zero) {
+                errno = Marshal.GetLastWin32Error();
+                return null;
+            }
+            try {
+                return Marshal.PtrToStringUTF8(resolved);
+            } finally {
+                sys_free(resolved);
+            }
         }
 
         internal static string ReadLink(string path, out int errno) {

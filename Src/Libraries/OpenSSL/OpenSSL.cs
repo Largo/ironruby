@@ -176,7 +176,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                     return digest._name;
                 }
 
-                throw RubyExceptions.CreateTypeConversionError(context.GetClassDisplayName(algorithm), "String");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeConversionError(context.GetClassDisplayName(algorithm), "String"));
             }
 
             [RubyConstructor]
@@ -369,7 +369,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
 
                 // MRI allocates the result string before anything else is checked
                 if (length < 0) {
-                    throw RubyExceptions.CreateArgumentError("negative string size (or size too big)");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative string size (or size too big)"));
                 }
 
                 string canonical = Digest.CanonicalizeName(hash.ConvertToString());
@@ -402,7 +402,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
 
                 // MRI allocates the result string before anything else is checked
                 if (length < 0) {
-                    throw RubyExceptions.CreateArgumentError("negative string size (or size too big)");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative string size (or size too big)"));
                 }
                 if (length == 0) {
                     return MutableString.CreateBinary(new byte[0]);
@@ -436,7 +436,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
             byte[] x = a.ConvertToBytes();
             byte[] y = b.ConvertToBytes();
             if (x.Length != y.Length) {
-                throw RubyExceptions.CreateArgumentError("inputs must be of equal length");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("inputs must be of equal length"));
             }
             return Crypto.CryptographicOperations.FixedTimeEquals(x, y);
         }
@@ -458,7 +458,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
             [RubyMethod("random_bytes", RubyMethodAttributes.PublicSingleton)]
             public static MutableString/*!*/ RandomBytes(RubyModule/*!*/ self, [DefaultProtocol]int length) {
                 if (length < 0) {
-                    throw RubyExceptions.CreateArgumentError("negative string size");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative string size"));
                 }
 
                 if (length == 0) {
@@ -616,7 +616,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
             public static Transport/*!*/ Create(RubyClass/*!*/ self, [NotNull]object/*!*/ io) {
                 var socket = io as RubyBasicSocket;
                 if (socket == null) {
-                    throw RubyExceptions.CreateTypeError("SSLSocket needs a socket to run on");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("SSLSocket needs a socket to run on"));
                 }
                 var result = new Transport();
                 result._context = self.Context;
@@ -642,7 +642,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                 foreach (object item in certificates) {
                     var certificate = item as X509Certificate2;
                     if (certificate == null) {
-                        throw RubyExceptions.CreateTypeError("trust anchors must be X509Certificate2s");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("trust anchors must be X509Certificate2s"));
                     }
                     intermediates.Add(certificate);
                     if (certificate.SubjectName.RawData.AsSpan().SequenceEqual(certificate.IssuerName.RawData)) {
@@ -723,7 +723,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                         // parked for #connect to throw, by which time the callback's frames are gone: no
                         // Ruby frame between here and the callback saw it go by (they no longer rethrow)
                         RubyExceptionData.GetInstance(error).CaptureExceptionTrace(_context);
-                        _callbackError = error;
+                        _callbackError = RubyExceptionData.MarkKept(error);
                         return false;
                     }
                 } finally {
@@ -989,7 +989,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
                 get {
                     CheckUsable();
                     if (_closed) {
-                        throw RubyExceptions.CreateIOError("closed stream");
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateIOError("closed stream"));
                     }
                     if (_ssl == null || _pendingConnect != null) {
                         throw new SSLError("SSL session is not started yet");

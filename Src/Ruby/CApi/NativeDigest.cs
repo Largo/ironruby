@@ -64,7 +64,7 @@ namespace IronRuby.Runtime.CApi {
                 return null;
             }
             if (meta->ApiVersion != ApiVersion) {
-                throw RubyExceptions.CreateRuntimeError("Incompatible digest API version");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("Incompatible digest API version"));
             }
             var result = new NativeDigest(meta);
             result.Reset();
@@ -88,7 +88,7 @@ namespace IronRuby.Runtime.CApi {
 
         public void Reset() {
             if (Call(OpInit, null, 0) != 1) {
-                throw RubyExceptions.CreateRuntimeError("Digest initialization failed.");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("Digest initialization failed."));
             }
         }
 
@@ -110,7 +110,7 @@ namespace IronRuby.Runtime.CApi {
 
         public void CopyFrom(NativeDigest/*!*/ other) {
             if (other._meta != _meta) {
-                throw RubyExceptions.CreateTypeError("different algorithms");
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("different algorithms"));
             }
             Buffer.MemoryCopy(other._context, _context, _meta->ContextSize, _meta->ContextSize);
             GC.KeepAlive(other);

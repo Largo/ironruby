@@ -203,6 +203,51 @@ p bad.size
         }
 
         /// <summary>
+        /// NameError and NoMethodError messages the runtime makes are US-ASCII while they are ASCII, as MRI's
+        /// name_err_mesg_to_str makes them; one naming something that is not ASCII is UTF-8, and one given to
+        /// raise keeps its own encoding.
+        /// </summary>
+        public void NameError_MessageEncoding1() {
+            TestOutput(@"
+def m = yield rescue $!.message.encoding
+p m { nil.foo }, m { Object.new.foo }, m { undefined_local }, m { Undefined_Const }, m { Object.new.method(:nope) }
+p m { raise NameError, ""x"" }, m { Object.new.é }, NameError.new.message.encoding, NoMethodError.new.message.encoding
+", @"
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+");
+        }
+
+        /// <summary>
+        /// Exception#detailed_message is US-ASCII and #full_message BINARY while they are ASCII, whatever the
+        /// message's encoding, as MRI's; a message that is not ASCII makes them UTF-8.
+        /// </summary>
+        public void Exception_DetailedMessageEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+e = (nil.foo rescue $!)
+p e.detailed_message.encoding, e.full_message(highlight: false).encoding
+p RuntimeError.new(""x"").detailed_message.encoding, RuntimeError.new(""é"").detailed_message.encoding, RuntimeError.new("""").detailed_message.encoding
+p RuntimeError.new(""x"".b).full_message(highlight: false).encoding, RuntimeError.new(""é"").full_message(highlight: false).encoding
+", @"
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+");
+        }
+
+        /// <summary>
         /// NameError#local_variables: those of the scope an undefined local variable or method was named
         /// in, or NameError.new was called in, which did_you_mean suggests. A struct's missing member
         /// carries its name and the struct, for did_you_mean to suggest the members.
@@ -339,6 +384,345 @@ end
 [[11, ""block (2 levels) in <top (required)>""], [11, ""Object#internal_foo1""], [11, ""block in <top (required)>""]]
 [[12, ""block (2 levels) in <top (required)>""], [12, ""Object#internal_bar1""], [12, ""block in <top (required)>""]]
 [[13, ""Object#arity_kw1""], [14, ""block in <top (required)>""]]
+");
+        }
+
+        /// <summary>
+        /// A call on a later line of a statement that spans lines reports its own line, as MRI's does - the line of its
+        /// name (a chained .m on the next line) - to caller, eval's file name, binding and a backtrace, and the call it is an
+        /// argument of goes back to its own; :line events are the statements' only.
+        /// </summary>
+        public void Backtrace_CallLine1() {
+            TestOutput(@"
+require 'ruby4'; def l = caller_locations(1, 1)[0].lineno
+def f(*a) = [l, *a]
+p [1,
+   l].last
+p f(1,
+    l)
+p f(
+  l,
+  2)
+p [3]
+  .map { l }
+  .first
+x = f(l,
+      f(l))
+p x
+p((l if
+   true))
+p [l, l,
+   l]
+y = [1, 2].map do |v|
+  v + l
+end
+p y
+p(f 1,
+  2)
+p [0].sum(
+  l)
+def k(&) = yield
+p k {
+  l
+}
+p k { l
+}
+r = [0]
+  .map { |_|
+    l
+  }
+p r
+def g(*) = caller_locations(1, 1)[0].lineno
+p g(1,
+    2)
+p g(1,
+    l)
+p g(
+  1)
+p [1]
+  .map { 2 }
+  .then { |*| g }
+a = [1]
+p a.push(l,
+         l).then { g }
+p g(g(
+  1), g)
+p(g(1) +
+  g(2))
+p(
+  g)
+z = g(l,
+  2); p z
+p eval(""__LINE__"",
+       nil)
+def h = binding
+b = [1,
+     h].last
+p b.source_location[1]
+class Object; def ln(*) = caller_locations(1, 1)[0].lineno; end
+p [1]
+  .ln
+p [1].
+  ln
+p [1]
+  .then { 1 }
+  .ln
+p 1 +
+  2.ln
+x = [1]
+x
+  .ln
+p x.ln(
+  1)
+p(x
+  .ln(2)
+  .ln)
+p x.
+  ln.ln
+p x&.
+  ln
+p [x.ln,
+   x
+   .ln]
+def m
+  x = [1,
+       l].last
+  y = [l,
+       l,
+       l]
+  x + y.size
+end
+lines = []
+tp = TracePoint.new(:line) { |t| lines << t.lineno if t.path == __FILE__ }
+tp.enable { m }
+p lines
+def boom = raise(""x"")
+def n
+  [1,
+   boom].last
+end
+begin; n; rescue => e; p e.backtrace_locations.first(2).map(&:lineno); end
+def q(a,
+      b = l)
+  b
+end
+p q(1)
+", @"
+5
+[3, 1, 7]
+[3, 9, 2]
+12
+[3, 14, [3, 15]]
+17
+[19, 19, 20]
+[23, 24]
+[3, 1, 2]
+28
+31
+33
+[37]
+41
+43
+45
+49
+52
+53
+111
+58
+59
+1
+63
+69
+71
+74
+77
+80
+84
+86
+88
+[89, 91]
+[102, 93, 95, 98]
+[104, 107]
+111
+");
+        }
+
+        /// <summary>
+        /// A class or module body is a frame of its own when it is compiled too, as IronRuby.Tests compile
+        /// everything: the expression compiler compiles its call into the code around it, and the backtrace
+        /// reports its frame record there. It used to be left out, its lines going to the frame outside it.
+        /// </summary>
+        public void Backtrace_CompiledModuleBody1() {
+            TestOutput(@"
+def show(t) = p(t.map { |l| l[/:(\d+:in .*)/, 1] })
+def m1 = caller(0)
+module M
+  class A
+    show caller(0)
+    show m1
+    class << self
+      show caller(0)
+    end
+    begin
+      raise ""x""
+    rescue => e
+      show e.backtrace
+    end
+    [1].each { show caller(0) }
+  end
+end
+", @"
+[""6:in '<class:A>'"", ""5:in '<module:M>'"", ""4:in '<main>'""]
+[""3:in 'Object#m1'"", ""7:in '<class:A>'"", ""5:in '<module:M>'"", ""4:in '<main>'""]
+[""9:in 'singleton class'"", ""8:in '<class:A>'"", ""5:in '<module:M>'"", ""4:in '<main>'""]
+[""12:in '<class:A>'"", ""5:in '<module:M>'"", ""4:in '<main>'""]
+[""16:in 'block in <class:A>'"", ""16:in 'Array#each'"", ""16:in '<class:A>'"", ""5:in '<module:M>'"", ""4:in '<main>'""]
+");
+        }
+
+        /// <summary>
+        /// Thread::Backtrace::Location's strings are in MRI's encodings: #label BINARY when it is made of parts
+        /// ("Object#m", "block in &lt;main&gt;") and US-ASCII when it is a name ("&lt;main&gt;"), #base_label US-ASCII, #to_s in the
+        /// path's encoding.
+        /// </summary>
+        public void Backtrace_LocationEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+def m = caller_locations(0)
+class K; def self.c = caller_locations(0)[0]; end
+l = m
+b = [1].map { caller_locations(0)[0] }.first
+p l[0].label.encoding, l[1].label.encoding, l[0].base_label.encoding, K.c.label.encoding, b.label.encoding, b.base_label.encoding
+p l[0].to_s.encoding == l[0].path.encoding, l[1].to_s.encoding == l[1].path.encoding
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+true
+true
+");
+        }
+
+        /// <summary>
+        /// A frame of a method named in UTF-8 is a UTF-8 string under a US-ASCII path encoding (LANG=C), as MRI
+        /// joins its path and label: not the bytes of the whole frame in a BINARY string.
+        /// </summary>
+        public void Backtrace_NonAsciiLabelFrame1() {
+            TestOutput(@"
+def é = caller(0)[0]
+Encoding.default_external = Encoding::US_ASCII
+f = é
+Encoding.default_external = Encoding::UTF_8
+p f.encoding, f.valid_encoding?, f.end_with?(""'Object#é'"")
+", @"
+#<Encoding:UTF-8>
+true
+true
+");
+        }
+
+        /// <summary>
+        /// An eval's __FILE__ and the paths of its frames are in the encoding of the string its file name was
+        /// given in, as MRI keeps that string, and BINARY for the (eval at file:line) of an eval not told one.
+        /// </summary>
+        public void Eval_FileNameEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+p eval(""__FILE__"").encoding, eval(""caller(0)[0]"").encoding, eval(""caller_locations(0)[0].path"").encoding
+p eval(""__FILE__"", nil, ""x.rb"".b).encoding, eval(""caller(0)[0]"", nil, ""y.rb"".b).encoding
+p eval(""__FILE__"", nil, ""z.rb"").encoding, eval(""caller(0)[0]"", nil, ""w.rb"".encode(""US-ASCII"")).encoding
+", @"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+");
+        }
+
+        /// <summary>
+        /// The conversion of an interpolated local variable on a later line of a string (a heredoc's) reports that line, as
+        /// MRI's does: the variable's node carries its declaration's span, so the part's line comes from StringConstructor.PartLines.
+        /// </summary>
+        public void Backtrace_InterpolatedLocalLine1() {
+            TestOutput(@"
+require 'ruby4'; class Bad; def to_s = raise(""no""); end
+def bt = yield rescue $!.backtrace_locations[1].lineno
+def m(x)
+  y = 1
+  s = <<~E
+    a #{y}
+    b #{x}
+  E
+  s
+end
+p bt { m(Bad.new) }
+def m2(x) = ""a
+#{x}""
+p bt { m2(Bad.new) }
+def m3(x)
+  ""#{x}""
+end
+p bt { m3(Bad.new) }
+def m4(x)
+  v = :""s
+#{x}""
+  v
+end
+p bt { m4(Bad.new) }
+def m5(x)
+  [1,
+   ""#{x}""]
+end
+p bt { m5(Bad.new) }
+r = nil
+3000.times { r = m(1) }
+p r, bt { m(Bad.new) }
+", @"
+8
+14
+17
+22
+28
+""a 1\nb 1\n""
+8
+");
+        }
+
+        /// <summary>
+        /// Kernel#send and BasicObject#__send__ leave no frame of their own in a backtrace, with a String name too (as with a
+        /// Symbol, whose call the binder makes in place); Kernel#public_send keeps its frame. LEDGER gap 27.
+        /// </summary>
+        public void Backtrace_SendHidden1() {
+            TestOutput(@"
+require 'ruby4'
+def bt = yield rescue $!.backtrace.first(3).map { _1.sub(/^.*?:\d+:in /, """") }
+p bt { [1].send(""sum"") { raise } }
+p bt { [1].send(:sum) { raise } }
+p bt { [1].public_send(""sum"") { raise } }
+p bt { [1].__send__(""sum"") { raise } }
+p bt { 1.send(""foo"") }
+p bt { [1].send(""each"") { raise } }
+p bt { 1.send }, bt { 1.__send__ }, bt { 1.public_send }, bt { 1.send(:x) }, bt { 1.send(1) }, bt { 1.__send__(""foo"", 1) }, bt { [1].public_send(""sum"") { raise } }
+", @"
+[""'block (2 levels) in <main>'"", ""'Array#sum'"", ""'block in <main>'""]
+[""'block (2 levels) in <main>'"", ""'Array#sum'"", ""'block in <main>'""]
+[""'block (2 levels) in <main>'"", ""'Array#sum'"", ""'Kernel#public_send'""]
+[""'block (2 levels) in <main>'"", ""'Array#sum'"", ""'block in <main>'""]
+[""'block in <main>'"", ""'Object#bt'"", ""'<main>'""]
+[""'block (2 levels) in <main>'"", ""'Array#each'"", ""'block in <main>'""]
+[""'block in <main>'"", ""'Object#bt'"", ""'<main>'""]
+[""'block in <main>'"", ""'Object#bt'"", ""'<main>'""]
+[""'Kernel#public_send'"", ""'block in <main>'"", ""'Object#bt'""]
+[""'block in <main>'"", ""'Object#bt'"", ""'<main>'""]
+[""'block in <main>'"", ""'Object#bt'"", ""'<main>'""]
+[""'block in <main>'"", ""'Object#bt'"", ""'<main>'""]
+[""'block (2 levels) in <main>'"", ""'Array#sum'"", ""'Kernel#public_send'""]
 ");
         }
     }

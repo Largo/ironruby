@@ -932,9 +932,9 @@ namespace IronRuby.StandardLibrary.Oj {
                 object value = pair.Value;
                 int d = output.Depth;
                 if (!(key is MutableString) && !(key is RubySymbol)) {
-                    throw RubyExceptions.CreateTypeError(String.Format(
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format(
                         "In :strict and :null mode all Hash keys must be Strings or Symbols, not {0}.\n",
-                        output.Context.GetClassOf(key).Name));
+                        output.Context.GetClassOf(key).Name)));
                 }
                 if (output.OmitNil && value == null) {
                     continue;
@@ -1175,7 +1175,7 @@ namespace IronRuby.StandardLibrary.Oj {
             } else {
                 rs = Sites.Call(output.Context, obj, "to_s") as MutableString;
                 if (rs == null) {
-                    throw RubyExceptions.CreateTypeError("wrong argument type (expected String)");
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("wrong argument type (expected String)"));
                 }
             }
             bool dumpAsString = output.Opts.IntRangeMin != 0 || output.Opts.IntRangeMax != 0;
