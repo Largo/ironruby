@@ -2200,6 +2200,31 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/jitretvals (2026-12-06, census and timed, not gated) - `return a, b` in the method JIT's typed body** (the
+  census's ReturnStatement: 7 methods refused by it alone; switch `IR_JIT_RETURN_VALUES`). Built on perf/jitbits 10ce5d79
+  (round 18).
+  - **Choosing it.** After round 17 the screen's refusals that are no call are small, each under 110 methods and most of
+    them deliberate (`||=` of a call 46, String literals 86, regexps 77, interpolation with calls 54, `self::X` 41); the
+    light frames' are deliberate as well (a literal block evaluated on every call, perf/literalcode; the 24-call cap on
+    bodies with a multiple assignment or a global, measured). Of the small ones, by prism: ReturnStatement 7 (every one
+    a multi-value return, `return @user, @password, @host, @port`), ArrayConstructor 9 (literals of more than five
+    items), ParallelAssignmentExpression 13 (`x, = call`, `a, b = *x`), RangeExpression 9 (endless ranges and Range values).
+    The screen's comment said a multi-value return "builds an Array, which no typed body produces"; typed bodies have
+    built Array literals since perf/blockpass.
+  - **What.** `JitCompiler.IsReturnOfValues`: two to five values, none splatted, as an Array literal may have; EmitReturn
+    makes the new Array of them, left to right, with the helper the generic body uses (MakeArrayOpCall), a new one per
+    call. A splat among them, more than five, and a return through an ensure (JumpsThroughEnsure) stay out.
+  - **Census** (against 10ce5d79): 7 methods up (3 never -> compiles: the three copies of `URI::Generic#authority`; 4
+    never -> maybe), none down.
+  - **Clock** (ab.rb -r 9, `Util/bench/rest-shapes.rb` return_two, ns, off -> new; CRuby 56): 69.4 -> 65.9 (0.95, within
+    the spread): the Array is most of such a method.
+  - **Checks.** `Util/jit-return-matrix.rb` (new, 13 rows): URI's authority and its nil branch, values of every kind, a new
+    Array per call, a conditional return beside the method's value, five values, six, a splat among them and `return *a`
+    (not taken), an overflow deopt while the Array is made, a return through an ensure (not taken), the result
+    destructured by the caller. CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and
+    the switch off; with jit-masgn, jit-splatlit, jit, jit-calls and hot-shapes in the same five modes (30 runs).
+    IronRuby.Tests: JitCore_ReturnValues1 (new, registered).
+
 - **perf/jitbits (2026-12-06, census and timed, not gated) - Integer#anybits?, #allbits?, #nobits? in the method JIT's
   typed body** (the census: `MethodCall anybits?` refuses 132 methods by itself, 128 of them prism's node predicates,
   `def newline? = flags.anybits?(NodeFlags::NEWLINE)`; switch `IR_JIT_BITS`). Built on perf/jitnre 39f43763.
@@ -10528,6 +10553,14 @@ after master (#228 to #233) had been merged into both trees.
   See "Caught by the review and by the measurement (round twenty-one)".
 
 ## Rejected
+
+- **perf/jitwidelit (2026-12-06) - Array and Hash literals of more than five items in typed bodies: built, census
+  counted, not kept.** JitCompiler.MaxArrayLiteral (5) is the number of MakeArray helpers with an argument each, not a
+  measured limit; past it the generic body's own helpers take an owned object[] (MakeArrayOwned, JitRuntime.NewHash),
+  which a typed body could use as well. Raised to 32 (with perf/jitretvals, measured apart by their switches): no method
+  changed. The census refuses an over-wide literal without walking its items, and the 9 methods it refused alone hold
+  calls, String literals and lambdas among them (rdoc's search records, irb's color dispatch, prism's node lambdas), and
+  the two that hold only numbers (prime's tables) are over MaxNodes. Reverted.
 
 - **perf/jitrescuekw (2026-12-05) - rescue, else and ensure clauses in a keyword method's typed body: built, census
   counted, not kept** (gap 22). JitScreen.WalkMethodBody refused every body with clauses in a method with keywords, which

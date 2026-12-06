@@ -1723,6 +1723,9 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         internal const int MaxArrayLiteral = 5;
 
+        // IR_JIT_RETURN_VALUES=0 keeps `return a, b' out of typed bodies, as before (EmitReturn)
+        internal static readonly bool ReturnValues = Environment.GetEnvironmentVariable("IR_JIT_RETURN_VALUES") != "0";
+
         private MSA.Expression/*!*/ EmitArrayLiteral(ArrayConstructor/*!*/ node, out JT type) {
             var items = node.Arguments.Expressions;
             if (items.Length > MaxArrayLiteral) { throw Bail("array literal of " + items.Length); }
@@ -2801,6 +2804,16 @@ namespace IronRuby.Runtime.Jit {
         /// The value is JT.Never: control does not continue here, so whatever the context wanted
         /// this expression to be, it may be.
         /// </summary>
+        /// <summary>`return a, b, c': several values, none splatted, as many as an Array literal may have (ReturnValues).</summary>
+        internal static bool IsReturnOfValues(ReturnStatement/*!*/ node) {
+            var args = node.Arguments;
+            if (!ReturnValues || args == null || args.Expressions.Length < 2 || args.Expressions.Length > MaxArrayLiteral) { return false; }
+            foreach (var item in args.Expressions) {
+                if (item is SplattedArgument) { return false; }
+            }
+            return true;
+        }
+
         private MSA.Expression/*!*/ EmitReturn(ReturnStatement/*!*/ node, out JT type) {
             // In loop mode the body being emitted is one loop outlined out of its method, entered
             // and left by the OSR site. A `return' there returns from the *method*, which the
@@ -2815,6 +2828,17 @@ namespace IronRuby.Runtime.Jit {
                 value = Ast.Constant(null, typeof(object));
             } else if (args.Expressions.Length == 1 && !(args.Expressions[0] is SplattedArgument)) {
                 value = Emit(args.Expressions[0], out vt);
+            } else if (IsReturnOfValues(node)) {
+                // `return a, b': the new Array of the values, left to right, as the generic body makes it (MakeArrayOpCall)
+                var values = new List<MSA.Expression>(args.Expressions.Length);
+                foreach (var item in args.Expressions) {
+                    JT t;
+                    var e = Emit(item, out t);
+                    if (t == JT.Never) { type = JT.Never; return e; }
+                    values.Add(Coerce(e, t, JT.Obj));
+                }
+                vt = JT.Obj;
+                value = IronRuby.Compiler.Methods.MakeArrayOpCall(values);
             } else {
                 throw Bail("return of several values");
             }
@@ -5138,12 +5162,18 @@ namespace IronRuby.Runtime.Jit {
             // `return' / `return v'. Emit's ReturnStatement case lands in a parallel change; the
             // screen already says yes so that the two merge into a working whole. Until then a
             // method with a `return' is wrapped and declined, which is what it always was. A
-            // multi-value return builds an Array, which no typed body produces.
+            // multi-value return builds an Array of its values (JitCompiler.IsReturnOfValues).
             var ret = node as ReturnStatement;
             if (ret != null) {
                 var retArgs = ret.Arguments;
                 if (retArgs == null || retArgs.Expressions.Length == 0) { return true; }
-                if (retArgs.Expressions.Length != 1) { return No(node); }
+                if (retArgs.Expressions.Length != 1) {
+                    if (!JitCompiler.IsReturnOfValues(ret)) { return No(node); }
+                    foreach (var item in retArgs.Expressions) {
+                        if (!Walk(item)) { return false; }
+                    }
+                    return true;
+                }
                 return Walk(retArgs.Expressions[0]);
             }
 

@@ -449,6 +449,7 @@ namespace IronRuby.Tests {
                 JitCore_LiteralComparison1,
                 JitCore_PerCountPartial1,
                 JitCore_BitsQuery1,
+                JitCore_ReturnValues1,
                 JitCore_FloatIVars1,
                 JitCore_RaiseDeopt1,
                 FloatObjectId1,

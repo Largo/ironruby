@@ -461,6 +461,33 @@ TypeError
         }
 
         /// <summary>
+        /// `return a, b' in a typed body (JitCompiler.IsReturnOfValues): the new Array of the values, one per call, as a
+        /// conditional return beside the method's own value, and through an overflow that deopts while the Array is made.
+        /// The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_ReturnValues1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class U
+  def initialize = (@user = ""u""; @host = nil; @port = 80)
+  def authority
+    return @user, @host, @port if @user || @host || @port
+  end
+  def pair(a) = (return a, a * 2)
+end
+u = U.new
+200.times { |i| u.authority; u.pair(i) }
+a = u.pair(3)
+a << 0
+p [u.authority, a, u.pair(3), u.pair(2**62)]
+", @"
+[[""u"", nil, 80], [3, 6, 0], [3, 6], [4611686018427387904, 9223372036854775808]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected at least 2)", specializedHere));
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>
