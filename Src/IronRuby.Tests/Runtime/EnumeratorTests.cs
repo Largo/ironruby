@@ -434,6 +434,55 @@ p e.foo, e.singleton_methods, e.to_a, e.instance_variable_get(:@mark_)
         }
 
         /// <summary>
+        /// The count of Enumerable#min, #max, #min_by and #max_by is MRI's NUM2LONG: a Float truncated, NaN and the infinities a
+        /// RangeError, an object without #to_int (or whose #to_int answers no Integer) a TypeError, not the NoMethodError of
+        /// calling #to_int on it.
+        /// </summary>
+        public void Enumerable_CountArgument1() {
+            TestOutput(@"
+require 'ruby4'
+class TI; def initialize(v) = @v = v; def to_int = @v; end
+class Odd; end
+def t(s); r = yield; puts ""#{s}: #{r.inspect}""; rescue Exception => e; puts ""#{s}: #{e.class}: #{e.message} | #{e.backtrace_locations.map(&:label).first(1).join}""; end
+h = {a: 1, b: 2}
+st = Struct.new(:a, :b).new(2, 1)
+t(""Hash#max odd"") { h.max(Odd.new) }
+t(""Hash#max true"") { h.max(true) }
+t(""Hash#max str"") { h.max(""1"") }
+t(""Hash#max 1.9"") { h.max(1.9) }
+t(""Hash#max nan"") { h.max(Float::NAN) }
+t(""Hash#max inf"") { h.max(Float::INFINITY) }
+t(""Hash#max to_int"") { h.max(TI.new(1)) }
+t(""Hash#max to_int str"") { h.max(TI.new(""x"")) }
+t(""Hash#max nil"") { h.max(nil) }
+t(""Hash#max -1"") { h.max(-1) }
+t(""Struct#min odd"") { st.min(Odd.new) }
+t(""Struct#min 1.9"") { st.min(1.9) }
+t(""Range#max_by odd"") { (1..3).max_by(Odd.new) { _1 } }
+t(""Range#min_by to_int"") { (1..3).min_by(TI.new(2)) { -_1 } }
+t(""Range#max_by -Inf"") { (1..3).max_by(-Float::INFINITY) { _1 } }
+t(""Enumerator#min odd"") { [3, 1].each.min(Odd.new) }
+", @"
+Hash#max odd: TypeError: no implicit conversion of Odd into Integer | Enumerable#max
+Hash#max true: TypeError: no implicit conversion of true into Integer | Enumerable#max
+Hash#max str: TypeError: no implicit conversion of String into Integer | Enumerable#max
+Hash#max 1.9: [[:b, 2]]
+Hash#max nan: RangeError: float NaN out of range of integer | Enumerable#max
+Hash#max inf: RangeError: float Inf out of range of integer | Enumerable#max
+Hash#max to_int: [[:b, 2]]
+Hash#max to_int str: TypeError: can't convert TI to Integer (TI#to_int gives String) | Enumerable#max
+Hash#max nil: [:b, 2]
+Hash#max -1: ArgumentError: negative size (-1) | Enumerable#max
+Struct#min odd: TypeError: no implicit conversion of Odd into Integer | Enumerable#min
+Struct#min 1.9: [1]
+Range#max_by odd: TypeError: no implicit conversion of Odd into Integer | Enumerable#max_by
+Range#min_by to_int: [3, 2]
+Range#max_by -Inf: RangeError: float -Inf out of range of integer | Enumerable#max_by
+Enumerator#min odd: TypeError: no implicit conversion of Odd into Integer | Enumerable#min
+");
+        }
+
+        /// <summary>
         /// Kernel#to_enum without a block makes an enumerator with no size function: #size is nil whatever the
         /// receiver and method, as in MRI. The core methods' own enumerators keep theirs.
         /// </summary>

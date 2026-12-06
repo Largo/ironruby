@@ -592,10 +592,27 @@ module Enumerable
     __sort_by_key__(block).reverse.first(count)
   end unless method_defined?(:max_by)
 
-  # nil is not a count: `max(nil)` is the plain no-argument form, not an error.
+  # nil is not a count: `max(nil)` is the plain no-argument form, not an error. Anything else is MRI's NUM2LONG: an
+  # Integer, a Float truncated (NaN and the infinities out of range), or what an implicit #to_int answers - an object
+  # without one is a TypeError, as is a #to_int that answers no Integer, not the NoMethodError of calling it.
   def __count_arg__(n)
     return nil if n.nil?
-    n = n.to_int unless n.is_a?(Integer)
+    unless n.is_a?(Integer)
+      if n.is_a?(Float)
+        raise RangeError, "float #{n.nan? ? "NaN" : n > 0 ? "Inf" : "-Inf"} out of range of integer" unless n.finite?
+        n = n.to_i
+      else
+        unless __ir_responds_to__(n, :to_int)
+          raise TypeError, "no implicit conversion of #{__ir_conversion_result_name__(n)} into Integer"
+        end
+        converted = n.to_int
+        unless converted.is_a?(Integer)
+          raise TypeError, "can't convert #{__ir_class_of__(n)} to Integer " \
+            "(#{__ir_class_of__(n)}#to_int gives #{__ir_conversion_result_name__(converted)})"
+        end
+        n = converted
+      end
+    end
     raise ArgumentError, "negative size (#{n})" if n < 0
     n
   end
