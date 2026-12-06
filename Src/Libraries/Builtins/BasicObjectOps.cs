@@ -101,6 +101,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(RubyScope/*!*/ scope, object self) {
             return KernelOps.SendMessage(scope, self);
         }
@@ -109,6 +110,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName) {
             return KernelOps.SendMessage(storage, scope, self, methodName);
@@ -118,6 +120,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName) {
             return KernelOps.SendMessage(storage, scope, block, self, methodName);
@@ -127,6 +130,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1) {
@@ -137,6 +141,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1) {
@@ -147,6 +152,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1, object arg2) {
@@ -157,6 +163,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1, object arg2) {
@@ -167,6 +174,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1, object arg2, object arg3) {
@@ -177,6 +185,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1, object arg2, object arg3) {
@@ -187,6 +196,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, RubyArray, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             params object[]/*!*/ args) {
@@ -197,6 +207,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, RubyArray, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             params object[]/*!*/ args) {
@@ -286,7 +297,10 @@ namespace IronRuby.Builtins {
                         "wrong number of arguments (given {0}, expected 0)", args.Length));
                 }
                 // The receiver is passed to the block: `obj.instance_eval { |o| o }` is obj.
-                return RubyUtils.EvaluateInSingleton(self, block, new object[] { self });
+                // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+                object evaluated = RubyUtils.EvaluateInSingleton(self, block, new object[] { self });
+                GC.KeepAlive(block);
+                return evaluated;
             }
 
             if (args.Length < 1 || args.Length > 3) {
@@ -304,7 +318,9 @@ namespace IronRuby.Builtins {
             // the class, as a block given to #instance_eval does (RubyUtils.EvaluateInSingleton), and a
             // `def' in it raises "can't define singleton", as in MRI.
             RubyClass singleton = RubyUtils.GetOrCreateEvalSingletonClass(scope.RubyContext, self);
-            return RubyUtils.Evaluate(code, scope, self, singleton, immediate.IsSingletonClass ? null : immediate, file, line);
+            object result = RubyUtils.Evaluate(code, scope, self, singleton, immediate.IsSingletonClass ? null : immediate, file, line);
+            GC.KeepAlive(code);
+            return result;
         }
 
         // Not [NotNull] params: a lone nil argument binds as the params array itself, and
@@ -317,7 +333,10 @@ namespace IronRuby.Builtins {
             if (block == null) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLocalJumpError("no block given"));
             }
-            return RubyUtils.EvaluateInSingleton(self, block, args);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = RubyUtils.EvaluateInSingleton(self, block, args);
+            GC.KeepAlive(block);
+            return result;
         }
 
         #endregion

@@ -2726,6 +2726,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("send")]
         [RubyStackTraceHidden]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(RubyScope/*!*/ scope, object self) {
             throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no method name given"));
         }
@@ -2734,6 +2735,8 @@ namespace IronRuby.Builtins {
         // backtrace is called public_send: the stack trace takes the first [RubyMethod] name a
         // method carries, and ruby/spec looks for that name.
         [RubyMethod("public_send")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [RubyStackTraceDispatch]
         public static object PublicSendMessage(RubyScope/*!*/ scope, object self) {
             throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no method name given"));
         }
@@ -2747,6 +2750,8 @@ namespace IronRuby.Builtins {
         // from inside public_send, as MRI's backtrace has it.
         // obj.public_send(:name): no argument list to make and splat again
         [RubyMethod("public_send")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [RubyStackTraceDispatch]
         public static object PublicSendMessage(ConversionStorage<string>/*!*/ stringCast,
             SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object>>/*!*/ sendStorage,
             RubyScope/*!*/ scope, BlockParam block, object self, object name) {
@@ -2762,6 +2767,8 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("public_send")]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [RubyStackTraceDispatch]
         public static object PublicSendMessage(ConversionStorage<string>/*!*/ stringCast,
             SendSiteStorage<Func<CallSite, RubyScope, object, Proc, RubyArray, object>>/*!*/ sendStorage,
             RubyScope/*!*/ scope, BlockParam block, object self, object name, params object[]/*!*/ args) {
@@ -2831,6 +2838,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName) {
             var site = GetSendSite(storage, scope, methodName,
@@ -2845,6 +2853,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName) {
             var site = GetSendSite(storage, scope, methodName,
@@ -2859,6 +2868,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1) {
@@ -2876,6 +2886,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1) {
@@ -2892,6 +2903,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1, object arg2) {
@@ -2909,6 +2921,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1, object arg2) {
@@ -2925,6 +2938,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1, object arg2, object arg3) {
@@ -2942,6 +2956,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1, object arg2, object arg3) {
@@ -2958,6 +2973,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, RubyArray, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             params object[]/*!*/ args) {
@@ -2975,6 +2991,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, RubyArray, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             params object[]/*!*/ args) {

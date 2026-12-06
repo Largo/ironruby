@@ -173,8 +173,15 @@ namespace IronRuby.Builtins {
     [RubyException("LocalJumpError", Extends = typeof(LocalJumpError))]
     public static class LocalJumpErrorOps {
         [RubyMethod("reason")]
-        public static RubySymbol/*!*/ GetReason(RubyContext/*!*/ context, LocalJumpError/*!*/ self) {
-            return context.EncodeIdentifier(self.Reason ?? "noreason");
+        public static RubySymbol GetReason(RubyContext/*!*/ context, LocalJumpError/*!*/ self) {
+            // nil for one LocalJumpError.new made, as MRI's (its @reason is unset)
+            return (self.Reason != null) ? context.EncodeIdentifier(self.Reason) : null;
+        }
+
+        // The prelude's "no block given", as the runtime's is (reason :noreason, RubyExceptions.CreateLocalJumpError).
+        [RubyMethod("__no_block__", RubyMethodAttributes.PublicSingleton)]
+        public static Exception/*!*/ NoBlockGiven(RubyClass/*!*/ self) {
+            return RubyExceptions.CreateLocalJumpError("no block given");
         }
 
         [RubyMethod("exit_value")]

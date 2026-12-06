@@ -1146,6 +1146,126 @@ p labels(begin; [3, 1, 2].sort { |x, y| raise ""x"" }; rescue => e; e; end)
         }
 
         /// <summary>
+        /// A method sent keeps its frame once the site's rule is compiled: a small library method was inlined into the rule
+        /// (String#<< and Array#<< sent, Array#push), a rule's tail call left Hash#store under Kernel#public_send looking like a call
+        /// public_send makes in C# (RubyStackTraceDispatchAttribute), and Comparable#between? showed the Comparable#< it calls.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Backtrace_SentOperatorFrames1() {
+            TestOutput(@"
+require 'ruby4'
+def labels
+  yield
+rescue => e
+  e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" }
+end
+s = ""s"".freeze
+a = [1].freeze
+h = {}.freeze
+# a send site's rule is compiled after enough calls, and must still leave each method its frame
+probes = [
+  -> { s.send(:<<, ""x"") }, -> { s.__send__(:<<, ""x"") }, -> { s.public_send(:<<, ""x"") }, -> { a.send(:<<, 1) },
+  -> { a.send(:push, 1) }, -> { a.push(1) }, -> { h.public_send(:store, 1, 2) }, -> { 1.public_send(:/, 0) },
+  -> { [1].public_send(:map) { raise ""x"" } }, -> { 5.between?(nil, 9) }
+]
+probes.each do |probe|
+  seen = []
+  2000.times { v = labels(&probe); seen << v unless seen.include?(v) }
+  p seen
+end
+", @"
+[[""String#<<"", ""block in <main>""]]
+[[""String#<<"", ""block in <main>""]]
+[[""String#<<"", ""Kernel#public_send"", ""block in <main>""]]
+[[""Array#<<"", ""block in <main>""]]
+[[""Array#push"", ""block in <main>""]]
+[[""Array#push"", ""block in <main>""]]
+[[""Hash#store"", ""Kernel#public_send"", ""block in <main>""]]
+[[""Integer#/"", ""Kernel#public_send"", ""block in <main>""]]
+[[""block (2 levels) in <main>"", ""Array#map"", ""Kernel#public_send"", ""block in <main>""]]
+[[""Comparable#between?"", ""block in <main>""]]
+");
+        }
+
+        /// <summary>
+        /// Library methods that end in a call that yields or raises keep their frame in optimized code, which made that call a tail
+        /// call: Integer#upto, #downto, #times, instance_eval, instance_exec, String#%, Array#delete_if, #reject!, Enumerable#select,
+        /// #reject, UnboundMethod#bind_call. Run optimized by Backtrace_OptimizedLibraryFrames1. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Backtrace_TailCalledLibraryFrames2() {
+            TestOutput(@"
+require 'ruby4'
+def labels
+  yield
+rescue => e
+  e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" }
+end
+class Each
+  include Enumerable
+  def each
+    yield 1
+  end
+end
+p labels { 1.upto(2) { raise ""x"" } }
+p labels { 2.downto(1) { raise ""x"" } }
+p labels { 1.times { raise ""x"" } }
+p labels { 1.instance_eval { raise ""x"" } }
+p labels { 1.instance_exec { raise ""x"" } }
+p labels { ""%d"" % ""x"" }
+p labels { [1].delete_if { raise ""x"" } }
+p labels { [1].reject! { raise ""x"" } }
+p labels { Each.new.select { raise ""x"" } }
+p labels { Each.new.reject { raise ""x"" } }
+p labels { String.instance_method(:<<).bind_call(""s"".freeze, ""x"") }
+", @"
+[""block (2 levels) in <main>"", ""Integer#upto"", ""block in <main>""]
+[""block (2 levels) in <main>"", ""Integer#downto"", ""block in <main>""]
+[""block (2 levels) in <main>"", ""Integer#times"", ""block in <main>""]
+[""block (2 levels) in <main>"", ""BasicObject#instance_eval"", ""block in <main>""]
+[""block (2 levels) in <main>"", ""BasicObject#instance_exec"", ""block in <main>""]
+[""String#%"", ""block in <main>""]
+[""block (2 levels) in <main>"", ""Array#delete_if"", ""block in <main>""]
+[""block (2 levels) in <main>"", ""Array#reject!"", ""block in <main>""]
+[""block (2 levels) in <main>"", ""Each#each"", ""Enumerable#select"", ""block in <main>""]
+[""block (2 levels) in <main>"", ""Each#each"", ""Enumerable#reject"", ""block in <main>""]
+[""String#<<"", ""UnboundMethod#bind_call"", ""block in <main>""]
+");
+        }
+
+        /// <summary>
+        /// A library class's constructor has the frame of MRI's #initialize (Range.new(1, 'a') raises in Range#initialize), named
+        /// with its namespace (Encoding::Converter#initialize); the arity error of a library method called by an alias is the original
+        /// method's frame (String#length), and one the prelude calls under a helper's name (File#__ir_initialize__) has none. Expected
+        /// output is CRuby 4.0's.
+        /// </summary>
+        public void Backtrace_ConstructorFrames1() {
+            TestOutput(@"
+require 'ruby4'
+def labels
+  yield
+rescue => e
+  e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" }
+end
+p labels { Range.new(1, ""a"") }
+p labels { Regexp.new(""["") }
+p labels { Time.new(2000, 13) }
+p labels { Encoding::Converter.new(""x"", ""y"") }
+p labels { File.new }
+class String
+  alias len length
+end
+p labels { """".len(1) }
+", @"
+[""Range#initialize"", ""block in <main>""]
+[""Regexp#initialize"", ""block in <main>""]
+[""Time#initialize"", ""block in <main>""]
+[""Encoding::Converter#initialize"", ""block in <main>""]
+[""File#initialize"", ""IO.new"", ""block in <main>""]
+[""String#length"", ""block in <main>""]
+");
+        }
+
+        /// <summary>
         /// The library frames of the backtrace tests above, in optimized code: a whole run of this suite in one process tiers the
         /// library methods up (.NET's tiered compilation), and their optimized code made the call each ends in a tail call, which
         /// took the frame with it - Kernel#public_send's, Kernel#Integer's, Enumerator#next's, and Kernel#send's, without which a
@@ -1154,7 +1274,8 @@ p labels(begin; [3, 1, 2].sort { |x, y| raise ""x"" }; rescue => e; e; end)
         /// first call. A Debug build is not optimized, and passes either way.
         /// </summary>
         public void Backtrace_OptimizedLibraryFrames1() {
-            string[] names = { "Backtrace_LibraryFrames1", "Backtrace_OperatorFrames1", "Backtrace_TailCalledLibraryFrames1" };
+            string[] names = { "Backtrace_LibraryFrames1", "Backtrace_OperatorFrames1", "Backtrace_TailCalledLibraryFrames1",
+                "Backtrace_TailCalledLibraryFrames2", "Backtrace_SentOperatorFrames1" };
             string host = Environment.ProcessPath;
             var info = new System.Diagnostics.ProcessStartInfo(host) {
                 UseShellExecute = false,

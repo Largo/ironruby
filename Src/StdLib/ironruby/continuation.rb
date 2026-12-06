@@ -60,7 +60,7 @@ end
 module Kernel
   # callcc { |cont| block } -> obj
   def callcc
-    raise LocalJumpError, 'no block given' unless block_given?
+    raise LocalJumpError.__no_block__ unless block_given?
     Continuation.__send__(:__ir_callcc__) { |cont| yield cont }
   end
   module_function :callcc

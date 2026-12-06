@@ -75,6 +75,8 @@ namespace IronRuby.Runtime {
         private bool _isClrFrame;
         // ... is a library method marked RubyStackTraceOperator, or one marked RubyStackTraceHidden.
         private bool _isOperatorFrame, _isHiddenFrame;
+        // ... is a library method marked RubyStackTraceDispatch.
+        private bool _isDispatchFrame;
         // TracePoint's c_call location needs the frame that really made the call, which inside a
         // core method written in Ruby is that method's own, not its caller's.
         private bool _keepInternalFrames;
@@ -773,7 +775,9 @@ namespace IronRuby.Runtime {
                             // the outermost of them: Array#keep_if, not the Array#select! it is written with.
                             // A method of the same class called through a site is one MRI calls directly unless it has been
                             // redefined: Hash#[] calling Hash#default.
-                            if (_libraryRun > 0 && (!_callSiteSinceLastLibrary || HaveSameOwner(_deferredMethodNames[_deferredMethodNames.Count - 1], methodName))) {
+                            // (not by one that calls through a site, whose rule may have left no frame: RubyStackTraceDispatchAttribute)
+                            if (_libraryRun > 0 && !_isDispatchFrame &&
+                                (!_callSiteSinceLastLibrary || HaveSameOwner(_deferredMethodNames[_deferredMethodNames.Count - 1], methodName))) {
                                 _deferredMethodNames[_deferredMethodNames.Count - 1] = methodName;
                             } else {
                                 _deferredMethodNames.Add(methodName);
@@ -1078,6 +1082,7 @@ namespace IronRuby.Runtime {
             MethodBase method = frame.GetMethod();
             _isClrFrame = false;
             _isOperatorFrame = false;
+            _isDispatchFrame = false;
             // a send the library dispatcher makes itself (LibraryDispatcher's SendCall) is Kernel#send's hidden frame
             _isHiddenFrame = method.DeclaringType == typeof(Calls.SendCall);
             methodName = method.Name;
@@ -1138,6 +1143,7 @@ namespace IronRuby.Runtime {
                     return false;
                 }
                 _isOperatorFrame = frameAttributes.Operator;
+                _isDispatchFrame = frameAttributes.Dispatch;
                 if (frameAttributes.Label != null) {
                     // the continuation of an iterator call a typed body gave up in (JitIterators), as the library method's frame
                     methodName = frameAttributes.Label;
@@ -1148,9 +1154,14 @@ namespace IronRuby.Runtime {
                     return true;
                 }
                 object[] attrs = frameAttributes.RubyMethods;
-                if (attrs.Length > 0) {
-                    // Ruby library method:
-                    methodName = GetLibraryMethodLabel(method, attrs);
+                if (attrs.Length > 0 || frameAttributes.Constructor) {
+                    // Ruby library method, or a library class's constructor, which is MRI's #initialize - the frame
+                    // `Range.new(1, "a")' raises in is Range#initialize:
+                    methodName = (attrs.Length > 0) ? GetLibraryMethodLabel(method, attrs) : GetConstructorLabel(method);
+                    if (methodName == null) {
+                        // a helper of the Ruby half of the library (File#__ir_initialize__), which MRI writes as a C function
+                        return false;
+                    }
 
                     if (!_exceptionDetail) {
                         fileName = null;
@@ -1179,6 +1190,8 @@ namespace IronRuby.Runtime {
         private sealed class FrameAttributes {
             internal readonly bool Hidden;
             internal readonly bool Operator;
+            internal readonly bool Dispatch;
+            internal readonly bool Constructor;
             internal readonly object[]/*!*/ RubyMethods;
             internal readonly string Label;
 
@@ -1187,6 +1200,8 @@ namespace IronRuby.Runtime {
                 var label = (RubyStackTraceLabelAttribute)Attribute.GetCustomAttribute(method, typeof(RubyStackTraceLabelAttribute), false);
                 Label = (label != null) ? label.Label : null;
                 Operator = method.IsDefined(typeof(RubyStackTraceOperatorAttribute), false);
+                Dispatch = method.IsDefined(typeof(RubyStackTraceDispatchAttribute), false);
+                Constructor = !Hidden && method.IsDefined(typeof(RubyConstructorAttribute), false);
                 RubyMethods = Hidden ? new object[0] : method.GetCustomAttributes(typeof(RubyMethodAttribute), false);
             }
         }
@@ -1209,7 +1224,21 @@ namespace IronRuby.Runtime {
         /// "Kernel#eval", "Integer.sqrt", "File::Stat#initialize". The owner is the module the
         /// library type defines or extends.
         /// </summary>
-        private string/*!*/ GetLibraryMethodLabel(MethodBase/*!*/ method, object[]/*!*/ attrs) {
+        // "Range#initialize" for Range's constructor; null for one of a type that names no class
+        private string GetConstructorLabel(MethodBase/*!*/ method) {
+            string label;
+            if (_libraryMethodLabels.TryGetValue(method, out label)) {
+                return label;
+            }
+            string owner = GetLibraryModuleName(method.DeclaringType);
+            label = (owner != null) ? owner + "#initialize" : null;
+            if (label != null) {
+                _libraryMethodLabels.TryAdd(method, label);
+            }
+            return label;
+        }
+
+        private string GetLibraryMethodLabel(MethodBase/*!*/ method, object[]/*!*/ attrs) {
             string label;
             if (_libraryMethodLabels.TryGetValue(method, out label)) {
                 return label;
@@ -1224,6 +1253,9 @@ namespace IronRuby.Runtime {
             }
             bool singleton = chosen == null;
             chosen = chosen ?? (RubyMethodAttribute)attrs[0];
+            if (RubyModule.IsHelperName(chosen.Name)) {
+                return null;
+            }
 
             string owner = GetLibraryModuleName(method.DeclaringType);
 
@@ -1266,8 +1298,11 @@ namespace IronRuby.Runtime {
                     return null;
                 }
             }
-            if (name != null && attr.DefineIn != null) {
-                string outer = GetLibraryModuleName(attr.DefineIn);
+            // defined in another module: DefineIn, or a class nested in the module's type (Encoding::Converter is a class in
+            // RubyEncodingOps)
+            Type outerType = attr.DefineIn ?? type.DeclaringType;
+            if (name != null && outerType != null) {
+                string outer = GetLibraryModuleName(outerType);
                 if (outer != null) {
                     name = outer + "::" + name;
                 }

@@ -801,8 +801,10 @@ namespace IronRuby.Runtime {
             return new ArgumentOutOfRangeException(paramName, FormatMessage(message, args));
         }
 
+        // The runtime's own ("no block given"), MRI's rb_vm_localjump_error with no jump: #reason is :noreason. One made by
+        // LocalJumpError.new has none (nil).
         public static Exception/*!*/ CreateLocalJumpError(string/*!*/ message, params object[] args) {
-            return new LocalJumpError(FormatMessage(message, args));
+            return new LocalJumpError(FormatMessage(message, args), "noreason", null);
         }
 
         public static Exception/*!*/ CreateRuntimeError(string/*!*/ message, params object[] args) {

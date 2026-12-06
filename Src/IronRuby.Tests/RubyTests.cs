@@ -905,6 +905,7 @@ namespace IronRuby.Tests {
                 Exception_EnsureJumpCurrentException1,
                 Exception_CauseRaisedInClause1,
                 Exception_RescueRefinedCaseEquality1,
+                LocalJumpError_Reason1,
 
                 ClassVariables1,
                 ClassVariables_DefinedOvertaken1,
@@ -1563,6 +1564,9 @@ namespace IronRuby.Tests {
                 Backtrace_PreludeCallerSkip1,
                 Backtrace_OperatorFrames1,
                 Backtrace_TailCalledLibraryFrames1,
+                Backtrace_SentOperatorFrames1,
+                Backtrace_TailCalledLibraryFrames2,
+                Backtrace_ConstructorFrames1,
                 Backtrace_OptimizedLibraryFrames1,
                 Backtrace_FileInitializeFrames1,
 
@@ -1622,6 +1626,7 @@ namespace IronRuby.Tests {
                 File_FnmatchEscapedInBracket1,
                 File_FnmatchNullPattern1,
                 IO_ReadNonblockKeepsBuffer1,
+                IO_ClassReadPathValue1,
                 File_OpenParentComponents1,
                 Dir_ExistParentComponents1,
                 File_RealpathParentComponents1,

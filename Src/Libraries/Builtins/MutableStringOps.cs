@@ -754,13 +754,19 @@ namespace IronRuby.Builtins {
         [RubyMethod("%")]
         public static MutableString/*!*/ Format(StringFormatterSiteStorage/*!*/ storage, MutableString/*!*/ self, [NotNull]IList/*!*/ args) {
             StringFormatter formatter = new StringFormatter(storage, self.ConvertToString(), self.Encoding, args);
-            return formatter.Format();
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            MutableString result = formatter.Format();
+            GC.KeepAlive(formatter);
+            return result;
         }
 
         [RubyMethod("%")]
         public static MutableString/*!*/ Format(StringFormatterSiteStorage/*!*/ storage, ConversionStorage<IList>/*!*/ arrayTryCast,
             MutableString/*!*/ self, object args) {
-            return Format(storage, self, Protocols.TryCastToArray(arrayTryCast, args) ?? new[] { args });
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            MutableString result = Format(storage, self, Protocols.TryCastToArray(arrayTryCast, args) ?? new[] { args });
+            GC.KeepAlive(self);
+            return result;
         }
 
         // encoding aware
