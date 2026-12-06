@@ -2205,6 +2205,28 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/lightfor, step 2 (2026-12-06, timed, not gated) - a hot `for` body outlined into the iterator's loop**
+  (`BlockLoopInfo.TryGetParameter`, OSR; switch `IR_FOR_LOOP_OSR`). Taken over from the census session at 9b2ef087.
+  - **Measured first.** `for x in a; s += x; end` over 100 elements took 2,383 ns where `a.each { |x| s += x }` took
+    1,029 and a `while` 1,037; `for i in 1..n` 2,722 against `n.times` 943 (CRuby runs `for` and `each` alike, 3,500-3,900).
+    With `-X:NoOSR` the `for` was the faster of the two: the difference was OSR outlining the `each` block (BlockLoopSite)
+    and never the `for` body, whose variable is the scope's local where the copy wanted the block's own parameter.
+  - **Not as designed.** The design's step 2 was an inline loop of the light frame. It would lose CRuby's `block in m`
+    and `Array#each`/`Range#each` frames from backtraces and caller (CRuby has both for a `for`), and TracePoint's
+    b_call/c_call events; and the time was not in the light frame. The outlining keeps both frames as it does for an
+    `each` block (matrix rows: caller from the body of a specialized loop).
+  - **What.** A `for` body (a PaddingLexicalScope block) may have its scope's local as the parameter; the copy assigns it
+    each iteration through that scope's tuple; it takes no slot of the block's tuple and is not dead at exit. The body's
+    locals are the scope's already. Screen, iterator check, deopts as for an `each` block.
+  - **Clock** (`Util/bench/for-shapes.rb`, new, ab.rb -r 4, off -> on): for_array 2383.2 -> 975.6 (0.41), for_cond 0.38,
+    for_range 2722.3 -> 600.0 (0.22), for_locals 3600.0 -> 998.2 (0.28); each_array, while_array, times overlap.
+  - **Checks.** `Util/light-for-matrix.rb` +16 rows of outlined loops (`IR_OSR_VERBOSE` shows 6 of them specialized; the
+    list growing or shrinking, a raise and binding are not, and print CRuby's output generically): CRuby's output on,
+    switch off, IR_LIGHT_FOR=0, IR_LIGHT_FRAMES=0, -X:NoJIT -X:NoOSR, -X:NoJITCalls; 12 loop, OSR and block matrices
+    CRuby's on and off; ruby/spec language for, block, break, next, redo pass; IronRuby.Tests LightFrame_ForLoopOutlined1.
+  - **Left for step 3.** A `for` reached on every call keeps its scope (step 1); the method JIT's screen still refuses a
+    ForLoopExpression. Bodies with break/next/redo/return/yield are not outlined (as for an `each` block).
+
 - **perf/dm17, fifth step (2026-12-06) - a Proc made by Symbol#to_proc calls the method through sites per argument
   count** (`BlockDispatcherSymbol`, sharing `BlockDispatcherWrapper` with the fourth step's; `IR_SYMBOL_PROC_SITES=0`) -
   not gated. Measured first: `a.map(&:succ)` 221 ns against `a.map { |x| x.succ }`'s 140; every call made a RubyArray,
