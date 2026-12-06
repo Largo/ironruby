@@ -1337,6 +1337,7 @@ p seen
         // dispatcher's splatted site does (an interop call).
         public void Backtrace_MethodProcFrames1() {
             TestOutput(@"
+require 'ruby4'
 def labels
   yield
 rescue => e
