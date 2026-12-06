@@ -2402,6 +2402,29 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     language/defined, core/module const_defined?, private_constant, autoload: the same on either side
     of the switch. IronRuby.Tests: JitCore_DefinedConstant1 (new, registered); the whole suite at the round's last commit.
 
+- **perf/s17 (2026-12-06) - the prelude's calls of many names splatted (gap 26)** - not gated. Base 98266398.
+  Measured first (R2R host, IR_BIND_TRACE): a call of a library method with more than five arguments has no
+  precompiled dispatcher (LibraryDispatcher.MaxLibraryArity, the per-arity classes of
+  LibraryDispatcher.Generated.cs), so it built and interpreted a rule the first time it ran (~0.5 ms), and one
+  with more than thirteen arguments needed a delegate type too (Func<> stops at sixteen). IronRuby's own Ruby
+  had twenty, each run once: Math's module_function and private_class_method of 12 to 18 names, Process's and
+  Fiber's __hide_constant__, Complex's private, the attr lists of the openssl, socket, psych, websocket and puma
+  shims. Each is now `name(*%i[...])` (a1e426f): the same method gets the same names through a splatted call,
+  which LibraryDispatcher serves. Line numbers are kept; the one call with a comment between its arguments
+  (date/format.rb) is left as it was. A prism comparison of old and new files finds the same calls with the
+  same symbols.
+  - Main-thread instructions (callgrind, TieredCompilation=0, one batch): `-e 1` 1,087.6 -> 1,035.4 M (-4.8%),
+    `require "rubygems"` -4.8%, `gem --version` -4.1%, `gem list` -2.5%, `require "irb"` -2.2%, irb to its
+    prompt -2.6%. An earlier batch: -5.4%, -4.0% (`gem list`), -2.3%, -2.6%.
+  - Wall, best of 10 alternating, load ~2: 246/232, 250/235, 306/286, 508/500, 524/515, 562/554 ms.
+  - Checked: Math's, Process's, Fiber's, Date's, Socket::Ifaddr's and OpenSSL::SSL::SSLContext's methods
+    and constants as the base and CRuby 4.0; ruby/spec module_function, private_class_method, attr_reader,
+    attr_accessor, private, core/math, process/constants as the base (345 examples, 0 failures);
+    Prelude_ManyNameVisibility1; IronRuby.Tests (Debug).
+  The vendored files' calls of six to eight arguments (optparse's Switch.new, resolv's attr_accessor; ~5 ms of
+  `gem list`) would need MaxLibraryArity raised. LibraryDispatcher.Generated.cs has no generator in the tree,
+  so that is a generator first.
+
 - **perf/jit-guards (2026-11-30) - type tests the .NET JIT turns into a method-table compare** (gap analysis rank 4,
   "cheaper guards and constants"). Measured first: the LBR call targets of Towers, Permute and DeltaBlue had
   `Object.GetType` at 12%, 14% and 5% of all calls and `CastHelpers.IsInstanceOfClass` at 5-8%. None came from a guard
@@ -10687,6 +10710,25 @@ after master (#228 to #233) had been merged into both trees.
   `__ir_readable_now?`): not raise-free, so each would be wrapped at run time only to be declined, which costs a wrapped
   method more than it had. Reverted. What is left of gap 22 in the typed body is a handler the body runs itself, which
   pays only for a hot method whose protected part calls something that can raise; none has been seen in a run.
+
+- **perf/s17 (2026-12-06) - three start-up candidates that did not hold up** (gap 26). Base 98266398, R2R host.
+  A sampling profile (EventPipe's SampleProfiler, `dotnet-trace convert` to speedscope) named them; callgrind
+  and wall time then said no. The profile itself misleads near native code: it gave `Console.CancelKeyPress`'s
+  terminal set-up 11-22 ms, and a stopwatch in `ir` measured 0.3 ms.
+  - The generated subclasses' site factories (`Object$1`, `Object$2`: Ruby classes that include Comparable or
+    Enumerable) compiled with `Compile(preferInterpretation: true)` instead of to IL: `-e 1` +0.1%, `gem list`
+    +0.7%, irb -0.1% main-thread instructions. The first Expression.Compile of a process is the cold part, and
+    something else pays it anyway.
+  - The DLR console's Ctrl-C hook (Console.CancelKeyPress) replaced by a SIGINT PosixSignalRegistration: no
+    change in instructions (1,087.3 against 1,087.1 M), and wall within +-15 ms run to run. Not built as a DLR
+    patch.
+  - The method JIT's typed-body compile moved off the calling thread: not built. ~10 ms of `gem list`'s main
+    thread is the IL compile and .NET JIT of the typed bodies (`TrySpecialize`), but the stub's state machine
+    (entries, direct entries, frame registration, resume links, callers waiting for a callee's body) assumes the
+    calling thread compiles, and a callee installed later changes what its callers decide.
+  Also found: Util/perf/worktree.sh copies the DLR without .git, and Util/check-dlr-patches.sh passes a directory
+  that is not a git checkout, so a worktree built against a DLR missing a patch is not caught (this round's,
+  0113, failed the build with CS0246 instead).
 
 - **perf/jit-guards, constants hoisted to locals (2026-11-30) - counted, not kept.** A compiled body's closure constants
   (sites, classes, symbols) cost a load of `Closure.Constants`, a bounds check, the element load and a cast check per use,

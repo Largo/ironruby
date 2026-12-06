@@ -2793,8 +2793,8 @@ unless defined?(Fiber)
     MSG_RAISE = 4
     MSG_ERROR = 5
     MSG_KILL = 6
-    __hide_constant__ :MSG_RESUME, :MSG_TRANSFER, :MSG_YIELD, :MSG_RETURN,
-                     :MSG_RAISE, :MSG_ERROR, :MSG_KILL
+    __hide_constant__(*%i[MSG_RESUME MSG_TRANSFER MSG_YIELD MSG_RETURN
+                     MSG_RAISE MSG_ERROR MSG_KILL])
 
     SCHEDULER_METHODS = [:block, :unblock, :kernel_sleep, :io_wait]
     __hide_constant__ :KILL_TAG, :SCHEDULER_METHODS
@@ -8796,15 +8796,15 @@ module Math
   end
 
   module_function :frexp
-  module_function :acosh, :atanh, :erf, :erfc, :expm1, :gamma,
-                  :ldexp, :lgamma, :log, :log10, :log1p, :log2
-  module_function :acos, :asin, :atan, :atan2, :cos, :sin, :tan, :cosh, :sinh, :tanh, :asinh, :exp, :cbrt,
-                  :sqrt, :hypot
+  module_function(*%i[acosh atanh erf erfc expm1 gamma
+                  ldexp lgamma log log10 log1p log2])
+  module_function(*%i[acos asin atan atan2 cos sin tan cosh sinh tanh asinh exp cbrt
+                  sqrt hypot])
   # The Float/Fixnum fast path of these is C# (RubyMath); their general Ruby half:
-  module_function :__ir_acos__, :__ir_asin__, :__ir_atan__, :__ir_atan2__, :__ir_cos__, :__ir_sin__, :__ir_tan__, :__ir_cosh__, :__ir_sinh__, :__ir_tanh__, :__ir_asinh__, :__ir_exp__, :__ir_cbrt__, :__ir_sqrt__, :__ir_hypot__,
-                  :__ir_log__, :__ir_log2__, :__ir_log10__
-  private_class_method :__ir_acos__, :__ir_asin__, :__ir_atan__, :__ir_atan2__, :__ir_cos__, :__ir_sin__, :__ir_tan__, :__ir_cosh__, :__ir_sinh__, :__ir_tanh__, :__ir_asinh__, :__ir_exp__, :__ir_cbrt__, :__ir_sqrt__, :__ir_hypot__,
-                       :__ir_log__, :__ir_log2__, :__ir_log10__
+  module_function(*%i[__ir_acos__ __ir_asin__ __ir_atan__ __ir_atan2__ __ir_cos__ __ir_sin__ __ir_tan__ __ir_cosh__ __ir_sinh__ __ir_tanh__ __ir_asinh__ __ir_exp__ __ir_cbrt__ __ir_sqrt__ __ir_hypot__
+                  __ir_log__ __ir_log2__ __ir_log10__])
+  private_class_method(*%i[__ir_acos__ __ir_asin__ __ir_atan__ __ir_atan2__ __ir_cos__ __ir_sin__ __ir_tan__ __ir_cosh__ __ir_sinh__ __ir_tanh__ __ir_asinh__ __ir_exp__ __ir_cbrt__ __ir_sqrt__ __ir_hypot__
+                       __ir_log__ __ir_log2__ __ir_log10__])
 end
 
 # `ruby2_keywords' written at the top level is Object.ruby2_keywords. MRI defines it on
@@ -9067,9 +9067,9 @@ module Process
     ftype goto if md mkdir mklink move path pause popd prompt pushd rd rem ren rename
     rmdir set setlocal shift start time title type ver verify vol
   ].freeze
-  __hide_constant__ :SPAWN_OPTION_KEYS, :SPAWN_DUP2, :SPAWN_CLOSE, :SPAWN_OPEN, :SPAWN_CHDIR,
-    :SPAWN_O_RDONLY, :SPAWN_O_WRONLY, :SPAWN_O_RDWR, :SPAWN_O_CREAT, :SPAWN_O_TRUNC, :SPAWN_O_APPEND,
-    :SPAWN_SHELL_META, :SPAWN_SHELL_BUILTINS, :SPAWN_WINDOWS, :SPAWN_CMD_BUILTINS
+  __hide_constant__(*%i[SPAWN_OPTION_KEYS SPAWN_DUP2 SPAWN_CLOSE SPAWN_OPEN SPAWN_CHDIR
+    SPAWN_O_RDONLY SPAWN_O_WRONLY SPAWN_O_RDWR SPAWN_O_CREAT SPAWN_O_TRUNC SPAWN_O_APPEND
+    SPAWN_SHELL_META SPAWN_SHELL_BUILTINS SPAWN_WINDOWS SPAWN_CMD_BUILTINS])
 
   # [shell, argv] for running a command line through the system's shell.
   def self.__spawn_shell__(command)
