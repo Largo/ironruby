@@ -47,6 +47,11 @@ namespace IronRuby.Builtins {
         // array of the process had a singleton class ($LOAD_PATH has one, as in MRI: resolve_feature_path).
         private const uint MayHaveInstanceDataFlag = 2;
 
+        // The array is the rest list of a block that passes its arguments on (BlockDispatcher.PassesArgumentsOn), and the
+        // ruby2_keywords hash that ends it came as a positional argument: the splat that passes the list on leaves it one
+        // (RubyOps.SplatRuby2Keywords). Not copied with the array.
+        private const uint LastItemPositionalFlag = 4;
+
         [Conditional("DEBUG")]
         private void ObjectInvariant() {
             Debug.Assert(_start >= 0 && _count >= 0);
@@ -163,6 +168,14 @@ namespace IronRuby.Builtins {
 
         private void Mutate() {
             RequireNotFrozen();
+        }
+
+        internal bool IsLastItemPositional {
+            get { return (Volatile.Read(ref _flags) & LastItemPositionalFlag) != 0; }
+        }
+
+        internal void MarkLastItemPositional() {
+            Interlocked.Or(ref _flags, LastItemPositionalFlag);
         }
 
         public bool IsFrozen {

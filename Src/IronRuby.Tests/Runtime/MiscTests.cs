@@ -12073,5 +12073,40 @@ trap
 true
 ");
         }
+
+        /// <summary>
+        /// A symbol proc passes a ruby2_keywords hash given to it positionally on as that hash, still marked, and positional;
+        /// a method that then splats its rest list makes it keywords, as MRI does. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void SymbolProc_Ruby2KeywordsSameHash1() {
+            TestOutput(@"
+require 'ruby4'
+class C
+  def g(*a, **k) = [a, k]
+  def m(*a) = [a, g(*a)]
+  def n(*a, **k) = [a, k]
+end
+o = C.new
+h = Hash.ruby2_keywords_hash({k: 1})
+r = :m.to_proc.call(o, 1, h)
+p r, r[0][1].equal?(h)
+r = :n.to_proc.call(o, 1, h)
+p r, r[0][1].equal?(h), Hash.ruby2_keywords_hash?(r[0][1])
+p :n.to_proc.call(o, *[1, h], **{})
+p :n.to_proc.call(o, 1, k: 2)
+p [[o, 1, h]].map { |x, *y| :n.to_proc.call(x, *y) }
+p [o].map(&:n)
+", @"
+[[1, {k: 1}], [[1], {k: 1}]]
+true
+[[1, {k: 1}], {}]
+true
+true
+[[1, {k: 1}], {}]
+[[1], {k: 2}]
+[[[1], {k: 1}]]
+[[[], {}]]
+");
+        }
     }
 }
