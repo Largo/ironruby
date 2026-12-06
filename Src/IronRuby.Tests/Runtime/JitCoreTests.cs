@@ -624,6 +624,37 @@ EncodingError
         }
 
         /// <summary>
+        /// A `for' reached on some calls only, in a light frame (MethodDefinition.LightForEnabled): the scope made at the loop,
+        /// the loop's variable and a local first assigned in it the method's afterwards, nil when it did not run; yield and
+        /// break in its body. The output is CRuby 4.0's.
+        /// </summary>
+        public void LightFrame_ForLoop1() {
+            TestOutput(@"
+class F
+  def sum(go, list)
+    s = 0
+    if go
+      for e in list
+        s += e
+        last = yield(e)
+        break if e > 5
+      end
+    end
+    [s, e, last]
+  end
+end
+f = F.new
+r = []
+300.times { |i| r = [f.sum(i.odd?, [1, 2, i % 3]) { |x| x * 2 }, f.sum(false, [1]) { }] }
+p r
+p f.sum(true, [3, 9, 1]) { |x| -x }
+", @"
+[[5, 2, 4], [0, nil, nil]]
+[12, 9, -9]
+");
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>

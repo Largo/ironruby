@@ -2200,6 +2200,47 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/lightfor (2026-12-06, census counted, not timed, not gated) - a `for` loop in a light frame, step 1 of 3**
+  (the light side's ForLoopExpression refusal, 21 methods; switch `IR_LIGHT_FOR`). Built on perf/lightdsym ed23946e.
+  - **The design.** `for x in list ... end` is `list.each` with a literal block whose variables (x, and every local first
+    assigned in the body) are the method's own. Three steps:
+    1. (this one) Take it as a call with a literal block is taken (LightFrameRewriter.BlockLiterals): the light frame makes
+       its scope on demand at the loop's site, the block is made over that scope and writes the method's locals there,
+       and the frame reads its register locals back from the scope afterwards, as it does after any call that made it.
+       A `for` reached on every call keeps the scope made at entry (EvaluatesLiteral), as an unconditional literal
+       block does, measured cheaper so. A `for` body reaches the frame through the scope, so it is a wide literal
+       (NarrowLiteralChecker). Gain: the paths of such methods that do not reach the loop run without a scope.
+    2. A `for` over an Array or an Integer Range whose `each` is not redefined, compiled as a loop of the frame itself:
+       no Proc and no scope, the variable and the body's locals register locals of the frame, `break`/`next`/`redo` the
+       loop's own labels (a break's value the loop's), a `return` the method's, `yield` the method's block. A guard on
+       the receiver's class and `each`'s version falls back to the step-1 call. This is where the time is (no Proc, no
+       scope, no block dispatch per element), and where `for` in hot code (bigdecimal's jacobian and ludcmp, Sieve-like
+       loops written with `for`) would gain; it needs a matrix of each/`size` redefined mid-loop, an Array grown or
+       shrunk by the body (Array#each reads the length each time), a frozen Array, Range#each of Floats and Strings
+       (not taken).
+    3. The same for a `for` reached on every call (then the scope is never made), and the method JIT's screen taking the
+       inline loop of step 2 in a typed body (JitScreen today refuses a ForLoopExpression).
+  - **Census** (switch off -> on): light frames +6, none down (bigdecimal's Jacobian#dfdxi and Newton#nlsolve, the
+    `for` inside a while; irb's search_file_from_ruby_path and Inspector.def_inspector; rdoc's parse_attr_accessor;
+    REXML's XPathParser#first). The other 15 reach their `for` on every call: step 3.
+  - **Checks.** New `Util/light-for-matrix.rb` (24 rows: the loop's and the body's locals after it and when it did not
+    run, break with a value, next, redo, return, yield and block_given? in the body, binding and local_variables, a
+    Hash, several variables and a splat, an instance variable and an element as the variable, a Range, nil, a raise,
+    in a while and in a case, threads): CRuby's output with it on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0
+    and the switch off; with literal-block-light, loop-light, light-entry, jit and hot-shapes too, all 30 runs the
+    same. ruby/spec language for, block, break, redo: no failures. IronRuby.Tests `LightFrame_ForLoop1`. Not timed.
+
+- **Sieve, master 98266398 against claude/happy-gauss-95wm2j bde41408 (2026-12-06, measured: no difference shown).**
+  The parent's five AWFY runs put Sieve at 1.02-1.05 of master's time. Here (net10.0 Release, both built against the same
+  DLR; no instruction counter in this container, so time only): `Util/bench/sieve-shapes.rb` (new: the benchmark whole,
+  Array.new(5000, true), a Range#each block reading and writing the method's local, each_with_index likewise, the
+  inner `while` with `flags[k - 1] = false`, its Integer step), ab.rb -r 9 pinned: whole 1.03 overlap, array_new 1.00,
+  ewi_outer 1.00, while_store 0.98, int_step 1.02, all overlap; range_outer 0.27 (happy-gauss's light Range#each block).
+  `whole` alone, -r 15: 0.97 overlap. `Util/perf/awfy.rb 12 -- Sieve`, six runs, three in each order: happy/master 0.98,
+  1.01, 1.11, 0.95, 1.01, 0.97. The harness's own median of the last 50 of 100 iterations, five alternating pairs: 1.10,
+  0.96, 1.01, 0.94, 1.05. Nothing to bisect on this machine; the 3% may be the other machine's (or net11.0's, not run
+  here).
+
 - **perf/lightdsym (2026-12-06, census counted and timed, not gated) - an interpolated Symbol (`:"get_#{x}"`, `%I[a#{x}]`,
   `{"k#{x}": v}`) in a light frame** (the light side's StringConstructor refusal, 45 methods by the construct; switch
   `IR_LIGHT_DSYM`). Built on perf/jitmasgnsplat ae3f1319.
