@@ -117,6 +117,9 @@ namespace IronRuby.Builtins {
             private int _flags;
             private int _sourceUnitSize;
 
+            // whether the first stage's source, or the last stage's destination, has characters CRuby leaves undefined
+            private bool _sourceHasUndefined, _destinationHasUndefined;
+
             private Decoder/*!*/ _decoder;
 
             // UTF8-MAC's composition (MRI's from_utf8_mac), which holds the last character decoded
@@ -186,6 +189,8 @@ namespace IronRuby.Builtins {
                 _decoder = DecodeStageSource.TranscodingEncoding.GetDecoder();
                 _encoder = EncodeStageDestination.TranscodingEncoding.GetEncoder();
                 _composer = _noConversion ? null : DecodeStageSource.CreateTranscodingComposer();
+                _sourceHasUndefined = !_noConversion && UndefinedConversions.HasAny(DecodeStageSource);
+                _destinationHasUndefined = !_noConversion && UndefinedConversions.HasAny(EncodeStageDestination);
                 _replacement = DefaultReplacement(path);
                 _replacementBytes = EncodeReplacement(_replacement);
             }
@@ -800,6 +805,28 @@ namespace IronRuby.Builtins {
                             continue;
                         }
 
+                        // A character .NET's table has and CRuby's converter leaves undefined (UndefinedConversions) is the
+                        // undefined conversion a character the table lacks is, above.
+                        if (_sourceHasUndefined) {
+                            var character = new byte[_incomplete.Count + bytesUsed];
+                            _incomplete.CopyTo(character, 0);
+                            Array.Copy(input, chunkStart, character, _incomplete.Count, bytesUsed);
+                            if (UndefinedConversions.IsUndefined(DecodeStageSource, character, 0, character.Length)) {
+                                _incomplete.Clear();
+                                ResetDecoder();
+                                if ((_flags & UndefMaskFlag) == UndefReplaceFlag) {
+                                    if (!Emit(_replacementBytes, written, limit)) {
+                                        status = "destination_buffer_full";
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                RecordUndefinedSourceCharacter(character);
+                                status = "undefined_conversion";
+                                break;
+                            }
+                        }
+
                         _incomplete.Clear();
 
                         // ASCII-8BIT's bytes above 0x7F are characters that mean nothing in any
@@ -911,6 +938,11 @@ namespace IronRuby.Builtins {
                     byte[] bytes;
                     try {
                         bytes = EncodeCodepoint(chars, i, size);
+                        // the bytes of a character CRuby's converter leaves undefined in the destination: no character
+                        // of UTF-8 is converted to them (UndefinedConversions)
+                        if (_destinationHasUndefined && UndefinedConversions.IsUndefined(EncodeStageDestination, bytes, 0, bytes.Length)) {
+                            throw new EncoderFallbackException();
+                        }
                     } catch (EncoderFallbackException) {
                         // the shift state the characters before this one left behind still has
                         // to be closed before anything inserted in its place

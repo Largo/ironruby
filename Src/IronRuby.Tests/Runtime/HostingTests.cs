@@ -1104,5 +1104,29 @@ end
                 System.IO.Directory.Delete(dir, true);
             }
         }
+
+        /// <summary>
+        /// The switches on the main script's #!...ruby line count as if given on the command line (MRI's moreswitches): -n,
+        /// -p, -l, -a, -w, -W with its level and -d remake the options before the script is parsed, and a word that is no
+        /// switch is passed over. CRuby's TestRubyOptions#test_flag_in_shebang runs `#!ruby -p`.
+        /// </summary>
+        public void ScriptLineSwitches1() {
+            var switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!/usr/bin/env ruby -anl -W0");
+            Assert((bool)switches["AutoSplit"] && (bool)switches["LoopOverInput"] && (bool)switches["ChopLines"] &&
+                (int)switches["Verbosity"] == 0 && !switches.ContainsKey("PrintEachLine"));
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -p -d");
+            Assert((bool)switches["PrintEachLine"] && (bool)switches["LoopOverInput"] && (bool)switches["DebugVariable"] &&
+                (int)switches["Verbosity"] == 2);
+            Assert(IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!/bin/sh -e").Count == 0);
+            Assert(IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches(null).Count == 0);
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -Kun -s -w");
+            Assert(switches.Count == 1 && (int)switches["Verbosity"] == 2);
+
+            Context.ApplyScriptLineSwitches(new System.Collections.Generic.Dictionary<string, object> {
+                { "ChopLines", true }, { "AutoSplit", true }, { "DebugVariable", true }
+            });
+            Assert(Context.RubyOptions.ChopLines && Context.RubyOptions.AutoSplit && !Context.RubyOptions.LoopOverInput);
+            TestOutput(@"p [$-l, $-a, $-p, $DEBUG, $-d]", @"[true, true, false, true, true]");
+        }
     }
 }
