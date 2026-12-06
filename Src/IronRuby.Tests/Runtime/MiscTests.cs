@@ -2211,6 +2211,48 @@ nil
         }
 
         /// <summary>
+        /// JSON.parse(source, allow_duplicate_key: false) raises for an object that names a key twice,
+        /// as the json gem's json_decode_object does: when the object closes, at its opening brace, with the
+        /// first repeated key as decoded. The option was ignored and the last value won.
+        /// </summary>
+        public void Json_DuplicateKey1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+def err(doc, opts = nil)
+  p JSON.parse(doc, opts)
+rescue JSON::ParserError => e
+  p [e.message, e.line, e.column]
+end
+
+# allow_duplicate_key: false raises at the object's opening brace once it closes; keys are compared decoded
+err('{""a"":1,""a"":2}', :allow_duplicate_key => false)
+err(%Q([1,\n {""x"":1, ""a"":1, ""b"":2, ""a"":3, ""b"":4}]), :allow_duplicate_key => false)
+err('{""%s"":1,""%s"":2}', :allow_duplicate_key => false)
+err('{""a"":1,""a"":2}', :allow_duplicate_key => false, :symbolize_names => true)
+err('{""x"":{""b"":1,""b"":2},""x"":3}', :allow_duplicate_key => false)
+err('{""a"":1,""a"":2,}', :allow_duplicate_key => false, :allow_trailing_comma => true)
+err('{""a"":1,""a"":2}', :allow_duplicate_key => nil)
+# an error in a later member comes first
+err('{""a"":1,""a"":2,""b"":}', :allow_duplicate_key => false)
+# allowed, or not said: the last value wins
+err('{""a"":1,""a"":2}', :allow_duplicate_key => true)
+err('{""a"":1,""b"":2}', :allow_duplicate_key => false)
+", @"
+[""duplicate key \""a\"" at line 1 column 1"", 1, 1]
+[""duplicate key \""a\"" at line 1 column 2"", 1, 2]
+[""duplicate key \""%s\"" at line 1 column 1"", 1, 1]
+[""duplicate key \""a\"" at line 1 column 1"", 1, 1]
+[""duplicate key \""b\"" at line 1 column 6"", 1, 6]
+[""duplicate key \""a\"" at line 1 column 1"", 1, 1]
+[""duplicate key \""a\"" at line 1 column 1"", 1, 1]
+[""unexpected character: '}' at line 1 column 18"", 1, 18]
+{""a"" => 2}
+{""a"" => 1, ""b"" => 2}
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

@@ -502,6 +502,11 @@ namespace IronRuby.StandardLibrary.Json {
             parser.AllowNan = TruthyOption(context, options, "allow_nan");
             parser.AllowTrailingComma = TruthyOption(context, options, "allow_trailing_comma");
 
+            // allow_duplicate_key: false raises for an object that names a key twice; true, or no option, keeps the last value
+            object allowDuplicateKey;
+            parser.RaiseOnDuplicateKey = options != null &&
+                options.TryGetValue(context.CreateAsciiSymbol("allow_duplicate_key"), out allowDuplicateKey) && !RubyOps.IsTrue(allowDuplicateKey);
+
             // max_nesting: 100 unless given; false or nil (or 0) for no limit
             object maxNesting;
             if (options != null && options.TryGetValue(context.CreateAsciiSymbol("max_nesting"), out maxNesting)) {
@@ -635,6 +640,15 @@ namespace IronRuby.StandardLibrary.Json {
         internal bool AllowTrailingComma { get; set; }
 
         /// <summary>
+        /// allow_duplicate_key: false - an object that names a key twice is a JSON::ParserError, raised
+        /// when the object closes (so an error in a later member's value is reported first) at the
+        /// object's opening brace, as json_decode_object raises it. It was ignored: the last value won.
+        /// (Without the option the gem keeps the last value and warns in the deprecated category; this
+        /// parser keeps the last value without the warning.)
+        /// </summary>
+        internal bool RaiseOnDuplicateKey { get; set; }
+
+        /// <summary>
         /// max_nesting, counted as the json gem's parser counts it - an Array or object is a level once it
         /// has something in it, so a hundred-and-first empty one is still within 100; 0 for no limit. It
         /// was a fixed 100, whatever the option said.
@@ -743,6 +757,11 @@ namespace IronRuby.StandardLibrary.Json {
             if (at >= 0) {
                 message = format.Substring(0, at) + Fragment() + format.Substring(at + 2);
             }
+            return NewError(message, line, column);
+        }
+
+        // parse_error_new, with " at line L column C" added to the message
+        private Exception/*!*/ NewError(string/*!*/ message, int line, int column) {
             var error = new JsonParserError(
                 message + " at line " + line.ToString(CultureInfo.InvariantCulture) + " column " + column.ToString(CultureInfo.InvariantCulture)
             );
@@ -756,6 +775,26 @@ namespace IronRuby.StandardLibrary.Json {
         private Exception/*!*/ ErrorAt(string/*!*/ format, int at) {
             _cursor = at;
             return Error(format);
+        }
+
+        // raise_duplicate_key_error: "duplicate key " and the key's inspect, a Symbol's as its String's, at
+        // the object's opening brace. The inspect is not a format: a key "%s" is not replaced by a fragment.
+        private Exception/*!*/ DuplicateKeyError(object/*!*/ key, int objectStart) {
+            _cursor = objectStart;
+            int line, column;
+            CursorPosition(out line, out column);
+            var symbol = key as RubySymbol;
+            var name = symbol != null ? symbol.String : (MutableString)key;
+            return NewError("duplicate key " + MutableStringOps.Inspect(_context, name).ToString(), line, column);
+        }
+
+        // hash[key] = value, remembering the first key that was already there
+        private static void AddMember(Hash/*!*/ hash, object/*!*/ key, object value, ref object duplicate) {
+            int count = hash.Count;
+            hash[key] = value;
+            if (duplicate == null && hash.Count == count) {
+                duplicate = key;
+            }
         }
 
         private const int ErrorFragmentLength = 32;
@@ -1265,6 +1304,8 @@ namespace IronRuby.StandardLibrary.Json {
                     }
 
                 case (byte)'{': {
+                        int objectStart = _cursor;
+                        object duplicate = null;
                         _cursor++;
                         EatWhitespace();
                         var hash = new Hash(_context);
@@ -1285,7 +1326,7 @@ namespace IronRuby.StandardLibrary.Json {
                             throw Error("expected ':' after object key");
                         }
                         _cursor++;
-                        hash[key] = ParseAny();
+                        AddMember(hash, key, ParseAny(), ref duplicate);
 
                         while (true) {
                             EatWhitespace();
@@ -1294,6 +1335,9 @@ namespace IronRuby.StandardLibrary.Json {
                             if (next == '}') {
                                 _cursor++;
                                 _currentNesting--;
+                                if (duplicate != null && RaiseOnDuplicateKey) {
+                                    throw DuplicateKeyError(duplicate, objectStart);
+                                }
                                 return hash;
                             }
 
@@ -1315,7 +1359,7 @@ namespace IronRuby.StandardLibrary.Json {
                                     throw Error("expected ':' after object key, got: %s");
                                 }
                                 _cursor++;
-                                hash[key] = ParseAny();
+                                AddMember(hash, key, ParseAny(), ref duplicate);
                                 continue;
                             }
 
