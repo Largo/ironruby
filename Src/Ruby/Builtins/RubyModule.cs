@@ -485,7 +485,7 @@ namespace IronRuby.Builtins {
                 // activated - which is exactly what a `using' at that place would have done.
                 var scope = new RubyModuleScope(method.DeclaringScope, this);
                 scope.ActivateRefinements(_refinementHolder);
-                SetMethodNoEvent(Context, name, method.CopyWithScope(scope, this));
+                SetMethodNoEvent(Context, name, method.CopyWithScope(scope, this, method.Flags));
                 return;
             }
 
@@ -902,6 +902,15 @@ namespace IronRuby.Builtins {
                         continue;
                     }
 
+                    // MRI's clone_method puts each method in the copy with rb_method_entry_set, which makes initialize,
+                    // initialize_copy, initialize_clone, initialize_dup and respond_to_missing? private whatever they were
+                    // (rb_method_entry_make, the copy not being flagged a singleton class yet): a public one is private in
+                    // a copy of a class, of a module, and of a singleton class, whose `def o.initialize_copy' is public.
+                    RubyMemberFlags flags = method.Value.Flags;
+                    if (RubyUtils.IsForcedPrivateMethod(method.Key)) {
+                        flags = (flags & ~RubyMemberFlags.VisibilityMask) | RubyMemberFlags.Private;
+                    }
+
                     // A method written in the body of the module being copied looks its constants up in the copy, as
                     // CRuby's rb_vm_rewrite_cref makes it do: the copy gets the same scope with the copy in place of
                     // the original module ([Bug #15877]). Methods written elsewhere (in a block, in another module's
@@ -918,9 +927,9 @@ namespace IronRuby.Builtins {
                         if (!rewrittenScopes.TryGetValue(moduleScope, out scope)) {
                             rewrittenScopes[moduleScope] = scope = moduleScope.CopyFor(this);
                         }
-                        _methods[method.Key] = rubyMethod.CopyWithScope(scope, this);
+                        _methods[method.Key] = rubyMethod.CopyWithScope(scope, this, flags);
                     } else {
-                        _methods[method.Key] = method.Value.Copy(method.Value.Flags, this);
+                        _methods[method.Key] = method.Value.Copy(flags, this);
                     }
                 }
             } else {
@@ -1257,6 +1266,11 @@ namespace IronRuby.Builtins {
                     if (super != null && super.IsSingletonClass && !super.IsDummySingletonClass) {
                         singletonSuper = super.GetOrCreateSingletonClass();
                     }
+                } else if (cls != null && cls.IsSingletonClass && !(cls.SingletonClassOf is RubyModule)) {
+                    // The singleton class of an object, made without one of its own (RubyContext.GetOrCreateInstanceSingleton): the
+                    // dummy of the object's class stood in for it. Made now as RubyContext.CreateClass makes a class's singleton
+                    // class: a dummy singleton of Class after it.
+                    singletonImmediate = _context.ClassClass.GetDummySingletonClass();
                 }
             } else {
                 return immediate;
@@ -1830,9 +1844,40 @@ namespace IronRuby.Builtins {
             _context.ClassVariablesChanged();
             if (_foldedConstantNames != null && (BringsFoldedConstantNoLock(_prepends) || BringsFoldedConstantNoLock(_mixins))) {
                 _context.ConstantReassigned();
-            } else {
+            } else if (!_ConstantFreeMixins || !HasConstantFreeMixinsNoLock()) {
                 _context.ConstantsChanged();
             }
+        }
+
+        // IR_MIXIN_CONSTANTS=0: every include, prepend and extend moves ConstantAccessVersion, as before.
+        private static readonly bool _ConstantFreeMixins = Environment.GetEnvironmentVariable("IR_MIXIN_CONSTANTS") != "0";
+
+        /// <summary>
+        /// True if no module included in or prepended to this one has a constant of its own: a constant lookup answers the
+        /// first module of its path whose own table has the name, so modules without any leave every answer as it was, and
+        /// the constant version - which every constant site's cache, `const_get`'s and the typed bodies' folds are keyed on
+        /// - need not move. `Object.new.extend(M)` of a module of methods moved it on every call, and every constant read
+        /// after it (the `M` of the next `extend(M)`) looked again under the class hierarchy lock; CRuby invalidates its
+        /// constant caches by name (since 3.2), and a module of methods names none. An autoload is an entry of the table, and
+        /// a module backed by a CLR namespace or type has constants that are not in it: both count as constants. A constant
+        /// defined in such a module later moves the version then (SetConstantNoMutateNoLock).
+        /// </summary>
+        private bool HasConstantFreeMixinsNoLock() {
+            foreach (var module in _prepends) {
+                if (!module.HasNoConstantsNoLock()) { return false; }
+            }
+            foreach (var module in _mixins) {
+                if (!module.HasNoConstantsNoLock()) { return false; }
+            }
+            return true;
+        }
+
+        private bool HasNoConstantsNoLock() {
+            if (_namespaceTracker != null || _typeTracker != null) {
+                return false;
+            }
+            InitializeConstantsNoLock();
+            return _constants == null || _constants.Count == 0;
         }
 
         private bool BringsFoldedConstantNoLock(RubyModule/*!*/[]/*!*/ modules) {

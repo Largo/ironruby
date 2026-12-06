@@ -1904,7 +1904,7 @@ namespace IronRuby.Runtime {
             owner.WarnIfUndefiningCoreMethod(name);
             bool inMirror = mirror != null && mirror.ResolveMethod(name, VisibilityContext.AllVisible).Found;
             if (!inMirror && !owner.ResolveMethod(name, VisibilityContext.AllVisible).Found) {
-                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(mirror ?? owner, name));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefMethodError(mirror ?? owner, name));
             }
             if (inMirror) {
                 mirror.UndefineMethod(name);

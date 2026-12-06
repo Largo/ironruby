@@ -354,6 +354,8 @@ module Enumerable
     end
     self
   end unless method_defined?(:each_entry)
+  # Enumerator#next walks an each_entry with a cursor while this is the method (Enumerator.cs).
+  ::Enumerator.__iter_cursor_method__(self, :each_entry)
 
   unless method_defined?(:__each_with_index_without_args__)
     alias :__each_with_index_without_args__ :each_with_index
@@ -1114,7 +1116,10 @@ class Range
     if !block && from.is_a?(::Integer) && to.is_a?(::Integer) && !(::Float === init)
       to -= 1 if exclude_end?
       return init if to < from
-      return init + (from + to) * (to - from + 1) / 2
+      # MRI's int_range_sum adds with rb_int_plus(init, n): an init that is not an Integer is coerced by n, and
+      # Integer#coerce makes a Rational (or a Complex, a String...) a Float - (1..10).sum(1r) is 56.0
+      x, y = ((from + to) * (to - from + 1) / 2).coerce(init)
+      return x + y
     end
     super
   end
@@ -1756,17 +1761,30 @@ class Array
     ifnone && ifnone.call
   end unless method_defined?(:rfind)
 
+  # The C# #-, #| and #& under names a program cannot redefine: CRuby's rb_ary_difference_multi and
+  # its kin call none of the three, and on a subclass they answer a plain Array as these do.
+  alias :__ary_minus__ :-
+  alias :__ary_or__ :|
+  alias :__ary_and__ :&
+  private :__ary_minus__, :__ary_or__, :__ary_and__
+
+  # One argument, the usual call, is the one operator on the receiver; the fold over a copy, an
+  # inject with a block, made [1, 2, 3, 4].difference([3, 4, 5, 6]) 578 ns against CRuby's 142
+  # (perf/aryset).
   def difference(*others)
-    others.inject([].concat(self)) { |result, other| result - other }
+    return __ary_minus__(others[0]) if others.size == 1
+    others.inject([].concat(self)) { |result, other| result.__send__(:__ary_minus__, other) }
   end unless method_defined?(:difference)
 
   # #union uniques the receiver even with no arguments; #intersection does not.
   def union(*others)
-    others.inject([].concat(self).uniq) { |result, other| result | other }
+    return __ary_or__(others[0]) if others.size == 1
+    others.inject([].concat(self).uniq) { |result, other| result.__send__(:__ary_or__, other) }
   end unless method_defined?(:union)
 
   def intersection(*others)
-    others.inject([].concat(self)) { |result, other| result & other }
+    return __ary_and__(others[0]) if others.size == 1
+    others.inject([].concat(self)) { |result, other| result.__send__(:__ary_and__, other) }
   end unless method_defined?(:intersection)
 
   def repeated_permutation(count, &block)
@@ -2069,9 +2087,20 @@ class Hash
   end unless method_defined?(:deconstruct_keys)
 
   # unlike #reject, #compact keeps the default value and the default proc
+  #
+  # As rb_hash_compact: the copy and its deletions are the core's own (a subclass's #dup or #delete_if is not
+  # called) and a value is nil when it is nil, not when its #nil? says so. The test is one Proc made here, not a
+  # block literal: a literal kept #compact out of light frames and cost a scope and a Proc a call, 1645 ns on four
+  # pairs against CRuby's 106 (perf/hcompact).
+  alias :__hash_dup__ :dup
+  alias :__hash_delete_if__ :delete_if
+  private :__hash_dup__, :__hash_delete_if__
+  IR_NIL_VALUE = proc { |_, value| nil.equal?(value) }
+  private_constant :IR_NIL_VALUE
+
   def compact
-    result = dup
-    result.delete_if { |_, v| v.nil? }
+    result = __hash_dup__
+    result.__send__(:__hash_delete_if__, &IR_NIL_VALUE)
     result
     # instance_methods(false) rather than method_defined?: Hash includes Enumerable,
     # whose #compact is defined by this point and returns an Array of pairs, so
@@ -2353,7 +2382,7 @@ class IO
       end
     end
 
-    ::File.open(name, mode, *(perm ? [perm] : [])) do |io|
+    ::File.open(__ir_path_value__(name), mode, *(perm ? [perm] : [])) do |io|
       io.set_encoding(encoding) if encoding
       io.seek(offset) if offset
       io.write(string)
@@ -2373,7 +2402,7 @@ class IO
   end
 
   def self.binread(name, length = nil, offset = 0)
-    ::File.open(name, "rb") do |io|
+    ::File.open(__ir_path_value__(name), "rb") do |io|
       # a negative offset is seek's EINVAL, as in MRI
       io.seek(offset) if offset && offset != 0
       length ? io.read(length) : io.read
@@ -2780,8 +2809,8 @@ unless defined?(Fiber)
     MSG_RAISE = 4
     MSG_ERROR = 5
     MSG_KILL = 6
-    __hide_constant__ :MSG_RESUME, :MSG_TRANSFER, :MSG_YIELD, :MSG_RETURN,
-                     :MSG_RAISE, :MSG_ERROR, :MSG_KILL
+    __hide_constant__(*%i[MSG_RESUME MSG_TRANSFER MSG_YIELD MSG_RETURN
+                     MSG_RAISE MSG_ERROR MSG_KILL])
 
     SCHEDULER_METHODS = [:block, :unblock, :kernel_sleep, :io_wait]
     __hide_constant__ :KILL_TAG, :SCHEDULER_METHODS
@@ -3907,7 +3936,7 @@ class String
     else
       i = index(pattern)
       return [[self[0..-1], empty, empty], nil] unless i
-      [[self[0, i], pattern.dup, self[(i + pattern.length)..-1]], nil]
+      [[self[0, i], pattern, self[(i + pattern.length)..-1]], nil]
     end
   end
   private :__ir_partition__
@@ -3924,7 +3953,7 @@ class String
     else
       i = rindex(pattern)
       return [[empty, empty, self[0..-1]], nil] unless i
-      [[self[0, i], pattern.dup, self[(i + pattern.length)..-1]], nil]
+      [[self[0, i], pattern, self[(i + pattern.length)..-1]], nil]
     end
   end
   private :__ir_rpartition__
@@ -5084,6 +5113,8 @@ class Array
     end
     nil
   end
+  # Enumerator#next walks a cycle with a cursor while this is the method (Enumerator.cs).
+  ::Enumerator.__iter_cursor_method__(self, :cycle)
 
   # MRI's rb_ary_to_h: an index loop, not #each_with_index (the prelude's wrapper, and a
   # block_given? per element made it 4.7x MRI), and each pair through rb_check_array_type,
@@ -5461,7 +5492,7 @@ end
 class Enumerator
   class Yielder
     def initialize(&block)
-      ::Kernel.raise(::LocalJumpError, "no block given") unless block
+      ::Kernel.raise(::LocalJumpError.__no_block__) unless block
       @block = block
     end
 
@@ -7009,6 +7040,9 @@ class String
     self
   end
 
+  # Enumerator#next walks `str.each_line` with a cursor while this is the method (Enumerator.cs).
+  ::Enumerator.__iter_cursor_method__(self, :each_line)
+
   # MRI's #lines still behaves exactly like #each_line when a block is passed:
   # it yields and answers self rather than the array.
   def lines(*args, chomp: false, &block)
@@ -7679,6 +7713,8 @@ class Enumerator
       __arith_each__(&block)
       self
     end
+    # Enumerator#next walks a sequence of Integers with a cursor while this is the method (Enumerator.cs).
+    ::Enumerator.__iter_cursor_method__(self, :each)
 
     def __arith_each__(&block)
       ArithmeticSequence.__step_each__(@__begin__, @__end__, @__step__, @__exclude_end__, &block)
@@ -7937,7 +7973,13 @@ class Data
   end
   private :__data_value__
 
+  # Without a block: the members to their values from the stored layout (KernelOps.DataToHash), 493 -> 187 ns
+  # against CRuby's 124 through __data_members__ and a value read per member (perf/data).
   def to_h(&block)
+    unless block
+      result = __ir_data_to_h__(self, ::Data)
+      return result if result
+    end
     result = {}
     __data_members__.each do |name|
       key, value = name, __data_value__(name)
@@ -7961,11 +8003,27 @@ class Data
   end
 
   def deconstruct
-    __data_members__.map { |name| __data_value__(name) }
+    __ir_data_values__(self, ::Data, false) || __data_members__.map { |name| __data_value__(name) }
   end
 
+  # Symbol keys, the ones a pattern passes, are answered from the members' Hash (KernelOps.DataToHash) - the same
+  # keys, in the same order, and the same stop at the first one that is not a member; any other key, from the
+  # start, through the conversions below (perf/datadk).
   def deconstruct_keys(keys)
     return to_h if keys.nil?
+    if ::Array === keys && (all = __ir_data_to_h__(self, ::Data))
+      return {} if keys.size > all.size
+      result = {}
+      i = 0
+      while i < keys.size
+        key = keys[i]
+        break unless ::Symbol === key
+        return result unless all.key?(key)
+        result[key] = all[key]
+        i = i.succ
+      end
+      return result if i == keys.size
+    end
     unless ::Array === keys
       ::Kernel.raise(::TypeError, "wrong argument type #{keys.class} (expected Array or nil)")
     end
@@ -8003,9 +8061,17 @@ class Data
     copy
   end
 
+  # Members that are all Integers, Floats, Symbols, Strings, nil, true or false on both sides cannot lead back to
+  # either object, so they are compared as two Arrays of values, member by member as below and stopping where it
+  # stops, without the recursion guard and its object_ids (KernelOps.DataValues; perf/data).
   def ==(other)
     return true if equal?(other)
     return false unless other.class == self.class
+    mine = __ir_data_values__(self, ::Data, true)
+    if mine
+      theirs = __ir_data_values__(other, ::Data, true)
+      return mine == theirs if theirs
+    end
     __data_paired__(:==, other) do
       __data_members__.all? { |name| __data_value__(name) == other.__send__(:__data_value__, name) }
     end
@@ -8014,12 +8080,24 @@ class Data
   def eql?(other)
     return true if equal?(other)
     return false unless other.class == self.class
+    mine = __ir_data_values__(self, ::Data, true)
+    if mine
+      theirs = __ir_data_values__(other, ::Data, true)
+      return mine.eql?(theirs) if theirs
+    end
     __data_paired__(:eql?, other) do
       __data_members__.all? { |name| __data_value__(name).eql?(other.__send__(:__data_value__, name)) }
     end
   end
 
+  # The same value as below, without the recursion guard when no member can lead back to self (see #==).
   def hash
+    values = __ir_data_values__(self, ::Data, true)
+    return values.unshift(self.class).hash if values
+    __data_hash__
+  end
+
+  def __data_hash__
     stack = (::Thread.current[:__data_hash__] ||= [])
     return self.class.hash if stack.any? { |seen| seen.equal?(self) }
     stack.push(self)
@@ -8029,6 +8107,7 @@ class Data
       stack.pop
     end
   end
+  private :__data_hash__
 
   # struct.c prints the class path, not #name: a Data class whose name method
   # has been redefined still inspects under its real path, and a class whose
@@ -8733,15 +8812,15 @@ module Math
   end
 
   module_function :frexp
-  module_function :acosh, :atanh, :erf, :erfc, :expm1, :gamma,
-                  :ldexp, :lgamma, :log, :log10, :log1p, :log2
-  module_function :acos, :asin, :atan, :atan2, :cos, :sin, :tan, :cosh, :sinh, :tanh, :asinh, :exp, :cbrt,
-                  :sqrt, :hypot
+  module_function(*%i[acosh atanh erf erfc expm1 gamma
+                  ldexp lgamma log log10 log1p log2])
+  module_function(*%i[acos asin atan atan2 cos sin tan cosh sinh tanh asinh exp cbrt
+                  sqrt hypot])
   # The Float/Fixnum fast path of these is C# (RubyMath); their general Ruby half:
-  module_function :__ir_acos__, :__ir_asin__, :__ir_atan__, :__ir_atan2__, :__ir_cos__, :__ir_sin__, :__ir_tan__, :__ir_cosh__, :__ir_sinh__, :__ir_tanh__, :__ir_asinh__, :__ir_exp__, :__ir_cbrt__, :__ir_sqrt__, :__ir_hypot__,
-                  :__ir_log__, :__ir_log2__, :__ir_log10__
-  private_class_method :__ir_acos__, :__ir_asin__, :__ir_atan__, :__ir_atan2__, :__ir_cos__, :__ir_sin__, :__ir_tan__, :__ir_cosh__, :__ir_sinh__, :__ir_tanh__, :__ir_asinh__, :__ir_exp__, :__ir_cbrt__, :__ir_sqrt__, :__ir_hypot__,
-                       :__ir_log__, :__ir_log2__, :__ir_log10__
+  module_function(*%i[__ir_acos__ __ir_asin__ __ir_atan__ __ir_atan2__ __ir_cos__ __ir_sin__ __ir_tan__ __ir_cosh__ __ir_sinh__ __ir_tanh__ __ir_asinh__ __ir_exp__ __ir_cbrt__ __ir_sqrt__ __ir_hypot__
+                  __ir_log__ __ir_log2__ __ir_log10__])
+  private_class_method(*%i[__ir_acos__ __ir_asin__ __ir_atan__ __ir_atan2__ __ir_cos__ __ir_sin__ __ir_tan__ __ir_cosh__ __ir_sinh__ __ir_tanh__ __ir_asinh__ __ir_exp__ __ir_cbrt__ __ir_sqrt__ __ir_hypot__
+                       __ir_log__ __ir_log2__ __ir_log10__])
 end
 
 # `ruby2_keywords' written at the top level is Object.ruby2_keywords. MRI defines it on
@@ -9004,9 +9083,9 @@ module Process
     ftype goto if md mkdir mklink move path pause popd prompt pushd rd rem ren rename
     rmdir set setlocal shift start time title type ver verify vol
   ].freeze
-  __hide_constant__ :SPAWN_OPTION_KEYS, :SPAWN_DUP2, :SPAWN_CLOSE, :SPAWN_OPEN, :SPAWN_CHDIR,
-    :SPAWN_O_RDONLY, :SPAWN_O_WRONLY, :SPAWN_O_RDWR, :SPAWN_O_CREAT, :SPAWN_O_TRUNC, :SPAWN_O_APPEND,
-    :SPAWN_SHELL_META, :SPAWN_SHELL_BUILTINS, :SPAWN_WINDOWS, :SPAWN_CMD_BUILTINS
+  __hide_constant__(*%i[SPAWN_OPTION_KEYS SPAWN_DUP2 SPAWN_CLOSE SPAWN_OPEN SPAWN_CHDIR
+    SPAWN_O_RDONLY SPAWN_O_WRONLY SPAWN_O_RDWR SPAWN_O_CREAT SPAWN_O_TRUNC SPAWN_O_APPEND
+    SPAWN_SHELL_META SPAWN_SHELL_BUILTINS SPAWN_WINDOWS SPAWN_CMD_BUILTINS])
 
   # [shell, argv] for running a command line through the system's shell.
   def self.__spawn_shell__(command)
@@ -10015,8 +10094,16 @@ unless defined?(Random)
         @__mt__.state_equals(other.__send__(:__ir_hidden_ivar__, :@__mt__)) && seed == other.seed
     end
 
-    # random_rand: rand_random, then check_random_number.
+    # random_rand: rand_random, then check_random_number. A positive Integer limit and no argument,
+    # the common calls, go to the generator here - the draws __ir_below__ and __ir_real__ make - not
+    # through the helpers below, which were most of the call's 400 ns (CRuby 58; perf/rand).
     def rand(*args)
+      if args.size == 1
+        n = args[0]
+        return @__mt__.limited_rand(n - 1) if ::Integer === n && n > 0
+      elsif args.empty?
+        return @__mt__.genrand_real(true)
+      end
       v = __ir_rand_random__(args)
       __ir_check_random_number__(v, args)
     end
@@ -10083,12 +10170,34 @@ unless defined?(Random)
       Random.urandom(16).unpack("Q<2").then { |lo, hi| (hi << 64) | lo }
     end
 
+    # The default generator and, for Random.rand's direct path, its MT: taken from the generator that
+    # won the ||= (two threads may both make one), and only after it is there, so that the MT read is
+    # always the default's own or nil, which takes the generator's own path.
     def self.__default__
-      @__default__ ||= ::Random.new
+      @__default__ || __ir_make_default__
     end
     private_class_method :__default__
 
+    def self.__ir_make_default__
+      default = (@__default__ ||= ::Random.new)
+      @__default_mt__ = default.__send__(:__ir_hidden_ivar__, :@__mt__)
+      default
+    end
+    private_class_method :__ir_make_default__
+
+    # A positive Integer limit and no argument draw from the default generator's MT here, as its
+    # #rand would, without the __send__ and the splat into it (perf/rand). Not in a subclass, whose
+    # @__default_mt__ is nil: there, as for everything else, the default generator's #rand.
     def self.rand(*args)
+      mt = @__default_mt__
+      if mt
+        if args.size == 1
+          n = args[0]
+          return mt.limited_rand(n - 1) if ::Integer === n && n > 0
+        elsif args.empty?
+          return mt.genrand_real(true)
+        end
+      end
       ::Random.__send__(:__default__).rand(*args)
     end
 
@@ -10113,7 +10222,11 @@ unless defined?(Random)
     # rand_srand: reseeds the default generator and answers the seed it had.
     def self.srand(number = new_seed)
       previous = ::Random.__send__(:__default__).seed
-      ::Random.__send__(:__ir_set_hidden_ivar__, :@__default__, ::Random.new(number))
+      default = ::Random.new(number)
+      # Random.rand's direct path reads @__default_mt__: none while the generator changes, then the new one's
+      ::Random.__send__(:__ir_set_hidden_ivar__, :@__default_mt__, nil)
+      ::Random.__send__(:__ir_set_hidden_ivar__, :@__default__, default)
+      ::Random.__send__(:__ir_set_hidden_ivar__, :@__default_mt__, default.__send__(:__ir_hidden_ivar__, :@__mt__))
       previous
     end
   end
@@ -10362,6 +10475,8 @@ module Kernel
     # what Random.srand seeds.
     def rand(limit = nil)
       return ::Random.rand if limit.nil?
+      # a positive Integer as itself, not through #to_int and #abs: rb_f_rand calls neither for one
+      return ::Random.rand(limit) if ::Integer === limit && limit > 0
       # rb_f_rand: a Range is rand_range's, nil for one with nothing to draw from
       if limit.is_a?(::Range)
         v = ::Random.__send__(:__default__).__send__(:__ir_rand_range__, limit)
@@ -10661,7 +10776,7 @@ class IO
       end
       string = "\0".b * length
       # The string is made before the block is yielded to, so a bad size is reported first.
-      ::Kernel.raise(::LocalJumpError, "no block given") unless block_given?
+      ::Kernel.raise(::LocalJumpError.__no_block__) unless block_given?
       buffer = allocate
       buffer.__take_over__(string, 0, length, EXTERNAL, string)
       begin
@@ -11573,6 +11688,8 @@ class IO
       length = args[0]
       offset = args[1]
       ::Kernel.raise(::ArgumentError, "negative offset #{offset} given") if offset && offset < 0
+      # the name between the two, as in MRI (rb_io_s_read checks the offset, open_key_args the name, io_read the length)
+      name = __ir_path_value__(name)
       ::Kernel.raise(::ArgumentError, "negative length #{length} given") if length && length < 0
 
       open_args = __ir_open_args__(options)&.flatten(1)
@@ -11996,7 +12113,7 @@ class IO
         open_pos = []
         open_opts = options.reject { |k, _| k == :chomp }
       end
-      ::File.open(name, *open_pos, **open_opts) do |io|
+      ::File.open(__ir_path_value__(name), *open_pos, **open_opts) do |io|
         io.readlines(*args, **chomp)
       end
     end
@@ -12026,6 +12143,12 @@ class IO
     end
     private :__ir_open_args__
 
+    # MRI's FilePathValue: the name of the file IO.read, .readlines, .foreach, .write and .binread open is a path (#to_path,
+    # #to_str), not a descriptor, which File.open would take - File.write(1, "x") wrote to standard output, where MRI says
+    # "no implicit conversion of Integer into String"
+    def __ir_path_value__(name) = ::File.path(name)
+    private :__ir_path_value__
+
     # IO.foreach itself is a built-in (IoOps.cs) that calls this with the separator and
     # limit in an Array and the keywords in a Hash, and then sees to its caller's $_.
     def __ir_foreach__(name, args, options, &block)
@@ -12043,7 +12166,7 @@ class IO
         open_pos = []
         open_opts = options.reject { |k, _| k == :chomp }
       end
-      ::File.open(name, *open_pos, **open_opts) do |io|
+      ::File.open(__ir_path_value__(name), *open_pos, **open_opts) do |io|
         io.each_line(*args, **chomp, &block)
       end
       # MRI's IO.foreach answers nil when it was given a block.
@@ -12534,7 +12657,7 @@ class Thread
     ::Kernel.raise ::ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..2)" if args.size > 2
     start, length = args
     start ||= 1
-    ::Kernel.raise ::LocalJumpError, "no block given" unless block_given?
+    ::Kernel.raise ::LocalJumpError.__no_block__ unless block_given?
     # Start 1 is two frames up: this method's own and the block's that called it (see
     # Thread#backtrace on why not through Kernel.send).
     locations = length.nil? ? caller_locations(start + 1) : caller_locations(start + 1, length)
@@ -12828,30 +12951,67 @@ class KeyError
 end
 
 class Hash
-  def fetch_values(*keys, &block)
-    keys.map do |k|
-      if key?(k)
-        self[k]
-      elsif block
-        block.call(k)
+  # The core's #key? and #[] under names a program cannot redefine: rb_hash_fetch_values looks each key up
+  # itself, so a subclass's own #key? or #[] does not change its answer.
+  alias :__hash_key_p__ :key?
+  alias :__hash_get__ :[]
+  private :__hash_key_p__, :__hash_get__
+
+  # An index loop, the block yielded to for a missing key: #map with a block literal kept this out of light
+  # frames, 313 ns for two keys against CRuby's 114 (perf/fvalues).
+  def fetch_values(*keys)
+    result = []
+    i = 0
+    while i < keys.size
+      k = keys[i]
+      if __hash_key_p__(k)
+        result << __hash_get__(k)
+      elsif block_given?
+        result << yield(k)
       else
-        desc = k.inspect
-        desc = "#{desc[0, 62]}..." if desc.length > 65 # rb_hash_fetch's rb_str_ellipsize
-        raise KeyError.new("key not found: #{desc}", receiver: self, key: k)
+        __fetch_values_missing__(k)
       end
+      i = i.succ
     end
+    result
   end
+
+  def __fetch_values_missing__(k)
+    desc = k.inspect
+    desc = "#{desc[0, 62]}..." if desc.length > 65 # rb_hash_fetch's rb_str_ellipsize
+    raise KeyError.new("key not found: #{desc}", receiver: self, key: k)
+  end
+  private :__fetch_values_missing__
 end
 
 # --- Struct: the modern surface -------------------------------------------
 
 class Struct
+  # The C# #members and #values under names a program cannot redefine: rb_struct_to_h reads the
+  # member list and the slots, not a subclass's own #members or #[].
+  alias :__struct_members__ :members
+  alias :__struct_values__ :values
+  private :__struct_members__, :__struct_values__
+
+  # Without a block an index loop over the two, where a block per member through #each_with_index
+  # and #[] made Struct.new(:x, :y).new(1, 2).to_h 549 ns against CRuby's 133 (perf/structtoh).
   def to_h(&block)
     result = {}
+    names = __struct_members__
+    values = __struct_values__
+    i = 0
     if block
-      each_pair { |k, v| pair = __to_h_pair__(block.call(k, v)); result[pair[0]] = pair[1] }
+      # each member and its value yielded from this loop, as rb_struct_to_h does, not through #each_pair
+      while i < names.size
+        pair = __to_h_pair__(yield(names[i], values[i]))
+        result[pair[0]] = pair[1]
+        i = i.succ
+      end
     else
-      members.each_with_index { |m, i| result[m] = self[i] }
+      while i < names.size
+        result[names[i]] = values[i]
+        i = i.succ
+      end
     end
     result
     # instance_methods(false) rather than method_defined?: Struct includes Enumerable,
@@ -13146,7 +13306,14 @@ class Exception
 
     # a multi-line message carries the class on its first line only; a message
     # that ends right after its first line's newline loses that newline
-    lines = text.split("\n", -1)
+    # MRI's rb_decorate_message finds the newlines with memchr, so a message that is not valid in its encoding (a
+    # SyntaxError drawing a line of a US-ASCII source with other bytes in it) has lines too; String#split would refuse it
+    lines = if text.valid_encoding?
+      text.split("\n", -1)
+    else
+      encoding = text.encoding
+      text.b.split("\n", -1).each { |line| line.force_encoding(encoding) }
+    end
     first = lines.shift
     lines = [] if lines == [""]
     if highlight
@@ -14283,7 +14450,7 @@ class Enumerator
         ::Kernel.raise(::FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self))
       end
       # rb_block_proc's error
-      ::Kernel.raise(::LocalJumpError, "no block given") unless block
+      ::Kernel.raise(::LocalJumpError.__no_block__) unless block
       @__block__ = block
     end
 

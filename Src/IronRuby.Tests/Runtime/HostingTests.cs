@@ -748,6 +748,24 @@ end
             Assert(message == "ruby: Can't chdir (fatal)");
         }
 
+        /// <summary>
+        /// The console enters each -C's directory in turn, as MRI does as it reads the option, so the one it cannot
+        /// enter is named as written: `-C base -C x' says "ruby: Can't chdir to x (fatal)", not base/x.
+        /// </summary>
+        public void HostingChdirOption2() {
+            var parser = new IronRuby.Hosting.RubyOptionsParser();
+            string root = System.IO.Path.GetTempPath();
+            parser.Parse(new[] { "-C", "base", "-Csub", "-C", root, "-Cx", "-e", "1" }, new ScriptRuntimeSetup(), Ruby.CreateRubySetup(),
+                PlatformAdaptationLayer.Default);
+            var options = (IronRuby.Hosting.RubyConsoleOptions)parser.CommonConsoleOptions;
+            Assert(String.Join("|", options.ChangeDirectorySteps) == "base|sub|" + root + "|x");
+            Assert(options.ChangeDirectory == System.IO.Path.Combine(root, "x"));
+
+            parser = new IronRuby.Hosting.RubyOptionsParser();
+            parser.Parse(new[] { "-e", "1" }, new ScriptRuntimeSetup(), Ruby.CreateRubySetup(), PlatformAdaptationLayer.Default);
+            Assert(((IronRuby.Hosting.RubyConsoleOptions)parser.CommonConsoleOptions).ChangeDirectorySteps.Count == 0);
+        }
+
         public void Interactive1() {
             ScriptScope scope = Runtime.CreateScope();
             AssertOutput(() => Engine.CreateScriptSourceFromString("", SourceCodeKind.InteractiveCode).Execute(scope), "");

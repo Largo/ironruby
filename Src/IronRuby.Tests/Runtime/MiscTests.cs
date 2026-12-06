@@ -540,6 +540,38 @@ puts 2.1560
 ");
         }
 
+        /// <summary>
+        /// A Float literal, or an Integer literal that fits in 64 bits, is one object at every evaluation (one box, made when
+        /// it was parsed: Literal.TransformReadCore), as CRuby's flonums, fixnums and literal Floats are; the values it gives
+        /// as an argument, a local, an element or a key, and what is computed from them, are the literal's.
+        /// </summary>
+        public void NumericLiterals2() {
+            TestOutput(@"
+def lits = [0.01, 1.0e-320, 5000, 10000000000, -7, -0.0]
+def take(v) = v
+a = lits
+b = lits
+p a.zip(b).map { |x, y| x.equal?(y) && x.object_id == y.object_id }
+x = 0.5
+3.times { x += 0.5 }
+p [x, 0.5, lits]
+p [take(0.01).equal?(take(0.01)), take(1.0e-320) + 1.0e-320, take(10000000000) * 3, 1.0 / take(-0.0)]
+s = 0.0
+i = 0
+while i < 1000; s += take(0.01); i += 1; end
+p s
+h = {}
+2.times { |j| h[0.25] = j; h[10000000000] = j }
+p h
+", @"
+[true, true, true, true, true, true]
+[2.0, 0.5, [0.01, 1.0e-320, 5000, 10000000000, -7, -0.0]]
+[true, 2.0e-320, 30000000000, -Infinity]
+9.999999999999831
+{0.25 => 1, 10000000000 => 1}
+");
+        }
+
         public void NumericOps1() {
             // Overflow tests. What overflows an Int32 is now an Int64, not a BigInteger - only a
             // value too wide for a long reaches BigInteger.
@@ -2458,7 +2490,10 @@ No such file or directory @ rb_sysopen - x
         /// <summary>
         /// Process::CLOCK_* are MRI's Integers (Linux's numbers); clock_gettime takes those and
         /// MRI's emulated-clock Symbols and is Errno::EINVAL for any other clock. The CPU-time
-        /// clocks are processor time, not the monotonic clock.
+        /// clocks are processor time, not the monotonic clock: a thread that sleeps uses little of it,
+        /// and the process has at least the thread's. (Not "the process's below the monotonic clock",
+        /// which a whole run of this suite in one process passes on a machine booted a few minutes
+        /// before: four cores give the process more CPU time than the machine has been up.)
         /// </summary>
         public void Process_ClockGetTime1() {
             TestOutput(@"
@@ -2466,7 +2501,10 @@ p Process::CLOCK_REALTIME, Process::CLOCK_MONOTONIC, Process::CLOCK_PROCESS_CPUT
 def t; yield; rescue => e; ""#{e.class}: #{e.message}""; end
 p t { Process.clock_gettime(:bogus) }, t { Process.clock_gettime(99) }, t { Process.clock_gettime(nil) }, t { Process.clock_gettime(0, :bogus) }
 p (Process.clock_gettime(Process::CLOCK_REALTIME) - Time.now.to_f).abs < 5, Process.clock_gettime(:GETTIMEOFDAY_BASED_CLOCK_REALTIME).class
-p Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) <= Process.clock_gettime(Process::CLOCK_MONOTONIC), Process.clock_gettime(1, :nanosecond).class
+t0, m0 = Process.clock_gettime(Process::CLOCK_THREAD_CPUTIME_ID), Process.clock_gettime(Process::CLOCK_MONOTONIC)
+sleep 0.3
+p Process.clock_gettime(Process::CLOCK_THREAD_CPUTIME_ID) - t0 < (Process.clock_gettime(Process::CLOCK_MONOTONIC) - m0) / 2
+p Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) >= Process.clock_gettime(Process::CLOCK_THREAD_CPUTIME_ID), Process.clock_gettime(1, :nanosecond).class
 ", @"
 0
 1
@@ -2478,6 +2516,7 @@ p Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) <= Process.clock_gett
 ""ArgumentError: unexpected unit: bogus""
 true
 Float
+true
 true
 Integer
 ");
@@ -4274,6 +4313,29 @@ Enumerator::ArithmeticSequence
         /// name they were called by, Array#rfind shows its argument only when given one, and String#each_line and
         /// #each_grapheme_cluster answer to_enum Enumerators.
         /// </summary>
+        /// <summary>
+        /// The prelude names the methods a visibility call changes (Math's module functions, Process's and Fiber's hidden
+        /// constants) with a splatted list: a call with more than five arguments has no precompiled dispatcher and built a
+        /// rule, and with more than thirteen a delegate type, the first time each ran (~5% of `ir -e 1's instructions). The calls do what
+        /// the plain ones did.
+        /// </summary>
+        public void Prelude_ManyNameVisibility1() {
+            TestOutput(@"
+require 'ruby4'
+names = %i[acosh atanh erf erfc expm1 gamma ldexp lgamma log log10 log1p log2 acos asin atan atan2 cos sin tan cosh sinh tanh asinh exp cbrt sqrt hypot]
+p names.all? { |m| Math.private_method_defined?(m) && Math.singleton_class.public_method_defined?(m) }
+p Math.hypot(3, 4), Math.log2(8), Math.cbrt(27)
+p Process.constants.grep(/SPAWN/), Fiber.constants.grep(/\AMSG_|KILL_TAG/)
+", @"
+true
+5.0
+3.0
+3.0
+[]
+[]
+");
+        }
+
         public void Prelude_AliasNames1() {
             TestOutput(@"
 require 'ruby4'
@@ -5334,6 +5396,26 @@ rmdir broken/x: Errno::ENOENT
 rmdir tofile: Errno::ENOTDIR
 rmdir todir: Errno::ENOTDIR
 link still there: :ok
+");
+        }
+
+        /// <summary>
+        /// Dir.glob and Dir.[] with a nil pattern: the TypeError names String, as MRI's FilePathValue does, not the Object of the
+        /// binder's [NotNull] on a params array.
+        /// </summary>
+        public void Dir_GlobNilPattern1() {
+            TestOutput(@"
+[-> { Dir.glob(nil) }, -> { Dir.glob(nil, 0) }, -> { Dir[nil] }, -> { Dir[""*"", nil] }, -> { Dir.glob([nil]) }].each do |f|
+  f.call
+rescue TypeError => e
+  puts e.message
+end
+", @"
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
 ");
         }
 
@@ -6439,6 +6521,219 @@ end
         }
 
         /// <summary>
+        /// Random#rand, Random.rand and Kernel#rand draw a positive Integer limit, and a Float with no argument, from the
+        /// MT directly (perf/rand): the numbers are still MT19937's as CRuby draws them for a seed, a subclass's and the
+        /// errors take the generator's own path, and srand changes the generator the direct path reads.
+        /// </summary>
+        public void Random_DirectDraws1() {
+            TestOutput(@"
+require 'ruby4'
+srand(42)
+p Array.new(6) { |i| Random.rand(i + 1) }
+p Array.new(6) { |i| rand(i + 1) }
+p [rand(-5), rand(2**40), Random.rand(2**70)]
+r = Random.new(3)
+p Array.new(6) { r.rand(10) }
+p [r.rand.round(12), (Random.new(3).rand(0) rescue $!.class)]
+p [(Random.rand(-3) rescue $!.class), (Random.rand(nil) rescue $!.class), (Random.rand(1, 2) rescue $!.class)]
+srand(5)
+p [[1, 2, 3, 4, 5, 6].shuffle, [1, 2, 3, 4, 5, 6].sample, [1, 2, 3, 4, 5, 6].sample(3)]
+c = Class.new(Random)
+srand(3)
+a = c.rand(100)
+srand(3)
+p a == Random.rand(100)
+p [Random.srand(11).class, Random.srand(12)]
+", @"
+[0, 0, 0, 2, 2, 4]
+[0, 0, 2, 1, 2, 2]
+[2, 375095422324, 648271470142454775447]
+[8, 9, 3, 8, 8, 0]
+[0.569311327435, ArgumentError]
+[ArgumentError, ArgumentError, ArgumentError]
+[[6, 3, 5, 2, 1, 4], 4, [1, 2, 6]]
+true
+[Integer, 11]
+");
+        }
+
+        /// <summary>
+        /// Data#hash, #==, #eql?, #deconstruct and #to_h read the members' values from the stored layout (perf/data): the
+        /// recursion guard only for values that can lead back to a Data, the same hash, and a NaN member equal to itself,
+        /// as CRuby's rb_equal answers for the same object.
+        /// </summary>
+        public void Data_LayoutValues1() {
+            TestOutput(@"
+require 'ruby4'
+D = Data.define(:x, :y)
+E = Data.define(:x, :y)
+d = D.new(x: 1, y: 2)
+p [D.new(x: 1, y: ""s"").hash == D.new(x: 1, y: ""s"").hash, d.hash == E.new(x: 1, y: 2).hash, d.hash == D.new(x: 1, y: 3).hash]
+a = []
+r = D.new(x: a, y: 1)
+a << r
+p [r.hash.class, D.new(x: D.new(x: 1, y: 2), y: nil).hash == D.new(x: D.new(x: 1, y: 2), y: nil).hash]
+p [d == D.new(x: 1, y: 2), d == E.new(x: 1, y: 2), d == D.new(x: 1.0, y: 2), d.eql?(D.new(x: 1.0, y: 2)), d.eql?(D.new(x: 1, y: 2))]
+o = Object.new
+def o.==(_) = true
+p [D.new(x: o, y: 1) == D.new(x: 2, y: 1), D.new(x: 2, y: 1) == D.new(x: o, y: 1)]
+n = Float::NAN
+p [D.new(x: n, y: 1) == D.new(x: n, y: 1), D.new(x: n, y: 1).eql?(D.new(x: n, y: 1))]
+p [d.to_h, d.to_h { |key, v| [key.to_s, v * 2] }, d.to_h.equal?(d.to_h), d.deconstruct]
+p({ D.new(x: 1, y: 2) => :v }[D.new(x: 1, y: 2)])
+p Class.new(D).new(x: 1, y: 2).to_h
+", @"
+[true, false, false]
+[Integer, true]
+[true, false, true, false, true]
+[true, true]
+[true, true]
+[{x: 1, y: 2}, {""x"" => 2, ""y"" => 4}, false, [1, 2]]
+:v
+{x: 1, y: 2}
+");
+        }
+
+        /// <summary>
+        /// Struct#to_h reads the member list and the slots, with a block yielding each member and value from its own
+        /// loop, as rb_struct_to_h does (perf/structtoh): not a subclass's own #[], #members or #each_pair.
+        /// </summary>
+        public void Struct_ToHashSlots1() {
+            TestOutput(@"
+require 'ruby4'
+S = Struct.new(:x, :y)
+s = S.new(1, 2)
+p [s.to_h, s.to_h { |k, v| [k.to_s, v] }, s.to_h(&->(k, v) { [v, k] })]
+p [Class.new(S) { def [](_) = 99 }.new(1, 2).to_h, Class.new(S) { def members = [:p, :q] }.new(1, 2).to_h]
+p Class.new(S) { def each_pair = yield(:z, 0) }.new(1, 2).to_h { |a, b| [a, b] }
+p [(s.to_h { |k, _| k } rescue $!.class), (s.to_h { |k, _| [k] } rescue $!.message), s.to_h { break 42 }]
+p [Struct.new(:a, :b, keyword_init: true).new(a: 1, b: 2).to_h, s.to_h.equal?(s.to_h)]
+", @"
+[{x: 1, y: 2}, {""x"" => 1, ""y"" => 2}, {1 => :x, 2 => :y}]
+[{x: 1, y: 2}, {x: 1, y: 2}]
+{x: 1, y: 2}
+[TypeError, ""element has wrong array length (expected 2, was 1)"", 42]
+[{a: 1, b: 2}, false]
+");
+        }
+
+        /// <summary>
+        /// Array#difference, #union and #intersection with one argument are the C# #-, #| and #& on the receiver, under
+        /// private aliases (perf/aryset): a plain Array for a subclass, and a program's own Array#- is not called, as in
+        /// CRuby's rb_ary_difference_multi.
+        /// </summary>
+        public void Array_SetOperationsOneArgument1() {
+            TestOutput(@"
+require 'ruby4'
+a = [1, 2, 2, 3, 4, nil, 1.0]
+p [a.difference([2, 4]), a.difference, a.difference([1], [3]), [1, 1.0].difference([1])]
+p [a.union([5, 2]), [1, 1, 2].union, [1].union([2, 1], [3]), a.intersection([2, 4, 9]), [1, 2, 3].intersection([2, 3], [3])]
+sub = Class.new(Array)
+p [sub.new([1, 2]).difference([1]).class, sub.new([1, 2]).union([3]).class, sub.new([1, 2]).intersection([1]).class]
+p [(a.difference(nil) rescue $!.class), (a.union(5) rescue $!.class)]
+class Array
+  alias __saved_minus -
+  remove_method :-
+  def -(_) = :redefined
+end
+r = [1, 2].difference([1])
+class Array
+  remove_method :-
+  alias - __saved_minus
+end
+p r
+", @"
+[[1, 3, nil, 1.0], [1, 2, 2, 3, 4, nil, 1.0], [2, 2, 4, nil, 1.0], [1.0]]
+[[1, 2, 3, 4, nil, 1.0, 5], [1, 2], [1, 2, 3], [2, 4], [3]]
+[Array, Array, Array]
+[TypeError, TypeError]
+[2]
+");
+        }
+
+        /// <summary>
+        /// Hash#compact copies and deletes with the core's own #dup and #delete_if and tests for nil itself, as
+        /// rb_hash_compact does (perf/hcompact): a subclass's #dup or #delete_if and a value's #nil? are not called.
+        /// </summary>
+        public void Hash_CompactCore1() {
+            TestOutput(@"
+require 'ruby4'
+p [{a: 1, b: nil, c: false, d: 2}.compact, {}.compact]
+h = Hash.new(5)
+h[:a] = nil
+h[:b] = 1
+c = h.compact
+p [c, c.default, c[:zz]]
+o = Object.new
+def o.nil? = true
+p({a: o}.compact.size)
+sub = Class.new(Hash) { def dup = :mine }
+p sub.new.merge!(a: nil, b: 1).compact
+sub2 = Class.new(Hash) { def delete_if = :mine }
+p sub2.new.merge!(a: nil, b: 1).compact
+c = {a: nil, b: 1}.freeze.compact
+p [c, c.frozen?]
+", @"
+[{a: 1, c: false, d: 2}, {}]
+[{b: 1}, 5, 5]
+1
+{b: 1}
+{b: 1}
+[{b: 1}, false]
+");
+        }
+
+        /// <summary>
+        /// Hash#fetch_values looks each key up with the core's #key? and #[], as rb_hash_fetch_values does (perf/fvalues):
+        /// a subclass's own #key? or #[] does not change the answer; the block, the KeyError and its receiver and key as before.
+        /// </summary>
+        public void Hash_FetchValuesCore1() {
+            TestOutput(@"
+require 'ruby4'
+h = {a: 1, b: nil, ""s"" => 2}
+p [h.fetch_values(:a, :b), h.fetch_values, h.fetch_values(:a, :zz) { |k| k.to_s * 2 }]
+begin
+  h.fetch_values(:a, :zz)
+rescue KeyError => e
+  p [e.message, e.receiver.equal?(h), e.key]
+end
+p [(h.fetch_values(""x"" * 80) rescue $!.message), Hash.new(5).fetch_values, (Hash.new(5).fetch_values(:q) rescue $!.class)]
+p [Class.new(Hash) { def key?(_) = false }.new.merge!(a: 1).fetch_values(:a), Class.new(Hash) { def [](_) = 99 }.new.merge!(a: 1).fetch_values(:a)]
+p h.fetch_values(:zz) { break 5 }
+", @"
+[[1, nil], [], [1, ""zzzz""]]
+[""key not found: :zz"", true, :zz]
+[""key not found: \""xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..."", [], KeyError]
+[[1], [1]]
+5
+");
+        }
+
+        /// <summary>
+        /// Data#deconstruct_keys answers Symbol keys from the members' Hash (perf/datadk): the same keys in the same
+        /// order, the stop at the first that is not a member, and other keys through the conversions as before.
+        /// </summary>
+        public void Data_DeconstructKeysSymbols1() {
+            TestOutput(@"
+require 'ruby4'
+D = Data.define(:x, :y)
+d = D.new(x: 1, y: 2)
+p [d.deconstruct_keys([:x]), d.deconstruct_keys([:x, :y]), d.deconstruct_keys([]), d.deconstruct_keys(nil)]
+p [d.deconstruct_keys([:z, :x]), d.deconstruct_keys([:x, :z]), d.deconstruct_keys([:x, :y, :z]), d.deconstruct_keys([:x, ""y""])]
+p [(d.deconstruct_keys([1]) rescue $!.class), (d.deconstruct_keys(:x) rescue $!.class)]
+r = case d
+    in {x: Integer => v, y:} then [v, y]
+    end
+p r
+", @"
+[{x: 1}, {x: 1, y: 2}, {}, {x: 1, y: 2}]
+[{}, {x: 1}, {}, {x: 1, ""y"" => 2}]
+[TypeError, TypeError]
+[1, 2]
+");
+        }
+
+        /// <summary>
         /// The URI parser IronRuby patches (its \g calls written out) has MRI's constants and no others: the
         /// pieces the patch builds its host pattern from were public constants of URI::RFC3986_Parser.
         /// </summary>
@@ -7399,6 +7694,44 @@ rstep excl: [1, 4, 7]
 rstep endless: [1, 6, 11]
 rstep ret: true
 rstep float: [1.0, 1.5, 2.0]
+");
+        }
+
+        /// <summary>
+        /// Range#sum of Integers with an init that is not an Integer or a Float: MRI's int_range_sum adds with rb_int_plus(init, n),
+        /// which asks n.coerce(init), and Integer#coerce makes a Rational a Float: (1..10).sum(1r) is 56.0.
+        /// </summary>
+        public void Range_SumCoercedInit1() {
+            TestOutput(@"
+require 'ruby4'
+[1r, Rational(1,2), ""2"", 2**70, -1, Complex(1,0), 1.5].each { |i| p (1..10).sum(i) }
+["""", nil, Object.new, Complex(1, 1)].each do |i|
+  begin
+    p (1..10).sum(i)
+  rescue => e
+    p [e.class, e.message]
+  end
+end
+p (1..0).sum(1r), (5...5).sum(1r), (1...10).sum(1r), (1..10).sum(1r) { |x| x }
+Integer.prepend(Module.new { def coerce(o) = [o, 100] })
+p (1..10).sum(1r)
+", @"
+56.0
+55.5
+57.0
+1180591620717411303479
+54
+56.0
+56.5
+[ArgumentError, ""invalid value for Float(): \""\""""]
+[TypeError, ""can't convert nil into Float""]
+[TypeError, ""can't convert Object into Float""]
+[RangeError, ""can't convert 1+1i into Float""]
+(1/1)
+(1/1)
+46.0
+(56/1)
+(101/1)
 ");
         }
 
@@ -8926,6 +9259,248 @@ p 40.times.map { |i| [opt(i % 2, k: i % 3), req(1, k: i % 2)] }.uniq.size
         }
 
         /// <summary>
+        /// A block with keyword parameters is bound by BlockDispatcherKeywords (onto a trailing hidden parameter), which
+        /// places a keyword hash and auto-splats as MRI 3.2+ does: a single Array to `|a, k: 1|' is a, to `|a, b, k: 1|'
+        /// it is split and none of it is keywords; a positional Hash is not keywords. define_method bodies and lambdas
+        /// count the positionals against the declared signature.
+        /// </summary>
+        public void Block_KeywordDispatcher1() {
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message}""
+p1 = proc { |a, k: 1| [a, k] }
+p2 = proc { |a, b, k: 1| [a, b, k] }
+p0 = proc { |k: 1| k }
+pk = proc { |a, **o| [a, o] }
+p p1.call([1, 2]), p1.call(1, 2), p1.call(1, {k: 2}), p1.call(k: 2), p1.call(1, k: 2), p1.call(1, 2, 3, k: 4), p1.call
+p p2.call([1, 2]), p2.call([1, 2, {k: 3}]), p2.call(k: 5), p2.call(1, k: 5), p2.call(*[1, 2], k: 6)
+p p0.call(1), p0.call({k: 2}), p0.call(k: 2), pk.call(1, x: 2), pk.call(1, {x: 2}), [[1, 2]].map(&p1), {a: 1}.map(&p2)
+p err { p1.call(1, j: 2) }, err { proc { |a, k:| [a, k] }.call(1) }, err { lambda { |a, k: 1| a }.call(1, 2) }
+class C
+  define_method(:kw) { |x, k: 2| x + k }
+  define_method(:kwr) { |x, k:| [x, k] }
+end
+c = C.new
+p c.kw(1), c.kw(1, k: 5), err { c.kw }, err { c.kw(1, 2) }, err { c.kwr(1) }, c.method(:kw).arity, c.method(:kwr).parameters
+p 40.times.map { |i| [p1.call(i % 2, k: i % 3), c.kw(i % 2), p2.call([i % 2, 1])] }.uniq.size
+", @"
+[[1, 2], 1]
+[1, 1]
+[1, 1]
+[nil, 2]
+[1, 2]
+[1, 4]
+[nil, 1]
+[1, 2, 1]
+[1, 2, 1]
+[nil, nil, 5]
+[1, nil, 5]
+[1, 2, 6]
+1
+1
+2
+[1, {x: 2}]
+[1, {}]
+[[[1, 2], 1]]
+[[:a, 1, 1]]
+""ArgumentError: unknown keyword: :j""
+""ArgumentError: missing keyword: :k""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+3
+6
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""ArgumentError: missing keyword: :k""
+-2
+[[:req, :x], [:keyreq, :k]]
+6
+");
+        }
+
+        /// <summary>
+        /// A Proc made by Symbol#to_proc calls the method on its first argument with up to two more through sites of as many
+        /// (BlockDispatcherSymbol), with more through the splat: arguments, keywords, a block, iterators and yields, the
+        /// receiver, arity, visibility and keyword errors.
+        /// </summary>
+        public void Symbol_ToProcSites1() {
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message[/\A[^\n]*/]}""
+class S
+  def initialize(v) = (@v = v)
+  attr_reader :v
+  def one(a) = [@v, a]
+  def two(a, b) = [@v, a, b]
+  def kw(a = 0, k: 1) = [@v, a, k]
+  def blk = block_given? ? yield(@v) : :noblk
+  private def priv = :priv
+end
+s = S.new(1)
+def y2(o, a) = yield(o, a)
+p :v.to_proc.call(s), :one.to_proc.call(s, 2), :two.to_proc.call(s, 2, 3), :kw.to_proc.call(s, 2, k: 3), err { :kw.to_proc.call(s, 2, 3, k: 4) }
+p [s, S.new(2)].map(&:v), [[1, 2]].map(&:first), y2(s, 5, &:one), y2(5, 3, &:+), :blk.to_proc.call(s) { |x| x + 10 }
+p err { :v.to_proc.call }, err { :v.to_proc.call(s, 1) }, err { :priv.to_proc.call(s) }, err { :kw.to_proc.call(s, j: 1) }
+c = 0
+300.times { |i| c += :one.to_proc.call(s, i)[1] + [i].map(&:succ)[0] }
+p c
+", @"
+1
+[1, 2]
+[1, 2, 3]
+[1, 2, 3]
+""ArgumentError: wrong number of arguments (given 2, expected 0..1)""
+[1, 2]
+[1]
+[1, 5]
+8
+11
+""ArgumentError: no receiver given""
+""ArgumentError: wrong number of arguments (given 1, expected 0)""
+""NoMethodError: private method 'priv' called for an instance of S""
+""ArgumentError: unknown keyword: :j""
+90000
+");
+        }
+
+        /// <summary>
+        /// A Proc made by Method#to_proc calls the method with up to three arguments through sites of as many
+        /// (BlockDispatcherMethod), with more through the splat: arguments, keywords, a block, iterators (no auto-splat), the
+        /// arity and keyword errors.
+        /// </summary>
+        public void Method_ToProcSites1() {
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message[/\A[^\n]*/]}""
+class M
+  def m0 = :m0
+  def m1(a) = [:m1, a]
+  def m2(a, b) = [:m2, a, b]
+  def m3(a, b, c) = [:m3, a, b, c]
+  def kw(a, k: 1) = [a, k]
+  def blk(a = 0) = block_given? ? yield(a) : :noblk
+  def rest(*a) = a
+end
+o = M.new
+p0, p1, p2, p3, pk, pb, pr = %i[m0 m1 m2 m3 kw blk rest].map { |n| o.method(n).to_proc }
+p p0.call, p1.call(1), p2.call(1, 2), p3.call(1, 2, 3), p1.(4), p2[5, 6], pr.call(1, 2, 3, 4)
+p pk.call(1, k: 2), pb.call(2) { |x| x * 3 }, pb.call, [[1, 2]].map(&p1), [1, 2].map(&p1)
+p err { p1.call }, err { p2.call(1) }, err { p3.call(1, 2, 3, 4) }, err { pk.call(1, j: 2) }, err { [[1, 2]].map(&p2) }
+s = 0
+300.times { |i| s += p1.call(i)[1] + p2.call(i, 1)[2] + p3.call(1, 2, i)[3] }
+p s
+", @"
+:m0
+[:m1, 1]
+[:m2, 1, 2]
+[:m3, 1, 2, 3]
+[:m1, 4]
+[:m2, 5, 6]
+[1, 2, 3, 4]
+[1, 2]
+6
+:noblk
+[[:m1, [1, 2]]]
+[[:m1, 1], [:m1, 2]]
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: wrong number of arguments (given 1, expected 2)""
+""ArgumentError: wrong number of arguments (given 4, expected 3)""
+""ArgumentError: unknown keyword: :j""
+""ArgumentError: wrong number of arguments (given 1, expected 2)""
+90000
+");
+        }
+
+        /// <summary>
+        /// Kernel#public_send with one, two and three arguments goes to a site of as many (KernelOps.PublicSendMessage), as
+        /// send does: arguments, keywords, a block, method_missing, the visibility and arity errors, a bad name.
+        /// </summary>
+        public void Kernel_PublicSendArities1() {
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message[/\A[^\n]*/]}""
+class P
+  def one(a) = [:one, a]
+  def two(a, b) = [:two, a, b]
+  def three(a, b, c) = [:three, a, b, c]
+  def kw(a, k: 1) = [a, k]
+  def blk(a, b = 0) = [a, b, block_given? ? yield(a) : :none]
+  def method_missing(name, *args, **kw) = name == :mm ? [:mm, args, kw] : super
+  def respond_to_missing?(name, priv = false) = name == :mm || super
+  protected def prot(a) = a
+  private def priv(a) = a
+end
+o = P.new
+p o.public_send(:one, 1), o.public_send(:two, 1, 2), o.public_send(""three"", 1, 2, 3), o.public_send(:kw, 1, k: 2)
+p o.public_send(:blk, 1) { |x| x * 10 }, o.public_send(:blk, 1, 2, &:succ), o.public_send(:mm, 1, k: 2)
+p err { o.public_send(:priv, 1) }, err { o.public_send(:prot, 1) }, err { o.public_send(:one, 1, 2) }
+p err { o.public_send(:kw, 1, { k: 2 }) }, err { o.public_send(1, 2) }, err { o.public_send(:nope, 1, 2, 3) }
+s = 0
+300.times { |i| s += o.public_send(:one, i)[1] + o.public_send(:two, i, 1)[2] + o.public_send(:kw, i, k: 2)[1] }
+p s
+", @"
+[:one, 1]
+[:two, 1, 2]
+[:three, 1, 2, 3]
+[1, 2]
+[1, 0, 10]
+[1, 2, 2]
+[:mm, [1], {k: 2}]
+""NoMethodError: private method 'priv' called for an instance of P""
+""NoMethodError: protected method 'prot' called for an instance of P""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""TypeError: 1 is not a symbol nor a string""
+""NoMethodError: undefined method 'nope' for an instance of P""
+45750
+");
+        }
+
+        /// <summary>
+        /// The method JIT takes a define_method body with keywords (lowered onto ?kw?, Parameters.BlockKeywords), as it takes a
+        /// def's (JitKeywords): calls with and without keywords run the typed body, and every call its entry refuses - too few
+        /// or too many positionals, keywords in a positional, a positional Hash, a missing or unknown keyword - runs the
+        /// generic body, which raises what MRI raises.
+        /// </summary>
+        public void Block_KeywordDispatcherJit1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message}""
+class C
+  def initialize = (@v = 10)
+  define_method(:kw) { |x, k: 2| x + k + @v }
+  define_method(:kwr) { |x, k:| x * k }
+  define_method(:kw0) { |k: 3, j: 4| k + j }
+  define_method(:kwo) { |x, **o| [x, o] }
+end
+c = C.new
+s = 0
+200.times { |i| s += c.kw(i) + c.kw(i, k: i) + c.kwr(i, k: 2) + c.kw0 + c.kw0(j: i) }
+p s, c.kwo(1, a: 2), c.kwo(3)
+p c.kw(1, k: 5), c.kw(2), c.kw0(k: 1, j: 1), c.kwr(3, k: 3)
+p err { c.kw }, err { c.kw(1, 2) }, err { c.kw(k: 1) }, err { c.kw(1, {k: 1}) }, err { c.kw(1, j: 1) }
+p err { c.kwr(1) }, err { c.kwr(1, k: 1, z: 2) }, err { c.kw0(1) }, err { c.kw0({k: 1}) }, err { c.kw(1, 2, k: 3) }
+p 40.times.map { |i| [c.kw(i % 2, k: i % 3), c.kw0(j: i % 2)] }.uniq.size
+", @"
+125800
+[1, {a: 2}]
+[3, {}]
+16
+14
+2
+9
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""ArgumentError: unknown keyword: :j""
+""ArgumentError: missing keyword: :k""
+""ArgumentError: unknown keyword: :z""
+""ArgumentError: wrong number of arguments (given 1, expected 0)""
+""ArgumentError: wrong number of arguments (given 1, expected 0)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+6
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 3, System.String.Format("methods specialized: {0} (expected 3)", specializedHere));
+        }
+
+        /// <summary>
         /// IR_EVAL_LOCAL_CACHE: eval'd code reads and writes the locals it knows by name through a site that remembers
         /// where the name resolved (LocalVariableSite) - one text on two bindings, locals an eval defined, local_variable_set
         /// after a read, a block of the text, a binding of a light frame, Binding#dup, a local another thread defined
@@ -10213,6 +10788,24 @@ true
         }
 
         /// <summary>
+        /// Exception#detailed_message of a message that is not valid in its encoding: MRI's rb_decorate_message finds its lines
+        /// with memchr, where String#split refused it (an ArgumentError, and the report of such a SyntaxError said only its class).
+        /// </summary>
+        public void Exception_DetailedMessageInvalidBytes1() {
+            TestOutput(@"
+require 'ruby4'
+e = SyntaxError.new(""x.rb:2: syntax error found\n> 2 | p \""Stra\xC3\x9Fe\""\n"".b.force_encoding(""US-ASCII""))
+p e.detailed_message(highlight: false)
+p e.detailed_message(highlight: false).encoding
+p RuntimeError.new(""a\xFF\nb"").detailed_message(highlight: true)
+", @"
+""x.rb:2: syntax error found (SyntaxError)\n> 2 | p \""Stra\xC3\x9Fe\""\n""
+#<Encoding:US-ASCII>
+""\e[1ma\xFF (\e[1;4mRuntimeError\e[m\e[1m)\e[m\n\e[1mb\e[m""
+");
+        }
+
+        /// <summary>
         /// Encoding::UNICODE_VERSION, which the standard library's unicode_normalize checks its tables against
         /// (CRuby's TestRequireLib for unicode_normalize/normalize and tables).
         /// </summary>
@@ -10299,6 +10892,39 @@ p Marshal.load(Marshal.dump([u, u])).map { |x| x.instance_variable_get(:@w) }
 ", @"
 ""can't dump recursive object using _dump()""
 [[1, 2], [1, 2]]
+");
+        }
+
+        /// <summary>
+        /// Bytes that are not of a source's encoding are prism's to report, as MRI's SyntaxError 'invalid multibyte character':
+        /// an eval of a US-ASCII String with a byte above 0x7F (it was taken as UTF-8), an EUC-JP one (a DecoderFallbackException),
+        /// and a file whose magic comment says us-ascii (a DecoderFallbackException as it was read).
+        /// </summary>
+        public void Source_InvalidBytesInEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+def try
+  p yield
+rescue SyntaxError => e
+  puts ""#{e.class}: #{e.message.b[/invalid .*/]}""
+end
+try { eval(""\""Stra\xC3\x9Fe\"""".b.force_encoding(""US-ASCII"")) }
+try { eval(""\""\xFF\"""".b.force_encoding(""EUC-JP"")) }
+try { eval(""'\xA4\xA2'"".b.force_encoding(""EUC-JP"")).bytes }
+try { eval(""__ENCODING__"".b.force_encoding(""US-ASCII"")) }
+path = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_source_encoding_#{$$}.rb"")
+File.binwrite(path, ""# encoding: us-ascii\np \""Stra\xC3\x9Fe\""\n"")
+begin
+  try { load path }
+ensure
+  File.delete(path)
+end
+", @"
+SyntaxError: invalid multibyte character 0xC3
+SyntaxError: invalid multibyte character 0xFF
+[164, 162]
+#<Encoding:US-ASCII>
+SyntaxError: invalid multibyte character 0xC3
 ");
         }
 

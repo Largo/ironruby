@@ -315,6 +315,8 @@ $c12_added = []
 row "singleton_method_added hook", tally12(300) { |i| o = C12.new; o.singleton_class; o.respond_to?(:a)
   C12.class_eval { def singleton_method_added(n) = $c12_added << n } if i == 150
   o.define_singleton_method(:h12) { 1 }; $c12_added.include?(:h12) }
+# (taken away again: the threads below define singleton methods, and two threads appending to one Array race - gap 20)
+C12.send(:remove_method, :singleton_method_added)
 row "include and prepend later", tally12(300) { |i| o = C12.new; o.singleton_class; r = rt12(o, :m12) + [o.a]
   o.singleton_class.include(M12) if i % 3 == 0; o.singleton_class.prepend(P12) if i % 3 == 1
   r + rt12(o, :m12) + [o.a, o.singleton_class.method_defined?(:m12)] }

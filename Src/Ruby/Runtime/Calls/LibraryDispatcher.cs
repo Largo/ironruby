@@ -958,6 +958,20 @@ namespace IronRuby.Runtime.Calls {
         private VersionHandle _classVersion;
         private RubyCallAction.ClrReceiverTest _clrTest;
 
+        // IR_MEGA_LIBRARY=0: a library method's dispatcher stays out of a megamorphic site's table (MegamorphicSite), as before.
+        private static readonly bool _KeyedByReceiver = Environment.GetEnvironmentVariable("IR_MEGA_LIBRARY") != "0";
+
+        /// <summary>
+        /// The dispatcher tests a Ruby object receiver by its class's method version alone (IsCurrent), so a megamorphic site's table
+        /// can find it by that version (MemberDispatcher.IsKeyedByClassVersion). Not a call of Method#call, whose receiver test is
+        /// the Method object's. Without it a site whose chain was full kept binding: the first call of a method define_method made
+        /// of a block on each object's singleton class (OpenStruct's readers, `o.define_singleton_method(:x) { }; o.x') tried the
+        /// site's rules and the binder's cache of dead dispatchers one by one before binding another.
+        /// </summary>
+        internal bool IsKeyedByReceiverVersion {
+            get { return _KeyedByReceiver && _isRubyObject && _methodObject == null; }
+        }
+
         /// <summary>
         /// Whether the dispatcher may make the call on <paramref name="self"/>: it is not spent and its receiver test holds - before the
         /// site's arguments are packed for <see cref="TryInvoke"/>. A spent dispatcher stays in the binder's cache, where every site that
@@ -1732,28 +1746,33 @@ namespace IronRuby.Runtime.Calls {
         /// <param name="args">The send's arguments: the name, then the arguments it passes.</param>
         // Not inlined: a backtrace walk takes this frame for Kernel#send's (RubyStackTraceBuilder), which keeps the frame of a method
         // sent that has none when called as an operator (RubyStackTraceOperatorAttribute: "s".freeze.send(:<<, "x")). The ReadyToRun
-        // image folded it into TryInvoke.
+        // image folded it into TryInvoke. Nor does it end in the site's call: optimized code (a tiered-up method, as a long run's are)
+        // made that a tail call, and the frame went all the same (the GC.KeepAlive after it generates no code).
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         internal object Invoke(RubyScope/*!*/ scope, object self, Proc block, object[]/*!*/ args) {
             var site = _site;
+            object result;
             if (_hasBlock) {
                 switch (args.Length) {
-                    case 1: return ((CallSite<Func<CallSite, RubyScope, object, Proc, object>>)site).Target(site, scope, self, block);
-                    case 2: return ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object>>)site).Target(site, scope, self, block, args[1]);
-                    case 3: return ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object, object>>)site).Target(site, scope, self, block, args[1], args[2]);
-                    case 4: return ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object, object, object>>)site).Target(site, scope, self, block, args[1], args[2], args[3]);
-                    case 5: return ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object, object, object, object>>)site).Target(site, scope, self, block, args[1], args[2], args[3], args[4]);
+                    case 1: result = ((CallSite<Func<CallSite, RubyScope, object, Proc, object>>)site).Target(site, scope, self, block); break;
+                    case 2: result = ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object>>)site).Target(site, scope, self, block, args[1]); break;
+                    case 3: result = ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object, object>>)site).Target(site, scope, self, block, args[1], args[2]); break;
+                    case 4: result = ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object, object, object>>)site).Target(site, scope, self, block, args[1], args[2], args[3]); break;
+                    case 5: result = ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object, object, object, object>>)site).Target(site, scope, self, block, args[1], args[2], args[3], args[4]); break;
+                    default: throw Assert.Unreachable;
                 }
             } else {
                 switch (args.Length) {
-                    case 1: return ((CallSite<Func<CallSite, RubyScope, object, object>>)site).Target(site, scope, self);
-                    case 2: return ((CallSite<Func<CallSite, RubyScope, object, object, object>>)site).Target(site, scope, self, args[1]);
-                    case 3: return ((CallSite<Func<CallSite, RubyScope, object, object, object, object>>)site).Target(site, scope, self, args[1], args[2]);
-                    case 4: return ((CallSite<Func<CallSite, RubyScope, object, object, object, object, object>>)site).Target(site, scope, self, args[1], args[2], args[3]);
-                    case 5: return ((CallSite<Func<CallSite, RubyScope, object, object, object, object, object, object>>)site).Target(site, scope, self, args[1], args[2], args[3], args[4]);
+                    case 1: result = ((CallSite<Func<CallSite, RubyScope, object, object>>)site).Target(site, scope, self); break;
+                    case 2: result = ((CallSite<Func<CallSite, RubyScope, object, object, object>>)site).Target(site, scope, self, args[1]); break;
+                    case 3: result = ((CallSite<Func<CallSite, RubyScope, object, object, object, object>>)site).Target(site, scope, self, args[1], args[2]); break;
+                    case 4: result = ((CallSite<Func<CallSite, RubyScope, object, object, object, object, object>>)site).Target(site, scope, self, args[1], args[2], args[3]); break;
+                    case 5: result = ((CallSite<Func<CallSite, RubyScope, object, object, object, object, object, object>>)site).Target(site, scope, self, args[1], args[2], args[3], args[4]); break;
+                    default: throw Assert.Unreachable;
                 }
             }
-            throw Assert.Unreachable;
+            GC.KeepAlive(site);
+            return result;
         }
     }
 

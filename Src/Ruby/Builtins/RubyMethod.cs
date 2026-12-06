@@ -35,7 +35,7 @@ namespace IronRuby.Builtins {
         private readonly object _target;
         private readonly string/*!*/ _name;
         private readonly RubyMemberInfo/*!*/ _info;
-        private BlockDispatcherUnsplatProcN _procDispatcher;
+        private BlockDispatcher _procDispatcher;
 
         /// <summary>
         /// Set for a method that stands in for one the object only answers through
@@ -112,6 +112,9 @@ namespace IronRuby.Builtins {
             return _info.Context.GetClassOf(_target);
         }
 
+        // IR_METHOD_PROC_SITES=0: a Proc made by Method#to_proc calls the method through a splat for any number of arguments, as before
+        private static readonly bool MethodProcSitesEnabled = Environment.GetEnvironmentVariable("IR_METHOD_PROC_SITES") != "0";
+
         public virtual Proc/*!*/ ToProc(RubyScope/*!*/ scope) {
             ContractUtils.RequiresNotNull(scope, "scope");
 
@@ -155,18 +158,22 @@ namespace IronRuby.Builtins {
                     }
                 }
 
-                _procDispatcher = new BlockDispatcherUnsplatProcN(0, 
-                    BlockDispatcher.MakeAttributes(
-                        BlockSignatureAttributes.HasUnsplatParameter | BlockSignatureAttributes.HasProcParameter,
-                        _info.GetArity()
-                    ),
-                    sourcePath, sourceLine
+                var attributes = BlockDispatcher.MakeAttributes(
+                    BlockSignatureAttributes.HasUnsplatParameter | BlockSignatureAttributes.HasProcParameter,
+                    _info.GetArity()
                 );
-
-                _procDispatcher.SetMethod(block);
-                _procDispatcher.ParameterSignature = _info.GetParameterSignature();
-                _procDispatcher.WrapsMethod = true;
-                _procDispatcher.WrappedMethod = this;
+                BlockDispatcher dispatcher = new BlockDispatcherUnsplatProcN(0, attributes, sourcePath, sourceLine);
+                dispatcher.SetMethod(block);
+                dispatcher.ParameterSignature = _info.GetParameterSignature();
+                // calls with up to three arguments go to sites of their own, with no argument array (BlockDispatcherMethod);
+                // the others to the dispatcher above, which keeps its own settings
+                if (MethodProcSitesEnabled) {
+                    dispatcher = new BlockDispatcherMethod(dispatcher, this, scope.RubyContext, attributes, sourcePath, sourceLine);
+                    dispatcher.ParameterSignature = _info.GetParameterSignature();
+                }
+                dispatcher.WrapsMethod = true;
+                dispatcher.WrappedMethod = this;
+                _procDispatcher = dispatcher;
             }
 
             // A method binds its arguments strictly and `return` from it returns from the

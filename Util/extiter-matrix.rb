@@ -726,3 +726,95 @@ probe("cur_init_redefined") do
   [calls.size, s2.cause.equal?(s1), s1.result.equal?(e.size && s1.result), s3.result]
 end
 probe("cur_after_restore") { e = [1].each; e.next; s1 = (e.next rescue $!); s2 = (e.next rescue $!); s2.cause.equal?(s1) }
+
+# --- an enumerator over another enumerator (to_enum of an Enumerator, zip's sources) -----------------
+probe("ee_to_enum")       { e = [1, 2].each.to_enum; [drain([1, 2].each.to_enum), stop_of(e).result] }
+probe("ee_each_each")     { a = [1, 2]; r = stop_of(a.each.to_enum(:each)).result; [r, r.equal?(a)] }
+probe("ee_map_inner")     { e = [1, 2].map.to_enum; e.next; e.feed :x; e.next; stop_of(e).result }
+probe("ee_wi_inner")      { drain([:a, :b].each_with_index.to_enum) }
+probe("ee_hash_inner")    { e = { a: 1 }.each.to_enum; [e.next, e.peek_values.size].tap { }.push(stop_of({ a: 1 }.each.to_enum).result) }
+probe("ee_nested")        { drain([1, 2].each.to_enum.to_enum.to_enum) }
+probe("ee_inner_started") { i = [1, 2, 3].each; i.next; e = i.to_enum; [e.next, e.next, i.next] }
+probe("ee_inner_rewound") { i = [1, 2].each; e = i.to_enum; e.next; i.rewind; [e.next, (e.next rescue :stop)] }
+probe("ee_generator")     { e = Enumerator.new { |y| y << 1; y << 2; :g }.to_enum; [e.next, e.next, stop_of(e).result] }
+probe("ee_lazy")          { e = [1, 2].lazy.map { |x| x * 2 }.to_enum; [e.next, e.next] }
+probe("ee_singleton")     { i = [1, 2].each; def i.each; yield :own; :own_r; end; e = i.to_enum; [e.next, stop_of(e).result] }
+probe("ee_redef_after")   { k = Class.new(Array); i = k.new([1, 2]).each; e = i.to_enum; k.class_eval { def each; yield :late; self; end }; [e.next, (e.next rescue :stop)] }
+probe("ee_append")        { a = [1]; e = a.each.to_enum; x = e.next; a << 2; [x, e.next, (e.next rescue :stop)] }
+probe("ee_size")          { [[1, 2].each.to_enum.size, [1, 2].each.to_enum(:each).size] }
+probe("ee_zip")           { [[1, 2, 3].zip([4, 5].each), [1, 2].zip([3].each, (5..6).each), [1, 2].each.zip([:a, :b].each)] }
+probe("ee_zip_block")     { r = []; [1, 2, 3].zip([7, 8].each) { |x| r << x }; r }
+probe("ee_zip_gen")       { [1, 2].zip(Enumerator.new { |y| y << :g }.to_enum) }
+probe("ee_thread")        { e = [1, 2].each.to_enum; e.next; Thread.new { begin; e.next; rescue => x; "#{x.class}: #{x.message}"; end }.value }
+probe("ee_inspect")       { e = [1].each.to_enum; e.next; e.inspect }
+
+# --- Array#cycle taken with #next ----------------------------------------------------------------------
+probe("cy_forever")       { e = [1, 2].cycle; [e.next, e.next, e.next, e.peek, e.next_values] }
+probe("cy_counts")        { [drain([1, 2].cycle(2)), drain([1].cycle(nil).take(3).each), drain([1].cycle(0)), drain([1].cycle(-1)), stop_of([1].cycle(1)).result] }
+probe("cy_float_count")   { drain([1, 2].cycle(1.9)) }
+probe("cy_to_int_count")  { o = Object.new; def o.to_int = 2; drain([:a].cycle(o)) }
+probe("cy_bad_count")     { ([1].cycle("x").next rescue "#{$!.class}: #{$!.message}") }
+probe("cy_empty")         { [drain([].cycle), stop_of([].cycle).result] }
+probe("cy_clear_mid")     { a = [1, 2, 3]; e = a.cycle; x = e.next; a.clear; [x, (e.next rescue :stop)] }
+probe("cy_append")        { a = [1]; e = a.cycle(2); r = [e.next]; a << 2; r << e.next << e.next << e.next; [r, (e.next rescue :stop)] }
+probe("cy_shrink_pass")   { a = [1, 2, 3]; e = a.cycle; e.next; e.next; a.pop; [e.next, e.next] }
+probe("cy_size")          { [[1, 2].cycle.size, [1, 2].cycle(3).size, [].cycle.size] }
+probe("cy_rewind")        { e = [1, 2].cycle; e.next; e.rewind; e.next }
+probe("cy_subclass")      { k = Class.new(Array) { def cycle(*) = block_given? ? yield(:own) : to_enum(:cycle) }; e = k.new([1]).cycle; e.next }
+probe("cy_singleton")     { a = [1, 2]; def a.cycle(*) = block_given? ? (yield :s; :r) : to_enum(:cycle); e = a.cycle; [e.next, stop_of(e).result] }
+probe("cy_size_redef")    { k = Class.new(Array) { def size = 1; def [](i) = :x }; e = k.new([1, 2]).cycle(1); drain(e) }
+probe("cy_hash")          { e = { a: 1 }.cycle; [e.next, e.next] }
+probe("cy_range")         { e = (1..2).cycle; [e.next, e.next, e.next] }
+probe("cy_with_index")    { e = [:a, :b].cycle.with_index; [e.next, e.next, e.next] }
+probe("cy_thread")        { e = [1].cycle; e.next; Thread.new { begin; e.next; rescue => x; "#{x.class}: #{x.message}"; end }.value }
+
+# --- Enumerator::ArithmeticSequence (Integer#step, Range#step, Range#%) taken with #next -------------
+probe("as_int_up")        { [drain(1.step(9, 3)), drain(1.step(10, 3)), drain(3.step(1))] }
+probe("as_int_down")      { [drain(10.step(1, -4)), drain(10.step(1, -3)), drain(1.step(3, -1))] }
+probe("as_range")         { [drain((1..7).step(2)), drain((1...7).step(2)), drain((1...8).step(7)), drain((1..7) % 3)] }
+probe("as_keywords")      { [drain(1.step(by: 2, to: 5)), drain(1.step(to: 3))] }
+probe("as_endless")       { e = 1.step(nil, 5); f = (1..).step(3); [e.next, e.next, e.next, f.next, f.next] }
+probe("as_result")        { e = 1.step(3); r = stop_of(e).result; [r.equal?(e), r.class] }
+probe("as_float")         { [drain(1.0.step(2.0, 0.5)), drain(1.step(2, 0.5)), drain((1.0..2.0).step(0.5))] }
+probe("as_big")           { [drain((2**40).step(2**40 + 4, 2)), drain(1.step(2**40, 2**39)), drain((2**31 - 2).step(2**31 + 1))] }
+probe("as_peek")          { e = 1.step(7, 3); [e.peek, e.next, e.peek_values, e.next_values, e.size] }
+probe("as_rewind")        { e = 1.step(9, 2); e.next; e.next; e.rewind; e.next }
+probe("as_with_index")    { drain(1.step(10, 4).with_index) }
+probe("as_map")           { drain(1.step(5, 2).map) }
+probe("as_zip")           { [1, 2, 3].zip(10.step(30, 10)) }
+probe("as_loop")          { e = 0.step(4, 2); r = []; [loop { r << e.next }.equal?(e), r] }
+probe("as_each_redef")    { k = (1..3).step(1); def k.each; yield :own; self; end; e = k; [e.next] }
+probe("as_thread")        { e = 1.step(5); e.next; Thread.new { begin; e.next; rescue => x; "#{x.class}: #{x.message}"; end }.value }
+probe("as_inspect")       { e = 1.step(9, 2); e.next; [e.inspect, ((1..9) % 2).inspect] }
+
+# --- Enumerable#each_entry taken with #next ------------------------------------------------------------
+probe("ent_array")        { a = [1, [2, 3]]; [drain(a.each_entry), stop_of(a.each_entry).result.equal?(a)] }
+probe("ent_hash")         { h = { a: 1 }; [drain(h.each_entry), h.each_entry.next_values, stop_of(h.each_entry).result.equal?(h)] }
+probe("ent_range")        { drain((1..3).each_entry) }
+probe("ent_struct")       { S5 = Struct.new(:m, :n) unless defined?(S5); drain(S5.new(1, 2).each_entry) }
+probe("ent_multi")        { o = Object.new; def o.each; yield 1, 2; yield; yield 3; end; o.extend(Enumerable); e = o.each_entry; [e.next, e.next, e.next] }
+probe("ent_ewi")          { drain([:a, :b].each_with_index.each_entry) }
+probe("ent_args")         { o = Object.new; def o.each(*a); yield a; end; o.extend(Enumerable); o.each_entry(1, 2).next }
+probe("ent_peek")         { e = [1, 2].each_entry; [e.peek, e.next, e.peek_values, e.size] }
+probe("ent_append")       { a = [1]; e = a.each_entry; x = e.next; a << 2; [x, e.next, (e.next rescue :stop)] }
+probe("ent_redef")        { k = Class.new(Array) { def each_entry(*) = block_given? ? yield(:own) : to_enum(:each_entry) }; k.new([1]).each_entry.next }
+probe("ent_each_redef")   { k = Class.new(Array) { def each; yield :e; self; end }; k.new([1]).each_entry.next }
+
+# --- String#each_line taken with #next -----------------------------------------------------------------
+probe("ln_basic")         { s = "a\nbb\nc"; [drain(s.each_line), stop_of(s.each_line).result.equal?(s)] }
+probe("ln_ends")          { [drain("a\n".each_line), drain("".each_line), drain("\n\n".each_line), drain("a\r\nb".each_line)] }
+probe("ln_unicode")       { drain("hé\n日\n".each_line).map { |l| [l, l.encoding.to_s] } }
+probe("ln_binary")        { drain("a\xff\nb".b.each_line).map { |l| [l, l.encoding.to_s] } }
+probe("ln_utf16")         { drain("a\nb".encode("UTF-16LE").each_line).map(&:bytesize) }
+probe("ln_sep_arg")       { [drain("a,b,c".each_line(",")), drain("a\n\n\nb".each_line("")), drain("ab".each_line(nil))] }
+probe("ln_chomp")         { drain("a\nb\n".each_line(chomp: true)) }
+probe("ln_dollar_slash")  { old = $/; begin; $VERBOSE, v = nil, $VERBOSE; $/ = "|"; r = drain("a|b".each_line); ensure; $/ = old; $VERBOSE = v; end; r }
+probe("ln_mutated")       { s = +"a\nb\nc"; e = s.each_line; x = e.next; s << "\nd"; s[0] = "Z"; [x, e.next, e.next, (e.next rescue :stop)] }
+probe("ln_subclass")      { k = Class.new(String); l = k.new("a\nb").each_line.next; [l, l.class == String] }
+probe("ln_frozen")        { drain("a\nb".freeze.each_line) }
+probe("ln_peek")          { e = "a\nb".each_line; [e.peek, e.next, e.peek_values, e.size] }
+probe("ln_rewind")        { e = "a\nb".each_line; e.next; e.rewind; e.next }
+probe("ln_with_index")    { drain("a\nb".each_line.with_index(1)) }
+probe("ln_lines_enum")    { drain("a\nb".lines.each) }
+probe("ln_redef")         { k = Class.new(String) { def each_line(*) = block_given? ? yield(:own) : to_enum(:each_line) }; k.new("a").each_line.next }
+probe("ln_thread")        { e = "a\nb".each_line; e.next; Thread.new { begin; e.next; rescue => x; "#{x.class}: #{x.message}"; end }.value }

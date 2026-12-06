@@ -339,6 +339,23 @@ namespace IronRuby.Runtime.Calls {
         internal abstract BlockDispatcher/*!*/ SetMethod(object/*!*/ method);
 
         public string SourcePath { get { return _sourcePath; } }
+
+        // Whether the block is in the core library written in Ruby (RubyStackTraceBuilder.IsInternalFile of SourcePath): 0 not
+        // known yet, 1 no, 2 yes. Asked each time define_method or define_singleton_method makes a method of the block
+        // (RubyLambdaMethodInfo), where the path's suffix tests were some 1,500 instructions a definition. Two threads may both
+        // work it out; they store the same answer.
+        private int _isCoreLibrary;
+
+        internal bool IsCoreLibrary {
+            get {
+                int known = System.Threading.Volatile.Read(ref _isCoreLibrary);
+                if (known == 0) {
+                    known = RubyStackTraceBuilder.IsInternalFile(_sourcePath) ? 2 : 1;
+                    System.Threading.Volatile.Write(ref _isCoreLibrary, known);
+                }
+                return known == 2;
+            }
+        }
         public int SourceLine { get { return _sourceLine; } }
 
         public abstract object Invoke(BlockParam/*!*/ param, object self, Proc procArg);
@@ -379,6 +396,20 @@ namespace IronRuby.Runtime.Calls {
         internal static bool UnmarksKeywordArguments(int parameterCount, int postCount, BlockSignatureAttributes attributesAndArity) {
             return postCount == 0 && parameterCount <= MaxBlockArity &&
                 (attributesAndArity & (BlockSignatureAttributes.HasUnsplatParameter | BlockSignatureAttributes.HasProcParameter)) == 0;
+        }
+
+        /// <summary>
+        /// The dispatcher of a block whose keywords were lowered onto a trailing parameter after its <paramref name="positional"/>
+        /// plain ones (Parameters.BlockKeywords).
+        /// </summary>
+        internal static BlockDispatcher/*!*/ CreateKeywords(int positional, BlockSignatureAttributes attributesAndArity, string sourcePath, int sourceLine) {
+            switch (positional) {
+                case 0: return new BlockDispatcherKeywords0(attributesAndArity, sourcePath, sourceLine);
+                case 1: return new BlockDispatcherKeywords1(attributesAndArity, sourcePath, sourceLine);
+                case 2: return new BlockDispatcherKeywords2(attributesAndArity, sourcePath, sourceLine);
+                case 3: return new BlockDispatcherKeywords3(attributesAndArity, sourcePath, sourceLine);
+                default: throw new ArgumentOutOfRangeException("positional");
+            }
         }
 
         internal static BlockDispatcher/*!*/ Create(int parameterCount, int postCount, BlockSignatureAttributes attributesAndArity, string sourcePath, int sourceLine) {

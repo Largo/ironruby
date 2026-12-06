@@ -1233,6 +1233,65 @@ IO::Buffer::AccessError: Buffer is not writable!
         }
 
         /// <summary>
+        /// IO.read, .readlines, .foreach, .write, .binwrite and .binread take the file's name through MRI's FilePathValue (#to_path,
+        /// #to_str): an Integer is a TypeError, not a descriptor (File.write(1, 'x') wrote to standard output); a negative offset is
+        /// reported before the name, a negative length after it.
+        /// </summary>
+        public void IO_ClassReadPathValue1() {
+            TestOutput(@"
+require 'ruby4'
+def t
+  p yield
+rescue => e
+  puts ""#{e.class}: #{e.message}""
+end
+path = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_iopath_#{$$}"")
+File.write(path, ""a\nb\n"")
+o = Object.new
+o.define_singleton_method(:to_path) { path }
+begin
+  t { File.read(1) }
+  t { IO.read(1) }
+  t { File.read(1.5) }
+  t { IO.readlines(1) }
+  t { File.readlines(1) }
+  t { IO.foreach(1) { } }
+  t { IO.foreach(1).class }
+  t { File.binread(1) }
+  t { File.write(1, ""x"") }
+  t { IO.binwrite(1, ""x"") }
+  t { IO.read(1, -1) }
+  t { IO.read(o) }
+  t { IO.readlines(o) }
+  t { IO.foreach(o).to_a }
+  t { IO.binread(o, 1) }
+  t { File.write(o, ""c"") }
+  t { File.read(path) }
+ensure
+  File.delete(path)
+end
+", @"
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Float into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+Enumerator
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+""a\nb\n""
+[""a\n"", ""b\n""]
+[""a\n"", ""b\n""]
+""a""
+1
+""c""
+");
+        }
+
+        /// <summary>
         /// IO#read_nonblock with nothing to read leaves its buffer as it was, raising or not: MRI's io_getpartial sets the buffer's
         /// length only once read(2) has answered. Data replaces it, and the end of the stream and a length of 0 empty it; a frozen
         /// buffer is refused first. Expected output is CRuby 4.0's.
