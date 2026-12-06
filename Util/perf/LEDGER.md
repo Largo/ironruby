@@ -2363,6 +2363,19 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     `Singletons_Dependents1`. Checks: gate-matrices on extend, prepend, refinement, sdef, iter-singleton,
     respond-to, megamorphic, clr-class, hot-shapes, dmeth, value-object and delegate in the six modes and the
     switch: 84 same.
+  - Measured, not changed: Class#new of each new class. `Class.new` 19,901 instructions, `Class.new.new` 37,091 (the
+    same window as above): 17,190 for the first `new` of a class, spread thin - virtual and interface dispatch stubs
+    ~3,000, memset ~1,200, BindPrecompiled ~450, and the walks that resolve `new` on the class's singleton class and
+    `initialize` on the class (ResolveMethodNoLock, FindMethodIn(Declared)AncestorsNoLock, TryGetMethod,
+    TryGetClrMember(NoTiming) on Object's and BasicObject's CLR types, TryGetDefinedMethod: 150-400 each, ~2,500 in
+    all), MegamorphicSite.Insert ~150, TryCreateConstruction ~135 of its own. No part is large enough for a change of
+    its own; a class with no methods of its own could answer `initialize` from its superclass's lookup cache as the
+    singleton classes do (InheritedLookups), but TryGetObjectConstruction resolves for a site (registering the
+    method for invalidation), not through that cache. The first call of a new singleton method past the JIT stub: a
+    factory-made body is not a light frame (TransformLightFrame bakes the module into its scope description), so it
+    makes a scope at each call - compiler work for /perf-frame, not taken this round. Tooling: the session's
+    callgrind symbol script lost the cost of functions first named in a form it did not parse (a large unnamed
+    bucket); `cgex.rb` in the session's notes keys exclusive cost by the raw name resolved through the perf map.
 
 - **perf/jit-guards (2026-11-30) - type tests the .NET JIT turns into a method-table compare** (gap analysis rank 4,
   "cheaper guards and constants"). Measured first: the LBR call targets of Towers, Permute and DeltaBlue had
