@@ -12014,5 +12014,28 @@ p [[1, h]].map(&:size)
 [2]
 ");
         }
+
+        /// <summary>
+        /// A trap handler runs while the main thread waits in Queue#pop, and may push what it waits for, as MRI's pop is an
+        /// interrupt check (TestThread#test_ignore_deadlock). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Queue_PopRunsTrap1() {
+            // no SIGINT to send to oneself on Windows
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) { return; }
+            TestOutput(@"
+require 'ruby4'
+q = Thread::Queue.new
+trap(:INT) { q.push :sig }
+Thread.new { sleep 0.3; Process.kill(:INT, Process.pid) }
+p q.pop
+Thread.new { sleep 0.3; Process.kill(:INT, Process.pid) }
+p q.pop(timeout: 10)
+p q.pop(timeout: 0.2)
+", @"
+:sig
+:sig
+nil
+");
+        }
     }
 }
