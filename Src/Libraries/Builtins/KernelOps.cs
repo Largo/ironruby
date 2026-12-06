@@ -2786,6 +2786,8 @@ namespace IronRuby.Builtins {
         // argument array to make and splat again (the array overload took 88 ns a call against send's 32)
         [RubyMethod("public_send")]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [RubyStackTraceDispatch]
         public static object PublicSendMessage(ConversionStorage<string>/*!*/ stringCast,
             SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object>>/*!*/ sendStorage,
             RubyScope/*!*/ scope, BlockParam block, object self, object name, object arg1) {
@@ -2801,6 +2803,8 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("public_send")]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [RubyStackTraceDispatch]
         public static object PublicSendMessage(ConversionStorage<string>/*!*/ stringCast,
             SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object, object>>/*!*/ sendStorage,
             RubyScope/*!*/ scope, BlockParam block, object self, object name, object arg1, object arg2) {
@@ -2816,6 +2820,8 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("public_send")]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [RubyStackTraceDispatch]
         public static object PublicSendMessage(ConversionStorage<string>/*!*/ stringCast,
             SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object, object, object>>/*!*/ sendStorage,
             RubyScope/*!*/ scope, BlockParam block, object self, object name, object arg1, object arg2, object arg3) {
