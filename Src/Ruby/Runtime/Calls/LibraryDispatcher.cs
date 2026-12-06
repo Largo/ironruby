@@ -958,6 +958,20 @@ namespace IronRuby.Runtime.Calls {
         private VersionHandle _classVersion;
         private RubyCallAction.ClrReceiverTest _clrTest;
 
+        // IR_MEGA_LIBRARY=0: a library method's dispatcher stays out of a megamorphic site's table (MegamorphicSite), as before.
+        private static readonly bool _KeyedByReceiver = Environment.GetEnvironmentVariable("IR_MEGA_LIBRARY") != "0";
+
+        /// <summary>
+        /// The dispatcher tests a Ruby object receiver by its class's method version alone (IsCurrent), so a megamorphic site's table
+        /// can find it by that version (MemberDispatcher.IsKeyedByClassVersion). Not a call of Method#call, whose receiver test is
+        /// the Method object's. Without it a site whose chain was full kept binding: the first call of a method define_method made
+        /// of a block on each object's singleton class (OpenStruct's readers, `o.define_singleton_method(:x) { }; o.x') tried the
+        /// site's rules and the binder's cache of dead dispatchers one by one before binding another.
+        /// </summary>
+        internal bool IsKeyedByReceiverVersion {
+            get { return _KeyedByReceiver && _isRubyObject && _methodObject == null; }
+        }
+
         /// <summary>
         /// Whether the dispatcher may make the call on <paramref name="self"/>: it is not spent and its receiver test holds - before the
         /// site's arguments are packed for <see cref="TryInvoke"/>. A spent dispatcher stays in the binder's cache, where every site that

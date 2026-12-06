@@ -546,5 +546,27 @@ p [s, s2, objs.sum { |o| call_x(o) }]
 [900, 2700, 3600]
 ");
         }
+
+        /// <summary>
+        /// One site over many objects whose methods define_singleton_method made of blocks: their dispatchers (LibraryDispatcher)
+        /// go into the site's megamorphic table (LibraryDispatcher.IsKeyedByReceiverVersion); the objects called again, some of
+        /// the methods redefined, and one with an optional parameter.
+        /// </summary>
+        public void Singletons_MegamorphicBlockMethods1() {
+            TestOutput(@"
+require 'ruby4'
+def call_x(o) = o.x
+objs = 600.times.map { |i| o = Object.new; o.define_singleton_method(:x) { i % 3 }; o }
+s = objs.sum { |o| call_x(o) }
+s2 = 3.times.sum { objs.sum { |o| call_x(o) } }
+objs[0, 100].each { |o| o.singleton_class.send(:remove_method, :x); o.define_singleton_method(:x) { 100 } }
+s3 = objs.sum { |o| call_x(o) }
+q = Object.new
+q.define_singleton_method(:x) { |a = 7| a }
+p [s, s2, s3, call_x(q)]
+", @"
+[600, 1800, 10501, 7]
+");
+        }
     }
 }
