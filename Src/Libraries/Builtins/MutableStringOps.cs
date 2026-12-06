@@ -3587,7 +3587,7 @@ namespace IronRuby.Builtins {
                 }
 
                 bool oversized = (binarySource || binaryTarget) && buffer[0] > 0x7f;
-                if (!oversized && CanEncode(encoder, buffer, charCount)) {
+                if (!oversized && CanEncode(encoder, buffer, charCount) && !EncodesToUndefined(to, encoder, buffer, charCount)) {
                     result.Append(piece);
                     continue;
                 }
@@ -3718,10 +3718,15 @@ namespace IronRuby.Builtins {
 
             // Most strings are valid, and a strict decoder reads those in one go; only one that is
             // not needs the byte by byte walk below, which finds out where and how it went wrong.
-            try {
-                return strict.GetString(bytes);
-            } catch (DecoderFallbackException) {
-                // fall through
+            // An encoding with characters .NET's table has and CRuby leaves undefined is walked
+            // always (UndefinedConversions).
+            bool checkUndefined = UndefinedConversions.HasAny(from);
+            if (!checkUndefined) {
+                try {
+                    return strict.GetString(bytes);
+                } catch (DecoderFallbackException) {
+                    // fall through
+                }
             }
 
             if (from.MinBytesPerChar > 1) {
@@ -3784,7 +3789,20 @@ namespace IronRuby.Builtins {
                     pending++;
                     continue;
                 }
+                int length = pending + 1;
                 pending = 0;
+                if (checkUndefined && UndefinedConversions.IsUndefined(from, bytes, i - length, length)) {
+                    // as a character the table lacks, above
+                    var character = new byte[length];
+                    Array.Copy(bytes, i - length, character, 0, length);
+                    decoder = strict.GetDecoder();
+                    if (!settings.ReplaceUndefined) {
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedConversionError(
+                            RubyExceptions.InspectTranscodingBytes(character), character, RubyExceptions.ConversionPath(from, to), 0));
+                    }
+                    result.Append(settings.GetReplacement(from, to).ConvertToString());
+                    continue;
+                }
                 result.Append(chars, 0, produced);
             }
 
@@ -3887,6 +3905,23 @@ namespace IronRuby.Builtins {
 
         private static bool CanEncode(RubyEncoding/*!*/ encoding, string/*!*/ str) {
             return CanEncode(encoding.StrictEncoding, str.ToCharArray(), str.Length);
+        }
+
+        /// <summary>
+        /// Whether .NET's table writes the character as one CRuby's converter leaves undefined in <paramref name="to"/>
+        /// (UndefinedConversions): no character is converted to it there.
+        /// </summary>
+        private static bool EncodesToUndefined(RubyEncoding/*!*/ to, Encoding/*!*/ encoder, char[]/*!*/ buffer, int charCount) {
+            if (!UndefinedConversions.HasAny(to)) {
+                return false;
+            }
+            byte[] bytes;
+            try {
+                bytes = encoder.GetBytes(buffer, 0, charCount);
+            } catch (EncoderFallbackException) {
+                return false;
+            }
+            return UndefinedConversions.IsUndefined(to, bytes, 0, bytes.Length);
         }
 
         private static bool CanEncode(Encoding/*!*/ encoder, char[]/*!*/ buffer, int charCount) {

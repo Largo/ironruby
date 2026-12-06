@@ -1623,6 +1623,7 @@ namespace IronRuby.Tests {
                 Process_WaitInterruptible1,
                 SymbolProc_Ruby2KeywordsSameHash1,
                 ARGF_InplaceStdin1,
+                Encode_UndefinedInCodePage1,
                 Hash_TransformValuesMutatedKey1,
                 Hash_FetchKeptKeyError1,
                 Enumerable_TallyBasicObject1,
