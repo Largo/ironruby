@@ -399,6 +399,28 @@ p [l.wrap({ wrap: Own.new }), l.none({ k: Own.new })]
         }
 
         /// <summary>
+        /// Per-count bodies (JitStub.TrySpecializePerCount) where one count's body does not compile (`b = a.inspect' calls a
+        /// method the typed body cannot): the counts that did compile are kept, the others run the generic body. A null body
+        /// once threw while the entry was registered (JitFrames), which threw the whole specialization away. The output is
+        /// CRuby 4.0's.
+        /// </summary>
+        public void JitCore_PerCountPartial1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class PC
+  def m(a, b = a.inspect, c = 0) = [a, b, c]
+end
+o = PC.new
+300.times { |i| o.m(i, i); o.m(i) }
+p [o.m(1), o.m(1, 2), o.m(1, 2, 3)]
+", @"
+[[1, ""1"", 0], [1, 2, 0], [1, 2, 3]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected at least 1)", specializedHere));
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>

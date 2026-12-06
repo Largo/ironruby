@@ -2200,6 +2200,19 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/jitnre (2026-12-06, a fault fixed) - per-count bodies kept when one count's body does not compile.**
+  Found in a traced app-shapes run on master 98266398: `declined Enumerator/__set_inspect__ ...: an exception:
+  NullReferenceException`. `JitStub.TrySpecializePerCount` registers the entry's bodies with JitFrames
+  (`EmbedsBody(codes[k], callees[k])`) for every count, and a count with no body - one not seen, or one whose body
+  declined (`def m(a, b = a.inspect, c = 0)` called without `b`: `inspect` is no call a typed body makes) - is null
+  there, so the test threw after the entry was compiled and before it was installed: the bodies that had compiled were
+  thrown away and the method stayed generic. With IR_JIT_VERBOSE=1 the decline said "the compiler bailed out", the
+  first count's reason, which hid the exception. It now skips a null count, as BuildPerCountEntry, FoldedBy and
+  JitFrames.Register already do. Not visible to the census (a run-time decision). app-shapes, traced: specialized 131
+  -> 133 (`Enumerator#__set_inspect__`'s two counts), declined 31 -> 30. jit, jit-calls, jit-rest and hot-shapes:
+  CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls and IR_LIGHT_FRAMES=0. IronRuby.Tests:
+  JitCore_PerCountPartial1 (new, registered; on master the method is declined, so its specialization assertion fails).
+
 - **perf/jitlitcmp (2026-12-05, census and timed, not gated) - `x == false`, `x != nil`, `x == true` beside an element
   read in the method JIT's typed body, and a second class for an identity site** (switch `IR_JIT_LITERAL_EQ`). Built on
   perf/jitdefconst 294a468e.
