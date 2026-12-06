@@ -1048,6 +1048,10 @@ namespace IronRuby.Builtins {
                         lastWasQuantifier = false;
                         lastEntity = null;
                         atoms++;
+                        if (c == ']' && _index > 1) {
+                            // Onigmo's CLOSE_BRACKET_WITHOUT_ESC_WARN (a ']' that starts the pattern is allowed)
+                            Warn("regular expression has ']' without escape", false);
+                        }
                         if (Char.IsHighSurrogate((char)c) && Peek() >= 0xdc00 && Peek() <= 0xdfff) {
                             // A literal character above U+FFFF is a surrogate pair, and a quantifier
                             // after it applies to the whole of it, not to its trailing half.
@@ -3193,7 +3197,7 @@ namespace IronRuby.Builtins {
             int c;
             while ((c = Peek()) != -1 && (c != ']' || _index == _leadingBracketIndex)) {
                 // eats &&
-                var set = ParseCharacterGroupUnion();
+                var set = ParseCharacterGroupUnion(result != null);
 
                 // result = result and set
                 result = (result != null) ? result.Intersect(set) : set;
@@ -3218,8 +3222,9 @@ namespace IronRuby.Builtins {
         //
         // posix_character_class ::= '[' negation_opt ':' posix_character_class_name ':' ']' 
         //
-        private CharacterSet ParseCharacterGroupUnion() {
+        private CharacterSet ParseCharacterGroupUnion(bool afterAnd) {
             CharacterSet result = CharacterSet.Empty;
+            bool firstMember = true;
             // Under /i each member takes the characters Onigmo folds into it, as it is added (FoldsCase): an intersection
             // then works on the folded operands, and a member that does not fold - \w, a nested class, which folded its own
             // members, a POSIX class of (?a) - takes nothing ([s\w]/i matches U+017F, which folds to s, but not U+212A).
@@ -3229,6 +3234,8 @@ namespace IronRuby.Builtins {
 
             while (true) {
                 bool mayStartRange;
+                _hyphenState = firstMember ? (afterAnd ? HyphenAfterAnd : HyphenAtStart) : HyphenAfterMember;
+                firstMember = false;
                 var set = ParseCharacter(ref codepoints, out mayStartRange);
                 if (set == null) {
                     break;
@@ -3248,8 +3255,13 @@ namespace IronRuby.Builtins {
                     // [a-]
                     // [a-&&b]
                     bool mayEndRange;
+                    _hyphenState = HyphenRangeEnd;
                     var rangeEnd = ParseCharacter(ref codepoints, out mayEndRange);
                     if (rangeEnd == null) {
+                        // [a-] is allowed, [a-&&b] is warned about (the && is read)
+                        if (Peek() != ']') {
+                            WarnUnescapedInClass('-');
+                        }
                         result = result.Union(set).Union(CharacterSet.MakeCharacter('-', @"\-"));
                         break;
                     }
@@ -3290,6 +3302,15 @@ namespace IronRuby.Builtins {
             return result;
         }
 
+        // Where in a class the member ParseCharacter reads stands, for Onigmo's warnings about a '-' there.
+        private const int HyphenAtStart = 0, HyphenAfterAnd = 1, HyphenAfterMember = 2, HyphenRangeEnd = 3;
+        private int _hyphenState;
+
+        // Onigmo's CC_ESC_WARN.
+        private void WarnUnescapedInClass(char c) {
+            Warn("character class has '" + c + "' without escape", false);
+        }
+
         private CharacterSet ParseCharacter(ref IEnumerator<int> codepoints, out bool mayStartRange) {
             _memberFolds = true;
             if (codepoints != null) {
@@ -3309,6 +3330,7 @@ namespace IronRuby.Builtins {
                 case ']':
                     if (_index - 1 == _leadingBracketIndex) {
                         // the literal ']' that opens the class (ParseCharacterGroup)
+                        WarnUnescapedInClass(']');
                         mayStartRange = true;
                         return CharacterSet.MakeCharacter(']', @"\]");
                     }
@@ -3361,7 +3383,23 @@ namespace IronRuby.Builtins {
                 }
 
                 case '-':
-                    // warning: character class has '-' without escape
+                    // A '-' where a member is expected (parse_char_class's TK_CC_RANGE): [-a] and [a-b-] are
+                    // allowed, [--x], [a&&-x], [!--x] and [0-9-a] are warned about.
+                    switch (_hyphenState) {
+                        case HyphenAtStart:
+                            if (Peek() == '-') {
+                                WarnUnescapedInClass('-');
+                            }
+                            break;
+                        case HyphenAfterMember:
+                            if (Peek() != ']') {
+                                WarnUnescapedInClass('-');
+                            }
+                            break;
+                        default:
+                            WarnUnescapedInClass('-');
+                            break;
+                    }
                     mayStartRange = true;
                     return CharacterSet.MakeCharacter('-', @"\-");
 

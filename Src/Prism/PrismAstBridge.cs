@@ -1270,7 +1270,7 @@ namespace IronRuby.Prism {
                 return;
             }
             string text = System.Text.Encoding.UTF8.GetString(pattern);
-            if (!MayHaveNestedQuantifier(text)) {
+            if (!MayWarnAboutRegexp(text)) {
                 return;
             }
             var warnings = RegexpTransformer.GetWarnings(text, options);
@@ -1283,22 +1283,53 @@ namespace IronRuby.Prism {
         }
 
         /// <summary>
-        /// The only warnings RegexpTransformer reports are about a quantifier applied to another, directly
-        /// (`a**`, `a{2}*`, `a*{0,1}`) or through a (?:...) group (`(?:a?)?`), which needs two quantifier
-        /// characters in a row, or a ')' and a quantifier. Whitespace or a comment may sit between them in
-        /// extended mode, so a pattern with either is always checked.
+        /// Whether RegexpTransformer may warn about the pattern, which is only looked at further if so: a quantifier
+        /// applied to another, directly (`a**`, `a{2}*`, `a*{0,1}`) or through a (?:...) group (`(?:a?)?`), needs two
+        /// quantifier characters in a row or a ')' and a quantifier; a '-' it warns about is the second in a class or
+        /// stands next to `&&`; a ']' without escape is outside a class or opens one (`[]a]`). Whitespace or a comment
+        /// may sit anywhere in extended mode, so a pattern with either is always checked.
         /// </summary>
-        private static bool MayHaveNestedQuantifier(string/*!*/ pattern) {
+        private static bool MayWarnAboutRegexp(string/*!*/ pattern) {
+            int depth = 0;
+            int hyphens = 0;
             for (int i = 0; i < pattern.Length; i++) {
                 char c = pattern[i];
+                char d = (i + 1 < pattern.Length) ? pattern[i + 1] : '\0';
+                if (c == '\\') {
+                    i++;
+                    continue;
+                }
                 if (c == '#' || Char.IsWhiteSpace(c)) {
                     return true;
                 }
-                if ((c == '?' || c == '*' || c == '+' || c == '}' || c == ')') && i + 1 < pattern.Length) {
-                    char d = pattern[i + 1];
-                    if (d == '?' || d == '*' || d == '+' || d == '{') {
+                if (depth > 0) {
+                    if (c == '[') {
+                        depth++;
+                    } else if (c == ']') {
+                        depth--;
+                    } else if (c == '-' && (++hyphens >= 2 || d == '&' || i > 0 && pattern[i - 1] == '&')) {
                         return true;
                     }
+                    continue;
+                }
+                if (c == '[') {
+                    depth = 1;
+                    hyphens = 0;
+                    if (d == '^') {
+                        i++;
+                        d = (i + 1 < pattern.Length) ? pattern[i + 1] : '\0';
+                    }
+                    if (d == ']') {
+                        return true;
+                    }
+                    continue;
+                }
+                if (c == ']' && i > 0) {
+                    return true;
+                }
+                if ((c == '?' || c == '*' || c == '+' || c == '}' || c == ')') &&
+                    (d == '?' || d == '*' || d == '+' || d == '{')) {
+                    return true;
                 }
             }
             return false;

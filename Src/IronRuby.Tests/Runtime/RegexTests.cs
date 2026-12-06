@@ -1249,6 +1249,31 @@ regular expression has redundant nested repeat operator '*': /(?:a*){0,1}/
 nested repeat operator '?' and '*' was replaced with '*' in regular expression: /^(?:a{0,1})*$/
 ", 0, 6);
         }
+
+        /// <summary>
+        /// Onigmo's warnings about a '-' or ']' that is not escaped (CC_ESC_WARN, CLOSE_BRACKET_WITHOUT_ESC_WARN): [-a], [a-],
+        /// [a-b-], [\w-] and a ']' that starts the pattern are allowed; [--x], [a-b-c], [!--x], [a-&&b], [a&&-x], a] and []a] are
+        /// warned about. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_UnescapedInClassWarnings1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+%w([0-1-\s] [-a] [--x] [a-] [a-b-] [a-b-c] [!--x] [a-&&b] [a&&-x] [[ab]-c] [\w-] a] ]a []a]).each do |s|
+  Regexp.new(s)
+end
+eval('/[a-b-c]/')
+", @"
+character class has '-' without escape: /[0-1-\s]/
+character class has '-' without escape: /[--x]/
+character class has '-' without escape: /[a-b-c]/
+character class has '-' without escape: /[!--x]/
+character class has '-' without escape: /[a-&&b]/
+character class has '-' without escape: /[a&&-x]/
+regular expression has ']' without escape: /a]/
+character class has ']' without escape: /[]a]/
+character class has '-' without escape: /[a-b-c]/
+", 0, 9);
+        }
     }
 }
 
