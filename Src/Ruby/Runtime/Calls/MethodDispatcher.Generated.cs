@@ -188,6 +188,9 @@ namespace IronRuby.Runtime.Calls {
         }; 
     }
 
+    // A dispatcher with a scope or a block has an Invoke for the typed site (RubyScope, Proc) and an InvokeUntyped for the
+    // interpreter's (object), not one generic method: a delegate of a generic method of shared code needs an instantiating stub,
+    // which the JIT compiled at start-up (Util/gen-dispatchers.rb writes the classes below from this template).
 #if GENERATOR
     def generate
       $MaxPrecompiledArity.times { |n| @n = n + 1; super }
@@ -210,15 +213,23 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithScope/*$GenericDecl*/ : MethodDispatcher<Func<object, Proc, object/*$Objects*/>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object /*$GenericParams*/, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object /*$GenericParams*/, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object /*$GenericParams*/, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object /*$GenericParams*/, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self /*$Parameters*/) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self /*$Parameters*/) {
             if (IsCurrentFor(self)) {
                 return Method(self, null /*$BoxedArguments*/);
             } else {
-                return Miss<Func<CallSite, TScope, object /*$GenericParams*/, object>>(callSite)(callSite, scope, self /*$Arguments*/);
+                return Miss<Func<CallSite, RubyScope, object /*$GenericParams*/, object>>(callSite)(callSite, scope, self /*$Arguments*/);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self /*$Parameters*/) {
+            if (IsCurrentFor(self)) {
+                return Method(self, null /*$BoxedArguments*/);
+            } else {
+                return Miss<Func<CallSite, object, object /*$GenericParams*/, object>>(callSite)(callSite, scope, self /*$Arguments*/);
             }
         }
     }
@@ -226,16 +237,25 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithBlock/*$GenericDecl*/ : MethodDispatcher<Func<object, Proc, object/*$Objects*/>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ? 
-                (object)new Func<CallSite, object, object /*$GenericParams*/, object>(Invoke<object>) :
-                (object)new Func<CallSite, object, Proc /*$GenericParams*/, object>(Invoke<Proc>);
+                (object)new Func<CallSite, object, object /*$GenericParams*/, object>(InvokeUntyped) :
+                (object)new Func<CallSite, object, Proc /*$GenericParams*/, object>(Invoke);
         }
 
-        public object Invoke<TProc>(CallSite/*!*/ callSite, object self, TProc proc /*$Parameters*/) {
+        public object Invoke(CallSite/*!*/ callSite, object self, Proc proc /*$Parameters*/) {
             if (IsCurrentFor(self)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc /*$BoxedArguments*/);
             } else {
-                return Miss<Func<CallSite, object, TProc /*$GenericParams*/, object>>(callSite)(callSite, self, proc /*$Arguments*/);
+                return Miss<Func<CallSite, object, Proc /*$GenericParams*/, object>>(callSite)(callSite, self, proc /*$Arguments*/);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object self, object proc /*$Parameters*/) {
+            if (IsCurrentFor(self)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc /*$BoxedArguments*/);
+            } else {
+                return Miss<Func<CallSite, object, object /*$GenericParams*/, object>>(callSite)(callSite, self, proc /*$Arguments*/);
             }
         }
     }
@@ -243,17 +263,26 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithScopeAndBlock/*$GenericDecl*/ : MethodDispatcher<Func<object, Proc, object/*$Objects*/>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object /*$GenericParams*/, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc /*$GenericParams*/, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object /*$GenericParams*/, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc /*$GenericParams*/, object>(Invoke);
             
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self, TProc proc /*$Parameters*/) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self, Proc proc /*$Parameters*/) {
             if (IsCurrentFor(self)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc /*$BoxedArguments*/);
             } else {
-                return Miss<Func<CallSite, TScope, object, TProc /*$GenericParams*/, object>>(callSite)(callSite, scope, self, proc /*$Arguments*/);
+                return Miss<Func<CallSite, RubyScope, object, Proc /*$GenericParams*/, object>>(callSite)(callSite, scope, self, proc /*$Arguments*/);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self, object proc /*$Parameters*/) {
+            if (IsCurrentFor(self)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc /*$BoxedArguments*/);
+            } else {
+                return Miss<Func<CallSite, object, object, object /*$GenericParams*/, object>>(callSite)(callSite, scope, self, proc /*$Arguments*/);
             }
         }
     }
@@ -261,15 +290,23 @@ namespace IronRuby.Runtime.Calls {
     public class RefinedRubyObjectMethodDispatcherWithScope/*$GenericDecl*/ : RefinedMethodDispatcher<Func<object, Proc, object/*$Objects*/>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object /*$GenericParams*/, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object /*$GenericParams*/, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object /*$GenericParams*/, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object /*$GenericParams*/, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self /*$Parameters*/) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self /*$Parameters*/) {
             if (IsCurrentFor(self, scope)) {
                 return Method(self, null /*$BoxedArguments*/);
             } else {
-                return Miss<Func<CallSite, TScope, object /*$GenericParams*/, object>>(callSite)(callSite, scope, self /*$Arguments*/);
+                return Miss<Func<CallSite, RubyScope, object /*$GenericParams*/, object>>(callSite)(callSite, scope, self /*$Arguments*/);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self /*$Parameters*/) {
+            if (IsCurrentFor(self, scope)) {
+                return Method(self, null /*$BoxedArguments*/);
+            } else {
+                return Miss<Func<CallSite, object, object /*$GenericParams*/, object>>(callSite)(callSite, scope, self /*$Arguments*/);
             }
         }
     }
@@ -277,16 +314,25 @@ namespace IronRuby.Runtime.Calls {
     public class RefinedRubyObjectMethodDispatcherWithScopeAndBlock/*$GenericDecl*/ : RefinedMethodDispatcher<Func<object, Proc, object/*$Objects*/>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object /*$GenericParams*/, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc /*$GenericParams*/, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object /*$GenericParams*/, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc /*$GenericParams*/, object>(Invoke);
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self, TProc proc /*$Parameters*/) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self, Proc proc /*$Parameters*/) {
             if (IsCurrentFor(self, scope)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc /*$BoxedArguments*/);
             } else {
-                return Miss<Func<CallSite, TScope, object, TProc /*$GenericParams*/, object>>(callSite)(callSite, scope, self, proc /*$Arguments*/);
+                return Miss<Func<CallSite, RubyScope, object, Proc /*$GenericParams*/, object>>(callSite)(callSite, scope, self, proc /*$Arguments*/);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self, object proc /*$Parameters*/) {
+            if (IsCurrentFor(self, scope)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc /*$BoxedArguments*/);
+            } else {
+                return Miss<Func<CallSite, object, object, object /*$GenericParams*/, object>>(callSite)(callSite, scope, self, proc /*$Arguments*/);
             }
         }
     }
@@ -310,15 +356,23 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithScope<T0> : MethodDispatcher<Func<object, Proc, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object , T0, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object , T0, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object , T0, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object , T0, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self ,T0 arg0) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self ,T0 arg0) {
             if (IsCurrentFor(self)) {
                 return Method(self, null ,Box(arg0));
             } else {
-                return Miss<Func<CallSite, TScope, object , T0, object>>(callSite)(callSite, scope, self ,arg0);
+                return Miss<Func<CallSite, RubyScope, object , T0, object>>(callSite)(callSite, scope, self ,arg0);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self ,T0 arg0) {
+            if (IsCurrentFor(self)) {
+                return Method(self, null ,Box(arg0));
+            } else {
+                return Miss<Func<CallSite, object, object , T0, object>>(callSite)(callSite, scope, self ,arg0);
             }
         }
     }
@@ -326,16 +380,25 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithBlock<T0> : MethodDispatcher<Func<object, Proc, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ? 
-                (object)new Func<CallSite, object, object , T0, object>(Invoke<object>) :
-                (object)new Func<CallSite, object, Proc , T0, object>(Invoke<Proc>);
+                (object)new Func<CallSite, object, object , T0, object>(InvokeUntyped) :
+                (object)new Func<CallSite, object, Proc , T0, object>(Invoke);
         }
 
-        public object Invoke<TProc>(CallSite/*!*/ callSite, object self, TProc proc ,T0 arg0) {
+        public object Invoke(CallSite/*!*/ callSite, object self, Proc proc ,T0 arg0) {
             if (IsCurrentFor(self)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc ,Box(arg0));
             } else {
-                return Miss<Func<CallSite, object, TProc , T0, object>>(callSite)(callSite, self, proc ,arg0);
+                return Miss<Func<CallSite, object, Proc , T0, object>>(callSite)(callSite, self, proc ,arg0);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object self, object proc ,T0 arg0) {
+            if (IsCurrentFor(self)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc ,Box(arg0));
+            } else {
+                return Miss<Func<CallSite, object, object , T0, object>>(callSite)(callSite, self, proc ,arg0);
             }
         }
     }
@@ -343,17 +406,26 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithScopeAndBlock<T0> : MethodDispatcher<Func<object, Proc, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object , T0, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc , T0, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object , T0, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc , T0, object>(Invoke);
             
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self, TProc proc ,T0 arg0) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self, Proc proc ,T0 arg0) {
             if (IsCurrentFor(self)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc ,Box(arg0));
             } else {
-                return Miss<Func<CallSite, TScope, object, TProc , T0, object>>(callSite)(callSite, scope, self, proc ,arg0);
+                return Miss<Func<CallSite, RubyScope, object, Proc , T0, object>>(callSite)(callSite, scope, self, proc ,arg0);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self, object proc ,T0 arg0) {
+            if (IsCurrentFor(self)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc ,Box(arg0));
+            } else {
+                return Miss<Func<CallSite, object, object, object , T0, object>>(callSite)(callSite, scope, self, proc ,arg0);
             }
         }
     }
@@ -361,15 +433,23 @@ namespace IronRuby.Runtime.Calls {
     public class RefinedRubyObjectMethodDispatcherWithScope<T0> : RefinedMethodDispatcher<Func<object, Proc, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object , T0, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object , T0, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object , T0, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object , T0, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self ,T0 arg0) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self ,T0 arg0) {
             if (IsCurrentFor(self, scope)) {
                 return Method(self, null ,Box(arg0));
             } else {
-                return Miss<Func<CallSite, TScope, object , T0, object>>(callSite)(callSite, scope, self ,arg0);
+                return Miss<Func<CallSite, RubyScope, object , T0, object>>(callSite)(callSite, scope, self ,arg0);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self ,T0 arg0) {
+            if (IsCurrentFor(self, scope)) {
+                return Method(self, null ,Box(arg0));
+            } else {
+                return Miss<Func<CallSite, object, object , T0, object>>(callSite)(callSite, scope, self ,arg0);
             }
         }
     }
@@ -377,16 +457,25 @@ namespace IronRuby.Runtime.Calls {
     public class RefinedRubyObjectMethodDispatcherWithScopeAndBlock<T0> : RefinedMethodDispatcher<Func<object, Proc, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object , T0, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc , T0, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object , T0, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc , T0, object>(Invoke);
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self, TProc proc ,T0 arg0) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self, Proc proc ,T0 arg0) {
             if (IsCurrentFor(self, scope)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc ,Box(arg0));
             } else {
-                return Miss<Func<CallSite, TScope, object, TProc , T0, object>>(callSite)(callSite, scope, self, proc ,arg0);
+                return Miss<Func<CallSite, RubyScope, object, Proc , T0, object>>(callSite)(callSite, scope, self, proc ,arg0);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self, object proc ,T0 arg0) {
+            if (IsCurrentFor(self, scope)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc ,Box(arg0));
+            } else {
+                return Miss<Func<CallSite, object, object, object , T0, object>>(callSite)(callSite, scope, self, proc ,arg0);
             }
         }
     }
@@ -407,15 +496,23 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithScope<T0, T1> : MethodDispatcher<Func<object, Proc, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object , T0 , T1, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object , T0 , T1, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object , T0 , T1, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object , T0 , T1, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self ,T0 arg0, T1 arg1) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self ,T0 arg0, T1 arg1) {
             if (IsCurrentFor(self)) {
                 return Method(self, null ,Box(arg0), Box(arg1));
             } else {
-                return Miss<Func<CallSite, TScope, object , T0 , T1, object>>(callSite)(callSite, scope, self ,arg0, arg1);
+                return Miss<Func<CallSite, RubyScope, object , T0 , T1, object>>(callSite)(callSite, scope, self ,arg0, arg1);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self ,T0 arg0, T1 arg1) {
+            if (IsCurrentFor(self)) {
+                return Method(self, null ,Box(arg0), Box(arg1));
+            } else {
+                return Miss<Func<CallSite, object, object , T0 , T1, object>>(callSite)(callSite, scope, self ,arg0, arg1);
             }
         }
     }
@@ -423,16 +520,25 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithBlock<T0, T1> : MethodDispatcher<Func<object, Proc, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ? 
-                (object)new Func<CallSite, object, object , T0 , T1, object>(Invoke<object>) :
-                (object)new Func<CallSite, object, Proc , T0 , T1, object>(Invoke<Proc>);
+                (object)new Func<CallSite, object, object , T0 , T1, object>(InvokeUntyped) :
+                (object)new Func<CallSite, object, Proc , T0 , T1, object>(Invoke);
         }
 
-        public object Invoke<TProc>(CallSite/*!*/ callSite, object self, TProc proc ,T0 arg0, T1 arg1) {
+        public object Invoke(CallSite/*!*/ callSite, object self, Proc proc ,T0 arg0, T1 arg1) {
             if (IsCurrentFor(self)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1));
             } else {
-                return Miss<Func<CallSite, object, TProc , T0 , T1, object>>(callSite)(callSite, self, proc ,arg0, arg1);
+                return Miss<Func<CallSite, object, Proc , T0 , T1, object>>(callSite)(callSite, self, proc ,arg0, arg1);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object self, object proc ,T0 arg0, T1 arg1) {
+            if (IsCurrentFor(self)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1));
+            } else {
+                return Miss<Func<CallSite, object, object , T0 , T1, object>>(callSite)(callSite, self, proc ,arg0, arg1);
             }
         }
     }
@@ -440,17 +546,26 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithScopeAndBlock<T0, T1> : MethodDispatcher<Func<object, Proc, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object , T0 , T1, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc , T0 , T1, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object , T0 , T1, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc , T0 , T1, object>(Invoke);
             
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self, TProc proc ,T0 arg0, T1 arg1) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self, Proc proc ,T0 arg0, T1 arg1) {
             if (IsCurrentFor(self)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1));
             } else {
-                return Miss<Func<CallSite, TScope, object, TProc , T0 , T1, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1);
+                return Miss<Func<CallSite, RubyScope, object, Proc , T0 , T1, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self, object proc ,T0 arg0, T1 arg1) {
+            if (IsCurrentFor(self)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1));
+            } else {
+                return Miss<Func<CallSite, object, object, object , T0 , T1, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1);
             }
         }
     }
@@ -458,15 +573,23 @@ namespace IronRuby.Runtime.Calls {
     public class RefinedRubyObjectMethodDispatcherWithScope<T0, T1> : RefinedMethodDispatcher<Func<object, Proc, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object , T0 , T1, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object , T0 , T1, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object , T0 , T1, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object , T0 , T1, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self ,T0 arg0, T1 arg1) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self ,T0 arg0, T1 arg1) {
             if (IsCurrentFor(self, scope)) {
                 return Method(self, null ,Box(arg0), Box(arg1));
             } else {
-                return Miss<Func<CallSite, TScope, object , T0 , T1, object>>(callSite)(callSite, scope, self ,arg0, arg1);
+                return Miss<Func<CallSite, RubyScope, object , T0 , T1, object>>(callSite)(callSite, scope, self ,arg0, arg1);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self ,T0 arg0, T1 arg1) {
+            if (IsCurrentFor(self, scope)) {
+                return Method(self, null ,Box(arg0), Box(arg1));
+            } else {
+                return Miss<Func<CallSite, object, object , T0 , T1, object>>(callSite)(callSite, scope, self ,arg0, arg1);
             }
         }
     }
@@ -474,16 +597,25 @@ namespace IronRuby.Runtime.Calls {
     public class RefinedRubyObjectMethodDispatcherWithScopeAndBlock<T0, T1> : RefinedMethodDispatcher<Func<object, Proc, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object , T0 , T1, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc , T0 , T1, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object , T0 , T1, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc , T0 , T1, object>(Invoke);
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self, TProc proc ,T0 arg0, T1 arg1) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self, Proc proc ,T0 arg0, T1 arg1) {
             if (IsCurrentFor(self, scope)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1));
             } else {
-                return Miss<Func<CallSite, TScope, object, TProc , T0 , T1, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1);
+                return Miss<Func<CallSite, RubyScope, object, Proc , T0 , T1, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self, object proc ,T0 arg0, T1 arg1) {
+            if (IsCurrentFor(self, scope)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1));
+            } else {
+                return Miss<Func<CallSite, object, object, object , T0 , T1, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1);
             }
         }
     }
@@ -504,15 +636,23 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithScope<T0, T1, T2> : MethodDispatcher<Func<object, Proc, object, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object , T0 , T1 , T2, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object , T0 , T1 , T2, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object , T0 , T1 , T2, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object , T0 , T1 , T2, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2) {
             if (IsCurrentFor(self)) {
                 return Method(self, null ,Box(arg0), Box(arg1), Box(arg2));
             } else {
-                return Miss<Func<CallSite, TScope, object , T0 , T1 , T2, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2);
+                return Miss<Func<CallSite, RubyScope, object , T0 , T1 , T2, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2) {
+            if (IsCurrentFor(self)) {
+                return Method(self, null ,Box(arg0), Box(arg1), Box(arg2));
+            } else {
+                return Miss<Func<CallSite, object, object , T0 , T1 , T2, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2);
             }
         }
     }
@@ -520,16 +660,25 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithBlock<T0, T1, T2> : MethodDispatcher<Func<object, Proc, object, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ? 
-                (object)new Func<CallSite, object, object , T0 , T1 , T2, object>(Invoke<object>) :
-                (object)new Func<CallSite, object, Proc , T0 , T1 , T2, object>(Invoke<Proc>);
+                (object)new Func<CallSite, object, object , T0 , T1 , T2, object>(InvokeUntyped) :
+                (object)new Func<CallSite, object, Proc , T0 , T1 , T2, object>(Invoke);
         }
 
-        public object Invoke<TProc>(CallSite/*!*/ callSite, object self, TProc proc ,T0 arg0, T1 arg1, T2 arg2) {
+        public object Invoke(CallSite/*!*/ callSite, object self, Proc proc ,T0 arg0, T1 arg1, T2 arg2) {
             if (IsCurrentFor(self)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2));
             } else {
-                return Miss<Func<CallSite, object, TProc , T0 , T1 , T2, object>>(callSite)(callSite, self, proc ,arg0, arg1, arg2);
+                return Miss<Func<CallSite, object, Proc , T0 , T1 , T2, object>>(callSite)(callSite, self, proc ,arg0, arg1, arg2);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object self, object proc ,T0 arg0, T1 arg1, T2 arg2) {
+            if (IsCurrentFor(self)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2));
+            } else {
+                return Miss<Func<CallSite, object, object , T0 , T1 , T2, object>>(callSite)(callSite, self, proc ,arg0, arg1, arg2);
             }
         }
     }
@@ -537,17 +686,26 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithScopeAndBlock<T0, T1, T2> : MethodDispatcher<Func<object, Proc, object, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object , T0 , T1 , T2, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object , T0 , T1 , T2, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2, object>(Invoke);
             
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self, TProc proc ,T0 arg0, T1 arg1, T2 arg2) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self, Proc proc ,T0 arg0, T1 arg1, T2 arg2) {
             if (IsCurrentFor(self)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2));
             } else {
-                return Miss<Func<CallSite, TScope, object, TProc , T0 , T1 , T2, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2);
+                return Miss<Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self, object proc ,T0 arg0, T1 arg1, T2 arg2) {
+            if (IsCurrentFor(self)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2));
+            } else {
+                return Miss<Func<CallSite, object, object, object , T0 , T1 , T2, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2);
             }
         }
     }
@@ -555,15 +713,23 @@ namespace IronRuby.Runtime.Calls {
     public class RefinedRubyObjectMethodDispatcherWithScope<T0, T1, T2> : RefinedMethodDispatcher<Func<object, Proc, object, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object , T0 , T1 , T2, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object , T0 , T1 , T2, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object , T0 , T1 , T2, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object , T0 , T1 , T2, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2) {
             if (IsCurrentFor(self, scope)) {
                 return Method(self, null ,Box(arg0), Box(arg1), Box(arg2));
             } else {
-                return Miss<Func<CallSite, TScope, object , T0 , T1 , T2, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2);
+                return Miss<Func<CallSite, RubyScope, object , T0 , T1 , T2, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2) {
+            if (IsCurrentFor(self, scope)) {
+                return Method(self, null ,Box(arg0), Box(arg1), Box(arg2));
+            } else {
+                return Miss<Func<CallSite, object, object , T0 , T1 , T2, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2);
             }
         }
     }
@@ -571,16 +737,25 @@ namespace IronRuby.Runtime.Calls {
     public class RefinedRubyObjectMethodDispatcherWithScopeAndBlock<T0, T1, T2> : RefinedMethodDispatcher<Func<object, Proc, object, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object , T0 , T1 , T2, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object , T0 , T1 , T2, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2, object>(Invoke);
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self, TProc proc ,T0 arg0, T1 arg1, T2 arg2) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self, Proc proc ,T0 arg0, T1 arg1, T2 arg2) {
             if (IsCurrentFor(self, scope)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2));
             } else {
-                return Miss<Func<CallSite, TScope, object, TProc , T0 , T1 , T2, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2);
+                return Miss<Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self, object proc ,T0 arg0, T1 arg1, T2 arg2) {
+            if (IsCurrentFor(self, scope)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2));
+            } else {
+                return Miss<Func<CallSite, object, object, object , T0 , T1 , T2, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2);
             }
         }
     }
@@ -601,15 +776,23 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithScope<T0, T1, T2, T3> : MethodDispatcher<Func<object, Proc, object, object, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object , T0 , T1 , T2 , T3, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object , T0 , T1 , T2 , T3, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object , T0 , T1 , T2 , T3, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object , T0 , T1 , T2 , T3, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2, T3 arg3) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2, T3 arg3) {
             if (IsCurrentFor(self)) {
                 return Method(self, null ,Box(arg0), Box(arg1), Box(arg2), Box(arg3));
             } else {
-                return Miss<Func<CallSite, TScope, object , T0 , T1 , T2 , T3, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2, arg3);
+                return Miss<Func<CallSite, RubyScope, object , T0 , T1 , T2 , T3, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2, arg3);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2, T3 arg3) {
+            if (IsCurrentFor(self)) {
+                return Method(self, null ,Box(arg0), Box(arg1), Box(arg2), Box(arg3));
+            } else {
+                return Miss<Func<CallSite, object, object , T0 , T1 , T2 , T3, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2, arg3);
             }
         }
     }
@@ -617,16 +800,25 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithBlock<T0, T1, T2, T3> : MethodDispatcher<Func<object, Proc, object, object, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ? 
-                (object)new Func<CallSite, object, object , T0 , T1 , T2 , T3, object>(Invoke<object>) :
-                (object)new Func<CallSite, object, Proc , T0 , T1 , T2 , T3, object>(Invoke<Proc>);
+                (object)new Func<CallSite, object, object , T0 , T1 , T2 , T3, object>(InvokeUntyped) :
+                (object)new Func<CallSite, object, Proc , T0 , T1 , T2 , T3, object>(Invoke);
         }
 
-        public object Invoke<TProc>(CallSite/*!*/ callSite, object self, TProc proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3) {
+        public object Invoke(CallSite/*!*/ callSite, object self, Proc proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3) {
             if (IsCurrentFor(self)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2), Box(arg3));
             } else {
-                return Miss<Func<CallSite, object, TProc , T0 , T1 , T2 , T3, object>>(callSite)(callSite, self, proc ,arg0, arg1, arg2, arg3);
+                return Miss<Func<CallSite, object, Proc , T0 , T1 , T2 , T3, object>>(callSite)(callSite, self, proc ,arg0, arg1, arg2, arg3);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object self, object proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3) {
+            if (IsCurrentFor(self)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2), Box(arg3));
+            } else {
+                return Miss<Func<CallSite, object, object , T0 , T1 , T2 , T3, object>>(callSite)(callSite, self, proc ,arg0, arg1, arg2, arg3);
             }
         }
     }
@@ -634,17 +826,26 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithScopeAndBlock<T0, T1, T2, T3> : MethodDispatcher<Func<object, Proc, object, object, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object , T0 , T1 , T2 , T3, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2 , T3, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object , T0 , T1 , T2 , T3, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2 , T3, object>(Invoke);
             
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self, TProc proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self, Proc proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3) {
             if (IsCurrentFor(self)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2), Box(arg3));
             } else {
-                return Miss<Func<CallSite, TScope, object, TProc , T0 , T1 , T2 , T3, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2, arg3);
+                return Miss<Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2 , T3, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2, arg3);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self, object proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3) {
+            if (IsCurrentFor(self)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2), Box(arg3));
+            } else {
+                return Miss<Func<CallSite, object, object, object , T0 , T1 , T2 , T3, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2, arg3);
             }
         }
     }
@@ -652,15 +853,23 @@ namespace IronRuby.Runtime.Calls {
     public class RefinedRubyObjectMethodDispatcherWithScope<T0, T1, T2, T3> : RefinedMethodDispatcher<Func<object, Proc, object, object, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object , T0 , T1 , T2 , T3, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object , T0 , T1 , T2 , T3, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object , T0 , T1 , T2 , T3, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object , T0 , T1 , T2 , T3, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2, T3 arg3) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2, T3 arg3) {
             if (IsCurrentFor(self, scope)) {
                 return Method(self, null ,Box(arg0), Box(arg1), Box(arg2), Box(arg3));
             } else {
-                return Miss<Func<CallSite, TScope, object , T0 , T1 , T2 , T3, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2, arg3);
+                return Miss<Func<CallSite, RubyScope, object , T0 , T1 , T2 , T3, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2, arg3);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2, T3 arg3) {
+            if (IsCurrentFor(self, scope)) {
+                return Method(self, null ,Box(arg0), Box(arg1), Box(arg2), Box(arg3));
+            } else {
+                return Miss<Func<CallSite, object, object , T0 , T1 , T2 , T3, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2, arg3);
             }
         }
     }
@@ -668,16 +877,25 @@ namespace IronRuby.Runtime.Calls {
     public class RefinedRubyObjectMethodDispatcherWithScopeAndBlock<T0, T1, T2, T3> : RefinedMethodDispatcher<Func<object, Proc, object, object, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object , T0 , T1 , T2 , T3, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2 , T3, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object , T0 , T1 , T2 , T3, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2 , T3, object>(Invoke);
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self, TProc proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self, Proc proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3) {
             if (IsCurrentFor(self, scope)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2), Box(arg3));
             } else {
-                return Miss<Func<CallSite, TScope, object, TProc , T0 , T1 , T2 , T3, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2, arg3);
+                return Miss<Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2 , T3, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2, arg3);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self, object proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3) {
+            if (IsCurrentFor(self, scope)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2), Box(arg3));
+            } else {
+                return Miss<Func<CallSite, object, object, object , T0 , T1 , T2 , T3, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2, arg3);
             }
         }
     }
@@ -698,15 +916,23 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithScope<T0, T1, T2, T3, T4> : MethodDispatcher<Func<object, Proc, object, object, object, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object , T0 , T1 , T2 , T3 , T4, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object , T0 , T1 , T2 , T3 , T4, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object , T0 , T1 , T2 , T3 , T4, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object , T0 , T1 , T2 , T3 , T4, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2, T3 arg3, T4 arg4) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2, T3 arg3, T4 arg4) {
             if (IsCurrentFor(self)) {
                 return Method(self, null ,Box(arg0), Box(arg1), Box(arg2), Box(arg3), Box(arg4));
             } else {
-                return Miss<Func<CallSite, TScope, object , T0 , T1 , T2 , T3 , T4, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2, arg3, arg4);
+                return Miss<Func<CallSite, RubyScope, object , T0 , T1 , T2 , T3 , T4, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2, arg3, arg4);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2, T3 arg3, T4 arg4) {
+            if (IsCurrentFor(self)) {
+                return Method(self, null ,Box(arg0), Box(arg1), Box(arg2), Box(arg3), Box(arg4));
+            } else {
+                return Miss<Func<CallSite, object, object , T0 , T1 , T2 , T3 , T4, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2, arg3, arg4);
             }
         }
     }
@@ -714,16 +940,25 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithBlock<T0, T1, T2, T3, T4> : MethodDispatcher<Func<object, Proc, object, object, object, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ? 
-                (object)new Func<CallSite, object, object , T0 , T1 , T2 , T3 , T4, object>(Invoke<object>) :
-                (object)new Func<CallSite, object, Proc , T0 , T1 , T2 , T3 , T4, object>(Invoke<Proc>);
+                (object)new Func<CallSite, object, object , T0 , T1 , T2 , T3 , T4, object>(InvokeUntyped) :
+                (object)new Func<CallSite, object, Proc , T0 , T1 , T2 , T3 , T4, object>(Invoke);
         }
 
-        public object Invoke<TProc>(CallSite/*!*/ callSite, object self, TProc proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3, T4 arg4) {
+        public object Invoke(CallSite/*!*/ callSite, object self, Proc proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3, T4 arg4) {
             if (IsCurrentFor(self)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2), Box(arg3), Box(arg4));
             } else {
-                return Miss<Func<CallSite, object, TProc , T0 , T1 , T2 , T3 , T4, object>>(callSite)(callSite, self, proc ,arg0, arg1, arg2, arg3, arg4);
+                return Miss<Func<CallSite, object, Proc , T0 , T1 , T2 , T3 , T4, object>>(callSite)(callSite, self, proc ,arg0, arg1, arg2, arg3, arg4);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object self, object proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3, T4 arg4) {
+            if (IsCurrentFor(self)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2), Box(arg3), Box(arg4));
+            } else {
+                return Miss<Func<CallSite, object, object , T0 , T1 , T2 , T3 , T4, object>>(callSite)(callSite, self, proc ,arg0, arg1, arg2, arg3, arg4);
             }
         }
     }
@@ -731,17 +966,26 @@ namespace IronRuby.Runtime.Calls {
     public class RubyObjectMethodDispatcherWithScopeAndBlock<T0, T1, T2, T3, T4> : MethodDispatcher<Func<object, Proc, object, object, object, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object , T0 , T1 , T2 , T3 , T4, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2 , T3 , T4, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object , T0 , T1 , T2 , T3 , T4, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2 , T3 , T4, object>(Invoke);
             
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self, TProc proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3, T4 arg4) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self, Proc proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3, T4 arg4) {
             if (IsCurrentFor(self)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2), Box(arg3), Box(arg4));
             } else {
-                return Miss<Func<CallSite, TScope, object, TProc , T0 , T1 , T2 , T3 , T4, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2, arg3, arg4);
+                return Miss<Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2 , T3 , T4, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2, arg3, arg4);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self, object proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3, T4 arg4) {
+            if (IsCurrentFor(self)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2), Box(arg3), Box(arg4));
+            } else {
+                return Miss<Func<CallSite, object, object, object , T0 , T1 , T2 , T3 , T4, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2, arg3, arg4);
             }
         }
     }
@@ -749,15 +993,23 @@ namespace IronRuby.Runtime.Calls {
     public class RefinedRubyObjectMethodDispatcherWithScope<T0, T1, T2, T3, T4> : RefinedMethodDispatcher<Func<object, Proc, object, object, object, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object , T0 , T1 , T2 , T3 , T4, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object , T0 , T1 , T2 , T3 , T4, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object , T0 , T1 , T2 , T3 , T4, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object , T0 , T1 , T2 , T3 , T4, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2, T3 arg3, T4 arg4) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2, T3 arg3, T4 arg4) {
             if (IsCurrentFor(self, scope)) {
                 return Method(self, null ,Box(arg0), Box(arg1), Box(arg2), Box(arg3), Box(arg4));
             } else {
-                return Miss<Func<CallSite, TScope, object , T0 , T1 , T2 , T3 , T4, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2, arg3, arg4);
+                return Miss<Func<CallSite, RubyScope, object , T0 , T1 , T2 , T3 , T4, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2, arg3, arg4);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self ,T0 arg0, T1 arg1, T2 arg2, T3 arg3, T4 arg4) {
+            if (IsCurrentFor(self, scope)) {
+                return Method(self, null ,Box(arg0), Box(arg1), Box(arg2), Box(arg3), Box(arg4));
+            } else {
+                return Miss<Func<CallSite, object, object , T0 , T1 , T2 , T3 , T4, object>>(callSite)(callSite, scope, self ,arg0, arg1, arg2, arg3, arg4);
             }
         }
     }
@@ -765,16 +1017,25 @@ namespace IronRuby.Runtime.Calls {
     public class RefinedRubyObjectMethodDispatcherWithScopeAndBlock<T0, T1, T2, T3, T4> : RefinedMethodDispatcher<Func<object, Proc, object, object, object, object, object, object>> {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object , T0 , T1 , T2 , T3 , T4, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2 , T3 , T4, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object , T0 , T1 , T2 , T3 , T4, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2 , T3 , T4, object>(Invoke);
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope/*!*/ scope, object self, TProc proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3, T4 arg4) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope/*!*/ scope, object self, Proc proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3, T4 arg4) {
             if (IsCurrentFor(self, scope)) {
                 // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
                 return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2), Box(arg3), Box(arg4));
             } else {
-                return Miss<Func<CallSite, TScope, object, TProc , T0 , T1 , T2 , T3 , T4, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2, arg3, arg4);
+                return Miss<Func<CallSite, RubyScope, object, Proc , T0 , T1 , T2 , T3 , T4, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2, arg3, arg4);
+            }
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object/*!*/ scope, object self, object proc ,T0 arg0, T1 arg1, T2 arg2, T3 arg3, T4 arg4) {
+            if (IsCurrentFor(self, scope)) {
+                // Dispatching to a Ruby method - the method scope sets the proc's converter to itself, hence we don't need to do it here:
+                return Method(self, (Proc)(object)proc ,Box(arg0), Box(arg1), Box(arg2), Box(arg3), Box(arg4));
+            } else {
+                return Miss<Func<CallSite, object, object, object , T0 , T1 , T2 , T3 , T4, object>>(callSite)(callSite, scope, self, proc ,arg0, arg1, arg2, arg3, arg4);
             }
         }
     }

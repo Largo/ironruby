@@ -61,7 +61,9 @@ def library_dispatchers
 
     namespace IronRuby.Runtime.Calls {
         // The LibraryDispatcher of each site delegate shape: Func<CallSite, (scope)?, object self, (block)?, object x N, object>,
-        // N = 0..MaxLibraryArity. They differ only in their parameter lists.
+        // N = 0..MaxLibraryArity. They differ only in their parameter lists. One with a scope or a block has an Invoke for the
+        // typed site (RubyScope, Proc) and an InvokeUntyped for the interpreter's (object): a delegate of a generic method
+        // of shared code needs an instantiating stub, which the JIT compiled at start-up (Util/gen-dispatchers.rb).
         public abstract partial class LibraryDispatcher {
             internal const int MaxLibraryArity = #{MAX_LIBRARY_ARITY};
 
@@ -90,33 +92,33 @@ def library_dispatcher(n, scope, block)
   params = (0...n).map { ", object arg#{_1}" }.join
   args = (0...n).map { ", arg#{_1}" }.join
   array = n == 0 ? "ArrayUtils.EmptyObjects" : "new object[] { " + (0...n).map { "arg#{_1}" }.join(", ") + " }"
-  # the delegate's leading parameters, untyped and typed, and the generic method's
+  # the delegate's leading parameters, untyped and typed
   lead_untyped = "CallSite" + (scope ? ", object" : "") + ", object" + (block ? ", object" : "")
   lead_typed = "CallSite" + (scope ? ", RubyScope" : "") + ", object" + (block ? ", Proc" : "")
-  lead_generic = "CallSite" + (scope ? ", TScope" : "") + ", object" + (block ? ", TProc" : "")
-  generics = [scope ? "TScope" : nil, block ? "TProc" : nil].compact
   o = +"    public sealed class #{name} : LibraryDispatcher {\n"
   o << "        public override object/*!*/ CreateDelegate(bool isUntyped) {\n"
-  if generics.empty?
+  if !scope && !block
     o << "            return new Func<#{lead_typed}#{objects}, object>(Invoke);\n"
   else
-    untyped_args = generics.map { "object" }.join(", ")
-    typed_args = [scope ? "RubyScope" : nil, block ? "Proc" : nil].compact.join(", ")
     o << "            return isUntyped ?\n"
-    o << "                (object)new Func<#{lead_untyped}#{objects}, object>(Invoke<#{untyped_args}>) :\n"
-    o << "                (object)new Func<#{lead_typed}#{objects}, object>(Invoke<#{typed_args}>);\n"
+    o << "                (object)new Func<#{lead_untyped}#{objects}, object>(InvokeUntyped) :\n"
+    o << "                (object)new Func<#{lead_typed}#{objects}, object>(Invoke);\n"
   end
-  o << "        }\n\n"
-  method_params = "CallSite/*!*/ callSite" + (scope ? ", TScope scope" : "") + ", object self" + (block ? ", TProc proc" : "") + params
-  generic_decl = generics.empty? ? "" : "<#{generics.join(", ")}>"
-  o << "        public object Invoke#{generic_decl}(#{method_params}) {\n"
-  o << "            object result;\n"
-  o << "            if (CanCall(self) && TryInvoke(GetScope(#{scope ? "scope" : "null"}), self, #{block ? "(object)proc" : "null"}, #{array}, out result)) {\n"
-  o << "                return result;\n"
-  o << "            }\n"
-  update_args = "callSite" + (scope ? ", scope" : "") + ", self" + (block ? ", proc" : "") + args
-  o << "            return ((CallSite<Func<#{lead_generic}#{objects}, object>>)callSite).Update(#{update_args});\n"
   o << "        }\n"
+  variants = [["Invoke", "RubyScope", "Proc", lead_typed]]
+  variants << ["InvokeUntyped", "object", "object", lead_untyped] if scope || block
+  variants.each do |method, scope_type, proc_type, lead|
+    o << "\n"
+    method_params = "CallSite/*!*/ callSite" + (scope ? ", #{scope_type} scope" : "") + ", object self" + (block ? ", #{proc_type} proc" : "") + params
+    o << "        public object #{method}(#{method_params}) {\n"
+    o << "            object result;\n"
+    o << "            if (CanCall(self) && TryInvoke(GetScope(#{scope ? "scope" : "null"}), self, #{block ? "(object)proc" : "null"}, #{array}, out result)) {\n"
+    o << "                return result;\n"
+    o << "            }\n"
+    update_args = "callSite" + (scope ? ", scope" : "") + ", self" + (block ? ", proc" : "") + args
+    o << "            return ((CallSite<Func<#{lead}#{objects}, object>>)callSite).Update(#{update_args});\n"
+    o << "        }\n"
+  end
   o << "    }\n"
 end
 
