@@ -24,7 +24,7 @@ namespace IronRuby.Builtins {
     /// <summary>
     /// Converts a Ruby regexp pattern to a CLR pattern
     /// </summary>
-    internal sealed class RegexpTransformer {
+    internal sealed partial class RegexpTransformer {
         private readonly string/*!*/ _rubyPattern;
         private int _index;
         private StringBuilder/*!*/ _sb;
@@ -1457,6 +1457,8 @@ namespace IronRuby.Builtins {
             int groupNumber = -1;
             string groupName = null;
             bool plainGroup = false;
+            // 1 for a positive look-behind, 2 for a negative one
+            int lookBehind = 0;
             if (Read('?')) {
                 int c = Read();
                 if (c == '#') {
@@ -1517,6 +1519,7 @@ namespace IronRuby.Builtins {
                             // positive/negative lookbehind assertion
                             Append('<');
                             Append((char)c);
+                            lookBehind = (c == '=') ? 1 : 2;
                         } else {
                             _groupCount++;
                             groupNumber = _groupCount;
@@ -1621,10 +1624,14 @@ namespace IronRuby.Builtins {
                     };
                 }
             }
+            bool extendedInBody = _extended;
             _groupDepth++;
             Parse(true);
             _groupDepth--;
             _plainGroupInner = plainGroup ? _groupBodyQuantifier : null;
+            if (lookBehind != 0) {
+                CheckLookBehind(_rubyPattern.Substring(bodyStart, _index - 1 - bodyStart), lookBehind == 2, extendedInBody);
+            }
             _characterClassMode = savedMode;
             _dotAll = savedDotAll;
             _extended = savedExtended;

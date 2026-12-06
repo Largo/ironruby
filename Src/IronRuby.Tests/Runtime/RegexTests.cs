@@ -1409,6 +1409,53 @@ character class has duplicated range: /[[:alpha:/
 premature end of char-class: /[[:alpha:/
 ", 0, 7);
         }
+
+        /// <summary>
+        /// A look-behind's body may hold only what Onigmo can match backwards (check_type_tree: no look-ahead, atomic group,
+        /// backreference, \z, \R, possessive quantifier; no capture in a negative one) and must have a fixed length
+        /// (get_char_length_tree: alternatives of different lengths only at its top, a (?:...) group being its body). .NET takes
+        /// any look-behind, so this is checked by itself. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LookBehindPattern1() {
+            TestOutput(@"
+['(?<=.*)', '(?<=a{1,3})', '(?<=a{2})', '(?<=a|bc)', '(?<=(?:a|bc))', '(?<=x(?:a|bc))', '(?<=(a|bc))', '(?<=(?i:a|bc))',
+ '(?<=a(?=b))', '(?<=(?>a))', '(?<=a?+)', '(?<=a{2}?)', '(?<=a\z)', '(?<=\Aa\b)', '(?<=\R)', '(?<=(a)\1)', '(?<=\12)',
+ '(?<!(a))', '(?<!(?:a))', '(?<=(?<n>ab)\g<n>)', '(?<=(?<n>a|bc)\g<n>)', '(?<=a(?<!b)c)', '(?<!a(?<=(b))c)', '(?<=(?#x)a|bc)',
+ '(?<=\u{61 62}|c)'].each do |s|
+  r = begin; Regexp.new(s); ""ok""; rescue RegexpError => e; e.message; end
+  puts ""#{s} #{r}""
+end
+p ""BXC"".match?(/(?<=A|B.)C/), ""BC"" =~ /(?<!A|B.)C/
+", @"
+(?<=.*) invalid pattern in look-behind: /(?<=.*)/
+(?<=a{1,3}) invalid pattern in look-behind: /(?<=a{1,3})/
+(?<=a{2}) ok
+(?<=a|bc) ok
+(?<=(?:a|bc)) ok
+(?<=x(?:a|bc)) invalid pattern in look-behind: /(?<=x(?:a|bc))/
+(?<=(a|bc)) invalid pattern in look-behind: /(?<=(a|bc))/
+(?<=(?i:a|bc)) invalid pattern in look-behind: /(?<=(?i:a|bc))/
+(?<=a(?=b)) invalid pattern in look-behind: /(?<=a(?=b))/
+(?<=(?>a)) invalid pattern in look-behind: /(?<=(?>a))/
+(?<=a?+) invalid pattern in look-behind: /(?<=a?+)/
+(?<=a{2}?) invalid pattern in look-behind: /(?<=a{2}?)/
+(?<=a\z) invalid pattern in look-behind: /(?<=a\z)/
+(?<=\Aa\b) ok
+(?<=\R) invalid pattern in look-behind: /(?<=\R)/
+(?<=(a)\1) invalid pattern in look-behind: /(?<=(a)\1)/
+(?<=\12) ok
+(?<!(a)) invalid pattern in look-behind: /(?<!(a))/
+(?<!(?:a)) ok
+(?<=(?<n>ab)\g<n>) ok
+(?<=(?<n>a|bc)\g<n>) invalid pattern in look-behind: /(?<=(?<n>a|bc)\g<n>)/
+(?<=a(?<!b)c) ok
+(?<!a(?<=(b))c) invalid pattern in look-behind: /(?<!a(?<=(b))c)/
+(?<=(?#x)a|bc) ok
+(?<=\u{61 62}|c) ok
+true
+1
+");
+        }
     }
 }
 
