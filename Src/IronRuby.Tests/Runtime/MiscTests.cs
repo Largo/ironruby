@@ -11833,5 +11833,62 @@ p r.read(3)
 ""bar""
 ");
         }
+
+        /// <summary>
+        /// A super in a block run with a self of another class names, for a module's method, the class the module was mixed
+        /// into (MRI's RCLASS_INCLUDER of its iclass) as the expected class. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Super_WrongSelfIncluder1() {
+            TestOutput(@"
+class Sup; def foo = [:super, self]; end
+module Mod
+  def foo
+    x = Object.new
+    x.instance_eval { super() }
+  end
+end
+class Sub < Sup; include Mod; end
+begin
+  Sub.new.foo
+rescue TypeError => e
+  p e.message
+end
+class Sub2 < Sup
+  def foo
+    Object.new.instance_eval { super() }
+  end
+end
+begin
+  Sub2.new.foo
+rescue TypeError => e
+  p e.message
+end
+class SubSub < Sub; end
+begin
+  SubSub.new.foo
+rescue TypeError => e
+  p e.message
+end
+class Pre < Sup; prepend Mod; end
+begin
+  Pre.new.foo
+rescue TypeError => e
+  p e.message
+end
+module Outer; include Mod; end
+class ViaOuter < Sup; include Outer; end
+begin
+  ViaOuter.new.foo
+rescue TypeError => e
+  p e.message
+end
+", @"
+""self has wrong type to call super in this context: Object (expected Sub)""
+""self has wrong type to call super in this context: Object (expected Sub2)""
+""self has wrong type to call super in this context: Object (expected Sub)""
+""self has wrong type to call super in this context: Object (expected Pre)""
+""self has wrong type to call super in this context: Object (expected ViaOuter)""
+");
+        }
     }
 }
