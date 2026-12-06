@@ -2334,6 +2334,25 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     whose `new` passes a block (OptionParser::Switch, `(S,0&)`), more than five arguments (`(S,8)`) or a splat, and an
     exception subclass with a library initialize. `String.new` and `Hash.new` are the prelude's.
 
+- **Round twenty-two: the light compiler's allocations (2026-12-06, on claude/perf-singleton c3e8d862)** - not gated.
+  Measured on `gem list`, irb to its first prompt (whole runs, callgrind, main thread, no tiering) and a larger load,
+  `ruby -e "require 'rdoc'; require 'prism'"` (114 files, 64 evals; 19.83 G instructions, 115.4 MB, of which the
+  bridge 21 MB, the transformation 19.5 MB, light compile 31 MB).
+  - Rejected: **DLR patch 0115, label scopes used again** (LabelScopeInfo made resettable; a scope and the scopes around
+    it pinned when a label is defined in it or a jump starts in it, LabelInfo keeping it; the unpinned ones popped
+    into a pool shared with the compilers of nested lambdas). It computed the same (90 tests of labels, jumps, break,
+    next, redo, retry, ensure, rescue and deep nesting) and cut the bytes - light compile in `gem list` 52.9 -> 45.0 MB,
+    192.2 MB in all against 201.0; the larger load 115.4 -> 110.3 MB - but not the instructions: `gem list` 23.392 G
+    against 23.383-23.388, irb 23.761 against 23.742-23.762, the larger load 19.841 G against 19.827-19.833 (+0.05%).
+    An allocation of a small object is a pointer bump and its share of the zeroing, and the pool's bookkeeping costs
+    as much. Not taken.
+  - Not tried, by the same measure: the instruction arrays' growth (~15.6 MB of Instruction[], two thirds of it the
+    arrays a list outgrows): building into a buffer kept per thread would save their copies and zeroing, a few
+    million instructions of the ~20 G these runs take - under what the counts tell apart - and the transformation's
+    33-44 MB are allocations of the same kind. What cut instructions was 0114's, a closure per node that also cost a
+    delegate's worth of work; the light compiler's instructions are the walk itself (CompileNoLabelPush and the
+    expression visitors), not its allocations.
+
 - **Round twenty-one: code loading as a whole (gap 26, gap 31) (2026-12-06, on claude/perf-singleton 597528de)** - not
   gated. IR_PHASE_TIMES now reports the bytes each phase allocates and an eval's light compile (d86efa1e). Measured
   first, `gem list` and irb to its first prompt:
