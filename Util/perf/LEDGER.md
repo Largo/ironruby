@@ -2200,7 +2200,7 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
-- **Round seventeen of the singleton line (2026-12-06, on master 98266398; gaps 19, 32, 29) - three
+- **Round seventeen of the singleton line (2026-12-06, on master 98266398; gaps 19, 32, 29) - five
   changes** - not gated. Measured first (`gap-shapes.rb` in the session's notes; best of 7, ns an
   object, CRuby / IronRuby): `Object.new.singleton_class` 410 / 1,608 (3.9x), `def o.x` with its call
   1,168 / 5,321 (4.6x), `define_singleton_method` with its call 1,423 / 6,367 (4.5x), `extend(M)` 648 /
@@ -2231,6 +2231,28 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     test of a Ruby object is the version alone; keyed now except for Method#call (`IR_MEGA_LIBRARY=0`).
     `define_singleton_method` with its call 76,540 -> 31,148; ostr36 (count.sh, off -> on): os_read3
     0.61, os_app 0.64, dsm_blk_call 0.38, os_new 0.998. Test `Singletons_MegamorphicBlockMethods1`.
+  - **perf/lightnew (39a57104) - `new` from a light site builds no rule for each class.** A call of
+    `C.new` from a method without a scope went the compiled way: a rule per class, built through
+    expression trees and compiled (466,077 instructions for `Class.new { def a }.new.a`). The light
+    branch of BindPrecompiled now hands Class#new to `LibraryDispatcher.TryCreateConstruction`, as the
+    scoped sites do; a class with its own `self.new`, and keywords, keep the old way
+    (`IR_LIGHT_CONSTRUCTION=0`). 466,077 -> 59,833 instructions; 50,000 classes made, instantiated and
+    called 3.00 -> 0.96 s (CRuby 0.095). Test `RuntimeClasses_LightSiteNew1`; jit-construct-matrix
+    "light new:" rows; gate-matrices on twelve matrices in the six modes and the switch: 84 same.
+  - **perf/corelib (94f38f3d) - a block knows once whether it is in the core library.** Each
+    `define_method` with a block asked `RubyStackTraceBuilder.IsInternalFile` of the block's path (for
+    Ractor's check of core methods), string tests every time. BlockDispatcher keeps the answer
+    (0 unknown, 1 no, 2 yes, written with Volatile). `OpenStruct.new` of three keys 190,055 -> 175,700
+    instructions. Ractor tests (15) pass; hot-shapes, sdef, dmeth and dmeth-jit in jit, nojit and
+    nojitcalls: 12 same.
+  - Rejected: one weak handle shared by every singleton class's entry in the ObjectSpace module
+    registry (WeakReferenceRegistry kept a GCHandle per object; the extend loop allocates one). No
+    difference past the noise over alternating whole runs (200,000 extends 0.93 vs 0.92-0.95 s on
+    both); reverted.
+  Census (Util/perf/census.rb on StdLib and AWFY): as master, as expected of runtime-only changes
+  (82.7% light frames, 12.6% JIT compiles). Still open on these shapes: a singleton class is about
+  1.5 KB (81 fields); `Ractor.shareable_proc` about 4,200 instructions a proc; AddMethod about 4,700
+  a definition; an extend still about 22,000.
   Checks: gate-matrices on hot-shapes, jit, jit-calls, jit-const, loop-const, deadconst, osr-array,
   extend, prepend (both), refinement, sdef, megamorphic, shared-rule-light, respond-to, dmeth, struct,
   delegate, forwardable, block-pass, splat-pass and keyword-light in the gate's six modes plus each
