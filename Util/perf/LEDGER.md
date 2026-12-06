@@ -856,6 +856,17 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
    perf/parkedtuple): the bytes went (18 -> 12 MB) and the time did not, since taking
    and clearing the tuple costs about what allocating 24 bytes does. What is left of
    NBody's 12 MB is the harness's `times` block and `energy`, not `advance`.
+   Round 17 (2026-12-05, see Landed, perf/nbody round 17 first to fourth): the `0.01` literal and the `times`
+   counter are gone (NBody 18.0 -> 6.1 MB per iteration: 24 bytes per `advance`, the parked scope's tuple),
+   Mandelbrot's Integer arms (3.2 MB -> 13 KB) and the Float arm of an `if` whose value is unread. Float boxes left,
+   largest first: CD's (about 40 MB of its 240 MB per iteration; 70% of CD's bytes are the three objects each Ruby
+   object is - RubyObject, RubyInstanceData, its slot array - not Floats), mostly Floats passed to `Vector*.new`
+   and stored in instance variables written once, which stay boxed; a Float result of a call in an outlined loop
+   (`s += v.dot(w)`, `float-box-shapes.rb` call_res and norm, 64 bytes a call): the OSR emitter refuses a call of
+   a user method (`call: dot/1`), so the loop stays generic and boxes its counter too - the method JIT's calls
+   on other receivers are PR 316's (perf/jit-direct-calls), not attempted here; a Float written to an Array
+   element (arr_write, 24 bytes: the element holds an object; a double[] strategy for Arrays would be the
+   change); and a block loop's closure variable written back at each entry (each_sum, 3 bytes an element).
 3. **CD's red-black tree** (`put`, `tree_insert`, `find_node`, `Vector2D#compare_to`:
    18.5% of self time now that `is_in_voxel` is compiled). `compare_to` is
    screen-rejected over its self call of `compare_numbers`, a three-line Float-only
