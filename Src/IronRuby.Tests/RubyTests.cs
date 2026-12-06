@@ -330,6 +330,7 @@ namespace IronRuby.Tests {
                 Scenario_ParallelAssignment8,
                 Scenario_ParallelAssignment9,
                 Scenario_ParallelAssignment10,
+                Scenario_ParallelAssignment11,
 
                 BlockEmpty,
                 RubyBlocks0,
