@@ -592,6 +592,74 @@ obj.f");
         }
 
         /// <summary>
+        /// The dispatcher of a hot call is called from several threads while its rule's compile lands on the thread pool, and while the
+        /// method is redefined and restored: there is no GVL, so the pool thread spends the dispatcher while other threads count its budget
+        /// down and renew it (LibraryDispatcher.OnSpent). Every call answers what the method it was made under computes, a call made
+        /// after the redefinition calls the new method, and the compiled rule takes the calls over.
+        /// </summary>
+        public void LibraryDispatcherSpent2() {
+            int saved = LibraryDispatcher.BudgetOverride;
+            bool savedBridge = RubyCallAction.DispatchWhileCompiling, savedHold = LibraryDispatcher.HoldCompiledRules;
+            LibraryDispatcher.BudgetOverride = 3;
+            RubyCallAction.DispatchWhileCompiling = true;
+            LibraryDispatcher.HoldCompiledRules = false;
+            try {
+                Engine.Execute("class String; alias_method :__saved_swapcase, :swapcase; def __x_swapcase; 'X'; end; end");
+                for (int round = 0; round < 20; round++) {
+                    var binder = new RubyCallAction(Context, "swapcase", RubyCallSignature.Simple(0));
+                    var shared = CallSite<Func<CallSite, object, object>>.Create(binder);
+                    var str = MutableString.CreateAscii("aB");
+                    // 0: the library method; 1: being redefined; 2: redefined; 3: being restored; 4: restored
+                    int phase = 0;
+                    string failure = null;
+                    var threads = new System.Threading.Thread[6];
+                    var start = new System.Threading.Barrier(threads.Length + 1);
+                    for (int t = 0; t < threads.Length; t++) {
+                        // half of the threads share a site, the others have one each: all of them share the binder's dispatchers
+                        var site = (t % 2 == 0) ? shared : CallSite<Func<CallSite, object, object>>.Create(binder);
+                        threads[t] = new System.Threading.Thread(() => {
+                            start.SignalAndWait();
+                            for (int i = 0; i < 3000; i++) {
+                                int before = System.Threading.Volatile.Read(ref phase);
+                                string result = site.Target(site, str).ToString();
+                                int after = System.Threading.Volatile.Read(ref phase);
+                                string expected = (before == after) ? (before == 2 ? "X" : before % 4 == 0 ? "Ab" : null) : null;
+                                if (expected != null && result != expected || result != "X" && result != "Ab") {
+                                    failure = String.Format("phase {0}..{1}: {2}", before, after, result);
+                                }
+                            }
+                        });
+                        threads[t].Start();
+                    }
+                    start.SignalAndWait();
+                    System.Threading.Thread.Sleep(round % 4);
+                    System.Threading.Volatile.Write(ref phase, 1);
+                    Engine.Execute("v, $VERBOSE = $VERBOSE, nil; class String; alias_method :swapcase, :__x_swapcase; end; $VERBOSE = v");
+                    System.Threading.Volatile.Write(ref phase, 2);
+                    System.Threading.Thread.Sleep(1);
+                    System.Threading.Volatile.Write(ref phase, 3);
+                    Engine.Execute("v, $VERBOSE = $VERBOSE, nil; class String; alias_method :swapcase, :__saved_swapcase; end; $VERBOSE = v");
+                    System.Threading.Volatile.Write(ref phase, 4);
+                    foreach (var thread in threads) {
+                        thread.Join();
+                    }
+                    Assert(failure == null, failure);
+
+                    // the compile lands (if it started) and the calls go to a rule: a dispatcher has a budget of 3 here
+                    var watch = System.Diagnostics.Stopwatch.StartNew();
+                    while (CallsThroughDispatcher(shared, str, "Ab")) {
+                        Assert(watch.ElapsedMilliseconds < 30000);
+                        System.Threading.Thread.Sleep(1);
+                    }
+                }
+            } finally {
+                LibraryDispatcher.BudgetOverride = saved;
+                RubyCallAction.DispatchWhileCompiling = savedBridge;
+                LibraryDispatcher.HoldCompiledRules = savedHold;
+            }
+        }
+
+        /// <summary>
         /// A nil block chooses an overload of a library method that takes no block, where a block chooses one that does: the rule
         /// bound for a nil block holds for nil blocks only. (It took later calls with a block too, and ignored the block.)
         /// </summary>

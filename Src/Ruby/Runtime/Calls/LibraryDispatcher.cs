@@ -856,10 +856,17 @@ namespace IronRuby.Runtime.Calls {
             if (_awaitingRule) {
                 if (_compileRule != null && _binder.Context.Loader.HoldsBackCompilation) {
                     // as the interpreted rule does (CachedBindingInfo.CheckCompiled): count again, compile once the hold is released
-                    _remaining = MinAsyncCompilationThreshold + 2;
+                    Interlocked.Exchange(ref _remaining, MinAsyncCompilationThreshold + 2);
                 } else {
-                    _remaining = GetInitialBudget(_binder.Context);
+                    Interlocked.Exchange(ref _remaining, GetInitialBudget(_binder.Context));
                     Interlocked.Exchange(ref _compileRule, null)?.Invoke();
+                }
+                // The compile may have landed since _awaitingRule was read above, on the pool thread, which spends the dispatcher
+                // (AnswerUntilCompiled): the budget renewed after that would have the dispatcher answer another budget's calls, kept
+                // by the binder as spent all the while. The exchanges are full fences, and the pool thread clears _awaitingRule before
+                // it spends the budget, so either it spends it after the renewal or this sees the flag cleared and spends it again.
+                if (!_awaitingRule) {
+                    Volatile.Write(ref _remaining, 0);
                 }
                 return;
             }
@@ -895,7 +902,8 @@ namespace IronRuby.Runtime.Calls {
         /// it compiles (ScriptingRuntimeHelpers.InterpretedCallSiteTest) - so a rule that is called less often is not compiled, as it
         /// was not, nor while the loading of the core prelude holds compilations back. The budget is renewed while the compile runs. The compiled rule goes to the
         /// binder's cache before the dispatcher is spent, so a site that misses the dispatcher then finds it there. A thread spending
-        /// the budget at the same time may renew it once more, which only puts off the switch. If the compile fails the dispatcher
+        /// the budget
+        /// at the same time does not renew it past the switch (see OnSpent); a call already counting it down may still make a few more. If the compile fails the dispatcher
         /// keeps answering, as an interpreted rule does then.
         /// </summary>
         internal void AnswerUntilCompiled<T>(RubyCallAction/*!*/ binder, System.Linq.Expressions.Expression<T>/*!*/ rule) where T : class {
@@ -906,7 +914,7 @@ namespace IronRuby.Runtime.Calls {
                 _compileRule = () => System.Threading.Tasks.Task.Run(() => {
                     binder.CacheCompiledRule(rule.Compile());
                     _awaitingRule = false;
-                    Volatile.Write(ref _remaining, 0);
+                    Interlocked.Exchange(ref _remaining, 0);
                     OnSpent();
                 });
             }

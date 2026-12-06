@@ -151,6 +151,7 @@ namespace IronRuby.Tests {
                 LibraryDispatcherBudget1,
                 LibraryDispatcherBudget2,
                 LibraryDispatcherSpent1,
+                LibraryDispatcherSpent2,
                 LibraryMethodNilBlock1,
                 CoerceRespondTo1,
 
