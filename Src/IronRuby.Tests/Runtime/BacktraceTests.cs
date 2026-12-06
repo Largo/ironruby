@@ -1146,6 +1146,42 @@ p labels(begin; [3, 1, 2].sort { |x, y| raise ""x"" }; rescue => e; e; end)
         }
 
         /// <summary>
+        /// The library frames of the backtrace tests above, in optimized code: a whole run of this suite in one process tiers the
+        /// library methods up (.NET's tiered compilation), and their optimized code made the call each ends in a tail call, which
+        /// took the frame with it - Kernel#public_send's, Kernel#Integer's, Enumerator#next's, and Kernel#send's, without which a
+        /// sent String#&lt;&lt; looks like the operator and loses its own. Those tests passed alone and failed in a whole run. Here they
+        /// run in a process of their own with tiering off (DOTNET_TieredCompilation=0), where every method is optimized from its
+        /// first call. A Debug build is not optimized, and passes either way.
+        /// </summary>
+        public void Backtrace_OptimizedLibraryFrames1() {
+            string[] names = { "Backtrace_LibraryFrames1", "Backtrace_OperatorFrames1", "Backtrace_TailCalledLibraryFrames1" };
+            string host = Environment.ProcessPath;
+            var info = new System.Diagnostics.ProcessStartInfo(host) {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            // `dotnet IronRuby.Tests.dll', or the apphost
+            if (System.IO.Path.GetFileNameWithoutExtension(host).Equals("dotnet", StringComparison.OrdinalIgnoreCase)) {
+                info.ArgumentList.Add(typeof(Tests).Assembly.Location);
+            }
+            foreach (string name in names) {
+                info.ArgumentList.Add(name);
+            }
+            info.Environment["DOTNET_TieredCompilation"] = "0";
+            using (var process = System.Diagnostics.Process.Start(info)) {
+                var error = process.StandardError.ReadToEndAsync();
+                string output = process.StandardOutput.ReadToEnd();
+                process.WaitForExit();
+                if (process.ExitCode != 0) {
+                    Console.WriteLine(output);
+                    Console.WriteLine(error.Result);
+                }
+                Assert(process.ExitCode == 0);
+            }
+        }
+
+        /// <summary>
         /// File.new and Kernel#open report the File#initialize they run below their own frame, which MRI calls as a method from
         /// rb_class_new_instance (IO.read, which opens its File directly, has none); IO.write, IO.binwrite and IO.binread are IO's, which File
         /// inherits. Expected output is CRuby 4.0's.

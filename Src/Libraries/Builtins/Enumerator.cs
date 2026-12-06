@@ -1677,14 +1677,20 @@ namespace IronRuby.Builtins {
             return values;
         }
 
+        // Neither step is the last thing this does, which optimized code (a tiered-up method, as a long run's are) made a tail call: the
+        // frame of Enumerator#next went with it, and `[].each.next' had none. The GC.KeepAlive after each generates no code.
         [RubyMethod("next")]
         public static object Next(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slowStorage,
             CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ convertStorage, Enumerator/*!*/ self) {
             var cursor = GetCursor(slowStorage, self);
+            object result;
             if (cursor == null) {
-                return ValuesToValue(SlowStep(slowStorage, self, SlowAdvance), false);
+                result = ValuesToValue(SlowStep(slowStorage, self, SlowAdvance), false);
+            } else {
+                result = CursorStep(slowStorage, convertStorage, self, cursor, true);
             }
-            return CursorStep(slowStorage, convertStorage, self, cursor, true);
+            GC.KeepAlive(self);
+            return result;
         }
 
         [RubyMethod("peek")]
