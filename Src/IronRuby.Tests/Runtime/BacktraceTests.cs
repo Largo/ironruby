@@ -1266,6 +1266,73 @@ p labels { """".len(1) }
         }
 
         /// <summary>
+        /// Method#call, #[] and #=== have the frame MRI shows between the caller and the method (MethodCallFrames for the rule,
+        /// LibraryDispatcher.TryInvokeInMethodCall for the dispatcher), which also keeps a String#<< called through it; a proc of a
+        /// method (to_proc, curry) and UnboundMethod#bind_call have none, as in MRI. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Backtrace_MethodCallFrames1() {
+            TestOutput(@"
+require 'ruby4'
+def labels
+  yield
+rescue => e
+  e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" }
+end
+def boom(*) = raise(""x"")
+m = method(:boom)
+p labels { m.call }
+p labels { m.(1) }
+p labels { m[1] }
+p labels { m === 1 }
+p labels { m.to_proc.call }
+p labels { [1].each(&m) }
+p labels { [1].map(&method(:boom)) }
+p labels { ""s"".freeze.method(:<<).call(""x"") }
+p labels { String.instance_method(:<<).bind_call(""s"".freeze, ""x"") }
+p labels { Object.instance_method(:boom).bind(self).call }
+p labels { m.unbind.bind_call(self) }
+p labels { m.curry[1] }
+def boom1(a) = raise(""x"")
+s = ""s"".freeze
+p labels { m.call(1) }
+p labels { m.(1) }
+p labels { m.() }
+p labels { method(:boom1).call(1) }
+p labels { s.method(:<<).call(""x"") }
+p labels { s.method(:concat).call(""x"") }
+s2 = ""s"".freeze
+op = s2.method(:<<)
+seen = []
+2000.times { v = labels { op.call(""x"") }; seen << v unless seen.include?(v) }
+p seen
+seen = []
+2000.times { v = labels { m.call(1) }; seen << v unless seen.include?(v) }
+p seen
+", @"
+[""Object#boom"", ""Method#call"", ""block in <main>""]
+[""Object#boom"", ""Method#call"", ""block in <main>""]
+[""Object#boom"", ""Method#[]"", ""block in <main>""]
+[""Object#boom"", ""Method#==="", ""block in <main>""]
+[""Object#boom"", ""block in <main>""]
+[""Object#boom"", ""Array#each"", ""block in <main>""]
+[""Object#boom"", ""Array#map"", ""block in <main>""]
+[""String#<<"", ""Method#call"", ""block in <main>""]
+[""String#<<"", ""UnboundMethod#bind_call"", ""block in <main>""]
+[""Object#boom"", ""Method#call"", ""block in <main>""]
+[""Object#boom"", ""UnboundMethod#bind_call"", ""block in <main>""]
+[""Object#boom"", ""block in <main>""]
+[""Object#boom"", ""Method#call"", ""block in <main>""]
+[""Object#boom"", ""Method#call"", ""block in <main>""]
+[""Object#boom"", ""Method#call"", ""block in <main>""]
+[""Object#boom1"", ""Method#call"", ""block in <main>""]
+[""String#<<"", ""Method#call"", ""block in <main>""]
+[""String#concat"", ""Method#call"", ""block in <main>""]
+[[""String#<<"", ""Method#call"", ""block (2 levels) in <main>""]]
+[[""Object#boom"", ""Method#call"", ""block (2 levels) in <main>""]]
+");
+        }
+
+        /// <summary>
         /// The library frames of the backtrace tests above, in optimized code: a whole run of this suite in one process tiers the
         /// library methods up (.NET's tiered compilation), and their optimized code made the call each ends in a tail call, which
         /// took the frame with it - Kernel#public_send's, Kernel#Integer's, Enumerator#next's, and Kernel#send's, without which a

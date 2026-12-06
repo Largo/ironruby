@@ -1035,12 +1035,44 @@ namespace IronRuby.Runtime.Calls {
         }
 
         internal bool TryInvoke(RubyScope/*!*/ scope, object self, object blockArg, object[]/*!*/ args, out object result) {
-            // Method#call: the method is called on the Method's receiver
-            if (_methodObject != null && !_methodObject.TryGetReceiver(self, out self)) {
-                result = null;
-                return false;
+            // Method#call: the method is called on the Method's receiver, in the frame of Method#call (#[], #===) that MRI's
+            // backtrace shows (MethodCallFrames, for the rule)
+            if (_methodObject != null) {
+                if (!_methodObject.TryGetReceiver(self, out self)) {
+                    result = null;
+                    return false;
+                }
+                switch (_methodObject.Frame) {
+                    case MethodObjectCall.CallFrame: return TryInvokeInMethodCall(scope, self, blockArg, args, out result);
+                    case MethodObjectCall.ArefFrame: return TryInvokeInMethodAref(scope, self, blockArg, args, out result);
+                    case MethodObjectCall.EqqFrame: return TryInvokeInMethodEqq(scope, self, blockArg, args, out result);
+                }
             }
+            return TryInvokeCall(scope, self, blockArg, args, out result);
+        }
 
+        [RubyStackTraceLabel("Method#call"), System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining), RubyStackTraceDispatch]
+        private bool TryInvokeInMethodCall(RubyScope/*!*/ scope, object self, object blockArg, object[]/*!*/ args, out object result) {
+            bool invoked = TryInvokeCall(scope, self, blockArg, args, out result);
+            GC.KeepAlive(args);
+            return invoked;
+        }
+
+        [RubyStackTraceLabel("Method#[]"), System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining), RubyStackTraceDispatch]
+        private bool TryInvokeInMethodAref(RubyScope/*!*/ scope, object self, object blockArg, object[]/*!*/ args, out object result) {
+            bool invoked = TryInvokeCall(scope, self, blockArg, args, out result);
+            GC.KeepAlive(args);
+            return invoked;
+        }
+
+        [RubyStackTraceLabel("Method#==="), System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining), RubyStackTraceDispatch]
+        private bool TryInvokeInMethodEqq(RubyScope/*!*/ scope, object self, object blockArg, object[]/*!*/ args, out object result) {
+            bool invoked = TryInvokeCall(scope, self, blockArg, args, out result);
+            GC.KeepAlive(args);
+            return invoked;
+        }
+
+        private bool TryInvokeCall(RubyScope/*!*/ scope, object self, object blockArg, object[]/*!*/ args, out object result) {
             if (_rubyCall != null) {
                 // the rule passes the block and the arguments as they are (RubyMethodInfo.BuildCallNoFlow):
                 Proc rubyBlock = blockArg as Proc;
@@ -1144,7 +1176,9 @@ namespace IronRuby.Runtime.Calls {
                 return null;
             }
 
-            var methodObject = new MethodObjectCall(method, methodClass, clrTest, version);
+            var methodObject = new MethodObjectCall(method, methodClass, clrTest, version,
+                // the frame of the method the call is of (MethodCallFrames); none for UnboundMethod#bind_call's, an interop call
+                signature.IsInteropCall ? 0 : MethodObjectCall.FrameOf(binder.MethodName));
             object receiver = method.Target;
             RubyClass receiverClass = methodClass.Context.GetImmediateClassOf(receiver);
 
@@ -1653,8 +1687,16 @@ namespace IronRuby.Runtime.Calls {
         internal readonly RubyClass/*!*/ MethodClass;
         internal readonly RubyCallAction.ClrReceiverTest ClrTest;
         internal readonly int Version;
+        // the frame the call is made in: Method#call, #[], #=== (MethodCallFrames), or none
+        internal readonly int Frame;
+        internal const int CallFrame = 1, ArefFrame = 2, EqqFrame = 3;
 
-        internal MethodObjectCall(RubyMethod/*!*/ method, RubyClass/*!*/ methodClass, RubyCallAction.ClrReceiverTest clrTest, int version) {
+        internal static int FrameOf(string/*!*/ name) {
+            return name == "call" ? CallFrame : name == "[]" ? ArefFrame : name == "===" ? EqqFrame : 0;
+        }
+
+        internal MethodObjectCall(RubyMethod/*!*/ method, RubyClass/*!*/ methodClass, RubyCallAction.ClrReceiverTest clrTest, int version, int frame) {
+            Frame = frame;
             _info = method.Info;
             _name = method.Name;
             _receiverType = (method.Target != null) ? method.Target.GetType() : null;

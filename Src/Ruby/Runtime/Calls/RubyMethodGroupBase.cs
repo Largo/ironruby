@@ -531,7 +531,7 @@ namespace IronRuby.Runtime.Calls {
         /// and its frame went, so `s.send(:&lt;&lt;, x)' had none once the site's rule was compiled. A call written as an operator
         /// keeps the direct call, which has no frame to keep.
         /// </summary>
-        private sealed class SentOperatorCallRewriter : ExpressionVisitor {
+        internal sealed class SentOperatorCallRewriter : ExpressionVisitor {
             internal static readonly SentOperatorCallRewriter Instance = new SentOperatorCallRewriter();
 
             protected override Expression VisitMethodCall(MethodCallExpression node) {
