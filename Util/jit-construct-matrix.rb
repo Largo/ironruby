@@ -127,9 +127,11 @@ def after(mod, name, label, generic: false, &probe)
     warn "construct-matrix: '#{label}' did not deopt in compiled #{mod}##{name}: the probe tests nothing"
     $check_failed = true
   elsif !compiled && !generic
-    # (a no_* body is compiled only in a body that resumes in the interpreter: with IR_JIT_RESUME_INTERP=0, semantics only)
-    warn "construct-matrix: '#{label}': #{mod}##{name} is not compiled#{JIT_RESUME_ON ? '' : ', semantics only'}"
-    $check_failed = true if JIT_RESUME_ON
+    # (a no_* body is compiled only in a body that resumes in the interpreter: with IR_JIT_RESUME_INTERP=0, semantics only;
+    # an sp_* body is compiled either way)
+    exempt = !JIT_RESUME_ON && name.to_s.start_with?('no_')
+    warn "construct-matrix: '#{label}': #{mod}##{name} is not compiled#{exempt ? ', semantics only' : ''}"
+    $check_failed = true unless exempt
   end
 end
 

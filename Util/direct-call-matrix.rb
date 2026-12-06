@@ -809,7 +809,10 @@ class DcmSite
   end
   def red(o, x)
     r = o.m(x)
-    r
+    # (the bound DcmA1#m again, on another receiver than o: after a miss that redefines it, a caller that went on with its
+    # stale binding would answer the old sum here)
+    s = SA1.m(x)
+    [r, s]
   end
 end
 class DcmCounter
@@ -897,9 +900,14 @@ class DcmPlusM
 end
 t('site: inlined Integer#+, hot') { hot { SI.inl(SA1, 1) } }
 t('site: a miss redefines Integer#+') {
-  r = [SI.inl(DcmPlusM.new, 1)]
-  r << SI.inl(SA1, 1)
-  Integer.class_eval { alias_method :+, :dcm_site_plus }
+  r = []
+  begin
+    r << SI.inl(DcmPlusM.new, 1)
+    r << SI.inl(SA1, 1)
+  ensure
+    # (restored even if a probe raises: the rows after this one run with the real Integer#+)
+    Integer.class_eval { alias_method :+, :dcm_site_plus } if Integer.method_defined?(:dcm_site_plus)
+  end
   r << SI.inl(SA1, 1)
 }
 
@@ -926,7 +934,8 @@ t('site: protected, its own class, unrelated caller') { PB.go(DcmProtOwn.new, 1)
 t('site: protected, from an unrelated caller') { SI.go(DcmProtInherit.new, 1) }
 t('site: protected, from the class itself') { DcmProtOwn.new.go(DcmProtOwn.new, 1) }
 
-# TracePoint on a hit and on a miss
+# TracePoint: while :call or :return is on, the typed entry gives way to the generic body, so both calls (the profiled
+# class and another) run generically - a control of the entry guard, not of the typed call's hit and miss
 t('site: TracePoint :call and :return') {
   ev = []
   tp = TracePoint.new(:call, :return) { |x| ev << [x.event, x.method_id, x.defined_class] if [:m, :go].include?(x.method_id) }
