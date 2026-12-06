@@ -604,6 +604,77 @@ p((1..4).map { Thread.new { n = 0; 200.times { n += Class.new { def a = 1 }.new.
         }
 
         /// <summary>
+        /// The singleton class of an object is made without a singleton class of its own (RubyContext.GetOrCreateInstanceSingleton):
+        /// the dummy of the object's class stands in until something asks for it, and it is then made as it was made with the
+        /// singleton class. Methods of the class's singleton class seen from the singleton class, the singleton class of the
+        /// singleton class and of that, def, define_singleton_method and extend on a singleton class, class << self inside
+        /// class << o, clone, freeze, Marshal, instance_eval and class_eval, and threads.
+        /// </summary>
+        public void Singletons_LazyMetaclass1() {
+            TestOutput(@"
+class K; def self.kc = :kc; end
+class << K; def self.kmeta = :kmeta; end
+o = K.new
+s = o.singleton_class
+r = [s.respond_to?(:kc), s.kc, s.singleton_class?, s.superclass, s.instance_methods(false), s.singleton_methods, s.frozen?]
+r << s.respond_to?(:kmeta) << (s.kmeta rescue :nometa)
+m = s.singleton_class
+r << m.superclass << m.singleton_class? << m.ancestors.take(3).map { _1.inspect.sub(/0x\h+/, ""X"") } << m.respond_to?(:kmeta) << m.kmeta
+r << m.singleton_class.superclass << (s.singleton_class.equal?(m))
+p r
+o2 = K.new
+s2 = o2.singleton_class
+def s2.smeth = :smeth
+r = [s2.smeth, s2.singleton_methods, s2.singleton_class.instance_methods(false)]
+o3 = K.new
+s3 = o3.singleton_class
+s3.define_singleton_method(:dsm) { :dsm }
+r << s3.dsm
+o4 = K.new
+s4 = o4.singleton_class
+mod = Module.new { def mm = :mm }
+s4.extend(mod)
+r << s4.mm << s4.singleton_class.include?(mod)
+o5 = K.new
+class << o5; def x = :x; class << self; def y = :y; end; end
+r << o5.x << o5.singleton_class.y
+o6 = K.new
+def o6.z = :z
+c6 = o6.clone
+r << c6.z << c6.singleton_class.instance_methods(false)
+o6s = o6.singleton_class
+def o6s.meta = :meta
+c6b = o6.clone
+r << c6b.singleton_class.meta
+o7 = K.new; o7.singleton_class; o7.freeze
+r << o7.singleton_class.frozen? << (begin; def o7.q; end; rescue => e; e.class; end)
+o8 = K.new; o8.singleton_class
+r << Marshal.load(Marshal.dump(o8)).class
+o9 = K.new
+def o9.w = 1
+r << (Marshal.dump(o9) rescue $!.class)
+o10 = K.new; s10 = o10.singleton_class
+r << s10.instance_eval { self.equal?(s10) } << s10.instance_eval { kc }
+s10.instance_eval { def ie = :ie }
+r << s10.ie
+s10.class_eval { def ce = :ce }
+r << o10.ce
+p r
+p (1..4).map { Thread.new { 300.times.count { |i| x = K.new; sc = x.singleton_class; (i % 3 == 0 ? sc.singleton_class.superclass : sc.superclass) == K.singleton_class || sc.superclass == K } } }.map(&:value)
+p K.new.singleton_class.singleton_class.singleton_class.superclass
+p s.singleton_class.inspect.sub(/0x\h+/, 'X')
+p((Object.new.singleton_class.method(:kc) rescue $!.class))
+", @"
+[true, :kc, true, K, [], [:kc], false, false, :nometa, #<Class:K>, true, [""#<Class:#<Class:#<K:X>>>"", ""#<Class:K>"", ""#<Class:Object>""], true, :kmeta, #<Class:#<Class:K>>, true]
+[:smeth, [:smeth, :kc], [:smeth], :dsm, :mm, true, :x, :y, :z, [:z], :meta, true, FrozenError, K, TypeError, true, :kc, :ie, :ce]
+[300, 300, 300, 300]
+#<Class:#<Class:K>>
+""#<Class:#<Class:#<K:X>>>""
+NameError
+");
+        }
+
+        /// <summary>
         /// One site over many objects whose methods define_singleton_method made of blocks: their dispatchers (LibraryDispatcher)
         /// go into the site's megamorphic table (LibraryDispatcher.IsKeyedByReceiverVersion); the objects called again, some of
         /// the methods redefined, and one with an optional parameter.

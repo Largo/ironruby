@@ -2286,6 +2286,28 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     inherited, def, extend_object, extend, public/private_class_method, module_function, public_send, Method#owner,
     methods, prepend, include, language singleton_class, refine: as master (615 examples, define_method's one
     `into`/`to` error).
+  - **perf/lazymeta - the singleton class of an object is made without one of its own.** RubyContext.CreateClass makes
+    every class with its singleton class (the singleton classes of classes form a hierarchy beside theirs), and the
+    singleton class of an object was made through it, so `Object.new.singleton_class`, an `extend`, `def o.x` and
+    `define_singleton_method` made two classes each, 1,472 bytes. An object's singleton class can have no
+    subclasses, so its own singleton class is now left to the first ask: the dummy singleton of the object's class
+    stands in (superclass: the class's singleton class, as the real one's; it takes no methods), and
+    RubyModule.GetOrCreateSingletonClass makes the real one as CreateClass would have (a dummy of Class after it).
+    `IR_LAZY_SINGLETON_META=0`. 788 bytes a singleton class. Instructions (callgrind): `Object.new.singleton_class`
+    17,245 -> 14,893, `extend(M)` 25,052 -> 21,101, `def o.x` with its call 40,198 -> 36,282,
+    `define_singleton_method` with its call 30,251 -> 26,338. 200,000 of each (median of 6 alternating processes):
+    0.734 -> 0.439 s, 1.031 -> 0.854, 1.665 -> 1.455, 1.046 -> 0.721 (CRuby 0.048, 0.125, 0.224, 0.281). Test
+    `Singletons_LazyMetaclass1` (methods of the class's singleton class seen from the singleton class; the singleton
+    class of the singleton class, and of that; def, define_singleton_method, extend on a singleton class; `class <<
+    self` in `class << o`; clone with the singleton class's singleton methods; freeze; Marshal; instance_eval and
+    class_eval; threads), the same with the switch off. Checks: gate-matrices on sdef, extend, iter-singleton,
+    respond-to, clr-class, megamorphic, dup, marshal, value-object, struct, refinement, prepend, delegate,
+    forwardable, dmeth, hot-shapes, ivar, unkept, shared-rule-light, jit-objops and eval in the six modes and the
+    switch: 139 same, 8 baseline. ruby/spec singleton_class, clone, dup, singleton_methods, extend,
+    define_singleton_method, instance_eval, freeze, frozen, singleton_method, methods, instance_variable_get,
+    respond_to, Class attached_object/new/superclass, Module singleton_class/class_eval/module_eval/instance_methods/
+    define_method/extend_object/extended, Marshal dump/load, ObjectSpace.each_object, language singleton_class, def,
+    class, BasicObject instance_eval/singleton_method_added: as master (1,125 examples, the same 26 errors).
   - Rejected: **Class#new of a library class without a rule** (a library class's [RubyConstructor] factories as a
     library method of the class, through LibraryDispatcher.TryCreate, checked against the class's method version and
     the receiver, MarkException on an exception; `IR_FACTORY_CONSTRUCTION`). It computed the same and took the path
