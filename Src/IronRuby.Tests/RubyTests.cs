@@ -1679,6 +1679,7 @@ namespace IronRuby.Tests {
                 SymbolProc_Ruby2KeywordsPositional1,
                 Queue_PopRunsTrap1,
                 Process_WaitInterruptible1,
+                Set_PrettyPrint1,
                 Hash_TransformValuesMutatedKey1,
                 Hash_FetchKeptKeyError1,
                 Enumerable_TallyBasicObject1,
