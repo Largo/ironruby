@@ -459,6 +459,7 @@ namespace IronRuby.Tests {
                 LightFrame_ForLoop1,
                 LightFrame_ForLoopOutlined1,
                 JitCore_QualifiedConstant1,
+                JitCore_ClassCall1,
                 JitCore_FloatIVars1,
                 JitCore_RaiseDeopt1,
                 FloatObjectId1,

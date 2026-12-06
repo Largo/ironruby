@@ -381,4 +381,42 @@ row("12i. threads, three modules") do |r|
   r.call { 4.times.map { |t| Thread.new { (1..2000).map { |i| [QA, QB, QC][(i + t) % 3].c }.uniq.sort_by(&:to_s) } }.map(&:value) }
 end
 
+# ---------------------------------------------------------------- 13. `v.class' (JitRuntime.ClassOfValue) and `self.class::C'
+
+class KC; C = :kc; def k(v) = v.class; def sc = self.class::C; def me = self.class; end
+class KD < KC; C = :kd; end
+row("13a. v.class of every kind of value") do |r|
+  o = KC.new
+  vals = [1, 2.5, 2**70, nil, true, false, :s, "s", [1], { a: 1 }, 1..2, KC, Comparable, o, KD.new, Object.new.tap { |x| def x.y = 1 }, Struct.new(:a).new(1)]
+  r.warm { vals.map { |v| o.k(v) }.map { |c| c.name || :anon } }
+end
+row("13b. self.class::C, a subclass, then the class's own class method") do |r|
+  a, b = KC.new, KD.new
+  r.warm { [a.sc, b.sc, a.me, b.me] }
+  class KD; def class; :mine; end; end
+  r.call { tq(-> { [a.me, b.me, a.k(b)] }) }
+  r.call { tq(-> { b.sc }) }
+  class KD; remove_method :class; end
+  r.warm { [a.sc, b.sc, a.k(b)] }
+end
+row("13c. a BasicObject, Kernel#class redefined and restored") do |r|
+  o = KC.new
+  r.warm { o.k(o) }
+  r.call { tq(-> { o.k(BasicObject.new) }) }
+  module Kernel; alias_method :__kc_class, :class; def class; :kernel_class; end; end
+  r.call { o.k(o) }
+  module Kernel; alias_method :class, :__kc_class; remove_method :__kc_class; end
+  r.warm { o.k(o) }
+end
+row("13d. a singleton class and an extended object") do |r|
+  o = KC.new
+  x = KD.new; x.singleton_class.class_eval { def z = 1 }
+  y = KC.new.extend(Comparable)
+  r.warm { [o.k(x), o.k(y), o.k(x.singleton_class), o.k(KD.singleton_class)] }
+end
+row("13e. threads") do |r|
+  o = KC.new
+  r.call { 4.times.map { |t| Thread.new { (1..2000).map { |i| o.k([1, 1.0, :s, nil][(i + t) % 4]) }.uniq.map(&:name) } }.map(&:value) }
+end
+
 puts 'end'

@@ -3863,6 +3863,9 @@ namespace IronRuby.Runtime.Jit {
                 return EmitIdentityCall(node.MethodName, Coerce(t, tt, JT.Obj), null, out type);
             }
 
+            // `v.class' on any object (JitCompiler.Objects.cs).
+            if (IsClassCall(node)) { return EmitClassCall(node, out type); }
+
             // `x', `self.x', `@o.x', `o.x' in a method, x an attr_reader of the receiver (JitCompiler.Objects.cs).
             if (argc == 0 && _loop == null) {
                 var read = EmitMethodAttrRead(node, out type);
@@ -5495,6 +5498,8 @@ namespace IronRuby.Runtime.Jit {
                 // `x.is_a?(C)' and the like (JitCompiler.EmitTypeTest): x is any object, C a constant
                 return (node.Target == null || Walk(node.Target)) && (WalkConstant((ConstantVariable)args.Expressions[0]) || No(node));
             }
+
+            if (JitCompiler.IsClassCall(node)) { return Walk(node.Target); }
 
             // `v.nil?', `v == w', `v != w', `v.equal?(w)' on any object (JitCompiler.EmitIdentityCall); `=='
             // and `!=' between numbers stay EmitBinary's, and `s == "lit"' is EmitStringLiteralComparison's,

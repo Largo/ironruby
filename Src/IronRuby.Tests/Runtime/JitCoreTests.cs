@@ -747,6 +747,37 @@ p tq(-> { QC.c })
         }
 
         /// <summary>
+        /// `v.class' and `self.class::C' in the typed body (JitRuntime.ClassOfValue): Kernel#class's answer for every kind of
+        /// value, a singleton class left out; a BasicObject and a class with a `class' of its own go back to the generic body.
+        /// </summary>
+        public void JitCore_ClassCall1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def tq(x) = (x.call rescue [$!.class, $!.message])
+class KC; C = :kc; def k(v) = v.class; def sc = self.class::C; end
+class KD < KC; C = :kd; end
+o, d = KC.new, KD.new
+r = nil
+400.times { |i| r = [o.k(i), o.k(1.5), o.k(nil), o.k(:s), o.k(d), o.sc, d.sc] }
+p r
+s = Object.new
+def s.z = 1
+p o.k(s), o.k(KC), tq(-> { o.k(BasicObject.new) })
+class KD; def class; :mine; end; end
+p o.k(d), tq(-> { d.sc })
+", @"
+[Integer, Float, NilClass, Symbol, KD, :kc, :kd]
+Object
+Class
+[NoMethodError, ""undefined method 'class' for an instance of BasicObject""]
+:mine
+[TypeError, "":mine is not a class/module""]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected 2)", specializedHere));
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>

@@ -154,12 +154,37 @@ namespace IronRuby.Runtime.Jit {
         internal static readonly bool QualifiedConstantsEnabled = Environment.GetEnvironmentVariable("IR_JIT_QUALIFIED_CONSTANT") != "0";
 
         /// <summary>
-        /// `self::C', `x::C', `@m::C': a constant qualified by a value the typed body reads without a call. (`self.class::C' is
-        /// not: the typed body takes no call of `class', and the method would pass the screen only to be declined.)
+        /// `self::C', `x::C', `@m::C', `self.class::C': a constant qualified by a value the typed body reads without a call other
+        /// than Kernel#class (EmitClassCall).
         /// </summary>
         internal static bool IsExpressionQualified(ConstantVariable/*!*/ node) {
             var q = node.Qualifier;
+            var call = q as MethodCall;
+            if (call != null && IsClassCall(call)) { q = call.Target; }
             return QualifiedConstantsEnabled && (q is SelfReference || q is LocalVariable || q is InstanceVariable);
+        }
+
+        /// <summary>IR_JIT_CLASS_CALL=0: `v.class' keeps a method out of the typed body, as before.</summary>
+        internal static readonly bool ClassCallsEnabled = Environment.GetEnvironmentVariable("IR_JIT_CLASS_CALL") != "0";
+
+        /// <summary>`v.class' with no arguments and no block, v any value.</summary>
+        internal static bool IsClassCall(MethodCall/*!*/ node) {
+            return ClassCallsEnabled && node.Target != null && node.MethodName == "class" && node.Block == null &&
+                (node.Arguments == null || node.Arguments.Expressions.Length == 0);
+        }
+
+        /// <summary>
+        /// `v.class': Kernel#class's answer once the site finds v's class to resolve the name to it (JitRuntime.ClassOfValue,
+        /// the identity calls' site), a deopt otherwise. A refinement active at the call would be what it reaches, so none may be.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitClassCall(MethodCall/*!*/ node, out JT type) {
+            if (!_refinements.IsEmpty) { throw Bail("class with refinements active"); }
+            JT tt;
+            var target = Emit(node.Target, out tt);
+            var site = new JitRuntime.IdentityCallSite("class", LibraryMethods("class", _context.ObjectClass), null);
+            _canDeopt = true;
+            type = JT.Obj;
+            return Ast.Call(JitRuntime.M("ClassOfValue"), Ast.Constant(_context), Coerce(target, tt, JT.Obj), Ast.Constant(site));
         }
 
         /// <summary>
