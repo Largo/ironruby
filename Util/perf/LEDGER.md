@@ -2205,6 +2205,18 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/qualconstrecent (2026-12-06, timed, not gated) - the generic read of `expr::C` from the site's last four
+  modules** (RubyOps.GetExpressionQualifiedConstant, ExpressionQualifiedConstantSiteCache.Recent; switch
+  `IR_QUALIFIED_CONSTANT_RECENT`). Follows perf/jitqualconst, whose Recent the typed body used.
+  - **What.** When Condition is another module's, the read looks in Recent (entries never changed, each with the
+    constant version it was read at and its runtime) before taking the class hierarchy lock; any constant set or removed
+    moves the version on, so a current entry is what a locked lookup would find now.
+  - **Clock** (R2R, -X:NoJIT, alternating runs, load average 1.8-3.4): two classes in turn 400-420 -> 75-89 ns, a block's
+    `k::C` over four modules 315 -> 63-66, one module 62 -> 62; CRuby 57, 39, 38. Census: not applicable.
+  - **Checks.** `Util/jit-const-matrix.rb` +4 rows (14a-d: several modules, constants set/removed/autoloaded between
+    reads, a second thread defining the constant): CRuby's output on, off, -X:NoJIT -X:NoOSR, -X:NoJITCalls,
+    IR_LIGHT_FRAMES=0, IR_JIT_QUALIFIED_CONSTANT=0. IronRuby.Tests ConstantCaching_QualifiedRecent1; 88 related pass.
+
 - **perf/jitclasscall (2026-12-06, census counted and timed, not gated) - `v.class` and `self.class::C` in the method
   JIT's typed body** (MethodCall class, the screen's first refusal in 82 methods; switch `IR_JIT_CLASS_CALL`).
   - **What.** `v.class` as the identity calls are taken (JitRuntime.IdentityCallSite: the receiver's class resolves
