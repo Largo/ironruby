@@ -12874,3 +12874,27 @@ What to take from it:
   JIT then takes the method, and tests for a Symbol first), and it stands aside once the runtime has a
   refinement, which the matrix made before most of its rows. A matrix for a fast path that only cold
   code takes has to call each case cold, on a fresh method, before anything that disables the path.
+
+### Caught by the gate (round thirty-seven, round 17)
+
+- **Nothing in the eleven merged branches.** Master 98266398 plus perf-struct, perf-extiter,
+  perf-crubydiff, perf-jitbody, perf-startup, perf-dmethjit, perf-nbody, perf-strsearch2,
+  perf-singleton and cruby-test: IronRuby.Tests 1,627 on Release and on Debug with
+  `Util/parallel-tests.sh` and in one process; every matrix as built, with -X:NoJIT -X:NoOSR,
+  -X:NoJITCalls, IR_LIGHT_FRAMES=0, IR_PARKED_SCOPES=0 and on the ReadyToRun host; 26 matrices with
+  each of the round's sixteen switches off; AWFY with no FAIL and a geomean of 0.987 of master's
+  (Havlak 0.90, NBody 0.92; Richards and Sieve 1.03, within the run's spread); ruby/spec language
+  the same as master's.
+- **Two matrices that cannot say `same' between any two runs.** glob-matrix's
+  `glob("*/../*", DOTMATCH)` row lists the siblings of the run's own directory, which are the other
+  runs' directories; string-race-matrix's rows are races that master loses as well (gap 39). Eight
+  runs of each tree, taken in turn, had 671 rows not `ok' on master and 648 on the candidate, and no
+  row that only the candidate lost three times or more. Both are reported DIFF by
+  `gate-matrices.rb` on an unchanged tree: the first row wants masking, the second a comparison of
+  counts over several runs.
+- **The gate's own script.** `Util/parallel-tests.sh` took the driver's "Current culture:" line for
+  a test wherever LANG is unset and ended every run INCOMPLETE; and a whole run in one process
+  failed three backtrace tests that no chunk of twenty tests fails, because only there do the
+  library methods reach optimized code, which tail-called out of send, public_send, Integer and
+  Enumerator#next and lost their frames (f24ae6bb). A run in one process on the Release build is
+  now part of the round's gate beside the chunks.
