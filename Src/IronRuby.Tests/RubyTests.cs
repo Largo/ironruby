@@ -332,6 +332,7 @@ namespace IronRuby.Tests {
                 Scenario_ParallelAssignment8,
                 Scenario_ParallelAssignment9,
                 Scenario_ParallelAssignment10,
+                Scenario_ParallelAssignment11,
 
                 BlockEmpty,
                 RubyBlocks0,
@@ -454,6 +455,9 @@ namespace IronRuby.Tests {
                 JitCore_ReturnValues1,
                 JitCore_DiscardedRest1,
                 JitCore_OpenRangeSlice1,
+                JitCore_SplatDestructure1,
+                JitCore_NamedRest1,
+                LightFrame_InterpolatedSymbol1,
                 JitCore_FloatIVars1,
                 JitCore_IntArms1,
                 JitCore_DiscardedArms1,
