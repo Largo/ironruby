@@ -2200,6 +2200,23 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/nbody round 17, fourth (2026-12-06) - a conditional whose value nothing reads makes no box** (gap 2). The
+  bisection of the third entry: `s += 0.5 if c` in a typed body made a Float box on every pass - the `if` merges its
+  Float arm with nil to Obj and Coerce boxes the arm, though the statement's value is never read. Now JitCompiler
+  marks the statements whose value nothing reads (each of a list but the last, the last of a `while` body, the last
+  of an arm of a conditional that is itself such) and an `if`, `unless`, `case` or `c ? a : b` among them whose arms
+  have no one type joins them as a void conditional (JoinDiscarded): the arms run for their effects, nothing is
+  converted. Where the value is read - a method's or block's last statement, an assignment, an argument, a `break`
+  value - nothing changes. IR_JIT_DISCARDED_ARMS=0 restores the join. `Util/bench/float-box-shapes.rb` cond_add
+  (`s += 0.5 if (i & 3) != 0` in a while loop) 18 -> 0 bytes per pass, 5.3 -> 2.0 ns (0.38; CRuby 19.3); a
+  `case` with Float arms 12 -> 0 bytes. AWFY: no benchmark has the shape where it allocated (bytes within noise),
+  time two runs at load: geomean 0.919 and 0.981 (noise, no loss). JitCore_DiscardedArms1 (CRuby 4.0.10's
+  output; the test fails when the last statement of a list is marked too, checked by that mutation). Gate:
+  the 32 JIT, loop, OSR and block-loop matrices in six modes (as built, -X:NoJIT -X:NoOSR, and each of this round's
+  four switches off), against master: 192 same; after the `case` arms, jit-caseeq, jit and jit-symeq again: same.
+  Touches JitCompiler.cs (EmitStatements, EmitIf, EmitUnless, EmitIfLike, a line in EmitWhile) and EmitCase in
+  JitCompiler.Objects.cs; PRs 316 and 317 change none of those lines (316 adds two lines elsewhere in EmitWhile).
+
 - **perf/nbody round 17, third (2026-12-05) - a typed body's Integer becomes the cached box where two types meet**
   (gap 2, "the same boxes elsewhere"). Mandelbrot allocated 3.2 MB per iteration, all Int32 (the allocation-tick
   probe), though every Integer it computes is under 1000. Bisected in a scratch copy: `s += 1 if c` in an outlined

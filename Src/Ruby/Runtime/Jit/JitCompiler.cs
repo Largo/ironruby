@@ -1415,6 +1415,7 @@ namespace IronRuby.Runtime.Jit {
             }
             var parts = new List<MSA.Expression>(count);
             type = JT.None;
+            for (int i = start; i < statements.Count - 1; i++) { Discard(statements[i]); }
             for (int i = start; i < statements.Count; i++) {
                 parts.Add(EmitTopStatement(statements, i, out type));
             }
@@ -1443,6 +1444,7 @@ namespace IronRuby.Runtime.Jit {
             var parts = new List<MSA.Expression>();
             foreach (var s in statements.AllButLast) {
                 JT ignored;
+                Discard(s);
                 parts.Add(Emit(s, out ignored));
             }
             parts.Add(Emit(statements.Last, out type));
@@ -1508,7 +1510,7 @@ namespace IronRuby.Runtime.Jit {
             if (call != null) { return EmitCall(call, out type); }
 
             var cond = node as ConditionalExpression;
-            if (cond != null) { return EmitIfLike(cond.Condition, cond.TrueExpression, cond.FalseExpression, out type); }
+            if (cond != null) { return EmitIfLike(cond.Condition, cond.TrueExpression, cond.FalseExpression, IsDiscarded(cond), out type); }
 
             var ifExpr = node as IfExpression;
             if (ifExpr != null) { return EmitIf(ifExpr, out type); }
@@ -2125,6 +2127,39 @@ namespace IronRuby.Runtime.Jit {
         internal static readonly bool CachedIntBoxes = Environment.GetEnvironmentVariable("IR_JIT_CACHED_INTS") != "0";
 
         /// <summary>
+        /// IR_JIT_DISCARDED_ARMS=0: an `if', `unless', `case' or `c ? a : b' whose value nothing reads still makes it, its arms
+        /// joined to one type - an Integer or Float arm beside nil boxed on every pass - as it did.
+        /// </summary>
+        internal static readonly bool DiscardedArms = Environment.GetEnvironmentVariable("IR_JIT_DISCARDED_ARMS") != "0";
+
+        // The statements whose value nothing reads: each statement of a list but the last, the last of a `while' body,
+        // and the last of an arm of one that is itself discarded (Discard, IsDiscarded). Marked by the statements'
+        // emitter before it emits them; the same in every round, since it depends on the tree alone.
+        private HashSet<RExpr> _discarded;
+
+        private void Discard(RExpr node) {
+            if (!DiscardedArms || node == null) { return; }
+            if (_discarded == null) { _discarded = new HashSet<RExpr>(); }
+            _discarded.Add(node);
+        }
+
+        private void DiscardLast(Statements statements) {
+            if (statements != null && statements.Count > 0) { Discard(statements.Last); }
+        }
+
+        private bool IsDiscarded(RExpr/*!*/ node) {
+            return _discarded != null && _discarded.Contains(node);
+        }
+
+        /// <summary>
+        /// The arms of a conditional whose value nothing reads (IsDiscarded) when they do not have one type: made for their
+        /// effects only, none of them converted to an object - `s += 0.5 if c' boxed the Float on every pass. The value is nil.
+        /// </summary>
+        private static MSA.Expression/*!*/ JoinDiscarded(MSA.Expression/*!*/ test, MSA.Expression/*!*/ a, MSA.Expression/*!*/ b) {
+            return Ast.Condition(test, a, b, typeof(void));
+        }
+
+        /// <summary>
         /// `@x = v' / `@x op= v' in an outlined loop: the store `o.x = v' makes there (EmitAttributeWrite), into self's
         /// variable (JitRuntime.WriteSelfIVar). It logs the value it replaces, so that a deopt later in the iteration
         /// takes it back and the iteration restarts in the generic code as if it had not been made (the loop's
@@ -2325,6 +2360,11 @@ namespace IronRuby.Runtime.Jit {
             var clauses = node.ElseIfClauses;
             int n = (clauses != null) ? clauses.Count : 0;
             bool hasElse = n > 0 && clauses[n - 1].Condition == null;
+            bool discarded = IsDiscarded(node);
+            if (discarded) {
+                DiscardLast(node.Body);
+                for (int i = 0; i < n; i++) { DiscardLast(clauses[i].Statements); }
+            }
             int tests = 1 + (hasElse ? n - 1 : n);
             var conds = new MSA.Expression[tests];
             var arms = new MSA.Expression[tests];
@@ -2350,6 +2390,15 @@ namespace IronRuby.Runtime.Jit {
                 elseExpr = EmitRegion(clauses[n - 1].Statements, out elseType);
             }
             _pure &= pureAfterArms;
+            if (discarded) {
+                JT merged = elseType;
+                for (int i = tests - 1; i >= 0; i--) { merged = Merge(armTypes[i], merged); }
+                if (merged == JT.Obj) {
+                    for (int i = tests - 1; i >= 0; i--) { elseExpr = JoinDiscarded(conds[i], arms[i], elseExpr); }
+                    type = JT.Obj;
+                    return Ast.Block(typeof(object), elseExpr, Ast.Constant(null, typeof(object)));
+                }
+            }
             for (int i = tests - 1; i >= 0; i--) {
                 elseExpr = Join(conds[i], arms[i], armTypes[i], elseExpr, elseType, out elseType);
             }
@@ -2362,6 +2411,11 @@ namespace IronRuby.Runtime.Jit {
             if (TryEmitConstantGuarded(node, out guarded, out type)) { return guarded; }
             var test = Ast.Not(EmitCondition(node.Condition));
             bool pureAfterTest = _pure;
+            bool discarded = IsDiscarded(node);
+            if (discarded) {
+                DiscardLast(node.Statements);
+                if (node.ElseClause != null) { DiscardLast(node.ElseClause.Statements); }
+            }
             JT thenType;
             var thenExpr = EmitRegion(node.Statements, out thenType);
             bool pureAfterThen = _pure;
@@ -2379,7 +2433,7 @@ namespace IronRuby.Runtime.Jit {
                 }
             }
             _pure &= pureAfterThen;
-            return Join(test, thenExpr, thenType, elseExpr, elseType, out type);
+            return JoinOrDiscard(discarded, test, thenExpr, thenType, elseExpr, elseType, out type);
         }
 
         /// <summary>
@@ -2468,6 +2522,7 @@ namespace IronRuby.Runtime.Jit {
             JT ignored;
             int yieldIndex = (node == _loop && _yieldBlock != null) ? node.GetYieldIndex() : -1;
             int rubyCalls = _rubyCalls;
+            if (yieldIndex < 0) { DiscardLast(node.Statements); }
             var body = (yieldIndex >= 0) ? EmitYieldLoopBody(node.Statements, yieldIndex) : EmitRegion(node.Statements, out ignored);
             if (loopPoint) {
                 // a deopt in the condition or at the safe point resumes at the loop's own statement, which enters it again; the
@@ -2823,7 +2878,11 @@ namespace IronRuby.Runtime.Jit {
             return Ast.Return(_returnLabel, Coerce(value, vt, _selfReturn), typeof(object));
         }
 
-        private MSA.Expression/*!*/ EmitIfLike(RExpr/*!*/ c, RExpr/*!*/ t, RExpr/*!*/ f, out JT type) {
+        private MSA.Expression/*!*/ EmitIfLike(RExpr/*!*/ c, RExpr/*!*/ t, RExpr/*!*/ f, bool discarded, out JT type) {
+            if (discarded) {
+                Discard(t);
+                Discard(f);
+            }
             var test = EmitCondition(c);
             bool pureAfterTest = _pure;
             JT tt, ft;
@@ -2838,7 +2897,17 @@ namespace IronRuby.Runtime.Jit {
             _pure = pureAfterTest;
             var fe = EmitRegion(f, out ft);
             _pure &= pureAfterThen;    // as EmitIf
-            return Join(test, te, tt, fe, ft, out type);
+            return JoinOrDiscard(discarded, test, te, tt, fe, ft, out type);
+        }
+
+        // Join, or for a conditional whose value nothing reads and whose arms have two types, JoinDiscarded.
+        private MSA.Expression/*!*/ JoinOrDiscard(bool discarded, MSA.Expression/*!*/ test, MSA.Expression/*!*/ a, JT at,
+            MSA.Expression/*!*/ b, JT bt, out JT type) {
+            if (discarded && Merge(at, bt) == JT.Obj) {
+                type = JT.Obj;
+                return Ast.Block(typeof(object), JoinDiscarded(test, a, b), Ast.Constant(null, typeof(object)));
+            }
+            return Join(test, a, at, b, bt, out type);
         }
 
         private MSA.Expression/*!*/ Join(MSA.Expression/*!*/ test, MSA.Expression/*!*/ a, JT at, MSA.Expression/*!*/ b, JT bt, out JT type) {

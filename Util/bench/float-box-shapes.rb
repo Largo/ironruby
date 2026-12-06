@@ -1,9 +1,10 @@
 # Where Float boxes are made outside instance variables (Util/perf/LEDGER.md, gap 2): Float literals passed as
-# arguments, Float results of calls, Float elements read from and written to Arrays, Math.sqrt in a typed body, and
-# Mandelbrot- and vector-shaped methods. Format of Util/perf/ab.rb: `<shape> <ns> ns <checksum>` per shape; shape
-# names as arguments, N from the environment. The checksum is the Float itself (`Float#to_s` is the shortest string
-# that reads back as the same double), so a row that is not the same bit for bit on every interpreter says VALUE
-# DIFFERS. With BYTES=1 (IronRuby only) each line gives bytes allocated per operation instead of ns.
+# arguments, Float results of calls, Float elements read from and written to Arrays, Math.sqrt in a typed body,
+# Mandelbrot- and vector-shaped methods, and a Float `if' whose value is not read. Format of Util/perf/ab.rb:
+# `<shape> <ns> ns <checksum>` per shape; shape names as arguments, N from the environment. The checksum is the
+# Float itself (`Float#to_s` is the shortest string that reads back as the same double), so a row that is not the
+# same bit for bit on every interpreter says VALUE DIFFERS. With BYTES=1 (IronRuby only) each line gives bytes
+# allocated per operation instead of ns.
 #
 #   ruby Util/perf/ab.rb -r 5 Util/bench/float-box-shapes.rb cruby=ruby \
 #        "base=env IR_CONFIG=Release ../base/ir.sh" "new=env IR_CONFIG=Release ./ir.sh"
@@ -108,6 +109,14 @@ module Shapes
     s.to_f
   end
 
+  # A Float added under a modifier `if': the statement's value (the Float, or nil) is not read.
+  def cond_add(n)
+    s = 0.0
+    i = 0
+    while i < n; s += 0.5 if (i & 3) != 0; i += 1; end
+    s
+  end
+
   # Floats through a block: each element of an Array of Floats times a literal, summed.
   def each_sum(n)
     a = [0.5, 0.25, 1.5, 2.25, 3.125, 0.0625, 7.5, 1.75]
@@ -117,7 +126,7 @@ module Shapes
   end
 end
 
-SHAPES = %w[lit_arg call_res sqrt norm arr_read arr_write mandel each_sum]
+SHAPES = %w[lit_arg call_res sqrt norm arr_read arr_write mandel cond_add each_sum]
 
 def run_shape(name)
   best = nil

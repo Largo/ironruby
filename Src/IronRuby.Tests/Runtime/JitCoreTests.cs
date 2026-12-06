@@ -378,6 +378,111 @@ nil
             Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected at least 2)", specializedHere));
         }
 
+        // An `if', `unless', `case' or `c ? a : b' whose value nothing reads - a statement before the last, the last of a `while'
+        // body or of an arm of one such - makes its arms for their effects only (IR_JIT_DISCARDED_ARMS): `s += 0.5 if c'
+        // boxed the Float on every pass. Where the value is read - a method's last statement, an assignment, an argument,
+        // a `break' value - it is the one CRuby gives.
+        public void JitCore_DiscardedArms1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def da_last(i) = (i > 3 ? i * 1.5 : nil)
+def da_last2(i)
+  if i > 3 then i * 1.5 elsif i > 1 then i else nil end
+end
+def da_mid(i)
+  s = 0.0
+  s += 0.5 if i > 2
+  t = 0
+  t += 1 unless i > 5
+  if i > 4 then s += 1.0 elsif i > 3 then t += 2 else nil end
+  i > 1 ? s += 2.5 : t -= 1
+  unless i > 6 then t += 10 else s -= 0.25 end
+  x = (s += 1.0 if i > 0)
+  y = if i > 7 then i * 2.0 end
+  [s, t, x, y]
+end
+def da_nested(i)
+  r = 0.0
+  if i > 2
+    r += 1.5 if i > 4
+    if i > 6 then r += 0.125 end
+  end
+  r
+end
+def da_loop(n)
+  s = 0.0
+  c = 0
+  i = 0
+  while i < n
+    s += 0.5 if (i & 3) == 0
+    c += 1 unless (i & 1) == 0
+    i += 1
+    s -= 0.25 if i > n - 3
+  end
+  [s, c, i]
+end
+def da_break(n)
+  i = 0
+  r = while i < n
+    i += 1
+    break i * 0.5 if i > 7
+  end
+  [i, r]
+end
+def da_tail(i)
+  j = i + 1
+  if j > 3 then j * 0.5 else nil end
+end
+def da_tail2(i)
+  j = i * 2
+  j > 4 ? j * 0.25 : :small
+end
+def da_case(i)
+  s = 0.0
+  t = 0
+  case i % 4
+  when 0 then s += 0.5
+  when 1 then t += 1
+  when 2 then nil
+  end
+  case i when 5, 6 then s += 2.0 else t -= 1 end
+  r = case i when 3 then 1.5 when 4 then 7 end
+  [s, t, r]
+end
+def da_case_tail(i)
+  j = i
+  case j when 1 then 0.25 when 2 then :two end
+end
+def da_value_arg(i) = [(1.5 if i > 2), (2 unless i > 2), (i > 3 ? 0.25 : :sym)]
+r = []
+300.times { |i| r << da_last(i % 9) << da_last2(i % 9) << da_mid(i % 10) << da_nested(i % 8) << da_value_arg(i % 5) << da_tail(i % 6) << da_tail2(i % 4) << da_case(i % 8) << da_case_tail(i % 3) }
+p r.last(16)
+p (0..8).map { |i| da_case(i) }, (0..3).map { |i| da_case_tail(i) }
+p (0..6).map { |i| [da_tail(i), da_tail2(i)] }, [1, 5].map { |v| w = v; w > 2 ? 1.5 : nil }
+p (0..10).map { |i| da_mid(i) }
+p (0..8).map { |i| da_nested(i) }
+p da_loop(50000), da_loop(3), da_break(20), da_break(4)
+q = []
+200.times { |i| x = 0.0; x += 0.5 if i.even?; q << x if i > 196 }
+p q
+", @"
+[[4.75, 0, 4.75, 16.0], 0.0, [1.5, nil, :sym], 2.5, :small, [0.0, -1, nil], 0.25, nil, 2, [4.75, 0, 4.75, 18.0], 0.0, [1.5, nil, 0.25], 3.0, 1.5, [0.0, -1, 1.5], :two]
+[[0.5, -1, nil], [0.0, 0, nil], [0.0, -1, nil], [0.0, -1, 1.5], [0.5, -1, 7], [2.0, 1, nil], [2.0, 0, nil], [0.0, -1, nil], [0.5, -1, nil]]
+[nil, 0.25, :two, nil]
+[[nil, :small], [nil, :small], [nil, :small], [2.0, 1.5], [2.5, 2.0], [3.0, 2.5], [3.5, 3.0]]
+[nil, 1.5]
+[[0.0, 10, nil, nil], [1.0, 10, 1.0, nil], [3.5, 11, 3.5, nil], [4.0, 11, 4.0, nil], [4.0, 13, 4.0, nil], [5.0, 11, 5.0, nil], [5.0, 10, 5.0, nil], [4.75, 0, 4.75, nil], [4.75, 0, 4.75, 16.0], [4.75, 0, 4.75, 18.0], [4.75, 0, 4.75, 20.0]]
+[0.0, 0.0, 0.0, 0.0, 0.0, 1.5, 1.5, 1.625, 1.625]
+[6249.25, 25000, 50000]
+[-0.25, 1, 3]
+[8, 4.0]
+[4, nil]
+[0.0, 0.5, 0.0]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 8, System.String.Format("methods specialized: {0} (expected at least 8)", specializedHere));
+        }
+
         public void JitCore_FloatIVars1() {
             int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
             TestOutput(@"
