@@ -69,12 +69,14 @@ internal sealed class Host : RubyConsoleHost {
             return null;
         }
 
-        if (rubyOptions.ChangeDirectory != null) {
+        // MRI enters each -C's directory as it reads the option, and names the one it cannot enter as written:
+        // `-C base -C x' says "Can't chdir to x"
+        foreach (string directory in rubyOptions.ChangeDirectorySteps) {
             try {
-                Environment.CurrentDirectory = rubyOptions.ChangeDirectory;
+                Environment.CurrentDirectory = directory;
             } catch (Exception e) when (e is System.IO.IOException || e is UnauthorizedAccessException || e is ArgumentException) {
                 // MRI's process_options: a fatal error before anything runs, exit status 1
-                Console.Error.WriteLine("ruby: Can't chdir to {0} (fatal)", rubyOptions.ChangeDirectory);
+                Console.Error.WriteLine("ruby: Can't chdir to {0} (fatal)", directory);
                 return null;
             }
         }

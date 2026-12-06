@@ -178,6 +178,13 @@ namespace IronRuby.Runtime.Calls {
         }
 
         /// <summary>
+        /// The block hands its arguments to a method as they came, as MRI's symbol proc does (a C function): keywords as
+        /// keywords, a positional Hash as a positional argument, whether or not it is a ruby2_keywords hash. See
+        /// <see cref="RubyOps.NormalizePassedOnRestArgument"/>.
+        /// </summary>
+        internal bool PassesArgumentsOn { get; set; }
+
+        /// <summary>
         /// The local variables of enclosing scopes the block body (nested blocks included) reads or
         /// assigns, in order of first use; null if there are none. Ractor.new refuses a block that
         /// has any, and Ractor.make_shareable checks their values.
@@ -245,7 +252,7 @@ namespace IronRuby.Runtime.Calls {
             if (signature != null && !signature.AcceptsRuby2Keywords) {
                 return array;
             }
-            return RubyOps.NormalizeRestArgument(array, _ruby2Keywords);
+            return PassesArgumentsOn ? RubyOps.NormalizePassedOnRestArgument(array) : RubyOps.NormalizeRestArgument(array, _ruby2Keywords);
         }
 
         private readonly BlockSignatureAttributes _attributesAndArity;
@@ -389,6 +396,20 @@ namespace IronRuby.Runtime.Calls {
         internal static bool UnmarksKeywordArguments(int parameterCount, int postCount, BlockSignatureAttributes attributesAndArity) {
             return postCount == 0 && parameterCount <= MaxBlockArity &&
                 (attributesAndArity & (BlockSignatureAttributes.HasUnsplatParameter | BlockSignatureAttributes.HasProcParameter)) == 0;
+        }
+
+        /// <summary>
+        /// The dispatcher of a block whose keywords were lowered onto a trailing parameter after its <paramref name="positional"/>
+        /// plain ones (Parameters.BlockKeywords).
+        /// </summary>
+        internal static BlockDispatcher/*!*/ CreateKeywords(int positional, BlockSignatureAttributes attributesAndArity, string sourcePath, int sourceLine) {
+            switch (positional) {
+                case 0: return new BlockDispatcherKeywords0(attributesAndArity, sourcePath, sourceLine);
+                case 1: return new BlockDispatcherKeywords1(attributesAndArity, sourcePath, sourceLine);
+                case 2: return new BlockDispatcherKeywords2(attributesAndArity, sourcePath, sourceLine);
+                case 3: return new BlockDispatcherKeywords3(attributesAndArity, sourcePath, sourceLine);
+                default: throw new ArgumentOutOfRangeException("positional");
+            }
         }
 
         internal static BlockDispatcher/*!*/ Create(int parameterCount, int postCount, BlockSignatureAttributes attributesAndArity, string sourcePath, int sourceLine) {

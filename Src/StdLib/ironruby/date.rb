@@ -340,9 +340,9 @@ class Date
       new_by_frags(_jisx0301(str), sg)
     end
 
-    private :__fdoy, :weeknum_to_jd, :jd_to_weeknum, :_valid_weeknum?,
-            :rewrite_frags, :complete_frags, :valid_date_frags?,
-            :valid_time_frags?, :new_by_frags
+    private(*%i[__fdoy weeknum_to_jd jd_to_weeknum _valid_weeknum?
+            rewrite_frags complete_frags valid_date_frags?
+            valid_time_frags? new_by_frags])
 
   end
 

@@ -96,8 +96,8 @@ namespace IronRuby.Runtime.Calls {
         /// The same body written as if it had been defined in another lexical place, which is what
         /// Refinement#import_methods needs - see RubyModule.ImportMethod.
         /// </summary>
-        internal RubyMethodInfo/*!*/ CopyWithScope(RubyScope/*!*/ scope, RubyModule/*!*/ module) {
-            return new RubyMethodInfo(_body, scope, module, Flags);
+        internal RubyMethodInfo/*!*/ CopyWithScope(RubyScope/*!*/ scope, RubyModule/*!*/ module, RubyMemberFlags flags) {
+            return new RubyMethodInfo(_body, scope, module, flags);
         }
 
         public override bool IsEquivalentTo(RubyMemberInfo/*!*/ other) {

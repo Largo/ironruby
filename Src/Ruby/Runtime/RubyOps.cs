@@ -1904,7 +1904,7 @@ namespace IronRuby.Runtime {
             owner.WarnIfUndefiningCoreMethod(name);
             bool inMirror = mirror != null && mirror.ResolveMethod(name, VisibilityContext.AllVisible).Found;
             if (!inMirror && !owner.ResolveMethod(name, VisibilityContext.AllVisible).Found) {
-                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(mirror ?? owner, name));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefMethodError(mirror ?? owner, name));
             }
             if (inMirror) {
                 mirror.UndefineMethod(name);
@@ -3099,6 +3099,30 @@ namespace IronRuby.Runtime {
                 return args;
             }
             return NormalizeRestKeywords(args, last, hash, ruby2Keywords);
+        }
+
+        /// <summary>
+        /// The rest list of a block that passes its arguments on to a method (BlockDispatcher.PassesArgumentsOn): its keywords
+        /// are marked, as a ruby2_keywords block's are, for the splat that passes them on to make them keywords again. That
+        /// splat would make a ruby2_keywords hash that came as a positional argument keywords too, where MRI's symbol proc
+        /// passes it on positional; so such a hash is replaced with a copy that is not one. (MRI passes the hash itself.)
+        /// </summary>
+        public static RubyArray/*!*/ NormalizePassedOnRestArgument(RubyArray/*!*/ args) {
+            int last = args.Count - 1;
+            if (last < 0) {
+                return args;
+            }
+            var hash = args[last] as Hash;
+            if (hash == null) {
+                return args;
+            }
+            if (hash.IsKeywordArguments) {
+                return NormalizeRestKeywords(args, last, hash, true);
+            }
+            if (hash.IsRuby2KeywordsHash) {
+                args[last] = new Hash(hash);
+            }
+            return args;
         }
 
         // Out of line, so that the test above - all that a call without keywords runs - stays as small as it was.
@@ -5061,9 +5085,36 @@ namespace IronRuby.Runtime {
             }
             var context = methodScope.RubyContext;
             if (!context.IsKindOf(currentSelf, declaringModule)) {
+                // a module's method is expected in the class the module was mixed into (MRI: RCLASS_INCLUDER of its iclass)
+                RubyModule expected = declaringModule.IsClass ? declaringModule : FindIncluder(context, methodSelf, declaringModule);
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("self has wrong type to call super in this context: {0} (expected {1})",
-                    context.GetClassDisplayName(currentSelf), context.GetModuleMessageName(declaringModule))));
+                    context.GetClassDisplayName(currentSelf), context.GetModuleMessageName(expected))));
             }
+        }
+
+        /// <summary>
+        /// The class of <paramref name="self"/>'s ancestry that <paramref name="module"/> was mixed into: the nearest class before
+        /// it, or for a prepended module the class after it; the module itself if neither is found.
+        /// </summary>
+        private static RubyModule/*!*/ FindIncluder(RubyContext/*!*/ context, object self, RubyModule/*!*/ module) {
+            RubyModule before = null, after = null;
+            bool found = false;
+            using (context.ClassHierarchyLocker()) {
+                context.GetImmediateClassOf(self).ForEachAncestor(true, ancestor => {
+                    if (ReferenceEquals(ancestor, module)) {
+                        found = true;
+                    } else if (ancestor.IsClass) {
+                        if (!found) {
+                            before = ancestor;
+                        } else {
+                            after = ancestor;
+                            return true;
+                        }
+                    }
+                    return false;
+                });
+            }
+            return found ? (before ?? after ?? module) : module;
         }
 
         // super call condition

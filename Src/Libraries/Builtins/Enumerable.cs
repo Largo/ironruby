@@ -609,27 +609,53 @@ namespace IronRuby.Builtins {
 
         // a method per name to have a frame of its own (see IListOps.Map)
         [RubyMethod("select")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Select(CallSiteStorage<EachSite>/*!*/ each, BlockParam predicate, object self) {
-            return (predicate != null) ? FilterImpl(each, predicate, self, true) : new Enumerator(self, "select");
+            if (predicate == null) {
+                return new Enumerator(self, "select");
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = FilterImpl(each, predicate, self, true);
+            GC.KeepAlive(predicate);
+            return result;
         }
 
         [RubyMethod("filter")]
         [MethodImpl(MethodImplOptions.NoInlining)]
         [SameRubyMethod("Select")]
         public static object Filter(CallSiteStorage<EachSite>/*!*/ each, BlockParam predicate, object self) {
-            return (predicate != null) ? FilterImpl(each, predicate, self, true) : new Enumerator(self, "filter");
+            if (predicate == null) {
+                return new Enumerator(self, "filter");
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = FilterImpl(each, predicate, self, true);
+            GC.KeepAlive(predicate);
+            return result;
         }
 
         [RubyMethod("find_all")]
         [MethodImpl(MethodImplOptions.NoInlining)]
         [SameRubyMethod("Select")]
         public static object FindAll(CallSiteStorage<EachSite>/*!*/ each, BlockParam predicate, object self) {
-            return (predicate != null) ? FilterImpl(each, predicate, self, true) : new Enumerator(self, "find_all");
+            if (predicate == null) {
+                return new Enumerator(self, "find_all");
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = FilterImpl(each, predicate, self, true);
+            GC.KeepAlive(predicate);
+            return result;
         }
 
         [RubyMethod("reject")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Reject(CallSiteStorage<EachSite>/*!*/ each, BlockParam predicate, object self) {
-            return (predicate != null) ? FilterImpl(each, predicate, self, false) : new Enumerator(self, "reject");
+            if (predicate == null) {
+                return new Enumerator(self, "reject");
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = FilterImpl(each, predicate, self, false);
+            GC.KeepAlive(predicate);
+            return result;
         }
 
         private static object FilterImpl(CallSiteStorage<EachSite>/*!*/ each, BlockParam/*!*/ predicate, object self, bool acceptingValue) {
