@@ -548,6 +548,62 @@ p [s, s2, objs.sum { |o| call_x(o) }]
         }
 
         /// <summary>
+        /// The singleton classes of classes and modules answer lookups of names they have no entry for from their superclass's
+        /// lookup cache (RubyModule.InheritsMethodLookupsNoLock): the method_added hook asked at each def in a new class, a
+        /// class method defined on the superclass, made private there or removed, a module extended, and a method of Module
+        /// defined, prepended and removed after the lookups were made.
+        /// </summary>
+        public void Singletons_ClassLookups1() {
+            TestOutput(@"
+$log = []
+k = Class.new { def a = 1 }
+k.class_eval { def b = 2 }
+Object.define_singleton_method(:method_added) { |n| $log << [:obj, n] }
+k.class_eval { def c = 3 }
+class << Object; remove_method :method_added; end
+k.class_eval { def d = 4 }
+k.define_singleton_method(:method_added) { |n| $log << [:own, n] }
+k.class_eval { def e = 5 }
+m = Module.new { def x = 1 }
+$on = true
+Module.prepend(Module.new { def method_added(n) = ($on ? $log << [:mod, n] : super) })
+m.module_eval { def y = 2 }
+$on = false
+m.module_eval { def z = 3 }
+p $log
+class P; end
+c = Class.new(P)
+r = [c.respond_to?(:foo)]
+def P.foo = :pfoo
+r << c.respond_to?(:foo) << c.foo
+mod = Module.new { def modm = :modm }
+r << c.respond_to?(:modm)
+c.extend(mod)
+r << c.respond_to?(:modm) << c.modm
+sub = Class.new(c)
+r << sub.respond_to?(:modm) << sub.foo
+class << P; private :foo; end
+r << c.respond_to?(:foo) << c.respond_to?(:foo, true)
+mm = Module.new
+r << mm.respond_to?(:mfun)
+class Module; def mfun = :mf; end
+r << mm.respond_to?(:mfun) << mm.mfun
+class Module; remove_method :mfun; end
+r << mm.respond_to?(:mfun)
+p r
+k2 = Class.new { def self.singleton_method_added(n) = ($sma ||= []) << n; def self.q = 1 }
+k2.define_singleton_method(:w) { }
+p $sma
+p((1..4).map { Thread.new { n = 0; 200.times { n += Class.new { def a = 1 }.new.a }; n } }.map(&:value))
+", @"
+[[:obj, :c], [:own, :e], [:mod, :y]]
+[false, true, :pfoo, false, true, :modm, true, :pfoo, false, true, false, true, :mf, false]
+[:singleton_method_added, :q, :w]
+[200, 200, 200, 200]
+");
+        }
+
+        /// <summary>
         /// One site over many objects whose methods define_singleton_method made of blocks: their dispatchers (LibraryDispatcher)
         /// go into the site's megamorphic table (LibraryDispatcher.IsKeyedByReceiverVersion); the objects called again, some of
         /// the methods redefined, and one with an optional parameter.

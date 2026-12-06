@@ -2262,6 +2262,42 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   public_send, basicobject method_missing, language constants and def, module const_get, include,
   prepend, extend_object, define_method: as master (define_method's one known `into`/`to` error).
 
+- **Round eighteen of the singleton line (2026-12-06, on claude/perf-singleton 5e105705; gaps 19, 32, 26)** - not
+  gated. Measured first (callgrind, main thread, instructions an iteration after 300 warm-up runs; `cnsteps.rb` in the
+  session's notes), what a new class costs, step by step: `Class.new` 16,608; with an empty block 17,627; with
+  `def a = 1` in it 30,072; `.new` on it 41,881; `.a` on that 60,098 (a second `.a` 1,737 more). Allocated: 1,492 bytes
+  for the class, 1,018 more for the def, 818 for new, 1,956 for the first call. Per step: the def 12.4K (of it ~6.7K in
+  RubyClass.ResolveHook, the method_added hook asked of the class's new singleton class), new 11.8K
+  (TryCreateConstruction ~8.2K), the first call 18.2K (~5K the JIT stub, -X:NoJIT 55,232; without the def factory,
+  IR_DEF_FACTORY=0, 374,665).
+  - **perf/modlookup - the singleton class of a class or module answers lookups from its superclass's cache.**
+    InheritedLookups (cc99ebeb) answered the lookups of an object's singleton class from its superclass's cache, but
+    not a class's or a module's, so the first `def` in each new class walked the ancestors of the class's singleton
+    class for method_added and copied its empty cache to file the answer. Now the singleton class of any class or
+    module does as an object's does, when it has no modules of its own and is not a CLR type's, a singleton class's or
+    a dummy (`IR_MODULE_SINGLETON_LOOKUP=0`). `Class.new { def a = 1 }` 30,102 -> 26,295 instructions; with
+    `.new.a` 60,134 -> 56,295 (-6.4%); 50,000 of them 0.937 -> 0.908 s (median of 6 alternating processes). A
+    `respond_to?` on a class nine levels deep, a million times, and on Errno::ENOENT: as before (the site keeps its
+    answer). Test `Singletons_ClassLookups1`; respond-to-matrix rows 273-278 (class methods defined above, made
+    private, removed, extended; Module's methods; the method_added hook). Checks: gate-matrices on respond-to, sdef,
+    extend, prepend, refinement, hot-shapes, megamorphic, shared-rule-light, dmeth, iter-singleton, struct, delegate,
+    forwardable, clr-class, value-object and jit-construct in the six modes and the switch: 112 same. ruby/spec
+    method_added, singleton_method_added, respond_to, singleton_methods, singleton_class, define_method, Class.new,
+    inherited, def, extend_object, extend, public/private_class_method, module_function, public_send, Method#owner,
+    methods, prepend, include, language singleton_class, refine: as master (615 examples, define_method's one
+    `into`/`to` error).
+  - Rejected: **Class#new of a library class without a rule** (a library class's [RubyConstructor] factories as a
+    library method of the class, through LibraryDispatcher.TryCreate, checked against the class's method version and
+    the receiver, MarkException on an exception; `IR_FACTORY_CONSTRUCTION`). It computed the same and took the path
+    for StringIO, RuntimeError, Hash, Regexp, Class, Module, Queue and OpenSSL::Digest, but a site's rule for `C.new`
+    is shared by every site of the same binder (the binder's rule cache), so a rule is built per class, not per site:
+    400 sites of `StringIO.new` cost the same either way, and `gem list` built 21 rules for `new` instead of 37 for
+    23.341 -> 23.350 G main-thread instructions (TieredCompilation off; the new path's code is JIT-compiled where the
+    rules were interpreted) and no difference in time (3.55 vs 3.60 s median of 12). What is left of gap 26's "rules
+    for `new`" in `gem list`: CLR constructors (Mutex, Monitor, ConditionVariable, WeakMap, DateTime), Ruby classes
+    whose `new` passes a block (OptionParser::Switch, `(S,0&)`), more than five arguments (`(S,8)`) or a splat, and an
+    exception subclass with a library initialize. `String.new` and `Hash.new` are the prelude's.
+
 - **perf/jit-guards (2026-11-30) - type tests the .NET JIT turns into a method-table compare** (gap analysis rank 4,
   "cheaper guards and constants"). Measured first: the LBR call targets of Towers, Permute and DeltaBlue had
   `Object.GetType` at 12%, 14% and 5% of all calls and `CastHelpers.IsInstanceOfClass` at 5-8%. None came from a guard
