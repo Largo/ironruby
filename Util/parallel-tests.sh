@@ -62,7 +62,8 @@ code=$?
 if [ $code -ne 255 ] && [ $code -ne 0 ]; then
   echo "$EXE /list failed (exit $code):" >&2; cat "$OUT/chunks/list.err" >&2; exit 2
 fi
-tr -d '\r' < "$OUT/chunks/all.raw" | grep -v '^$' > "$OUT/chunks/all.txt"
+# (the driver's first line, where the culture is not en-US - an invariant one in a container - names no test)
+tr -d '\r' < "$OUT/chunks/all.raw" | grep -v '^$' | grep -v '^Current culture: ' > "$OUT/chunks/all.txt"
 total=$(wc -l < "$OUT/chunks/all.txt")
 [ "$total" -gt 0 ] || { echo "no tests listed by $EXE /list" >&2; exit 2; }
 
