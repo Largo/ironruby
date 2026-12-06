@@ -2205,6 +2205,27 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/jitqualconst (2026-12-06, census counted and timed, not gated) - `self::C`, `x::C` and `@m::C` in the method
+  JIT's typed body** (ConstantVariable, the screen's refusal alone in 40 methods; switch `IR_JIT_QUALIFIED_CONSTANT`).
+  - **What.** A typed body reads what the generic bodies cached: one ExpressionQualifiedConstantSiteCache per node and
+    runtime (RubyContext.GetExpressionQualifiedConstantCache), which also keeps the last four modules it was filled for at
+    the current constant version (Recent); `JitRuntime.ExpressionQualifiedConstant` finds the module there or deopts, and
+    the generic body looks the constant up (autoload, const_missing, private, not a module, Ractor) and caches it. Only
+    `self`, a local or an ivar as the qualifier: `self.class::C` (the other half of the 40) would pass the screen and be
+    declined on `class`. JitCompiler.cs: two lines (Emit's and the screen's ConstantVariable cases).
+  - **First version deopted on every call** of `self::DEFAULT_PORT` alternating URI::HTTP and URI::HTTPS (16 deopts in
+    15 calls, retired and retried): each deopt's generic call filled the one-module cache with the module the next typed
+    call did not ask for. Recent fixed it: 0 deopts.
+  - **Census** (switch off -> on): JIT never 21134 -> 21111, compiles 3575 -> 3589, maybe 3688 -> 3697; 23 up, none down
+    (URI::Generic.default_port/component/use_registry in three copies, Net::HTTPResponse.body_permitted?/exception_type in
+    two, Rake::LinkedList.empty, rss's registries maybe on `constant without a scope`). A run against it: 0 differ.
+  - **Clock** (R2R, alternating runs): `P.port` 62 -> 53 ns, alternating two classes 412 -> 79 (the generic path
+    re-resolves under a lock on every change of module: Recent could serve it too, not done).
+  - **Checks.** `Util/jit-const-matrix.rb` +9 rows: CRuby's output on, off, -X:NoJIT -X:NoOSR, -X:NoJITCalls,
+    IR_LIGHT_FRAMES=0; jit, jit-calls, jit-defined, jit-isa, jit-caseeq on and off. IronRuby.Tests
+    JitCore_QualifiedConstant1; 86 related tests pass.
+  - **Left.** `self.class::C` (about 19 methods) needs `self.class` in the typed body.
+
 - **perf/lightfor, step 2 (2026-12-06, timed, not gated) - a hot `for` body outlined into the iterator's loop**
   (`BlockLoopInfo.TryGetParameter`, OSR; switch `IR_FOR_LOOP_OSR`). Taken over from the census session at 9b2ef087.
   - **Measured first.** `for x in a; s += x; end` over 100 elements took 2,383 ns where `a.each { |x| s += x }` took
