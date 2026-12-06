@@ -1195,6 +1195,66 @@ absent /i: [""\xE9"", ""a"", ""\xC9a"", ""\xE9a""]
         }
 
         /// <summary>
+        /// MatchData#match and #match_length take a Symbol or a String as a group's name and read anything else as an index, as
+        /// MRI's match_getter does (NUM2INT): match(Object.new) is "no implicit conversion of Object into Integer", match(1.9) is
+        /// group 1, not an undefined group named "1.9".
+        /// </summary>
+        public void MatchData_MatchIndex1() {
+            TestOutput(@"
+require 'ruby4'
+class TI; def initialize(v) = @v = v; def to_int = @v; end
+class Odd; end
+def t(s); r = yield; puts ""#{s}: #{r.inspect}""; rescue Exception => e; puts ""#{s}: #{e.class}: #{e.message} | #{e.backtrace_locations.map(&:label).first(1).join}""; end
+md = /(?<x>b)(c)?/.match(""abd"")
+[[""nil"", nil], [""true"", true], [""1.0"", 1.0], [""1.9"", 1.9], [""-0.5"", -0.5], [""2**40"", 2**40], [""2**70"", 2**70], [""-2**31-1"", -2**31-1],
+ [""1e20"", 1e20], [""NaN"", Float::NAN], [""to_int 1"", TI.new(1)], [""to_int str"", TI.new(""x"")], [""odd"", Odd.new],
+ [""\""x\"""", ""x""], ["":x"", :x], [""\""y\"""", ""y""], [""0"", 0], [""2"", 2], [""-1"", -1]].each do |label, a|
+  t(""match #{label}"") { md.match(a) }
+  t(""match_length #{label}"") { md.match_length(a) }
+end
+", @"
+match nil: TypeError: no implicit conversion from nil to integer | MatchData#match
+match_length nil: TypeError: no implicit conversion from nil to integer | MatchData#match_length
+match true: TypeError: no implicit conversion of true into Integer | MatchData#match
+match_length true: TypeError: no implicit conversion of true into Integer | MatchData#match_length
+match 1.0: ""b""
+match_length 1.0: 1
+match 1.9: ""b""
+match_length 1.9: 1
+match -0.5: ""b""
+match_length -0.5: 1
+match 2**40: RangeError: integer 1099511627776 too big to convert to 'int' | MatchData#match
+match_length 2**40: RangeError: integer 1099511627776 too big to convert to 'int' | MatchData#match_length
+match 2**70: RangeError: bignum too big to convert into 'long' | MatchData#match
+match_length 2**70: RangeError: bignum too big to convert into 'long' | MatchData#match_length
+match -2**31-1: RangeError: integer -2147483649 too small to convert to 'int' | MatchData#match
+match_length -2**31-1: RangeError: integer -2147483649 too small to convert to 'int' | MatchData#match_length
+match 1e20: RangeError: float 1e+20 out of range of integer | MatchData#match
+match_length 1e20: RangeError: float 1e+20 out of range of integer | MatchData#match_length
+match NaN: RangeError: float NaN out of range of integer | MatchData#match
+match_length NaN: RangeError: float NaN out of range of integer | MatchData#match_length
+match to_int 1: ""b""
+match_length to_int 1: 1
+match to_int str: TypeError: can't convert TI to Integer (TI#to_int gives String) | MatchData#match
+match_length to_int str: TypeError: can't convert TI to Integer (TI#to_int gives String) | MatchData#match_length
+match odd: TypeError: no implicit conversion of Odd into Integer | MatchData#match
+match_length odd: TypeError: no implicit conversion of Odd into Integer | MatchData#match_length
+match ""x"": ""b""
+match_length ""x"": 1
+match :x: ""b""
+match_length :x: 1
+match ""y"": IndexError: undefined group name reference: y | MatchData#match
+match_length ""y"": IndexError: undefined group name reference: y | MatchData#match_length
+match 0: ""b""
+match_length 0: 1
+match 2: IndexError: index 2 out of matches | MatchData#match
+match_length 2: IndexError: index 2 out of matches | MatchData#match_length
+match -1: IndexError: index -1 out of matches | MatchData#match
+match_length -1: IndexError: index -1 out of matches | MatchData#match_length
+");
+        }
+
+        /// <summary>
         /// MRI keeps a regexp timeout as nanoseconds in a uint64 (double2hrtime) and answers it back in seconds: from
         /// 2**63 s up it is the largest count, a product of 10**9 too big for a uint64 is 0, and under a nanosecond is no
         /// timeout (CRuby's TestRegexp#test_s_timeout_corner_cases, #test_timeout_corner_cases).

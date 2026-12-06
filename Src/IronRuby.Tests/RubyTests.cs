@@ -241,6 +241,7 @@ namespace IronRuby.Tests {
                 Regex_BinaryCtype1,
                 Regex_CaseFoldGroups1,
                 Regex_TimeoutNanoseconds1,
+                MatchData_MatchIndex1,
                 Regex_Latin1Ctype1,
                 StringScanner_InsideCharacter1,
                 StringScanner_ShorterSubject1,

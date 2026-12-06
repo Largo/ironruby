@@ -7258,19 +7258,54 @@ class MatchData
     result
   end unless method_defined?(:deconstruct_keys)
 
-  # Unlike #[], #match refuses an index or a name the match does not have.
+  # Unlike #[], #match refuses an index or a name the match does not have. A Symbol or a String names a group; anything
+  # else is an index, read as MRI's match_getter reads it (namev_to_backref_number, NUM2INT): `match(Object.new)' is
+  # "no implicit conversion of Object into Integer", not a group of that name.
   def match(n)
-    if n.is_a?(::Integer)
-      ::Kernel.raise(::IndexError, "index #{n} out of matches") if n < 0 || n >= size
-      self[n]
-    else
+    if n.is_a?(::Symbol) || n.is_a?(::String)
       name = n.to_s
       unless names.include?(name)
         ::Kernel.raise(::IndexError, "undefined group name reference: #{name}")
       end
       self[name]
+    else
+      n = __md_num2int__(n)
+      ::Kernel.raise(::IndexError, "index #{n} out of matches") if n < 0 || n >= size
+      self[n]
     end
   end unless method_defined?(:match)
+
+  # MRI's NUM2INT: an Integer within an int's range, a Float truncated (within a long's), nil a TypeError of its own,
+  # anything else what an implicit #to_int answers.
+  def __md_num2int__(value)
+    if value.is_a?(::Integer)
+      n = value
+    elsif value.is_a?(::Float)
+      if value.nan? || value.infinite? || value < -9223372036854775808.0 || value >= 9223372036854775808.0
+        text = value.nan? ? "NaN" : (value.infinite? ? (value > 0 ? "Inf" : "-Inf") : ("%-.10g" % value))
+        ::Kernel.raise(::RangeError, "float #{text} out of range of integer")
+      end
+      n = value.truncate
+    elsif value.nil?
+      ::Kernel.raise(::TypeError, "no implicit conversion from nil to integer")
+    else
+      unless __ir_responds_to__(value, :to_int)
+        ::Kernel.raise(::TypeError, "no implicit conversion of #{__ir_conversion_result_name__(value)} into Integer")
+      end
+      n = value.to_int
+      unless n.is_a?(::Integer)
+        ::Kernel.raise(::TypeError, "can't convert #{__ir_class_of__(value)} to Integer " \
+          "(#{__ir_class_of__(value)}#to_int gives #{__ir_conversion_result_name__(n)})")
+      end
+    end
+    unless n.between?(-0x8000000000000000, 0x7fffffffffffffff)
+      ::Kernel.raise(::RangeError, "bignum too big to convert into 'long'")
+    end
+    ::Kernel.raise(::RangeError, "integer #{n} too big to convert to 'int'") if n > 0x7fffffff
+    ::Kernel.raise(::RangeError, "integer #{n} too small to convert to 'int'") if n < -0x80000000
+    n
+  end
+  private :__md_num2int__
 
   # Equal matches (same string, pattern and offsets) hash alike.
   def hash
