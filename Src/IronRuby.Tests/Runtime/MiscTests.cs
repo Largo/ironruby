@@ -12195,5 +12195,30 @@ true
 [""f0"", ""40""]
 ");
         }
+
+        /// <summary>
+        /// IO#readline and #gets with a separator and a limit and then a limit alone: the strict to_str conversion asked of
+        /// the method's storage first no longer answers the lenient one asked second (ConversionStorage.GetSite), which was a TypeError
+        /// for the Integer for the rest of the process (TestIO#test_readline_limit_* in some orders). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReadlineStorageConversions1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+path = File.join(Dir.tmpdir, ""ir-storage-#{Process.pid}.txt"")
+File.write(path, ""#"" * 10 + ""\n"" + ""#"" * 10)
+begin
+  p(File.open(path) { |g| [g.readline(""\n"", 3), g.readline(4)] })
+  p(File.open(path) { |g| [g.gets(""\n"", 3), g.gets(4)] })
+  p(File.open(path) { |g| [g.readline(4), g.readline(""\n"", 3)] })
+ensure
+  File.delete(path)
+end
+", @"
+[""###"", ""####""]
+[""###"", ""####""]
+[""####"", ""###""]
+");
+        }
     }
 }
