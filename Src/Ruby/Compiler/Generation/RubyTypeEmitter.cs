@@ -154,16 +154,10 @@ namespace IronRuby.Compiler.Generation {
         }
 
         protected override FieldInfo GetConversionSiteField(Type toType) {
+            // the shared binder (its CreateExpression is a call of MakeShared), which the type's static constructor makes the site for
             return AllocateDynamicSite(
                 new Type[] { typeof(CallSite), typeof(RubyContext), typeof(object), toType },
-                (site) => Expression.Assign(
-                    Expression.Field(null, site),
-                    Expression.Call(
-                        null,
-                        site.FieldType.GetMethod("Create"),
-                        ProtocolConversionAction.GetConversionAction(null, toType, true).CreateExpression()
-                    )
-                )
+                ProtocolConversionAction.GetConversionAction(null, toType, true)
             );
         }
 
