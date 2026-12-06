@@ -2200,6 +2200,29 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/lightdsym (2026-12-06, census counted and timed, not gated) - an interpolated Symbol (`:"get_#{x}"`, `%I[a#{x}]`,
+  `{"k#{x}": v}`) in a light frame** (the light side's StringConstructor refusal, 45 methods by the construct; switch
+  `IR_LIGHT_DSYM`). Built on perf/jitmasgnsplat ae3f1319.
+  - **What.** MethodDefinition.IsScopeFree took "#{x}" (StringKind.Mutable) only. A Symbol's helpers (RubyOps.CreateSymbolM..N)
+    took the scope for nothing but its RubyContext; StringConstructor.SymbolFactory now makes the String as "#{x}" does and
+    gives it to `RubyOps.CreateSymbolOf` with the runtime the code was compiled for as a constant (as ConstantVariable's
+    cache check already embeds it), and IsScopeFree takes a Symbol whose parts it takes. A part that reads the frame
+    (binding, local_variables, block_given?) makes the scope on demand, as in a String. Backticks (StringKind.Command,
+    Kernel#` called with the scope) stay out. ReflectionCache.Generated.cs regenerated (ClassInitGenerator /refcache:
+    the one new entry).
+  - **Census** (switch off -> on): light frames +29, none down (FFI's `get_at`/`put_at`, Oj::Bag#method_missing,
+    ripper's SexpBuilder#visit, prism's ruby_parser visitors, resolv's `get_class`, singleton's Ractor keys, net-imap's
+    `attr_accessor`s...).
+  - **Clock** (`Util/bench/dsym-shapes.rb`, ab.rb -r 9, off -> new, ns): dsym 196.8 -> 150.4 (0.76), dsym_ivar
+    (`instance_variable_get(:"@#{m}")`) 208.8 -> 164.2 (0.79), dsym_send (`__send__(:"get_#{k}")`) 203.4 -> 160.6 (0.79).
+  - **Checks.** New `Util/light-dsym-matrix.rb` (28 rows: each kind of part and its to_s, one, two and many parts, the
+    Symbol's identity, a binary String and invalid bytes, parts reading binding, local_variables, __method__,
+    block_given?, caller, a part that yields, in a block and a lambda, %I[], a Hash key, send, threads, a refined to_s):
+    CRuby's output with it on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off; with
+    interpolation, jit-interp, light-entry, literal-block-light, jit and hot-shapes too, all 35 runs the same. ruby/spec
+    language symbol, string, hash, array: no failures. IronRuby.Tests `LightFrame_InterpolatedSymbol1` (on and off).
+    Not gated: net11.0, R2R.
+
 - **perf/jitmasgnsplat (2026-12-06, census counted, not gated) - `a, b = *v` and `first, *rest = v` in the method
   JIT's typed body** (ParallelAssignmentExpression, the screen's largest small refusal left after round 18: 35 methods;
   switches `IR_JIT_DESTRUCTURE_SPLAT` and `IR_JIT_DESTRUCTURE_NAMED_REST`). Built on perf/jitopenslice 4e9c15a9.

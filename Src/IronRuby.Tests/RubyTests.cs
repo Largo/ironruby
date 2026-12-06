@@ -455,6 +455,7 @@ namespace IronRuby.Tests {
                 JitCore_OpenRangeSlice1,
                 JitCore_SplatDestructure1,
                 JitCore_NamedRest1,
+                LightFrame_InterpolatedSymbol1,
                 JitCore_FloatIVars1,
                 JitCore_RaiseDeopt1,
                 FloatObjectId1,

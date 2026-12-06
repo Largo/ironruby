@@ -198,6 +198,8 @@ namespace IronRuby.Compiler {
         private static MethodInfo _CreateSymbolMM;
         public static MethodInfo/*!*/ CreateSymbolN { get { return _CreateSymbolN ?? (_CreateSymbolN = CallInstruction.CacheFunc<IronRuby.Builtins.MutableString[], IronRuby.Runtime.RubyScope, IronRuby.Builtins.RubySymbol>(RubyOps.CreateSymbolN)); } }
         private static MethodInfo _CreateSymbolN;
+        public static MethodInfo/*!*/ CreateSymbolOf { get { return _CreateSymbolOf ?? (_CreateSymbolOf = CallInstruction.CacheFunc<IronRuby.Builtins.MutableString, IronRuby.Runtime.RubyContext, IronRuby.Builtins.RubySymbol>(RubyOps.CreateSymbolOf)); } }
+        private static MethodInfo _CreateSymbolOf;
         public static MethodInfo/*!*/ CreateTypeConversionError { get { return _CreateTypeConversionError ?? (_CreateTypeConversionError = CallInstruction.CacheFunc<System.String, System.String, System.Exception>(RubyOps.CreateTypeConversionError)); } }
         private static MethodInfo _CreateTypeConversionError;
         public static MethodInfo/*!*/ CreateVector { get { return _CreateVector ?? (_CreateVector = GetMethod(typeof(RubyOps), "CreateVector")); } }

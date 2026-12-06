@@ -4131,6 +4131,15 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
+        /// :"#{...}" with its String made as "#{...}"'s is and the runtime the code was compiled for, which a light frame has
+        /// without a scope (StringConstructor.SymbolFactory, IR_LIGHT_DSYM).
+        /// </summary>
+        [Emitted]
+        public static RubySymbol/*!*/ CreateSymbolOf(MutableString/*!*/ str, RubyContext/*!*/ context) {
+            return CreateInterpolatedSymbol(context, str);
+        }
+
+        /// <summary>
         /// :"#{...}" and %I[#{...}] are String#to_sym of what was interpolated: bytes that are not
         /// valid in the string's encoding cannot name a symbol (MRI's rb_str_intern), where an
         /// ASCII byte means itself.

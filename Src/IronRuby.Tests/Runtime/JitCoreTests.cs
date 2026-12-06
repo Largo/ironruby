@@ -597,6 +597,33 @@ p [r, v, n.split([1]), n.split([]), n.split(nil), n.split(5)]
         }
 
         /// <summary>
+        /// :"get_#{k}" in a light frame (MethodDefinition.LightSymbolEnabled, RubyOps.CreateSymbolOf): one part, five (the N
+        /// helper), a part that reads the frame (its scope made on demand), the same Symbol as String#to_sym's, an invalid
+        /// byte. Not a JIT test, but its neighbours make the same methods hot. The output is CRuby 4.0's.
+        /// </summary>
+        public void LightFrame_InterpolatedSymbol1() {
+            TestOutput(@"
+class D
+  def initialize = (@a = 1)
+  def name(k) = :""get_#{k}""
+  def many(a, b, c, d, e) = :""#{a}#{b}#{c}#{d}#{e}-#{a}""
+  def ivar(m) = instance_variable_get(:""@#{m}"")
+  def frame(x) = :""#{x}_#{local_variables.join}_#{block_given?}""
+end
+d = D.new
+r = nil
+200.times { |i| r = [d.name(i % 2), d.many(1, 2, 3, 4, i % 2), d.ivar(""a""), d.frame(i % 2)] }
+p r
+p [d.name(""x"").equal?(""get_x"".to_sym), d.frame(2), d.name(nil)]
+p((d.name(""\xff"".dup.force_encoding(""UTF-8"")) rescue $!.class))
+", @"
+[:get_1, :""12341-1"", 1, :""1_x_false""]
+[true, :""2_x_false"", :get_]
+EncodingError
+");
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>
