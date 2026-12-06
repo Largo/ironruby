@@ -1928,9 +1928,34 @@ namespace IronRuby.Runtime.Jit {
         // IR_JIT_DESTRUCTURE=0 turns EmitDestructuringAssignment off
         internal static readonly bool Destructuring = Environment.GetEnvironmentVariable("IR_JIT_DESTRUCTURE") != "0";
 
-        /// <summary>`a, b = v': one value, not splatted, into the targets IsListAssignment takes.</summary>
+        /// <summary>
+        /// `a, b = v': one value, not splatted, into the targets IsListAssignment takes - or `a, = v', `a, * = v', whose
+        /// unnamed rest after the last target (the bridge's Placeholder) takes the elements past them and drops them
+        /// (DiscardedRest).
+        /// </summary>
         internal static bool IsDestructuringAssignment(ParallelAssignmentExpression/*!*/ node, int scopeDepth) {
-            return Destructuring && node.Right.Length == 1 && !(node.Right[0] is SplattedArgument) && HasPlainTargets(node, scopeDepth);
+            return Destructuring && node.Right.Length == 1 && !(node.Right[0] is SplattedArgument) &&
+                (HasPlainTargets(node, scopeDepth) || HasDiscardedRest(node.Left) && HasPlainTargets(node.Left, node.Left.LeftValues.Length - 1, scopeDepth));
+        }
+
+        // IR_JIT_DESTRUCTURE_REST=0 keeps `a, = v' and `a, * = v' out, as before
+        internal static readonly bool DestructuringRest = Environment.GetEnvironmentVariable("IR_JIT_DESTRUCTURE_REST") != "0";
+
+        // `a, = v', `a, b, * = v': an unnamed rest that is the last of the targets
+        private static bool HasDiscardedRest(CompoundLeftValue/*!*/ left) {
+            return DestructuringRest && left.HasUnsplattedValue && left.UnsplattedValueIndex == left.LeftValues.Length - 1 &&
+                left.UnsplattedValue is Placeholder && left.LeftValues.Length >= 2;
+        }
+
+        // the first <paramref name="count"/> targets are locals of the method or instance variables
+        private static bool HasPlainTargets(CompoundLeftValue/*!*/ left, int count, int scopeDepth) {
+            for (int i = 0; i < count; i++) {
+                var target = left.LeftValues[i];
+                if (target is InstanceVariable) { continue; }
+                var local = target as LocalVariable;
+                if (local == null || local.DefinitionLexicalDepth != scopeDepth) { return false; }
+            }
+            return true;
         }
 
         /// <summary>
@@ -1942,6 +1967,8 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         private MSA.Expression/*!*/ EmitDestructuringAssignment(ParallelAssignmentExpression/*!*/ node, out JT type) {
             var lefts = node.Left.LeftValues;
+            // the named targets: all of them, or all but a discarded rest after them
+            int named = HasDiscardedRest(node.Left) ? lefts.Length - 1 : lefts.Length;
             JT t;
             var v = Emit(node.Right[0], out t);
             if (t == JT.None || t == JT.Never) { throw Bail("parallel assignment of a value that jumps away"); }
@@ -1952,7 +1979,7 @@ namespace IronRuby.Runtime.Jit {
                 Ast.Assign(list, Ast.Call(JitRuntime.M("DestructuredArray"), value)),
             };
             _canDeopt = true;
-            for (int i = 0; i < lefts.Length; i++) {
+            for (int i = 0; i < named; i++) {
                 var element = new EmittedValue(Ast.Call(JitRuntime.M("ElementOrNil"), list, Ast.Constant(i)), JT.Obj);
                 JT ignored;
                 parts.Add(Emit(new SimpleAssignmentExpression(lefts[i], element, null, node.Location), out ignored));

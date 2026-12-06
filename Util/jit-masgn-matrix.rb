@@ -210,3 +210,37 @@ t("md trailing comma")     { warm { |i| md.md_one([i, 0]) }; [md.md_one([9, 8]),
 t("md swap literal")       { warm { |i| md.md_swap(i, 1) } }
 t("md effect, then nil")   { q = MD.new; warm { |i| q.md_effect([i]) }; [q.md_effect(nil), q.n] }
 t("md effect, to_ary")     { q = MD.new; warm { |i| q.md_effect([i]) }; [q.md_effect(Pairish.new), q.n] }
+
+# an unnamed rest after the targets, `a, = v' and `a, b, * = v' (JitCompiler.HasDiscardedRest, IR_JIT_DESTRUCTURE_REST)
+class MDR
+  attr_reader :x
+  def first(v)
+    a, = v
+    a
+  end
+  def two(v)
+    a, b, * = v
+    [a, b]
+  end
+  def ivar(v)
+    @x, = v
+    @x
+  end
+  def value(v) = (a, = v)
+  def post(v)
+    a, *, b = v
+    [a, b]
+  end
+  def named(v)
+    a, *r = v
+    [a, r]
+  end
+end
+mdr = MDR.new
+t("a, = v")                { warm { |i| mdr.first([i, 1]) }; [mdr.first([7, 8, 9]), mdr.first([]), mdr.first([nil])] }
+t("a, = v, not an Array")  { warm { |i| mdr.first([i]) }; [mdr.first(nil), mdr.first(5), mdr.first("s"), mdr.first(Pairish.new)] }
+t("a, b, * = v")           { warm { |i| mdr.two([i, i, i]) }; [mdr.two([1, 2, 3, 4]), mdr.two([1]), mdr.two(nil)] }
+t("@x, = v")               { warm { |i| mdr.ivar([i]) }; [mdr.ivar([:a, :b]), mdr.x, mdr.ivar(3)] }
+t("value of a, = v")       { warm { |i| mdr.value([i]) }; v = [1, 2]; r = mdr.value(v); [r, r.equal?(v), mdr.value(4)] }
+t("a, *, b = v (not taken)") { warm { |i| mdr.post([i, 0, i]) }; [mdr.post([1, 2, 3, 4]), mdr.post([1])] }
+t("a, *r = v (not taken)") { warm { |i| mdr.named([i, 0]) }; [mdr.named([1, 2, 3]), mdr.named(5)] }

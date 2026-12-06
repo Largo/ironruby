@@ -488,6 +488,39 @@ p [u.authority, a, u.pair(3), u.pair(2**62)]
         }
 
         /// <summary>
+        /// `a, = v', `a, b, * = v' in a typed body (JitCompiler.HasDiscardedRest): the elements the targets take, nil past the
+        /// end, and the generic body's conversions for a value that is not an Array (nil, an Integer, an object with to_ary).
+        /// The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_DiscardedRest1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class P
+  def to_ary = [:p1, :p2]
+end
+class M
+  def first(v)
+    a, = v
+    a
+  end
+  def two(v)
+    a, b, * = v
+    [a, b]
+  end
+end
+m = M.new
+200.times { |i| m.first([i, 1]); m.two([i, i, i]) }
+p [m.first([7, 8]), m.first([]), m.first(nil), m.first(5), m.first(P.new)]
+p [m.two([1, 2, 3]), m.two([1]), m.two(P.new)]
+", @"
+[7, nil, nil, 5, :p1]
+[[1, 2], [1, nil], [:p1, :p2]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected at least 2)", specializedHere));
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>

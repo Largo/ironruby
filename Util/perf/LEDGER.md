@@ -2200,6 +2200,23 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/jitmasgnrest (2026-12-06, census counted, not gated) - `a, = v` and `a, b, * = v` in the method JIT's typed
+  body** (ParallelAssignmentExpression: 13 methods refused by it alone; switch `IR_JIT_DESTRUCTURE_REST`). Built on
+  perf/jitretvals f07e4307.
+  - **What.** The bridge lowers `a, = v` and `a, * = v` to the targets and a Placeholder as their unnamed rest
+    (PrismAstBridge.CompoundTarget), which HasPlainTargets refused as any rest. `JitCompiler.HasDiscardedRest` takes one
+    that is the last target: EmitDestructuringAssignment gives the elements to the named targets and drops the rest, as
+    `a, b = v` already did with the elements past its targets; a value that is not an Array still deopts (the generic
+    body converts it: nil, an Integer, a `to_ary`). `a, *, b = v` and a named rest (`a, *r = v`) stay out.
+  - **Census** (switch off -> on): 4 methods up (never -> maybe, each then stopping at a call: rdoc's markup parser `get`,
+    reline's console query, rss's `inline_other?`), none down. Of the 13, the others take a splatted value (`a, b =
+    *x`), a call the screen refuses, or a post target.
+  - **Checks.** `Util/jit-masgn-matrix.rb` gets 7 rows: `a, = v` over an Array, an empty one, nil, an Integer, a String,
+    a `to_ary`; `a, b, * = v`; `@x, = v`; the expression's value; `a, *, b = v` and `a, *r = v` (not taken). CRuby's
+    output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off; with jit-return, jit,
+    jit-calls, jit-splatlit and hot-shapes in the same five modes (30 runs).
+    IronRuby.Tests: JitCore_DiscardedRest1 (new, registered). No clock: the shape costs what `a, b = v` costs.
+
 - **perf/jitretvals (2026-12-06, census and timed, not gated) - `return a, b` in the method JIT's typed body** (the
   census's ReturnStatement: 7 methods refused by it alone; switch `IR_JIT_RETURN_VALUES`). Built on perf/jitbits 10ce5d79
   (round 18).
