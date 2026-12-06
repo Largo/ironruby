@@ -4637,7 +4637,15 @@ namespace IronRuby.Runtime.Jit {
             _tailConstruction = (keywords != null) ? null : JitCompiler.TailConstruction(ast);
             if (JitStub.BlockParameterOnlyPassed(ast)) { _passedBlock = ast.Parameters.Block; }
             _mayResume = keywords == null && ast.Parameters.Optional.Length == 0 && ast.Parameters.Unsplat == null && ast.Parameters.Block == null;
+            if (!_mayResume) {
+                _returnedValues = new HashSet<Node>();
+                JitCompiler.ClassifyResultUses(ast, new HashSet<Node>(), _returnedValues);
+            }
         }
+
+        // in a body that cannot resume (!_mayResume), the values the method ends with: the only place such a body may call
+        // Ruby code (JitCompiler.RubyCall)
+        private readonly HashSet<Node> _returnedValues;
 
         // the method's block parameter, when it only passes it on (JitCompiler._passedBlock)
         private readonly LocalVariable _passedBlock;
@@ -5359,9 +5367,12 @@ namespace IronRuby.Runtime.Jit {
                 return true;
             }
 
-            if (node == _tailConstruction || JitCompiler.IsArrayConstruction(node) || _arity >= 0 && JitCompiler.IsConstruction(node)) {
+            if (node == _tailConstruction || JitCompiler.IsArrayConstruction(node) ||
+                _arity >= 0 && JitCompiler.IsConstruction(node) && (_mayResume || _returnedValues.Contains(node))) {
                 // `C.new(a, b)' ending the method (JitCompiler.EmitConstruction), or `Array.new(n, v)'
-                // anywhere in it (JitCompiler.EmitArrayConstruction)
+                // anywhere in it (JitCompiler.EmitArrayConstruction); elsewhere, `C.new(a, b)' where the typed body may
+                // make a call that runs Ruby code: in a body that may resume, or as the value of one that cannot (a method
+                // with optional parameters: `return C.new(a)'), which was otherwise screened in and declined each time
                 if (args != null) {
                     foreach (var arg in args.Expressions) {
                         if (!Walk(arg)) { return false; }

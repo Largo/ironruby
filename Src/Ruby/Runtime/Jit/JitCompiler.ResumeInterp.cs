@@ -666,56 +666,64 @@ namespace IronRuby.Runtime.Jit {
         private void ClassifyResultUses() {
             _valueDropped = new HashSet<Node>();
             _valueReturned = new HashSet<Node>();
-            var statements = MethodStatements;
-            if (statements != null) {
-                ClassifyResultUses(statements, true, true);
-            } else if (_ast != null && _ast.Body.Statements != null) {
-                // a rescue, else or ensure clause comes after the statements: their last one's value is not simply returned
-                ClassifyResultUses(_ast.Body.Statements, true, false);
-            }
+            if (_ast != null) { ClassifyResultUses(_ast, _valueDropped, _valueReturned); }
         }
 
-        private void ClassifyResultUses(Statements/*!*/ statements, bool used, bool returned) {
+        /// <summary>
+        /// The statements of <paramref name="ast"/> whose value nothing takes, and those whose value is the method's; also what
+        /// JitScreen takes as the value a body that does not resume may end with.
+        /// </summary>
+        internal static void ClassifyResultUses(MethodDeclaration/*!*/ ast, HashSet<Node>/*!*/ dropped, HashSet<Node>/*!*/ returned) {
+            var body = ast.Body;
+            if (body.Statements == null) { return; }
+            // a rescue, else or ensure clause comes after the statements: their last one's value is not simply returned
+            bool plain = body.RescueClauses == null && body.ElseStatements == null && body.EnsureStatements == null;
+            ClassifyResultUses(body.Statements, true, plain, dropped, returned);
+        }
+
+        private static void ClassifyResultUses(Statements/*!*/ statements, bool used, bool returned, HashSet<Node>/*!*/ droppedSet,
+            HashSet<Node>/*!*/ returnedSet) {
             for (int i = 0; i < statements.Count; i++) {
                 bool last = i == statements.Count - 1;
-                ClassifyResultUse(statements[i], used && last, returned && last);
+                ClassifyResultUse(statements[i], used && last, returned && last, droppedSet, returnedSet);
             }
         }
 
-        private void ClassifyResultUse(RExpr/*!*/ node, bool used, bool returned) {
-            if (!used) { _valueDropped.Add(node); }
-            if (returned) { _valueReturned.Add(node); }
+        private static void ClassifyResultUse(RExpr/*!*/ node, bool used, bool returned, HashSet<Node>/*!*/ droppedSet,
+            HashSet<Node>/*!*/ returnedSet) {
+            if (!used) { droppedSet.Add(node); }
+            if (returned) { returnedSet.Add(node); }
             // `return m(...)' (or `return C.new(...)'), wherever the statement is: the call's value is the method's
             var jump = node as ReturnStatement;
             if (jump != null && jump.Arguments != null && jump.Arguments.Expressions.Length == 1 && jump.Arguments.Expressions[0] is MethodCall) {
-                _valueReturned.Add(jump.Arguments.Expressions[0]);
+                returnedSet.Add(jump.Arguments.Expressions[0]);
                 return;
             }
             // the value of a block an iterator runs is dropped (JitCompiler.Iter.cs)
             var iterator = InlineIteratorOf(node);
-            if (iterator != null) { ClassifyResultUses(((BlockDefinition)iterator.Block).Body, false, false); }
+            if (iterator != null) { ClassifyResultUses(((BlockDefinition)iterator.Block).Body, false, false, droppedSet, returnedSet); }
             var ifs = node as IfExpression;
             if (ifs != null) {
-                ClassifyResultUses(ifs.Body, used, returned);
+                ClassifyResultUses(ifs.Body, used, returned, droppedSet, returnedSet);
                 if (ifs.ElseIfClauses != null) {
-                    foreach (var clause in ifs.ElseIfClauses) { ClassifyResultUses(clause.Statements, used, returned); }
+                    foreach (var clause in ifs.ElseIfClauses) { ClassifyResultUses(clause.Statements, used, returned, droppedSet, returnedSet); }
                 }
                 return;
             }
             var unless = node as UnlessExpression;
             if (unless != null) {
-                ClassifyResultUses(unless.Statements, used, returned);
-                if (unless.ElseClause != null) { ClassifyResultUses(unless.ElseClause.Statements, used, returned); }
+                ClassifyResultUses(unless.Statements, used, returned, droppedSet, returnedSet);
+                if (unless.ElseClause != null) { ClassifyResultUses(unless.ElseClause.Statements, used, returned, droppedSet, returnedSet); }
                 return;
             }
             var begin = node as Body;
             if (begin != null && begin.RescueClauses == null && begin.ElseStatements == null && begin.EnsureStatements == null) {
-                ClassifyResultUses(begin.Statements, used, returned);
+                ClassifyResultUses(begin.Statements, used, returned, droppedSet, returnedSet);
                 return;
             }
             var loop = node as WhileLoopExpression;
             if (loop != null) {
-                ClassifyResultUses(loop.Statements, false, false);
+                ClassifyResultUses(loop.Statements, false, false, droppedSet, returnedSet);
             }
         }
 
