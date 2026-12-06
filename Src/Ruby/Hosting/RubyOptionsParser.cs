@@ -623,18 +623,22 @@ namespace IronRuby.Hosting {
 
             // -0 alone means "\0", -0<octal> names the byte, as in -072 for ':'; as in MRI a value of
             // 0 given in digits (-00) is paragraph mode ("") and one of 0400 or more (-0777) is nil.
+            // MRI's proc_options reads at most three digits (scan_oct), and what follows them is more
+            // switches: -0e is -0 -e, -0141e is -0141 -e.
             if (arg.StartsWith("-0", StringComparison.Ordinal)) {
                 int separator = 0;
-                for (int i = 2; i < arg.Length; i++) {
-                    if (arg[i] < '0' || arg[i] > '7') {
-                        throw new InvalidOptionException(String.Format("Option '{0}' not supported", arg));
-                    }
-                    separator = separator * 8 + (arg[i] - '0');
+                int end = 2;
+                while (end < arg.Length && end < 5 && arg[end] >= '0' && arg[end] <= '7') {
+                    separator = separator * 8 + (arg[end] - '0');
+                    end++;
                 }
                 if (separator >= 0x100) {
                     LanguageSetup.Options["NoInputRecordSeparator"] = true;
                 } else {
-                    LanguageSetup.Options["InputRecordSeparator"] = (separator == 0 && arg.Length > 2) ? "" : ((char)separator).ToString();
+                    LanguageSetup.Options["InputRecordSeparator"] = (separator == 0 && end > 2) ? "" : ((char)separator).ToString();
+                }
+                if (end < arg.Length) {
+                    ParseArgument("-" + arg.Substring(end));
                 }
                 return;
             }

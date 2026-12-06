@@ -966,5 +966,25 @@ end
             Assert((string)ParseRubyOptions("-e", "1", "--", "--foo").Options["MainFile"] == "-e");
             Assert((string)ParseRubyOptions("-e", "1", "x", "--foo").Options["MainFile"] == "-e");
         }
+
+        /// <summary>
+        /// -0 reads at most three octal digits, and what follows them is more switches, as in MRI's proc_options (scan_oct):
+        /// -0e is -0 -e, -0141e is -0141 -e. CRuby's TestRubyOptions#test_separator.
+        /// </summary>
+        public void HostingSeparatorCluster1() {
+            var options = ParseRubyOptions("-0e", "1").Options;
+            Assert((string)options["InputRecordSeparator"] == "\0" && (string)options["MainFile"] == "-e");
+            options = ParseRubyOptions("-0141e", "1").Options;
+            Assert((string)options["InputRecordSeparator"] == "a" && (string)options["MainFile"] == "-e");
+            options = ParseRubyOptions("-00", "-e", "1").Options;
+            Assert((string)options["InputRecordSeparator"] == "");
+            string message = null;
+            try {
+                ParseRubyOptions("-01414", "-e", "1");
+            } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                message = e.Message;
+            }
+            Assert(message == "ruby: invalid option -4  (-h will show valid options) (RuntimeError)");
+        }
     }
 }
