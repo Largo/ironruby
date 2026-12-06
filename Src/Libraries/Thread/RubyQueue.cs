@@ -108,7 +108,44 @@ namespace IronRuby.StandardLibrary.Threading {
             }
         }
 
+        // How long the main thread waits on the queue between looks for a trap handler.
+        private const int SignalPollMilliseconds = 50;
+
+        /// <summary>
+        /// MRI's Queue#pop is an interrupt check: a trap handler runs on the main thread while it waits, and may push the value it
+        /// waits for (TestThread#test_ignore_deadlock). A signal wakes a sleeping main thread (ThreadOps.WakeForSignal), not a
+        /// Monitor wait, so the main thread waits in slices and runs what was parked for it between them, the queue's lock
+        /// released while the handler runs. True when the caller is to look at the queue again, false when the time ran out.
+        /// </summary>
         private bool WaitOnQueue(int milliseconds) {
+            if (!IronRuby.Builtins.PosixSignals.IsMainThread) {
+                return WaitOnQueueOnce(milliseconds);
+            }
+            long deadline = (milliseconds == Timeout.Infinite) ? 0 : Environment.TickCount64 + milliseconds;
+            while (true) {
+                int slice = SignalPollMilliseconds;
+                if (milliseconds != Timeout.Infinite) {
+                    slice = (int)Math.Max(0, Math.Min(slice, deadline - Environment.TickCount64));
+                }
+                if (WaitOnQueueOnce(slice)) {
+                    return true;
+                }
+                if (IronRuby.Builtins.PosixSignals.HasPending) {
+                    Monitor.Exit(_queue);
+                    try {
+                        RubyUtils.CheckAsyncException();
+                    } finally {
+                        Monitor.Enter(_queue);
+                    }
+                    return true;
+                }
+                if (milliseconds != Timeout.Infinite && Environment.TickCount64 >= deadline) {
+                    return false;
+                }
+            }
+        }
+
+        private bool WaitOnQueueOnce(int milliseconds) {
             string previous = IronRuby.Builtins.ThreadOps.EnterBlockingMethod(this is SizedQueue ? "Thread::SizedQueue#pop" : "Thread::Queue#pop");
             try {
                 using (RubyUtils.BlockingWait.Enter()) {

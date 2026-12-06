@@ -178,6 +178,13 @@ namespace IronRuby.Runtime.Calls {
         }
 
         /// <summary>
+        /// The block hands its arguments to a method as they came, as MRI's symbol proc does (a C function): keywords as
+        /// keywords, a positional Hash as a positional argument, whether or not it is a ruby2_keywords hash. See
+        /// <see cref="RubyOps.NormalizePassedOnRestArgument"/>.
+        /// </summary>
+        internal bool PassesArgumentsOn { get; set; }
+
+        /// <summary>
         /// The local variables of enclosing scopes the block body (nested blocks included) reads or
         /// assigns, in order of first use; null if there are none. Ractor.new refuses a block that
         /// has any, and Ractor.make_shareable checks their values.
@@ -245,7 +252,7 @@ namespace IronRuby.Runtime.Calls {
             if (signature != null && !signature.AcceptsRuby2Keywords) {
                 return array;
             }
-            return RubyOps.NormalizeRestArgument(array, _ruby2Keywords);
+            return PassesArgumentsOn ? RubyOps.NormalizePassedOnRestArgument(array) : RubyOps.NormalizeRestArgument(array, _ruby2Keywords);
         }
 
         private readonly BlockSignatureAttributes _attributesAndArity;

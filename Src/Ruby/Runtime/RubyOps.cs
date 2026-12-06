@@ -3101,6 +3101,30 @@ namespace IronRuby.Runtime {
             return NormalizeRestKeywords(args, last, hash, ruby2Keywords);
         }
 
+        /// <summary>
+        /// The rest list of a block that passes its arguments on to a method (BlockDispatcher.PassesArgumentsOn): its keywords
+        /// are marked, as a ruby2_keywords block's are, for the splat that passes them on to make them keywords again. That
+        /// splat would make a ruby2_keywords hash that came as a positional argument keywords too, where MRI's symbol proc
+        /// passes it on positional; so such a hash is replaced with a copy that is not one. (MRI passes the hash itself.)
+        /// </summary>
+        public static RubyArray/*!*/ NormalizePassedOnRestArgument(RubyArray/*!*/ args) {
+            int last = args.Count - 1;
+            if (last < 0) {
+                return args;
+            }
+            var hash = args[last] as Hash;
+            if (hash == null) {
+                return args;
+            }
+            if (hash.IsKeywordArguments) {
+                return NormalizeRestKeywords(args, last, hash, true);
+            }
+            if (hash.IsRuby2KeywordsHash) {
+                args[last] = new Hash(hash);
+            }
+            return args;
+        }
+
         // Out of line, so that the test above - all that a call without keywords runs - stays as small as it was.
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static RubyArray/*!*/ NormalizeRestKeywords(RubyArray/*!*/ args, int last, Hash/*!*/ hash, bool ruby2Keywords) {

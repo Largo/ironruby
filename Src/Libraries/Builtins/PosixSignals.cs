@@ -335,6 +335,15 @@ namespace IronRuby.Builtins {
             get { return _mainThread != null && _mainThread == Thread.CurrentThread; }
         }
 
+        /// <summary>Whether a handler is parked for the main thread's next safe point.</summary>
+        internal static bool HasPending {
+            get {
+                lock (_handlers) {
+                    return _pending.Count > 0;
+                }
+            }
+        }
+
         /// <summary>
         /// Installs a handler for the signal and returns whatever was installed before, using MRI's
         /// spelling of "nothing was installed" ("DEFAULT"). <paramref name="invoke"/> runs the Ruby

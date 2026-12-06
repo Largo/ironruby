@@ -759,12 +759,15 @@ namespace IronRuby.Builtins {
             procDispatcher.ParameterSignature = SymbolProcSignature;
             // keywords given to the proc are the method's: the rest list keeps them marked, and the splat passes them on
             procDispatcher.Ruby2Keywords = true;
+            // and a ruby2_keywords hash given as a positional argument stays one, as MRI's C function passes it
+            procDispatcher.PassesArgumentsOn = true;
             // calls with one to three arguments go to sites of their own, with no argument array (BlockDispatcherSymbol); the
             // others to the dispatcher above, which keeps its own settings
             if (SymbolProcSitesEnabled) {
                 procDispatcher = new BlockDispatcherSymbol(procDispatcher, methodName, scope, attributes);
                 procDispatcher.ParameterSignature = SymbolProcSignature;
                 procDispatcher.Ruby2Keywords = true;
+                procDispatcher.PassesArgumentsOn = true;
             }
 
             // MRI's symbol proc is a lambda: it reports #lambda? true, arity -2 and

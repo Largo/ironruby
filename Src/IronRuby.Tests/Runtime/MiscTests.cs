@@ -12609,5 +12609,95 @@ p b
 [[""c-return"", :set_trace_func], [""c-call"", :size], [""c-return"", :size], [""c-call"", :set_trace_func]]
 ");
         }
+
+        /// <summary>
+        /// A symbol proc passes a ruby2_keywords hash given to it as a positional argument on positional, and keywords as
+        /// keywords, as MRI's C function does (RubyOps.NormalizePassedOnRestArgument). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void SymbolProc_Ruby2KeywordsPositional1() {
+            TestOutput(@"
+require 'ruby4'
+class C
+  def m(*a, **k) = [a, k]
+  def n(a, b = 0) = [a, b]
+end
+o = C.new
+h = Hash.ruby2_keywords_hash({k: 1})
+p :m.to_proc.call(o, 1, h)
+p :m.to_proc.call(o, *[1, h], **{})
+p :m.to_proc.call(o, 1, **{k: 2})
+p :m.to_proc.call(o, 1, k: 3)
+p :n.to_proc.call(o, 1, h)
+p [[o, 1, h]].map { |x, *y| :m.to_proc.call(x, *y) }
+p [[1, h]].map(&:size)
+", @"
+[[1, {k: 1}], {}]
+[[1, {k: 1}], {}]
+[[1], {k: 2}]
+[[1], {k: 3}]
+[1, {k: 1}]
+[[[1], {k: 1}]]
+[2]
+");
+        }
+
+        /// <summary>
+        /// A trap handler runs while the main thread waits in Queue#pop, and may push what it waits for, as MRI's pop is an
+        /// interrupt check (TestThread#test_ignore_deadlock). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Queue_PopRunsTrap1() {
+            // no SIGINT to send to oneself on Windows
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) { return; }
+            TestOutput(@"
+require 'ruby4'
+q = Thread::Queue.new
+trap(:INT) { q.push :sig }
+Thread.new { sleep 0.3; Process.kill(:INT, Process.pid) }
+p q.pop
+Thread.new { sleep 0.3; Process.kill(:INT, Process.pid) }
+p q.pop(timeout: 10)
+p q.pop(timeout: 0.2)
+", @"
+:sig
+:sig
+nil
+");
+        }
+
+        /// <summary>
+        /// Process.wait gives way to Timeout.timeout, Thread#raise and a trap handler while the child runs, as MRI's waitpid
+        /// does (EnvUtil's terminate relies on it). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Process_WaitInterruptible1() {
+            // no sleep(1), SIGUSR1 or SIGKILL to spawn and send on Windows
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) { return; }
+            TestOutput(@"
+require 'ruby4'
+require 'timeout'
+pid = spawn(""sleep"", ""5"")
+t = Time.now
+begin
+  Timeout.timeout(0.5) { Process.wait(pid) }
+rescue Timeout::Error
+  p [:timeout, Time.now - t < 3]
+end
+th = Thread.new { Process.wait(pid) rescue $! }
+sleep 0.2 until th.status == ""sleep""
+th.raise(RuntimeError, ""stop"")
+p th.value.message
+Process.kill(:KILL, pid)
+p Process.wait2(pid)[1].signaled?
+trap(:USR1) { puts ""trap"" }
+pid = spawn(""sleep"", ""1"")
+Thread.new { sleep 0.3; Process.kill(:USR1, Process.pid) }
+p Process.wait(pid) == pid
+", @"
+[:timeout, true]
+""stop""
+true
+trap
+true
+");
+        }
     }
 }
