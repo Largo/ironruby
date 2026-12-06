@@ -1652,6 +1652,33 @@ Range.new(odd): ArgumentError: Range#initialize < block in <main>
         }
 
         /// <summary>
+        /// An argument none of a library method's overloads takes (7.to_s(Object.new), whose radix is a plain int) raises in the
+        /// method's frame, as a wrong number of arguments does and as MRI's C method raises it; Kernel#send and #__send__, which leave
+        /// no frame, raise in the caller's.
+        /// </summary>
+        public void Backtrace_ResolverErrorFrames1() {
+            TestOutput(@"
+require 'ruby4'
+def bt = yield rescue ""#{$!.class}: #{$!.message} | "" + $!.backtrace.first(2).map { _1.sub(/^.*?:\d+:in /, """") }.join("" < "")
+puts bt { 7.to_s(Object.new) }, bt { 7.inspect(Object.new) }, bt { (2**70).to_s(Object.new) }, bt { 7.public_send(:to_s, Object.new) }
+puts bt { 1.send(1) }, bt { 1.__send__(1) }, bt { 1.public_send(1) }, bt { 1.respond_to?(1) }
+puts bt { Comparable.instance_method(1) }, bt { [1].first(""x"") }, bt { ""a"".center(1, 2) }
+", @"
+TypeError: no implicit conversion of Object into Integer | 'Integer#to_s' < 'block in <main>'
+TypeError: no implicit conversion of Object into Integer | 'Integer#to_s' < 'block in <main>'
+TypeError: no implicit conversion of Object into Integer | 'Integer#to_s' < 'block in <main>'
+TypeError: no implicit conversion of Object into Integer | 'Integer#to_s' < 'Kernel#public_send'
+TypeError: 1 is not a symbol nor a string | 'block in <main>' < 'Object#bt'
+TypeError: 1 is not a symbol nor a string | 'block in <main>' < 'Object#bt'
+TypeError: 1 is not a symbol nor a string | 'Kernel#public_send' < 'block in <main>'
+TypeError: 1 is not a symbol nor a string | 'Kernel#respond_to?' < 'block in <main>'
+TypeError: 1 is not a symbol nor a string | 'Module#instance_method' < 'block in <main>'
+TypeError: no implicit conversion of String into Integer | 'Array#first' < 'block in <main>'
+TypeError: no implicit conversion of Integer into String | 'String#center' < 'block in <main>'
+");
+        }
+
+        /// <summary>
         /// The library frames of the backtrace tests above, in optimized code: a whole run of this suite in one process tiers the
         /// library methods up (.NET's tiered compilation), and their optimized code made the call each ends in a tail call, which
         /// took the frame with it - Kernel#public_send's, Kernel#Integer's, Enumerator#next's, and Kernel#send's, without which a

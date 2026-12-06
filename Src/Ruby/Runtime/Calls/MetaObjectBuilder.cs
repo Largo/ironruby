@@ -181,8 +181,8 @@ namespace IronRuby.Runtime.Calls {
         }
 
         /// <summary>
-        /// An ArgumentError for the wrong number of arguments, which MRI raises in the frame of the
-        /// method that was called (see <see cref="AddCalleeFrame"/>).
+        /// An ArgumentError for the wrong number of arguments, or an error for arguments none of a library method's overloads
+        /// takes, which MRI raises in the frame of the method that was called (see <see cref="AddCalleeFrame"/>).
         /// </summary>
         public void SetArityError(Expression/*!*/ expression) {
             SetError(expression);
@@ -206,6 +206,10 @@ namespace IronRuby.Runtime.Calls {
         /// </summary>
         internal static string GetLibraryFrameLabel(RubyMemberInfo/*!*/ method, string/*!*/ name) {
             if (method is RubyMethodGroupBase || method is RubyLibraryMethodInfo) {
+                if (method is RubyMethodGroupBase group && IsHidden(group)) {
+                    // a method that leaves no frame (Kernel#send, which MRI calls in its caller's) raises in its caller's
+                    return null;
+                }
                 // the method's own name, as MRI's C method frame has it, not an alias's: 'String#length' for `alias len length'
                 string original = method.OriginalName ?? name;
                 if (RubyModule.IsHelperName(original) || RubyModule.IsHelperName(name)) {
@@ -216,6 +220,16 @@ namespace IronRuby.Runtime.Calls {
                 return IronRuby.Compiler.Ast.MethodDefinition.QualifyFrameLabel(original, method.DeclaringModule);
             }
             return null;
+        }
+
+        private static bool IsHidden(RubyMethodGroupBase/*!*/ group) {
+            foreach (var overload in group.MethodBases) {
+                var info = overload.ReflectionInfo;
+                if (info == null || !info.IsDefined(typeof(RubyStackTraceHiddenAttribute), false)) {
+                    return false;
+                }
+            }
+            return group.MethodBases.Length > 0;
         }
 
         /// <summary>
