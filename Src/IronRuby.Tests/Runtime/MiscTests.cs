@@ -11983,5 +11983,36 @@ p b
 [[""c-return"", :set_trace_func], [""c-call"", :size], [""c-return"", :size], [""c-call"", :set_trace_func]]
 ");
         }
+
+        /// <summary>
+        /// A symbol proc passes a ruby2_keywords hash given to it as a positional argument on positional, and keywords as
+        /// keywords, as MRI's C function does (RubyOps.NormalizePassedOnRestArgument). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void SymbolProc_Ruby2KeywordsPositional1() {
+            TestOutput(@"
+require 'ruby4'
+class C
+  def m(*a, **k) = [a, k]
+  def n(a, b = 0) = [a, b]
+end
+o = C.new
+h = Hash.ruby2_keywords_hash({k: 1})
+p :m.to_proc.call(o, 1, h)
+p :m.to_proc.call(o, *[1, h], **{})
+p :m.to_proc.call(o, 1, **{k: 2})
+p :m.to_proc.call(o, 1, k: 3)
+p :n.to_proc.call(o, 1, h)
+p [[o, 1, h]].map { |x, *y| :m.to_proc.call(x, *y) }
+p [[1, h]].map(&:size)
+", @"
+[[1, {k: 1}], {}]
+[[1, {k: 1}], {}]
+[[1], {k: 2}]
+[[1], {k: 3}]
+[1, {k: 1}]
+[[[1], {k: 1}]]
+[2]
+");
+        }
     }
 }

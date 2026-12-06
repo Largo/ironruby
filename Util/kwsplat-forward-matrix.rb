@@ -140,10 +140,15 @@ def y_splat_kw(args) = yield(*args, **{})
 t("yield(*args) with a ruby2_keywords hash") { |i| y_splat([1, Hash.ruby2_keywords_hash({k: i % 2})]) { |*x, **k| [x, k] } }
 t("yield(*args, **{}) keeps it positional") { |i| r = y_splat_kw([1, Hash.ruby2_keywords_hash({k: 1})]) { |*x, **k| [x, k] }; [r, Hash.ruby2_keywords_hash?(r[0].last)] }
 t("yield(*args) to a lambda") { |i| y_splat([Hash.ruby2_keywords_hash({k: 1})], &->(*x, **k) { [x, k] }) }
+class KwrHolder; def kwr(*a, **k) = [a, k]; end
 t("Method#to_proc and Class#new pass it on positional") do |i|
   h = Hash.ruby2_keywords_hash({k: 1}); a = [1, h]; e = {}
   c = Class.new { attr_reader :v; def initialize(*x, **k) = @v = [x, k] }
   [method(:kwr).to_proc.call(*a, **e), c.new(*a, **e).v, send(:kwr, *a, **e)]
+end
+t("a symbol proc passes a ruby2_keywords hash on positional") do |i|
+  h = Hash.ruby2_keywords_hash({k: i % 2}); o = KwrHolder.new
+  [:kwr.to_proc.call(o, *[1, h], **{}), :kwr.to_proc.call(o, 1, h), :kwr.to_proc.call(o, 1, k: 2), [[o, 1, h]].map { |x, *y| :kwr.to_proc.call(x, *y) }]
 end
 
 # ---------------------------------------------------------------- 7. keyword splats merged with other keywords, in light frames
