@@ -1222,8 +1222,15 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("delete_if")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object DeleteIf(BlockParam block, IList/*!*/ self) {
-            return (block != null) ? DeleteIfImpl(block, self) : new Enumerator(self, "delete_if");
+            if (block == null) {
+                return new Enumerator(self, "delete_if");
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = DeleteIfImpl(block, self);
+            GC.KeepAlive(block);
+            return result;
         }
 
         private static object DeleteIfImpl(BlockParam/*!*/ block, IList/*!*/ self) {
@@ -1233,8 +1240,15 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("reject!")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object RejectInPlace(BlockParam block, IList/*!*/ self) {
-            return (block != null) ? RejectInPlaceImpl(block, self) : new Enumerator(self, "reject!");
+            if (block == null) {
+                return new Enumerator(self, "reject!");
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = RejectInPlaceImpl(block, self);
+            GC.KeepAlive(block);
+            return result;
         }
 
         private static object RejectInPlaceImpl(BlockParam/*!*/ block, IList/*!*/ self) {
@@ -1244,9 +1258,16 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("reject")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Reject(CallSiteStorage<EachSite>/*!*/ each, UnaryOpStorage/*!*/ allocate,
             BlockParam predicate, IList/*!*/ self) {
-            return (predicate != null) ? RejectImpl(each, allocate, predicate, self) : new Enumerator(self, "reject");
+            if (predicate == null) {
+                return new Enumerator(self, "reject");
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = RejectImpl(each, allocate, predicate, self);
+            GC.KeepAlive(predicate);
+            return result;
         }
 
         private static object RejectImpl(CallSiteStorage<EachSite>/*!*/ each, UnaryOpStorage/*!*/ allocate, 
@@ -2567,6 +2588,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("push")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static IList/*!*/ Push(IList/*!*/ self, params object[]/*!*/ values) {
             AddRange(self, values);
             return self;

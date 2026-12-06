@@ -75,6 +75,8 @@ namespace IronRuby.Runtime {
         private bool _isClrFrame;
         // ... is a library method marked RubyStackTraceOperator, or one marked RubyStackTraceHidden.
         private bool _isOperatorFrame, _isHiddenFrame;
+        // ... is a library method marked RubyStackTraceDispatch.
+        private bool _isDispatchFrame;
         // TracePoint's c_call location needs the frame that really made the call, which inside a
         // core method written in Ruby is that method's own, not its caller's.
         private bool _keepInternalFrames;
@@ -773,7 +775,9 @@ namespace IronRuby.Runtime {
                             // the outermost of them: Array#keep_if, not the Array#select! it is written with.
                             // A method of the same class called through a site is one MRI calls directly unless it has been
                             // redefined: Hash#[] calling Hash#default.
-                            if (_libraryRun > 0 && (!_callSiteSinceLastLibrary || HaveSameOwner(_deferredMethodNames[_deferredMethodNames.Count - 1], methodName))) {
+                            // (not by one that calls through a site, whose rule may have left no frame: RubyStackTraceDispatchAttribute)
+                            if (_libraryRun > 0 && !_isDispatchFrame &&
+                                (!_callSiteSinceLastLibrary || HaveSameOwner(_deferredMethodNames[_deferredMethodNames.Count - 1], methodName))) {
                                 _deferredMethodNames[_deferredMethodNames.Count - 1] = methodName;
                             } else {
                                 _deferredMethodNames.Add(methodName);
@@ -1078,6 +1082,7 @@ namespace IronRuby.Runtime {
             MethodBase method = frame.GetMethod();
             _isClrFrame = false;
             _isOperatorFrame = false;
+            _isDispatchFrame = false;
             // a send the library dispatcher makes itself (LibraryDispatcher's SendCall) is Kernel#send's hidden frame
             _isHiddenFrame = method.DeclaringType == typeof(Calls.SendCall);
             methodName = method.Name;
@@ -1138,6 +1143,7 @@ namespace IronRuby.Runtime {
                     return false;
                 }
                 _isOperatorFrame = frameAttributes.Operator;
+                _isDispatchFrame = frameAttributes.Dispatch;
                 if (frameAttributes.Label != null) {
                     // the continuation of an iterator call a typed body gave up in (JitIterators), as the library method's frame
                     methodName = frameAttributes.Label;
@@ -1179,6 +1185,7 @@ namespace IronRuby.Runtime {
         private sealed class FrameAttributes {
             internal readonly bool Hidden;
             internal readonly bool Operator;
+            internal readonly bool Dispatch;
             internal readonly object[]/*!*/ RubyMethods;
             internal readonly string Label;
 
@@ -1187,6 +1194,7 @@ namespace IronRuby.Runtime {
                 var label = (RubyStackTraceLabelAttribute)Attribute.GetCustomAttribute(method, typeof(RubyStackTraceLabelAttribute), false);
                 Label = (label != null) ? label.Label : null;
                 Operator = method.IsDefined(typeof(RubyStackTraceOperatorAttribute), false);
+                Dispatch = method.IsDefined(typeof(RubyStackTraceDispatchAttribute), false);
                 RubyMethods = Hidden ? new object[0] : method.GetCustomAttributes(typeof(RubyMethodAttribute), false);
             }
         }

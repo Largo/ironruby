@@ -1026,8 +1026,13 @@ namespace IronRuby.Builtins {
         [MethodImpl(MethodImplOptions.NoInlining)]
         [BlockNotKept]
         public static object Times(BinaryOpStorage/*!*/ lessThanStorage, UnaryOpStorage/*!*/ succStorage, BlockParam block, object/*!*/ self) {
-            return (block != null) ? TimesImpl(lessThanStorage, succStorage, block, self) : 
-                new Enumerator(self, "times");
+            if (block == null) {
+                return new Enumerator(self, "times");
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = TimesImpl(lessThanStorage, succStorage, block, self);
+            GC.KeepAlive(block);
+            return result;
         }
 
         public static object TimesImpl(BinaryOpStorage/*!*/ lessThanStorage, UnaryOpStorage/*!*/ succStorage, BlockParam/*!*/ block, object/*!*/ self) {
@@ -1063,7 +1068,13 @@ namespace IronRuby.Builtins {
         /// </remarks>
         [RubyMethod("upto")]
         public static object UpTo(BlockParam block, int self, int other) {
-            return (block != null) ? UpToImpl(block, self, other) : new Enumerator(self, "upto", other);
+            if (block == null) {
+                return new Enumerator(self, "upto", other);
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = UpToImpl(block, self, other);
+            GC.KeepAlive(block);
+            return result;
         }
 
         private static object UpToImpl(BlockParam block, int self, int other) {
@@ -1099,8 +1110,13 @@ namespace IronRuby.Builtins {
         [RubyMethod("upto")]
         public static object UpTo(BinaryOpStorage/*!*/ greaterThanStorage, BinaryOpStorage/*!*/ addStorage, 
             BlockParam block, object/*!*/ self, object other) {
-            return (block != null) ? UpToImpl(greaterThanStorage, addStorage, block, self, other) :
-                new Enumerator(self, "upto", other);
+            if (block == null) {
+                return new Enumerator(self, "upto", other);
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = UpToImpl(greaterThanStorage, addStorage, block, self, other);
+            GC.KeepAlive(block);
+            return result;
         }
 
         private static object UpToImpl(BinaryOpStorage/*!*/ greaterThanStorage, BinaryOpStorage/*!*/ addStorage,
@@ -1154,7 +1170,13 @@ namespace IronRuby.Builtins {
         [RubyMethod("downto")]
         [BlockNotKept]
         public static object DownTo(BlockParam block, int self, int other) {
-            return (block != null) ? DownToImpl(block, self, other) : new Enumerator(self, "downto", other);
+            if (block == null) {
+                return new Enumerator(self, "downto", other);
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = DownToImpl(block, self, other);
+            GC.KeepAlive(block);
+            return result;
         }
 
         private static object DownToImpl(BlockParam/*!*/ block, int self, int other) {
@@ -1192,8 +1214,13 @@ namespace IronRuby.Builtins {
         public static object DownTo(BinaryOpStorage/*!*/ lessThanStorage, BinaryOpStorage/*!*/ subtractStorage,
             BlockParam block, object/*!*/ self, object other) {
 
-            return (block != null) ? DownToImpl(lessThanStorage, subtractStorage, block, self, other) :
-                new Enumerator(self, "downto", other);
+            if (block == null) {
+                return new Enumerator(self, "downto", other);
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = DownToImpl(lessThanStorage, subtractStorage, block, self, other);
+            GC.KeepAlive(block);
+            return result;
         }
 
         private static object DownToImpl(BinaryOpStorage/*!*/ lessThanStorage, BinaryOpStorage/*!*/ subtractStorage,
