@@ -5192,7 +5192,13 @@ namespace IronRuby.Runtime.Jit {
             if (literal != null) { return literal.Value is int || literal.Value == null || literal.Value is bool; }
             if (node is SymbolLiteral || node is StringLiteral) { return true; }
             var range = node as RangeExpression;
-            if (range != null) { return IsRangeBound(range.Begin) && IsRangeBound(range.End); }
+            if (range != null) {
+                // `b..' and `..e' (EmitOpenRangeTest): one end may be missing - the parser writes nil for it - not both
+                var begin = range.Begin as Literal;
+                var end = range.End as Literal;
+                bool endless = end != null && end.Value == null, beginless = begin != null && begin.Value == null;
+                return (endless || IsRangeBound(range.End)) && (beginless || IsRangeBound(range.Begin)) && !(endless && beginless);
+            }
             return false;
         }
 

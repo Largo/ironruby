@@ -806,6 +806,11 @@ namespace IronRuby.Runtime.Jit {
         /// Integer#&lt;=&gt; cannot coerce, `b &lt;=&gt; v' is nil and the test false (see NoCoerce).
         /// </summary>
         private MSA.Expression/*!*/ EmitRangeTest(RangeExpression/*!*/ range, CaseSubject/*!*/ subject) {
+            bool endless = IsNilLiteral(range.End), beginless = IsNilLiteral(range.Begin);
+            if (endless || beginless) {
+                if (endless && beginless) { throw Bail("when of a range without bounds"); }
+                return EmitOpenRangeTest(range, subject, endless);
+            }
             int b = RangeBound(range.Begin), e = RangeBound(range.End);
             bool exclusive = range.IsExclusive;
             if (!IsBuiltinMethod(_context.GetClass(typeof(IronRuby.Builtins.Range)), "===")) { throw Bail("Range#=== is not the built-in one"); }
@@ -851,6 +856,49 @@ namespace IronRuby.Runtime.Jit {
                 if (NoCoerce(KindClass(k))) { mask |= 1 << k; }
             }
             return mask;
+        }
+
+        /// <summary>
+        /// `(b..) === v' and `(..e) === v' / `(...e) === v' with an Integer literal bound: r_cover_p asks
+        /// only `b &lt;=&gt; v' of an endless range and only `v &lt;=&gt; e' of a beginless one. The second
+        /// is the subject's own &lt;=&gt;, so of a beginless range only an Integer or a Float is answered
+        /// here and any other subject deopts; an endless one is false for what Integer#&lt;=&gt; cannot
+        /// coerce, as a range with both ends is (EmitRangeTest).
+        /// </summary>
+        private MSA.Expression/*!*/ EmitOpenRangeTest(RangeExpression/*!*/ range, CaseSubject/*!*/ subject, bool endless) {
+            int bound = RangeBound(endless ? range.Begin : range.End);
+            bool exclusive = range.IsExclusive;
+            if (!IsBuiltinMethod(_context.GetClass(typeof(IronRuby.Builtins.Range)), "===")) { throw Bail("Range#=== is not the built-in one"); }
+            RequireBuiltin(JT.Int, "<=>");
+            bool floats = IsBuiltinMethod(KindClass(JitRuntime.KindFloat), "<=>");
+
+            var v = subject.Value;
+            switch (subject.Type) {
+                case JT.Int:
+                case JT.Lng:
+                    return BeyondBound(v, Ast.Constant(bound), endless, exclusive);
+                case JT.Dbl:
+                    if (!floats) { throw Bail("Float#<=> is not the built-in one"); }
+                    return BeyondBound(v, Ast.Constant((double)bound), endless, exclusive);
+                case JT.Obj:
+                    _canDeopt = true;
+                    return Ast.Condition(
+                        Ast.TypeIs(v, typeof(int)),
+                        BeyondBound(Ast.Unbox(v, typeof(int)), Ast.Constant(bound), endless, exclusive),
+                        Ast.Call(JitRuntime.M("CaseOpenIntRange"), v, Ast.Constant(bound), Ast.Constant(endless), Ast.Constant(exclusive),
+                            Ast.Constant(floats), Ast.Constant(endless ? NoCoerceKinds() : 0))
+                    );
+                default:
+                    throw Bail("when of a Range on a " + subject.Type);
+            }
+        }
+
+        /// <summary>`bound &lt;= v' for an endless range, `v &lt;= bound' or `v &lt; bound' for a beginless one.</summary>
+        private static MSA.Expression/*!*/ BeyondBound(MSA.Expression/*!*/ v, MSA.Expression/*!*/ bound, bool endless, bool exclusive) {
+            if (v.Type != bound.Type) {
+                bound = Ast.Convert(bound, v.Type);
+            }
+            return endless ? Ast.LessThanOrEqual(bound, v) : exclusive ? Ast.LessThan(v, bound) : Ast.LessThanOrEqual(v, bound);
         }
 
         /// <summary>A bound of a when's range: an Integer literal, or a constant holding an Int32.</summary>
