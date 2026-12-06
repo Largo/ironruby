@@ -1499,7 +1499,10 @@ namespace IronRuby.Builtins {
             return new Enumerator(self, "reverse_each");
         }
 
+        // It only yields to its block, as #each does, so it is [BlockNotKept]: a literal given to it, or passed on to it by a
+        // method that only passes its block on (Enumerable#reverse_each), reuses its Proc.
         [RubyMethod("reverse_each")]
+        [BlockNotKept]
         public static object ReverseEach([NotNull]BlockParam/*!*/ block, RubyArray/*!*/ self) {
             for (int i = self.Count; i-- > 0; ) {
                 object result;
@@ -2733,7 +2736,11 @@ namespace IronRuby.Builtins {
 
         #region sort, sort!
 
+        // #sort and #sort! hand the block to ArrayOps.SortInPlace, which only yields to it while it sorts (no comparer outlives
+        // the call): [BlockNotKept]. The calls they make besides - the receiver's class's allocate, the elements' <=> without a
+        // block - are not given the block and cannot reach it.
         [RubyMethod("sort")]
+        [BlockNotKept]
         public static object Sort(UnaryOpStorage/*!*/ allocateStorage, ComparisonStorage/*!*/ comparisonStorage, BlockParam block, IList/*!*/ self) {
             // TODO: this is not optimal because it makes an extra array copy
             // (only affects sorting of .NET types, do we need our own quicksort?)
@@ -2749,6 +2756,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("sort!")]
+        [BlockNotKept]
         public static object SortInPlace(ComparisonStorage/*!*/ comparisonStorage, BlockParam block, IList/*!*/ self) {
             // this should always call ArrayOps.SortInPlace instead
             Debug.Assert(!(self is RubyArray));
@@ -3323,7 +3331,10 @@ namespace IronRuby.Builtins {
             return new Enumerator(self, "sort_by") { SizeSource = self, SizeOp = "same" };
         }
 
+        // It yields each element to its block once, then sorts by the keys, comparing them with their <=>, which is not given the
+        // block: [BlockNotKept] (Array#sort_by!, written in Ruby, passes its block on to it).
         [RubyMethod("sort_by")]
+        [BlockNotKept]
         public static object SortBy(ComparisonStorage/*!*/ comparisonStorage, [NotNull]BlockParam/*!*/ keySelector, IList/*!*/ self) {
             // self.Count is re-read on every step: MRI keeps iterating into elements the block
             // appends to the receiver (spec/core/array/shared/iterable_and_tolerating_size_increasing).

@@ -70,7 +70,13 @@ internal sealed class Host : RubyConsoleHost {
         }
 
         if (rubyOptions.ChangeDirectory != null) {
-            Environment.CurrentDirectory = rubyOptions.ChangeDirectory;
+            try {
+                Environment.CurrentDirectory = rubyOptions.ChangeDirectory;
+            } catch (Exception e) when (e is System.IO.IOException || e is UnauthorizedAccessException || e is ArgumentException) {
+                // MRI's process_options: a fatal error before anything runs, exit status 1
+                Console.Error.WriteLine("ruby: Can't chdir to {0} (fatal)", rubyOptions.ChangeDirectory);
+                return null;
+            }
         }
 
         if (rubyOptions.DisplayVersion && (rubyOptions.Command != null || rubyOptions.FileName != null)) {

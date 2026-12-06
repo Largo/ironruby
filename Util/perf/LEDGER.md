@@ -6,6 +6,128 @@ old ones; the history is in git.
 
 ## Current numbers
 
+2026-11-29, origin/claude/happy-gauss-95wm2j at **16dd2a9e** (round 14, gated) against master **c4719ea**,
+CRuby 4.0.10 and TruffleRuby 40.0.0 (native), Release net10.0, 4 cores, both IronRuby trees clean worktrees built
+for this. Load average 2.0 at the start of the AWFY run (another session was finishing), 1.1-1.6 for the rest: the
+ratios between the two IronRuby builds are the steadier numbers.
+
+Are-We-Fast-Yet, all fourteen, us per iteration, one run of the four (`awfy.rb 12`), worst IronRuby/CRuby first. No
+FAIL; every checksum CRuby's.
+
+| benchmark | CRuby | IronRuby r14 | IronRuby master | TruffleRuby | r14/CRuby | r14/master | r14/TruffleRuby |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Permute | 126404 | 158032 | 157089 | 6698 | 1.25 | 1.01 | 23.6 |
+| Havlak | 2751300 | 3318017 | 3700400 | 160567 | 1.21 | 0.90 | 20.7 |
+| DeltaBlue | 45695 | 48448 | 50879 | 1823 | 1.06 | 0.95 | 26.6 |
+| Towers | 118103 | 119349 | 130693 | 5219 | 1.01 | 0.91 | 22.9 |
+| Richards | 327999 | 314974 | 335706 | 17858 | 0.96 | 0.94 | 17.6 |
+| Queens | 100806 | 96781 | 100050 | 7002 | 0.96 | 0.97 | 13.8 |
+| Json | 93594 | 59092 | 66269 | 7810 | 0.63 | 0.89 | 7.6 |
+| Storage | 159592 | 98162 | 100344 | 18519 | 0.62 | 0.98 | 5.3 |
+| CD | 818680 | 482680 | 456110 | 36126 | 0.59 | 1.06 | 13.4 |
+| Bounce | 96924 | 49856 | 51368 | 2558 | 0.51 | 0.97 | 19.5 |
+| Sieve | 177256 | 75150 | 138556 | 7884 | 0.42 | 0.54 | 9.5 |
+| NBody | 2012976 | 587455 | 656322 | 17843 | 0.29 | 0.90 | 32.9 |
+| List | 120562 | 29507 | 30864 | 7622 | 0.24 | 0.96 | 3.9 |
+| Mandelbrot | 1119428 | 57548 | 58796 | 51699 | 0.05 | 0.98 | 1.1 |
+
+Geomean r14/CRuby **0.556**, master/CRuby 0.608, r14/master **0.915**, TruffleRuby/CRuby 0.047 (r14/TruffleRuby
+11.8). The rounds since master bought most in Sieve (0.54 of master: the outlined loops' Integer arrays), NBody,
+Havlak and Json (0.89-0.90), Towers (0.91); CD is the one row behind master (1.06, inside CRuby's own spread here).
+
+Micro table (`micro-table.rb`, ns per operation; r14/master is the run's, the alternating check below):
+
+| op | CRuby | r14 | master | r14/CRuby |
+|---|---:|---:|---:|---:|
+| empty | 25.8 | 32.8 | 28.9 | 1.27 |
+| ivar_rw | 39.1 | 45.5 | 54.3 | 1.16 |
+| getter | 37.2 | 36.4 | 33.7 | 0.98 |
+| attr | 20.9 | 4.3 | 4.1 | 0.21 |
+| cmp | 29.2 | 36.1 | 32.0 | 1.24 |
+| abs | 42.7 | 41.2 | 38.2 | 0.96 |
+| arr | 45.5 | 51.5 | 46.3 | 1.13 |
+| nil? | 27.7 | 40.2 | 40.0 | 1.45 |
+| == | 31.1 | 35.8 | 30.6 | 1.15 |
+| yield | 43.3 | 73.6 | 62.6 | 1.70 |
+| each4 | 204.3 | 228.1 | 239.5 | 1.12 |
+| while10 | 216.4 | 41.6 | 36.2 | 0.19 |
+| new2 | 105.0 | 88.5 | 77.2 | 0.84 |
+| symcase | 37.4 | 41.4 | 33.4 | 1.11 |
+| str== | 114.3 | 64.6 | 58.3 | 0.57 |
+| poly2 | 65.4 | 46.7 | 42.5 | 0.71 |
+| blockeach | 65.5 | 51.2 | 55.8 | 0.78 |
+| lit== | 226.9 | 73.9 | 67.8 | 0.33 |
+| swap | 71.6 | 75.5 | 72.5 | 1.05 |
+| locattr | 96.2 | 48.5 | 44.6 | 0.50 |
+| sqrtw | 53.9 | 2.8 | 2.7 | 0.05 |
+| rangeeach | 57.7 | 0.8 | 0.8 | 0.01 |
+| blkattr | 120.4 | 57.0 | 48.0 | 0.47 |
+| selfcall | 120.6 | 41.9 | 35.3 | 0.35 |
+| veach1 | 223.0 | 308.8 | 326.6 | 1.38 |
+| veach2 | 287.9 | 382.6 | 426.3 | 1.33 |
+| veach4 | 423.1 | 552.2 | 548.7 | 1.31 |
+| veach100 | 5720.6 | 7282.1 | 6656.1 | 1.27 |
+| rangelit | 177.4 | 72.9 | 97.4 | 0.41 |
+| short4 | 361.2 | 355.3 | 365.9 | 0.98 |
+| s_each1 | 86.5 | 131.2 | 151.1 | 1.52 |
+| s_times1 | 104.4 | 138.0 | 160.1 | 1.32 |
+| s_map1 | 118.6 | 158.9 | 176.2 | 1.34 |
+| s_any1 | 74.1 | 132.7 | 177.7 | 1.79 |
+| s_each2 | 116.7 | 165.0 | 180.4 | 1.41 |
+| s_times2 | 134.2 | 170.4 | 182.5 | 1.27 |
+| s_map2 | 162.6 | 193.0 | 199.4 | 1.19 |
+| s_any2 | 105.0 | 159.0 | 193.9 | 1.51 |
+| s_each4 | 198.5 | 211.6 | 248.0 | 1.07 |
+| s_times4 | 204.0 | 213.3 | 237.3 | 1.05 |
+| s_map4 | 268.3 | 229.2 | 262.5 | 0.85 |
+| s_any4 | 173.2 | 180.5 | 244.9 | 1.04 |
+| listwalk | 166.8 | 60.9 | 62.8 | 0.37 |
+| treefind | 1560.4 | 550.3 | 568.1 | 0.35 |
+
+In that run r14 was 8-24% slower than master on ten cheap operations (`symcase`, `yield`, `selfcall`, `blkattr`,
+`new2`, `==`, `empty`, `cmp`, `arr`, `getter`). Alternating (`ab.rb -r 9`, the ten alone): 0.98-1.11, every one
+overlapping (`empty` 1.11, `symcase`, `blkattr` 1.07, `new2` 1.06, `==`, `selfcall` 1.05, the rest 0.98-1.03). Not a
+regression by this ledger's rule (none holds above 10%); a 3-7% tendency on the cheapest shapes, worth a look if it
+persists in the next measure.
+
+app-shapes (`Util/bench/app-shapes.rb`, us per unit, one process each, the same checksums on all three). Geomean
+r14/CRuby **1.389**, master/CRuby 1.504, r14/master **0.923**:
+
+| shape | CRuby | r14 | master | r14/CRuby | r14/master |
+|---|---:|---:|---:|---:|---:|
+| gem_version | 264 | 323 | 402 | 1.22 | 0.80 |
+| gem_requirement | 184 | 242 | 256 | 1.32 | 0.95 |
+| gem_spec | 198 | 225 | 241 | 1.13 | 0.93 |
+| optparse | 299 | 546 | 497 | 1.83 | 1.10 |
+| erb_result | 299 | 645 | 616 | 2.16 | 1.05 |
+| erb_compile | 284 | 505 | 538 | 1.78 | 0.94 |
+| uri | 147 | 223 | 294 | 1.52 | 0.76 |
+| set | 80 | 103 | 105 | 1.29 | 0.98 |
+| csv_parse | 462 | 1033 | 1149 | 2.24 | 0.90 |
+| csv_generate | 325 | 500 | 638 | 1.54 | 0.78 |
+| pp | 350 | 508 | 538 | 1.45 | 0.94 |
+| shellwords | 152 | 138 | 150 | 0.91 | 0.92 |
+| time | 173 | 286 | 285 | 1.66 | 1.01 |
+| forwardable | 98 | 145 | 186 | 1.49 | 0.78 |
+| delegate | 366 | 377 | 465 | 1.03 | 0.81 |
+| ostruct | 169 | 400 | 549 | 2.36 | 0.73 |
+| strscan | 646 | 807 | 766 | 1.25 | 1.05 |
+| json_generate | 120 | 182 | 195 | 1.51 | 0.93 |
+| json_parse | 118 | 143 | 141 | 1.22 | 1.02 |
+| prism_walk | 412 | 802 | 884 | 1.95 | 0.91 |
+| invoice_build | 202 | 221 | 240 | 1.09 | 0.92 |
+| invoice_render | 198 | 179 | 197 | 0.90 | 0.91 |
+| render | 228 | 206 | 194 | 0.90 | 1.06 |
+| rules | 293 | 502 | 475 | 1.71 | 1.06 |
+| query_aggregate | 239 | 231 | 248 | 0.97 | 0.93 |
+| query_lazy | 415 | 468 | 485 | 1.13 | 0.96 |
+
+Worst against CRuby: ostruct 2.36, csv_parse 2.24, erb_result 2.16, prism_walk 1.95, optparse 1.83, erb_compile 1.78,
+rules 1.71, time 1.66. Better than CRuby: shellwords, invoice_render, render, query_aggregate. Most moved since master:
+ostruct 0.73, uri 0.76, csv_generate 0.78, forwardable 0.78, delegate 0.81, gem_version 0.80.
+
+Earlier entries follow.
+
 2026-11-19 evening, c99c2ef6 (rounds twenty-two, twenty-four and twenty-five merged: `Array.new`
 in typed bodies, `@x ||= v`, constants looked up again), Release net10.0, the same host as
 below, load 0.6-1.1 throughout, `git status` clean. This is the timing half those three
@@ -442,6 +564,22 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
 0.6 -> 18, `Class.new` 0.5 -> 12, `Class.new { def a; end }` 0.9 -> 37. Gaps 30 to 32.
 
 ## Gaps, worst first
+
+Ranked from the 2026-11-29 micro table (16dd2a9e), IronRuby/CRuby above 1.3; the numbered gaps below keep their notes:
+
+- `s_any1` 1.79 - gap 13 (an iterator called with a small block: Integer#times, Array#each/map/any?)
+- `yield` 1.70 - gap 13 (calling an iterator), 18
+- `s_each1` 1.52 - gap 13 (an iterator called with a small block: Integer#times, Array#each/map/any?)
+- `s_any2` 1.51 - gap 13 (an iterator called with a small block: Integer#times, Array#each/map/any?)
+- `nil?` 1.45 - gap 1 (a call from a hot body; its notes on `nil?` there)
+- `s_each2` 1.41 - gap 13 (an iterator called with a small block: Integer#times, Array#each/map/any?)
+- `veach1` 1.38 - gaps 14 and 18 (a Ruby `each` yielding in a `while`)
+- `s_map1` 1.34 - gap 13 (an iterator called with a small block: Integer#times, Array#each/map/any?)
+- `veach2` 1.33 - gaps 14 and 18 (a Ruby `each` yielding in a `while`)
+- `s_times1` 1.32 - gap 13 (an iterator called with a small block: Integer#times, Array#each/map/any?)
+- `veach4` 1.31 - gaps 14 and 18 (a Ruby `each` yielding in a `while`)
+
+AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 1. **Calls of other methods from hot bodies** (`CallSite.Target` 24-32% of every
    benchmark; `abs` 1.77 and 1.35 in two runs, `ivar_rw` 1.63, `nil?` 1.45, `getter` 1.37,
@@ -1235,6 +1373,10 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     (`IR_LIGHT_MATCH_SINK=1`). **perf/sinkcarrier** made the frame's own sink the site's scope argument (0.955-0.982
     of the instructions, 0.89-0.90 of the time) and turned it on. The methods that read their `$~` or have blocks are
     what is left.
+    **perf/lightmread** lets a match sink read its own `$~` through `$1`..`$9`, `$&`, `` $` ``, `$'`, `$+` (from the
+    scope if made, else the sink, else nil): +112 light frames, 0.66 of the allocation per call, 0.94 of the time on
+    its pair; its second round adds `$~` under a guard on the global (+124 in all, 0.86 on its pair, nothing end to
+    end on app-shapes); both off by default (`IR_LIGHT_MATCH_READ=1`). Left: blocks.
 17. **The prelude calls its C# helpers as methods**: about 230 private `__x__` methods,
     called 1,928 times in `ruby4.rb` through call sites (8-12 ns each, a rule to bind per
     site at start-up, 0.2-0.4 ms). TruffleRuby's `Primitive.x` is replaced at parse time.
@@ -1373,7 +1515,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     10.1 us (CRuby 2.3). perf/enoent (see Landed): on Linux `File.open` of a missing file no longer goes through the CLR's two
     exceptions, 56 -> 37 us (CRuby 3.4). Left, for every Errno C# throws: `RubyExceptionData.HandleException` replaces it with
     an instance the prelude's `SystemCallError.new` makes, and takes the whole trace at once before that Ruby code runs, so
-    no mark defers it; a deferred capture there (the compiled frames' lines now, the walk on exposure) is the next step.
+    no mark defers it. perf/errnodefer (see Landed) defers it there: a missing file 37.8 -> 12.6 us.
 23. **A method made by `define_method` is called at 2.3 times CRuby's time** (64 against
     28 ns; a `def` of the same body 31; YJIT 2-5 ns): the method JIT takes no block as a
     method body. Rails-style code defines most of its small methods this way.
@@ -1460,6 +1602,11 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     its caller's literal for good, so at fcbc67b Havlak was back at 1.70-1.79 GB. Now a
     method's scope holds the block as a light frame's does (see Landed, perf/heldrfc):
     1.18 GB.
+    perf/ivars (design only, see Landed) took the next lead, the `Object[]`: every object with variables is a
+    `RubyObject`, a `RubyInstanceData` and a slot array, 128 bytes for three variables (CRuby 40).
+    `Docs/embedded-ivars.md` puts the shape and the first slots in the object (sized sealed variants a class's allocator
+    chooses by its capacity hint): 72 bytes and 18-24 ns to make against 40 ns, reads level - the times a prototype's
+    bounds (no `RubyObject` constructor, no move path), the implementation's to be measured in stage 1.
 26. **Start-up: `gem` and `irb` answer in 0.7 to 2.2 s, CRuby in 0.1 to 0.2** (the one
     thing that has to stay fast while the tiers stay on by default, and it is not fast).
     2026-11-18, a7060a27, the ReadyToRun host (`IR_CONFIG=R2R`, what `ir.sh` runs when
@@ -2075,6 +2222,97 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   gate-matrices on the 15 matrices for JIT, calls, ivars, OSR and Integer ops in 6 modes: 377 same, 7 baseline, no DIFF;
   AWFY all fourteen verify; ruby/spec, all five suites at ci.yml's pins (32,680 examples): no failure the known list
   does not name. Not timed: the machine was at load 40-70 throughout (`ab.rb -i` on core-small did not finish in 2 h).
+- **Gate of 2026-12-05 for round 16 of round thirty-seven** (perf/crubydiff's rounds after its twenty-fifth - Array#sort's
+  frame on the R2R host, Range#each's and a sent `<<`'s, File#initialize's and IO.write's, the one-parameter
+  respond_to? warnings; claude/cruby-test's rounds 17-21 - test/ruby 6,752 -> 6,769 passing; perf/sumblock,
+  perf/erbesc and perf/mega; perf/aotosr's fifth to tenth rounds - a block parameter tested for truth or called,
+  the loop tier-up, [BlockNotKept] on reverse_each and the sorts, the AOT compiler's frame names and lines;
+  perf/jitrestopt; and the review of #311, below): the branch at 4bad257e against master 2d4b0dc2 (#312 and #313
+  merged in), Release net10.0, the composite R2R host on both, four cores: **PASS**. Gated in a worktree of its own
+  and pushed after.
+  The merge: the ledger, entry by entry (a scratch three-way merge of entries: ours' order and gate marks, theirs'
+  new entries before their successors), and ArrayOps' Array#sort, which keeps perf/crubydiff's NoInlining and
+  perf/aotosr's [BlockNotKept]. ReflectionCache.Generated.cs is what ClassInitGenerator writes. No new DLR patch.
+  The review of #311 (CodeRabbit on round 15, 17 findings), each checked against the code and CRuby 4.0.10 by the
+  session whose code it was: 16 fixed here, among them a wrong result in round 15's perf/jitrest - a hot caller bound
+  directly to a callee redefined with a rest passed its argument as the rest Array (`wrap(7)` gave 7 for [7];
+  BindCallee refuses a callee with a rest, 1eb8d0a3) - a block read on the right of a parallel assignment taken as
+  only passed on (c7976420), a re-made Errno's deferred trace when StandardError#initialize keeps it (4ca021b),
+  reading a directory opened through `..` (EISDIR, 4dbe2e63), the `..` opener on browser-wasm, and four in
+  claude/cruby-test's code fixed in the gate's tree (4812766a: RUBYOPT=-W0c and -W0eCODE refused as CRuby refuses
+  them, --backtrace-limit near Int64.MaxValue, Range#min with a block under a prepended `min` that calls super, the
+  Ractor warning decided by one compare-exchange). One declined: Dir.exist? answers as File.directory? does (MRI's
+  rb_file_directory_p behind both), so on Linux it no longer asks a host's custom PAL - CRuby's behaviour, the
+  owner's decision.
+  The review of round 16 itself (18 findings, after this gate; each checked against CRuby 4.0.10, all real, all fixed
+  in the gate's tree): a block parameter read inside a block argument, `sink(&($saved = b))`, was taken as only passed
+  on, and the kept literal was reused (the finder walks a block argument that is not the parameter itself); `b.call`
+  with Proc#call made private reaches method_missing, which may keep the Proc (the guard asks for a public
+  Proc#call); Process.kill sent what a #to_str gave when that was an Integer, and SignalException.new raised
+  NoMethodError for one giving nil (signm2signo's check, once); the megamorphic table is off where code cannot be
+  generated (NativeAOT); a capture in a group of a find pattern, `in [*, ([a]), *]`, was nil in the branch; inspect
+  reads the variables after respond_to? and refuses one of three parameters; %G and %g of a year past Int32, and a
+  year whose days overflow a long is out of range instead of 1969; `-C base -C ""`; and the ledger's, README's,
+  design note's and two scripts' own slips. Rerun for these: IronRuby.Tests (1,564, none failed, five new tests) and
+  the spec files of the code touched; not the timing runs, which nothing here reaches but the two refusals.
+  IronRuby.Tests (Debug, whole suite): 1,559 tests, none failed.
+  `gate-matrices.rb --all` in 7 modes (the six default ones; IR_PASSED_BLOCK_CALLS, IR_PASSED_BLOCK_TESTS,
+  IR_PARKED_SORT, IR_MEGAMORPHIC, IR_INT_BLOCK_SUM and IR_AOT_TIER_UP_LOOPS off at once): 1,445 same, 116 baseline, 7
+  DIFF, all string-race-matrix (five runs of each tree: rows not ok 420 on master, 419).
+  A probe file for the round (sort's, sort!'s and sort_by's block frames, Range#each's and a sent `<<`'s; the
+  one-parameter respond_to? warnings through Warning.warn; signal names; defined? and respond_to_missing?; Time.new
+  strings and years past an int; regexp intervals and backreferences; Marshal's invalid Symbol and relabelled
+  struct; public in a refine block; a pattern in parentheses; File.new's, open's and IO.write's frames; sum with a
+  block and a redefined Integer#+; html_escape; a megamorphic site through a redefinition and method_missing; a
+  block parameter tested, called and kept, with Proc#call redefined; reverse_each and the sorts hot; a rest after
+  optional parameters; library loops across the tier-up): CRuby's output but for two rows, in every mode, neither
+  new (master: 20 lines) - sort_by's block frame is 'Array#sort_by' for CRuby's 'Array#each' (perf/crubydiff's open
+  lead), and `Time.utc(2**40, 1, 1)` is out of range (the Bignum years left as they are). The first probe run found
+  the respond_to? warning's "is defined here" line missing under $VERBOSE without -w: fixed on perf/crubydiff
+  (b8f7b970) and in the round.
+  ruby/spec, all five suites (32,285 examples): no failure the known list does not name.
+  Census against master 2d4b0dc2: method JIT 133 up, 1 down (net-imap's `initialize(client, &command_proc)`, which
+  stores its block through a parallel assignment: the review fix's shape, rightly refused now); light frames none
+  changed.
+  AWFY, 8 iterations: all fourteen verify. AWFY 12 in both orders: geomean new/base 1.003 and 1.007; DeltaBlue 1.050
+  and 1.056 in the two, alone six times alternating: medians 43,146 (master) and 43,584, 1.01, each ahead three
+  times. micro-table in both orders: symcase, swap and veach4 over 5% slower in both (yield 0.93, treefind 0.85
+  faster in both); alone, `ab.rb -r 6` and `-r 10`: symcase 30.4 -> 28.1, veach4 446.8 -> 446.1, swap 58.4 -> 58.7,
+  all overlapping, and the same with the round's switches off: noise.
+  Start-up on the composite R2R host (best of ten alternating, two runs): `-e 1` 1.02-1.05, `gem --version`
+  0.96-0.99, `gem list` 0.90-0.93 (the loop tier-up at 100 calls), `require "irb"` 1.01-1.03, irb 1+1 0.98-1.02.
+- **Gate of 2026-12-04 for round 15 of round thirty-seven** (perf/crubydiff's twenty-fifth round - a path with `..`
+  opened as written, Dir.exist? as File.directory?, File.realpath as MRI's, Errno messages with `@ rb_sysopen`;
+  claude/cruby-test's rounds 15-16 - option clustering, -K, missing-argument messages, --backtrace-limit, chained -C,
+  Ractor's warning once, Range#min/max with a block, test/ruby 6,724 -> 6,752 passing; perf/aotosr's second and fourth
+  rounds, the startup library's tier-up and passed blocks with optional, rest and keyword parameters, with perf/dmethjit's
+  move of the from-source compile behind the tier-up; perf/errnodefer; perf/jitrest; perf/lightmread, off by default):
+  the branch at 4dd6aca4 against master 48b538c1 (#307-#309 merged into the round first, after #303, #305 and #306),
+  Release net10.0, the composite R2R host on both, four cores: **PASS**. Gated in a worktree of its own; the round was
+  pushed ungated on 2026-12-02 at the user's request (54471195), this entry and master's resume work after.
+  The merges: only the ledger conflicted in the round itself; RubyModule's class variable lookup is perf/jitbody's
+  version of round 14's hand merge. Master's #307-#309 (resume in the interpreter, DLR patch 0113) merged with no
+  conflict, through JitCompiler, JitStub, RubyMethodBody and MethodDefinition. The merges had doubled three entries'
+  status lines (perf/unkept, perf/unkept2, perf/unkept3: a stale "not gated" under the gated one) and taken
+  perf/enoent back to "not gated" (round 14 gated it): fixed here.
+  IronRuby.Tests (Debug, whole suite): 1,538 tests, none failed.
+  `gate-matrices.rb --all` in 8 modes (the six default ones; IR_AOT_TIER_UP, IR_DEFER_ERRNO, IR_JIT_REST and
+  IR_PASSED_BLOCK_PARAMS off at once; IR_LIGHT_MATCH_READ on): 1,635 same, 133 baseline, 8 DIFF, all
+  string-race-matrix. Five runs of its matrix on each tree: rows not always ok 215 (master) and 212, the same rows on
+  both (`index`, `rindex`, `byteslice` against `slice!` of the front and `insert` changing sides from run to run).
+  A probe file for the round (a path through a missing or symlinked directory and `..` for reading, writing, Dir.exist?
+  and realpath; Range#min with a block and Enumerable#min removed; passed-on blocks with optional and rest parameters
+  hot, and kept; an Errno kept by a redefined initialize; rest parameters hot; `ruby -cw`'s clustering; Ractor's warning
+  once) prints CRuby's output with the JIT on, off, with the round's switches off and on the R2R host (master: 20 lines).
+  ruby/spec, all five suites (32,285 examples): no failure the known list does not name.
+  Census against master 48b538c1: method JIT 131 up (rest parameters), light frames none changed, nothing down.
+  AWFY, 8 iterations: all fourteen verify. AWFY 12 in both orders: geomean new/base 1.015 and 0.997 (base/new 1.003);
+  none more than 5% slower in both (CD 1.072 and 0.993, Sieve 1.079 and 0.952, Towers 1.056 and 0.991). micro-table in
+  both orders: no line more than 5% slower in both (cmp 1.06 and 0.87, symcase 1.05 and 0.97).
+  Start-up on the composite R2R host (best of ten alternating, two runs): `-e 1` 0.97-1.00, `gem --version` 0.96-1.03,
+  `gem list` 1.00-1.02 (round 14's finding: perf/dmethjit's move of the compile behind the tier-up keeps it level),
+  `require "irb"` 1.02-1.04, irb 1+1 1.01-1.03. `require "irb"` alone, 30 alternating runs: median 756 / 760 ms, p25
+  735 / 739: level. Round 15 is about CRuby's behaviour and allocation, not time; it leaves master's speed where it was.
 - **Gate of 2026-11-29 for round 14 of round thirty-seven** (perf/crubydiff's twenty-third and twenty-fourth rounds -
   defined?'s interned String, Array#sum and Enumerable#sum without a redefined Integer#+ reconciled with perf/yieldloop3's
   front loop, operator frames, chilled literals at every frozen check, read_nonblock's buffer; claude/cruby-test's
@@ -2115,6 +2353,257 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   now runs nine of them (rubygems' Version#<=> and #release, optparse's parse_in_order, the prelude's
   __array_select_bang__, each_line, rstrip, to_h, uniq...), about 50 ms. Level with master rather than worse; perf/dmethjit
   is to fold the from-source compile into its tier-up (counted calls, not the first one).
+- **perf/aotosr, tenth round (2026-11-30) - `b.call` of a block parameter keeps the caller's literal reusable, behind a
+  guard on Proc's methods** (`IR_PASSED_BLOCK_CALLS=0` takes it out; step 2 of `Docs/block-parameter-calls.md`) -
+  gated 2026-12-05 (round 16's gate entry). The frame's test (`BlockParameterOnlyPassedByFrame`) takes `b.call(args)`, `b.(args)` and `b.yield(args)` with
+  no block argument and arguments that do not read b, where no refinement is active; the receiver goes through
+  `RubyOps.CheckCalledBlock`, which leaves the Proc reusable only while it is a plain Proc of class Proc and Proc#call and
+  #yield are the library's own (`RubyContext.AreProcCallsBuiltin`, against RubyModule.GlobalMethodVersion; the answer is
+  kept on the Proc per version, `Proc.CalledCheckVersion`). The call is today's site.
+  - Bytes a call, R2R, library off, switch off -> on: `def m(x, &b) = b.call(x)` 296 -> 24, `b.()` 296 -> 24,
+    `b ? b.call(x) : x` 296 -> 24, `block_given? ? b.call(x) : x` 298 -> 24 (yield: 25); `b&.call` and `b[x]` not taken
+    (296 both ways).
+  - Time (`ab.rb -r 4`, `Util/bench/passed-block-shapes.rb`, off / on): `call_b` 109.0 / 86.7 (0.80), `call_tern` 0.79,
+    `call_each` (four `b.call` in a loop) 227.8 / 224.2 (0.98, overlapping), `yield_ctl` 0.94. A first guard that checked
+    at every call made `call_each` 1.30, then 1.10 with a cheaper check; the per-Proc version cache took it to 0.98.
+  - Census: 0 methods changed (switch off against on).
+  - Checks: `Util/passed-block-matrix.rb` gains fourteen rows (call, (), yield, a test, keywords, a splat, b&.call, b[];
+    break/next/return through b.call; a binding and a proc kept by the block; no block; a lambda with &; Proc#call
+    redefined to keep its receiver; a Proc subclass and a singleton #call that keep it; a module with a keeping #call
+    extended into the Proc between two calls; a refinement of Proc#call, in the new
+    `Util/passed-block-matrix-refined.rb`; four threads): its 50 rows give CRuby's output on the R2R host by default, with
+    `IR_PASSED_BLOCK_CALLS=0`, `IR_PASSED_BLOCKS=0`, `-X:NoJIT -X:NoOSR` and without the library. With the guard
+    switched off the redefinition row fails (1,160 different Procs kept of 3,000), so the rows bite. block-pass,
+    held-block, block-given, jit-blockparam, parked-scope, literal-block-light, block-nest-reuse, sort-block, aot-tier and
+    jit matrices: CRuby's output. Not finished when the session wound down: IronRuby.Tests (Debug) ran 385 tests with
+    0 failures and was stopped; ruby/spec (core proc, kernel, enumerable, language) was not run. Both are owed to the gate.
+
+- **perf/aotosr, ninth round (2026-11-30) - a precompiled frame's line from its frame record, where it has one** -
+  gated 2026-12-05 (round 16's gate entry); a correctness fix, perf/crubydiff's second AOT item. With the startup library, `Time.parse("garbage!!")`
+  reported `Time.make_time` at time.rb:202 (CRuby: 203, the raise in the if's branch) and `Time.strptime("x", "%Y")` at
+  463 (464). A precompiled frame's line came from its IL offset through the library's line table, and optimized code
+  keeps no IL offset at a statement nested in an expression whose IL stack is not empty: the frame reported the enclosing
+  statement's line.
+  - Option (b), tried first: a nop at each recorded sequence point (a NOP boundary), in the AOT LambdaCompiler. Neither the
+    JIT nor crossgen2 kept it in optimized code: the lines did not move, and the library grew 41.33 -> 41.53 MB of IL.
+    Reverted.
+  - What landed: a method that runs a block or a loop has a PrecompiledFrames record of its own, its line set at each
+    statement (ThreadFrameAdder, working again since the eighth round); RubyStackTraceBuilder now takes that record's line
+    for such a frame (TakeCompiledFrameLine, as for runtime-compiled lambdas) and the line table only for the others. No
+    cost on calls; methods without a block or a loop keep the line table's answer, imprecise where the frame's call sits
+    in a nested expression (none of the rows below).
+  - Lines, R2R, library with `IR_AOT_TIER_UP=0`: make_time 202 -> 203, strptime 463 -> 464; Gem::Version#initialize,
+    Time.xmlschema, Set#initialize, Gem::Requirement.parse as before (already CRuby's).
+  - Time, against the merged head without it (87c00837), R2R: AWFY `--quick`, 10 s: geomean 1.004 (single benchmarks
+    both ways, noise for a change off the call path); start-up medians `ir -e 1` 418 -> 396, `gem list` 860 -> 850; a
+    raise rescued through Time.make_time with its backtrace read, 143 -> 149-163 us (the exception path only).
+  - Checks: check-startup.sh passes entirely (all 25 lines of startup-checks.rb the same with and without the library),
+    with a new row for Time.strptime (base: 463). ruby/spec core exception, kernel, thread and language (5,810 examples):
+    as base. IronRuby.Tests (Debug, whole suite): PASSED.
+  - Also this round: master 2371c46e (#303 with #305 and #306) merged; on it the aot-tier, passed-block, sort-block,
+    yield-loop, array-sum, osr-array, jit, parked-iterator and parked-scope matrices and all 22 jit-* matrices give CRuby's
+    output on the R2R host (block-loop's two Range#each frame rows as before). passed-block-matrix differed in one row
+    once, on the first run after the build, and not in 31 runs since (18 of them three at a time): not reproduced.
+
+- **perf/aotosr, eighth round (2026-11-29) - the AOT compiler reads frame names with the runtime's parser: the startup
+  library's methods have their frames for other threads' backtraces again** - gated 2026-12-05 (round 16's gate entry); a correctness fix, from
+  perf/crubydiff's diagnosis. `AotCompiler.IsMethodOrBlock` and ThreadFrameAdder still looked for the frame-name format of
+  before #246 (`ℑℜ:label∶line∶...`); the runtime has encoded `IR|label|line|id|file` since 2026-11-20, so no lambda
+  passed: no def or block got its PrecompiledFrames frame (Thread#backtrace of a thread in Kernel#loop, Set#each,
+  mon_synchronize, then lacked them: check-startup.sh, on master too), and no method with a loop was left to the JIT
+  (`LoopMethodsJitted`). Both now go through `RubyStackTraceBuilder.TryParseRubyMethodName`.
+  - The loop-JIT rule, working again, made `gem list` take 10-11 s instead of 0.84 (`IR_PHASE_TIMES`: the JIT 10,488 ms
+    for 351 methods, against 146 ms; optparse's parse_in_order block, 21 KB of IL, and three of about 10 KB compiled FullOpts
+    at their first call). It is off by default now (`IR_AOT_LOOP_JIT=1` turns it on), as it was in effect since #246; a hot
+    library method is compiled from source by the tier-up anyway.
+  - Start-up, R2R, the library before / after, 12 rounds alternating, median (least): `ir -e 1` 397 / 372 (376 / 339),
+    `gem list` 822 / 827 (760 / 774), `require "irb"` 898 / 851 (814 / 799): the same within noise. The frames cost a
+    precompiled body's calls only, before it tiers up.
+  - Checks: check-startup.sh - the library matches its sources, the tree copy and the fixtures pass, and startup-checks.rb's
+    thread-backtrace rows (Kernel#loop, Set#each, mon_synchronize, then, backtrace_locations) are now the same with and
+    without the library. Still differing: `Time.make_time`'s line (time.rb:202 against 203), which the loop-JIT rule had
+    made right (the method then ran as JIT code): perf/crubydiff's second item, next. aot-tier, yield-loop, array-sum,
+    sort-block and passed-block matrices on the new library, with the tier-up on and off: CRuby's output. IronRuby.Tests
+    not run: the change is in the AOT compiler, which the suite does not use.
+
+- **perf/aotosr, seventh round (2026-11-29) - Array#reverse_each, #sort, #sort! and #sort_by are [BlockNotKept], and a
+  method calling them with a literal may park** (`IR_PARKED_SORT=0` takes the parking out) - gated 2026-12-05 (round 16's gate entry). Step 4 of
+  `Docs/block-parameter-calls.md`. Each method audited: `reverse_each` (IListOps) only yields; `sort`/`sort!` (ArrayOps,
+  IListOps) hand the block to `ArrayOps.SortInPlace`, whose comparison lambda yields to it during the merge sort and dies
+  with the call (the other calls - the subclass's allocate, ConvertCompareResult's `>`/`<` on the block's answer, inspect
+  for the error - are not given the block); `sort_by` (IListOps) yields once per element and compares the keys with their
+  `<=>`. Not marked: Enumerable's `each_slice`, `each_cons`, `sort_by` and the like, which hand a block of their own that
+  closes over the caller's to `self.each` - user code that may keep it. The three names were also on
+  MethodDefinition.NeverParkedIterators (a by-name list measured when none of them was [BlockNotKept]), so a method giving
+  them a literal got no parking slot and its Proc was never reused; they come off it (Enumerable's of the same names now
+  fail to park on a non-Array receiver, and the slot gives up and retries, ParkedScopeSlot.Retry).
+  - Bytes a call, R2R, library off, base ace37386 -> new: direct `reverse_each {}` 326 -> 42, `sort {}` 664 -> 368,
+    `dup.sort! {}` 664 -> 368, `sort_by {}` 912 -> 616; through the prelude: a `(&b) = A.sort_by(&b)` wrapper 888 -> 664,
+    `sort_by!` 1,040 -> 816, Enumerable#reverse_each 1,296 -> 1,072. `IR_PARKED_SORT=0` gives back the direct calls' bytes.
+  - Time (`ab.rb -r 4`, core-small, base / `IR_PARKED_SORT=0` / new): `sort_by` 552.2 / 564.6 / 515.0 (0.93 of base),
+    `reverse_each` 211.9 / 219.8 / 184.9 (0.87); Hash and Range `sort_by` (Enumerable's, now failing to park) 0.98-1.00,
+    `min_by`, `each`, `find` 0.98-1.00, overlapping.
+  - Census: not affected (no light-frame or JIT verdict changes).
+  - Checks: the new `Util/sort-block-matrix.rb` (the four methods and the prelude ones over them, called hot: values, the
+    caller's locals, a binding / a lambda / a proc kept from the block, break, raise, re-entrant, recursion, a fiber, four
+    threads, a TracePoint, frames) gives CRuby's output on the R2R host by default, with `IR_PARKED_SORT=0`,
+    `IR_PARKED_SCOPES=0`, `IR_PASSED_BLOCKS=0`, `-X:NoJIT -X:NoOSR` and without the library, and on base. (A backtrace from
+    #sort's block names Array#sort! and #sort_by's Array#sort_by where CRuby's names Array#sort and Array#each: a
+    difference of base, left out of the matrix.) ruby/spec core array, enumerable, hash, range and language (7,537
+    examples): the same as base. IronRuby.Tests (Debug, whole suite): PASSED.
+
+- **perf/aotosr, sixth round (2026-11-29) - a precompiled def with a loop tiers up after 100 calls, not at its first
+  call** (`PrecompiledTierStub.LoopCalls`, `IR_AOT_TIER_UP_LOOPS`) - gated 2026-12-05 (round 16's gate entry). Round 14's gate found that the first
+  round's first-call compile of every library def with a loop cost start-up: `gem list` compiled nine defs from source
+  (Gem::Version#<=>, #release, add_extra_args, parse_in_order; ruby4.rb's __array_select_bang__, each_line, rstrip,
+  to_h, uniq), 0.98-1.02 of master's time against 0.86 with -X:NoOSR (about 50 ms; round 13 had 0.87-0.90). Such a def
+  now runs behind the tier-up stub like any other, with its own count (default 100; 1000 for the others; 0 keeps them
+  precompiled). Defs compiled from source at start-up by the threshold for loops (`IR_STARTUP_DLL_TRACE=1`, all
+  reasons): 1 - `gem list` 11, `require "irb"` 5; 10 - 5, 5; 30 - 4, 4; 100 - 2, 2; 300 - 2, 2; `ir -e 1` none at any.
+  The cost: a def called a few times that loops long stays in its precompiled body (no loop count is kept there: saved
+  code has no OSR counters).
+  - Start-up on the R2R host against master c4719ea, 15 rounds alternating, median (least): `ir -e 1` 411 -> 364
+    (0.89; 362 -> 334), `gem list` 883 -> 813 (0.92; 831 -> 765), `require "irb"` 923 -> 853 (0.92; 853 -> 773); the
+    first-call behaviour (`IR_AOT_TIER_UP_LOOPS=1`) 374, 842, 830. `gem list` alone, 12 rounds: master 918 (862), new 841
+    (731), new with -X:NoOSR 802 (738).
+  - Time (`ab.rb -r 4`, core-small, R2R; master / first call / library off / new): `sum_blk` 679.2 / 552.2 / 550.4 /
+    561.7, `take_while` 355.9 / 307.6 / 313.9 / 310.7, `drop_while` 355.9 / 308.5 / 319.5 / 313.4, `each_slice`,
+    `inject`, `tap`, `filter_map` the same as the first-call behaviour and the library off (0.97-1.03, overlapping).
+  - Census: not affected (no compile-path change outside the library).
+  - Checks: aot-tier, array-sum, yield-loop, osr-array and parked-iterator matrices on the R2R host with the default,
+    `IR_AOT_TIER_UP_LOOPS=1` and `=0`, `IR_AOT_TIER_UP=0` and without the library: CRuby's output (array-sum's two
+    Integer#+ rows as before). check-startup.sh: the library matches its sources, the tree copy and the fixtures pass;
+    startup-checks.rb differs in the rows it differs in on master c4719ea (a `Time.make_time` backtrace line one off with
+    the library, and the thread-backtrace rows: Kernel#loop, Set#each, mon_synchronize, then): the first-call compile had
+    hidden the first two (both defs have a loop), which are the library's own bugs, still open. IronRuby.Tests (Debug,
+    whole suite): PASSED.
+
+- **perf/aotosr, fifth round (2026-11-29) - a block parameter tested for truth still counts as only passed on**
+  (`IR_PASSED_BLOCK_TESTS=0` takes it out; `Docs/block-parameter-calls.md`, `Util/perf/block-param-uses.rb`) -
+  gated 2026-12-05 (round 16's gate entry). The parent's lead was a block-parameter proxy for `b.call`, to be designed first. Counted before designing
+  (Prism over ruby4.rb / Src/StdLib, methods with a named block parameter): only passed on 19 / 373, passed and tested
+  for truth in the body 33 / 87, also called (`b.call`, `b.()`, `b[]`) 5 / 26, used inside a nested block 33 / 148,
+  yields or super 17 / 259, other uses 36 / 173. So the truth tests came first: `BlockParameterOnlyPassedByFrame` takes
+  the parameter as the condition of an if, unless, elsif or `?:` (no call is made for a truth test; `!b` is a call of
+  BasicObject#! and is not taken). Steps 2 (calls, with a guard on Proc's methods), 3 (nested blocks: the scope's
+  parking) and 4 (`[BlockNotKept]` on C# methods) are designed in the doc, not built.
+  - Bytes a call, R2R, library off, switch off -> on: `unless b`, `if b`, `b ? :`, `x if b` 296-302 -> 72-86; `!b ?` 296
+    -> 304 (not taken, as designed). Time (`ab.rb -r 4`, `Util/bench/passed-block-shapes.rb`, CRuby / off / on):
+    `test_unless` 179.0 / 167.4 / 143.9 (0.86), `test_ternary` 183.8 / 167.7 / 153.9 (0.92); controls 1.01-1.02.
+  - Not reached: the prelude methods of the kind looked at (`Array#bsearch`, `sort_by!`, `uniq!` with a block,
+    Enumerable `each_slice`/`each_cons`, `to_enum`, Array#sum) are light frames that now take the passing entry, but
+    pass their block to C# methods not marked `[BlockNotKept]`, so the pass is never confirmed: their allocation did not
+    move (368-1,984 bytes a call). Step 4 of the doc.
+  - Census: 0 methods changed (switch off against on).
+  - Checks: `Util/passed-block-matrix.rb` gains four rows (unless/if/`?:`/modifier if/elsif hot, tested then kept on every
+    call, `!b` with a Proc#! that keeps its receiver, called without a block); its 39 rows give CRuby's output with
+    the default, `IR_PASSED_BLOCK_TESTS=0`, `IR_PASSED_BLOCK_PARAMS=0`, `IR_PASSED_BLOCKS=0`, `IR_PARKED_SCOPES=0`,
+    `-X:NoJIT -X:NoOSR` and without the library. block-pass, held-block, block-given, jit-blockparam, parked-scope,
+    literal-block-light, block-nest-reuse, aot-tier and jit matrices: CRuby's output. ruby/spec language, core proc,
+    enumerable, enumerator, array and range (7,404 examples): the same with the switch on and off. IronRuby.Tests
+    (Debug, whole suite): PASSED.
+
+- **perf/aotosr, fourth round (2026-11-29) - a method that only passes its block on keeps the caller's literal reusable
+  with optional, rest and keyword parameters too** (`JitStub.BlockParameterOnlyPassedByFrame`, `IR_PASSED_BLOCK_PARAMS=0`)
+  - gated 2026-12-04 (round 15's gate entry). MethodDefinition's PassedBlock (IR_PASSED_BLOCKS: `RubyOps.EnterLightMethodPassingBlock`,
+  `HoldPassedBlock`) asked the JIT's `BlockParameterOnlyPassed`, which takes only mandatory parameters because the typed
+  bodies need that; the frame does not. So `def m(x = nil, &b) = @a.each(&b)`, `(*r, &b)` and `(k: 1, &b)` named their
+  block (`EnterLightMethodNamingBlock`: never reusable) and the caller made a Proc every call. Measured first (R2R,
+  library off, bytes allocated per call with a literal block): `(&b)` unused 55, `(i, &b)` 52; `(i = 0, &b)` 358,
+  `(*r, &b)` 368, `(k: 0, &b)` 363; passing it on with an optional parameter 328 against 72 without. The frame now asks
+  its own test: the block parameter only passed on or unused, the optional defaults walked too (a default that yields or
+  calls super refuses it; one cannot name the block parameter, which is bound after it). The JIT keeps its own.
+  - Allocation per call, switch off -> on: `(i = 0, &b)` 304 -> 80, `(i = 0, &b) = i` 280 -> 56, `(*r, &b)` 368 -> 144,
+    `(k: 0, &b)` 354 -> 169.
+  - Time (`ab.rb -r 4`, new `Util/bench/passed-block-shapes.rb`, R2R, CRuby / off / on): `opt_pass` 176.0 / 163.9 /
+    149.5 (0.91), `rest_pass` 0.91, `kw_pass` 0.93, `opt_unused` 46.4 / 78.9 / 58.2 (0.74), `opt_wrap` (two such methods)
+    0.91; controls (`each(&b)`, `(x, &b)`) 1.01-1.03 overlapping. Not moved: Enumerator#with_index, `to_enum` and Array#sum
+    with a block (0.98-1.00, overlapping): with_index's and to_enum's time is the Enumerator, and the Lazy with_index
+    uses its block; sum's allocation (680-720 bytes a call on four elements, either way) is in `__array_sum__`, which
+    yields - left to perf/iter's rework of sum.
+  - Census: 0 methods changed (the switch off against on, the same build).
+  - Checks: `Util/passed-block-matrix.rb` gains fifteen rows (passers with optional, rest, keyword and keyword-rest
+    parameters: passed to one that only yields, kept on every call or some, a default that calls a method, a default that
+    yields, never used, block_given?, through a chain of such methods, kept through it, break, called without a block):
+    CRuby's output on the R2R host by default, with `IR_PASSED_BLOCK_PARAMS=0`, `IR_PASSED_BLOCKS=0`,
+    `IR_PARKED_SCOPES=0`, `-X:NoJIT -X:NoOSR` and without the library. block-pass, held-block, block-given,
+    jit-blockparam, parked-scope, literal-block-light, splat-pass, block-nest-reuse, block-scope-reuse, aot-tier,
+    parked-iterator and jit matrices: CRuby's output, as base. ruby/spec language, core proc, enumerable, enumerator,
+    array, hash, kernel and method (10,039 examples): the same with the switch on and off. IronRuby.Tests (Debug, whole
+    suite): PASSED.
+  - Fixed after review (CodeRabbit on #311): `BlockPassFinder` did not see a read of the block parameter on the right of a
+    parallel assignment, which `Walker` leaves out, so `def keep(x = nil, &b); a, c = b, nil; a; end` took the passing
+    entry and returned a Proc that stayed reusable: the caller's next call made the same Proc again (3,000 calls kept one
+    Proc, against CRuby's 3,000; the matrix row threw NullReferenceException). The JIT's `BlockParameterOnlyPassed` asks
+    the same finder, so `(&b)` alone had it too, since perf/passedblock. The finder now walks the right-hand values. A
+    matrix row for both forms: CRuby's output on R2R and Release, with each switch off and with the tiers off.
+
+- **perf/aotosr, third round (2026-11-29) - measured only: Ruby code compiled at run time has no tiered PGO**
+  (`Docs/tiered-ruby-code.md`, `Util/perf/pgoprobe`; nothing in the runtime changed). Why `filter_map` and some hash
+  shapes ran faster precompiled than from source after round two's tier-up: the precompiled body is a static method,
+  which tiered compilation compiles again with Dynamic PGO; a body compiled at run time is a `DynamicMethod`, which it
+  never does. R2R host, core-small, `ab.rb -r 4`, static method (`DOTNET_ReadyToRun=0`) / DynamicMethod
+  (`-X:NoAdaptiveCompilation`): `filter_map` 427.9 / 503.3 (0.85), `hash_group_by` 0.86, `hash_filter_map` 0.87,
+  `hash_each_w_obj` 0.91, `zip` 0.93, `inject_sym` 0.99; with `DOTNET_TieredPGO=0` the two are the same (542.8 / 563.9,
+  1,021.0 / 1,015.6). Ten switches ruled out first (OSR, JIT, parking, light frames and blocks, nested and passed
+  blocks); the interpreter-first compile is a small part (`-X:NoAdaptiveCompilation` 523 -> 501 on `filter_map`);
+  about 1,500 of 11,800 instructions (callgrind, no PGO anywhere) stay unexplained.
+  - The probe on .NET 10.0.15 (`DOTNET_JitDisasmSummary`): a `DynamicMethod` and a method of a **collectible**
+    `AssemblyBuilder` are both compiled once, FullOpts; only a method of a non-collectible one goes Instrumented Tier0 ->
+    Tier1 with PGO (111-124 ns against 129-137 on the probe's loop). .NET 11 was not installed in this session: the
+    probe answers it in one run, the first step of any build.
+  - Costs, from the probe: emitting a type and method into a ModuleBuilder 186-207 us against 160-176 for a
+    DynamicMethod; about 1.3 KB of managed memory per method never freed, plus native type and code; Tier0 warm-up
+    (first 2,000 calls 549-646 ns against 432-596); no runtime objects in statics (several runtimes per process), so
+    constants stay in a closure argument; and a compiler, since `System.Linq.Expressions` cannot target a
+    MethodBuilder - the AOT tool's port (about 11,300 lines) can. The note orders the work: .NET 11 probe, a prototype
+    of the tier-up's compile into a per-runtime module on its own branch after #303, then LightLambda's with a cap.
+  - Fixed after review (CodeRabbit on #311): the note's `dotnet run --project Util/perf/pgoprobe -f net11.0` fails on a
+    clean checkout (NETSDK1005): NuGet's restore leaves the global TargetFramework out and writes the default's assets
+    only (seen with `-f net8.0` on the 10.0 SDK). The probe takes `-p:ProbeTfm=net11.0` instead, which restore keeps.
+
+- **perf/aotosr, second round (2026-11-29) - the startup library's methods are compiled from source once hot
+  (`PrecompiledTierStub`, `IR_AOT_TIER_UP`)** - gated 2026-12-04 (round 15's gate entry). A precompiled body is never a light frame
+  (`MethodDefinition.TransformBody`'s `allowLightFrame`: a light frame's shape and sites are object constants that
+  cannot be saved), so on the R2R host every method of ruby4.rb, rubygems and the startup stdlib made its scope on
+  every call. Measured first (R2R, library / `IR_STARTUP_DLL=none`): `[1, 2, 3, 4].tap { |x| x }` 518 / 51 bytes a call
+  (`System::GC.GetAllocatedBytesForCurrentThread`); core-small, `ab.rb -r 3`, all 96 shapes: `tap` 1.61, `String()` 1.53,
+  `then` 1.46, `dig_arr*` 1.21-1.45, `String(int/nil/sym)` 1.28-1.38, `range_sum` 1.29, `strip` 1.24, `sum` 1.21, about a
+  quarter of the shapes over 5%. Not ReadyToRun code (`DOTNET_ReadyToRun=0` keeps the gap), not the thread frames (a
+  library built with `IR_AOT_THREAD_FRAMES=0` is as slow); callgrind instructions +10% on `tap`, so it is allocation.
+  - The change: every precompiled body gets an arity-specialized stub (0-5 arguments and `object[]`: every Ruby method
+    delegate type), a CLR frame without a Ruby name, as JitStub's trampolines are. It counts calls down from
+    `IR_AOT_TIER_UP` (default 1000, 0 = today's behaviour); at zero one thread (compare-exchange) has the def compiled
+    from its source (`RubyMethodBody.CompileTierUp`, through `PrecompiledCode.ParseDefinition` and its hash check), and
+    publishes it through a volatile field; others keep calling the precompiled body until then. The body points its
+    dispatchers at the new delegate through `OnLightCompiled`, as for a LightLambda; a rule that baked the stub in calls
+    through it. One stub per compilation (per runtime, per declaring module).
+  - The trap that set the threshold: a caller's parking slot gives up for good after 64 calls in a row that could not
+    park (`ParkedScopeSlot.MaxFailures`), and the precompiled callee holds the caller's literal block in its scope on
+    every call. With N = 1000 `tap` became a light frame and still allocated 351 bytes a call; with N = 1, 57. N = 32
+    or 50 instead compiled 76-122 defs during `gem list` and `require "irb"`, 27% slower start-ups (about 2 ms a def:
+    transform, CLR JIT of the light lambdas, GC). So the slot now retries once in 4,096 calls (`ParkedScopeSlot.Retry`;
+    a success resets it, a failure gives up again), and N stays above what start-up runs: at 1000, `gem list` and
+    `require "irb"` compile two defs from source, `ir -e 1` none.
+  - Time, against the branch head 5304c2c built the same way (R2R): core-small, all 96 shapes in groups of 12, `ab.rb
+    -r 3`: new/base geomean 0.971 (0.68-1.15), new/library-off 1.012. `tap` 192.0 -> 132.0, `then` 191.6 -> 130.9,
+    `String()` 134.8 -> 91.1, `dig_arr1` 156.5 -> 116.0, `range_sum` 124.0 -> 92.0, `String(nil)` 137.5 -> 100.0, `sum`
+    159.4 -> 134.5, `strip` 230.8 -> 194.1. Slower where the precompiled body was faster than the source one (new matches
+    the library off there): `filter_map` 1.15, `hash_each_w_obj` 1.11, `hash_filter_map` and `hash_group_by` 1.09,
+    `inject_sym` 1.09, `zip` 1.08. app-shapes, `ab.rb -r 3`: geomean 0.994; `gem_requirement`'s 1.34 in the grouped run was
+    noise (alone, four rounds: 201.7 -> 190.8 us, `invoice_render` 306.8 -> 269.7). Start-up, R2R, alternating, medians:
+    `ir -e 1` 374 / 374 ms (9 rounds), `gem list` 806 / 816, `require "irb"` 810 / 802 (15 rounds), spreads overlapping.
+  - Census: 0 methods changed, up or down.
+  - Checks: the new `Util/aot-tier-matrix.rb` (prelude, set and rubygems methods called across the threshold: values,
+    break/return/next through a block, backtraces and caller_locations with the method once and no stub frame,
+    __method__, a Method object and an alias taken cold, threads crossing it together, a method redefined and restored
+    after it, a subclass) matches CRuby on the R2R host with the default, `IR_AOT_TIER_UP=1`, `=7`, `=0` and without the
+    library; it crosses 21 tier-ups. On the R2R host new and base are identical on the yield-loop, array-sum, osr-array,
+    block-loop, jit, parked-iterator, light-lambda and light-match-sink matrices, and on ruby/spec core array,
+    enumerable, hash, range, integer, string, kernel, struct, set, proc, method, exception, thread and language (15,759
+    examples). check-startup.sh: as base (its thread-backtrace rows fail on both). IronRuby.Tests (Debug, whole suite):
+    PASSED.
+
 - **Gate of 2026-11-29 for round 13 of round thirty-seven** (claude/cruby-test's rounds 8-10 - test/ruby 6,676 ->
   6,684 passing, perf/aotosr, perf/unkept and perf/unkept2, perf/jitmasgn1, perf/jitslice and perf/jitsplatlit): the
   branch at 7cde67ee against master c4719ea, Release net10.0, the composite R2R host on both, four cores: **PASS**.
@@ -2148,6 +2637,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   Start-up on the composite R2R host, best of ten alternating, two runs, base -> new ms: `-e 1` 404 -> 362 and
   397 -> 352, `gem --version` 463 -> 452 and 449 -> 463, `gem list` 870 -> 785 and 873 -> 763, `require "irb"`
   863 -> 769 and 849 -> 779, irb 1+1 939 -> 877 and 943 -> 923: 0.87-0.98 (`gem --version` 1.03 in one run).
+
 - **Gate of 2026-11-29 for round 12 of round thirty-seven** (perf/crubydiff's twenty-first and twenty-second rounds
   with the attr_* source locations reconciled with claude/cruby-test's, claude/cruby-test's rounds 5-7 (test/ruby
   6,660 -> 6,676 passing), perf/yieldloop2 and perf/yieldloop3, perf/ignoredblock with literalcode's census reason and
@@ -2177,6 +2667,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   Start-up on the composite R2R host, best of ten alternating, two runs, base -> new ms: `-e 1` 394 -> 377 and
   366 -> 349, `gem --version` 466 -> 437 and 441 -> 412, `gem list` 864 -> 725 and 811 -> 709, `require "irb"`
   888 -> 739 and 854 -> 774, irb 1+1 973 -> 869 and 966 -> 821: 0.83-0.96.
+
 - **perf/aotosr (2026-11-29) - the startup library's defs with a loop are compiled from source where OSR is on (gap 18
   on the shipped host)** - gated 2026-11-29 (round 13's gate entry). The R2R host (what `./ir.sh` picks when it is newest, and the release download)
   runs the startup library, IronRuby.Startup.dll, which the compiler makes with `SavePath` set: `AstGenerator.
@@ -2203,59 +2694,136 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     CRuby on base as well). ruby/spec core array, enumerable, hash, range, integer, string, kernel, struct and set on
     the R2R host: 11,733 examples, the same counts on both. IronRuby.Tests (Debug, the whole suite): PASSED.
 
-- **perf/yieldloop3 (2026-11-29) - Array#sum with a block: its Integer case in a loop of its own that the compiled copy
-  runs (gap 18)** - gated 2026-11-29 (round 12's gate entry). `__array_sum__`'s loop could not be compiled: its tail has `next`, `return`, calls and a
-  nested `while true` with a second yield. The common case, Integers all along, now has a loop of its own in front of it
-  (`x = yield(__ary_at__(i)); i = i.succ; break unless ::Integer === x && ::Integer === acc; acc = acc + x; j = i`):
-  it leaves at the first value that is not an Integer (or once acc is not one, as a redefined Integer#+ can make it),
-  and the general loop, unchanged otherwise, takes that value first (`pending`); `j == i` tells a run to the end. Two
-  things in the copy: `C === x` with C a constant module (`JitCompiler.EmitModuleCaseCompare`, `JitRuntime.
-  ModuleCaseCompare`: Module#=== as rb_obj_is_kind_of, under a KernelMethodSite on C's class resolving `===` to Module's;
-  outlined loops only - in typed method bodies it was measured to reach nothing hot, perf/jiteqq), and a bare `break`
-  in the statements after the yield (`YieldTailFinder`; the generic tail's break is inside the loop).
-  - Instructions (`count.sh`, base 50b2427 / new): `sum_blk` 3,191.9 / 1,709.0 (0.535); `take_while` 0.538 (round
-    two's), controls 1.000. Time (`ab.rb -r 10`, CRuby / base / new): `sum_blk` 19.6 / 89.1 / 47.6 (0.53).
-  - A Bignum (an initial value or a sum past Int64) makes the copy retire for the rest of the process (its accumulator
-    an object, which `acc + x` with both operands objects cannot take): those sums run in the generic loops, as before.
-  - Census: 0 methods changed, up or down.
-  - Checks: the new `Util/array-sum-matrix.rb` (Integers; Floats, Rationals, Complex, nil, Strings, objects arriving in
-    the middle; NaN and infinities; break, raise, next; an Array mutated by the block; a subclass; Integer#+
-    redefined; threads; Bignums and initial values last, since they retire the copy) and yield-loop, block-loop,
-    osr-array, jit, jit-calls, parked-iterator, hot-shapes and loop-ivar: CRuby's output in the six gate modes and with
-    `IR_OSR_YIELD=0`, except two rows of the sum matrix that differ from CRuby on base too (CRuby's Array#sum does not
-    call a redefined Integer#+, the prelude's does: `acc = acc + x`, in both loops) - 55 same, 8 baseline. ruby/spec core
-    array and enumerable sum, take_while, drop_while and language yield, break, while, next: 179 examples, none
-    failing, on both. IronRuby.Tests (Debug): the new OsrYieldLoop3 and 114 named tests pass with the switch on and off;
-    the whole suite was not run (the session's permission check refuses it).
+- **perf/jitrestopt (2026-11-29, census and timed, gated 2026-12-05 (round 16's gate entry)) - a rest after optional parameters, `def m(a, b = 1,
+  *r)`, and a fix to perf/jitrest's stored-only parameters** (switch `IR_JIT_REST`, as before). Built on perf/jitrest
+  3e6b4cb6.
+  - **What.** `JitStub.IsTypedRest` takes optional parameters before the rest when every default is a literal the
+    entry fills in (nil, true, false, a Fixnum, a Float): a call that leaves one out passes RubyOps.DefaultArgument
+    for it and an empty rest, which the entry already handles. Not after any other default: its per-count bodies
+    (TrySpecializePerCount) count every parameter past the mandatory ones as optional. Screen refuses a rest beside
+    keywords or per-count bodies outright.
+  - **Fixed on the way** (it was in perf/jitrest too): Screen's stored-only array (a parameter the body only stores,
+    taken as an object whatever the profile saw) was sized for the mandatory and optional parameters, not the rest,
+    so ProfiledTypes read past its end at the rest's index whenever any parameter was stored only, and the method
+    was declined with "no reason recorded" - `def m(a, *r); @x = a; ...`, OptionParser::Completion#convert
+    `(opt = nil, val = nil, *) = val`. It now counts the rest too.
+  - **Census** (against the same switch-off baseline as perf/jitrest): 133 methods up (95 never -> compiles, 38 never
+    -> maybe; perf/jitrest alone was 131), none down; "rest parameter" at the parameter stage 467 -> 448.
+  - **app-shapes, traced** (switch off -> on): specialized 131 -> 133 (`incompatible_argument_styles` and, with the
+    fix, `OptionParser::Completion#convert`), declined 28 -> 28.
+  - **Clock** (ab.rb -r 9, `Util/bench/rest-shapes.rb`, ns, off -> new; CRuby 85-113): `opt(a, b = 1, *r)` called with
+    one argument 113.6 -> 83.9 (0.74), with three 120.3 -> 94.1 (0.78); perf/jitrest's shapes again: lead 0.84, opts
+    0.87, first 0.91, size 0.95 (within the spread).
+  - **Checks.** `Util/jit-rest-matrix.rb` grows to 51 rows: optionals left out, given, given with a rest, mixed calls
+    hot; nil, true, a Fixnum and a Float as defaults; two optionals; a default that is not a literal and keywords (not
+    taken); an overflow after a default; send and Method#call with splats; arity and parameters; a parameter only
+    stored, the rest only stored, an optional returned with the rest empty, `(opt = nil, val = nil, *)`. CRuby's
+    output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off; jit, jit-calls,
+    jit-objops, jit-splatlit, jit-blockparam, light-rest and hot-shapes in the same five modes (40 runs). ruby/spec
+    language/def, method, send, core/method arity and parameters, library/optionparser: the same on either side of
+    the switch. IronRuby.Tests (Debug), all 1,478: PASSED (JitCensus1's refused rest now has a Symbol default,
+    `log(level = :info, *messages)`, since a literal one compiles).
 
-- **perf/yieldloop2 (2026-11-29) - the prelude's `take_while` and `drop_while` run in their loops' compiled copies (gap
-  18, stage 3a's own measure)** - gated 2026-11-29 (round 12's gate entry). Stage 3a's design names its measure as the prelude's `while ... yield`
-  methods, which round one did not reach. Of the prelude's 16 loops with one yield, 6 have it as a statement, 3 as a
-  condition (`break unless yield(x)`), 7 in an expression; the hot iterators (`take_while`, `sum`, `to_h`, `uniq`) all
-  stopped first at `__ary_size__`. Chosen over stage 3's method resume, which my design round measured at about 2%
-  of Richards and which 3a's in-place tail gives no suffix to.
-  - The copy now takes the yield's value in its own statement: `break unless yield(e)`, `break if yield(e)` and
-    `v = yield(e)` (`WhileLoopExpression.YieldStatementKind`). It makes the rest itself (the truth test and the loop's
-    `break`, the store to an object slot bound before the tail), and the generic loop makes it on the outcome's value
-    when it finishes the iteration (`MakeYieldHandBack`; RunTail outcomes now carry the value). And in loop mode
-    `__ary_size__` and `__ary_at__(i)` on a self that is a plain Array (`JitRuntime.SelfArrayLength`, `SelfArrayAt`,
-    deopting otherwise, checked at compile time to resolve to Array#length and #at: `IsBuiltinAlias`), and `n.succ` of an
-    Integer (`+ 1` under `RequireBuiltin(..., "succ")`).
-  - Reach: `take_while` and `drop_while` (Array's, from ruby4.rb). Not `sum` (`next` and `::Integer ===` in its
-    tail), `uniq` (`<<` and Hash calls), `to_h` (`element = yield(element) if given`).
-  - Instructions (`count.sh`, yield-shapes, base 50b2427 / new): `take_while` 2,036.5 / 1,065.9 (0.523);
-    `ueach100e`, `cyield4`, `sum_blk` 1.000. Time (`ab.rb -r 10`, CRuby / base / new, ns per element): `take_while`
-    28.5 / 54.6 / 30.0 (0.55, level with CRuby); `ueach100e`, `cyield4`, `sum_blk` overlap.
-  - Census: 0 methods changed, up or down.
-  - Checks: `Util/yield-loop-matrix.rb` with a section for the forms (an iterator of each form warmed up, then truth of
-    0, "", [], nil and false; a break and a raise from the block; a Float that makes the tail deopt; Integer#+ redefined
-    by the block; the prelude's take_while and drop_while hot, with a break and a raise): `IR_OSR_VERBOSE=1` 17 loops
-    specialized, the five new ones among them, `yield-jumps=9`, `yield-tails=4`. With block-loop, osr-array, jit,
-    jit-calls, parked-iterator, hot-shapes and loop-ivar: CRuby's output in the six gate modes and with the switch off,
-    on both trees (55 same, block-loop under R2R as on base). ruby/spec language yield, break, while, until, next, redo
-    and core array and enumerable take_while and drop_while: 217 examples, none failing, on both. IronRuby.Tests
-    (Debug): the new OsrYieldLoop2 and 111 named tests pass with the switch on and off; the whole suite was refused by
-    the session's permission check again.
+- **perf/jitrest (2026-11-29, census and timed, gated 2026-12-04 (round 15's gate entry)) - a rest parameter in the method JIT's typed body: `def
+  m(a, *r)`** (the census's "rest parameter": 1,163 methods refused at the parameter stage; switch `IR_JIT_REST`).
+  Built on perf/lightmread 687cabc0.
+  - **What.** `JitStub.IsTypedRest`: a named rest after leading mandatory parameters only - no optional, post,
+    keyword, double-splat or block parameter, and no yield - is one more typed parameter, the last. The generic
+    delegate has it there already (`<self>, &<block>, mandatory..., optional..., *<unsplat>`), holding the Array the
+    call made for this method, so the entry hands it over as it does a mandatory argument and the body has it as an
+    object; ParameterShape lets such a method through, Screen counts it in the arity, the compiler names it. The
+    self-call path is off for such a method (`m(x)` would bind x to the rest). Inlining and -X:JITCalls binding keep
+    refusing a rest (JitCode.Inlinable, IsCallableParameterList): a caller would have to build the Array. A method
+    with keywords beside its rest is lowered to SplatParameterRead, which the screen refuses, as before. Away from
+    perf/lsite's area: nothing about splats in call arguments changes.
+  - **Census** (Src/StdLib, Util/bench, AWFY, switch off -> on): 131 methods up (93 never -> compiles, 38 never ->
+    maybe), none down. "rest parameter" at the parameter stage 1,163 -> 467 (what is left has optionals, a block or
+    keywords); the rest go on to the screen, where most stop at a call, as other methods do.
+  - **app-shapes, traced:** specialized 131 -> 132 (`incompatible_argument_styles`); 28 more methods reach the screen
+    and are rejected there (no wrapper, no cost).
+  - **Clock** (ab.rb -r 9, `Util/bench/rest-shapes.rb`, ns, off -> new; CRuby 85-99): `lead(a, *r) = a * 2 +
+    r.length` 102.5 -> 88.6 (0.86), `opts(a, *r)` called with none 78.6 -> 65.5 (0.83); `size` 0.95 and `first` 0.96,
+    within the spread. Most of such a call is building the rest Array, which a light frame already did without a scope.
+  - **Checks.** `Util/jit-rest-matrix.rb` (new, 33 rows): empty, one, many; too few arguments; a splatted Array
+    copied, pushing to and writing an element of the method's own Array (the caller's unchanged); reassigning it; an
+    Array subclass splatted in (a plain Array arrives); recursion with a splat, a self-call with the rest empty; an
+    Integer overflow deopt after reading it; keywords beside it; a block given; frozen?, class, a fresh Array per
+    call; an anonymous `*`; send, Method#call, &method, public_send; redefined after hot. It prints CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls,
+    IR_LIGHT_FRAMES=0 and the switch off; with jit, jit-calls, jit-objops, jit-splatlit, jit-blockparam, light-rest and
+    hot-shapes in the same five modes (40 runs). ruby/spec
+    language/def, method, send, block, core/kernel/send, core/method call and arity, core/proc/arity: the same on
+    either side of the switch (send_spec's one known `into`/`to` error). IronRuby.Tests (Debug), all 1,478: PASSED, with JitCensus1 updated (its
+    `log(*messages)` became `log(level = 0, *messages)`, still refused for its rest, and `rest(a, *r)` was added, which
+    compiles).
+  - **Review (CodeRabbit on PR #311, 2026-12-04): two faults, fixed in perf/jitrestfix.** (1) A wrong result: a
+    caller bound to its callee's typed body (-X:JITCalls), the callee then redefined with a rest - `take(x)` becoming
+    `take(*r)` under a hot `wrap(x) = take(x)` - was bound again, since `JitStub.BindCallee` compared the call's
+    argument count with an `_arity` that counts the rest's slot, and passed `x` as the rest: `wrap(7)` gave 7, not
+    `[7]`. BindCallee now refuses a callee with a rest. (2) Wasted work: `JitScreen` took a rest method's self-call
+    with its arity without the rest (`def again(n, *r) = ... again(n - 1)`), which the emitter refuses, so such a
+    method was wrapped and profiled only to be declined; the screen now refuses it too. The stored-only fault the same
+    review names (ProfiledTypes past the end of storedOnly) is perf/jitrestopt's fix. `Util/jit-rest-matrix.rb` gets
+    the redefinition rows, which print `7` for `[7]` without the fix.
+
+- **perf/lightmread, second round (2026-11-29, measured, gated 2026-12-04, off by default (round 15's gate entry)) - `$~` itself, guarded on the global: both
+  still off (`IR_LIGHT_MATCH_READ=1`)** (gap 16). Asked of the parent: add `$~`, then flip both on only if the two
+  together meet perf-frame's bar or show an end-to-end gain on app-shapes.
+  - **What.** A read of `$~` in a match sink reads the frame's `$~` as the `$1` family does, while
+    `RubyOps.IsLightMatchGlobal` says the site's global is still `GlobalVariables.MatchData` (CRuby allows `alias $~ $x`,
+    after which `$~` reads `$x`; then, and in a non-main Ractor, the frame makes its scope and reads the global). One
+    compare on the site's cached variable. A method that assigns `$~` (`$~ =`, `a, $~ =`, nested or splatted,
+    `rescue => $~`) is not a match sink.
+  - **Census** (switch off -> on, both): 124 methods become light frames (112 for the `$1` family alone), none down.
+  - **Clock** (ab.rb -r 15, prelude-cost, ns, off -> on): r_group 317.9 -> 293.5 (0.92), r_tilde (`$~`) 269.8 -> 232.4
+    (0.86; 0.85 in a 9-round run), the light controls r_group_md and r_tilde_none level. **Allocation** per call:
+    grp 559 -> 367 B, tilde 451 -> 259 B. **app-shapes** (ab.rb -r 15), the sections whose methods change (`time`:
+    Date's `_parse_*`, Time#xmlschema, Time.zone_offset; `gem_spec`: Gem::Platform#initialize): time 1.01, gem_spec
+    1.00, both inside the spread; gem_version, uri, shellwords, render level in a 9-round run.
+  - **So** neither condition holds: the `$1` pair is short of 0.85 and the `$~` pair at it only once in two runs, and
+    nothing moves end to end. Both stay off. The win is allocation (a third to two fifths of these methods' bytes);
+    what would show it is a GC-bound workload, not these shapes.
+  - **Checks.** `Util/light-match-read-matrix.rb` grows to 46 rows (`$~` before and after a match, from match, `$~ =`,
+    `a, $~ =`, `rescue => $~`, defined?, and `alias $~ $x` after the sites are hot, last): CRuby's output with the
+    switch off and on, the JIT on, -X:NoJIT -X:NoOSR and -X:NoJITCalls, and on with IR_LIGHT_FRAMES=0 in each.
+    light-match-sink, regex-light and jit with the switch on: CRuby's output. ruby/spec language/predefined and regexp,
+    core/matchdata, Regexp.last_match with it on: no failures. IronRuby.Tests (Debug) with it on, 1,478: one failure,
+    `Fiber_ThreadRaiseInSwitchBookkeeping1`, the known flaky one (Thread#raise around fiber switches, no regex); alone,
+    three runs on and one off, it passes.
+
+- **perf/lightmread (2026-11-29, measured, gated 2026-12-04, off by default (round 15's gate entry)) - a match sink reads its own `$~` through `$1`..`$9`, `$&`,
+  `` $` ``, `$'`, `$+`: off by default, `IR_LIGHT_MATCH_READ=1`** (gap 16, the `$~` family). Built on perf/jitcvarcache
+  with happy-gauss round 12 merged (4ff6769b).
+  - **Choosing it.** The parent's pick was "body needs its scope after the rewrite" (154 of app-shapes' methods at
+    bc0d5ac). Recounted on the round-12 tree, where literalcode's methods carry their own reason: 152 of those are
+    "literal evaluated on every call", 2 are rewriter refusals. The light frames' largest open refusal is then the
+    regex family: `=~` 143, gsub 89, `when` 45, RegexMatchReference 41, scan, split, sub, match about 30 each
+    (census, first refusals). A method whose `$~` nothing reads is already a match sink (perf/sinkcarrier); one that
+    reads it with `$1`... was not.
+  - **What.** `MethodDefinition.IsMatchSink` takes a RegexMatchReference as no observer; `IsScopeFree` takes one in a
+    match sink; `LightFrameRewriter.VisitMatchRead` turns the read's helper (GetCurrentMatchGroup, ...Data,
+    ...LastGroup, ...PreMatch, ...PostMatch) into: the frame's scope if it has made one (made from the sink, it has
+    the sink's `$~`, and every sink site makes its ordinary call after that), else the sink (taken at the first sink
+    call), else nil (no sink site has run, so the frame has matched nothing, and a frame's `$~` starts nil). Not
+    `$~` itself, a global variable that an alias can rebind (it would need a guard on the global's identity).
+  - **Census** (Src/StdLib, Util/bench, AWFY, switch off -> on): 112 methods become light frames (Date's `_parse_*`,
+    rdoc's parser and markup, REXML's parsers, RubyGems), none down; the JIT's counts unchanged.
+  - **Clock** (ab.rb -r 9, `prelude-cost.rb` r_group/r_group_md/r_tilde/r_tilde_none, ns, off -> on): r_group 305.1 ->
+    285.9 (0.94); r_group_md, the same method taking its group from the MatchData (light already), 275.7 -> 273.7;
+    r_tilde (`$~` itself, not taken) and r_tilde_none overlap. **Allocation** per call (GetAllocatedBytesForCurrentThread):
+    grp 559 -> 367 B, the same as grp_md. The construct cost 10% of the pair to start with, the regex being most of
+    the method, so perf-frame's 15% bar cannot be met on any regex method; kept off by default by that rule, with the
+    allocation as the case for turning it on.
+  - **Checks.** `Util/light-match-read-matrix.rb` (new, 38 rows): every special read, before any match (nil, the
+    caller's kept), two matches, a failed one, defined?; `=~`, `===`, `when`, match, gsub (and with a Hash), sub,
+    scan, split, index, `[]`, start_with?, partition, a Symbol, a Regexp; receivers nil, a Symbol, an object with its
+    own `=~`; recursion, a callee that matches, local_variables (the scope made, then a match or a read), a loop,
+    interpolation, raise, `$~ = nil`, the receiver mutated, a refined `=~`, TracePoint :return and :line bindings,
+    four threads, two Fibers. With light-match-sink, regex-light, jit, jit-calls, block-given and light-rest: CRuby's
+    output with the switch off (the default), and on with the JIT, -X:NoJIT -X:NoOSR, IR_LIGHT_FRAMES=0 and
+    -X:NoJITCalls (35 runs). Not run: the R2R host. ruby/spec language/predefined and language/regexp, core/regexp
+    last_match, core/matchdata, core/string match, gsub, sub, scan, slice, index, partition, library/date parse,
+    strptime, iso8601, rfc3339, library/time rfc2822, iso8601, httpdate: no failures, switch off and on.
+    IronRuby.Tests (Debug) with `IR_LIGHT_MATCH_READ=1`, all 1,478: PASSED.
 
 - **Gate of 2026-11-29 for round 11 of round thirty-seven** (perf/crubydiff's sixteenth to twentieth rounds, and
   claude/cruby-test's first two rounds - CRuby's own test/ruby, 6,614 -> 6,660 passing, with the fix for a hang in
@@ -2288,6 +2856,133 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   Start-up on the composite R2R host, best of ten alternating, two runs, base -> new ms: `-e 1` 369 -> 363 and
   360 -> 347, `gem --version` 449 -> 443 and 454 -> 438, `gem list` 802 -> 695 and 819 -> 679, `require "irb"`
   856 -> 727 and 817 -> 726, irb 1+1 894 -> 807 and 954 -> 828: 0.83-0.98.
+
+- **perf/mega (round thirty-seven, 2026-11-30) - a site past its dispatcher chain finds the dispatcher by the receiver's class
+  version (gap 12, from app-shapes' `prism_walk`)** - time, gated 2026-12-05 (round 16's gate entry). Of csv_parse (2.7 of CRuby) and prism_walk (1.8), csv_parse
+  is gap 22's floor (`Integer(f) rescue f` in CSV's converters raises for every field that is not a number: 4.6 us a rescued
+  `Integer("item 3")` against 1.5, the CLR's throw most of it), prism_walk had one site: `node.accept(self)` in Prism::Visitor's
+  blocks, whose receivers are of more classes than a chain holds (MemberDispatcher.MaxChainDepth, 8). Each call of a class past
+  the chain went through the site's update, the DLR's rules and its binder-wide cache under a lock (`CallSiteBinder.GetRuleCache`,
+  a quarter of the sampled walk, part of that the sampler's bias towards the lock). Now such a site's target is the entry of a
+  `MegamorphicSite<T>` (`Src/Ruby/Runtime/Calls/MegamorphicSite.cs`): a DynamicMethod per delegate type and receiver position
+  (the only static cache, keyed by CLR type), closed over the site's table, finds the dispatcher by `ImmediateClass.Version.Method`
+  (unique in the process) in an open-addressed copy-on-write table, and learns a class it has none for from
+  `RubyMetaBinder.BindPrecompiled` - the binder's own resolution - or, if that gives none, sends it to the chain the site held
+  (which ends at the site's update), remembering either. Only dispatchers whose test is that version are keyed (Ruby methods,
+  attribute accessors, Struct readers); a library dispatcher, or a receiver that is not a Ruby object, goes on as before. Two
+  first tries failed and are kept out: keying the library dispatchers of EqualityComparer's `hash` site (their version is not
+  the class's) made every call bind again - a hang; and taking in only what the site's binds made did nothing, since past the
+  first calls the DLR's caches answer the misses and the binder is not asked. `IR_MEGAMORPHIC=0` is the old path.
+  `Util/bench/mega-shapes.rb` (new), ab.rb -r 6, ns, CRuby / base / new, each shape in its own processes: a Ruby method over 60
+  classes from a light method 102 / 284 / 132 (0.46), from a block 84 / 266 / 113 (0.42); over 12 classes 82 / 208 / 131,
+  an attribute reader over 60, a library method, a mix with non-objects and 4 classes overlapping (the DLR's path is bimodal
+  there, 80 or 260 ns by process, the CLR's PGO as in gap 12's `neq2`; the table's ~110-130 is steady). App-shapes -r 6:
+  `prism_walk` 712 -> 674 us (0.95, overlapping; CRuby 408), `rules`, `render`, `invoice_build` level. Census: no Ruby
+  changed. Checked: `Util/megamorphic-matrix.rb` (new: methods, arguments, keywords, blocks, splats and readers over 40 classes;
+  redefinition, remove_method, undef_method, a singleton method, extend, include, prepend, method_missing, private and
+  protected, a subclass with super, non-object receivers, modules and Structs, backtrace and caller through the entry,
+  refinements, 300 more classes past the table's size, threads redefining while calling) CRuby's output on both builds, with
+  the switch off and without the JIT; gate-matrices with block-pass, callable-parameters, caller, jit-calls, jit-construct,
+  kwrest-call, neq-share, hot-shapes, refinement-binding, refinement, sdef, shared-rule-light, struct and super-light in the
+  six modes and the switch off: PASS, 98 same, 7 baseline. ruby/spec language: 2935 examples, the same one error on both.
+  IronRuby.Tests on Debug: PASSED.
+- **perf/erbesc (round thirty-seven, 2026-11-29) - ERB::Escape.html_escape reads the String in place and fills one
+  buffer (from app-shapes' `erb_result`)** - time, gated 2026-12-05 (round 16's gate entry). On round 14 the slow app-shapes against CRuby were ostruct
+  5.6, erb_result 3.7, csv_parse 2.7, prism_walk 1.8, optparse 1.1. ostruct's cost is spread over the singleton classes
+  of perf/singleton's rounds; a sampled profile of erb_result put most of its own time under `EscapeOps.Escape`
+  (MutableString appends and array copies), where `html_escape` of `"Task <12> & more"` took 370-916 ns against CRuby's
+  140-160 and of 1300 bytes 7.5 us against 1.8. It copied the String's bytes out (encoding them first, for a String held
+  as characters), then appended each run and each entity to a MutableString made as characters, which switched to bytes
+  at the first run and grew at the appends. Now `MutableString.GetRawData` (public, new: the data in place, as bytes or
+  as characters, whichever the String holds) is scanned with `IndexOfAny` over a `SearchValues` of the five; a String
+  with none of them is handed back unread further, unconverted and uncopied; otherwise a copy of the data (another
+  thread may change the String between the two passes: no GVL) is measured, then one array of the result's length
+  filled, bytes or characters as the String held them, and taken over by `CreateDerived`. Going from one special to the
+  next with IndexOfAny and copying the runs between whole was tried and was slower on the escaped text of a template
+  (5.1 us against 3.9 for 1300 bytes with a special every four). `ab.rb -r 6`, ns per call with `send` and `bytesize`,
+  CRuby / base / new: held as characters 277 / 370 / 289, as bytes 275 / 369 / 202, nothing to escape 159 / 143 / 106
+  (overlap), 1300 bytes 1757 / 7498 / 4077, an Integer level. App-shapes, `-r 12`: `erb_result` 1179 -> 699 us (0.59;
+  CRuby 282), `erb_compile` (no escaping, the control) overlapping; `render`, `invoice_build` level. Census: no Ruby
+  changed, none changed. Checked: `Util/erb-escape-matrix.rb` (new rows: Strings held as characters and as bytes, one
+  with invalid bytes, a slice, astral characters, the five alone and at the edges, ASCII-8BIT and ISO-8859-1, the result
+  a String of its own and not frozen, a subclass, and a thread setting bytes while another escapes) CRuby's output on
+  both builds, with and without the JIT; gate-matrices with binding-lvar, eval, eval-locals, inspect-own-encoding and
+  string-race in the six modes: same or baseline, except string-race, whose rows (none of them html_escape) fail at
+  random on both builds (base 51-56 of them a run, new 50-52, a different set each run). ruby/spec library/erb and
+  library/cgi: 96 examples, 0 failures on both. IronRuby.Tests on Debug: PASSED.
+- **perf/sumblock (round thirty-seven, 2026-11-29; on round 14 the same day) - Array#sum with a block adds its Integers
+  in C# (from app-shapes' `rules`)** - time, gated 2026-12-05 (round 16's gate entry). A pass over `Util/bench/app-shapes.rb` against CRuby (three
+  rounds) put `rules` at 1.58, a shape no round had looked at: its `passed(app).sum { |k| WEIGHTS.fetch(k, 0) }` was 3
+  times CRuby, and `Array#sum` with a block over four Integers 4.2 times (780-823 ns against 186-188) where `inject` and
+  `each` over the same Array are at CRuby's time. First built on the prelude's old loop; round 14 then gave
+  `__array_sum__` perf/yieldloop3's Integer front loop (compiled with its yield) and perf/crubydiff's exact adds, which
+  brought it to 640 ns, and this was rebuilt on that. Now #sum's block path is `__int_block_sum__` (C#,
+  `ArrayOps.IntBlockSum`, `[BlockNotKept]`): the block called per element as #each calls it, and what it gives added in a
+  long (a BigInteger past it) while that and the sum are Integers - with the built-in arithmetic, as MRI's rb_ary_sum and
+  `__exact_add__`, so a redefined Integer#+ is not called and needs no guard here; at the first other value the sum so far,
+  that value and the next index go to `__array_sum_from__`, `__array_sum__`'s general loop split off unchanged (exact
+  Integers and Rationals, the compensated sum from the first Float, `__sum_rest__`). `__array_sum__` keeps its front loop
+  for the call without a block and for `IR_INT_BLOCK_SUM=0`, which is round 14's path. `ab.rb`, ns, CRuby / round 14 /
+  switch off / on, a loaded machine (CRuby's own cells 10-15% spread): four Integers 327 / 638 / 588 / 306 (-r 6);
+  Symbols through `Hash#fetch` 445 / 703 / 658 / 378; 100 Integers 3617 / 5528 / 7177 / 2483; `[1, 2, 0.5, 3]` (hands
+  over at the Float) - / 961 / 851 / 572 (-r 10); #sum without a block and #each level (overlap). App-shapes, us, -r 6:
+  `rules` 288 / 432 / 406 / 332, `query_aggregate` 243 / 232 / 229 / 222, `invoice_build` level (all overlap: spreads
+  to 50%, and 300% on invoice_build's GC). Census against round 14: one method more (`__array_sum_from__`, light), none
+  changed. Checked: `Util/array-sum-matrix.rb` (with "hand-over" rows added: a long overflowing down, Bignums cancelling,
+  Integers before a Float with compensation, Rationals then a Float, a Float initial value with Rational block values,
+  a Symbol's TypeError, Strings and Arrays with initial values, empty with one) prints CRuby's output as built, with
+  `IR_INT_BLOCK_SUM=0`, with `IR_OSR_YIELD=0` and without the JIT; the redefined Integer#+ rows (CRuby's 1006 where the
+  prelude's old loop said 12) too.
+  Against round 14, with `IR_INT_BLOCK_SUM=0` as a seventh mode: array-sum, block-pass, enum, enumerable2,
+  literal-block-light, osr-array, parked-iterator, hot-shapes and yield-loop: PASS, 63 same. ruby/spec core/array and
+  core/enumerable: 3434 examples, the same one error as round 14 (Array.try_convert). IronRuby.Tests on Debug: PASSED.
+- **perf/ivars (round thirty-seven, 2026-11-29, design only) - instance variables in the object (gap 25)** - no runtime
+  change. `Docs/embedded-ivars.md` and the harness `IronRuby.Tests /ivarcost` (`Src/IronRuby.Tests/Perf/IvarCostHarness.cs`).
+  Today an object's variables are three allocations - the `RubyObject` (32 bytes), its `RubyInstanceData` (40) and the
+  slot array whose element 0 is the shape (56 for three variables): 128 bytes, CRuby's 40. Harness, best of five of
+  10,000,000, making an object with three variables: today 39-43 ns and 128 B; the instance data merged into the object
+  with the array kept 31-32 ns, 96 B; the shape and four slots embedded in one object 23.5-24 ns published by a
+  compare-exchange, 17.4-18 by a release write, 72 B. A cached read 1.4-1.5 ns today, 1.1 embedded (the embedded
+  times are a prototype's bounds: it runs no `RubyObject` constructor and has no move or retry path; stage 1 measures the
+  real thing). End to end `P3.new`
+  89.6 ns against CRuby's 93.7, `P6.new` 98.5 against 117, an `attr_reader` 7.6 against 23.9: time is not the gap, bytes
+  are (Havlak's `Object[]` is 20% of what it allocates). The design: sealed `RubyObject4`/`RubyObject8` variants with a
+  `_shape` field and an inline slot array, chosen per allocation from the class's existing capacity hint; overflow, removal,
+  "too complex" and raw-Float promotion move the object to today's array with `_shape` left `Moved` for good. The no-GVL
+  protocol (acquire of the shape, add by compare-exchange to Busy, move by compare-exchange to Moved and a process-wide
+  barrier) carries over field for field, including two threads adding the first and the fifth variable. The shape tree is
+  process-wide names only, so several runtimes share nothing new; CLR-subclassed Ruby classes, CLR objects' lookaside data
+  and perf/datafilter's filter keep today's layout; dup/clone copy the variant, Marshal and the reflection methods go through
+  one enumerator over both layouts, ObjectSpace's ids stay rare state. The method JIT reads variables only through
+  `JitRuntime` helpers, so its emitted code does not change; the exact `GetType() == typeof(RubyObject)` tests in
+  `MethodDispatcher`, `DispatchIntrinsics`, `JitIntrinsics` and `RubyTypeDispenser` must accept the variants. A frozen bit in
+  the shape is a later, separate step. Stage 1 (the variants, with `Util/ivar-layout-matrix.rb` written first) is the next
+  round of this gap.
+
+- **perf/errnodefer (round thirty-seven, 2026-11-29) - an Errno that C# throws and a rescue makes again defers its catch-site
+  walk too (gap 22)** - time, gated 2026-12-04 (round 15's gate entry). `RubyExceptionData.HandleException` replaces an exception whose class's #new or
+  #initialize is not built in - every Errno, since `SystemCallError.new` is the prelude's - with the one that #new makes, and
+  took the whole trace first, before that Ruby code could run, so no mark deferred it: a rescued `File.open` of a missing file
+  was still 37.8 us after perf/enoent. `RubyOps.CanRescueCore` now passes its decision (the exception is unkept, no ensure clause
+  took part of its trace) and the catching frame's depth on; when #new and #initialize are IronRuby's own (built in, or defined
+  in the prelude: they keep nothing they make), `TryDeferCatchSite` takes the compiled frames' lines now and leaves the walk, and
+  the new exception gets the pending catch site with the trace, as it got the trace before. A redefined #new or #initialize of
+  the class, a TracePoint, an interpreted frame, a redefined #set_backtrace: the trace is taken at once, as before.
+  `IR_DEFER_ERRNO=0` is the old code. Rescued (us, off/on; CRuby): `File.open` of a missing file 37.8 / 12.6 (3.4), ENOTDIR
+  39.9 / 13.7; the other kinds unchanged. Census: no method changed. Checked: `Util/unkept-matrix.rb` with ENOENT, ENOTDIR and
+  EEXIST thrown from C# and an `Errno::ENOENT#initialize` redefined to keep what it makes (its backtrace read after the rescuing
+  frame returned) against CRuby, the switch on and off, the JIT on and off (CRuby's " @ rb_sysopen" and its 'IO.open' frame,
+  older differences, normalized with a comment); errinfo, jit-raise, jit-rescue, raise, rescue-light, set-backtrace,
+  thread-backtrace, unkept, file-missing and caller in the five modes and with the switch off: PASS, 48 same.
+  ruby/spec core/exception, io, file, dir, kernel and library/pathname on both builds: 5474 examples, the same 5 errors
+  and the same failing examples (core/process hangs on both builds in this container, at the same point, and was left out).
+  IronRuby.Tests in full on Debug: PASSED.
+  Review of PR 311: the check took only the #new and #initialize the calls resolve to, while the prelude's
+  SystemCallError.new and #initialize go on with `super' - a program's StandardError#initialize that kept self left a
+  pending walk on an exception it kept, whose backtrace, read after the rescuing frame was gone, lost the frames above it.
+  `MakesUnkeptHandledException` now requires every #new the class's singleton ancestors define and every #initialize its
+  ancestors define to be IronRuby's own (about 1.2 us more per Errno made again: 17.7 -> 19.0); `Util/unkept-matrix.rb`'s
+  last row is that case.
 
 - **perf/enoent (round thirty-seven, 2026-11-29) - on Linux, `File.open` of a path that is not there asks faccessat(2) before
   the CLR's open (gap 22)** - time, gated 2026-11-29 (round 14's gate entry). A rescued `File.open("/nonexistent/zz")` cost 56 us against CRuby's 3.4: the
@@ -2570,6 +3265,60 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
     -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off. jit, jit-calls, jit-const, jit-objops, hot-shapes and
     jit-defined in the same five modes: CRuby's output on both builds (35 runs with jit-masgn). ruby/spec
     language/variables: 119 examples, no failures on either build. IronRuby.Tests (Debug), all 1,441: PASSED.
+
+- **perf/yieldloop3 (2026-11-29) - Array#sum with a block: its Integer case in a loop of its own that the compiled copy
+  runs (gap 18)** - gated 2026-11-29 (round 12's gate entry). `__array_sum__`'s loop could not be compiled: its tail has `next`, `return`, calls and a
+  nested `while true` with a second yield. The common case, Integers all along, now has a loop of its own in front of it
+  (`x = yield(__ary_at__(i)); i = i.succ; break unless ::Integer === x && ::Integer === acc; acc = acc + x; j = i`):
+  it leaves at the first value that is not an Integer (or once acc is not one, as a redefined Integer#+ can make it),
+  and the general loop, unchanged otherwise, takes that value first (`pending`); `j == i` tells a run to the end. Two
+  things in the copy: `C === x` with C a constant module (`JitCompiler.EmitModuleCaseCompare`, `JitRuntime.
+  ModuleCaseCompare`: Module#=== as rb_obj_is_kind_of, under a KernelMethodSite on C's class resolving `===` to Module's;
+  outlined loops only - in typed method bodies it was measured to reach nothing hot, perf/jiteqq), and a bare `break`
+  in the statements after the yield (`YieldTailFinder`; the generic tail's break is inside the loop).
+  - Instructions (`count.sh`, base 50b2427 / new): `sum_blk` 3,191.9 / 1,709.0 (0.535); `take_while` 0.538 (round
+    two's), controls 1.000. Time (`ab.rb -r 10`, CRuby / base / new): `sum_blk` 19.6 / 89.1 / 47.6 (0.53).
+  - A Bignum (an initial value or a sum past Int64) makes the copy retire for the rest of the process (its accumulator
+    an object, which `acc + x` with both operands objects cannot take): those sums run in the generic loops, as before.
+  - Census: 0 methods changed, up or down.
+  - Checks: the new `Util/array-sum-matrix.rb` (Integers; Floats, Rationals, Complex, nil, Strings, objects arriving in
+    the middle; NaN and infinities; break, raise, next; an Array mutated by the block; a subclass; Integer#+
+    redefined; threads; Bignums and initial values last, since they retire the copy) and yield-loop, block-loop,
+    osr-array, jit, jit-calls, parked-iterator, hot-shapes and loop-ivar: CRuby's output in the six gate modes and with
+    `IR_OSR_YIELD=0`, except two rows of the sum matrix that differ from CRuby on base too (CRuby's Array#sum does not
+    call a redefined Integer#+, the prelude's does: `acc = acc + x`, in both loops) - 55 same, 8 baseline. ruby/spec core
+    array and enumerable sum, take_while, drop_while and language yield, break, while, next: 179 examples, none
+    failing, on both. IronRuby.Tests (Debug): the new OsrYieldLoop3 and 114 named tests pass with the switch on and off;
+    the whole suite was not run (the session's permission check refuses it).
+
+- **perf/yieldloop2 (2026-11-29) - the prelude's `take_while` and `drop_while` run in their loops' compiled copies (gap
+  18, stage 3a's own measure)** - gated 2026-11-29 (round 12's gate entry). Stage 3a's design names its measure as the prelude's `while ... yield`
+  methods, which round one did not reach. Of the prelude's 16 loops with one yield, 6 have it as a statement, 3 as a
+  condition (`break unless yield(x)`), 7 in an expression; the hot iterators (`take_while`, `sum`, `to_h`, `uniq`) all
+  stopped first at `__ary_size__`. Chosen over stage 3's method resume, which my design round measured at about 2%
+  of Richards and which 3a's in-place tail gives no suffix to.
+  - The copy now takes the yield's value in its own statement: `break unless yield(e)`, `break if yield(e)` and
+    `v = yield(e)` (`WhileLoopExpression.YieldStatementKind`). It makes the rest itself (the truth test and the loop's
+    `break`, the store to an object slot bound before the tail), and the generic loop makes it on the outcome's value
+    when it finishes the iteration (`MakeYieldHandBack`; RunTail outcomes now carry the value). And in loop mode
+    `__ary_size__` and `__ary_at__(i)` on a self that is a plain Array (`JitRuntime.SelfArrayLength`, `SelfArrayAt`,
+    deopting otherwise, checked at compile time to resolve to Array#length and #at: `IsBuiltinAlias`), and `n.succ` of an
+    Integer (`+ 1` under `RequireBuiltin(..., "succ")`).
+  - Reach: `take_while` and `drop_while` (Array's, from ruby4.rb). Not `sum` (`next` and `::Integer ===` in its
+    tail), `uniq` (`<<` and Hash calls), `to_h` (`element = yield(element) if given`).
+  - Instructions (`count.sh`, yield-shapes, base 50b2427 / new): `take_while` 2,036.5 / 1,065.9 (0.523);
+    `ueach100e`, `cyield4`, `sum_blk` 1.000. Time (`ab.rb -r 10`, CRuby / base / new, ns per element): `take_while`
+    28.5 / 54.6 / 30.0 (0.55, level with CRuby); `ueach100e`, `cyield4`, `sum_blk` overlap.
+  - Census: 0 methods changed, up or down.
+  - Checks: `Util/yield-loop-matrix.rb` with a section for the forms (an iterator of each form warmed up, then truth of
+    0, "", [], nil and false; a break and a raise from the block; a Float that makes the tail deopt; Integer#+ redefined
+    by the block; the prelude's take_while and drop_while hot, with a break and a raise): `IR_OSR_VERBOSE=1` 17 loops
+    specialized, the five new ones among them, `yield-jumps=9`, `yield-tails=4`. With block-loop, osr-array, jit,
+    jit-calls, parked-iterator, hot-shapes and loop-ivar: CRuby's output in the six gate modes and with the switch off,
+    on both trees (55 same, block-loop under R2R as on base). ruby/spec language yield, break, while, until, next, redo
+    and core array and enumerable take_while and drop_while: 217 examples, none failing, on both. IronRuby.Tests
+    (Debug): the new OsrYieldLoop2 and 111 named tests pass with the switch on and off; the whole suite was refused by
+    the session's permission check again.
 
 - **perf/jitdefined (2026-11-29, census and timed, gated 2026-11-29 (round 12's gate entry)) - `defined?(@x)` in the method JIT's typed body** (the
   census's `IsDefinedExpression`: 118 methods refused, 36 by it alone, nearly all `defined?(@ivar)`; switch
@@ -5031,7 +5780,7 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   both.
 
 - **perf/crubydiff (round thirty-seven, 2026-11-26) - differences from CRuby, not speed** - not
-  gated when merged; gated 2026-11-27 (round 5's gate entry), its third and fourth rounds 2026-11-28 (round 6's), its fifth and sixth 2026-11-28 (round 7's), its seventh 2026-11-28 (round 8's), its eighth to tenth 2026-11-28 (round 9's), its eleventh to fifteenth 2026-11-28 (round 10's), its sixteenth to twentieth 2026-11-29 (round 11's), its twenty-first and twenty-second 2026-11-29 (round 12's), its twenty-third and twenty-fourth 2026-11-29 (round 14's); one commit each, every one with CRuby 4.0's output as a registered IronRuby.Tests case.
+  gated when merged; gated 2026-11-27 (round 5's gate entry), its third and fourth rounds 2026-11-28 (round 6's), its fifth and sixth 2026-11-28 (round 7's), its seventh 2026-11-28 (round 8's), its eighth to tenth 2026-11-28 (round 9's), its eleventh to fifteenth 2026-11-28 (round 10's), its sixteenth to twentieth 2026-11-29 (round 11's), its twenty-first and twenty-second 2026-11-29 (round 12's), its twenty-third and twenty-fourth 2026-11-29 (round 14's), its twenty-fifth 2026-12-04 (round 15's), its rounds since (Array#sort's frame, the respond_to? warnings, File#initialize's frames) 2026-12-05 (round 16's); one commit each, every one with CRuby 4.0's output as a registered IronRuby.Tests case.
   - `Class#new` handed a library `initialize` (Struct's, Array's) the caller's scope, whose
     refinements then reached it: `Util/struct-matrix.rb`'s `UsingRefine.make` (after 200 calls, when
     the rule was compiled) and an Array subclass from the first call. The inner site now takes no scope
@@ -5267,6 +6016,12 @@ loop of its own): `b.local_variable_set(:x, 1)` 0.1 -> 436, `erb.result_with_has
   heredoc's `#{x}`) reports its own line when its conversion raises: the bridge records the part's line
   (StringConstructor.PartLines) and the conversion is marked as a call on a later line is (AstGenerator.AddCallLine).
   Backtrace_InterpolatedLocalLine1. For the gate: backtrace lines of such parts.
+  PR 311's round-15 review (on 3f1f5d2): a directory opened through `..` (File.open("real/..")) now reads as any
+  directory does, Errno::EISDIR, not a FileStream's IOError (File_OpenDirectoryParentComponents1); that opener no
+  longer reaches libc on browser-wasm; File_RealpathParentComponents1 skips macOS, where realpath resolves no link.
+  Dir.exist? not asking a custom PAL is as meant: it is File.directory?, which on Linux never asked one.
+  Round 16's probe: with $VERBOSE set and :deprecated off, an overridden Warning.warn gets "respond_to? is defined
+  here" alone, as MRI's rb_category_compile_warn sends it (Protocol_OneParameterRespondToDefinedHere1).
 - **perf/json (2026-11-27) - `case` over String literals looks its subject up once while String#===
   is the library's (gap 7)** - gated 2026-11-28 (round 6's gate entry). Commit 0a78877 on `claude/perf-strsearch`, based on
   claude/happy-gauss-95wm2j 15285eb with 0518f08 merged in. Measured first: a perf profile of AWFY
@@ -9692,19 +10447,6 @@ after master (#228 to #233) had been merged into both trees.
   what a runtime assembly gives is tiering and PGO, and static readonly constants add 1-2%. Its costs are the ones
   jit-methods.md lists (26 ms at the first emission, Tier-0 code for the first 100 ms, a non-collectible assembly that
   roots its constants); adopting it is its second-tier promotion design, not a guard change.
-- **perf/nblcost (round thirty-seven, 2026-11-29) - where `nb { }`'s 75 ns over `nb0` go, and a parked scope reinitialized
-  with fewer stores: attributed, the experiment not kept** (gap 13). Shapes that differ in one thing (`ab.rb -r 6`, ns per call,
-  CRuby in brackets): `nb0` 47 (40), `nbp` (`nb(&P)`) 64 (48), `nbl` (`nb { }`) 120 (43); in a body that reads a global, `nbg`
-  60 (99), `nbgp` 64 (115), `nbgl` 114 (104). So passing any block costs 5-17 ns, and the literal itself 50-56 whether the body
-  is light or not and whether the block ever runs (`nb` ignores it) - the same 45-50 as `e1`'s literal: the parked cycle (take,
-  reinitialize, the Proc made again, stage, park) on an ordinary frame since perf/literalcode, which perf/ignoredblock made
-  `nbl` take. CRuby's `nb { }` costs it 3 ns: its block is a pointer into the caller's frame. The experiment: a parked scope is
-  only ever reinitialized after `ClearCallState` nulled its call state, so `RubyMethodScope.Reinitialize` stored each reference
-  once and skipped the null ones (the flow-control frame was set twice, the interpreted frame, block and callee name stored
-  even when null) - three or four write barriers fewer (`IR_PARK_REINIT`). Harness, off/on: the scope reinitialized (P2) 22.6 /
-  22.7 ns, the Proc made again on top (P3) 30.4 / 28.6, `e1`'s steps 45.1 / 47.8 - nothing. With perf/endpark, perf/ownerpark
-  and perf/stagea, every step of the cycle has now been cut or simulated, each at 3-8 ns, none visible end to end; what is left
-  of a literal's cost is the cycle as a whole. Census: no change (runtime only).
 - **perf/jitpurecall (2026-11-29) - a typed body calling a pure typed callee on another receiver (stage 4's first
   piece, without resume): counted, not built** (gap 1). The idea: `o.m(args)` from a typed body, o's class seen by the
   profile, m's typed body known pure (`JitCode.Pure`: no effect, so a deopt inside it may still restart the caller) but
@@ -9723,6 +10465,20 @@ after master (#228 to #233) had been merged into both trees.
   This confirms the second round's finding above with counts: what keeps AWFY's hot methods out is the effect rule,
   not a missing call into a pure body. What is next on gap 1 is unchanged: stage 3a's suffix compiler and the resume
   at a statement, then calls after an effect.
+
+- **perf/nblcost (round thirty-seven, 2026-11-29) - where `nb { }`'s 75 ns over `nb0` go, and a parked scope reinitialized
+  with fewer stores: attributed, the experiment not kept** (gap 13). Shapes that differ in one thing (`ab.rb -r 6`, ns per call,
+  CRuby in brackets): `nb0` 47 (40), `nbp` (`nb(&P)`) 64 (48), `nbl` (`nb { }`) 120 (43); in a body that reads a global, `nbg`
+  60 (99), `nbgp` 64 (115), `nbgl` 114 (104). So passing any block costs 5-17 ns, and the literal itself 50-56 whether the body
+  is light or not and whether the block ever runs (`nb` ignores it) - the same 45-50 as `e1`'s literal: the parked cycle (take,
+  reinitialize, the Proc made again, stage, park) on an ordinary frame since perf/literalcode, which perf/ignoredblock made
+  `nbl` take. CRuby's `nb { }` costs it 3 ns: its block is a pointer into the caller's frame. The experiment: a parked scope is
+  only ever reinitialized after `ClearCallState` nulled its call state, so `RubyMethodScope.Reinitialize` stored each reference
+  once and skipped the null ones (the flow-control frame was set twice, the interpreted frame, block and callee name stored
+  even when null) - three or four write barriers fewer (`IR_PARK_REINIT`). Harness, off/on: the scope reinitialized (P2) 22.6 /
+  22.7 ns, the Proc made again on top (P3) 30.4 / 28.6, `e1`'s steps 45.1 / 47.8 - nothing. With perf/endpark, perf/ownerpark
+  and perf/stagea, every step of the cycle has now been cut or simulated, each at 3-8 ns, none visible end to end; what is left
+  of a literal's cost is the cycle as a whole. Census: no change (runtime only).
 
 - **perf/ownerpark (round thirty-seven, 2026-11-28) - a parked scope the thread that parked first takes and parks with plain
   loads and stores: measured, not kept** (gap 13). The take of a parked scope is the cycle's one atomic left after

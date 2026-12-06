@@ -1468,6 +1468,24 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// The string's data in place, without copying or converting it: its bytes when it is held as bytes -
+        /// then the result is false and <paramref name="bytes"/> is set - and its characters otherwise. For a
+        /// reader that can work on either, as ERB::Escape.html_escape does, so that a string held as characters
+        /// is not encoded only to be read. Either span is only good until the string next changes.
+        /// </summary>
+        public bool GetRawData(out ReadOnlySpan<char> chars, out ReadOnlySpan<byte> bytes) {
+            var content = _content;
+            if (content is BinaryContent binary) {
+                chars = default(ReadOnlySpan<char>);
+                bytes = binary.GetDataSpan();
+                return false;
+            }
+            bytes = default(ReadOnlySpan<byte>);
+            chars = (content is StringContent str) ? str.Data.AsSpan() : ((CharArrayContent)content).GetDataSpan();
+            return true;
+        }
+
+        /// <summary>
         /// Prepares the string for mutating character based operations that can potentially write arbitrary characters to the string.
         /// </summary>
         /// <exception cref="ArgumentException">

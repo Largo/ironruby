@@ -101,8 +101,7 @@ namespace IronRuby.Runtime.Calls {
                 }
                 object precompiled = BindPrecompiled(delegateType, args);
                 if (precompiled != null) {
-                    result = (T)precompiled;
-                    ChainDispatcher(site, result);
+                    result = ChainDispatcher(site, (T)precompiled);
                     if (PhaseTimer.BindTrace) PhaseTimer.BindKind = "pre";
                     CacheTarget(result);
                     return result;
@@ -142,23 +141,44 @@ namespace IronRuby.Runtime.Calls {
             return result;
         }
 
-        // Links a precompiled dispatcher to the one the site holds now, if that serves receivers this one does not (see MemberDispatcher.Next).
+        // Links a precompiled dispatcher to the one the site holds now, if that serves receivers this one does not (see MemberDispatcher.Next),
+        // and answers what the site is to hold: the dispatcher, or the entry of the site's table once the chain is full (MegamorphicSite).
         // The dispatcher is not published yet, so its fields need no synchronization: the DLR publishes the delegate as the site's target.
-        private static void ChainDispatcher<T>(CallSite<T>/*!*/ site, T/*!*/ result) where T : class {
+        private T/*!*/ ChainDispatcher<T>(CallSite<T>/*!*/ site, T/*!*/ result) where T : class {
             var dispatcher = ((Delegate)(object)result).Target as MemberDispatcher;
             var current = site.Target as Delegate;
-            var previous = current?.Target as MemberDispatcher;
-            if (dispatcher != null && previous != null && previous != dispatcher && previous.Version != dispatcher.Version &&
-                previous.ChainDepth < MemberDispatcher.MaxChainDepth && current.GetType() == typeof(T)) {
-                dispatcher.Next = current;
-                dispatcher.ChainDepth = previous.ChainDepth + 1;
+            if (dispatcher == null || current == null || current.GetType() != typeof(T)) {
+                return result;
             }
+            if (current.Target is MegamorphicSite<T> table) {
+                return table.Add(dispatcher, result);
+            }
+            var previous = current.Target as MemberDispatcher;
+            if (previous != null && previous != dispatcher && previous.Version != dispatcher.Version) {
+                if (previous.ChainDepth < MemberDispatcher.MaxChainDepth) {
+                    dispatcher.Next = current;
+                    dispatcher.ChainDepth = previous.ChainDepth + 1;
+                } else if (MegamorphicSite.Enabled && this is RubyCallAction && dispatcher.IsKeyedByClassVersion) {
+                    // the receiver follows the CallSite, and the scope if the site passes one
+                    return MegamorphicSite<T>.Create(this, (T)(object)current, Signature.HasScope ? 2 : 1).Add(dispatcher, result);
+                }
+            }
+            return result;
         }
 
         // The receiver is a Ruby object (not a module) whose class is its singleton class.
         private bool IsObjectWithSingleton(object[]/*!*/ args) {
             int i = Signature.HasScope ? 1 : 0;
             return i < args.Length && args[i] is IronRuby.Builtins.RubyObject obj && obj.ImmediateClass.IsSingletonClass;
+        }
+
+        /// <summary>
+        /// The precompiled dispatcher of a call, and its delegate <paramref name="target"/>, or null if the binder has none for it
+        /// (see MegamorphicSite.Learn).
+        /// </summary>
+        internal MemberDispatcher GetPrecompiledDispatcher(Type/*!*/ delegateType, object[]/*!*/ args, out object target) {
+            target = (args.Length > 0 && !(args[0] is ArgumentArray)) ? BindPrecompiled(delegateType, args) : null;
+            return (target as Delegate)?.Target as MemberDispatcher;
         }
 
         /// <summary>

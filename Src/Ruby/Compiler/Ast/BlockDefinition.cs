@@ -194,6 +194,65 @@ namespace IronRuby.Compiler.Ast {
             return Transform(gen, false);
         }
 
+        /// <summary>
+        /// IR_JIT_INLINE_BLOCKS: first in the body of a block a typed body may run inline - for the call JitIterators.Continue makes
+        /// with the iteration the typed body gave up in, the block's locals as the typed body had them and a jump to the statement it
+        /// had reached (AstGenerator.ResumeMark labelled them); nothing for any other call.
+        /// </summary>
+        private MSA.Expression/*!*/ MakeIterResumeEntry(AstGenerator/*!*/ gen, ScopeBuilder/*!*/ scope, MSA.Expression/*!*/ blockParameter,
+            IronRuby.Runtime.Jit.JitIterBlock/*!*/ iterBlock) {
+            var state = scope.DefineHiddenVariable("#iter-resume", typeof(object));
+            var body = new System.Collections.Generic.List<MSA.Expression>();
+            var names = new System.Collections.Generic.HashSet<string>();
+            var locals = new BlockLocals(_definedScope.Depth);
+            foreach (var parameter in _parameters.Mandatory) {
+                parameter.Walk(locals);
+            }
+            foreach (var statement in _body) {
+                statement.Walk(locals);
+            }
+            // a restore is not an assignment of the source: it must not make a local the block assigns once (or a parameter) one that
+            // "may be reassigned" to a shareable proc that reads it (AstGenerator.NoteLocalAssignment)
+            gen.BindingParameters = true;
+            foreach (var local in locals.Found) {
+                if (!names.Add(local.Name)) { continue; }
+                var name = AstUtils.Constant(local.Name);
+                body.Add(Ast.IfThen(Ast.Call(IronRuby.Runtime.Jit.JitIterators.HasLocalMethod, state, name),
+                    local.TransformWriteVariable(gen, Ast.Call(IronRuby.Runtime.Jit.JitIterators.LocalMethod, state, name))));
+            }
+            gen.BindingParameters = false;
+            var cases = new System.Collections.Generic.List<MSA.SwitchCase>();
+            for (int i = 0; i < iterBlock.Labels.Length; i++) {
+                if (iterBlock.Labels[i] != null) {
+                    cases.Add(Ast.SwitchCase(Ast.Goto(iterBlock.Labels[i]), AstUtils.Constant(i)));
+                }
+            }
+            if (cases.Count > 0) {
+                body.Add(Ast.Switch(Ast.Call(IronRuby.Runtime.Jit.JitIterators.PointMethod, state), cases.ToArray()));
+            }
+            body.Add(Ast.Empty());
+            return Ast.Block(
+                Ast.Assign(state, Ast.Call(IronRuby.Runtime.Jit.JitIterators.TakeBlockResumeMethod, blockParameter)),
+                Ast.IfThen(Ast.NotEqual(state, AstUtils.Constant(null)), Ast.Block(body)),
+                Ast.Empty()
+            );
+        }
+
+        // The locals of a block's own scope (MakeIterResumeEntry), in the order they are first met.
+        private sealed class BlockLocals : Walker {
+            private readonly int _depth;
+            internal readonly System.Collections.Generic.List<LocalVariable>/*!*/ Found = new System.Collections.Generic.List<LocalVariable>();
+
+            internal BlockLocals(int depth) {
+                _depth = depth;
+            }
+
+            public override bool Enter(LocalVariable/*!*/ node) {
+                if (node.DefinitionLexicalDepth == _depth) { Found.Add(node); }
+                return true;
+            }
+        }
+
         internal MSA.Expression/*!*/ Transform(AstGenerator/*!*/ gen, bool isLambda) {
             ScopeBuilder scope = DefineLocals(gen.CurrentScope);
 
@@ -213,6 +272,15 @@ namespace IronRuby.Compiler.Ast {
             );
             gen.CurrentBlock.LexicalDepth = _definedScope.Depth;
             gen.CurrentBlock.HasOwnCompiledFrame = true;
+
+            // IR_JIT_INLINE_BLOCKS: the literal of an iterator call a typed body may run inline (Runtime/Jit/JitIterators.cs): its
+            // statements are labelled as they are transformed (AstGenerator.ResumeMark)
+            IronRuby.Runtime.Jit.JitIterBlock iterBlock = null;
+            if (gen.IterCandidate == this && !isLambda) {
+                iterBlock = new IronRuby.Runtime.Jit.JitIterBlock(gen.IterCandidateKind, IronRuby.Runtime.Jit.JitIterators.PointStatements(this));
+                gen.CurrentBlock.IterBlock = iterBlock;
+            }
+            gen.IterCandidate = null;
 
             // -X:OSR: `n.times { }', `a.each { }' and the like run their loop in C#; a block that can be is outlined into that
             // loop once it is hot (BlockLoopSite). Screened from the AST before the body is compiled: whether the block's Proc
@@ -239,6 +307,9 @@ namespace IronRuby.Compiler.Ast {
             }
 
             MSA.Expression statements = gen.TransformStatements(_body, ResultOperation.Return);
+            if (iterBlock != null) {
+                statements = Ast.Block(MakeIterResumeEntry(gen, scope, blockParameter, iterBlock), statements);
+            }
             bool hasNestedReturn = gen.CurrentBlock.HasNestedReturn;
             var outerVariables = gen.CurrentBlock.OuterVariables;
             var outerVariableAssignments = gen.CurrentBlock.OuterVariableAssignments;
@@ -469,6 +540,10 @@ namespace IronRuby.Compiler.Ast {
 
             var dispatcher = Ast.Constant(blockDispatcher, typeof(BlockDispatcher));
             string encodedName = RubyStackTraceBuilder.EncodeMethodName(BlockFrameLabel(gen), gen.SourcePath, Location, gen.DebugMode);
+            if (iterBlock != null) {
+                iterBlock.FrameName = encodedName;
+                IronRuby.Runtime.Jit.JitIterators.Register(this, iterBlock);
+            }
 
             // A literal that may reuse its Proc keeps the last one in a variable of the frame that makes it (the enclosing
             // method's or block's call): only that frame, on its own thread, ever makes the Proc again (Proc.TryReuse).

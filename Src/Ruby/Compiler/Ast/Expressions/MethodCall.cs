@@ -100,6 +100,11 @@ namespace IronRuby.Compiler.Ast {
             bool hasImplicitSelf;
             if (_target != null) {
                 transformedTarget = _target.TransformRead(gen);
+                // `b.call(args)' of a method that only passes its block b on or calls it: the call keeps the Proc reusable only if
+                // it is the built-in Proc#call (RubyOps.CheckCalledBlock, JitStub.BlockParameterOnlyPassedByFrame)
+                if (Block == null && IronRuby.Runtime.Jit.JitStub.IsBlockCallName(_methodName) && IsPassedBlock(gen, _target)) {
+                    transformedTarget = Ast.Call(_CheckCalledBlock, AstUtils.Box(transformedTarget));
+                }
                 // `self.foo` may call a private method, just like a receiverless call does
                 hasImplicitSelf = _target is SelfReference;
             } else {
@@ -163,6 +168,7 @@ namespace IronRuby.Compiler.Ast {
 
             MSA.Expression blockArgVariable;
             MSA.Expression transformedBlock;
+            bool iterCandidate = false;
 
             if (block != null) {
                 blockArgVariable = gen.CurrentScope.DefineHiddenVariable("#block-def", typeof(Proc));
@@ -173,7 +179,18 @@ namespace IronRuby.Compiler.Ast {
                     MethodDefinition.IsNeverParkedIterator(methodName)) {
                     gen.CurrentMethod.HasUnreusableBlock = true;
                 }
+                // IR_JIT_INLINE_BLOCKS: a core iterator's literal block in the method's own code, which a typed body of the method may
+                // run inline (Runtime/Jit/JitIterators.cs): its generic body gets the labels a continuation jumps to
+                IronRuby.Runtime.Jit.JitIterKind iterKind;
+                var iterCall = node as MethodCall;
+                if (iterCall != null && block.IsDefinition && gen.CurrentBlock == null && gen.CurrentResumeTable != null &&
+                    IronRuby.Runtime.Jit.JitIterators.Enabled && IronRuby.Runtime.Jit.JitIterators.TryGetKind(iterCall, out iterKind)) {
+                    gen.IterCandidate = (BlockDefinition)block;
+                    gen.IterCandidateKind = iterKind;
+                    iterCandidate = true;
+                }
                 transformedBlock = block.Transform(gen);
+                gen.IterCandidate = null;
             } else {
                 blockArgVariable = transformedBlock = null;
             }
@@ -263,6 +280,23 @@ namespace IronRuby.Compiler.Ast {
             var dynamicSite = siteBuilder.MakeCallAction(methodName, hasImplicitSelf);
             MSA.Expression result = gen.DebugMark(dynamicSite, methodName);
 
+            // IR_JIT_INLINE_BLOCKS: the call takes the continuation a typed body that ran its block inline left its frame, if any, and
+            // runs the rest of the iteration (JitIterators.Continue) instead of calling the iterator
+            var iterBlock = iterCandidate ? (BlockDefinition)block : null;
+            if (iterBlock != null && IronRuby.Runtime.Jit.JitIterators.Find(iterBlock) != null) {
+                var iterState = gen.CurrentScope.DefineHiddenVariable("#iter-state", typeof(object));
+                var continuation = gen.IterContinuation();
+                result = Ast.Condition(
+                    Ast.NotEqual(Ast.Assign(iterState, Ast.Call(IronRuby.Runtime.Jit.JitIterators.TakeMethod, AstUtils.Constant(iterBlock, typeof(object)),
+                        continuation)), AstUtils.Constant(null)),
+                    Ast.Block(
+                        Ast.Assign(continuation, AstUtils.Constant(null)),
+                        Ast.Call(IronRuby.Runtime.Jit.JitIterators.ContinueMethod, iterState, AstUtils.Convert(blockArgVariable, typeof(Proc)))
+                    ),
+                    AstUtils.Convert(result, typeof(object))
+                );
+            }
+
             if (block != null) {
                 result = gen.DebugMark(MakeCallWithBlockRetryable(gen, result, blockArgVariable, transformedBlock, block.IsDefinition, hoisted),
                     "#RB: method call with a block ('" + methodName + "')");
@@ -286,6 +320,7 @@ namespace IronRuby.Compiler.Ast {
         }
 
         private static readonly System.Reflection.MethodInfo/*!*/ _HoldPassedBlock = typeof(RubyOps).GetMethod("HoldPassedBlock");
+        private static readonly System.Reflection.MethodInfo/*!*/ _CheckCalledBlock = typeof(RubyOps).GetMethod("CheckCalledBlock");
         private static readonly System.Reflection.MethodInfo/*!*/ _EndPassedBlock = typeof(RubyOps).GetMethod("EndPassedBlock");
 
         // `&b' where b is the block parameter of a method that only passes it on (AstGenerator.MethodScope.PassedBlock)

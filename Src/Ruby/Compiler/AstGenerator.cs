@@ -393,6 +393,10 @@ namespace IronRuby.Compiler.Ast {
             // nested in it keeps the enclosing Procs from being made again when it does make one (RubyOps.KeepEnclosingProcs).
             public bool ReusesProcWithNested;
 
+            // IR_JIT_INLINE_BLOCKS: the block is the literal of a core iterator call a typed body may run inline
+            // (Runtime/Jit/JitIterators.cs): its statements get the labels a continuation jumps to (ResumeMark)
+            internal IronRuby.Runtime.Jit.JitIterBlock IterBlock;
+
             // The lexical depth of the block's own scope (LexicalScope.Depth): a local defined at a
             // smaller depth belongs to an enclosing scope.
             internal int LexicalDepth;
@@ -1121,6 +1125,7 @@ namespace IronRuby.Compiler.Ast {
             // claimed after the others', in source order
             var lastMark = toBoolean ? null : ResumeMark(statements, lastIndex);
             var last = toBoolean ? statements.Last.TransformCondition(this, positive) : statements.Last.TransformReadStep(this);
+            var lastIter = TakeIterStatement();
 
             var result = new AstBlock();
             for (int i = 0; i < lastIndex; i++) {
@@ -1128,7 +1133,7 @@ namespace IronRuby.Compiler.Ast {
                 var trace = TraceLine(statements, i);
                 result.Add(Marked(mark, Traced(trace, statements[i].Transform(this))));
             }
-            result.Add(Marked(lastMark, Traced(TraceLine(statements, lastIndex), last)));
+            result.Add(Marked(lastMark, Traced(TraceLine(statements, lastIndex), last, lastIter)));
 
             return result;
         }
@@ -1197,13 +1202,61 @@ namespace IronRuby.Compiler.Ast {
         internal IronRuby.Runtime.Jit.ResumeTable ResumeTable { get; set; }
 
         /// <summary>
+        /// IR_JIT_INLINE_BLOCKS: the block literal of the iterator call being transformed, if a typed body may run it inline
+        /// (MethodCall.TransformRead, BlockDefinition.Transform), and its kind.
+        /// </summary>
+        internal BlockDefinition IterCandidate { get; set; }
+
+        /// <summary>IR_JIT_INLINE_BLOCKS: transforming the statements of a block a typed body may run inline (JitIterators).</summary>
+        internal bool InIterBlockBody {
+            get { return _currentBlock != null && _currentBlock.IterBlock != null && CurrentScope == _currentBlock.Builder; }
+        }
+        internal IronRuby.Runtime.Jit.JitIterKind IterCandidateKind { get; set; }
+
+        /// <summary>
         /// The census (JitCensus) this generator transforms one method body for: it is told why the body is not a light
         /// frame, if it is not, and which of the body's blocks run without a scope. Null wherever code is compiled to run.
         /// </summary>
         internal IronRuby.Runtime.Jit.JitCensus Census { get; set; }
 
-        private static MSA.Expression/*!*/ Traced(MSA.Expression trace, MSA.Expression/*!*/ transformed) {
+        private MSA.Expression/*!*/ Traced(MSA.Expression trace, MSA.Expression/*!*/ transformed) {
+            return Traced(trace, transformed, TakeIterStatement());
+        }
+
+        // (iterContinuation: the statement just transformed is an iterator call that takes a continuation, IterContinuation)
+        private static MSA.Expression/*!*/ Traced(MSA.Expression trace, MSA.Expression/*!*/ transformed, MSA.Expression iterContinuation) {
+            if (trace != null && iterContinuation != null) {
+                // A frame resumed with a continuation jumps to the start of the iterator's statement in the middle of an iteration:
+                // the statement's :line event was before the iteration began (CRuby has none here), and Ruby code run between the
+                // jump and the call would be a hook's that could call the method again.
+                trace = Ast.IfThen(Ast.Equal(iterContinuation, AstUtils.Constant(null)), trace);
+            }
             return trace != null ? Ast.Block(trace, transformed) : transformed;
+        }
+
+        // set by the iterator call of a statement being transformed that takes a continuation (IterContinuation), for its :line hook
+        private MSA.ParameterExpression _iterStatement;
+
+        internal void ForgetIterStatement() {
+            _iterStatement = null;
+        }
+
+        private MSA.ParameterExpression TakeIterStatement() {
+            var result = _iterStatement;
+            _iterStatement = null;
+            return result;
+        }
+
+        /// <summary>
+        /// IR_JIT_INLINE_BLOCKS: the variable of the method's frame that holds the continuation of an iteration a typed body gave up
+        /// in, for its iterator call (MethodCall.TransformRead): the resume's dispatch writes it (ResumeTable.IterContinuation). The
+        /// call is its statement, or the value of the statement's `x = call', which Traced is told of.
+        /// </summary>
+        internal MSA.ParameterExpression/*!*/ IterContinuation() {
+            var table = CurrentResumeTable;
+            var result = table.IterContinuation ??= CurrentScope.DefineHiddenVariable("#iter-continuation", typeof(object));
+            _iterStatement = result;
+            return result;
         }
 
         /// <summary>
@@ -1212,6 +1265,21 @@ namespace IronRuby.Compiler.Ast {
         /// list of a body comes through TransformStatements or TransformStatementsToExpression, and so through here.
         /// </summary>
         private MSA.Expression ResumeMark(Statements/*!*/ statements, int index) {
+            // a statement of a block a typed body may run inline: the label a continuation of the body's iteration jumps to
+            // (Runtime/Jit/JitIterators.cs)
+            var iter = (_currentBlock != null) ? _currentBlock.IterBlock : null;
+            if (iter != null) {
+                if (CurrentScope != _currentBlock.Builder) { return null; }
+                int i = iter.Points.IndexOf(statements[index]);
+                if (i < 0) { return null; }
+                if (iter.Labels[i] != null) {
+                    // transformed twice: not one place to jump to
+                    iter.Broken = true;
+                    return null;
+                }
+                iter.Labels[i] = Ast.Label("#iter-point" + i);
+                return Ast.Label(iter.Labels[i]);
+            }
             var table = CurrentResumeTable;
             if (table == null || table.Excluded > 0 || CurrentScope.EnsureDepth > 0) {
                 return null;

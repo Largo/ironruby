@@ -222,6 +222,9 @@ namespace IronRuby.Builtins {
             _kind &= ~ReusableFlag;
         }
 
+        // RubyModule.GlobalMethodVersion + 1 when RubyOps.CheckCalledBlock last found this Proc's #call the built-in one; 0 never
+        internal int CalledCheckVersion;
+
         /// <summary>
         /// The scope of the light-frame method this proc was given to was made, and holds it (see HeldFlag): ClearReusable until
         /// <see cref="ReleaseHold"/>.

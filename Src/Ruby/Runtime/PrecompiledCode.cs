@@ -254,8 +254,8 @@ namespace IronRuby.Runtime.Precompiled {
         /// <summary>
         /// <paramref name="hasLoops"/>: the def has a `while' or `until' loop, which the library's code runs without OSR (the
         /// compiler outlines no loop into code saved to disk: an OsrLoopSite is a runtime object). Where OSR is on, the def is
-        /// compiled from its source at its first call instead (RubyMethodBody.Compile), so that its loops get their compiled
-        /// copies as without the library.
+        /// compiled from its source after fewer calls than another (PrecompiledTierStub.LoopCalls), so that its loops get their
+        /// compiled copies as without the library.
         /// </summary>
         public static RubyMethodBody/*!*/ CreateMethodBody(MethodDefinition/*!*/ header, string documentPath, RubyEncoding/*!*/ encoding,
             Func<RubyScope, RubyModule, Delegate>/*!*/ factory, string jitSource, string label, bool hasLoops) {

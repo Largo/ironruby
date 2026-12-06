@@ -549,3 +549,17 @@ t("m_opassign_out", N) { |n| i = 0; while i < n; mo.opa_out(mt); i += 1; end; mt
 t("m_orassign", N) { |n| i = 0; s = 0; while i < n; s += mo.ora(mt, i); i += 1; end; s }
 t("m_orassign_out", N) { |n| i = 0; s = 0; while i < n; s += mo.ora_out(mt, i); i += 1; end; s }
 t("m_self_opassign", N) { |n| i = 0; while i < n; mo.self_opa; i += 1; end; mo.x }
+# A match then a read of the frame's $~ (`$1', IR_LIGHT_MATCH_READ=1) against the same match whose groups come from the
+# MatchData it returns, which a light frame with a match sink already takes; and `=~' then `$~'
+class MRd
+  def grp(s) = (s =~ /(\d+)/ ? $1.size : 0)
+  def grp_md(s) = ((m = /(\d+)/.match(s)) ? m[1].size : 0)
+  def tilde(s) = (s =~ /\d/ ? $~.begin(0) : 0)
+  def tilde_none(s) = (s =~ /\d/ || 0)
+end
+mr = MRd.new
+MRS = ["ab12345", "xyz"]
+t("r_group", N) { |n| i = 0; s = 0; while i < n; s += mr.grp(MRS[i & 1]); i += 1; end; s }
+t("r_group_md", N) { |n| i = 0; s = 0; while i < n; s += mr.grp_md(MRS[i & 1]); i += 1; end; s }
+t("r_tilde", N) { |n| i = 0; s = 0; while i < n; s += mr.tilde(MRS[i & 1]); i += 1; end; s }
+t("r_tilde_none", N) { |n| i = 0; s = 0; while i < n; s += mr.tilde_none(MRS[i & 1]); i += 1; end; s }

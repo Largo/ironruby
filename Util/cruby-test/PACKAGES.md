@@ -1,7 +1,7 @@
 # Work packages: passing more of CRuby's test/ruby
 
 Baseline (`baseline.txt`, CRuby v4.0.10's tests, net10.0, Linux): 142 files, 69 clean, 72 with
-failures, 1 without a summary (test_iseq); 10,371 tests counted, 6,724 passing. (The first sweep, of v4.0.9:
+failures, 1 without a summary (test_iseq); 10,371 tests counted, 6,769 passing. (The first sweep, of v4.0.9:
 48 clean, 11 without a summary, 6,903 counted, 4,939 passing.) Each package is a set of
 test files one person (or agent) takes, in a build tree of their own.
 
@@ -44,6 +44,16 @@ is about 2.0, and the starting RSS depends on where a startup GC falls, which mo
 of the prelude: 500 lines of unused methods added to `ruby4.rb` tip about fourteen of them over.
 A sweep in which these flip, and nothing else, has not regressed; do not chase them, and do not
 trim the prelude to make them pass.
+
+## Known differences left as they are
+
+- **`puts` to a `$stdout` whose `#write` takes one argument** (test_io's `test_puts_old_write`).
+  MRI's `rb_io_puts` hands a line and its `"\n"` to one `#write` call (`rb_io_writev`), and when
+  that `#write` takes exactly one argument it warns `X#write is outdated interface which accepts
+  just one argument` under `-w` and writes the two one at a time. IronRuby always makes two
+  one-argument calls and never warns. Matching it means a two-argument call site in every `puts`
+  overload of `PrintOps` and `KernelOps`, the hot path of ordinary output; worth doing only if it
+  can be confined to a receiver whose `#write` is not the library's.
 
 ## Packages
 

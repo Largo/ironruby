@@ -824,7 +824,10 @@ namespace IronRuby.Builtins {
             // the encodings are resolved after the chilled warning, whose Warning.warn may change the
             // receiver - and the argument, when it is the receiver (rb_str_buf_append)
             self.ReportChilledMutation();
-            return self.Append(other);
+            // (not `return self.Append(other)', which optimized code made a tail call, taking the frame of String#<< with it:
+            // the one `str.send(:<<, x)' shows, RubyStackTraceOperatorAttribute. MutableString.Append answers self anyway.)
+            self.Append(other);
+            return self;
         }
 
         // #concat of one value: #<<'s, in a frame of its own, as MRI's String#concat has one where String#<< has none

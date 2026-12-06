@@ -823,13 +823,15 @@ namespace IronRuby.Runtime.Calls {
                 }
                 return true;
             } else if (args.Signature.ResolveOnly) {
-                if (!args.Signature.HasImplicitSelf && method.IncompatibleVisibility == RubyMethodVisibility.None) {
-                    // defined?(obj.m) for an obj with no m at all: MRI asks respond_to_missing?(:m, false)
+                if (method.IncompatibleVisibility == RubyMethodVisibility.None) {
+                    // defined?(obj.m) for an obj with no m at all: MRI asks respond_to_missing?(:m, false); defined?(m)
+                    // and defined?(m()) ask respond_to_missing?(:m, true), private methods counting (vm_defined's
+                    // DEFINED_FUNC, rb_ec_obj_respond_to with priv)
                     metaBuilder.Result = Methods.IsTrue.OpCall(AstUtils.LightDynamic(
                         RubyCallAction.Make(args.RubyContext, Symbols.RespondToMissing, RubyCallSignature.WithImplicitSelf(2)),
                         args.TargetExpression,
                         Ast.Constant(args.RubyContext.CreateSymbol(methodName, RubyEncoding.Binary)),
-                        AstUtils.Constant(false, typeof(object))
+                        AstUtils.Constant(args.Signature.HasImplicitSelf, typeof(object))
                     ));
                 } else {
                     metaBuilder.Result = AstFactory.False;

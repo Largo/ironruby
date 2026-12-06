@@ -16,6 +16,7 @@
 using System;
 using System.IO;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using IronRuby.Runtime;
 using Microsoft.Scripting;
@@ -361,10 +362,13 @@ namespace IronRuby.Builtins {
             }
         }
 
-        [RubyMethod("exist?", RubyMethodAttributes.PublicSingleton)]
         // #exists? was deprecated in 2.1 and removed in 3.9.
-        public static bool Exists(ConversionStorage<MutableString>/*!*/ toPath, RubyModule/*!*/ self, object path) {
-            return RubyFileOps.DirectoryExists(self.Context, Protocols.CastToPath(toPath, path));
+        // MRI's rb_file_directory_p, which is File.directory?: stat(2) of the path as written (so `sub/..' with no sub is
+        // false, where the CLR's Directory.Exists folded it away as text), or fstat(2) of an IO.
+        [RubyMethod("exist?", RubyMethodAttributes.PublicSingleton)]
+        public static bool Exists(RespondToStorage/*!*/ respondToStorage, CallSiteStorage<Func<CallSite, object, object>>/*!*/ toIoStorage,
+            ConversionStorage<MutableString>/*!*/ toPath, RubyModule/*!*/ self, object path) {
+            return FileTest.IsDirectory(respondToStorage, toIoStorage, toPath, self, path);
         }
 
         [RubyMethod("delete", RubyMethodAttributes.PublicSingleton)]

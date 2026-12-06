@@ -189,6 +189,23 @@ namespace IronRuby.Builtins {
             return ToExact(context, value);
         }
 
+        /// <summary>
+        /// The year: MRI keeps it as an Integer of any size (obj2vint), and the instant as seconds, which here is a long -
+        /// a year that fits its range of some 292 billion years either side of 1970 is taken, a bignum one beyond it
+        /// is still a RangeError.
+        /// </summary>
+        private static long ToYearComponent(RubyContext/*!*/ context, object value) {
+            if (value is int) {
+                return (int)value;
+            }
+            object integer = (value is MutableString) ? KernelOps.ParseInteger((MutableString)value, 10) : (object)ToExact(context, value).Floor();
+            BigInteger big = (integer is BigInteger) ? (BigInteger)integer : (integer is int ? (int)integer : (long)integer);
+            if (big > Int64.MaxValue || big < Int64.MinValue) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
+            }
+            return (long)big;
+        }
+
         private static int ToIntComponent(RubyContext/*!*/ context, object value) {
             if (value is int) {
                 return (int)value;
@@ -619,7 +636,7 @@ namespace IronRuby.Builtins {
             object zoneObject;
             RubyTimeZoneKind kind = ResolveZone(context, owner, zone, out offset, out zoneObject);
 
-            int year = ToIntComponent(context, args[0]);
+            long year = ToYearComponent(context, args[0]);
             int month = (args.Length > 1) ? GetMonth(context, args[1]) : 1;
             int day = (args.Length > 2 && args[2] != null) ? ToIntComponent(context, args[2]) : 1;
             int hour = (args.Length > 3 && args[3] != null) ? ToIntComponent(context, args[3]) : 0;
@@ -657,7 +674,8 @@ namespace IronRuby.Builtins {
             }
 
             string text = str.ConvertToString();
-            int year, month = 1, day = 1, hour = 0, minute = 0;
+            long year;
+            int month = 1, day = 1, hour = 0, minute = 0;
             ExactNum second = ExactNum.Zero;
             string fraction = null, zoneText = null;
             ParseTimeText(context, str, text, out year, ref month, ref day, ref hour, ref minute, ref second, ref fraction, ref zoneText);
@@ -694,22 +712,32 @@ namespace IronRuby.Builtins {
         /// MRI's time_init_parse: "YYYY[-MM[-DD[ HH:MM:SS[.fraction]]]] [zone]", with its messages
         /// for what is missing or malformed.
         /// </summary>
-        private static void ParseTimeText(RubyContext/*!*/ context, MutableString/*!*/ str, string/*!*/ text, out int year,
+        private static void ParseTimeText(RubyContext/*!*/ context, MutableString/*!*/ str, string/*!*/ text, out long year,
             ref int month, ref int day, ref int hour, ref int minute, ref ExactNum second, ref string fraction, ref string zoneText) {
 
             int pos = 0, end = text.Length;
+            // MRI's parse_int (rb_int_parse_cstr with a sign): the year may have a sign, which counts among its
+            // "4 or more digits" (+000 is year 0); nothing at all, or a sign alone, is not a number
+            int sign = (end > 0 && (text[0] == '+' || text[0] == '-')) ? 1 : 0;
             int digits = 0;
-            while (pos + digits < end && IsAsciiDigit(text[pos + digits])) {
+            while (sign + digits < end && IsAsciiDigit(text[sign + digits])) {
                 digits++;
             }
-            if (digits == 0) {
+            if (digits == 0 && (sign == 0 || end == 1)) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can't parse: {0}", context.Inspect(str).ToString()));
             }
-            if (digits < 4) {
-                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("year must be 4 or more digits: {0}", text.Substring(pos, digits)));
+            if (sign + digits < 4) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("year must be 4 or more digits: {0}", text.Substring(0, sign + digits)));
             }
-            year = ToInt32(BigInteger.Parse(text.Substring(pos, digits), CultureInfo.InvariantCulture));
-            pos += digits;
+            BigInteger parsedYear = BigInteger.Parse(text.Substring(sign, digits), CultureInfo.InvariantCulture);
+            if (sign == 1 && text[0] == '-') {
+                parsedYear = -parsedYear;
+            }
+            if (parsedYear > Int64.MaxValue || parsedYear < Int64.MinValue) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
+            }
+            year = (long)parsedYear;
+            pos = sign + digits;
             bool hasTime = false;
 
             if (pos < end && text[pos] == '-') {
@@ -805,7 +833,14 @@ namespace IronRuby.Builtins {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(message + ": {0}", text.Substring(pos, Math.Min(shown, text.Length - pos))));
             }
             pos = start + 2;
-            return (text[start] - '0') * 10 + (text[start + 1] - '0');
+            int value = (text[start] - '0') * 10 + (text[start + 1] - '0');
+            // expect_two_digits: the field has as many bits as its broken-down form - 4 for the month, 5 for the day
+            // and the hour, 6 for the minute and the second - and a value past them is out of range right here
+            int bits = (name == "mon") ? 4 : (name == "mday" || name == "hour") ? 5 : 6;
+            if (value > (1 << bits) - 1) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError(name + " out of range"));
+            }
+            return value;
         }
 
         private static int GetMonth(RubyContext/*!*/ context, object value) {
@@ -841,7 +876,7 @@ namespace IronRuby.Builtins {
         /// <summary>
         /// Builds a Time from broken-down components interpreted in the given zone.
         /// </summary>
-        private static RubyTime/*!*/ AssembleTime(RubyContext/*!*/ context, int year, int month, int day, int hour, int minute,
+        private static RubyTime/*!*/ AssembleTime(RubyContext/*!*/ context, long year, int month, int day, int hour, int minute,
             ExactNum second, RubyTimeZoneKind kind, ExactNum offset, object zoneObject, bool allowOverflow, bool preferDst = false) {
 
             // MRI uses a component-specific message for values just outside the valid band
@@ -1052,7 +1087,7 @@ namespace IronRuby.Builtins {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..8)", components.Length));
             }
 
-            int year = GetYear(context, components, 0);
+            long year = GetYear(context, components, 0);
             int month = (components.Length > 1) ? GetMonth(context, components[1]) : 1;
             int day = GetComponent(context, components, 2, 1);
             int hour = GetComponent(context, components, 3, 0);
@@ -1083,11 +1118,11 @@ namespace IronRuby.Builtins {
             return ToIntComponent(context, components[index]);
         }
 
-        private static int GetYear(RubyContext/*!*/ context, object[]/*!*/ components, int index) {
+        private static long GetYear(RubyContext/*!*/ context, object[]/*!*/ components, int index) {
             if (index >= components.Length || components[index] == null) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no implicit conversion of nil into Integer"));
             }
-            return ToIntComponent(context, components[index]);
+            return ToYearComponent(context, components[index]);
         }
 
         #endregion
@@ -1358,12 +1393,13 @@ namespace IronRuby.Builtins {
                     length -= 5;
                     var extend = new BigInteger(new ReadOnlySpan<byte>(data, 9, length), isUnsigned: true, isBigEndian: false);
                     BigInteger extended = longYear == 1900 ? longYear - extend : longYear + extend;
-                    if (extended < Int32.MinValue || extended > Int32.MaxValue) {
+                    // any year Time.utc takes (a long)
+                    if (extended < Int64.MinValue || extended > Int64.MaxValue) {
                         throw RubyExceptions.CreateTypeError("marshaled time format differ");
                     }
                     longYear = (long)extended;
                 }
-                int year = (int)longYear;
+                long year = longYear;
                 int month = 1 + (int)((dword1 >> 10) & 0x0f);
                 // the four bits hold 0...15; MRI's time_mload carries a month past December into
                 // the next year (and a dump of Time.utc(2022, 4, 1) by Ruby 3.1 has one)
@@ -1617,8 +1653,8 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("year")]
-        public static int Year(RubyTime/*!*/ self) {
-            return self.GetFields().Year;
+        public static object Year(RubyTime/*!*/ self) {
+            return Protocols.Normalize(self.GetFields().Year);
         }
 
         [RubyMethod("mon")]
@@ -1811,7 +1847,7 @@ namespace IronRuby.Builtins {
             result.Add(t.Hour);
             result.Add(t.Day);
             result.Add(t.Month);
-            result.Add(t.Year);
+            result.Add(Protocols.Normalize(t.Year));
             result.Add(t.DayOfWeek);
             result.Add(t.DayOfYear);
             result.Add(self.IsDaylightSavingTime);
@@ -1864,7 +1900,7 @@ namespace IronRuby.Builtins {
             RubyScope/*!*/ scope, RubyTime/*!*/ self, string/*!*/ name) {
 
             switch (name) {
-                case "year": return ScriptingRuntimeHelpers.Int32ToObject(Year(self));
+                case "year": return Year(self);
                 case "month": return ScriptingRuntimeHelpers.Int32ToObject(Month(self));
                 case "day": return ScriptingRuntimeHelpers.Int32ToObject(Day(self));
                 case "yday": return ScriptingRuntimeHelpers.Int32ToObject(DayOfYear(self));

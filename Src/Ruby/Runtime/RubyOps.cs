@@ -368,7 +368,10 @@ namespace IronRuby.Runtime {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ParkedProcs BeginPark(ParkedScopeSlot/*!*/ slot, RubyScope scope, ParkedProcs taken) {
             // a call that made no scope, or a slot that gave up: nothing to do, inlined into the body
-            if (scope == null || slot.Failures > ParkedScopeSlot.MaxFailures) {
+            if (scope == null) {
+                return null;
+            }
+            if (slot.Failures > ParkedScopeSlot.MaxFailures && !slot.Retry()) {
                 return null;
             }
             return BeginParkSlow(slot, scope, taken);
@@ -540,6 +543,43 @@ namespace IronRuby.Runtime {
                 blockParameter.ConfirmPass();
             }
             return InactiveRfc;
+        }
+
+        /// <summary>
+        /// The receiver of `b.call(...)' or `b.yield(...)' in a method that only passes its block b on or calls it
+        /// (JitStub.BlockParameterOnlyPassedByFrame, IR_PASSED_BLOCK_CALLS): the built-in Proc#call runs the block as `yield'
+        /// would and keeps nothing, so the caller's literal stays reusable; a call that is not the built-in one may keep the
+        /// Proc - a Proc#call or #yield redefined from Ruby, a singleton method on this Proc, a subclass of Proc (`&obj' passes
+        /// whatever Proc obj.to_proc makes) - and the Proc is then made never to be reused. The call itself is the site's, as
+        /// before. Returns <paramref name="block"/>.
+        /// </summary>
+        public static object CheckCalledBlock(object block) {
+            var proc = block as Proc;
+            if (proc != null && proc.IsReusable) {
+                // checked once per method version: a loop of `b.call' pays a compare (whatever changes the answer - a
+                // redefined, aliased or singleton #call, a module extended into the Proc - moves the version on)
+                int version = RubyModule.GlobalMethodVersion + 1;
+                if (proc.CalledCheckVersion != version) {
+                    if (IsBuiltinProcCall(proc)) {
+                        proc.CalledCheckVersion = version;
+                    } else {
+                        proc.ClearReusable();
+                    }
+                }
+            }
+            return block;
+        }
+
+        // A plain Proc (a Ruby subclass's instance is a Proc.Subclass) whose class is Proc - asked of the instance data only once
+        // some Proc has had a class of its own (a singleton class) - while Proc#call and #yield are the built-in ones. It runs at
+        // every such call, so the common answer costs a type test, a flag and two version reads.
+        private static bool IsBuiltinProcCall(Proc/*!*/ proc) {
+            if (proc.GetType() != typeof(Proc)) {
+                return false;
+            }
+            var context = proc.LocalScope.RubyContext;
+            var procClass = context.ProcClass;
+            return (!procClass.HasInstancesWithOwnClass || context.GetImmediateClassOf(proc) == procClass) && context.AreProcCallsBuiltin();
         }
 
         /// <summary>
@@ -3434,6 +3474,20 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
+        /// `$~' read in a match sink's light frame (MethodDefinition.LightMatchReadEnabled, LightFrameRewriter.VisitGlobalVariableCall):
+        /// whether the global the site names is still the frame's $~ - not rebound by `alias $~ $x', which CRuby allows - so that the
+        /// frame reads it from where it keeps its $~. Not in a non-main Ractor, whose isolation the ordinary read checks. The frame
+        /// otherwise makes its scope and reads the global with it.
+        /// </summary>
+        public static bool IsLightMatchGlobal(RubyScope/*!*/ declaringScope, GlobalVariableSite/*!*/ site) {
+            var context = declaringScope.RubyContext;
+            if (context.RactorsStarted && !site.IsCoreLibrary && RactorIsolation.IsNonMain(context)) {
+                return false;
+            }
+            return site.GetVariable(context) == GlobalVariables.MatchData;
+        }
+
+        /// <summary>
         /// ReadCachedGlobalVariable in a light frame (MethodDefinition.LightFrameRewriter.VisitGlobalVariableCall), given the
         /// declaring scope, which has the frame's runtime and nothing else of the frame's. LightScopeRequired, having read nothing,
         /// when the variable would read more of its scope than the runtime - `$~' or `$_' under another name, an alias such as
@@ -4335,7 +4389,7 @@ namespace IronRuby.Runtime {
             }
 
             // calls "new" on the exception class if it hasn't been called yet:
-            exception = RubyExceptionData.HandleException(scope, exception);
+            exception = RubyExceptionData.HandleException(scope, exception, deferTrace && passed == null, frameDepth);
 
             // Exception#cause: the exception that was being handled when this one was raised.
             // $! still holds it here - we are about to overwrite it below. Kernel#raise has

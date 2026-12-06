@@ -1730,6 +1730,10 @@ namespace IronRuby.Runtime.Calls {
         }
 
         /// <param name="args">The send's arguments: the name, then the arguments it passes.</param>
+        // Not inlined: a backtrace walk takes this frame for Kernel#send's (RubyStackTraceBuilder), which keeps the frame of a method
+        // sent that has none when called as an operator (RubyStackTraceOperatorAttribute: "s".freeze.send(:<<, "x")). The ReadyToRun
+        // image folded it into TryInvoke.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         internal object Invoke(RubyScope/*!*/ scope, object self, Proc block, object[]/*!*/ args) {
             var site = _site;
             if (_hasBlock) {

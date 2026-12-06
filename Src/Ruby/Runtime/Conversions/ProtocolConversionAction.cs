@@ -338,6 +338,13 @@ namespace IronRuby.Runtime.Conversions {
                 return;
             }
             bool passIncludeAll = respondToArity != 1;
+            // where the one-parameter respond_to? is written, for the warning about it (see WarnOneParameterRespondTo)
+            string definedPath = null;
+            int definedLine = 0;
+            if (!passIncludeAll && respondToMethod.Info is RubyMethodInfo rubyRespondTo) {
+                definedPath = rubyRespondTo.Document.FileName;
+                definedLine = rubyRespondTo.SourceSpan.Start.Line;
+            }
             for (int i = conversions.Length - 1; i >= 0; i--) {
                 string toMethodName = conversions[i].ToMethodName;
                 
@@ -361,7 +368,7 @@ namespace IronRuby.Runtime.Conversions {
                 metaBuilder.Result = Ast.Condition(
                     // If
 
-                    // respond_to?()
+                    // respond_to?(), after the warning about a one-parameter one
                     Methods.IsTrue.OpCall(passIncludeAll
                         ? AstUtils.LightDynamic(
                             RubyCallAction.Make(args.RubyContext, Symbols.RespondTo, RubyCallSignature.WithImplicitSelf(2)),
@@ -369,10 +376,15 @@ namespace IronRuby.Runtime.Conversions {
                             Ast.Constant(args.RubyContext.CreateSymbol(toMethodName, RubyEncoding.Binary)),
                             AstUtils.Constant(true, typeof(object))
                           )
-                        : AstUtils.LightDynamic(
-                            RubyCallAction.Make(args.RubyContext, Symbols.RespondTo, RubyCallSignature.WithImplicitSelf(1)),
-                            args.TargetExpression, 
-                            Ast.Constant(args.RubyContext.CreateSymbol(toMethodName, RubyEncoding.Binary))
+                        : Ast.Block(
+                            Ast.Call(_WarnOneParameterRespondTo, AstUtils.Constant(args.RubyContext),
+                                AstUtils.Convert(args.TargetExpression, typeof(object)), AstUtils.Constant(toMethodName),
+                                AstUtils.Constant(definedPath, typeof(string)), AstUtils.Constant(definedLine)),
+                            AstUtils.LightDynamic(
+                                RubyCallAction.Make(args.RubyContext, Symbols.RespondTo, RubyCallSignature.WithImplicitSelf(1)),
+                                args.TargetExpression,
+                                Ast.Constant(args.RubyContext.CreateSymbol(toMethodName, RubyEncoding.Binary))
+                            )
                           )
                     ),
 
@@ -395,6 +407,42 @@ namespace IronRuby.Runtime.Conversions {
         /// True if the method resolved to something other than the built-in definition it inherits
         /// from <paramref name="builtinOwner"/>, i.e. the object really has overridden it.
         /// </summary>
+        private static readonly System.Reflection.MethodInfo/*!*/ _WarnOneParameterRespondTo =
+            typeof(ProtocolConversionAction).GetMethod(nameof(WarnOneParameterRespondTo), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+
+        /// <summary>
+        /// MRI's vm_respond_to, before it calls a respond_to? that takes only the name: "A#respond_to?(:to_ary) uses the deprecated
+        /// method signature, which takes one parameter" (the receiver and `.' where its class is a singleton one), and "respond_to?
+        /// is defined here" at the method's definition, both in the :deprecated category - shown under -w and -W:deprecated - at
+        /// every such call. The second is MRI's rb_category_compile_warn, which does not ask whether the category is enabled:
+        /// with $VERBOSE set and :deprecated off, an overridden Warning.warn still gets it, alone.
+        /// </summary>
+        internal static void WarnOneParameterRespondTo(RubyContext/*!*/ context, object target, string/*!*/ methodName,
+            string definedPath, int definedLine) {
+
+            if (context.Verbose == null) {
+                return;
+            }
+            if (context.IsWarningEnabled("deprecated")) {
+                WarnDeprecatedRespondToSignature(context, target, methodName);
+            }
+            if (definedPath != null) {
+                context.ReportCategoryWarningAt("deprecated", definedPath, definedLine, "respond_to? is defined here");
+            }
+        }
+
+        private static void WarnDeprecatedRespondToSignature(RubyContext/*!*/ context, object target, string/*!*/ methodName) {
+            RubyClass cls = context.GetImmediateClassOf(target);
+            // %PRIsVALUE: #to_s, not #inspect (which asks respond_to? itself, for #instance_variables_to_inspect)
+            object named = cls.IsSingletonClass ? target : cls;
+            var toS = context.GetOrCreateSendSite<Func<CallSite, object, object>>("to_s", RubyCallSignature.WithImplicitSelf(0));
+            object text = toS.Target(toS, named);
+            string receiver = (text is MutableString str ? str.ToString() : RubyUtils.ObjectToMutableString(context, named).ToString()) +
+                (cls.IsSingletonClass ? "." : "#");
+            context.ReportCategoryWarning("deprecated",
+                receiver + "respond_to?(:" + methodName + ") uses the deprecated method signature, which takes one parameter");
+        }
+
         private static bool IsOverridden(RubyMemberInfo method, RubyModule builtinOwner) {
             return method != null && !(method.DeclaringModule == builtinOwner && method is RubyLibraryMethodInfo);
         }

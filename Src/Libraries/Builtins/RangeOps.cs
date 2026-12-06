@@ -850,9 +850,22 @@ namespace IronRuby.Builtins {
         /// You can only iterate if the start object of the range supports the succ method
         /// (which means that you can�t iterate over ranges of Float objects). 
         /// </summary>
+        // Range#each yields from the helper each kind of range has (EachFixnum, StepEndless...), which it calls last. Optimized
+        // code - the ReadyToRun image, a tiered-up method - made that call a tail call, and the frame named Range#each went with it
+        // (the helper's own is no library method's): `(1..2).each { [1].each { raise } }` had no Range#each in its backtrace on the
+        // R2R host. The body is EachRange, and the GC.KeepAlive after its call, which generates no code, keeps the call from being
+        // the last thing this frame does. Not inlined, which would leave no frame either: the rule that calls it would have the
+        // body (as for Enumerable#all?).
         [RubyMethod("each")]
         [BlockNotKept]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static object Each(EachStorage/*!*/ storage, [NotNull]BlockParam/*!*/ block, Range/*!*/ self) {
+            object result = EachRange(storage, block, self);
+            GC.KeepAlive(block);
+            return result;
+        }
+
+        private static object EachRange(EachStorage/*!*/ storage, BlockParam/*!*/ block, Range/*!*/ self) {
             MutableString str;
             if (self.End == null) {
                 return StepEndless(storage, block, self, self.Begin, 1);

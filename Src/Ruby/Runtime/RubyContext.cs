@@ -2433,6 +2433,55 @@ namespace IronRuby.Runtime {
             return null;
         }
 
+        // RubyModule.GlobalMethodVersion << 1 | answer of the last AreProcCallsBuiltin that resolved the methods; -1 before
+        private long _procCallsBuiltin = -1;
+
+        private RubyClass _procClass;
+
+        /// <summary>The class of Procs (RubyOps.CheckCalledBlock asks it at every call of a block parameter).</summary>
+        internal RubyClass/*!*/ ProcClass {
+            get { return _procClass ?? (_procClass = GetClass(typeof(Proc))); }
+        }
+
+        /// <summary>
+        /// Proc#call and Proc#yield are the library's own (ProcOps.Call), declared on Proc under those names: nothing has
+        /// redefined, aliased over or overridden them from Ruby (RubyOps.CheckCalledBlock). Cached against
+        /// RubyModule.GlobalMethodVersion, as IListOps.IsBuiltinMethod is; per runtime.
+        /// </summary>
+        internal bool AreProcCallsBuiltin() {
+            long version = RubyModule.GlobalMethodVersion;
+            long cached = System.Threading.Interlocked.Read(ref _procCallsBuiltin);
+            if (cached >= 0 && (cached >> 1) == version) {
+                return (cached & 1) != 0;
+            }
+            var procClass = ProcClass;
+            bool builtin = IsLibraryProcCall(procClass, "call") && IsLibraryProcCall(procClass, "yield");
+            System.Threading.Interlocked.Exchange(ref _procCallsBuiltin, (version << 1) | (builtin ? 1L : 0L));
+            return builtin;
+        }
+
+        private static bool IsLibraryProcCall(RubyClass/*!*/ procClass, string/*!*/ name) {
+            // public only: `b.call' of a Proc#call made private goes to method_missing, which may keep the Proc
+            var resolved = procClass.ResolveMethod(name, new VisibilityContext(RubyMethodAttributes.Public));
+            var info = resolved.Found ? resolved.Info as RubyLibraryMethodInfo : null;
+            if (info == null || !ReferenceEquals(info.DeclaringModule, procClass)) {
+                return false;
+            }
+            foreach (var member in info.GetMembers()) {
+                bool named = false;
+                foreach (RubyMethodAttribute attribute in member.GetCustomAttributes(typeof(RubyMethodAttribute), false)) {
+                    if (attribute.Name == name) {
+                        named = true;
+                        break;
+                    }
+                }
+                if (!named) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         /// <summary>
         /// Gets a singleton or class for <c>obj</c>.
         /// Might return a class object from a foreign runtime (if obj is a runtime bound object).
@@ -4280,6 +4329,19 @@ namespace IronRuby.Runtime {
                 GetModuleDisplayName(owner), name));
         }
 
+        /// <summary>
+        /// A warning of <paramref name="category"/> that points at another place than the running line (MRI's
+        /// rb_category_compile_warn): "respond_to? is defined here". As that one, it asks only $VERBOSE, not whether the
+        /// category is enabled: Warning.warn gets it with category: either way, and the default one drops it when the
+        /// category is off, where an override of it sees it.
+        /// </summary>
+        public void ReportCategoryWarningAt(string/*!*/ category, string/*!*/ path, int line, string/*!*/ message) {
+            if (Verbose == null) {
+                return;
+            }
+            DispatchWarning(MutableString.Create(FormatWarning(message, path, line), RubyEncoding.UTF8), category);
+        }
+
         public void ReportCategoryWarning(string/*!*/ category, string/*!*/ message) {
             if (Verbose == null || !IsWarningEnabled(category)) {
                 return;
@@ -4329,7 +4391,7 @@ namespace IronRuby.Runtime {
                 object value;
                 warningModule = ObjectClass.TryGetConstant(null, "Warning", out value) ? value as RubyModule : null;
                 if (warningModule == null) {
-                    _runtimeErrorSink.WriteMessage(message);
+                    WriteWarningMessageIfEnabled(message, category);
                     return;
                 }
                 _warningModule = warningModule;
@@ -4339,7 +4401,7 @@ namespace IronRuby.Runtime {
             // Until the prelude's `extend self' has run - the main script is parsed before that - the
             // lookup falls through to Kernel#warn, which would add a newline of its own.
             if (!resolved.Found || resolved.Info.DeclaringModule == KernelModule) {
-                _runtimeErrorSink.WriteMessage(message);
+                WriteWarningMessageIfEnabled(message, category);
                 return;
             }
 
@@ -4367,6 +4429,14 @@ namespace IronRuby.Runtime {
                 );
             }
             _warnCategorySite.Target(_warnCategorySite, warningModule, message, keywords);
+        }
+
+        // What the default Warning.warn does: drops a warning whose category is off (only a warning that does not ask
+        // whether it is on, as ReportCategoryWarningAt's, gets here with one).
+        private void WriteWarningMessageIfEnabled(MutableString/*!*/ message, string category) {
+            if (category == null || IsWarningEnabled(category)) {
+                _runtimeErrorSink.WriteMessage(message);
+            }
         }
 
         #endregion
@@ -5475,10 +5545,11 @@ namespace IronRuby.Runtime {
 
                 // --backtrace-limit=N keeps N "from" lines and says how many it left out - but only
                 // when that is at least two, as MRI's print_backtrace does; -1 means no cap.
-                int limit = RubyOptions.BacktraceLimit;
+                long limit = RubyOptions.BacktraceLimit;
                 int count = backtrace.Count;
-                if (limit >= 0 && count > limit + 2) {
-                    count = limit + 1;
+                // (written so that a limit near Int64.MaxValue, which MRI accepts, does not overflow)
+                if (limit >= 0 && limit < (long)count - 2) {
+                    count = (int)limit + 1;
                 }
                 for (int i = 1; i < count; i++) {
                     sb.Append("\tfrom ").Append(Protocols.ToClrStringNoThrow(this, backtrace[i])).AppendLine();

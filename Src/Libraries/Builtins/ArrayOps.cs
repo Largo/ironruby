@@ -316,15 +316,24 @@ namespace IronRuby.Builtins {
         private sealed class BreakException : Exception {
         }
 
+        // The frame of Array#sort is what a backtrace in its block shows (MRI's, sort_2 under rb_ary_sort): the call of #sort!'s
+        // method is not the last thing it does (optimized code - the ReadyToRun image - made `return SortInPlace(...)' a tail
+        // call, and the frame was Array#sort!'s), and it is not inlined into the rule that calls it.
+        // SortInPlace only yields to the block while it sorts, so #sort and #sort! keep nothing: [BlockNotKept] (see IListOps.Sort).
         [RubyMethod("sort")]
+        [BlockNotKept]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static object Sort(ComparisonStorage/*!*/ comparisonStorage, BlockParam block, RubyArray/*!*/ self) {
             // Since Ruby 3.0 #sort hands back a plain Array, not the receiver's subclass.
             RubyArray result = new RubyArray();
             IListOps.Replace(result, self);
-            return SortInPlace(comparisonStorage, block, result);
+            object sorted = SortInPlace(comparisonStorage, block, result);
+            GC.KeepAlive(result);
+            return sorted;
         }
 
         [RubyMethod("sort!")]
+        [BlockNotKept]
         public static object SortInPlace(ComparisonStorage/*!*/ comparisonStorage, BlockParam block, RubyArray/*!*/ self) {
             // An array with fewer than two elements is already sorted, but MRI still refuses
             // to sort a frozen one.
@@ -699,6 +708,68 @@ namespace IronRuby.Builtins {
         #endregion
 
         #region sum
+
+        // IR_INT_BLOCK_SUM=0: Array#sum with a block is the prelude's __array_sum__, as before perf/sumblock.
+        private static readonly bool IntBlockSumEnabled = Environment.GetEnvironmentVariable("IR_INT_BLOCK_SUM") != "0";
+
+        /// <summary>
+        /// Array#sum with a block (the prelude's #sum hands it here): the block called for each element as #each calls it, and
+        /// what it gives added here while that and the sum so far are Integers, as MRI's rb_ary_sum adds them (rb_fix_plus,
+        /// rb_big_plus: no Integer#+ a program has defined, as __exact_add__). At the first value that is not an Integer - a
+        /// Float, a Rational, anything else - the rest is the prelude's __array_sum_from__ (the exact sum with Rationals, the
+        /// compensated one from the first Float, __sum_rest__), from the sum so far, that value and the index after its
+        /// element. The prelude's Integer loop, compiled with its yield, took 300 ns for four elements against CRuby's 190.
+        /// The block is not kept; a break out of it ends the call with its value.
+        /// </summary>
+        [RubyMethod("__int_block_sum__", RubyMethodAttributes.PrivateInstance)]
+        [BlockNotKept]
+        public static object IntBlockSum(CallSiteStorage<Func<CallSite, object, Proc, object, object, object, object>>/*!*/ fromStorage,
+            CallSiteStorage<Func<CallSite, object, Proc, object, object>>/*!*/ wholeStorage,
+            [NotNull]BlockParam/*!*/ block, IList/*!*/ self, object init) {
+
+            if (!IntBlockSumEnabled) {
+                var whole = wholeStorage.GetCallSite("__array_sum__", new RubyCallSignature(1, RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock));
+                return whole.Target(whole, self, block.Proc, init);
+            }
+            bool fold = init is int || init is long || init is BigInteger;
+            long total = (init is int) ? (int)init : (init is long) ? (long)init : 0;
+            BigInteger bigTotal = (init is BigInteger) ? (BigInteger)init : BigInteger.Zero;
+            bool big = init is BigInteger;
+            for (int i = 0; i < self.Count; i++) {
+                object x;
+                if (block.Yield(self[i], out x)) {
+                    return x;
+                }
+                if (fold && (x is int || x is long)) {
+                    long value = (x is int) ? (int)x : (long)x;
+                    if (big) {
+                        bigTotal += value;
+                    } else {
+                        long r = unchecked(total + value);
+                        if (((total ^ r) & (value ^ r)) < 0) {
+                            bigTotal = (BigInteger)total + value;
+                            big = true;
+                        } else {
+                            total = r;
+                        }
+                    }
+                    continue;
+                }
+                if (fold && x is BigInteger) {
+                    if (!big) {
+                        bigTotal = total;
+                        big = true;
+                    }
+                    bigTotal += (BigInteger)x;
+                    continue;
+                }
+                object acc = !fold ? init : big ? Protocols.Normalize(bigTotal) : Protocols.Normalize(total);
+                var site = fromStorage.GetCallSite("__array_sum_from__",
+                    new RubyCallSignature(3, RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock));
+                return site.Target(site, self, block.Proc, acc, x, ScriptingRuntimeHelpers.Int32ToObject(i + 1));
+            }
+            return !fold ? init : big ? Protocols.Normalize(bigTotal) : Protocols.Normalize(total);
+        }
 
         /// <summary>
         /// Array#sum (no block) of an Array of Integers and Floats, starting from an Integer or Float,

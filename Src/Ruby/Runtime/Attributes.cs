@@ -343,6 +343,27 @@ namespace IronRuby.Runtime {
     }
 
     /// <summary>
+    /// A frame a backtrace labels as the core method it stands for: JitIterators' continuations of an iterator call a typed
+    /// body gave up in ('Integer#downto'), reported at the line of the frame below, as a library method's.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
+    public sealed class RubyStackTraceLabelAttribute : Attribute {
+        public string Label { get; }
+
+        public RubyStackTraceLabelAttribute(string label) {
+            Label = label;
+        }
+    }
+
+    /// <summary>
+    /// A PlatformAdaptationLayer whose files are the operating system's own, as the DLR's default is: it changes how they are
+    /// shared, perhaps, but not where a path leads. The runtime may then ask the operating system about a path itself (open(2)
+    /// of a path with `..' in it, faccessat(2) before an open: RubyFile), which it does not behind a host's own layer.
+    /// </summary>
+    public interface IOperatingSystemFileSystem {
+    }
+
+    /// <summary>
     /// A library method that MRI runs inside its caller's frame when Ruby code calls it as an operator: opt_ltlt, opt_aref and
     /// opt_aset do the work of String#&lt;&lt;, Array#&lt;&lt;, Array#[], Array#[]=, Hash#[] and Hash#[]= themselves, so an
     /// exception raised there, or a backtrace taken in a Hash's default proc, has no frame for the method. Called any other

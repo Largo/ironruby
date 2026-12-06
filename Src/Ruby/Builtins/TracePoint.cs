@@ -483,6 +483,11 @@ namespace IronRuby.Builtins {
                 return;
             }
 
+            // the rest of an iteration a typed body began (JitIterators.Continue): its :b_call was before the TracePoint was on
+            if (IronRuby.Runtime.Jit.JitIterators.IsResumingCall(scope.BlockFlowControl)) {
+                return;
+            }
+
             var dispatcher = scope.BlockFlowControl.Proc.Dispatcher;
             if (IsCoreLibraryPath(dispatcher.SourcePath)) {
                 return;

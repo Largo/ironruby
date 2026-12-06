@@ -1271,6 +1271,226 @@ FrozenError
         }
 
         /// <summary>
+        /// Unix: File.open of a path with a `..' component opens what open(2) reaches, as MRI's rb_sysopen does: `sub/..' with no
+        /// sub is ENOENT, `here/..' with a file here is ENOTDIR, and `link/..' leads out of the directory the link points at.
+        /// Errors name the path as written. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void File_OpenParentComponents1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+dir = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_parent_#{$$}"")
+Dir.mkdir(dir)
+begin
+  Dir.chdir(dir) do
+    File.write(""here"", ""hi"")
+    Dir.mkdir(""real"")
+    Dir.mkdir(""real/inner"")
+    File.write(""real/x"", ""deep"")
+    File.symlink(""real/inner"", ""link"")
+    [""./sub/../here"", ""here/../here"", ""sub/../new""].each do |path|
+      begin
+        File.open(path, ""a"") { }
+        puts ""opened #{path}""
+      rescue SystemCallError => e
+        puts ""#{e.class}: #{e.message.sub(' @ rb_sysopen', '')}""
+      end
+    end
+    p File.read(""link/../x"")
+    File.write(""link/../made"", ""m"")
+    p File.exist?(""real/made""), File.exist?(""made""), File.exist?(""new"")
+  end
+ensure
+  Dir.glob(""#{dir}/**/*"").sort.reverse.each { |f| File.symlink?(f) || File.file?(f) ? File.delete(f) : Dir.rmdir(f) }
+  Dir.rmdir(dir)
+end
+", @"
+Errno::ENOENT: No such file or directory - ./sub/../here
+Errno::ENOTDIR: Not a directory - here/../here
+Errno::ENOENT: No such file or directory - sub/../new
+""deep""
+true
+false
+false
+");
+        }
+
+        /// <summary>
+        /// Unix: Dir.exist? is File.directory? (rb_file_directory_p): stat(2) of the path as written, so `sub/..' with no sub is
+        /// false and `link/..' is the link target's parent, or fstat(2) of an IO. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Dir_ExistParentComponents1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+dir = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_direxist_#{$$}"")
+Dir.mkdir(dir)
+begin
+  Dir.chdir(dir) do
+    File.open(""here"", ""w"") { |f| f.write(""hi"") }
+    Dir.mkdir(""real"")
+    Dir.mkdir(""real/inner"")
+    File.open(""real/x"", ""w"") { |f| f.write(""deep"") }
+    File.symlink(""real/inner"", ""link"")
+    p Dir.exist?(""sub/..""), Dir.exist?(""link/..""), Dir.exist?(""here"")
+    File.open(""real"") { |d| p Dir.exist?(d) }
+  end
+ensure
+  Dir.glob(""#{dir}/**/*"").sort.reverse.each { |f| File.symlink?(f) || File.file?(f) ? File.delete(f) : Dir.rmdir(f) }
+  Dir.rmdir(dir)
+end
+", @"
+false
+true
+false
+true
+");
+        }
+
+        /// <summary>
+        /// Unix: a directory opened through a path with a '..' component reads as any directory does, Errno::EISDIR,
+        /// as MRI's io_fread and io_fillbuf say, not the IOError of a FileStream around its descriptor.
+        /// </summary>
+        public void File_OpenDirectoryParentComponents1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+dir = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_dotdot_dir_#{$$}"")
+Dir.mkdir(dir)
+begin
+  Dir.chdir(dir) do
+    Dir.mkdir(""real"")
+    %w[real real/.. real/../real].each do |path|
+      File.open(path) do |f|
+        [:read, :gets].each do |m|
+          begin
+            f.send(m)
+          rescue SystemCallError => e
+            puts ""#{path} #{m}: #{e.class}: #{e.message.sub(/ @ \w+ - (fd:\d+ )?/, ' - ')}""
+          end
+        end
+      end
+    end
+  end
+ensure
+  Dir.rmdir(""#{dir}/real"")
+  Dir.rmdir(dir)
+end
+", @"
+real read: Errno::EISDIR: Is a directory - real
+real gets: Errno::EISDIR: Is a directory - real
+real/.. read: Errno::EISDIR: Is a directory - real/..
+real/.. gets: Errno::EISDIR: Is a directory - real/..
+real/../real read: Errno::EISDIR: Is a directory - real/../real
+real/../real gets: Errno::EISDIR: Is a directory - real/../real
+");
+        }
+
+        /// <summary>
+        /// Unix: File.realpath takes `..' where it stands, after what comes before it is resolved (MRI's realpath(3), then
+        /// realpath_rec): `link/..' leaves the directory the link points at, `sub/..' needs a sub, and `file/../file' resolves.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void File_RealpathParentComponents1() {
+            // (macOS has no Posix.IsAvailable: realpath there expands the path as text and resolves no link)
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT || OperatingSystem.IsMacOS()) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+dir = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_realpath_#{$$}"")
+Dir.mkdir(dir)
+begin
+  Dir.chdir(dir) do
+    root = File.realpath(""."")
+    File.open(""here"", ""w"") { |f| f.write(""hi"") }
+    Dir.mkdir(""real"")
+    Dir.mkdir(""real/inner"")
+    File.open(""real/x"", ""w"") { |f| f.write(""deep"") }
+    File.symlink(""real/inner"", ""link"")
+    show = ->(label, &b) do
+      r = begin
+        b.call.sub(root, ""."")
+      rescue SystemCallError => e
+        e.class
+      end
+      puts ""#{label}: #{r}""
+    end
+    show.(""link/../x"") { File.realpath(""link/../x"") }
+    show.(""here/../here"") { File.realpath(""here/../here"") }
+    show.(""sub/../here"") { File.realpath(""sub/../here"") }
+    show.(""here/nope"") { File.realpath(""here/nope"") }
+    show.(""base link"") { File.realpath(""../x"", ""link"") }
+    show.(""realdirpath"") { File.realdirpath(""link/../new"") }
+  end
+ensure
+  Dir.glob(""#{dir}/**/*"").sort.reverse.each { |f| File.symlink?(f) || File.file?(f) ? File.delete(f) : Dir.rmdir(f) }
+  Dir.rmdir(dir)
+end
+", @"
+link/../x: ./real/x
+here/../here: ./here
+sub/../here: Errno::ENOENT
+here/nope: Errno::ENOTDIR
+base link: ./real/x
+realdirpath: ./real/new
+");
+        }
+
+        /// <summary>
+        /// Unix: an error from opening a file names rb_sysopen, the C function MRI names (rb_syserr_fail_path_in): ENOENT, EISDIR,
+        /// EEXIST, ENOTDIR, from File.open, File.new, IO.read and IO.copy_stream. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void File_OpenErrorMessages1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+dir = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_sysopen_#{$$}"")
+Dir.mkdir(dir)
+begin
+  Dir.chdir(dir) do
+    File.open(""mine"", ""w"") { |f| f.write(""x"") }
+    Dir.mkdir(""adir"")
+    show = ->(&b) do
+      b.call
+      puts ""ok""
+    rescue SystemCallError => e
+      puts ""#{e.class}: #{e.message} (#{e.errno})""
+    end
+    show.() { File.open(""nope"") }
+    show.() { File.open(""adir"", ""w"") }
+    show.() { File.open(""mine"", ""wx"") }
+    show.() { File.new("""") }
+    show.() { File.open(""mine/x"", ""w"") }
+    show.() { IO.read(""nope"") }
+    show.() { IO.copy_stream(""nope"", ""mine"") }
+    p Errno::ENOENT.new(""x"").message, Errno::ENOENT.new(""x"", ""f"").message
+  end
+ensure
+  Dir.glob(""#{dir}/**/*"").sort.reverse.each { |f| File.file?(f) ? File.delete(f) : Dir.rmdir(f) }
+  Dir.rmdir(dir)
+end
+", @"
+Errno::ENOENT: No such file or directory @ rb_sysopen - nope (2)
+Errno::EISDIR: Is a directory @ rb_sysopen - adir (21)
+Errno::EEXIST: File exists @ rb_sysopen - mine (17)
+Errno::ENOENT: No such file or directory @ rb_sysopen -  (2)
+Errno::ENOTDIR: Not a directory @ rb_sysopen - mine/x (20)
+Errno::ENOENT: No such file or directory @ rb_sysopen - nope (2)
+Errno::ENOENT: No such file or directory @ rb_sysopen - nope (2)
+""No such file or directory - x""
+""No such file or directory @ f - x""
+");
+        }
+
+        /// <summary>
         /// An escaped character in a bracket expression is that character: "[a\-c]" is 'a', '-' and 'c', not the range
         /// a-c, and an escaped '!' does not negate (CRuby's TestFnmatch#test_escape).
         /// </summary>

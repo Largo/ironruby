@@ -422,6 +422,12 @@ namespace IronRuby.Builtins {
                     }
 
                     var resolved = module.ResolveMethodNoLock(methodName, VisibilityContext.AllVisible, options);
+                    if (resolved.Info == null && module.IsRefinement) {
+                        // a refinement's ancestors go on into the class it refines (rb_export_method searches
+                        // from it), so `refine(C) { public :m }` finds C's or its superclass's #m and makes
+                        // the refinement a public forwarder to it
+                        resolved = module.RefinedModule.ResolveMethodNoLock(methodName, VisibilityContext.AllVisible, options);
+                    }
                     method = resolved.Info;
                     if (method == null) {
                         throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(module, methodName));

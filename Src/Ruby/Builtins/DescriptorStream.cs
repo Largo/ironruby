@@ -80,6 +80,13 @@ namespace IronRuby.Builtins {
             return (fd < 0) ? null : new DescriptorStream(fd, true, false, true) { _directoryPath = path };
         }
 
+        /// <summary>
+        /// A directory's descriptor, opened for reading, which this stream then owns; reads of it say EISDIR, naming the path.
+        /// </summary>
+        internal static DescriptorStream/*!*/ ForDirectory(int fd, string/*!*/ path) {
+            return new DescriptorStream(fd, true, false, true) { _directoryPath = path };
+        }
+
         private const short POLLIN = 0x001;
         private const short POLLOUT = 0x004;
         private const short POLLERR = 0x008;

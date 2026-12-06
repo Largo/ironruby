@@ -814,12 +814,33 @@ namespace IronRuby.Runtime {
                         }
                     }
 
+                    // a typed body's call inside a block it runs inline (JitCompiler.Iter.cs): the block's frame and the iterator's,
+                    // inside the body's
+                    if (_jitInline != null) {
+                        var inline = _jitInline;
+                        _jitInline = null;
+                        string blockName = inline.BlockFrameName, blockFile = null;
+                        int blockLine = _jitInlineLine;
+                        if (TryParseRubyMethodName(ref blockName, ref blockFile, ref blockLine)) {
+                            if (AddFrame(file, _jitInlineLine, blockName, false, ref skipFrames, ref skippedAny)) {
+                                break;
+                            }
+                        }
+                        if (AddFrame(file, inline.CallLine, inline.IteratorLabel, false, ref skipFrames, ref skippedAny)) {
+                            break;
+                        }
+                    }
+
                     if (AddFrame(file, line, methodName, isClrFrame, ref skipFrames, ref skippedAny)) {
                         break;
                     }
                 }
             }
         }
+
+        // the frames between a typed body's and the callee's it found the line by (JitFrames.TryGetFrame), for the walk to add
+        private Jit.JitInlineFrames _jitInline;
+        private int _jitInlineLine;
 
         /// <summary>
         /// Adds a frame the walk went by, after the library frames deferred to it, unless it is one of the internal frames left
@@ -927,7 +948,14 @@ namespace IronRuby.Runtime {
             // methods of Enumerable and the like, which call #each and #<=> as methods, so MRI reports those (Array#each below
             // Enumerable#min_by).
             if (!IsGenericModule(owner)) {
-                _deferredMethodNames.Clear();
+                // ... except the #initialize a method that MRI makes the object with rb_class_new_instance runs, which calls it as a
+                // method (rb_obj_call_init): IO.new and Kernel#open, written in Ruby here, report the File#initialize they run as
+                // MRI's do. (IO.read opens its File directly in MRI, and has no File#initialize below it.)
+                if (CallsInitialize(methodName)) {
+                    _deferredMethodNames.RemoveAll(name => !IsInitializeFrame(name));
+                } else {
+                    _deferredMethodNames.Clear();
+                }
             } else if (_deferredMethodNames.Count > 0 && HaveSameOwner(_deferredMethodNames[_deferredMethodNames.Count - 1], methodName)) {
                 // a method of its own module it is written with (Enumerator#next with #next_values), or the library method it
                 // wraps (Enumerable#each_with_index): one method to MRI
@@ -952,6 +980,14 @@ namespace IronRuby.Runtime {
                 _deferredMethodNames.RemoveAt(_deferredMethodNames.Count - 1);
             }
             _operatorFrameLast = false;
+        }
+
+        private static bool IsInitializeFrame(string/*!*/ label) {
+            return label.EndsWith("#initialize", StringComparison.Ordinal);
+        }
+        // a core method written in Ruby whose MRI counterpart makes its object with rb_class_new_instance: a singleton new, Kernel#open
+        private static bool CallsInitialize(string/*!*/ label) {
+            return label.EndsWith(".new", StringComparison.Ordinal) || label == "Kernel#open";
         }
 
         // "Enumerable#map" -> ("Enumerable", "map"); "Math.sqrt" -> ("Math", "sqrt"); "foo" -> (null, "foo")
@@ -1054,7 +1090,7 @@ namespace IronRuby.Runtime {
                 // a typed body compiled on its own, under a call of its that may run Ruby code: the line of that call
                 string jitName;
                 int jitLine;
-                if (Jit.JitFrames.TryGetFrame(method, _calleeMethod, out jitName, out jitLine)) {
+                if (Jit.JitFrames.TryGetFrame(method, _calleeMethod, out jitName, out jitLine, out _jitInline, out _jitInlineLine)) {
                     line = jitLine;
                     return true;
                 }
@@ -1062,7 +1098,14 @@ namespace IronRuby.Runtime {
                     RubyMethodDebugInfo debugInfo;
                     int mappedLine = 0;
                     if (RubyMethodDebugInfo.TryGet(method, out debugInfo)) {
-                        var ilOffset = frame.GetILOffset();
+                        // A precompiled method that runs a block or a loop keeps a frame record of its own, its line set at each
+                        // statement (Util/aot ThreadFrameAdder): that line, where there is one, rather than the line table's for
+                        // the frame's IL offset, which optimized code does not keep at every statement - a raise in an if's
+                        // branch was reported at the if's line (Time.make_time, time.rb:202 for 203).
+                        if (_compiledFrames != null) {
+                            mappedLine = TakeCompiledFrameLine(method.Name);
+                        }
+                        var ilOffset = (mappedLine > 0) ? -1 : frame.GetILOffset();
                         if (ilOffset >= 0) {
                             mappedLine = debugInfo.Map(ilOffset);
                         }
@@ -1082,7 +1125,7 @@ namespace IronRuby.Runtime {
                 string jitName;
                 int jitLine;
                 if ((method.DeclaringType == null || Jit.JitMethodEmitter.IsEmitted(method.DeclaringType)) &&
-                    Jit.JitFrames.TryGetFrame(method, _calleeMethod, out jitName, out jitLine)) {
+                    Jit.JitFrames.TryGetFrame(method, _calleeMethod, out jitName, out jitLine, out _jitInline, out _jitInlineLine)) {
                     methodName = jitName;
                     fileName = null;
                     TryParseRubyMethodName(ref methodName, ref fileName, ref line);
@@ -1095,6 +1138,15 @@ namespace IronRuby.Runtime {
                     return false;
                 }
                 _isOperatorFrame = frameAttributes.Operator;
+                if (frameAttributes.Label != null) {
+                    // the continuation of an iterator call a typed body gave up in (JitIterators), as the library method's frame
+                    methodName = frameAttributes.Label;
+                    if (!_exceptionDetail) {
+                        fileName = null;
+                        line = NextFrameLine;
+                    }
+                    return true;
+                }
                 object[] attrs = frameAttributes.RubyMethods;
                 if (attrs.Length > 0) {
                     // Ruby library method:
@@ -1128,9 +1180,12 @@ namespace IronRuby.Runtime {
             internal readonly bool Hidden;
             internal readonly bool Operator;
             internal readonly object[]/*!*/ RubyMethods;
+            internal readonly string Label;
 
             internal FrameAttributes(MethodBase/*!*/ method) {
                 Hidden = method.IsDefined(typeof(RubyStackTraceHiddenAttribute), false);
+                var label = (RubyStackTraceLabelAttribute)Attribute.GetCustomAttribute(method, typeof(RubyStackTraceLabelAttribute), false);
+                Label = (label != null) ? label.Label : null;
                 Operator = method.IsDefined(typeof(RubyStackTraceOperatorAttribute), false);
                 RubyMethods = Hidden ? new object[0] : method.GetCustomAttributes(typeof(RubyMethodAttribute), false);
             }

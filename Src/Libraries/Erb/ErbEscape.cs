@@ -17,6 +17,7 @@
  * ***************************************************************************/
 
 using System;
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using IronRuby.Builtins;
 using IronRuby.Runtime;
@@ -54,32 +55,84 @@ namespace IronRuby.StandardLibrary.Erb {
             /// <summary>
             /// optimized_escape_html: the bytes &amp; &lt; &gt; &quot; ' become entities. None of them can be a
             /// byte of a multibyte character in an ASCII-compatible encoding, so the bytes are scanned as
-            /// they are. The String itself is the answer when it has none of them; otherwise a new String in
-            /// its encoding.
+            /// they are - or the characters, for a String held as characters: those five are characters of
+            /// their own there too, and nothing else is one of them. The String itself is the answer when it
+            /// has none of them; otherwise a new String in its encoding, made as MRI makes it: the length of
+            /// the result counted first, then one buffer of that length filled. (The String's bytes were
+            /// copied out, or encoded from its characters, and each run and entity appended to a growing
+            /// String: 5.9 us for 1300 bytes, CRuby 1.8.)
             /// </summary>
             private static MutableString/*!*/ Escape(MutableString/*!*/ str) {
-                byte[] bytes = str.ToByteArray();
-                int first = 0;
-                while (first < bytes.Length && EntityOf(bytes[first]) == null) {
-                    first++;
+                // The String is read in place; what is escaped is a copy, since another thread may change the
+                // String meanwhile (there is no GVL) and the two passes below must see the same data.
+                if (str.GetRawData(out ReadOnlySpan<char> chars, out ReadOnlySpan<byte> bytes)) {
+                    return chars.IndexOfAny(SpecialChars) < 0 ? str : EscapeChars(str, chars.ToArray());
+                } else {
+                    return bytes.IndexOfAny(SpecialBytes) < 0 ? str : EscapeBytes(str, bytes.ToArray());
                 }
-                if (first == bytes.Length) {
+            }
+
+            private static MutableString/*!*/ EscapeBytes(MutableString/*!*/ str, byte[]/*!*/ bytes) {
+                int first = bytes.AsSpan().IndexOfAny(SpecialBytes);
+                if (first < 0) {
                     return str;
                 }
-
-                var result = MutableString.CreateMutable(bytes.Length + 16, str.Encoding);
-                result.Append(bytes, 0, first);
-                int start = first;
+                int length = bytes.Length;
                 for (int i = first; i < bytes.Length; i++) {
-                    string entity = EntityOf(bytes[i]);
-                    if (entity != null) {
-                        result.Append(bytes, start, i - start);
-                        result.Append(entity);
-                        start = i + 1;
+                    length += EntityLength(bytes[i]);
+                }
+                var result = new byte[length];
+                Buffer.BlockCopy(bytes, 0, result, 0, first);
+                int j = first;
+                for (int i = first; i < bytes.Length; i++) {
+                    byte b = bytes[i];
+                    string entity = EntityOf(b);
+                    if (entity == null) {
+                        result[j++] = b;
+                    } else {
+                        for (int k = 0; k < entity.Length; k++) {
+                            result[j++] = (byte)entity[k];
+                        }
                     }
                 }
-                result.Append(bytes, start, bytes.Length - start);
-                return result;
+                return str.CreateDerived(result, length);
+            }
+
+            private static MutableString/*!*/ EscapeChars(MutableString/*!*/ str, char[]/*!*/ chars) {
+                int first = chars.AsSpan().IndexOfAny(SpecialChars);
+                if (first < 0) {
+                    return str;
+                }
+                int length = chars.Length;
+                for (int i = first; i < chars.Length; i++) {
+                    char c = chars[i];
+                    if (c < 0x80) {
+                        length += EntityLength((byte)c);
+                    }
+                }
+                var result = new char[length];
+                Array.Copy(chars, result, first);
+                int j = first;
+                for (int i = first; i < chars.Length; i++) {
+                    char c = chars[i];
+                    string entity = (c < 0x80) ? EntityOf((byte)c) : null;
+                    if (entity == null) {
+                        result[j++] = c;
+                    } else {
+                        entity.CopyTo(0, result, j, entity.Length);
+                        j += entity.Length;
+                    }
+                }
+                return str.CreateDerived(result, length);
+            }
+
+            private static readonly SearchValues<byte> SpecialBytes = SearchValues.Create("'&\"<>"u8);
+            private static readonly SearchValues<char> SpecialChars = SearchValues.Create("'&\"<>");
+
+            // the length an entity adds to its byte, 0 for a byte that stays as it is
+            private static int EntityLength(byte b) {
+                string entity = EntityOf(b);
+                return entity == null ? 0 : entity.Length - 1;
             }
 
             private static string EntityOf(byte b) {

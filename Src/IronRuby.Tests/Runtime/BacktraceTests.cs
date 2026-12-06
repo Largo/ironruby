@@ -1114,6 +1114,67 @@ p labels { m(s) }
         }
 
         /// <summary>
+        /// Range#each, Array#sort and a sent String#&lt;&lt; keep their frames although each calls last what yields or raises: optimized code (the
+        /// ReadyToRun image, a tiered-up method) made those tail calls, and the library frame went. This test runs the Debug JIT build, where
+        /// the frames were there before too; block-loop-matrix and the R2R host check the rest. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Backtrace_TailCalledLibraryFrames1() {
+            TestOutput(@"
+require 'ruby4'
+def labels(e) = e.backtrace_locations.map(&:label).take_while { |l| l != ""<main>"" }
+3.times do
+  begin
+    (1..2).each { |i| [1].each { raise ""x"" } }
+  rescue => e
+    p labels(e)
+  end
+end
+s = ""s"".freeze
+begin
+  s.send(:<<, ""x"")
+rescue => e
+  p labels(e)
+end
+p labels(begin; [3, 1, 2].sort { |x, y| raise ""x"" }; rescue => e; e; end)
+", @"
+[""block (3 levels) in <main>"", ""Array#each"", ""block (2 levels) in <main>"", ""Range#each"", ""block in <main>"", ""Integer#times""]
+[""block (3 levels) in <main>"", ""Array#each"", ""block (2 levels) in <main>"", ""Range#each"", ""block in <main>"", ""Integer#times""]
+[""block (3 levels) in <main>"", ""Array#each"", ""block (2 levels) in <main>"", ""Range#each"", ""block in <main>"", ""Integer#times""]
+[""String#<<""]
+[""block in <main>"", ""Array#sort""]
+");
+        }
+
+        /// <summary>
+        /// File.new and Kernel#open report the File#initialize they run below their own frame, which MRI calls as a method from
+        /// rb_class_new_instance (IO.read, which opens its File directly, has none); IO.write, IO.binwrite and IO.binread are IO's, which File
+        /// inherits. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Backtrace_FileInitializeFrames1() {
+            TestOutput(@"
+require 'ruby4'
+def labels
+  yield
+rescue SystemCallError => e
+  e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" }
+end
+p labels { File.new(""/no/such/file"") }
+p labels { open(""/no/such/file"") }
+p labels { File.write(""/no/such/dir/file"", """") }
+p labels { IO.read(""/no/such/file"") }
+p File.method(:write).owner, File.method(:binwrite).owner, File.method(:binread).owner
+", @"
+[""File#initialize"", ""IO.new"", ""block in <main>""]
+[""File#initialize"", ""Kernel#open"", ""block in <main>""]
+[""IO.write"", ""block in <main>""]
+[""IO.read"", ""block in <main>""]
+#<Class:IO>
+#<Class:IO>
+#<Class:IO>
+");
+        }
+
+        /// <summary>
         /// The backtrace of an exception raised in a compiled method's ensure clause: on .NET 9 and later the exception's own trace
         /// has the method twice (the clause runs as a funclet of it), and so did the backtrace. A method that calls itself from
         /// its ensure clause, or from its body, keeps every frame. Interpreted, sync-compiled and compiled; expected output is

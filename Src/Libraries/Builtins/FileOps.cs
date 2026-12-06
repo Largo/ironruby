@@ -1656,17 +1656,21 @@ namespace IronRuby.Builtins {
         // The symlink budget is shared across the whole resolution, not reset per component:
         // a link that points at itself ("a" -> "a") otherwise recurses until the stack dies.
         private static string/*!*/ ResolvePath(RubyContext/*!*/ context, string/*!*/ path, string basedir, bool strict, ref int links) {
-            string absolute = RubyUtils.ExpandPath(context.Platform, path, basedir, false);
+            // `..' is taken where it stands, after what comes before it is resolved, as MRI's realpath_rec does (and the
+            // kernel): "link/../x" leaves the directory the link points at, and "sub/.." needs a directory sub. So the path
+            // is made absolute without folding anything (File.expand_path folds `..' as text).
+            string absolute = path;
+            if (!path.StartsWith("/", StringComparison.Ordinal)) {
+                string dir = basedir ?? ".";
+                if (!dir.StartsWith("/", StringComparison.Ordinal)) {
+                    dir = RubyUtils.ExpandPath(context.Platform, ".", null, false) + "/" + dir;
+                }
+                absolute = dir + "/" + path;
+            }
 
             var components = new List<string>();
             foreach (var part in absolute.Split('/')) {
                 if (part.Length == 0 || part == ".") {
-                    continue;
-                }
-                if (part == "..") {
-                    if (components.Count > 0) {
-                        components.RemoveAt(components.Count - 1);
-                    }
                     continue;
                 }
                 components.Add(part);
@@ -1675,6 +1679,12 @@ namespace IronRuby.Builtins {
             string resolved = "";
             for (int i = 0; i < components.Count; i++) {
                 bool last = i == components.Count - 1;
+                if (components[i] == "..") {
+                    // resolved holds no link: each component of it was resolved as it was added
+                    int slash = resolved.LastIndexOf('/');
+                    resolved = (slash <= 0) ? "" : resolved.Substring(0, slash);
+                    continue;
+                }
                 string candidate = resolved + "/" + components[i];
 
                 while (true) {
@@ -1687,10 +1697,9 @@ namespace IronRuby.Builtins {
                         throw Posix.Error(errno, candidate, context);
                     }
 
+                    // (not refused for not being a directory: realpath_rec takes "file/../other", and lstat(2) of
+                    // "file/x" says ENOTDIR itself, naming all of it)
                     if (data.FileType != Posix.S_IFLNK) {
-                        if (!last && data.FileType != Posix.S_IFDIR) {
-                            throw Posix.Error(Posix.ENOTDIR, candidate, context);
-                        }
                         break;
                     }
 
@@ -1753,7 +1762,24 @@ namespace IronRuby.Builtins {
                 return expanded;
             }
 
-            string resolved = ResolvePath(self.Context, strPath, strBase, strict);
+            // MRI's rb_check_realpath_internal: realpath(3) for realpath without a base directory; an error from it names the
+            // path as given. glibc's refuses file/../other (ENOTDIR) and says ENOENT for some paths that exist (/dev/fd/5), and
+            // those go to the emulation, as realdirpath and a base directory always do (rb_check_realpath_emulate).
+            string resolved = null;
+            if (strict && strBase == null) {
+                int errno;
+                resolved = Posix.RealPath(strPath, out errno);
+                if (resolved == null) {
+                    Posix.StatData data;
+                    int statErrno;
+                    if (!(errno == Posix.ENOTDIR || errno == Posix.ENOENT && Posix.TryStat(strPath, true, out data, out statErrno))) {
+                        throw Posix.Error(errno, strPath, self.Context);
+                    }
+                }
+            }
+            if (resolved == null) {
+                resolved = ResolvePath(self.Context, strPath, strBase, strict);
+            }
 
             // MRI's realdirpath converts a non-ASCII result into the argument's encoding, and where
             // that cannot be done into an absolute base directory's (the result is built on it, as

@@ -1493,10 +1493,26 @@ namespace IronRuby.Runtime {
         internal bool Disabled;
 
         // Calls in a row whose scope could not be parked (a Proc of it went to an iterator that may keep it, as
-        // `n.upto(m) { }', or the scope was captured): past MaxFailures the body stops trying, for good. Not exact under
-        // threads, and need not be: it only gives up sooner or later.
+        // `n.upto(m) { }', or the scope was captured): past MaxFailures the body stops trying, but for one call in every
+        // RetryInterval (Retry), which parks again if what kept the Procs has changed - a callee of the startup library that
+        // was compiled from source once hot (PrecompiledTierStub): its precompiled body, which makes a scope, held every
+        // literal given to it, and the callers' slots gave up long before it was replaced. Not exact under threads, and need
+        // not be: it only gives up, and tries again, sooner or later.
         internal int Failures;
         internal const int MaxFailures = 64;
+        internal const int RetryInterval = 4096;
+
+        // Counts a call of a slot that gave up (Failures past MaxFailures); true for the one in RetryInterval that tries to
+        // park once more, as the first failure after a success would: a success sets Failures to 0, a failure gives up again.
+        internal bool Retry() {
+            int failures = Failures + 1;
+            if (((failures - MaxFailures) & (RetryInterval - 1)) != 0) {
+                Failures = failures;
+                return false;
+            }
+            Failures = MaxFailures;
+            return true;
+        }
 
         public ParkedScopeSlot(string/*!*/ definitionName) {
             DefinitionName = definitionName;

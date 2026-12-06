@@ -158,6 +158,7 @@ namespace IronRuby.Builtins {
         private CallSite<Func<CallSite, object, object>> _toStringSite;
         private CallSite<Func<CallSite, object, object>> _toArraySplatSite;
         private CallSite<Func<CallSite, object, object, object>> _newSite;
+        private CallSite<Func<CallSite, object, object, object, object>> _newSite2;
 
         public CallSite<Func<CallSite, object, object>>/*!*/ InspectSite { 
             get { return RubyUtils.GetCallSite(ref _inspectSite, Context, "inspect", 0); } 
@@ -165,6 +166,11 @@ namespace IronRuby.Builtins {
 
         public CallSite<Func<CallSite, object, object, object>>/*!*/ NewSite {
             get { return RubyUtils.GetCallSite(ref _newSite, Context, "new", 1); }
+        }
+
+        // new with two arguments: an Errno with the C function MRI names in its message (RubyExceptions.CreateErrno)
+        public CallSite<Func<CallSite, object, object, object, object>>/*!*/ NewSite2 {
+            get { return RubyUtils.GetCallSite(ref _newSite2, Context, "new", 2); }
         }
 
         internal CallSite<Func<CallSite, object, object>>/*!*/ ToImplicitTrySplatSite {
