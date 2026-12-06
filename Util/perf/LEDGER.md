@@ -1489,6 +1489,21 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     (fixed in round four, perf/strsearch4: 79-94 -> 2.4 ms over 100 KB, CRuby 0.35).
     Round three (perf/strsearch3, see Landed) found that StringScanner itself, which does not
     call `#byteindex`, was quadratic on UTF-8, and far worse; that is fixed.
+    Round of claude/perf-strsearch2 (2026-12-05, see Landed and Rejected): the neighbours, on a
+    63 character line (`Util/bench/strsearch2-shapes.rb`, 71 shapes). Against CRuby the worst were
+    `tr("-", "_")` 3.3, `rpartition` 3.1, `end_with?` 2.9, `count("a")` 2.3, `partition` 1.8-2.1;
+    all five are now at or under CRuby's time. The Regexp entry points on a line were already
+    under it (`=~` 0.7-0.8, `match?` 1.05-1.15 found and 0.25-0.8 otherwise, `match` 0.55,
+    `scan(/\w+/)` 0.7, `split` 0.5-0.9). **Still open, one run, factors of CRuby:** a set of several
+    characters (`count("aeiou")` 1.7, `tr("a-y", "b-z")` 1.6 on ASCII, `squeeze` and `delete("-")`
+    1.4: the selectors and the map are built on every call), `gsub(",", " ")` 1.4, `scan(",")`
+    1.3, `lines` over 10 KB 1.3; `s.index('"')` not found in 10 KB 2.1 (UTF-8) to 3.5 (BINARY,
+    which is held as bytes, so it is not only the 20 KB of UTF-16: 277 ns against 80),
+    `rindex('q"z')` not found in 10 KB 5.0 (599 ns against 120: CRuby looks for the first byte
+    with memrchr, .NET's `LastIndexOf` of three characters is not that fast), `byteindex` found
+    late in UTF-8 10 (1,084 ns against 118; counting the prefix's UTF-8 length faster was tried
+    and is not the way, see Rejected - a length or an offset map kept with the characters would
+    be), and `a == b` on two equal lines 2.1 (48 ns against 23, of which 39 is the call).
 22. **A `begin`/`rescue` or `ensure` in a method costs about 80 ns per call when nothing
     is raised**: `def r(x) begin; x + 1; rescue StandardError; 0; end end` 106 ns against
     CRuby's 24, the same with `ensure` 112 against 27 (`Util/bench/zjit-post-shapes.rb`,
@@ -2199,6 +2214,70 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     fixed order. Undecided: a matter of what IronRuby promises under threads, as gap 20 is.
 
 ## Landed
+
+- **claude/perf-strsearch2 (2026-12-05) - `#partition`, `#rpartition`, `#end_with?`, `#count` and `#tr` with the
+  short arguments they usually get, and open ranges in a `case` (gap 21, the neighbours)** - not gated. Commits
+  a20bb6f, 0059da6, 4f4fc29, db0dab5, a4881eb on `claude/perf-strsearch2`, based on master 9826639; switch
+  `IR_FAST_SEARCH=0` for the three shortcuts inside a method (the new overloads cannot be switched). No instruction
+  counter in the container, so time: `Util/perf/ab.rb -r 4` (`-r 6` for `end_with?`) `Util/bench/strsearch2-shapes.rb`,
+  CRuby / master / switch off / on, ns, on a shared machine whose spreads were 5-40%:
+
+      part_a   219.7 / 510.3 /   -   / 171.4  0.34 of master    count1_a  63.6 / 148.4 / 147.1 /  39.8  0.27 of off
+      part_u   282.0 / 442.2 /   -   / 199.7  0.45              count1_u  56.0 / 150.4 / 151.0 /  47.4  0.31
+      rpart_a  199.1 / 558.0 /   -   / 191.1  0.34              tr1_a    199.2 / 813.4 / 808.0 / 147.5  0.18
+      ew_a      39.1 / 120.0 /  64.0 /  63.2  0.53 of master    tr1_u    814.4 / 767.1 / 742.7 / 124.8  0.17
+      ew_u      39.0 / 119.4 /  70.8 /  46.9  0.39, 0.66 of off krange   730.6 / 399.5 / 383.6 (-X:NoJIT) / 63.0  0.16
+      controls, all overlap: size 39-45 -> 40-45, idx1_a 62.4 -> 63.6, countset_a 300.4 -> 232.0, trrange_a 865.5 ->
+      807.9, kint 64.0 -> 63.9, kclass 96.0 -> 119.6
+
+  1. `#partition`/`#rpartition` with a String separator (a20bb6f): both called a helper in ruby4.rb through a site,
+     with an Array for its two answers and the caller's scope. A String separator has an overload in C#, which is
+     rb_str_partition and takes no scope; a Regexp or a `#to_str` separator still goes to the helper. Two differences
+     from CRuby went with it: the separator in the answer was a copy (a frozen one came back unfrozen) and a redefined
+     `String#index` was called.
+  2. `#end_with?` with one String suffix (0059da6): the one overload took the caller's scope, which it never used, so a
+     light frame made its scope for the call; the second takes none, as `#start_with?`'s does. An ASCII suffix on a
+     UTF-8, US-ASCII or BINARY receiver is compared in place (`MutableString.EndsWithAscii`): the old path counted the
+     receiver's bytes and read them one by one, which switched a non-ASCII receiver held as characters to bytes.
+  3. `#count` with one set (4f4fc29): an overload without the array of sets, and a set of one ASCII character is
+     counted without `CharacterSelectorSet.Parse` (rb_str_count's own shortcut). The counting was vectorized already;
+     the call was the cost.
+  4. `#tr` of one ASCII character for another (db0dab5): a copy with the one replaced (`MemoryExtensions.Replace`)
+     instead of a `CharacterMap` and two virtual calls per character. After every check of the general path; not
+     `#tr!` or `#tr_s`.
+  5. `when b..` and `when ..e`/`...e` with Integer bounds in the method JIT (a4881eb): the screen refused a range with
+     a missing end, so such a method was `never`. An endless range is answered as a closed one is; a beginless one
+     asks the subject's own `<=>`, so only Integers and Floats are answered and anything else deopts. Census (Src/StdLib,
+     28,087 methods): no method of the standard library moves (it has one such `when`, in a method refused for another
+     reason); `H#krange` of the shapes file goes from never to compiles; none moves down. It is for application code
+     (`when 500..`), and the census cannot say how much of that there is. What the census says about `case` otherwise:
+     Integer, Symbol, String, class, nil/true/false and closed Integer range whens all compile (kint, ksym, kstr, kmulti
+     64-144 ns against CRuby's 159-240; kclass 96-120 against 547); what is left refused is a Regexp in a when (45
+     methods, `Regexp#===` sets `$~`), and Float, String-range and expression whens, none of which was tried here.
+     JitCompiler.cs is touched in `JitScreen.IsWhenTest` only (six lines); JitStub.cs not at all.
+
+  Checked: the new `Util/string-search2-matrix.rb` (125,758 rows: partition, rpartition, end_with?, ==/eql?/===,
+  count, delete, squeeze, tr, tr_s and their bang forms over twelve receivers in seven content kinds, broken, Shift_JIS,
+  EUC-JP and UTF-16 ones included) - 5,225 rows differed from CRuby 4.0.10's output on master, 3,988 do now, switch on
+  and off: the 1,237 that moved are the partition rows, and no row moved away from CRuby's. `Util/string-search-matrix.rb`
+  (60,164 rows): CRuby's output on master, new and off. `Util/jit-matrix.rb` with 18 new probes of open ranges (1,312
+  lines): CRuby's output before the change and after, with the JIT and with `-X:NoJIT`. IronRuby.Tests (Release net10.0, the whole
+  suite, 1,572 tests): the five new tests pass (String_PartitionString1, String_EndWithString1,
+  String_CountOneCharacter1, String_TrOneCharacter1, JitCore_CaseOpenRange1; their expected output is CRuby's), and
+  three fail, twice in two runs: Backtrace_OperatorFrames1 and Backtrace_TailCalledLibraryFrames1, which master's whole
+  Release run fails too, and Backtrace_LibraryFrames1, which master's one run passed - its `[].each.next` had no
+  `Enumerator#next` line, the failure the gates of rounds before recorded as master's and unexplained. All three pass
+  alone on both trees, Backtrace_LibraryFrames1 20 times of 20 and 8 of 8 run after the five new tests. Whether this
+  branch makes that line likelier to go missing in a whole run is **not settled**: it needs more whole runs of both trees. spec/core/string (3,963 examples): 0 failures and the one
+  known error on both builds; spec/language/case_spec.rb and core/range case_compare, cover, include: 0 failures.
+  Not done: `/perf-gate` (spec/language whole, the other matrices in every mode, the self-verifying benchmarks), net11.0,
+  Windows, and `Util/perf/ab.rb` over the whole of the two shapes files for what moved that nobody expected.
+  **Found and left** (master differs from CRuby, the matrix's remaining 3,988 rows): 3,700 rows of `#tr`/`#tr_s`/`#tr!`
+  (the message of an invalid range lacks the range, `"c-a"`; with two bad arguments the wrong one is reported; a broken
+  replacement is refused before an invalid range is; a negated set with a multibyte replacement gives CRuby's own
+  broken bytes there and the character here; `tr_s` with a BINARY replacement that maps nothing keeps BINARY in CRuby),
+  `delete`/`delete!` with nil or an Integer on an empty receiver (CRuby answers before converting), `delete!` on a
+  frozen receiver whose set deletes nothing, and `start_with?`/`end_with?("#", nil)` saying `into Object`.
 
 - **perf/jit-guards (2026-11-30) - type tests the .NET JIT turns into a method-table compare** (gap analysis rank 4,
   "cheaper guards and constants"). Measured first: the LBR call targets of Towers, Permute and DeltaBlue had
@@ -10434,6 +10513,26 @@ after master (#228 to #233) had been merged into both trees.
 
 ## Rejected
 
+- **claude/perf-strsearch2, `String#==` on the raw data (2026-12-05) - not measurably faster.** `MutableString.Equals`
+  ends in `CompareTo(other) == 0`: an ordering through two virtual calls (`OrdinalCompareTo`, `ReverseOrdinalCompareTo`)
+  that cannot stop at a different length. Tried: for two strings of one encoding held the same way (both bytes, or both
+  characters in UTF-8), `SequenceEqual` over the data ahead of it, behind `IR_FAST_SEARCH`. The matrix
+  (`Util/string-search2-matrix.rb`, its ==/eql?/=== rows) printed the same. Time, six rounds, CRuby / master / off / on:
+  `eq` (two equal 63 character lines) 22.9 / 48.4 / 52.1 / 45.2, overlapping, where `size`, the call alone, is 39; and
+  with eight comparisons a call (a scratch probe, five rounds): equal ASCII 156.0 / 199.3 / 165.8 / 155.7, equal UTF-8
+  167.8 / 173.5 / 166.5 / 144.9, different lengths 71.9 / 145.5 / 130.0 / 136.0, last character different 103.7 / 203.2
+  / 185.0 / 157.1 - every row overlaps, at spreads of 10-30%. A comparison costs about 20 ns either way, so the ordering
+  is not what it is spent on; what comes before it in `Equals` (the two SharedAsciiChar tests, IsEmpty and KnowsAscii on
+  both) and the JIT's `StringEqualsString` are the next places to look, with an instruction counter.
+- **claude/perf-strsearch2, the UTF-8 length of `#byteindex`'s prefix counted with `Vector<ushort>` (2026-12-05) - no
+  faster.** The ledger had `Encoding.UTF8.GetByteCount` at 1.1 us of a `#byteindex` that finds its needle 30 bytes
+  from the end of 10 KB of UTF-8 (gap 21). Tried: one byte a character, one more from U+0080, one more from U+0800,
+  counted a vector at a time, a surrogate anywhere leaving the count to GetByteCount. Right (a probe of needles at 14
+  positions in texts of 1 to 70,000 characters mixing one- to four-byte characters, and the 60,164 rows of
+  `Util/string-search-matrix.rb`: CRuby's output), and no faster: `bidx1_u_l` 118.3 / 1,083.9 / 1,195.0 (CRuby / master
+  / new, four rounds, overlapping). .NET's count is already vectorized; two unsigned compares a vector, which AVX2 has
+  to emulate, cost what its validation does. What would help is not counting at all: the byte length of the string, or
+  the `Utf8OffsetMap` the searches from an offset already share, kept with the characters and used from offset 0 too.
 - **perf/jit-guards, constants hoisted to locals (2026-11-30) - counted, not kept.** A compiled body's closure constants
   (sites, classes, symbols) cost a load of `Closure.Constants`, a bounds check, the element load and a cast check per use,
   repeated after every call. A rewrite before `Compile()` read each constant used twice or more into a typed local at the
