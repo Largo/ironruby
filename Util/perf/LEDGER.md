@@ -6090,6 +6090,26 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     Enumerable#sum). 33 raise another class.
   - Kernel#is_a?/#kind_of? and Integer/Float comparisons lose their frame once inlined; NoInlining there costs a hot
     path, so not taken. Numeric#step is Integer#step (a C# fast path, as before).
+  Round 20 (2026-12-06, on c8389bf1): the binder's conversion errors raise in the callee's frame (7e414352: a conversion
+  binder per (conversion, callee label) from the factory, its rule's throws wrapped in SetCalleeFrame; the rule's and
+  LibraryCallPlan's conversions take it, [RubyStackTraceHidden] methods - Kernel#send - do not; the prelude's
+  Array#difference/#union/#intersection/#intersect? call #-/#|/#& by public helper aliases, as `protected' cost
+  #difference 9%). ab.rb against the round-19 tip on Integer#+ with a Float, String#[] with an Integer, Array#[] with a
+  Range, Hash#fetch, a #to_int argument, center, public_send, drop, Array#-, #difference: 0.94-1.02, all within spread.
+  File.join NoInlining (559b58bd). Several names: kind_of?, update, quo and entries have a method each
+  (SameRubyMethod, 635d1a9b; is_a? NoInlining too, ab.rb within noise); CRuby's 20 aliases (Array#to_s of #inspect,
+  Integer#magnitude of #abs, Time.gm of .utc...) are aliases, made at the prelude's end, the C# original listed first
+  (4b6e24f4). Errors the binder raises (arity, conversion) carry the called name for nothing; only an error raised inside
+  the C# method needs a CLR method per name, so String#[]/#slice, Symbol#[]/#slice and Integer#%/#modulo (a wrapper per
+  overload) are left, and the prelude's own aliases where CRuby has two methods (Numeric#%, #angle, #rect,
+  Enumerator#each_with_object; ==-equal in CRuby, so they stay aliases; Range#entries, Struct#deconstruct, Float#quo,
+  IO#to_path, Kernel#enum_for could take wrappers). Hash#inspect's frame is lost once optimized: NoInlining cost it 4-6%,
+  not taken. Class#new's arity errors raise in `X#initialize' (17cc1444: the construct path names the frame - the
+  library initialize's module, or the class - for arity and conversion errors; an inlined Ruby initialize gets
+  AddCalleeFrame); ab.rb on six constructions within noise. Left there: String.new and Array.new's own frames, Random::Base,
+  NameError.new's count. The scan, cold, against CRuby 4.0: 513 -> 243 probes differ (90 on one side only, 33 another
+  class, 25 a missing top frame - String#sub, #unicode_normalize, Integer#to_s, Float#div/#fdiv, errors raised in Ruby
+  helpers or C# code below the method - and 112 other frames, mostly Enumerable's Array fast paths and helpers shown).
 - **perf/json (2026-11-27) - `case` over String literals looks its subject up once while String#===
   is the library's (gap 7)** - gated 2026-11-28 (round 6's gate entry). Commit 0a78877 on `claude/perf-strsearch`, based on
   claude/happy-gauss-95wm2j 15285eb with 0518f08 merged in. Measured first: a perf profile of AWFY
