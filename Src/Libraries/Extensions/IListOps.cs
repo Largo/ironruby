@@ -3166,25 +3166,41 @@ namespace IronRuby.Builtins {
         // the list directly is what makes these two orders of magnitude faster.
 
         [RubyMethod("min")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object GetMinimum(ComparisonStorage/*!*/ comparisonStorage, BlockParam comparer, IList/*!*/ self) {
-            return GetExtreme(comparisonStorage, comparer, self, -1);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = GetExtreme(comparisonStorage, comparer, self, -1);
+            GC.KeepAlive(comparisonStorage);
+            return kept;
         }
 
         [RubyMethod("min")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object GetMinimum(ConversionStorage<int>/*!*/ fixnumCast, ComparisonStorage/*!*/ comparisonStorage,
             BlockParam comparer, IList/*!*/ self, object count) {
-            return GetExtremes(fixnumCast, comparisonStorage, comparer, self, count, -1);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = GetExtremes(fixnumCast, comparisonStorage, comparer, self, count, -1);
+            GC.KeepAlive(fixnumCast);
+            return kept;
         }
 
         [RubyMethod("max")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object GetMaximum(ComparisonStorage/*!*/ comparisonStorage, BlockParam comparer, IList/*!*/ self) {
-            return GetExtreme(comparisonStorage, comparer, self, +1);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = GetExtreme(comparisonStorage, comparer, self, +1);
+            GC.KeepAlive(comparisonStorage);
+            return kept;
         }
 
         [RubyMethod("max")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object GetMaximum(ConversionStorage<int>/*!*/ fixnumCast, ComparisonStorage/*!*/ comparisonStorage,
             BlockParam comparer, IList/*!*/ self, object count) {
-            return GetExtremes(fixnumCast, comparisonStorage, comparer, self, count, +1);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = GetExtremes(fixnumCast, comparisonStorage, comparer, self, count, +1);
+            GC.KeepAlive(fixnumCast);
+            return kept;
         }
 
         /// <summary>

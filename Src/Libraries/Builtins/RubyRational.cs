@@ -214,7 +214,10 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("+")]
         public static object Add(RubyRational/*!*/ self, [NotNull]RubyRational/*!*/ other) {
-            return self.AddSub(self._numerator, self._denominator, other._numerator, other._denominator, true);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = self.AddSub(self._numerator, self._denominator, other._numerator, other._denominator, true);
+            GC.KeepAlive(self);
+            return kept;
         }
 
         [RubyMethod("+")]
@@ -229,7 +232,10 @@ namespace IronRuby.Builtins {
             if (r != null) {
                 return self.AddSub(self._numerator, self._denominator, r._numerator, r._denominator, true);
             }
-            return CoerceBin(coerce, self, other, "+");
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = CoerceBin(coerce, self, other, "+");
+            GC.KeepAlive(coerce);
+            return kept;
         }
 
         [RubyMethod("-")]
@@ -244,7 +250,10 @@ namespace IronRuby.Builtins {
             if (r != null) {
                 return self.AddSub(self._numerator, self._denominator, r._numerator, r._denominator, false);
             }
-            return CoerceBin(coerce, self, other, "-");
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = CoerceBin(coerce, self, other, "-");
+            GC.KeepAlive(coerce);
+            return kept;
         }
 
         [RubyMethod("*")]
@@ -259,7 +268,10 @@ namespace IronRuby.Builtins {
             if (r != null) {
                 return self.MulDiv(self._numerator, self._denominator, r._numerator, r._denominator, false);
             }
-            return CoerceBin(coerce, self, other, "*");
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = CoerceBin(coerce, self, other, "*");
+            GC.KeepAlive(coerce);
+            return kept;
         }
 
         [RubyMethod("/"), RubyMethod("quo")]
