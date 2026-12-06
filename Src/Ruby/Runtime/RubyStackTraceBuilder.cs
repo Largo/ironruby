@@ -1154,9 +1154,14 @@ namespace IronRuby.Runtime {
                     return true;
                 }
                 object[] attrs = frameAttributes.RubyMethods;
-                if (attrs.Length > 0) {
-                    // Ruby library method:
-                    methodName = GetLibraryMethodLabel(method, attrs);
+                if (attrs.Length > 0 || frameAttributes.Constructor) {
+                    // Ruby library method, or a library class's constructor, which is MRI's #initialize - the frame
+                    // `Range.new(1, "a")' raises in is Range#initialize:
+                    methodName = (attrs.Length > 0) ? GetLibraryMethodLabel(method, attrs) : GetConstructorLabel(method);
+                    if (methodName == null) {
+                        // a helper of the Ruby half of the library (File#__ir_initialize__), which MRI writes as a C function
+                        return false;
+                    }
 
                     if (!_exceptionDetail) {
                         fileName = null;
@@ -1186,6 +1191,7 @@ namespace IronRuby.Runtime {
             internal readonly bool Hidden;
             internal readonly bool Operator;
             internal readonly bool Dispatch;
+            internal readonly bool Constructor;
             internal readonly object[]/*!*/ RubyMethods;
             internal readonly string Label;
 
@@ -1195,6 +1201,7 @@ namespace IronRuby.Runtime {
                 Label = (label != null) ? label.Label : null;
                 Operator = method.IsDefined(typeof(RubyStackTraceOperatorAttribute), false);
                 Dispatch = method.IsDefined(typeof(RubyStackTraceDispatchAttribute), false);
+                Constructor = !Hidden && method.IsDefined(typeof(RubyConstructorAttribute), false);
                 RubyMethods = Hidden ? new object[0] : method.GetCustomAttributes(typeof(RubyMethodAttribute), false);
             }
         }
@@ -1217,7 +1224,21 @@ namespace IronRuby.Runtime {
         /// "Kernel#eval", "Integer.sqrt", "File::Stat#initialize". The owner is the module the
         /// library type defines or extends.
         /// </summary>
-        private string/*!*/ GetLibraryMethodLabel(MethodBase/*!*/ method, object[]/*!*/ attrs) {
+        // "Range#initialize" for Range's constructor; null for one of a type that names no class
+        private string GetConstructorLabel(MethodBase/*!*/ method) {
+            string label;
+            if (_libraryMethodLabels.TryGetValue(method, out label)) {
+                return label;
+            }
+            string owner = GetLibraryModuleName(method.DeclaringType);
+            label = (owner != null) ? owner + "#initialize" : null;
+            if (label != null) {
+                _libraryMethodLabels.TryAdd(method, label);
+            }
+            return label;
+        }
+
+        private string GetLibraryMethodLabel(MethodBase/*!*/ method, object[]/*!*/ attrs) {
             string label;
             if (_libraryMethodLabels.TryGetValue(method, out label)) {
                 return label;
@@ -1232,6 +1253,9 @@ namespace IronRuby.Runtime {
             }
             bool singleton = chosen == null;
             chosen = chosen ?? (RubyMethodAttribute)attrs[0];
+            if (RubyModule.IsHelperName(chosen.Name)) {
+                return null;
+            }
 
             string owner = GetLibraryModuleName(method.DeclaringType);
 
@@ -1274,8 +1298,11 @@ namespace IronRuby.Runtime {
                     return null;
                 }
             }
-            if (name != null && attr.DefineIn != null) {
-                string outer = GetLibraryModuleName(attr.DefineIn);
+            // defined in another module: DefineIn, or a class nested in the module's type (Encoding::Converter is a class in
+            // RubyEncodingOps)
+            Type outerType = attr.DefineIn ?? type.DeclaringType;
+            if (name != null && outerType != null) {
+                string outer = GetLibraryModuleName(outerType);
                 if (outer != null) {
                     name = outer + "::" + name;
                 }

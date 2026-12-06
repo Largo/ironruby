@@ -1233,6 +1233,39 @@ p labels { String.instance_method(:<<).bind_call(""s"".freeze, ""x"") }
         }
 
         /// <summary>
+        /// A library class's constructor has the frame of MRI's #initialize (Range.new(1, 'a') raises in Range#initialize), named
+        /// with its namespace (Encoding::Converter#initialize); the arity error of a library method called by an alias is the original
+        /// method's frame (String#length), and one the prelude calls under a helper's name (File#__ir_initialize__) has none. Expected
+        /// output is CRuby 4.0's.
+        /// </summary>
+        public void Backtrace_ConstructorFrames1() {
+            TestOutput(@"
+require 'ruby4'
+def labels
+  yield
+rescue => e
+  e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" }
+end
+p labels { Range.new(1, ""a"") }
+p labels { Regexp.new(""["") }
+p labels { Time.new(2000, 13) }
+p labels { Encoding::Converter.new(""x"", ""y"") }
+p labels { File.new }
+class String
+  alias len length
+end
+p labels { """".len(1) }
+", @"
+[""Range#initialize"", ""block in <main>""]
+[""Regexp#initialize"", ""block in <main>""]
+[""Time#initialize"", ""block in <main>""]
+[""Encoding::Converter#initialize"", ""block in <main>""]
+[""File#initialize"", ""IO.new"", ""block in <main>""]
+[""String#length"", ""block in <main>""]
+");
+        }
+
+        /// <summary>
         /// The library frames of the backtrace tests above, in optimized code: a whole run of this suite in one process tiers the
         /// library methods up (.NET's tiered compilation), and their optimized code made the call each ends in a tail call, which
         /// took the frame with it - Kernel#public_send's, Kernel#Integer's, Enumerator#next's, and Kernel#send's, without which a
