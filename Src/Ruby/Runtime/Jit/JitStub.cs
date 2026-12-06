@@ -1373,7 +1373,8 @@ namespace IronRuby.Runtime.Jit {
             spec.Entry = CompileEntry(BuildPerCountEntry(codes, callees, version, pinned ? _receiverClass : null, spec));
             var inEntry = new JitCode[codes.Length];
             for (int k = 0; k < codes.Length; k++) {
-                if (EmbedsBody(codes[k], callees[k])) { inEntry[k] = codes[k]; }
+                // a count with no body (not seen, or declined) runs the generic body, whose frame is its own
+                if (codes[k] != null && EmbedsBody(codes[k], callees[k])) { inEntry[k] = codes[k]; }
             }
             JitFrames.Register(spec.Entry, inEntry);
 

@@ -1527,6 +1527,13 @@ namespace IronRuby.Runtime.Jit {
 
             var isDefined = node as IsDefinedExpression;
             if (isDefined != null && IsDefinedInstanceVariable(isDefined)) { return EmitDefinedInstanceVariable(isDefined, out type); }
+            if (isDefined != null && IsDefinedConstant(isDefined)) {
+                // the String the generic body answers (Expression.TransformIsDefined: the frozen US-ASCII "constant"), or nil
+                type = JT.Obj;
+                return Ast.Condition(EmitDefinedConstantTest((ConstantVariable)isDefined.Expression),
+                    Ast.Convert(StringLiteral.TransformFrozen("constant", RubyEncoding.Ascii, null), typeof(object)),
+                    Ast.Constant(null, typeof(object)), typeof(object));
+            }
 
             var cvar = node as ClassVariable;
             if (cvar != null) { return EmitClassVariableRead(cvar, out type); }
@@ -1783,13 +1790,27 @@ namespace IronRuby.Runtime.Jit {
         // IR_JIT_SYMBOL_EQ=0 turns IsSymbolComparison off
         internal static readonly bool SymbolComparisons = Environment.GetEnvironmentVariable("IR_JIT_SYMBOL_EQ") != "0";
 
-        /// <summary>`x == :sym', `:sym != x', `x.equal?(:sym)': a comparison with a Symbol literal on one side.</summary>
+        /// <summary>
+        /// `x == :sym', `:sym != x', `x.equal?(:sym)': a comparison with a Symbol literal on one side - or nil, true or false
+        /// (LiteralComparisons), whose == is identity as well. The other side, when it is the receiver, is checked as a
+        /// Symbol's is: JitRuntime.IsIdentical deopts unless its class's == is BasicObject's or one of the identity ones.
+        /// </summary>
         internal static bool IsSymbolComparison(MethodCall/*!*/ node) {
             if (!SymbolComparisons || node.Target == null || node.Block != null) { return false; }
             if (node.MethodName != "==" && node.MethodName != "!=" && node.MethodName != "equal?") { return false; }
             var args = node.Arguments;
             if (args == null || args.Expressions.Length != 1) { return false; }
-            return node.Target is SymbolLiteral || args.Expressions[0] is SymbolLiteral;
+            return node.Target is SymbolLiteral || args.Expressions[0] is SymbolLiteral ||
+                LiteralComparisons && (IsIdentityLiteral(node.Target) || IsIdentityLiteral(args.Expressions[0]));
+        }
+
+        // IR_JIT_LITERAL_EQ=0 leaves `x == false', `x != nil', `true == x' out of IsSymbolComparison
+        internal static readonly bool LiteralComparisons = Environment.GetEnvironmentVariable("IR_JIT_LITERAL_EQ") != "0";
+
+        // `nil', `true', `false': objects whose == is identity, as a Symbol's is (`options[:wrap] != false')
+        private static bool IsIdentityLiteral(RExpr/*!*/ node) {
+            var literal = node as Literal;
+            return literal != null && (literal.Value == null || literal.Value is bool);
         }
 
         // IR_JIT_SPLAT_LITERAL=0 turns EmitSplattingArrayLiteral off
@@ -2917,6 +2938,11 @@ namespace IronRuby.Runtime.Jit {
                 t = JT.Bool;
                 return Ast.Call(JitRuntime.M("HasInstanceVariable"), Ast.Constant(_context), _self, Ast.Constant(((InstanceVariable)isDefined.Expression).Name));
             }
+            // `if defined?(C)': the test alone (EmitDefinedConstantTest)
+            if (isDefined != null && IsDefinedConstant(isDefined)) {
+                t = JT.Bool;
+                return EmitDefinedConstantTest((ConstantVariable)isDefined.Expression);
+            }
             // `a && b' / `a || b' tested for truth: only the truth of the operands matters
             var and = node as AndExpression;
             var or = node as OrExpression;
@@ -3193,6 +3219,102 @@ namespace IronRuby.Runtime.Jit {
                 typeof(object));
         }
 
+        // IR_JIT_DEFINED_CONST=0 turns EmitDefinedConstantTest off
+        internal static readonly bool DefinedConstants = Environment.GetEnvironmentVariable("IR_JIT_DEFINED_CONST") != "0";
+
+        /// <summary>`defined?(C)', `defined?(::C)', `defined?(A::B)', `defined?(::A::B)': qualified by constants only, not by an expression.</summary>
+        internal static bool IsDefinedConstant(IsDefinedExpression/*!*/ node) {
+            var constant = node.Expression as ConstantVariable;
+            return DefinedConstants && constant != null && JitScreen.IsFoldableConstant(constant);
+        }
+
+        /// <summary>
+        /// Whether the constant is defined, as the generic body asks it (ConstantVariable.MakeCachedRead with OpIsDefined): the
+        /// site's answer while ConstantAccessVersion has not moved since it was cached, else RubyOps.IsDefinedUnqualifiedConstant,
+        /// IsDefinedGlobalConstant or IsDefinedQualifiedConstant, which cache it again (JitRuntime.IsDefinedConstant). They read the
+        /// runtime, the global scope and the lexical chain from the scope they are given: here the method's declaring scope, which
+        /// the method's own scope would walk up to, having no module (as a light frame hands it them, IR_LIGHT_LEXICAL). So an
+        /// autoload, a private or deprecated constant and one defined or removed later are answered as there, and nothing is
+        /// folded or guarded. Reads only; not in an outlined loop, whose scope is a frame's.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitDefinedConstantTest(ConstantVariable/*!*/ constant) {
+            if (_loop != null) { throw Bail("defined? of a constant in an outlined loop"); }
+            if (_constantScope == null) { throw Bail("constant without a scope"); }
+            object name;
+            int kind;
+            var qualifier = constant.Qualifier as ConstantVariable;
+            if (qualifier == null) {
+                name = constant.Name;
+                kind = constant.IsGlobal ? JitRuntime.DefinedGlobalConstant : JitRuntime.DefinedUnqualifiedConstant;
+            } else {
+                // `A::B::C': the names outermost first, and whether the outermost is `::A'
+                var names = new List<string> { constant.Name };
+                ConstantVariable outermost = constant;
+                for (var q = qualifier; q != null; q = q.Qualifier as ConstantVariable) {
+                    names.Add(q.Name);
+                    outermost = q;
+                }
+                names.Reverse();
+                name = names.ToArray();
+                kind = outermost.IsGlobal ? JitRuntime.DefinedQualifiedGlobalConstant : JitRuntime.DefinedQualifiedConstant;
+            }
+            return Ast.Call(JitRuntime.M("IsDefinedConstant"), Ast.Constant(_constantScope, typeof(RubyScope)),
+                Ast.Constant(new IsDefinedConstantSiteCache()), Ast.Constant(name, typeof(object)), Ast.Constant(kind));
+        }
+
+        // IR_JIT_BITS=0 turns EmitBitsQuery off
+        internal static readonly bool BitsQueries = Environment.GetEnvironmentVariable("IR_JIT_BITS") != "0";
+
+        /// <summary>`x.anybits?(m)', `x.allbits?(m)', `x.nobits?(m)': Integer's bit queries, with one argument and no block.</summary>
+        internal static bool IsBitsQuery(MethodCall/*!*/ node) {
+            if (!BitsQueries || node.Target == null || node.Block != null) { return false; }
+            if (node.MethodName != "anybits?" && node.MethodName != "allbits?" && node.MethodName != "nobits?") { return false; }
+            var args = node.Arguments;
+            return args != null && args.Expressions.Length == 1 && !(args.Expressions[0] is SplattedArgument);
+        }
+
+        /// <summary>
+        /// `flags.anybits?(NodeFlags::NEWLINE)' (prism's node predicates), `allbits?', `nobits?': Integer#anybits? and the others
+        /// on a receiver and a mask that are Integers - typed so, or objects speculated to be (JitRuntime.SpeculateLong, which
+        /// deopts for anything else, a Bignum beyond 64 bits included: the generic call converts or raises) - while Integer's
+        /// methods of the name are the library ones (the entry's method version guard keeps them). Within 64 bits `x & m' is
+        /// the infinite two's complement the library method's BigInteger arithmetic computes, so the answer is `(x & m) != 0',
+        /// `(x & m) == m' or `(x & m) == 0'. A Float on either side is the generic call's.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitBitsQuery(MethodCall/*!*/ node, out JT type) {
+            if (!_refinements.IsEmpty) { throw Bail(node.MethodName + " with refinements active"); }
+            var maskNode = node.Arguments.Expressions[0];
+            JT lt, rt;
+            var l = Emit(node.Target, out lt);
+            var r = Emit(maskNode, out rt);
+            l = NumericIVar(node.Target, l, ref lt);
+            r = NumericIVar(maskNode, r, ref rt);
+            RequireBuiltin(JT.Int, node.MethodName);
+            var x = BitsOperand(l, lt, node.Target, node.MethodName);
+            var m = BitsOperand(r, rt, maskNode, node.MethodName);
+            // the mask is evaluated after the receiver, and both before either is speculated
+            var mask = Ast.Variable(typeof(long), "#mask");
+            var receiver = Ast.Variable(typeof(long), "#bits");
+            MSA.Expression and = Ast.And(receiver, mask);
+            MSA.Expression test;
+            switch (node.MethodName) {
+                case "anybits?": test = Ast.NotEqual(and, Ast.Constant(0L)); break;
+                case "allbits?": test = Ast.Equal(and, mask); break;
+                default: test = Ast.Equal(and, Ast.Constant(0L)); break;
+            }
+            type = JT.Bool;
+            return Ast.Block(typeof(bool), new[] { receiver, mask }, Ast.Assign(receiver, x), Ast.Assign(mask, m), test);
+        }
+
+        // An operand of EmitBitsQuery as a long: an Integer as it is, an object speculated to be one.
+        private MSA.Expression/*!*/ BitsOperand(MSA.Expression/*!*/ value, JT t, RExpr/*!*/ node, string/*!*/ name) {
+            if (t == JT.Int || t == JT.Lng) { return Coerce(value, t, JT.Lng); }
+            if (t != JT.Obj) { throw Bail(name + " on " + t); }
+            RequireNumericObservation(node, name);
+            _canDeopt = true;
+            return Ast.Call(JitRuntime.M("SpeculateLong"), value);
+        }
+
         // IR_JIT_CASE_EQ=0 turns EmitModuleCaseEquality off
         internal static readonly bool ModuleCaseEquality = Environment.GetEnvironmentVariable("IR_JIT_CASE_EQ") != "0";
 
@@ -3327,6 +3449,9 @@ namespace IronRuby.Runtime.Jit {
 
             // `x.is_a?(C)', `kind_of?', `instance_of?' (EmitTypeTest)
             if (IsTypeTest(node)) { return EmitTypeTest(node, out type); }
+
+            // `flags.anybits?(Flags::X)', `allbits?', `nobits?' (EmitBitsQuery)
+            if (IsBitsQuery(node)) { return EmitBitsQuery(node, out type); }
             if (_loop != null && IsModuleCaseCompare(node)) { return EmitModuleCaseCompare(node, out type); }
 
             // `s[a..b]', `ary[a...b]' (EmitRangeSlice)
@@ -4880,7 +5005,7 @@ namespace IronRuby.Runtime.Jit {
             if (node is ClassVariable) { return JitCompiler.ClassVariables || No(node); }
             // `defined?(@x)' (JitCompiler.EmitDefinedInstanceVariable)
             var isDefined = node as IsDefinedExpression;
-            if (isDefined != null) { return JitCompiler.IsDefinedInstanceVariable(isDefined) || No(node); }
+            if (isDefined != null) { return JitCompiler.IsDefinedInstanceVariable(isDefined) || JitCompiler.IsDefinedConstant(isDefined) || No(node); }
             // a String literal is any other object (JitCompiler.EmitStringLiteral), never an operand (WalkOperand)
             if (node is StringLiteral) { return _inOperand == 0 || No(node); }
             // and so is an interpolated String (JitCompiler.EmitInterpolation), whose parts are any values
@@ -5278,6 +5403,11 @@ namespace IronRuby.Runtime.Jit {
                 node.Target is LocalVariable) && !(node.Target == null && node.MethodName == _methodName && _arity <= 0)) {
                 // `x', `self.x', `@o.x', `o.x': an attr_reader read if the profile finds one (JitCompiler.EmitMethodAttrRead)
                 return node.Target == null || Walk(node.Target) || No(node);
+            }
+
+            if (JitCompiler.IsBitsQuery(node)) {
+                // `flags.anybits?(Flags::X)' (JitCompiler.EmitBitsQuery): two Integers, or objects speculated to be
+                return WalkOperand(node.Target) && WalkOperand(args.Expressions[0]);
             }
 
             if (argc == 1 && JitCompiler.IsMathSqrt(node)) {

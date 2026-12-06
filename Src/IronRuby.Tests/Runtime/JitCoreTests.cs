@@ -333,6 +333,134 @@ p seen.uniq
         }
 
         /// <summary>
+        /// `defined?(C)' in a typed body (JitCompiler.EmitDefinedConstantTest): a lexical constant as a condition, one defined
+        /// after the method is hot, the value (the frozen "constant"), a qualified one removed after hot, a private one through
+        /// its qualifier. The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_DefinedConstant1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+module Outer
+  LEX = 1
+  class K
+    OWN = 2
+    def cond = defined?(LEX) ? 1 : 0
+    def later = defined?(LATER) ? 1 : 0
+    def value = defined?(OWN)
+    def qualified = defined?(Outer::GONE)
+    def private_one = defined?(Hide::SECRET)
+  end
+  GONE = 3
+end
+module Hide
+  SECRET = 1
+  private_constant :SECRET
+end
+k = Outer::K.new
+200.times { k.cond; k.later; k.value; k.qualified; k.private_one }
+p [k.cond, k.later, k.value, k.qualified, k.private_one, k.value.frozen?]
+Outer::K.const_set(:LATER, 1)
+Outer.send(:remove_const, :GONE)
+p [k.later, k.qualified]
+", @"
+[1, 0, ""constant"", ""constant"", nil, true]
+[1, nil]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 3, System.String.Format("methods specialized: {0} (expected at least 3)", specializedHere));
+        }
+
+        /// <summary>
+        /// `x != false', `x == nil', `x == true' in a typed body (JitCompiler.LiteralComparisons): identity, as with a Symbol
+        /// literal, the receiver's == checked (an object with an == of its own, a String, an Integer are the generic call's),
+        /// and a site that meets true and false in turn. The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_LiteralComparison1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class L
+  def wrap(o) = o[:wrap] != false
+  def none(h) = h[:k] == nil
+  def yes(h) = h[:k] == true
+end
+class Own
+  def ==(o) = :own
+end
+l = L.new
+200.times { |i| l.wrap(i.odd? ? { wrap: true } : { wrap: false }); l.none({}); l.yes({ k: true }) }
+p [l.wrap({ wrap: false }), l.wrap({}), l.none({}), l.none({ k: 0 }), l.yes({ k: true }), l.yes({ k: ""true"" })]
+p [l.wrap({ wrap: Own.new }), l.none({ k: Own.new })]
+", @"
+[false, true, true, false, true, false]
+[false, :own]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 3, System.String.Format("methods specialized: {0} (expected at least 3)", specializedHere));
+        }
+
+        /// <summary>
+        /// Per-count bodies (JitStub.TrySpecializePerCount) where one count's body does not compile (`b = a.inspect' calls a
+        /// method the typed body cannot): the counts that did compile are kept, the others run the generic body. A null body
+        /// once threw while the entry was registered (JitFrames), which threw the whole specialization away. The output is
+        /// CRuby 4.0's.
+        /// </summary>
+        public void JitCore_PerCountPartial1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class PC
+  def m(a, b = a.inspect, c = 0) = [a, b, c]
+end
+o = PC.new
+300.times { |i| o.m(i, i); o.m(i) }
+p [o.m(1), o.m(1, 2), o.m(1, 2, 3)]
+", @"
+[[1, ""1"", 0], [1, 2, 0], [1, 2, 3]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected at least 1)", specializedHere));
+        }
+
+        /// <summary>
+        /// Integer#anybits?, #allbits?, #nobits? in a typed body (JitCompiler.EmitBitsQuery), through a protected attr_reader
+        /// as prism's node predicates do: a negative receiver, a Bignum receiver (speculated, so the generic call), a mask of
+        /// the wrong type. The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_BitsQuery1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+module F
+  NL = 1
+  ST = 2
+end
+class N
+  def initialize(f) = (@flags = f)
+  attr_reader :flags
+  protected :flags
+  attr_writer :flags
+  def nl? = flags.anybits?(F::NL)
+  def both? = flags.allbits?(F::NL | F::ST)
+  def plain?(m) = @flags.nobits?(m)
+end
+n = N.new(3)
+200.times { |i| n.flags = i; n.nl?; n.both?; n.plain?(2) }
+n.flags = 3
+p [n.nl?, n.both?, n.plain?(2), n.plain?(4)]
+n.flags = -2
+p [n.nl?, n.both?, n.plain?(-1)]
+n.flags = 2**70 + 3
+p [n.nl?, n.both?]
+p (n.plain?(""x"") rescue $!.class)
+", @"
+[true, true, false, true]
+[false, false, false]
+[true, true]
+TypeError
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 3, System.String.Format("methods specialized: {0} (expected at least 3)", specializedHere));
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>

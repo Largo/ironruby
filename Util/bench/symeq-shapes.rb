@@ -22,3 +22,12 @@ TKS = [{ kind: :on_nl }, { kind: :on_sp }]
 N = (ENV["N"] || 1_000_000).to_i
 t("right", N)     { |n| i = 0; r = 0; while i < n; r += o.right(TKS[i & 1]); i += 1; end; r }
 t("left", N)      { |n| i = 0; r = 0; while i < n; r += o.left(TKS[i & 1]); i += 1; end; r }
+# nil, true and false literals (JitCompiler.LiteralComparisons): `opts[:wrap] != false', `h[:k] == nil'; IR_JIT_LITERAL_EQ=0 the off arm
+class SEL
+  def wrap(opts) = opts[:wrap] != false ? 1 : 0
+  def none(h) = h[:k] == nil ? 1 : 0
+end
+sl = SEL.new
+OPTS = [{ wrap: false }, { wrap: true }]
+t("ne_false", N)  { |n| i = 0; r = 0; while i < n; r += sl.wrap(OPTS[i & 1]); i += 1; end; r }
+t("eq_nil", N)    { |n| i = 0; r = 0; while i < n; r += sl.none(OPTS[i & 1]); i += 1; end; r }

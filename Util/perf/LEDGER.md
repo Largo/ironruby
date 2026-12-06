@@ -2307,6 +2307,101 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   zip with and without a block, threads) prints CRuby's output; IronRuby.Tests
   `Enumerator_ExternalCursorOfEnumerator1` (new).
 
+- **perf/jitbits (2026-12-06, census and timed, not gated) - Integer#anybits?, #allbits?, #nobits? in the method JIT's
+  typed body** (the census: `MethodCall anybits?` refuses 132 methods by itself, 128 of them prism's node predicates,
+  `def newline? = flags.anybits?(NodeFlags::NEWLINE)`; switch `IR_JIT_BITS`). Built on perf/jitnre 39f43763.
+  - **Choosing it.** The census's single-call refusals at 98266398, after `new`, `each` and `map` (perf/jit-direct-calls
+    and perf/jit-yield, open): `enter` 234, `join` 181, `each_with_object` 157, `each_child_node` 153, `compose` 152,
+    `slice` 141, `===` 136, `anybits?` 132, `copy` 109. Most are calls of Ruby methods; `anybits?` is a core method whose
+    meaning on two Integers is one AND.
+  - **What.** `JitCompiler.EmitBitsQuery`: the receiver and the mask typed as Integers, or objects speculated to be
+    (JitRuntime.SpeculateLong, which deopts for anything else, a Bignum beyond 64 bits included, so the generic call
+    converts or raises), under Integer's library method of the name (RequireBuiltin, the method version guard) and with
+    no refinement active; `(x & m) != 0`, `(x & m) == m`, `(x & m) == 0` in 64 bits, which is the library method's
+    infinite two's complement for values in that range. prism's `flags` is a protected attr_reader called on self, which
+    the typed body reads as an attribute.
+  - **Census** (against perf/jitnre): 135 methods up (never -> maybe), none down; 128 stop at `call: flags/0`, an attr
+    read that only a run's profile settles. Run: `Prism::Node#newline?` and `Prism::CallNode#safe_navigation?` are
+    specialized over a parsed program. app-shapes, traced: no change (its prism walk calls no predicate).
+  - **Clock** (ab.rb -r 9, `Util/bench/bits-shapes.rb`, ns, off -> new; CRuby 45-56): `flags.anybits?(NEWLINE)` 91.3 ->
+    52.7 (0.58), `allbits?` 98.2 -> 58.6 (0.60), `@flags.nobits?` 84.7 -> 51.5 (0.61).
+  - **Checks.** `Util/jit-bits-matrix.rb` (new, 20 rows): the three queries through a protected reader, a 41-bit mask,
+    negative receivers and masks, a mask of 0, Bignums on either side, a Float, String, nil and to_int mask, nil and a
+    Float as the receiver, a refinement, Integer#anybits? redefined after hot and restored. CRuby's output with the JIT
+    on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off; with jit-objops, jit, jit-calls, jit-const
+    and hot-shapes in the same five modes (30 runs). ruby/spec core/integer anybits?,
+    allbits?, nobits?: the same either side of the switch. IronRuby.Tests: JitCore_BitsQuery1 (new, registered).
+
+- **perf/jitnre (2026-12-06, a fault fixed) - per-count bodies kept when one count's body does not compile.**
+  Found in a traced app-shapes run on master 98266398: `declined Enumerator/__set_inspect__ ...: an exception:
+  NullReferenceException`. `JitStub.TrySpecializePerCount` registers the entry's bodies with JitFrames
+  (`EmbedsBody(codes[k], callees[k])`) for every count, and a count with no body - one not seen, or one whose body
+  declined (`def m(a, b = a.inspect, c = 0)` called without `b`: `inspect` is no call a typed body makes) - is null
+  there, so the test threw after the entry was compiled and before it was installed: the bodies that had compiled were
+  thrown away and the method stayed generic. With IR_JIT_VERBOSE=1 the decline said "the compiler bailed out", the
+  first count's reason, which hid the exception. It now skips a null count, as BuildPerCountEntry, FoldedBy and
+  JitFrames.Register already do. Not visible to the census (a run-time decision). app-shapes, traced: specialized 131
+  -> 133 (`Enumerator#__set_inspect__`'s two counts), declined 31 -> 30. jit, jit-calls, jit-rest and hot-shapes:
+  CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls and IR_LIGHT_FRAMES=0. IronRuby.Tests:
+  JitCore_PerCountPartial1 (new, registered; on master the method is declined, so its specialization assertion fails).
+
+- **perf/jitlitcmp (2026-12-05, census and timed, not gated) - `x == false`, `x != nil`, `x == true` beside an element
+  read in the method JIT's typed body, and a second class for an identity site** (switch `IR_JIT_LITERAL_EQ`). Built on
+  perf/jitdefconst 294a468e.
+  - **Choosing it.** After `defined?` of a constant, the screen's Literal refusals (8 methods alone, 38 in all) were, by
+    prism: 24 Integer literals wider than 64 bits (BigIntegers, which a typed body would compare through a generic
+    operator anyway: passed over), 23 `<< nil` / `<< true` and 15 `== false`, `!= false`, `== nil`, `== true`. The
+    comparisons are perf/jitsymeq's shape: an element read compared with an object whose == is identity.
+  - **What.** `JitCompiler.IsSymbolComparison` also takes a nil, true or false literal on either side
+    (LiteralComparisons), so the screen lets the element read through and the emitter takes the identity path
+    (EmitIdentityCall), whose `JitRuntime.IsIdentical` checks the receiver's class's == and deopts for one with its own
+    (a String, a number, an Array, an object defining ==). A false literal as the receiver is still declined (the
+    receiver is typed Bool). And `IdentityCallSite` keeps a second bound class beside the first, under the same method
+    version: `opts[:wrap] != false` meets true and false in turn, and with one slot it looked == up again at every change
+    of class.
+  - **Census** (against perf/jitdefconst): 11 methods up (8 maybe -> compiles, 3 never -> maybe), none down.
+  - **Clock** (ab.rb -r 9, `Util/bench/symeq-shapes.rb`, ns; master, off, new; CRuby 49-72): `h[:k] == nil ? 1 : 0`
+    83.7, 83.5, 67.6 (0.81); `opts[:wrap] != false ? 1 : 0` alternating true and false 92.3, 92.5, 84.8 (0.92; 1.04
+    before the second slot); perf/jitsymeq's two Symbol shapes 1.01, within the spread.
+  - **Checks.** `Util/jit-symeq-matrix.rb` gets 17 rows: `!= false`, `== false`, `false ==`, `== nil`, `!= nil`, `== true`,
+    `@flag == true`, `equal?(nil)`; a String, an Integer, a Float, an object with its own ==, a BasicObject, an Array and
+    a Hash on the other side; FalseClass#== and NilClass#== redefined, then restored. CRuby's output with the JIT on,
+    -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off; with jit-isa, jit-objops, jit, jit-calls and
+    hot-shapes in the same five modes (30 runs). ruby/spec core/nil, true, false,
+    basicobject ==, Hash#[]: the same either side of the switch. IronRuby.Tests: JitCore_LiteralComparison1 (new,
+    registered).
+
+- **perf/jitdefconst (2026-12-05, census and timed, not gated) - `defined?` of a constant in the method JIT's typed
+  body: `defined?(C)`, `defined?(::C)`, `defined?(A::B)`, `defined?(::A::B)`** (the census's IsDefinedExpression: 16
+  methods refused by it alone, 96 in all; switch `IR_JIT_DEFINED_CONST`). Built on master 98266398 (round 17).
+  - **Choosing it, and what was passed over.** The round's list began with gap 22 (rescue and ensure): see Rejected,
+    perf/jitrescuekw, for the keyword-method half, which reached five cold socket methods; `RescueExpression` (`x rescue
+    y`) is the only refusal in 4 methods, two of them `rescue nil` around a C# call, which the typed body cannot run
+    raise-free either. Gap 11 is closed (perf/core2). Gap 38's shape, keywords beside a rest, has no census reach: the 64
+    methods the keyword lowering stops at the screen (SplatParameterRead) all stop at something else as well (counted
+    2026-11-29 after perf/jitrestopt). The next refusal after the deliberate ones was `defined?` of a constant.
+  - **What.** `JitCompiler.EmitDefinedConstantTest` asks it the way the generic body's cached read does
+    (ConstantVariable.MakeCachedRead, OpIsDefined): the site's answer while ConstantAccessVersion has not moved since it
+    was cached, else RubyOps.IsDefinedUnqualifiedConstant, IsDefinedGlobalConstant or IsDefinedQualifiedConstant
+    (`JitRuntime.IsDefinedConstant`), given the method's declaring scope, which the method's own scope would walk up to
+    (it has no module): what a light frame hands those helpers (IR_LIGHT_LEXICAL). Nothing is folded or guarded, so an
+    autoload, a private or deprecated constant, a qualifier that is not a module and a constant defined or removed later
+    are answered as in the generic body, and const_missing is never called. As a condition it is a bare Bool; as a value,
+    the frozen US-ASCII "constant" the generic body makes (Expression.TransformIsDefined) or nil. Not `expr::C`, not in an
+    outlined loop (whose scope is a frame's), and not without a scope (the census: "constant without a scope").
+  - **Census** (Src/StdLib, Util/bench, AWFY, against master 98266398): 13 methods up (never -> maybe, all stopping at
+    "constant without a scope", which the census cannot settle and a run can), none down.
+  - **Clock** (ab.rb -r 9, `Util/bench/defined-shapes.rb`, ns, off -> new; CRuby 46-63): `defined?(DS_PRESENT) ? 1 : 0`
+    48.0 -> 37.7 (0.79), an absent constant 43.1 -> 32.2 (0.75), `defined?(Float::INFINITY)` 50.4 -> 40.7 (0.81).
+  - **Checks.** `Util/jit-defconst-matrix.rb` (new, 28 rows): own, lexical, inherited, mixed-in, top-level, `::C`, `A::B`,
+    `::A::B::C`; missing, defined after hot; removed after hot (unqualified and qualified); `!`, `&&`, `unless`; the value,
+    its frozenness, encoding and identity; a qualifier that is not a module, a private constant through a qualifier, a
+    deprecated one (no warning), an autoload never loaded, Object, `Kernel::Integer`; const_missing defined and not
+    called. CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off.
+    jit-defined, jit, jit-calls, jit-const and hot-shapes in the same five modes: CRuby's output (30 runs). ruby/spec
+    language/defined, core/module const_defined?, private_constant, autoload: the same on either side
+    of the switch. IronRuby.Tests: JitCore_DefinedConstant1 (new, registered); the whole suite at the round's last commit.
+
 - **perf/jit-guards (2026-11-30) - type tests the .NET JIT turns into a method-table compare** (gap analysis rank 4,
   "cheaper guards and constants"). Measured first: the LBR call targets of Towers, Permute and DeltaBlue had
   `Object.GetType` at 12%, 14% and 5% of all calls and `CastHelpers.IsInstanceOfClass` at 5-8%. None came from a guard
@@ -10581,6 +10676,17 @@ after master (#228 to #233) had been merged into both trees.
     alias of Enumerable#count taken at load, which a module included into Range later would no longer reach.
   - **Hash#sum { }, Array#sum { } over Floats** (2.6x): per-element Ruby loops (Enumerable#sum's `|*values|` block,
     `__array_sum_from__`), which this skill does not write more of.
+
+- **perf/jitrescuekw (2026-12-05) - rescue, else and ensure clauses in a keyword method's typed body: built, census
+  counted, not kept** (gap 22). JitScreen.WalkMethodBody refused every body with clauses in a method with keywords, which
+  the census found the largest group of the Body refusals (24 of 62, by prism: 21 keyword methods, 3 more with retry;
+  then 15 a jump through an ensure, 10 in a loop). The change emitted such a body as EmitExceptionBody does any other,
+  from after the keyword prologue (the entry's), with the keyword defaults bound first, where a deopt is still before
+  anything observable. Census against master 98266398: 5 methods up, all never -> maybe and all the same shape, Socket's
+  `connect_nonblock` and `accept_nonblock`, whose protected part calls a C# helper (`__ir_raw_connect_nonblock`,
+  `__ir_readable_now?`): not raise-free, so each would be wrapped at run time only to be declined, which costs a wrapped
+  method more than it had. Reverted. What is left of gap 22 in the typed body is a handler the body runs itself, which
+  pays only for a hot method whose protected part calls something that can raise; none has been seen in a run.
 
 - **perf/jit-guards, constants hoisted to locals (2026-11-30) - counted, not kept.** A compiled body's closure constants
   (sites, classes, symbols) cost a load of `Closure.Constants`, a bounds check, the element load and a cast check per use,
