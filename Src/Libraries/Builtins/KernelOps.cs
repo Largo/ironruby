@@ -1990,10 +1990,22 @@ namespace IronRuby.Builtins {
 
         // thread-safe:
         [RubyMethod("is_a?")]
-        [RubyMethod("kind_of?")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static bool IsKindOf(RubyContext/*!*/ context, object self, object other) {
             var module = RequireModule(context, other);
             return module.Context.IsKindOf(self, module);
+        }
+
+        // MRI defines is_a? and kind_of? with one C function, and names the frame by the name called (`class or module
+        // required' from Kernel#kind_of?): a method of its own for the name (see SameRubyMethodAttribute)
+        [RubyMethod("kind_of?")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("IsKindOf")]
+        public static bool IsKindOfCalledKindOf(RubyContext/*!*/ context, object self, object other) {
+            // not a tail call, which would leave this frame out
+            bool result = IsKindOf(context, self, other);
+            GC.KeepAlive(other);
+            return result;
         }
 
         // thread-safe:

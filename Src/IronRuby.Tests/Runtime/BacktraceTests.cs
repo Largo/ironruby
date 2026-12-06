@@ -1464,6 +1464,64 @@ super Array#first(odd): TypeError: Array#first < A2#first < block in <main>
         }
 
         /// <summary>
+        /// MRI defines is_a? and kind_of? (merge! and update, / and quo, to_a and entries) with one C function, and a backtrace names
+        /// its frame by the name called: Kernel#kind_of? raises `class or module required' as Kernel#kind_of?. Each name has a method
+        /// of its own (SameRubyMethodAttribute), the same method to UnboundMethod#==.
+        /// </summary>
+        public void Backtrace_CalledNameLabels2() {
+            TestOutput(@"
+require 'ruby4'
+class Odd; end
+ODD = Odd.new
+def labels
+  yield
+  nil
+rescue Exception => e
+  ""#{e.class}: "" + e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" && l !~ /\Ablock in Object#probe/ }.join("" < "")
+end
+def probe(name, &body)
+  seen = [labels(&body)]
+  300.times { labels(&body) }
+  v = labels(&body)
+  seen << v unless seen.include?(v)
+  puts ""#{name}: #{seen.join('  |  ')}""
+end
+class E; include Enumerable; def each = raise(""x""); end
+probe(""Kernel#kind_of?(odd)"") { Object.new.kind_of?(ODD) }
+probe(""Kernel#is_a?(odd)"") { Object.new.is_a?(ODD) }
+probe(""send Kernel#kind_of?(odd)"") { Object.new.public_send(:kind_of?, ODD) }
+probe(""Hash#update(odd)"") { {a: 1}.update(ODD) }
+probe(""Hash#merge!(odd)"") { {a: 1}.merge!(ODD) }
+probe(""Rational#quo(odd)"") { 3r.quo(ODD) }
+probe(""Rational#/(odd)"") { 3r.public_send(:/, ODD) }
+probe(""Enumerable#entries"") { E.new.entries }
+probe(""Enumerable#to_a"") { E.new.to_a }
+p Kernel.instance_method(:kind_of?) == Kernel.instance_method(:is_a?), Hash.instance_method(:update) == Hash.instance_method(:merge!)
+p Enumerable.instance_method(:entries) == Enumerable.instance_method(:to_a), Rational.instance_method(:quo) == Rational.instance_method(:/)
+p 1.kind_of?(Integer), {a: 1}.update({b: 2}) { |*| 0 }, 3r.quo(2), (1..3).each_slice(2).entries, Hash.instance_method(:update).arity
+", @"
+Kernel#kind_of?(odd): TypeError: Kernel#kind_of? < block in <main>
+Kernel#is_a?(odd): TypeError: Kernel#is_a? < block in <main>
+send Kernel#kind_of?(odd): TypeError: Kernel#kind_of? < Kernel#public_send < block in <main>
+Hash#update(odd): TypeError: Hash#update < block in <main>
+Hash#merge!(odd): TypeError: Hash#merge! < block in <main>
+Rational#quo(odd): TypeError: Rational#quo < block in <main>
+Rational#/(odd): TypeError: Rational#/ < Kernel#public_send < block in <main>
+Enumerable#entries: RuntimeError: E#each < Enumerable#entries < block in <main>
+Enumerable#to_a: RuntimeError: E#each < Enumerable#to_a < block in <main>
+true
+true
+true
+true
+true
+{a: 1, b: 2}
+(3/2)
+[[1, 2], [3]]
+-1
+");
+        }
+
+        /// <summary>
         /// The library frames of the backtrace tests above, in optimized code: a whole run of this suite in one process tiers the
         /// library methods up (.NET's tiered compilation), and their optimized code made the call each ends in a tail call, which
         /// took the frame with it - Kernel#public_send's, Kernel#Integer's, Enumerator#next's, and Kernel#send's, without which a
