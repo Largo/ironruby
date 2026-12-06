@@ -13055,3 +13055,22 @@ What to take from it:
   library methods reach optimized code, which tail-called out of send, public_send, Integer and
   Enumerator#next and lost their frames (f24ae6bb). A run in one process on the Release build is
   now part of the round's gate beside the chunks.
+
+### Caught by the gate (round thirty-seven, round 18)
+
+- **One fault, in a merge.** perf-jitbody 4e9c15a9, perf-singleton e1b358dc and cruby-test 13d8776c
+  on round 17, then perf-crubydiff d7577f11: IronRuby.Tests 1,641 on Release and Debug with
+  `Util/parallel-tests.sh` and in one process on Release; every matrix in the six modes and with
+  DOTNET_TieredCompilation=0; 22 matrices with each of the round's six switches off; ruby/spec
+  language the same as master's. The fault: perf-crubydiff marked public_send's overloads
+  NoInlining and RubyStackTraceDispatch, and the three fixed-arity overloads that perf-dmethjit
+  had added in round 17 were not in its tree, so they merged without either; fixed in the merge's
+  next commit, with a probe against CRuby cold, warm and untiered. A frame-keeping attribute that
+  every overload of a method needs is a thing to grep for after a merge.
+- **AWFY's spread on this machine is larger than the round.** Three runs of master against the
+  candidate gave geomeans of 0.982, 1.007 and 0.999, and no benchmark kept its place: DeltaBlue 1.02,
+  1.08, 0.99; CD 0.93, 1.02, 1.09; NBody 0.94, 0.91, 0.97. Nothing here is a measurement of the
+  round's speed; `ab.rb -i` on the shapes each experiment names is.
+- **backtrace-frames-matrix is DIFF against master by design** in two rows (`Array.new block`,
+  `instance_method bind_call`): the candidate has a frame master lacks and still lacks one CRuby
+  has, so its line differs from both.
