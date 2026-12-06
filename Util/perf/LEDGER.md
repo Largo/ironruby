@@ -856,6 +856,17 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
    perf/parkedtuple): the bytes went (18 -> 12 MB) and the time did not, since taking
    and clearing the tuple costs about what allocating 24 bytes does. What is left of
    NBody's 12 MB is the harness's `times` block and `energy`, not `advance`.
+   Round 17 (2026-12-05, see Landed, perf/nbody round 17 first to fourth): the `0.01` literal and the `times`
+   counter are gone (NBody 18.0 -> 6.1 MB per iteration: 24 bytes per `advance`, the parked scope's tuple),
+   Mandelbrot's Integer arms (3.2 MB -> 13 KB) and the Float arm of an `if` whose value is unread. Float boxes left,
+   largest first: CD's (about 40 MB of its 240 MB per iteration; 70% of CD's bytes are the three objects each Ruby
+   object is - RubyObject, RubyInstanceData, its slot array - not Floats), mostly Floats passed to `Vector*.new`
+   and stored in instance variables written once, which stay boxed; a Float result of a call in an outlined loop
+   (`s += v.dot(w)`, `float-box-shapes.rb` call_res and norm, 64 bytes a call): the OSR emitter refuses a call of
+   a user method (`call: dot/1`), so the loop stays generic and boxes its counter too - the method JIT's calls
+   on other receivers are PR 316's (perf/jit-direct-calls), not attempted here; a Float written to an Array
+   element (arr_write, 24 bytes: the element holds an object; a double[] strategy for Arrays would be the
+   change); and a block loop's closure variable written back at each entry (each_sum, 3 bytes an element).
 3. **CD's red-black tree** (`put`, `tree_insert`, `find_node`, `Vector2D#compare_to`:
    18.5% of self time now that `is_in_voxel` is compiled). `compare_to` is
    screen-rejected over its self call of `compare_numbers`, a three-line Float-only
@@ -2506,6 +2517,69 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   - Checks: new `Util/block-keywords-matrix.rb` (CRuby's output on, off, `-X:NoJIT -X:NoOSR`); kw-prologue,
     keyword-light, keyword-rest-light, kwrest-call, kwsplat-forward, dmeth and block-given matrices CRuby's; new test
     Block_KeywordDispatcher1, 251 related IronRuby.Tests pass.
+
+- **perf/nbody round 17, fourth (2026-12-06) - a conditional whose value nothing reads makes no box** (gap 2). The
+  bisection of the third entry: `s += 0.5 if c` in a typed body made a Float box on every pass - the `if` merges its
+  Float arm with nil to Obj and Coerce boxes the arm, though the statement's value is never read. Now JitCompiler
+  marks the statements whose value nothing reads (each of a list but the last, the last of a `while` body, the last
+  of an arm of a conditional that is itself such) and an `if`, `unless`, `case` or `c ? a : b` among them whose arms
+  have no one type joins them as a void conditional (JoinDiscarded): the arms run for their effects, nothing is
+  converted. Where the value is read - a method's or block's last statement, an assignment, an argument, a `break`
+  value - nothing changes. IR_JIT_DISCARDED_ARMS=0 restores the join. `Util/bench/float-box-shapes.rb` cond_add
+  (`s += 0.5 if (i & 3) != 0` in a while loop) 18 -> 0 bytes per pass, 5.3 -> 2.0 ns (0.38; CRuby 19.3); a
+  `case` with Float arms 12 -> 0 bytes. AWFY: no benchmark has the shape where it allocated (bytes within noise),
+  time two runs at load: geomean 0.919 and 0.981 (noise, no loss). JitCore_DiscardedArms1 (CRuby 4.0.10's
+  output; the test fails when the last statement of a list is marked too, checked by that mutation). Gate:
+  the 32 JIT, loop, OSR and block-loop matrices in six modes (as built, -X:NoJIT -X:NoOSR, and each of this round's
+  four switches off), against master: 192 same; after the `case` arms, jit-caseeq, jit and jit-symeq again: same.
+  Touches JitCompiler.cs (EmitStatements, EmitIf, EmitUnless, EmitIfLike, a line in EmitWhile) and EmitCase in
+  JitCompiler.Objects.cs; PRs 316 and 317 change none of those lines (316 adds two lines elsewhere in EmitWhile).
+
+- **perf/nbody round 17, third (2026-12-05) - a typed body's Integer becomes the cached box where two types meet**
+  (gap 2, "the same boxes elsewhere"). Mandelbrot allocated 3.2 MB per iteration, all Int32 (the allocation-tick
+  probe), though every Integer it computes is under 1000. Bisected in a scratch copy: `s += 1 if c` in an outlined
+  loop made a box per pass, `if c then s += 1 else s = 0 end` none - an `if` without `else` merges its Integer arm
+  with nil to Obj, and JitCompiler.Coerce boxed an Int with a plain Convert, a new box even for a value the
+  small-integer cache holds (BoxForStore, for stores, already went through the cache). Mandelbrot's
+  `if zrzr + zizi > 4.0; not_done = false; escape = 1; end` paid one per escaping pixel. Now Coerce gives an Int
+  to Obj through ScriptingRuntimeHelpers.Int32ToObject. IR_JIT_CACHED_INTS=0 restores the Convert. Bytes per
+  iteration: Mandelbrot 3,187,345 -> 13,040, Richards 2.84 -> 2.68 MB, the other twelve within noise (geomean 0.672).
+  AWFY 15 s, two runs: Mandelbrot 0.979 and 0.983 of off, geomean of six 0.986 and 0.989. JitCore_IntArms1 (arms
+  of both kinds, small and large values, identity, in methods and an outlined loop; CRuby 4.0.10's output). The
+  same `if` with a Float arm still boxes the Float on every pass, used or not (next entry).
+
+- **perf/nbody round 17, second (2026-12-05) - `times` gives a block that cannot see its counter no box** (gap 2).
+  After the literal (above), NBody's 48 bytes per `advance` were the parked scope's locals tuple and an Int32: the
+  harness's `inner_iterations.times { system.advance(0.01) }` yields its counter, past the small-integer cache from
+  1024 on, to a block with no parameters, which BlockDispatcher0 drops unread. BlockParam.IgnoresArguments (no
+  parameters, not a lambda - a lambda's arity check counts the argument - and no keyword check) is asked once before
+  Integer#times' loop, which then yields nil instead of the box; every other block gets the counter as before (`it`,
+  `_1`, `|;x|`, lambdas of either arity, Symbol#to_proc, `|**nil|`: Integer_TimesUnseenCounter1, CRuby 4.0.10's
+  output, the same with the switch off). IR_UNSEEN_COUNTERS=0 says false. NBody 12.0 -> 6.1 MB per iteration, the
+  other thirteen within noise (geomean of bytes 0.950). Time: `n.times { w.work(0.01) }` per call of 1M iterations,
+  three processes per arm, run by run: the first ten calls take the same time in all (613 and 615 ms in total,
+  .NET's tier-ups at different calls), then 31 -> 27 ms a call (-13%), steady. The first form, deciding in
+  BlockParam.Yield(int) at every yield, looked 1.3x slower under ab.rb (whose best-of-five sees only those first
+  calls); callgrind counted 2.2% fewer instructions for it, so it was the warm-up there too. AWFY 15 s, two runs:
+  geomean 0.983 and 1.003 (noise). Only `times` asks: `upto`, `step`, `each_index` and the Range iterators still box.
+  What is left of NBody's 6 MB: the parked scope's 24-byte tuple per `advance` (perf/parkedtuple, rejected), and
+  `energy`.
+
+- **perf/nbody round 17 (2026-12-05) - a numeric literal is one box** (gap 2). Measured first: NBody on master
+  allocates 72 bytes per `advance` (18.0 MB per iteration, `Util/perf/alloc.rb`), by type (the allocation-tick probe):
+  the parked scope's locals tuple, an Int32 (the harness's `times` index, past the small-integer cache) and a Double -
+  the `0.01` of `system.advance(0.01)`. Literal.TransformReadCore gave a Float literal as a constant typed double (an
+  Integer literal as int, a 64-bit one as long), so every use of it as an object - an argument to a call site, a
+  local, an element - converted it, a new box on every evaluation, on every tier (`-X:NoJIT -X:NoOSR` too). Now a
+  Float literal and an Integer literal that fits in 64 bits are an object constant: the box made at parse time,
+  shared by every evaluation, as CRuby's flonums, fixnums and literal Floats are one object (`1.0e-320` and `-0.0`
+  literals were a new object at each evaluation here, `equal?` false; CRuby says true: NumericLiterals2).
+  IR_LITERAL_BOXES=0 restores the typed constant. NBody 18.0 -> 12.0 MB per iteration (the Double gone), CD 241.1 ->
+  240.2 MB, the others within noise; geomean of bytes 0.971. `Util/bench/float-box-shapes.rb` (new: literal
+  arguments, Float call results, Math.sqrt, Float Array elements, a Mandelbrot escape loop, a block over Floats):
+  lit_arg 44 -> 20 bytes per operation, the rest unchanged, every checksum the same as CRuby 4.0.10's bit for bit.
+  Time: not measurably different (AWFY 15 s, two runs, on/off geomean 1.006 and 0.997; ab.rb on the shapes, all
+  overlap) - 24 bytes a call is under the noise of NBody's 400 ms.
 
 - **perf/jit-guards (2026-11-30) - type tests the .NET JIT turns into a method-table compare** (gap analysis rank 4,
   "cheaper guards and constants"). Measured first: the LBR call targets of Towers, Permute and DeltaBlue had

@@ -222,6 +222,12 @@ namespace IronRuby.Runtime.Jit {
             var whens = node.WhenClauses;
             var variables = new List<MSA.ParameterExpression>();
             var init = new List<MSA.Expression>();
+            // a case whose value nothing reads makes its arms for their effects only (as EmitIf: IsDiscarded)
+            bool discarded = IsDiscarded(node);
+            if (discarded) {
+                foreach (var when in whens) { DiscardLast(when.Statements); }
+                DiscardLast(node.ElseStatements);
+            }
             CaseSubject subject = null;
             if (node.Value != null) {
                 JT st;
@@ -267,8 +273,16 @@ namespace IronRuby.Runtime.Jit {
             }
             _pure &= pureAfterArms;
 
-            for (int i = whens.Length - 1; i >= 0; i--) {
-                result = Join(tests[i], thens[i], thenTypes[i], result, resultType, out resultType);
+            JT merged = resultType;
+            for (int i = whens.Length - 1; i >= 0; i--) { merged = Merge(thenTypes[i], merged); }
+            if (discarded && merged == JT.Obj) {
+                for (int i = whens.Length - 1; i >= 0; i--) { result = JoinDiscarded(tests[i], thens[i], result); }
+                result = Ast.Block(typeof(object), result, Ast.Constant(null, typeof(object)));
+                resultType = JT.Obj;
+            } else {
+                for (int i = whens.Length - 1; i >= 0; i--) {
+                    result = Join(tests[i], thens[i], thenTypes[i], result, resultType, out resultType);
+                }
             }
             type = resultType;
 

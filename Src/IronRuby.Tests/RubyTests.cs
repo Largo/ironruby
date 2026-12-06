@@ -154,6 +154,7 @@ namespace IronRuby.Tests {
                 CoerceRespondTo1,
 
                 NumericLiterals1,
+                NumericLiterals2,
                 NumericOps1,
 
                 Encoding1,
@@ -450,6 +451,8 @@ namespace IronRuby.Tests {
                 JitCore_PerCountPartial1,
                 JitCore_BitsQuery1,
                 JitCore_FloatIVars1,
+                JitCore_IntArms1,
+                JitCore_DiscardedArms1,
                 JitCore_RaiseDeopt1,
                 FloatObjectId1,
                 JitCensus1,
@@ -1283,6 +1286,7 @@ namespace IronRuby.Tests {
                 Range_MinMaxInclude1,
                 Integer_StepMatchString1,
                 Integer_Power1,
+                Integer_TimesUnseenCounter1,
                 Random_FormatterRanges1,
                 Random_DirectDraws1,
                 Data_LayoutValues1,

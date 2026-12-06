@@ -540,6 +540,38 @@ puts 2.1560
 ");
         }
 
+        /// <summary>
+        /// A Float literal, or an Integer literal that fits in 64 bits, is one object at every evaluation (one box, made when
+        /// it was parsed: Literal.TransformReadCore), as CRuby's flonums, fixnums and literal Floats are; the values it gives
+        /// as an argument, a local, an element or a key, and what is computed from them, are the literal's.
+        /// </summary>
+        public void NumericLiterals2() {
+            TestOutput(@"
+def lits = [0.01, 1.0e-320, 5000, 10000000000, -7, -0.0]
+def take(v) = v
+a = lits
+b = lits
+p a.zip(b).map { |x, y| x.equal?(y) && x.object_id == y.object_id }
+x = 0.5
+3.times { x += 0.5 }
+p [x, 0.5, lits]
+p [take(0.01).equal?(take(0.01)), take(1.0e-320) + 1.0e-320, take(10000000000) * 3, 1.0 / take(-0.0)]
+s = 0.0
+i = 0
+while i < 1000; s += take(0.01); i += 1; end
+p s
+h = {}
+2.times { |j| h[0.25] = j; h[10000000000] = j }
+p h
+", @"
+[true, true, true, true, true, true]
+[2.0, 0.5, [0.01, 1.0e-320, 5000, 10000000000, -7, -0.0]]
+[true, 2.0e-320, 30000000000, -Infinity]
+9.999999999999831
+{0.25 => 1, 10000000000 => 1}
+");
+        }
+
         public void NumericOps1() {
             // Overflow tests. What overflows an Int32 is now an Int64, not a BigInteger - only a
             // value too wide for a long reaches BigInteger.
