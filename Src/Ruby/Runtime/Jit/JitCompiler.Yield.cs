@@ -181,6 +181,9 @@ namespace IronRuby.Runtime.Jit {
                 foreach (var arg in node.Arguments.Expressions) {
                     JT at;
                     var value = Emit(arg, out at);
+                    // An argument that jumps away is a raise (a return, next or break there is a void value expression, which
+                    // the parser rejects): RaiseDeopt, which the generic body takes over from the start of the statement, so it
+                    // makes the BlockParam and the earlier arguments itself. Making them here too would make them twice.
                     if (at == JT.Never) { type = JT.Never; return value; }
                     var temp = Ast.Variable(typeof(object), "#yield-arg");
                     parts.Add(Ast.Assign(temp, Coerce(value, at, JT.Obj)));
@@ -265,6 +268,7 @@ namespace IronRuby.Runtime.Jit {
                 foreach (var arg in node.Arguments.Expressions) {
                     JT at;
                     var value = Emit(arg, out at);
+                    // a raise, which deopts: the generic body evaluates the receiver and the earlier arguments (see EmitYield)
                     if (at == JT.Never) { type = JT.Never; return value; }
                     var temp = Ast.Variable(typeof(object), "#proc-arg");
                     temps.Add(temp);
