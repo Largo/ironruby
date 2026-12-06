@@ -655,6 +655,15 @@ namespace IronRuby.Compiler.Ast {
         internal static readonly bool LightOsrEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_OSR") != "0";
 
         /// <summary>
+        /// `for x in list': `list.each' with a literal block whose variables are the method's own. In a light frame with literal
+        /// blocks (LightFrameRewriter.BlockLiterals) it is what such a call is: its site takes the scope made on demand, the
+        /// block is made over it and writes the method's locals there, and the frame reads them from it afterwards. A `for'
+        /// reached on every call keeps the scope made at entry, as a literal block's call does (EvaluatesLiteral). The first
+        /// step of the design in the ledger (perf/lightfor). IR_LIGHT_FOR=0 keeps every method with a `for' out, as before.
+        /// </summary>
+        internal static readonly bool LightForEnabled = Environment.GetEnvironmentVariable("IR_LIGHT_FOR") != "0";
+
+        /// <summary>
         /// IR_LIGHT_KEYWORDS=0 keeps every method with keyword parameters, a `**rest' or `**nil' out of light frames (see
         /// IsLightFrameCandidate).
         /// </summary>
@@ -1316,6 +1325,8 @@ namespace IronRuby.Compiler.Ast {
                         }
                     }
                     return false;
+                case ForLoopExpression forLoop:
+                    return LightForEnabled;
                 case SimpleAssignmentExpression assignment:
                     return assignment.Operation != Symbols.And && assignment.Operation != Symbols.Or &&
                         EvaluatesLiteral(assignment.Right);
@@ -1379,6 +1390,8 @@ namespace IronRuby.Compiler.Ast {
             }
 
             public override bool Enter(LambdaDefinition/*!*/ node) { Wide = true; return false; }
+            // a `for' body's variables are the method's: it reaches the frame through the scope
+            public override bool Enter(ForLoopExpression/*!*/ node) { Wide = true; return false; }
             public override bool Enter(MethodDefinition/*!*/ node) { Wide = true; return false; }
             public override bool Enter(ClassDefinition/*!*/ node) { Wide = true; return false; }
             public override bool Enter(ModuleDefinition/*!*/ node) { Wide = true; return false; }
@@ -1750,6 +1763,13 @@ namespace IronRuby.Compiler.Ast {
                         return Refuse(why, "LambdaDefinition made on every call");
                     }
                     return blockLiterals || Refuse(why, "LambdaDefinition");
+                }
+                var forLoop = node as ForLoopExpression;
+                if (forLoop != null) {
+                    if (!LightForEnabled) {
+                        return Refuse(why, "ForLoopExpression (IR_LIGHT_FOR=0)");
+                    }
+                    return (blockLiterals || Refuse(why, "ForLoopExpression")) && IsScopeFree(forLoop.List, blockLiterals, why);
                 }
                 var loop = node as WhileLoopExpression;
                 if (loop != null) {
