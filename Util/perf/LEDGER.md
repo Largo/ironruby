@@ -2200,6 +2200,31 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/jitbits (2026-12-06, census and timed, not gated) - Integer#anybits?, #allbits?, #nobits? in the method JIT's
+  typed body** (the census: `MethodCall anybits?` refuses 132 methods by itself, 128 of them prism's node predicates,
+  `def newline? = flags.anybits?(NodeFlags::NEWLINE)`; switch `IR_JIT_BITS`). Built on perf/jitnre 39f43763.
+  - **Choosing it.** The census's single-call refusals at 98266398, after `new`, `each` and `map` (perf/jit-direct-calls
+    and perf/jit-yield, open): `enter` 234, `join` 181, `each_with_object` 157, `each_child_node` 153, `compose` 152,
+    `slice` 141, `===` 136, `anybits?` 132, `copy` 109. Most are calls of Ruby methods; `anybits?` is a core method whose
+    meaning on two Integers is one AND.
+  - **What.** `JitCompiler.EmitBitsQuery`: the receiver and the mask typed as Integers, or objects speculated to be
+    (JitRuntime.SpeculateLong, which deopts for anything else, a Bignum beyond 64 bits included, so the generic call
+    converts or raises), under Integer's library method of the name (RequireBuiltin, the method version guard) and with
+    no refinement active; `(x & m) != 0`, `(x & m) == m`, `(x & m) == 0` in 64 bits, which is the library method's
+    infinite two's complement for values in that range. prism's `flags` is a protected attr_reader called on self, which
+    the typed body reads as an attribute.
+  - **Census** (against perf/jitnre): 135 methods up (never -> maybe), none down; 128 stop at `call: flags/0`, an attr
+    read that only a run's profile settles. Run: `Prism::Node#newline?` and `Prism::CallNode#safe_navigation?` are
+    specialized over a parsed program. app-shapes, traced: no change (its prism walk calls no predicate).
+  - **Clock** (ab.rb -r 9, `Util/bench/bits-shapes.rb`, ns, off -> new; CRuby 45-56): `flags.anybits?(NEWLINE)` 91.3 ->
+    52.7 (0.58), `allbits?` 98.2 -> 58.6 (0.60), `@flags.nobits?` 84.7 -> 51.5 (0.61).
+  - **Checks.** `Util/jit-bits-matrix.rb` (new, 20 rows): the three queries through a protected reader, a 41-bit mask,
+    negative receivers and masks, a mask of 0, Bignums on either side, a Float, String, nil and to_int mask, nil and a
+    Float as the receiver, a refinement, Integer#anybits? redefined after hot and restored. CRuby's output with the JIT
+    on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off; with jit-objops, jit, jit-calls, jit-const
+    and hot-shapes in the same five modes (30 runs). ruby/spec core/integer anybits?,
+    allbits?, nobits?: the same either side of the switch. IronRuby.Tests: JitCore_BitsQuery1 (new, registered).
+
 - **perf/jitnre (2026-12-06, a fault fixed) - per-count bodies kept when one count's body does not compile.**
   Found in a traced app-shapes run on master 98266398: `declined Enumerator/__set_inspect__ ...: an exception:
   NullReferenceException`. `JitStub.TrySpecializePerCount` registers the entry's bodies with JitFrames

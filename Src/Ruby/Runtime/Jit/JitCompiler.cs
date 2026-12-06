@@ -3262,6 +3262,59 @@ namespace IronRuby.Runtime.Jit {
                 Ast.Constant(new IsDefinedConstantSiteCache()), Ast.Constant(name, typeof(object)), Ast.Constant(kind));
         }
 
+        // IR_JIT_BITS=0 turns EmitBitsQuery off
+        internal static readonly bool BitsQueries = Environment.GetEnvironmentVariable("IR_JIT_BITS") != "0";
+
+        /// <summary>`x.anybits?(m)', `x.allbits?(m)', `x.nobits?(m)': Integer's bit queries, with one argument and no block.</summary>
+        internal static bool IsBitsQuery(MethodCall/*!*/ node) {
+            if (!BitsQueries || node.Target == null || node.Block != null) { return false; }
+            if (node.MethodName != "anybits?" && node.MethodName != "allbits?" && node.MethodName != "nobits?") { return false; }
+            var args = node.Arguments;
+            return args != null && args.Expressions.Length == 1 && !(args.Expressions[0] is SplattedArgument);
+        }
+
+        /// <summary>
+        /// `flags.anybits?(NodeFlags::NEWLINE)' (prism's node predicates), `allbits?', `nobits?': Integer#anybits? and the others
+        /// on a receiver and a mask that are Integers - typed so, or objects speculated to be (JitRuntime.SpeculateLong, which
+        /// deopts for anything else, a Bignum beyond 64 bits included: the generic call converts or raises) - while Integer's
+        /// methods of the name are the library ones (the entry's method version guard keeps them). Within 64 bits `x & m' is
+        /// the infinite two's complement the library method's BigInteger arithmetic computes, so the answer is `(x & m) != 0',
+        /// `(x & m) == m' or `(x & m) == 0'. A Float on either side is the generic call's.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitBitsQuery(MethodCall/*!*/ node, out JT type) {
+            if (!_refinements.IsEmpty) { throw Bail(node.MethodName + " with refinements active"); }
+            var maskNode = node.Arguments.Expressions[0];
+            JT lt, rt;
+            var l = Emit(node.Target, out lt);
+            var r = Emit(maskNode, out rt);
+            l = NumericIVar(node.Target, l, ref lt);
+            r = NumericIVar(maskNode, r, ref rt);
+            RequireBuiltin(JT.Int, node.MethodName);
+            var x = BitsOperand(l, lt, node.Target, node.MethodName);
+            var m = BitsOperand(r, rt, maskNode, node.MethodName);
+            // the mask is evaluated after the receiver, and both before either is speculated
+            var mask = Ast.Variable(typeof(long), "#mask");
+            var receiver = Ast.Variable(typeof(long), "#bits");
+            MSA.Expression and = Ast.And(receiver, mask);
+            MSA.Expression test;
+            switch (node.MethodName) {
+                case "anybits?": test = Ast.NotEqual(and, Ast.Constant(0L)); break;
+                case "allbits?": test = Ast.Equal(and, mask); break;
+                default: test = Ast.Equal(and, Ast.Constant(0L)); break;
+            }
+            type = JT.Bool;
+            return Ast.Block(typeof(bool), new[] { receiver, mask }, Ast.Assign(receiver, x), Ast.Assign(mask, m), test);
+        }
+
+        // An operand of EmitBitsQuery as a long: an Integer as it is, an object speculated to be one.
+        private MSA.Expression/*!*/ BitsOperand(MSA.Expression/*!*/ value, JT t, RExpr/*!*/ node, string/*!*/ name) {
+            if (t == JT.Int || t == JT.Lng) { return Coerce(value, t, JT.Lng); }
+            if (t != JT.Obj) { throw Bail(name + " on " + t); }
+            RequireNumericObservation(node, name);
+            _canDeopt = true;
+            return Ast.Call(JitRuntime.M("SpeculateLong"), value);
+        }
+
         // IR_JIT_CASE_EQ=0 turns EmitModuleCaseEquality off
         internal static readonly bool ModuleCaseEquality = Environment.GetEnvironmentVariable("IR_JIT_CASE_EQ") != "0";
 
@@ -3396,6 +3449,9 @@ namespace IronRuby.Runtime.Jit {
 
             // `x.is_a?(C)', `kind_of?', `instance_of?' (EmitTypeTest)
             if (IsTypeTest(node)) { return EmitTypeTest(node, out type); }
+
+            // `flags.anybits?(Flags::X)', `allbits?', `nobits?' (EmitBitsQuery)
+            if (IsBitsQuery(node)) { return EmitBitsQuery(node, out type); }
             if (_loop != null && IsModuleCaseCompare(node)) { return EmitModuleCaseCompare(node, out type); }
 
             // `s[a..b]', `ary[a...b]' (EmitRangeSlice)
@@ -5347,6 +5403,11 @@ namespace IronRuby.Runtime.Jit {
                 node.Target is LocalVariable) && !(node.Target == null && node.MethodName == _methodName && _arity <= 0)) {
                 // `x', `self.x', `@o.x', `o.x': an attr_reader read if the profile finds one (JitCompiler.EmitMethodAttrRead)
                 return node.Target == null || Walk(node.Target) || No(node);
+            }
+
+            if (JitCompiler.IsBitsQuery(node)) {
+                // `flags.anybits?(Flags::X)' (JitCompiler.EmitBitsQuery): two Integers, or objects speculated to be
+                return WalkOperand(node.Target) && WalkOperand(args.Expressions[0]);
             }
 
             if (argc == 1 && JitCompiler.IsMathSqrt(node)) {

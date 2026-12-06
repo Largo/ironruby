@@ -421,6 +421,46 @@ p [o.m(1), o.m(1, 2), o.m(1, 2, 3)]
         }
 
         /// <summary>
+        /// Integer#anybits?, #allbits?, #nobits? in a typed body (JitCompiler.EmitBitsQuery), through a protected attr_reader
+        /// as prism's node predicates do: a negative receiver, a Bignum receiver (speculated, so the generic call), a mask of
+        /// the wrong type. The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_BitsQuery1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+module F
+  NL = 1
+  ST = 2
+end
+class N
+  def initialize(f) = (@flags = f)
+  attr_reader :flags
+  protected :flags
+  attr_writer :flags
+  def nl? = flags.anybits?(F::NL)
+  def both? = flags.allbits?(F::NL | F::ST)
+  def plain?(m) = @flags.nobits?(m)
+end
+n = N.new(3)
+200.times { |i| n.flags = i; n.nl?; n.both?; n.plain?(2) }
+n.flags = 3
+p [n.nl?, n.both?, n.plain?(2), n.plain?(4)]
+n.flags = -2
+p [n.nl?, n.both?, n.plain?(-1)]
+n.flags = 2**70 + 3
+p [n.nl?, n.both?]
+p (n.plain?(""x"") rescue $!.class)
+", @"
+[true, true, false, true]
+[false, false, false]
+[true, true]
+TypeError
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 3, System.String.Format("methods specialized: {0} (expected at least 3)", specializedHere));
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>
