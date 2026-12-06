@@ -2246,6 +2246,25 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/nbody round 17+1, first (2026-12-07) - a type-tested Integer is boxed where the .NET JIT sees it made**
+  (the audit round 19's gate asked for: f9fd23af, Coerce's Int -> Obj through Int32ToObject, made `v.nil?` of an
+  Integer 1.3x master, since the .NET JIT cannot see the exact type of the cache's box, so the inlined IsNil kept
+  its type tests and calls of ClassOf; happy-gauss's 51efa3da gives nil? a plain box). The other consumers of
+  Coerce's Int -> Obj, read one by one: IsIdentical's argument (`o == i`, `o.equal?(i)`) is only compared by
+  reference (an Integer receiver deopts first), nothing to fold; CaseSubjectNotClrName and the case/when helpers
+  take an object-typed subject, never a coerced Int (a typed subject has typed tests), and `whenmod` counts the
+  same either way; `NIL_CONSTANT == i` and StringEqualsString take one but are rare and were not changed;
+  IsKindOf (is_a?, kind_of?, instance_of?) and ModuleCaseEquals (`C === i`) type-test it through ClassOf, inlined.
+  `Util/bench/int-test-shapes.rb` (new), callgrind instructions per call, one shape per process, cache's box ->
+  plain box: isa 2199.3 -> 2190.7, kindof 2237.3 -> 2228.8, insof 2130.3 -> 2121.8, caseeq 2004.4 -> 1995.8 (each
+  -8.5, master's count again); DOTNET_JitDisasm of `jitentry$isa`: 1184 -> 1117 bytes, the calls of ClassOf,
+  IsImmediateValue and Int32ToObject gone, ClassOf folded into one GetImmediateClassOfNonRubyObject. Time (ab.rb,
+  six rounds, master / switch off / on): isa 66.6 / 67.2 / 67.0, caseeq 61.7 / 62.6 / 59.2 ns, overlapping (the
+  generic driver loop is most of a row). JitCompiler.BoxForTest gives those two a plain Convert of an Int;
+  IR_JIT_TESTED_BOXES=0 restores Coerce. JitCore_TestedBoxes1 and hot-shapes-matrix rows (cold, hot, Integer
+  including a module, an is_a? of its own defined and removed, String.=== defined; CRuby 4.0.10's output, the
+  same as built, with -X:NoJIT -X:NoOSR, with the switch off and on master).
+
 - **Round 17 of /perf-core (2026-12-05, on 98266398, not gated): seven prelude entries, survey of Ruby-defined core
   methods ordinary programs call** (probes per method, ab.rb 4 rounds of 300k against the unchanged build,
   rows added to `Util/bench/core-small.rb`). A survey of 33 such methods against CRuby found the far ones outside

@@ -695,6 +695,50 @@ p q
             Assert(specializedHere >= 8, System.String.Format("methods specialized: {0} (expected at least 8)", specializedHere));
         }
 
+        // `i.is_a?(C)', `i.kind_of?(C)', `i.instance_of?(C)' and `C === i' of an Integer the body holds unboxed: the box a
+        // type test takes (JitCompiler.BoxForTest, IR_JIT_TESTED_BOXES) answers as CRuby does, cold, hot, after Integer
+        // includes a module, while it has an is_a? of its own and after String gets a === of its own.
+        public void JitCore_TestedBoxes1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+module TbMark; end
+class TbTests
+  def isa(i) = i.is_a?(Integer)
+  def kindof(i) = i.kind_of?(Comparable)
+  def insof(i) = i.instance_of?(Integer)
+  def marked(i) = i.is_a?(TbMark)
+  def caseeq(i) = Integer === i
+  def caseeq_s(i) = String === i
+  def all(i) = [isa(i), kindof(i), insof(i), marked(i), caseeq(i), caseeq_s(i)]
+end
+t = TbTests.new
+p t.all(1), t.all(5000)
+r = nil
+300.times { |i| r = t.all(i * 1000) }
+p r, t.all(-3), t.all(2**40), t.all(nil)
+class Integer; include TbMark; end
+p t.all(7)
+class Integer; def is_a?(m) = m == String; end
+p t.all(8)
+class Integer; remove_method :is_a?; end
+def String.===(o) = o == 9
+p t.all(9), t.all(10)
+", @"
+[true, true, true, false, true, false]
+[true, true, true, false, true, false]
+[true, true, true, false, true, false]
+[true, true, true, false, true, false]
+[true, true, true, false, true, false]
+[false, false, false, false, false, false]
+[true, true, true, true, true, false]
+[false, true, true, false, true, false]
+[true, true, true, true, true, true]
+[true, true, true, true, true, false]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 6, System.String.Format("methods specialized: {0} (expected at least 6)", specializedHere));
+        }
+
         public void JitCore_FloatIVars1() {
             int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
             TestOutput(@"
