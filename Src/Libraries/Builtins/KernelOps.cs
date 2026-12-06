@@ -4057,9 +4057,13 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("set_trace_func", RubyMethodAttributes.PrivateInstance)]
         [RubyMethod("set_trace_func", RubyMethodAttributes.PublicSingleton)]
-        public static Proc SetTraceFunc(RubyContext/*!*/ context, object self, object traceFunc) {
+        public static Proc SetTraceFunc(RubyScope/*!*/ scope, object self, object traceFunc) {
             Proc proc = CastTraceFunc(traceFunc);
-            TracePoint.SetTraceFunc(context, proc, null);
+            bool ruleReports = TracePoint.CCallTracing;
+            TracePoint.SetTraceFunc(scope.RubyContext, proc, null);
+            if (proc != null) {
+                TracePoint.OnTraceFuncInstalled(ruleReports, scope, self, scope.RubyContext.KernelModule, "set_trace_func", proc);
+            }
             return proc;
         }
 

@@ -1615,6 +1615,7 @@ namespace IronRuby.Tests {
                 Enumerable_SumSavedBlock1,
                 IO_ReadHugeLength1,
                 Super_WrongSelfIncluder1,
+                TraceFunc_InstallerReturn1,
                 Hash_TransformValuesMutatedKey1,
                 Hash_FetchKeptKeyError1,
                 Enumerable_TallyBasicObject1,

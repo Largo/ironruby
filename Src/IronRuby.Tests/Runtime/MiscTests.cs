@@ -11890,5 +11890,46 @@ end
 ""self has wrong type to call super in this context: Object (expected ViaOuter)""
 ");
         }
+
+        /// <summary>
+        /// set_trace_func and Thread#add_trace_func report their own c-return to the hook they installed, as MRI's do, also
+        /// when no hook traced library calls before (the rule of the installing call reports none). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void TraceFunc_InstallerReturn1() {
+            TestOutput(@"
+events = []
+name = ""traced""
+eval <<-EOF.gsub(/^.*?: /, """"), nil, name
+ 1: set_trace_func(Proc.new { |event, file, lineno, mid, binding, klass|
+ 2:   events << [event, lineno, mid, klass] if file == name
+ 3: })
+ 4: x = 1 + 1
+ 5: set_trace_func(nil)
+EOF
+events.each { |e| p e }
+events = []
+eval <<-EOF.gsub(/^.*?: /, """"), nil, name
+ 1: Thread.current.add_trace_func(Proc.new { |event, file, lineno, mid, binding, klass|
+ 2:   events << [event, lineno, mid, klass] if file == name
+ 3: })
+ 4: x = 2
+ 5: Thread.current.set_trace_func(nil)
+EOF
+events.each { |e| p e }
+", @"
+[""c-return"", 1, :set_trace_func, Kernel]
+[""line"", 4, nil, nil]
+[""c-call"", 4, :+, Integer]
+[""c-return"", 4, :+, Integer]
+[""line"", 5, nil, nil]
+[""c-call"", 5, :set_trace_func, Kernel]
+[""c-return"", 1, :add_trace_func, Thread]
+[""line"", 4, nil, nil]
+[""line"", 5, nil, nil]
+[""c-call"", 5, :current, Thread]
+[""c-return"", 5, :current, Thread]
+[""c-call"", 5, :set_trace_func, Thread]
+");
+        }
     }
 }
