@@ -548,6 +548,179 @@ p [s, s2, objs.sum { |o| call_x(o) }]
         }
 
         /// <summary>
+        /// The singleton classes of classes and modules answer lookups of names they have no entry for from their superclass's
+        /// lookup cache (RubyModule.InheritsMethodLookupsNoLock): the method_added hook asked at each def in a new class, a
+        /// class method defined on the superclass, made private there or removed, a module extended, and a method of Module
+        /// defined, prepended and removed after the lookups were made.
+        /// </summary>
+        public void Singletons_ClassLookups1() {
+            TestOutput(@"
+$log = []
+k = Class.new { def a = 1 }
+k.class_eval { def b = 2 }
+Object.define_singleton_method(:method_added) { |n| $log << [:obj, n] }
+k.class_eval { def c = 3 }
+class << Object; remove_method :method_added; end
+k.class_eval { def d = 4 }
+k.define_singleton_method(:method_added) { |n| $log << [:own, n] }
+k.class_eval { def e = 5 }
+m = Module.new { def x = 1 }
+$on = true
+Module.prepend(Module.new { def method_added(n) = ($on ? $log << [:mod, n] : super) })
+m.module_eval { def y = 2 }
+$on = false
+m.module_eval { def z = 3 }
+p $log
+class P; end
+c = Class.new(P)
+r = [c.respond_to?(:foo)]
+def P.foo = :pfoo
+r << c.respond_to?(:foo) << c.foo
+mod = Module.new { def modm = :modm }
+r << c.respond_to?(:modm)
+c.extend(mod)
+r << c.respond_to?(:modm) << c.modm
+sub = Class.new(c)
+r << sub.respond_to?(:modm) << sub.foo
+class << P; private :foo; end
+r << c.respond_to?(:foo) << c.respond_to?(:foo, true)
+mm = Module.new
+r << mm.respond_to?(:mfun)
+class Module; def mfun = :mf; end
+r << mm.respond_to?(:mfun) << mm.mfun
+class Module; remove_method :mfun; end
+r << mm.respond_to?(:mfun)
+p r
+k2 = Class.new { def self.singleton_method_added(n) = ($sma ||= []) << n; def self.q = 1 }
+k2.define_singleton_method(:w) { }
+p $sma
+p((1..4).map { Thread.new { n = 0; 200.times { n += Class.new { def a = 1 }.new.a }; n } }.map(&:value))
+", @"
+[[:obj, :c], [:own, :e], [:mod, :y]]
+[false, true, :pfoo, false, true, :modm, true, :pfoo, false, true, false, true, :mf, false]
+[:singleton_method_added, :q, :w]
+[200, 200, 200, 200]
+");
+        }
+
+        /// <summary>
+        /// The singleton class of an object is made without a singleton class of its own (RubyContext.GetOrCreateInstanceSingleton):
+        /// the dummy of the object's class stands in until something asks for it, and it is then made as it was made with the
+        /// singleton class. Methods of the class's singleton class seen from the singleton class, the singleton class of the
+        /// singleton class and of that, def, define_singleton_method and extend on a singleton class, class << self inside
+        /// class << o, clone, freeze, Marshal, instance_eval and class_eval, and threads.
+        /// </summary>
+        public void Singletons_LazyMetaclass1() {
+            TestOutput(@"
+class K; def self.kc = :kc; end
+class << K; def self.kmeta = :kmeta; end
+o = K.new
+s = o.singleton_class
+r = [s.respond_to?(:kc), s.kc, s.singleton_class?, s.superclass, s.instance_methods(false), s.singleton_methods, s.frozen?]
+r << s.respond_to?(:kmeta) << (s.kmeta rescue :nometa)
+m = s.singleton_class
+r << m.superclass << m.singleton_class? << m.ancestors.take(3).map { _1.inspect.sub(/0x\h+/, ""X"") } << m.respond_to?(:kmeta) << m.kmeta
+r << m.singleton_class.superclass << (s.singleton_class.equal?(m))
+p r
+o2 = K.new
+s2 = o2.singleton_class
+def s2.smeth = :smeth
+r = [s2.smeth, s2.singleton_methods, s2.singleton_class.instance_methods(false)]
+o3 = K.new
+s3 = o3.singleton_class
+s3.define_singleton_method(:dsm) { :dsm }
+r << s3.dsm
+o4 = K.new
+s4 = o4.singleton_class
+mod = Module.new { def mm = :mm }
+s4.extend(mod)
+r << s4.mm << s4.singleton_class.include?(mod)
+o5 = K.new
+class << o5; def x = :x; class << self; def y = :y; end; end
+r << o5.x << o5.singleton_class.y
+o6 = K.new
+def o6.z = :z
+c6 = o6.clone
+r << c6.z << c6.singleton_class.instance_methods(false)
+o6s = o6.singleton_class
+def o6s.meta = :meta
+c6b = o6.clone
+r << c6b.singleton_class.meta
+o7 = K.new; o7.singleton_class; o7.freeze
+r << o7.singleton_class.frozen? << (begin; def o7.q; end; rescue => e; e.class; end)
+o8 = K.new; o8.singleton_class
+r << Marshal.load(Marshal.dump(o8)).class
+o9 = K.new
+def o9.w = 1
+r << (Marshal.dump(o9) rescue $!.class)
+o10 = K.new; s10 = o10.singleton_class
+r << s10.instance_eval { self.equal?(s10) } << s10.instance_eval { kc }
+s10.instance_eval { def ie = :ie }
+r << s10.ie
+s10.class_eval { def ce = :ce }
+r << o10.ce
+p r
+p (1..4).map { Thread.new { 300.times.count { |i| x = K.new; sc = x.singleton_class; (i % 3 == 0 ? sc.singleton_class.superclass : sc.superclass) == K.singleton_class || sc.superclass == K } } }.map(&:value)
+p K.new.singleton_class.singleton_class.singleton_class.superclass
+p s.singleton_class.inspect.sub(/0x\h+/, 'X')
+p((Object.new.singleton_class.method(:kc) rescue $!.class))
+", @"
+[true, :kc, true, K, [], [:kc], false, false, :nometa, #<Class:K>, true, [""#<Class:#<Class:#<K:X>>>"", ""#<Class:K>"", ""#<Class:Object>""], true, :kmeta, #<Class:#<Class:K>>, true]
+[:smeth, [:smeth, :kc], [:smeth], :dsm, :mm, true, :x, :y, :z, [:z], :meta, true, FrozenError, K, TypeError, true, :kc, :ie, :ce]
+[300, 300, 300, 300]
+#<Class:#<Class:K>>
+""#<Class:#<Class:#<K:X>>>""
+NameError
+");
+        }
+
+        /// <summary>
+        /// One def run for many modules - the singleton classes of new objects, new classes - past the module factory's threshold:
+        /// each method keeps the body's compilation for its module (RubyMethodBody.GetDelegate with a ModuleVariant). Calls from
+        /// several sites, a method redefined, instance_method and bind, a def whose body uses a refinement made before and
+        /// after `using', and threads.
+        /// </summary>
+        public void Singletons_MethodVariants1() {
+            TestOutput(@"
+require 'ruby4'
+class Base; def v = :base; end
+K = :k
+def mk = (o = Base.new; def o.x = [self.class, v, K]; def o.y(a) = a + 1; o)
+objs = 8.times.map { mk }
+r1 = objs.map { |o| o.x }.uniq
+r2 = objs.sum { |o| o.y(1) }
+r3 = objs.map { |o| [o.x[0], o.y(2)] }.uniq
+o0 = objs[0]
+o0.singleton_class.send(:remove_method, :x)
+def o0.x = :redef
+p [r1, r2, r3, objs.map(&:x).uniq, objs.map { |o| o.method(:x).owner == o.singleton_class }.uniq]
+p objs.map { |o| o.singleton_class.instance_method(:y).bind(o).call(5) }.uniq
+p objs.map { |o| o.method(:y).unbind.bind(o).call(6) }.uniq
+module R; refine(Integer) { def twice = self * 2 }; end
+def mk2 = (o = Object.new; def o.t(n) = (n.twice rescue :none); o)
+a = 5.times.map { mk2 }
+p a.map { |o| o.t(3) }.uniq
+using R
+def mk3 = (o = Object.new; def o.t(n) = n.twice; o)
+b = 5.times.map { mk3 }
+p b.map { |o| o.t(3) }.uniq, a.map { |o| o.t(3) }.uniq
+cs = 6.times.map { Class.new { def a = :a; def b = a } }
+p cs.map { |c| c.new.b }.uniq, cs.map { |c| c.instance_method(:a).owner == c }.uniq
+p (1..4).map { Thread.new { 200.times.count { o = mk; o.x[1] == :base && o.y(1) == 2 } } }.map(&:value)
+", @"
+[[[Base, :base, :k]], 16, [[Base, 3]], [:redef, [Base, :base, :k]], [true]]
+[6]
+[7]
+[:none]
+[6]
+[:none]
+[:a]
+[true]
+[200, 200, 200, 200]
+");
+        }
+
+        /// <summary>
         /// One site over many objects whose methods define_singleton_method made of blocks: their dispatchers (LibraryDispatcher)
         /// go into the site's megamorphic table (LibraryDispatcher.IsKeyedByReceiverVersion); the objects called again, some of
         /// the methods redefined, and one with an optional parameter.

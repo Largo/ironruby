@@ -1266,6 +1266,11 @@ namespace IronRuby.Builtins {
                     if (super != null && super.IsSingletonClass && !super.IsDummySingletonClass) {
                         singletonSuper = super.GetOrCreateSingletonClass();
                     }
+                } else if (cls != null && cls.IsSingletonClass && !(cls.SingletonClassOf is RubyModule)) {
+                    // The singleton class of an object, made without one of its own (RubyContext.GetOrCreateInstanceSingleton): the
+                    // dummy of the object's class stood in for it. Made now as RubyContext.CreateClass makes a class's singleton
+                    // class: a dummy singleton of Class after it.
+                    singletonImmediate = _context.ClassClass.GetDummySingletonClass();
                 }
             } else {
                 return immediate;

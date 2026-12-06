@@ -975,6 +975,9 @@ namespace IronRuby.Tests {
                 DummySingletons2, 
                 Singletons_MegamorphicChurn1,
                 Singletons_MegamorphicBlockMethods1,
+                Singletons_ClassLookups1,
+                Singletons_LazyMetaclass1,
+                Singletons_MethodVariants1,
                 RuntimeClasses_LightSiteNew1,
 
                 Refinements1,
