@@ -8984,6 +8984,53 @@ p 40.times.map { |i| [p1.call(i % 2, k: i % 3), c.kw(i % 2), p2.call([i % 2, 1])
         }
 
         /// <summary>
+        /// A Proc made by Method#to_proc calls the method with up to three arguments through sites of as many
+        /// (BlockDispatcherMethod), with more through the splat: arguments, keywords, a block, iterators (no auto-splat), the
+        /// arity and keyword errors.
+        /// </summary>
+        public void Method_ToProcSites1() {
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message[/\A[^\n]*/]}""
+class M
+  def m0 = :m0
+  def m1(a) = [:m1, a]
+  def m2(a, b) = [:m2, a, b]
+  def m3(a, b, c) = [:m3, a, b, c]
+  def kw(a, k: 1) = [a, k]
+  def blk(a = 0) = block_given? ? yield(a) : :noblk
+  def rest(*a) = a
+end
+o = M.new
+p0, p1, p2, p3, pk, pb, pr = %i[m0 m1 m2 m3 kw blk rest].map { |n| o.method(n).to_proc }
+p p0.call, p1.call(1), p2.call(1, 2), p3.call(1, 2, 3), p1.(4), p2[5, 6], pr.call(1, 2, 3, 4)
+p pk.call(1, k: 2), pb.call(2) { |x| x * 3 }, pb.call, [[1, 2]].map(&p1), [1, 2].map(&p1)
+p err { p1.call }, err { p2.call(1) }, err { p3.call(1, 2, 3, 4) }, err { pk.call(1, j: 2) }, err { [[1, 2]].map(&p2) }
+s = 0
+300.times { |i| s += p1.call(i)[1] + p2.call(i, 1)[2] + p3.call(1, 2, i)[3] }
+p s
+", @"
+:m0
+[:m1, 1]
+[:m2, 1, 2]
+[:m3, 1, 2, 3]
+[:m1, 4]
+[:m2, 5, 6]
+[1, 2, 3, 4]
+[1, 2]
+6
+:noblk
+[[:m1, [1, 2]]]
+[[:m1, 1], [:m1, 2]]
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: wrong number of arguments (given 1, expected 2)""
+""ArgumentError: wrong number of arguments (given 4, expected 3)""
+""ArgumentError: unknown keyword: :j""
+""ArgumentError: wrong number of arguments (given 1, expected 2)""
+90000
+");
+        }
+
+        /// <summary>
         /// Kernel#public_send with one, two and three arguments goes to a site of as many (KernelOps.PublicSendMessage), as
         /// send does: arguments, keywords, a block, method_missing, the visibility and arity errors, a bad name.
         /// </summary>
