@@ -2308,6 +2308,20 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     respond_to, Class attached_object/new/superclass, Module singleton_class/class_eval/module_eval/instance_methods/
     define_method/extend_object/extended, Marshal dump/load, ObjectSpace.each_object, language singleton_class, def,
     class, BasicObject instance_eval/singleton_method_added: as master (1,125 examples, the same 26 errors).
+  - **perf/variant - a method keeps its body's compilation for its module.** A `def` run for one module after another
+    (`def o.x` for each new object, `Class.new { def a }`) files each module's compilation in the body's
+    ConditionalWeakTable keyed by the module (a dependent GC handle an entry), and each dispatcher made for the method
+    looked it up under the body's lock. The RubyMethodInfo, which is the method of exactly that body and module, now
+    keeps it (RubyMethodBody.ModuleVariant, with a generation the refinement reset of SetDefinitionRefinements moves
+    on); `IR_METHOD_VARIANT_CACHE=0`. Timed alone first (one shape a process): `def o.x` costs 2.3 us, its first call
+    2.8 us more (CRuby 0.3), of that RubyMethodBody.GetDelegate ~11,400 instructions (FromModuleFactory ~10,100).
+    `def o.x` with its call 37,576 -> 36,775 instructions (two runs each, gen0 large enough that no collection falls in
+    the window); 200,000 of them, median of 5 alternating processes, 5,983 -> 5,438 ns each, with a second call site
+    5,996 -> 5,689, `def` alone 2,753 / 2,775 (control). Test `Singletons_MethodVariants1`. Checks: gate-matrices on
+    refinement, refinement-binding, sdef, dmeth, dmeth-jit, super-light, jit-calls, jit, hot-shapes, megamorphic,
+    iter-singleton, extend, value-object, struct, delegate, forwardable, eval, jit-construct, respond-to and caller
+    in the six modes and the switch: 126 same, 14 baseline. What is left of the first call is the factory's delegate
+    and the JIT stub each variant gets (-X:NoJIT 0.7 us less; JitStub.cs is not this round's).
   - Rejected: **Class#new of a library class without a rule** (a library class's [RubyConstructor] factories as a
     library method of the class, through LibraryDispatcher.TryCreate, checked against the class's method version and
     the receiver, MarkException on an exception; `IR_FACTORY_CONSTRUCTION`). It computed the same and took the path

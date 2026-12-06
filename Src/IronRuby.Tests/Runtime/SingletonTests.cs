@@ -675,6 +675,52 @@ NameError
         }
 
         /// <summary>
+        /// One def run for many modules - the singleton classes of new objects, new classes - past the module factory's threshold:
+        /// each method keeps the body's compilation for its module (RubyMethodBody.GetDelegate with a ModuleVariant). Calls from
+        /// several sites, a method redefined, instance_method and bind, a def whose body uses a refinement made before and
+        /// after `using', and threads.
+        /// </summary>
+        public void Singletons_MethodVariants1() {
+            TestOutput(@"
+require 'ruby4'
+class Base; def v = :base; end
+K = :k
+def mk = (o = Base.new; def o.x = [self.class, v, K]; def o.y(a) = a + 1; o)
+objs = 8.times.map { mk }
+r1 = objs.map { |o| o.x }.uniq
+r2 = objs.sum { |o| o.y(1) }
+r3 = objs.map { |o| [o.x[0], o.y(2)] }.uniq
+o0 = objs[0]
+o0.singleton_class.send(:remove_method, :x)
+def o0.x = :redef
+p [r1, r2, r3, objs.map(&:x).uniq, objs.map { |o| o.method(:x).owner == o.singleton_class }.uniq]
+p objs.map { |o| o.singleton_class.instance_method(:y).bind(o).call(5) }.uniq
+p objs.map { |o| o.method(:y).unbind.bind(o).call(6) }.uniq
+module R; refine(Integer) { def twice = self * 2 }; end
+def mk2 = (o = Object.new; def o.t(n) = (n.twice rescue :none); o)
+a = 5.times.map { mk2 }
+p a.map { |o| o.t(3) }.uniq
+using R
+def mk3 = (o = Object.new; def o.t(n) = n.twice; o)
+b = 5.times.map { mk3 }
+p b.map { |o| o.t(3) }.uniq, a.map { |o| o.t(3) }.uniq
+cs = 6.times.map { Class.new { def a = :a; def b = a } }
+p cs.map { |c| c.new.b }.uniq, cs.map { |c| c.instance_method(:a).owner == c }.uniq
+p (1..4).map { Thread.new { 200.times.count { o = mk; o.x[1] == :base && o.y(1) == 2 } } }.map(&:value)
+", @"
+[[[Base, :base, :k]], 16, [[Base, 3]], [:redef, [Base, :base, :k]], [true]]
+[6]
+[7]
+[:none]
+[6]
+[:none]
+[:a]
+[true]
+[200, 200, 200, 200]
+");
+        }
+
+        /// <summary>
         /// One site over many objects whose methods define_singleton_method made of blocks: their dispatchers (LibraryDispatcher)
         /// go into the site's megamorphic table (LibraryDispatcher.IsKeyedByReceiverVersion); the objects called again, some of
         /// the methods redefined, and one with an optional parameter.
