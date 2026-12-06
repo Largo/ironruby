@@ -1338,6 +1338,40 @@ character class has duplicated range: /[aa]/
 Unknown escape \E is ignored: /\A\Qfoo\E\z/
 ", 0, 13);
         }
+
+        /// <summary>
+        /// Onigmo's fetch_token reads \p or \P that no '{' follows, and \g or \k that no name follows, as the letter itself, after
+        /// a warning (none for \g or \k at the end of the pattern), inside a class too. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_EscapeWithoutArgument1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+%w[\p \pa \P [\p] \gx \kx \g \k].each do |s|
+  r = Regexp.new(s)
+  puts ""#{r.source} #{r.match(s.delete('\\[]'))&.[](0).inspect}""
+end
+eval('/\p%s/')
+p Regexp.new(""\\p"", ""i"").match?(""P"")
+", @"
+invalid Unicode Property \p: /\p/
+\p ""p""
+invalid Unicode Property \p: /\pa/
+\pa ""pa""
+invalid Unicode Property \P: /\P/
+\P ""P""
+invalid Unicode Property \p: /[\p]/
+[\p] ""p""
+invalid subexp call: /\gx/
+\gx ""gx""
+invalid back reference: /\kx/
+\kx ""kx""
+\g ""g""
+\k ""k""
+invalid Unicode Property \p: /\p%s/
+invalid Unicode Property \p: /\p/
+true
+", 0, 8);
+        }
     }
 }
 

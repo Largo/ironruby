@@ -1875,11 +1875,20 @@ namespace IronRuby.Builtins {
                 // \g<name>
                 // \g'name'
                 case 'g':
-                    ParseSubexpressionCall();
-                    break;
-                
                 case 'k':
-                    ParseBackreference();
+                    // Onigmo's fetch_token: \g or \k that no '<' or quote follows is the letter itself, after a
+                    // warning unless the pattern ends there
+                    if (Peek() != '<' && Peek() != '\'') {
+                        if (Peek() != -1) {
+                            Warn(escape == 'g' ? "invalid subexp call" : "invalid back reference", false);
+                        }
+                        goto default;
+                    }
+                    if (escape == 'g') {
+                        ParseSubexpressionCall();
+                    } else {
+                        ParseBackreference();
+                    }
                     break;
 
                 case 'X':
@@ -2467,9 +2476,10 @@ namespace IronRuby.Builtins {
 
                 default:
                     // Onigmo's conv_backslash_value: a letter that means nothing escaped is itself, and $VERBOSE says so. \o
-                    // (as in \o{17}) does not, nor does \Q outside a class (ONIG_SYN_OP_ESC_CAPITAL_Q_QUOTE, which Ruby
-                    // turns off).
-                    if ((escape >= 'a' && escape <= 'z' || escape >= 'A' && escape <= 'Z') && escape != 'o' && (inClass || escape != 'Q')) {
+                    // (as in \o{17}) does not, nor do \Q (ONIG_SYN_OP_ESC_CAPITAL_Q_QUOTE, which Ruby turns off), \g and
+                    // \k outside a class.
+                    if ((escape >= 'a' && escape <= 'z' || escape >= 'A' && escape <= 'Z') && escape != 'o' &&
+                        (inClass || escape != 'Q' && escape != 'g' && escape != 'k')) {
                         Warn("Unknown escape \\" + (char)escape + " is ignored", true);
                     }
                     // ignore backslash unless needed
@@ -3458,7 +3468,9 @@ namespace IronRuby.Builtins {
 
             int c = Peek();
             if (c != '{') {
-                throw MakeError("invalid Unicode property");
+                // Onigmo's fetch_token and fetch_token_in_cc: a \p or \P that no '{' follows is the letter itself
+                Warn("invalid Unicode Property \\" + (char)escape, false);
+                return CharacterSet.MakeCharacter(escape, ((char)escape).ToString());
             }
             Skip();
 

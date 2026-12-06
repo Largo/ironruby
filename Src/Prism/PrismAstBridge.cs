@@ -1289,7 +1289,8 @@ namespace IronRuby.Prism {
         /// Whether RegexpTransformer may warn about the pattern, which is only looked at further if so: a quantifier
         /// applied to another, directly (`a**`, `a{2}*`, `a*{0,1}`) or through a (?:...) group (`(?:a?)?`), needs two
         /// quantifier characters in a row or a ')' and a quantifier; a '-' it warns about is the second in a class or
-        /// stands next to `&&`; a ']' without escape is outside a class or opens one (`[]a]`). Whitespace or a comment
+        /// stands next to `&&`; a ']' without escape is outside a class or opens one (`[]a]`); \p is not followed by '{',
+        /// \g or \k by a name. Whitespace or a comment
         /// may sit anywhere in extended mode, so a pattern with either is always checked. (The warnings only $VERBOSE
         /// shows are not looked for here.)
         /// </summary>
@@ -1300,6 +1301,11 @@ namespace IronRuby.Prism {
                 char c = pattern[i];
                 char d = (i + 1 < pattern.Length) ? pattern[i + 1] : '\0';
                 if (c == '\\') {
+                    // \p without '{', \g or \k without a name: Onigmo reads the letter, after a warning
+                    char e = (i + 2 < pattern.Length) ? pattern[i + 2] : '\0';
+                    if ((d == 'p' || d == 'P') && e != '{' || (d == 'g' || d == 'k') && e != '<' && e != '\'' && e != '\0') {
+                        return true;
+                    }
                     i++;
                     continue;
                 }
