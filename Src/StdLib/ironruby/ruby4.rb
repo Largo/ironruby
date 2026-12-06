@@ -5634,8 +5634,11 @@ class Enumerator
     if args.size > 1
       ::Kernel.raise(::ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)")
     end
-    offset = __index_offset__(args[0])
     unless block_given?
+      # MRI answers the Enumerator before it reads the offset (RETURN_SIZED_ENUMERATOR, then NUM2LONG): one that is
+      # no Integer is read when the Enumerator runs, `with_index(Object.new)' raising then
+      return to_enum(:with_index, *args) { size } unless args[0].nil? || args[0].is_a?(::Integer)
+      offset = __index_offset__(args[0])
       # yield [value, index] pairs, lazily, via the generator form above
       source = self
       n = source.size
@@ -5648,6 +5651,7 @@ class Enumerator
         source.each { |*a| answer = y.yield(a.size <= 1 ? a.first : a, i); i += 1; answer }
       }.__set_inspect__(self, :with_index, args).__send__(:__iter_index_source__, source, offset, false)
     end
+    offset = __index_offset__(args[0])
     i = offset
     each do |*args|
       value = args.size <= 1 ? args.first : args

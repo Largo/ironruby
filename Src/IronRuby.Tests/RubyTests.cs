@@ -1199,6 +1199,7 @@ namespace IronRuby.Tests {
                 Enumerator_ChainNoNext1,
                 Enumerator_SingletonAfterInstanceVariable1,
                 Enumerator_ToEnumSize1,
+                Enumerator_WithIndexLazyOffset1,
                 Enumerable_CountArgument1,
                 Io_Messages1,
                 Encoding_Misc1,
