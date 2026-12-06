@@ -1274,6 +1274,36 @@ character class has ']' without escape: /[]a]/
 character class has '-' without escape: /[a-b-c]/
 ", 0, 9);
         }
+
+        /// <summary>
+        /// A warning about a pattern ends with the pattern as Onigmo's onig_vsnprintf_with_pattern writes it: a character of
+        /// more than one byte as it is (each byte as \xHH in UTF-16), '/' as '\/', and a control character, a tab or newline as
+        /// \xHH; and without it when it may not fit in the 256-byte buffer. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_WarningPatternText1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+Regexp.new(""[\n]**"")
+Regexp.new(""a**/"", ""i"")
+Regexp.new(""a**/"".encode(""UTF-16LE""))
+Regexp.new(""\xff**"".b)
+Regexp.new(""あ**"")
+Regexp.new(""a** \t"")
+Regexp.new(""a**"" + ""b"" * 45)
+Regexp.new(""a**"" + ""b"" * 46)
+eval('/a**\//')
+", @"
+regular expression has redundant nested repeat operator '*': /[\x0a]**/
+regular expression has redundant nested repeat operator '*': /a**\//
+regular expression has redundant nested repeat operator '*': /\x61\x00\x2a\x00\x2a\x00\x2f\x00/
+regular expression has redundant nested repeat operator '*': /\xff**/
+regular expression has redundant nested repeat operator '*': /あ**/
+regular expression has redundant nested repeat operator '*': /a** \x09/
+regular expression has redundant nested repeat operator '*': /a**bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/
+regular expression has redundant nested repeat operator '*'
+regular expression has redundant nested repeat operator '*': /a**\//
+", 0, 9);
+        }
     }
 }
 

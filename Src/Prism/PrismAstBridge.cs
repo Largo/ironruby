@@ -775,15 +775,15 @@ namespace IronRuby.Prism {
                     return StatementsAsExpression(embedded.Statements, span);
 
                 case Pm.RegularExpressionNode regex: {
-                    WarnRegexp(regex.Unescaped, RegexOptions(regex), span);
                     var encoding = RegexLiteralEncoding(regex);
+                    WarnRegexp(regex.Unescaped, RegexOptions(regex), encoding, span);
                     return new RegularExpression(
                         new List<Expression> { new StringLiteral(LiteralValue(regex.Unescaped, encoding), encoding, span) },
                         RegexOptions(regex), false, span);
                 }
                 case Pm.MatchLastLineNode matchLast: {
-                    WarnRegexp(matchLast.Unescaped, RegexOptions(matchLast), span);
                     var encoding = RegexLiteralEncoding(matchLast);
+                    WarnRegexp(matchLast.Unescaped, RegexOptions(matchLast), encoding, span);
                     return new RegularExpression(
                         new List<Expression> { new StringLiteral(LiteralValue(matchLast.Unescaped, encoding), encoding, span) },
                         RegexOptions(matchLast), true, span);
@@ -1265,7 +1265,7 @@ namespace IronRuby.Prism {
         /// MRI compiles a regexp literal along with the code around it, so Onigmo's warnings about
         /// the pattern come when the file is compiled, whether or not the literal is ever reached.
         /// </summary>
-        private void WarnRegexp(byte[]/*!*/ pattern, RubyRegexOptions options, SourceSpan span) {
+        private void WarnRegexp(byte[]/*!*/ pattern, RubyRegexOptions options, RubyEncoding/*!*/ encoding, SourceSpan span) {
             if (_errorSink == null || _sourceUnit == null) {
                 return;
             }
@@ -1276,7 +1276,7 @@ namespace IronRuby.Prism {
             var warnings = RegexpTransformer.GetWarnings(text, options);
             if (warnings != null) {
                 foreach (var warning in warnings) {
-                    Report(warning.Message + ": /" + text + "/", span,
+                    Report(RubyRegex.FormatWarning(warning.Message, pattern, encoding), span,
                         warning.IsVerbose ? Errors.RuntimeVerboseWarning : Errors.RuntimeWarning, Severity.Warning);
                 }
             }
