@@ -2346,6 +2346,63 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   rewound, a generator, a lazy, a singleton #each, a class's #each redefined after, appends, size,
   zip with and without a block, threads) prints CRuby's output; IronRuby.Tests
   `Enumerator_ExternalCursorOfEnumerator1` (new).
+- **perf/jitopenslice (2026-12-06, census counted and timed, not gated) - `s[a..]` and `s[...b]` in the method JIT's
+  typed body** (RangeExpression: the slice with one end open; switch `IR_JIT_OPEN_RANGE_SLICE`). Built on
+  perf/jitmasgnrest 5a804373.
+  - **What.** IsRangeSlice took `s[a..b]` only with both ends; `JitCompiler.IsOpenEnd` takes a missing end or a nil
+    literal, and EmitRangeSlice gives the RangeSlice helper 0 for an open start and an inclusive -1 for an open end, which
+    is what CRuby's rb_range_component_beg_len makes of them (`s[a..] == s[a..-1]`, `s[..b] == s[0..b]`, out of range and
+    negative starts included). A receiver that is not a String or Array, or a Float end, still goes through the call.
+  - **Census** (switch off -> on, Src/StdLib): 4 methods up (never -> maybe: prism's `trim_heredoc_whitespace`,
+    syntax_suggest's `after_lines`, net-imap's `processed_string`/`remaining_string`), none down.
+  - **Clock** (`Util/bench/slice-shapes.rb`, ab.rb -r 9, off -> on): open_from 99.0 -> 77.6 (0.78), open_below 105.2 ->
+    79.8 (0.76), specialized with no retirement.
+  - **Checks.** `Util/jit-slice-matrix.rb` gets 13 rows (`s[a..]`, `s[a...]`, `s[..b]`, `s[...b]`, `s[a..nil]`, an ivar
+    start, past the end, negative, a Float end, an Array subclass, String#[] redefined after hot and restored). CRuby's
+    output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off; with jit, jit-calls,
+    jit-objops, jit-return and hot-shapes too, all 30 runs the same. ruby/spec core/string and core/array `slice` and
+    `element_reference`: no failures. IronRuby.Tests `JitCore_OpenRangeSlice1`. Not gated: net11.0, R2R.
+- **perf/jitmasgnrest (2026-12-06, census counted, not gated) - `a, = v` and `a, b, * = v` in the method JIT's typed
+  body** (ParallelAssignmentExpression: 13 methods refused by it alone; switch `IR_JIT_DESTRUCTURE_REST`). Built on
+  perf/jitretvals f07e4307.
+  - **What.** The bridge lowers `a, = v` and `a, * = v` to the targets and a Placeholder as their unnamed rest
+    (PrismAstBridge.CompoundTarget), which HasPlainTargets refused as any rest. `JitCompiler.HasDiscardedRest` takes one
+    that is the last target: EmitDestructuringAssignment gives the elements to the named targets and drops the rest, as
+    `a, b = v` already did with the elements past its targets; a value that is not an Array still deopts (the generic
+    body converts it: nil, an Integer, a `to_ary`). `a, *, b = v` and a named rest (`a, *r = v`) stay out.
+  - **Census** (switch off -> on): 4 methods up (never -> maybe, each then stopping at a call: rdoc's markup parser `get`,
+    reline's console query, rss's `inline_other?`), none down. Of the 13, the others take a splatted value (`a, b =
+    *x`), a call the screen refuses, or a post target.
+  - **Checks.** `Util/jit-masgn-matrix.rb` gets 7 rows: `a, = v` over an Array, an empty one, nil, an Integer, a String,
+    a `to_ary`; `a, b, * = v`; `@x, = v`; the expression's value; `a, *, b = v` and `a, *r = v` (not taken). CRuby's
+    output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off; with jit-return, jit,
+    jit-calls, jit-splatlit and hot-shapes in the same five modes (30 runs).
+    IronRuby.Tests: JitCore_DiscardedRest1 (new, registered). No clock: the shape costs what `a, b = v` costs.
+
+- **perf/jitretvals (2026-12-06, census and timed, not gated) - `return a, b` in the method JIT's typed body** (the
+  census's ReturnStatement: 7 methods refused by it alone; switch `IR_JIT_RETURN_VALUES`). Built on perf/jitbits 10ce5d79
+  (round 18).
+  - **Choosing it.** After round 17 the screen's refusals that are no call are small, each under 110 methods and most of
+    them deliberate (`||=` of a call 46, String literals 86, regexps 77, interpolation with calls 54, `self::X` 41); the
+    light frames' are deliberate as well (a literal block evaluated on every call, perf/literalcode; the 24-call cap on
+    bodies with a multiple assignment or a global, measured). Of the small ones, by prism: ReturnStatement 7 (every one
+    a multi-value return, `return @user, @password, @host, @port`), ArrayConstructor 9 (literals of more than five
+    items), ParallelAssignmentExpression 13 (`x, = call`, `a, b = *x`), RangeExpression 9 (endless ranges and Range values).
+    The screen's comment said a multi-value return "builds an Array, which no typed body produces"; typed bodies have
+    built Array literals since perf/blockpass.
+  - **What.** `JitCompiler.IsReturnOfValues`: two to five values, none splatted, as an Array literal may have; EmitReturn
+    makes the new Array of them, left to right, with the helper the generic body uses (MakeArrayOpCall), a new one per
+    call. A splat among them, more than five, and a return through an ensure (JumpsThroughEnsure) stay out.
+  - **Census** (against 10ce5d79): 7 methods up (3 never -> compiles: the three copies of `URI::Generic#authority`; 4
+    never -> maybe), none down.
+  - **Clock** (ab.rb -r 9, `Util/bench/rest-shapes.rb` return_two, ns, off -> new; CRuby 56): 69.4 -> 65.9 (0.95, within
+    the spread): the Array is most of such a method.
+  - **Checks.** `Util/jit-return-matrix.rb` (new, 13 rows): URI's authority and its nil branch, values of every kind, a new
+    Array per call, a conditional return beside the method's value, five values, six, a splat among them and `return *a`
+    (not taken), an overflow deopt while the Array is made, a return through an ensure (not taken), the result
+    destructured by the caller. CRuby's output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and
+    the switch off; with jit-masgn, jit-splatlit, jit, jit-calls and hot-shapes in the same five modes (30 runs).
+    IronRuby.Tests: JitCore_ReturnValues1 (new, registered).
 
 - **perf/jitbits (2026-12-06, census and timed, not gated) - Integer#anybits?, #allbits?, #nobits? in the method JIT's
   typed body** (the census: `MethodCall anybits?` refuses 132 methods by itself, 128 of them prism's node predicates,
@@ -10996,6 +11053,13 @@ after master (#228 to #233) had been merged into both trees.
     alias of Enumerable#count taken at load, which a module included into Range later would no longer reach.
   - **Hash#sum { }, Array#sum { } over Floats** (2.6x): per-element Ruby loops (Enumerable#sum's `|*values|` block,
     `__array_sum_from__`), which this skill does not write more of.
+- **perf/jitwidelit (2026-12-06) - Array and Hash literals of more than five items in typed bodies: built, census
+  counted, not kept.** JitCompiler.MaxArrayLiteral (5) is the number of MakeArray helpers with an argument each, not a
+  measured limit; past it the generic body's own helpers take an owned object[] (MakeArrayOwned, JitRuntime.NewHash),
+  which a typed body could use as well. Raised to 32 (with perf/jitretvals, measured apart by their switches): no method
+  changed. The census refuses an over-wide literal without walking its items, and the 9 methods it refused alone hold
+  calls, String literals and lambdas among them (rdoc's search records, irb's color dispatch, prism's node lambdas), and
+  the two that hold only numbers (prime's tables) are over MaxNodes. Reverted.
 
 - **perf/jitrescuekw (2026-12-05) - rescue, else and ensure clauses in a keyword method's typed body: built, census
   counted, not kept** (gap 22). JitScreen.WalkMethodBody refused every body with clauses in a method with keywords, which
