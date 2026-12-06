@@ -510,13 +510,30 @@ namespace IronRuby.Hosting {
                 return;
             }
 
-            // --dump (MRI's parser and compiler dumps) is not supported; that it needs an argument is said
-            // as MRI says it
-            if (arg == "--dump") {
-                if (PopNextArgOrNull() == null) {
-                    throw new InvalidOptionException("ruby: missing argument for --dump (RuntimeError)");
+            // --dump=item,... (MRI's process_options): what is dumped instead of running the program. version, usage
+            // and help are the switches of those names, syntax is -c and yydebug is -y; a parse tree and the
+            // instructions are MRI's own, and refused. An item's +modifiers (parsetree+error_tolerant) are dropped.
+            if (arg == "--dump" || arg.StartsWith("--dump=", StringComparison.Ordinal)) {
+                string items = (arg == "--dump") ? PopArgumentOf(arg) : arg.Substring("--dump=".Length);
+                foreach (var entry in items.Split(',')) {
+                    int plus = entry.IndexOf('+');
+                    string item = (plus >= 0) ? entry.Substring(0, plus) : entry;
+                    switch (item) {
+                        case "": break;
+                        case "version": ParseArgument("--version"); break;
+                        case "usage": case "help": ParseArgument("-h"); break;
+                        case "syntax": ParseArgument("-c"); break;
+                        case "yydebug": case "y": ParseArgument("-y"); break;
+                        case "copyright": ParseArgument("--copyright"); break;
+                        case "parsetree": case "parse": case "insns":
+                            throw new InvalidOptionException(String.Format("ruby: --dump={0} is not supported (RuntimeError)", item));
+                        default:
+                            Console.Error.WriteLine("ruby: warning: don't know how to dump '{0}',", item);
+                            Console.Error.WriteLine("ruby: warning: but only [version, copyright, usage, help, yydebug, syntax, parsetree, insns].");
+                            break;
+                    }
                 }
-                PushArgBack();
+                return;
             }
 
             // --backtrace-limit=N caps how many frames an uncaught exception prints; Ruby code
@@ -744,6 +761,17 @@ namespace IronRuby.Hosting {
                 // -c: compile the program and report "Syntax OK" instead of running it
                 case "-c":
                     LanguageSetup.Options["CheckSyntaxOnly"] = true;
+                    LanguageSetup.Options.Remove("SyntaxCheckQuiet");
+                    break;
+
+                // -y and --yydebug trace MRI's parse.y parser; prism has no such trace, and `ruby -y' with prism parses
+                // the program and neither runs it nor prints anything. With -c as well, "Syntax OK" is still said.
+                case "-y":
+                case "--yydebug":
+                    if (!LanguageSetup.Options.ContainsKey("CheckSyntaxOnly")) {
+                        LanguageSetup.Options["CheckSyntaxOnly"] = true;
+                        LanguageSetup.Options["SyntaxCheckQuiet"] = true;
+                    }
                     break;
 
                 case "--copyright":

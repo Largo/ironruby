@@ -1024,5 +1024,30 @@ end
             }
             Assert((bool)ParseRubyOptions("--debug=", "-e", "1").Options["DebugVariable"]);
         }
+
+        /// <summary>
+        /// -y and --yydebug (MRI's parse.y trace, which prism has not) parse the program and neither run it nor print
+        /// anything, unless -c asks for "Syntax OK"; --dump=syntax is -c and --dump=yydebug -y, and a dump of MRI's own (a
+        /// parse tree, instructions) is refused. CRuby's TestRubyOptions#test_dump_syntax_with_rflag and
+        /// #test_dump_yydebug_with_rflag.
+        /// </summary>
+        public void HostingDumpOption1() {
+            foreach (var args in new[] { new[] { "-y", "-e", "1" }, new[] { "--yydebug", "-e", "1" }, new[] { "--dump=yydebug", "-e", "1" }, new[] { "--dump", "y", "-e", "1" } }) {
+                var options = ParseRubyOptions(args).Options;
+                Assert((bool)options["CheckSyntaxOnly"] && (bool)options["SyntaxCheckQuiet"]);
+            }
+            foreach (var args in new[] { new[] { "-c", "-y", "-e", "1" }, new[] { "-y", "-c", "-e", "1" }, new[] { "--dump=syntax,yydebug", "-e", "1" }, new[] { "--dump=syntax", "-e", "1" } }) {
+                var options = ParseRubyOptions(args).Options;
+                Assert((bool)options["CheckSyntaxOnly"] && !options.ContainsKey("SyntaxCheckQuiet"));
+            }
+            Assert(!ParseRubyOptions("--dump=+error_tolerant", "-e", "1").Options.ContainsKey("CheckSyntaxOnly"));
+            string message = null;
+            try {
+                ParseRubyOptions("--dump=parsetree+error_tolerant", "-e", "1");
+            } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                message = e.Message;
+            }
+            Assert(message == "ruby: --dump=parsetree is not supported (RuntimeError)");
+        }
     }
 }
