@@ -5338,6 +5338,26 @@ link still there: :ok
         }
 
         /// <summary>
+        /// Dir.glob and Dir.[] with a nil pattern: the TypeError names String, as MRI's FilePathValue does, not the Object of the
+        /// binder's [NotNull] on a params array.
+        /// </summary>
+        public void Dir_GlobNilPattern1() {
+            TestOutput(@"
+[-> { Dir.glob(nil) }, -> { Dir.glob(nil, 0) }, -> { Dir[nil] }, -> { Dir[""*"", nil] }, -> { Dir.glob([nil]) }].each do |f|
+  f.call
+rescue TypeError => e
+  puts e.message
+end
+", @"
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+");
+        }
+
+        /// <summary>
         /// Under the C locale the filesystem encoding is US-ASCII. A non-ASCII file name still opens,
         /// and comes back from Dir as its UTF-8 bytes in a BINARY string, from File.readlink in a
         /// US-ASCII one, as in MRI (it was Errno::EINVAL, and Dir.children left the name out).

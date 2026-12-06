@@ -1219,6 +1219,7 @@ namespace IronRuby.Tests {
                 Dir_NotADirectory1,
                 Dir_NotADirectorySymlinks1,
                 Dir_AsciiFilesystemNames1,
+                Dir_GlobNilPattern1,
                 File_StatPredicatesToIo1,
                 File_StatPredicatesToIo2,
                 IO_SysOpenArguments1,
