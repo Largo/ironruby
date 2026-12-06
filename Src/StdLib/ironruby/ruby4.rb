@@ -5448,7 +5448,7 @@ end
 class Enumerator
   class Yielder
     def initialize(&block)
-      ::Kernel.raise(::LocalJumpError, "no block given") unless block
+      ::Kernel.raise(::LocalJumpError.__no_block__) unless block
       @block = block
     end
 
@@ -10648,7 +10648,7 @@ class IO
       end
       string = "\0".b * length
       # The string is made before the block is yielded to, so a bad size is reported first.
-      ::Kernel.raise(::LocalJumpError, "no block given") unless block_given?
+      ::Kernel.raise(::LocalJumpError.__no_block__) unless block_given?
       buffer = allocate
       buffer.__take_over__(string, 0, length, EXTERNAL, string)
       begin
@@ -12521,7 +12521,7 @@ class Thread
     ::Kernel.raise ::ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..2)" if args.size > 2
     start, length = args
     start ||= 1
-    ::Kernel.raise ::LocalJumpError, "no block given" unless block_given?
+    ::Kernel.raise ::LocalJumpError.__no_block__ unless block_given?
     # Start 1 is two frames up: this method's own and the block's that called it (see
     # Thread#backtrace on why not through Kernel.send).
     locations = length.nil? ? caller_locations(start + 1) : caller_locations(start + 1, length)
@@ -14277,7 +14277,7 @@ class Enumerator
         ::Kernel.raise(::FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self))
       end
       # rb_block_proc's error
-      ::Kernel.raise(::LocalJumpError, "no block given") unless block
+      ::Kernel.raise(::LocalJumpError.__no_block__) unless block
       @__block__ = block
     end
 

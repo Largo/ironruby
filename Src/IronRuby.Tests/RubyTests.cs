@@ -893,6 +893,7 @@ namespace IronRuby.Tests {
                 Exception_EnsureJumpCurrentException1,
                 Exception_CauseRaisedInClause1,
                 Exception_RescueRefinedCaseEquality1,
+                LocalJumpError_Reason1,
 
                 ClassVariables1,
                 ClassVariables_DefinedOvertaken1,
