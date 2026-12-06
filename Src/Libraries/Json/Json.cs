@@ -38,15 +38,19 @@ namespace IronRuby.StandardLibrary.Json {
 
         [RubyClass("ParserError", Extends = typeof(JsonParserError), Inherits = typeof(JsonError))]
         public static class JsonParserErrorOps {
-            // json/common.rb: attr_reader :line, :column - nil on an error the parser did not raise
+            // json/common.rb: attr_reader :line, :column - nil on an error the parser did not raise. The
+            // parser sets them as @line and @column, as the gem's parse_error_new does, so a copy of the
+            // error (dup, clone) has them too; they were CLR properties, which a copy lost.
             [RubyMethod("line")]
-            public static object GetLine(JsonParserError/*!*/ self) {
-                return self.Line.HasValue ? ScriptingRuntimeHelpers.Int32ToObject(self.Line.Value) : null;
+            public static object GetLine(RubyContext/*!*/ context, JsonParserError/*!*/ self) {
+                object value;
+                return context.TryGetInstanceVariable(self, "@line", out value) ? value : null;
             }
 
             [RubyMethod("column")]
-            public static object GetColumn(JsonParserError/*!*/ self) {
-                return self.Column.HasValue ? ScriptingRuntimeHelpers.Int32ToObject(self.Column.Value) : null;
+            public static object GetColumn(RubyContext/*!*/ context, JsonParserError/*!*/ self) {
+                object value;
+                return context.TryGetInstanceVariable(self, "@column", out value) ? value : null;
             }
         }
 
@@ -569,15 +573,6 @@ namespace IronRuby.StandardLibrary.Json {
     public class JsonParserError : JsonError {
         public JsonParserError(string message) : base(message) { }
         public JsonParserError() : this("parser error") { }
-
-        /// <summary>Where in the document the parser stopped: JSON::ParserError#line and #column.</summary>
-        internal JsonParserError(string message, int line, int column) : base(message) {
-            Line = line;
-            Column = column;
-        }
-
-        internal int? Line { get; private set; }
-        internal int? Column { get; private set; }
     }
 
     public class JsonNestingError : JsonParserError {
@@ -748,10 +743,13 @@ namespace IronRuby.StandardLibrary.Json {
             if (at >= 0) {
                 message = format.Substring(0, at) + Fragment() + format.Substring(at + 2);
             }
-            return new JsonParserError(
-                message + " at line " + line.ToString(CultureInfo.InvariantCulture) + " column " + column.ToString(CultureInfo.InvariantCulture),
-                line, column
+            var error = new JsonParserError(
+                message + " at line " + line.ToString(CultureInfo.InvariantCulture) + " column " + column.ToString(CultureInfo.InvariantCulture)
             );
+            // parse_error_new: where in the document the parser stopped, JSON::ParserError#line and #column
+            _context.SetInstanceVariable(error, "@line", ScriptingRuntimeHelpers.Int32ToObject(line));
+            _context.SetInstanceVariable(error, "@column", ScriptingRuntimeHelpers.Int32ToObject(column));
+            return error;
         }
 
         // raise_parse_error_at

@@ -2175,6 +2175,42 @@ TypeError
         }
 
         /// <summary>
+        /// JSON::ParserError#line and #column are the @line and @column the parser sets, as the json
+        /// gem's parse_error_new sets them, so a dup or clone of the error has them too. They were CLR
+        /// properties, which a copy of the exception lost.
+        /// </summary>
+        public void Json_ParserErrorCopy1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+begin
+  JSON.parse(""[1,\n  x]"")
+rescue JSON::ParserError => e
+end
+p [e.line, e.column]
+p [e.dup.line, e.dup.column], [e.clone.line, e.clone.column]
+p e.instance_variables
+e2 = JSON::ParserError.new('x')
+p e2.instance_variables, e2.dup.line
+begin
+  JSON.parse('[[[1]]]', :max_nesting => 2)
+rescue JSON::NestingError => n
+  p n.message, n.line, n.column
+end
+", @"
+[1, 3]
+[1, 3]
+[1, 3]
+[:@line, :@column]
+[]
+nil
+""nesting of 3 is too deep""
+nil
+nil
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a
