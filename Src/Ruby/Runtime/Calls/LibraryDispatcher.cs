@@ -285,7 +285,8 @@ namespace IronRuby.Runtime.Calls {
         /// <summary>
         /// A plan for calling <paramref name="overload"/> of a library method (SelfIsParameter, no implicit protocol conversions), or null.
         /// </summary>
-        internal static LibraryCallPlan TryCreate(RubyContext/*!*/ context, OverloadInfo/*!*/ overloadInfo) {
+        /// <param name="calleeLabel">The frame the conversions of the arguments raise their errors in (RubyConversionAction.CalleeLabel), as the rule's do.</param>
+        internal static LibraryCallPlan TryCreate(RubyContext/*!*/ context, OverloadInfo/*!*/ overloadInfo, string calleeLabel) {
             var overload = overloadInfo as LibraryOverload;
             if (overload == null || overload.Delegate.Target != null) {
                 return null;
@@ -294,6 +295,11 @@ namespace IronRuby.Runtime.Calls {
             var method = overload.ReflectionInfo as MethodInfo;
             if (method == null || !method.IsStatic || method.ContainsGenericParameters) {
                 return null;
+            }
+
+            if (calleeLabel != null && method.IsDefined(typeof(RubyStackTraceHiddenAttribute), false)) {
+                // a method that leaves no frame (Kernel#send) raises in its caller's
+                calleeLabel = null;
             }
 
             var infos = overload.Parameters;
@@ -370,7 +376,7 @@ namespace IronRuby.Runtime.Calls {
 
                     // the default protocol applies to the items of a params array (RubyOverloadResolver.HasExplicitProtocolConversion)
                     LibraryArgumentConversion itemConversion = null;
-                    if (info.IsDefined(typeof(DefaultProtocolAttribute), false) && (itemConversion = LibraryArgumentConversion.TryGet(context, itemType)) == null) {
+                    if (info.IsDefined(typeof(DefaultProtocolAttribute), false) && (itemConversion = LibraryArgumentConversion.TryGet(context, itemType, calleeLabel)) == null) {
                         return null;
                     }
 
@@ -385,7 +391,7 @@ namespace IronRuby.Runtime.Calls {
                 }
 
                 LibraryArgumentConversion conversion = null;
-                if (info.IsDefined(typeof(DefaultProtocolAttribute), false) && (conversion = LibraryArgumentConversion.TryGet(context, type)) == null) {
+                if (info.IsDefined(typeof(DefaultProtocolAttribute), false) && (conversion = LibraryArgumentConversion.TryGet(context, type, calleeLabel)) == null) {
                     return null;
                 }
 
@@ -737,8 +743,8 @@ namespace IronRuby.Runtime.Calls {
         private static readonly ConditionalWeakTable<RubyConversionAction, LibraryArgumentConversion>/*!*/ _conversions =
             new ConditionalWeakTable<RubyConversionAction, LibraryArgumentConversion>();
 
-        internal static LibraryArgumentConversion TryGet(RubyContext/*!*/ context, Type/*!*/ type) {
-            var action = RubyConversionAction.TryGetDefaultConversionAction(context, type);
+        internal static LibraryArgumentConversion TryGet(RubyContext/*!*/ context, Type/*!*/ type, string calleeLabel) {
+            var action = RubyConversionAction.TryGetDefaultConversionAction(context, type, calleeLabel);
             if (action == null) {
                 return null;
             }
@@ -1473,7 +1479,7 @@ namespace IronRuby.Runtime.Calls {
             LibraryCallPlan plan;
             bool[] restricted = null;
             if (method.MethodBases.Length == 1) {
-                plan = method.GetCallPlan(0);
+                plan = method.GetCallPlan(0, binder.MethodName);
                 if (plan != null && !plan.AcceptsShape(argumentCount, block)) {
                     plan = null;
                 }
@@ -1503,7 +1509,7 @@ namespace IronRuby.Runtime.Calls {
                         index = method.GetResolvedOverload(binder, target, argTypes, signature.HasBlock, block != null, args);
                     }
                 }
-                plan = (index >= 0) ? method.GetCallPlan(index) : null;
+                plan = (index >= 0) ? method.GetCallPlan(index, binder.MethodName) : null;
                 if (plan != null && !plan.AcceptsShape(argumentCount, block)) {
                     plan = null;
                 }

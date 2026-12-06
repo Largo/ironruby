@@ -1509,7 +1509,10 @@ namespace IronRuby.Runtime.Calls {
 
             // protocol conversions:
             if (info != null && HasDefaultProtocol(info)) {
-                var action = RubyConversionAction.TryGetDefaultConversionAction(Context, toType);
+                // the binder raises its error in the frame of the method called, as MRI's C method does - unless the method
+                // leaves no frame (Kernel#send, which MRI calls in the caller's)
+                var action = RubyConversionAction.TryGetDefaultConversionAction(Context, toType,
+                    info.Member.IsDefined(typeof(RubyStackTraceHiddenAttribute), false) ? null : _metaBuilder.GetCalleeFrameLabel());
                 if (action != null) {
                     // TODO: inline implicit conversions:
                     return AstUtils.LightDynamic(action, toType, expr);

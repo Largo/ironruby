@@ -1620,8 +1620,16 @@ class Array
   end
   private :__sum_tail__
 
+  # The set operations below call Array#-, #& and #| by these names: MRI's own call the C functions, so an argument that
+  # is no Array raises in the frame of the method called (`Array#difference'), which a helper's name leaves to stand alone,
+  # and a subclass's #- is not called. Public, as `protected' costs the calls a tenth of #difference's time; the names
+  # are unlisted like every prelude helper's.
+  alias __ir_array_minus__ -
+  alias __ir_array_and__ &
+  alias __ir_array_or__ |
+
   def intersect?(other)
-    !(self & other).empty?
+    !__ir_array_and__(other).empty?
   end unless method_defined?(:intersect?)
 
   def deconstruct
@@ -1744,16 +1752,16 @@ class Array
   end unless method_defined?(:rfind)
 
   def difference(*others)
-    others.inject([].concat(self)) { |result, other| result - other }
+    others.inject([].concat(self)) { |result, other| result.__ir_array_minus__(other) }
   end unless method_defined?(:difference)
 
   # #union uniques the receiver even with no arguments; #intersection does not.
   def union(*others)
-    others.inject([].concat(self).uniq) { |result, other| result | other }
+    others.inject([].concat(self).uniq) { |result, other| result.__ir_array_or__(other) }
   end unless method_defined?(:union)
 
   def intersection(*others)
-    others.inject([].concat(self)) { |result, other| result & other }
+    others.inject([].concat(self)) { |result, other| result.__ir_array_and__(other) }
   end unless method_defined?(:intersection)
 
   def repeated_permutation(count, &block)

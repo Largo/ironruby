@@ -200,6 +200,35 @@ namespace IronRuby.Runtime.Calls {
         /// caller and the callee. Here the arity is checked by the call site, so the frame is put
         /// on the error.
         /// </summary>
+        /// <summary>
+        /// The frame label of a library method (or a CLR one) that raises an error before its body runs, or null for another
+        /// kind of method.
+        /// </summary>
+        internal static string GetLibraryFrameLabel(RubyMemberInfo/*!*/ method, string/*!*/ name) {
+            if (method is RubyMethodGroupBase || method is RubyLibraryMethodInfo) {
+                // the method's own name, as MRI's C method frame has it, not an alias's: 'String#length' for `alias len length'
+                string original = method.OriginalName ?? name;
+                if (RubyModule.IsHelperName(original) || RubyModule.IsHelperName(name)) {
+                    // an alias the Ruby half of the library calls (File#__ir_initialize__, from the prelude's File#initialize):
+                    // that method's own frame stands for it, as MRI's C function is
+                    return null;
+                }
+                return IronRuby.Compiler.Ast.MethodDefinition.QualifyFrameLabel(original, method.DeclaringModule);
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// The method the rule calls and the name it is called by, while its call is built: the conversions of its arguments
+        /// raise their errors in its frame (RubyOverloadResolver.Convert).
+        /// </summary>
+        internal RubyMemberInfo Callee { get; set; }
+        internal string CalleeName { get; set; }
+
+        internal string GetCalleeFrameLabel() {
+            return Callee != null ? GetLibraryFrameLabel(Callee, CalleeName) : null;
+        }
+
         internal void AddCalleeFrame(RubyMemberInfo/*!*/ method, string/*!*/ name) {
             if (!_error || !_arityError) {
                 return;
@@ -215,16 +244,7 @@ namespace IronRuby.Runtime.Calls {
                     file = rubyMethod.Document.FileName;
                     line = rubyMethod.SourceSpan.Start.Line;
                 }
-            } else if (method is RubyMethodGroupBase || method is RubyLibraryMethodInfo) {
-                // the method's own name, as MRI's C method frame has it, not an alias's: 'String#length' for `alias len length'
-                string original = method.OriginalName ?? name;
-                if (RubyModule.IsHelperName(original) || RubyModule.IsHelperName(name)) {
-                    // an alias the Ruby half of the library calls (File#__ir_initialize__, from the prelude's File#initialize):
-                    // that method's own frame stands for it, as MRI's C function is
-                    return;
-                }
-                label = IronRuby.Compiler.Ast.MethodDefinition.QualifyFrameLabel(original, method.DeclaringModule);
-            } else {
+            } else if ((label = GetLibraryFrameLabel(method, name)) == null) {
                 return;
             }
             _result = Methods.SetCalleeFrame.OpCall(

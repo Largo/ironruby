@@ -1405,6 +1405,65 @@ File.join(odd): TypeError: File.join < block in <main>
         }
 
         /// <summary>
+        /// An argument a library method's binder cannot convert raises in that method's frame, as MRI's C method raises it: the
+        /// backtrace starts with `Array#first', whether the call is the rule's, a send's (LibraryCallPlan), a Method#call's or a
+        /// super's, cold or optimized; the prelude's set operations raise in their own frame.
+        /// </summary>
+        public void Backtrace_ConversionErrorFrames1() {
+            TestOutput(@"
+require 'ruby4'
+class Odd; end
+ODD = Odd.new
+def labels
+  yield
+  nil
+rescue Exception => e
+  ""#{e.class}: "" + e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" && l !~ /\Ablock in Object#probe/ }.join("" < "")
+end
+# each cold, then after 300 calls
+def probe(name, &body)
+  seen = [labels(&body)]
+  300.times { labels(&body) }
+  v = labels(&body)
+  seen << v unless seen.include?(v)
+  puts ""#{name}: #{seen.join('  |  ')}""
+end
+probe(""Array#first(odd)"") { [3, 1, 2].first(ODD) }
+probe(""send Array#first(odd)"") { [3, 1, 2].public_send(:first, ODD) }
+probe(""Array#&(odd)"") { [3, 1, 2] & ODD }
+probe(""Array#*(odd)"") { [3, 1, 2].public_send(:*, ODD) }
+probe(""Array#drop(odd)"") { [3, 1, 2].method(:drop).call(ODD) }
+probe(""Array#difference(odd)"") { [3, 1, 2].difference([1], ODD) }
+probe(""Array#intersect?(odd)"") { [3, 1, 2].intersect?(ODD) }
+probe(""String#center(odd)"") { ""abc"".center(ODD) }
+probe(""String#[](odd)"") { ""abc"".public_send(:[], ODD) }
+probe(""String#*(odd)"") { ""abc"" * ODD }
+probe(""Integer#+(odd)"") { 7 + ODD }
+probe(""Array#pack(odd)"") { [1].pack(ODD) }
+probe(""File.join(odd)"") { File.join(ODD) }
+probe(""Kernel#respond_to?(odd)"") { Object.new.respond_to?(ODD) }
+class A2 < Array; def first(n) = super; end
+probe(""super Array#first(odd)"") { A2.new.first(ODD) }
+", @"
+Array#first(odd): TypeError: Array#first < block in <main>
+send Array#first(odd): TypeError: Array#first < Kernel#public_send < block in <main>
+Array#&(odd): TypeError: Array#& < block in <main>
+Array#*(odd): TypeError: Array#* < Kernel#public_send < block in <main>
+Array#drop(odd): TypeError: Array#drop < Method#call < block in <main>
+Array#difference(odd): TypeError: Array#difference < block in <main>
+Array#intersect?(odd): TypeError: Array#intersect? < block in <main>
+String#center(odd): TypeError: String#center < block in <main>
+String#[](odd): TypeError: String#[] < Kernel#public_send < block in <main>
+String#*(odd): TypeError: String#* < block in <main>
+Integer#+(odd): TypeError: Integer#+ < block in <main>
+Array#pack(odd): TypeError: Array#pack < block in <main>
+File.join(odd): TypeError: File.join < block in <main>
+Kernel#respond_to?(odd): TypeError: Kernel#respond_to? < block in <main>
+super Array#first(odd): TypeError: Array#first < A2#first < block in <main>
+");
+        }
+
+        /// <summary>
         /// The library frames of the backtrace tests above, in optimized code: a whole run of this suite in one process tiers the
         /// library methods up (.NET's tiered compilation), and their optimized code made the call each ends in a tail call, which
         /// took the frame with it - Kernel#public_send's, Kernel#Integer's, Enumerator#next's, and Kernel#send's, without which a
