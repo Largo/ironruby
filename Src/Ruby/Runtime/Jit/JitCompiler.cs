@@ -3205,8 +3205,18 @@ namespace IronRuby.Runtime.Jit {
             var args = node.Arguments;
             if (args == null || args.Expressions.Length != 1) { return false; }
             var range = args.Expressions[0] as RangeExpression;
-            return range != null && range.GetType() == typeof(RangeExpression) && range.Begin != null && range.End != null &&
-                !IsNilLiteral(range.Begin) && !IsNilLiteral(range.End);
+            if (range == null || range.GetType() != typeof(RangeExpression)) { return false; }
+            bool begins = !IsOpenEnd(range.Begin), ends = !IsOpenEnd(range.End);
+            // `s[a..]', `s[...b]' (OpenRangeSlices): one end left open
+            return begins && ends || OpenRangeSlices && (begins || ends);
+        }
+
+        // IR_JIT_OPEN_RANGE_SLICE=0 keeps `s[a..]' and `s[..b]' out, as before
+        internal static readonly bool OpenRangeSlices = Environment.GetEnvironmentVariable("IR_JIT_OPEN_RANGE_SLICE") != "0";
+
+        // An end of a range literal that is left open: none (`a..') or a nil literal (`a..nil')
+        internal static bool IsOpenEnd(RExpr node) {
+            return node == null || IsNilLiteral(node);
         }
 
         private static bool IsNilLiteral(RExpr/*!*/ node) {
@@ -3228,9 +3238,24 @@ namespace IronRuby.Runtime.Jit {
             JT rt;
             var recv = Emit(node.Target, out rt);
             if (rt != JT.Obj) { throw Bail("[] of a range on a " + rt); }
+            // An open end is what String#[] and Array#[] make of it (rb_range_component_beg_len): `a..' and `a...' are `a..-1',
+            // `..b' is `0..b' - the same Strings and Arrays, nil for a start past the end, as for those ends written out.
             JT bt, et;
-            var begin = NumericIVar(range.Begin, Emit(range.Begin, out bt), ref bt);
-            var end = NumericIVar(range.End, Emit(range.End, out et), ref et);
+            bool exclusive = range.IsExclusive;
+            MSA.Expression begin, end;
+            if (IsOpenEnd(range.Begin)) {
+                bt = JT.Int;
+                begin = Ast.Constant(0);
+            } else {
+                begin = NumericIVar(range.Begin, Emit(range.Begin, out bt), ref bt);
+            }
+            if (IsOpenEnd(range.End)) {
+                et = JT.Int;
+                end = Ast.Constant(-1);
+                exclusive = false;
+            } else {
+                end = NumericIVar(range.End, Emit(range.End, out et), ref et);
+            }
             if (!IsInteger(bt) || !IsInteger(et)) { throw Bail("[] of a range of " + bt + " and " + et); }
             var stringClass = KindClass(JitRuntime.KindString);
             bool strings = IsPlainLibraryMethod(stringClass, "[]") && IsPublic(stringClass, "[]");
@@ -3239,7 +3264,7 @@ namespace IronRuby.Runtime.Jit {
             _canDeopt = true;
             type = JT.Obj;
             return Ast.Call(JitRuntime.M("RangeSlice"), recv, Ast.Convert(begin, typeof(long)), Ast.Convert(end, typeof(long)),
-                Ast.Constant(range.IsExclusive), Ast.Constant(strings), Ast.Constant(arrays));
+                Ast.Constant(exclusive), Ast.Constant(strings), Ast.Constant(arrays));
         }
 
         // IR_JIT_DEFINED_IVAR=0 turns EmitDefinedInstanceVariable off
@@ -5399,7 +5424,8 @@ namespace IronRuby.Runtime.Jit {
             if (JitCompiler.IsRangeSlice(node)) {
                 // `s[a..b]' (JitCompiler.EmitRangeSlice): the ends are Integers or the body bails
                 var sliceRange = (RangeExpression)args.Expressions[0];
-                return Walk(node.Target) && WalkOperand(sliceRange.Begin) && WalkOperand(sliceRange.End);
+                return Walk(node.Target) && (JitCompiler.IsOpenEnd(sliceRange.Begin) || WalkOperand(sliceRange.Begin)) &&
+                    (JitCompiler.IsOpenEnd(sliceRange.End) || WalkOperand(sliceRange.End));
             }
 
             if (node.Target != null && ((node.MethodName == "[]" && argc == 1) || JitCompiler.IsHashQuery(node.MethodName, argc))) {

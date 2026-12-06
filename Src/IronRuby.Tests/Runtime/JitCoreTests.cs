@@ -521,6 +521,30 @@ p [m.two([1, 2, 3]), m.two([1]), m.two(P.new)]
         }
 
         /// <summary>
+        /// `s[a..]', `s[...b]' in a typed body (JitCompiler.IsOpenEnd): String#[] and Array#[] of a range with one end open,
+        /// a start past the end giving "" or nil as CRuby's rb_range_component_beg_len does, and a Float end left to the
+        /// generic call. The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_OpenRangeSlice1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class O
+  def from(s, a) = s[a..]
+  def below(s, b) = s[...b]
+end
+o = O.new
+200.times { |i| o.from(""abcdef"", i % 7); o.below(""abcdef"", i % 7) }
+p [o.from(""abcd"", 1), o.from(""abcd"", 4), o.from(""abcd"", 5), o.from(""abcd"", -5), o.below(""abcd"", 2), o.below(""abcd"", -1)]
+p [o.from([1, 2, 3], 1), o.below([1, 2, 3], 9), o.from(""abcd"", 1.0)]
+", @"
+[""bcd"", """", nil, nil, ""ab"", ""abc""]
+[[2, 3], [1, 2, 3], ""bcd""]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected at least 2)", specializedHere));
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>

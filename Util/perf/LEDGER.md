@@ -2200,6 +2200,22 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/jitopenslice (2026-12-06, census counted and timed, not gated) - `s[a..]` and `s[...b]` in the method JIT's
+  typed body** (RangeExpression: the slice with one end open; switch `IR_JIT_OPEN_RANGE_SLICE`). Built on
+  perf/jitmasgnrest 5a804373.
+  - **What.** IsRangeSlice took `s[a..b]` only with both ends; `JitCompiler.IsOpenEnd` takes a missing end or a nil
+    literal, and EmitRangeSlice gives the RangeSlice helper 0 for an open start and an inclusive -1 for an open end, which
+    is what CRuby's rb_range_component_beg_len makes of them (`s[a..] == s[a..-1]`, `s[..b] == s[0..b]`, out of range and
+    negative starts included). A receiver that is not a String or Array, or a Float end, still goes through the call.
+  - **Census** (switch off -> on, Src/StdLib): 4 methods up (never -> maybe: prism's `trim_heredoc_whitespace`,
+    syntax_suggest's `after_lines`, net-imap's `processed_string`/`remaining_string`), none down.
+  - **Clock** (`Util/bench/slice-shapes.rb`, ab.rb -r 9, off -> on): open_from 99.0 -> 77.6 (0.78), open_below 105.2 ->
+    79.8 (0.76), specialized with no retirement.
+  - **Checks.** `Util/jit-slice-matrix.rb` gets 13 rows (`s[a..]`, `s[a...]`, `s[..b]`, `s[...b]`, `s[a..nil]`, an ivar
+    start, past the end, negative, a Float end, an Array subclass, String#[] redefined after hot and restored). CRuby's
+    output with the JIT on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and the switch off; with jit, jit-calls,
+    jit-objops, jit-return and hot-shapes too, all 30 runs the same. ruby/spec core/string and core/array `slice` and
+    `element_reference`: no failures. IronRuby.Tests `JitCore_OpenRangeSlice1`. Not gated: net11.0, R2R.
 - **perf/jitmasgnrest (2026-12-06, census counted, not gated) - `a, = v` and `a, b, * = v` in the method JIT's typed
   body** (ParallelAssignmentExpression: 13 methods refused by it alone; switch `IR_JIT_DESTRUCTURE_REST`). Built on
   perf/jitretvals f07e4307.
