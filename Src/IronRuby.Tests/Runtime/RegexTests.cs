@@ -1224,6 +1224,31 @@ nil
 2.5
 ");
         }
+
+        /// <summary>
+        /// Onigmo reads (?:X) as X, so a quantifier after a group whose body is a single quantified atom is applied to that
+        /// atom's quantifier, and set_quantifier warns about the pair as it does for a** (not for a capture, an option group, an
+        /// alternation or a possessive quantifier). Regexp.new reports the warnings (rb_reg_initialize), and none if $VERBOSE is nil.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_NestedRepeatThroughGroup1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+%w[(?:a?)? (?:a+)? (?:(?:a*))+ (?:[ab]*)* (?:a*){0,1} (a?)? (?i:a?)? (?:a?b)? (?:a?|b)? (?:a?+)?].each do |s|
+  Regexp.new(s)
+end
+eval('/^(?:a{0,1})*$/')
+$VERBOSE = nil
+Regexp.new(""(?:a*)+"")
+", @"
+regular expression has redundant nested repeat operator '?': /(?:a?)?/
+nested repeat operator '+' and '?' was replaced with '*' in regular expression: /(?:a+)?/
+regular expression has redundant nested repeat operator '*': /(?:(?:a*))+/
+regular expression has redundant nested repeat operator '*': /(?:[ab]*)*/
+regular expression has redundant nested repeat operator '*': /(?:a*){0,1}/
+nested repeat operator '?' and '*' was replaced with '*' in regular expression: /^(?:a{0,1})*$/
+", 0, 6);
+        }
     }
 }
 

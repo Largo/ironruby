@@ -785,6 +785,24 @@ namespace IronRuby.Builtins {
             }
         }
 
+        // The warnings Onigmo gives for the pattern, from its translation (null if none).
+        private List<RegexpWarning> _warnings;
+
+        /// <summary>
+        /// Regexp.new and Regexp#initialize: Onigmo's warnings about the pattern, as MRI's rb_reg_initialize gives them
+        /// (rb_warn, or rb_warning for the ones only $VERBOSE shows), each followed by ": /source/". A literal's come from
+        /// the parser instead, when the file is compiled.
+        /// </summary>
+        public void ReportWarnings(RubyContext/*!*/ context) {
+            var warnings = _warnings;
+            if (warnings == null) {
+                return;
+            }
+            foreach (var warning in warnings) {
+                context.ReportWarning(warning.Message + ": /" + _pattern.ToString() + "/", warning.IsVerbose);
+            }
+        }
+
         private Regex/*!*/ TransformPattern(bool countUse) {
             // The cached CLR regex is good for as long as the timeout it was made with:
             TimeSpan timeout = EffectiveTimeout;
@@ -807,13 +825,16 @@ namespace IronRuby.Builtins {
             if (shared != null) {
                 result = shared.Regex;
                 _hasGAnchor = shared.HasGAnchor;
+                _warnings = shared.Warnings;
             } else {
+                List<RegexpWarning> warnings;
                 try {
-                    result = new Regex(RegexpTransformer.Transform(pattern, _options, out _hasGAnchor), ToClrOptions(_options), timeout);
+                    result = new Regex(RegexpTransformer.Transform(pattern, _options, out _hasGAnchor, out warnings), ToClrOptions(_options), timeout);
                 } catch (Exception e) {
                     throw TranslationError(e.Message);
                 }
-                SharedRegex.Add(pattern, _options, timeout, result, _hasGAnchor);
+                _warnings = warnings;
+                SharedRegex.Add(pattern, _options, timeout, result, _hasGAnchor, warnings);
             }
 
             _cachedTimeout = timeout;
@@ -854,17 +875,19 @@ namespace IronRuby.Builtins {
             private SharedRegex _next;
             internal Regex Regex;
             internal readonly bool HasGAnchor;
+            internal readonly List<RegexpWarning> Warnings;
 
             // Not the static Regex cache (its key is a struct type - see Glob's matcher cache - and
             // it holds the CLR pattern, not ours).
             private static readonly Dictionary<string, SharedRegex>/*!*/ _entries = new Dictionary<string, SharedRegex>();
             private const int CacheSize = 256;
 
-            private SharedRegex(RubyRegexOptions options, TimeSpan timeout, Regex/*!*/ regex, bool hasGAnchor) {
+            private SharedRegex(RubyRegexOptions options, TimeSpan timeout, Regex/*!*/ regex, bool hasGAnchor, List<RegexpWarning> warnings) {
                 _options = options;
                 _timeout = timeout;
                 Regex = regex;
                 HasGAnchor = hasGAnchor;
+                Warnings = warnings;
             }
 
             internal static SharedRegex Find(string/*!*/ pattern, RubyRegexOptions options, TimeSpan timeout) {
@@ -881,8 +904,9 @@ namespace IronRuby.Builtins {
                 return null;
             }
 
-            internal static void Add(string/*!*/ pattern, RubyRegexOptions options, TimeSpan timeout, Regex/*!*/ regex, bool hasGAnchor) {
-                var entry = new SharedRegex(options, timeout, regex, hasGAnchor);
+            internal static void Add(string/*!*/ pattern, RubyRegexOptions options, TimeSpan timeout, Regex/*!*/ regex, bool hasGAnchor,
+                List<RegexpWarning> warnings) {
+                var entry = new SharedRegex(options, timeout, regex, hasGAnchor, warnings);
                 lock (_entries) {
                     if (_entries.Count >= CacheSize) {
                         _entries.Clear();

@@ -775,14 +775,14 @@ namespace IronRuby.Prism {
                     return StatementsAsExpression(embedded.Statements, span);
 
                 case Pm.RegularExpressionNode regex: {
-                    WarnRegexp(regex.Unescaped, span);
+                    WarnRegexp(regex.Unescaped, RegexOptions(regex), span);
                     var encoding = RegexLiteralEncoding(regex);
                     return new RegularExpression(
                         new List<Expression> { new StringLiteral(LiteralValue(regex.Unescaped, encoding), encoding, span) },
                         RegexOptions(regex), false, span);
                 }
                 case Pm.MatchLastLineNode matchLast: {
-                    WarnRegexp(matchLast.Unescaped, span);
+                    WarnRegexp(matchLast.Unescaped, RegexOptions(matchLast), span);
                     var encoding = RegexLiteralEncoding(matchLast);
                     return new RegularExpression(
                         new List<Expression> { new StringLiteral(LiteralValue(matchLast.Unescaped, encoding), encoding, span) },
@@ -1265,7 +1265,7 @@ namespace IronRuby.Prism {
         /// MRI compiles a regexp literal along with the code around it, so Onigmo's warnings about
         /// the pattern come when the file is compiled, whether or not the literal is ever reached.
         /// </summary>
-        private void WarnRegexp(byte[]/*!*/ pattern, SourceSpan span) {
+        private void WarnRegexp(byte[]/*!*/ pattern, RubyRegexOptions options, SourceSpan span) {
             if (_errorSink == null || _sourceUnit == null) {
                 return;
             }
@@ -1273,18 +1273,20 @@ namespace IronRuby.Prism {
             if (!MayHaveNestedQuantifier(text)) {
                 return;
             }
-            var warnings = RegexpTransformer.GetWarnings(text);
+            var warnings = RegexpTransformer.GetWarnings(text, options);
             if (warnings != null) {
                 foreach (var warning in warnings) {
-                    Report(warning + ": /" + text + "/", span, Errors.RuntimeWarning, Severity.Warning);
+                    Report(warning.Message + ": /" + text + "/", span,
+                        warning.IsVerbose ? Errors.RuntimeVerboseWarning : Errors.RuntimeWarning, Severity.Warning);
                 }
             }
         }
 
         /// <summary>
-        /// The only warnings RegexpTransformer reports are about a quantifier applied directly to
-        /// another (`a**`, `a{2}*`, `a*{0,1}`), which needs two quantifier characters in a row. Whitespace
-        /// or a comment may sit between them in extended mode, so a pattern with either is always checked.
+        /// The only warnings RegexpTransformer reports are about a quantifier applied to another, directly
+        /// (`a**`, `a{2}*`, `a*{0,1}`) or through a (?:...) group (`(?:a?)?`), which needs two quantifier
+        /// characters in a row, or a ')' and a quantifier. Whitespace or a comment may sit between them in
+        /// extended mode, so a pattern with either is always checked.
         /// </summary>
         private static bool MayHaveNestedQuantifier(string/*!*/ pattern) {
             for (int i = 0; i < pattern.Length; i++) {
@@ -1292,7 +1294,7 @@ namespace IronRuby.Prism {
                 if (c == '#' || Char.IsWhiteSpace(c)) {
                     return true;
                 }
-                if ((c == '?' || c == '*' || c == '+' || c == '}') && i + 1 < pattern.Length) {
+                if ((c == '?' || c == '*' || c == '+' || c == '}' || c == ')') && i + 1 < pattern.Length) {
                     char d = pattern[i + 1];
                     if (d == '?' || d == '*' || d == '+' || d == '{') {
                         return true;
