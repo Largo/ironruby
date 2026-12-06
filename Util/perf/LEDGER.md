@@ -2200,6 +2200,18 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/dm17, fourth step (2026-12-06) - a Proc made by Method#to_proc calls the method through sites per argument
+  count** (`BlockDispatcherMethod`, `IR_METHOD_PROC_SITES=0`) - not gated. Measured first (`blockmeth-shapes.rb`):
+  `mprocall` 87-102 ns against `Method#call`'s 39 and CRuby's 55: every call went through a rest-parameter block that made
+  an argument array and a RubyArray and called Method#call with a splat. Calls with up to three arguments now go to a site
+  of that many.
+  - Time (R2R, alternating builds): no argument 69 -> 50 ns, one 112 -> 76, two 96 -> 68, three 83 -> 66 (CRuby 53-59);
+    `[1, 2, 3].map(&m.to_proc)` 182 -> 114 (CRuby 192).
+  - Left: one argument still 76 against `Method#call`'s 39 - the Proc call (BlockParam, lambda arity check) in front of
+    the Method#call site.
+  - Checks: new `Util/method-proc-matrix.rb` (CRuby's output on baseline, change, switch off); new test
+    Method_ToProcSites1; 289 related IronRuby.Tests pass.
+
 - **perf/dm17, third step (2026-12-05) - `public_send` with one, two and three arguments calls a site of as many**
   (`KernelOps.PublicSendMessage`) - not gated. Measured first (`blockmeth-shapes.rb`): `o.public_send(:m, i)` 88 ns against
   `send`'s 32 and CRuby's 56. `send` has overloads per argument count; `public_send` had only the array one, which made an
