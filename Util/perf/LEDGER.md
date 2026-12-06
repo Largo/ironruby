@@ -6046,6 +6046,27 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   frame of File.open (File.open is File's own here); sort_by's Array#each frame, Integer#step (C# fast paths, as
   before); full_message of a message not valid in its encoding is UTF-8 here; a lone non-UTF-8 byte in a report is
   \xFF, MRI writes the byte; SyntaxError#detailed_message is highlighted by default in CRuby (syntax_suggest).
+  After round 17 (on 00010507): Backtrace_OperatorFrames1, _TailCalledLibraryFrames1 and _LibraryFrames1 failed in a
+  whole one-process run of IronRuby.Tests: no earlier test's state, but .NET's tier-1 code made the last call of
+  Kernel#public_send, Kernel#Integer, Enumerator#next and Kernel#send's hidden frame a tail call (DOTNET_TieredCompilation=0
+  fails them alone, DOTNET_FastTailCalls=0 passes them). Kept with GC.KeepAlive after the call (f24ae6bb);
+  Backtrace_OptimizedLibraryFrames1 runs them in a child process with tiering off.
+  Round 18 (2026-12-06, on d66cf5cf): Util/backtrace-frames-matrix.rb (about ninety probes, each cold, after 3000 calls and
+  after a pause for the tier-1 compile; run it as built and with --mode notiered=DOTNET_TieredCompilation=0). It found
+  three ways optimized code loses a library frame, all fixed in cbdc21df: a tail call in the library method (upto, downto,
+  times, instance_eval/exec, String#%, delete_if, reject!, select, reject, bind_call); a small method inlined into its
+  site's compiled rule (Array#push, Enumerable#select, Comparable#between?, Kernel#send's hidden frame, and String#<< or
+  Array#<< sent - those go through a delegate when the site is send's or public_send's); and a rule's tail call leaving
+  Hash#store under Kernel#public_send merged into it (RubyStackTraceDispatchAttribute). Tried and dropped: keeping every
+  rule's result past its call (MetaObjectBuilder) - with no tail call left, the JIT inlined small library methods into
+  the rule instead, and Integer#+ and Kernel#Integer lost their frames. Fixed besides, one commit each:
+  LocalJumpError.new's #reason nil; IO.read/.readlines/.foreach/.write/.binread take a path, not a descriptor
+  (File.write(1, "x") wrote to stdout); a library constructor's frame is #initialize, an arity error's frame names the
+  method, not its alias. Left: Method#call's frame (a rule dispatches straight to the target), Array.new's and
+  String.new's frame above #initialize and Class#new's with a block, sort_by's and inject's Array#each, Numeric#step,
+  the frame of an error the binder raises before a library method runs (an arity error of a constructor, a protocol
+  conversion), and other library methods that end in a tail call or are small enough to inline - the matrix is the
+  way to find them.
 - **perf/json (2026-11-27) - `case` over String literals looks its subject up once while String#===
   is the library's (gap 7)** - gated 2026-11-28 (round 6's gate entry). Commit 0a78877 on `claude/perf-strsearch`, based on
   claude/happy-gauss-95wm2j 15285eb with 0518f08 merged in. Measured first: a perf profile of AWFY
