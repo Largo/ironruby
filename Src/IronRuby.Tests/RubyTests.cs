@@ -1613,6 +1613,7 @@ namespace IronRuby.Tests {
                 Module_Ruby2KeywordsArity1,
                 Etc_NotAModule1,
                 Enumerable_SumSavedBlock1,
+                IO_ReadHugeLength1,
                 Hash_TransformValuesMutatedKey1,
                 Hash_FetchKeptKeyError1,
                 Enumerable_TallyBasicObject1,

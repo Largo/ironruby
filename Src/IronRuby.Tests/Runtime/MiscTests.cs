@@ -11802,5 +11802,36 @@ nil
 nil
 ");
         }
+
+        /// <summary>
+        /// IO#read with a length past an Int32: a RangeError past a C long (NUM2LONG), "string size too big" when the length and
+        /// the buffer's terminator pass LONG_MAX (rb_str_modify_expand), and otherwise NoMemoryError. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReadHugeLength1() {
+            TestOutput(@"
+r, w = IO.pipe
+w.write ""foo\nbar""
+w.close
+r.gets
+max = 2**63 - 1
+[[max - 1, Encoding::UTF_16LE], [max - 3, Encoding::UTF_32LE], [2**64, nil], [-2**40, nil], [-2**70, nil], [2**62, Encoding::UTF_32LE], [max, nil]].each do |n, enc|
+  begin
+    enc ? r.read(n, String.new(encoding: enc)) : r.read(n)
+  rescue StandardError, NoMemoryError => e
+    p e
+  end
+end
+p r.read(3)
+", @"
+#<ArgumentError: string size too big>
+#<ArgumentError: string size too big>
+#<RangeError: bignum too big to convert into 'long'>
+#<ArgumentError: negative length -1099511627776 given>
+#<RangeError: bignum too big to convert into 'long'>
+#<NoMemoryError: failed to allocate memory>
+#<NoMemoryError: too large allocation size>
+""bar""
+");
+        }
     }
 }
