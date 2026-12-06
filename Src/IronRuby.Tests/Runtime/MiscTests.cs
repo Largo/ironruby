@@ -2458,7 +2458,10 @@ No such file or directory @ rb_sysopen - x
         /// <summary>
         /// Process::CLOCK_* are MRI's Integers (Linux's numbers); clock_gettime takes those and
         /// MRI's emulated-clock Symbols and is Errno::EINVAL for any other clock. The CPU-time
-        /// clocks are processor time, not the monotonic clock.
+        /// clocks are processor time, not the monotonic clock: a thread that sleeps uses little of it,
+        /// and the process has at least the thread's. (Not "the process's below the monotonic clock",
+        /// which a whole run of this suite in one process passes on a machine booted a few minutes
+        /// before: four cores give the process more CPU time than the machine has been up.)
         /// </summary>
         public void Process_ClockGetTime1() {
             TestOutput(@"
@@ -2466,7 +2469,10 @@ p Process::CLOCK_REALTIME, Process::CLOCK_MONOTONIC, Process::CLOCK_PROCESS_CPUT
 def t; yield; rescue => e; ""#{e.class}: #{e.message}""; end
 p t { Process.clock_gettime(:bogus) }, t { Process.clock_gettime(99) }, t { Process.clock_gettime(nil) }, t { Process.clock_gettime(0, :bogus) }
 p (Process.clock_gettime(Process::CLOCK_REALTIME) - Time.now.to_f).abs < 5, Process.clock_gettime(:GETTIMEOFDAY_BASED_CLOCK_REALTIME).class
-p Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) <= Process.clock_gettime(Process::CLOCK_MONOTONIC), Process.clock_gettime(1, :nanosecond).class
+t0, m0 = Process.clock_gettime(Process::CLOCK_THREAD_CPUTIME_ID), Process.clock_gettime(Process::CLOCK_MONOTONIC)
+sleep 0.3
+p Process.clock_gettime(Process::CLOCK_THREAD_CPUTIME_ID) - t0 < (Process.clock_gettime(Process::CLOCK_MONOTONIC) - m0) / 2
+p Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) >= Process.clock_gettime(Process::CLOCK_THREAD_CPUTIME_ID), Process.clock_gettime(1, :nanosecond).class
 ", @"
 0
 1
@@ -2478,6 +2484,7 @@ p Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) <= Process.clock_gett
 ""ArgumentError: unexpected unit: bogus""
 true
 Float
+true
 true
 Integer
 ");
