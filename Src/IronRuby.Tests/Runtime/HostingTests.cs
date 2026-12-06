@@ -1049,5 +1049,42 @@ end
             }
             Assert(message == "ruby: --dump=parsetree is not supported (RuntimeError)");
         }
+
+        /// <summary>
+        /// -S is a switch of the cluster, as in MRI's proc_options (-Sw is -S -w): the script, the first argument that is no
+        /// switch, is looked for in RUBYPATH and PATH, a leading ~ in them being $HOME. CRuby's TestRequire#test_require_path_home_1
+        /// and _2 run it with a $HOME too long for a path, which is passed over with a warning.
+        /// </summary>
+        public void HostingSearchSwitch1() {
+            var options = ParseRubyOptions("-Sw", "-e", "1").Options;
+            Assert((int)options["Verbosity"] == 2 && (string)options["MainFile"] == "-e");
+
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ir-search-" + Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(dir);
+            string name = "script.rb";
+            System.IO.File.WriteAllText(System.IO.Path.Combine(dir, name), "");
+            string rubyPath = Environment.GetEnvironmentVariable("RUBYPATH"), home = Environment.GetEnvironmentVariable("HOME");
+            try {
+                Environment.SetEnvironmentVariable("RUBYPATH", dir);
+                options = ParseRubyOptions("-S", "-w", name, "arg").Options;
+                Assert(((string)options["MainFile"]).EndsWith(System.IO.Path.Combine(System.IO.Path.GetFileName(dir), name)) && (int)options["Verbosity"] == 2);
+                Assert(((string[])options["Arguments"]).Length == 1);
+
+                // ~ is $HOME
+                Environment.SetEnvironmentVariable("HOME", dir);
+                Environment.SetEnvironmentVariable("RUBYPATH", "~");
+                options = ParseRubyOptions("-S", name).Options;
+                Assert(((string)options["MainFile"]).EndsWith(System.IO.Path.Combine(System.IO.Path.GetFileName(dir), name)));
+
+                // a directory that does not fit a path is passed over: the name is left as it is
+                Environment.SetEnvironmentVariable("HOME", String.Concat(System.Linq.Enumerable.Repeat("/foo", 1024)));
+                options = ParseRubyOptions("-S", name).Options;
+                Assert(((string)options["MainFile"]).EndsWith(name) && !((string)options["MainFile"]).Contains(System.IO.Path.GetFileName(dir)));
+            } finally {
+                Environment.SetEnvironmentVariable("RUBYPATH", rubyPath);
+                Environment.SetEnvironmentVariable("HOME", home);
+                System.IO.Directory.Delete(dir, true);
+            }
+        }
     }
 }

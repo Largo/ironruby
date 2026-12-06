@@ -431,7 +431,6 @@ namespace IronRuby.Hosting {
         protected override void ParseArgument(string arg) {
             ContractUtils.RequiresNotNull(arg, "arg");
 
-            string mainFileFromPath = null;
 
             // a carriage return ending a switch, as a shebang line written with DOS line ends has: MRI's
             // proc_options takes "-\r" for nothing
@@ -552,12 +551,14 @@ namespace IronRuby.Hosting {
                 return;
             }
 
+            // -S is a switch of the cluster (-Sw is -S -w), as in MRI's proc_options: the script, the first argument that is
+            // no switch, is then looked for in RUBYPATH and PATH. With no script the program is the standard input, as without.
             if (arg.StartsWith("-S", StringComparison.Ordinal)) {
-                mainFileFromPath = arg == "-S" ? PopNextArgOrNull() : arg.Substring(2);
-                if (mainFileFromPath == null) {
-                    // nothing after it: the program comes from standard input, as without -S (MRI)
-                    return;
+                _searchScript = true;
+                if (arg.Length > 2) {
+                    ParseArgument("-" + arg.Substring(2));
                 }
+                return;
             }
 
             if (arg.StartsWith("-I", StringComparison.Ordinal)) {
@@ -959,15 +960,15 @@ namespace IronRuby.Hosting {
                     
                default:
                     // MRI's proc_options: a switch it does not know is an error, not the name of the script. "-" is the
-                    // standard input; -h, -?, -D and the -X: options are the host's. -S comes here with the script it named.
-                    if (mainFileFromPath == null && arg.Length > 1 && arg[0] == '-' && !IsHostSwitch(arg)) {
+                    // standard input; -h, -?, -D and the -X: options are the host's.
+                    if (arg.Length > 1 && arg[0] == '-' && !IsHostSwitch(arg)) {
                         throw InvalidSwitch(arg);
                     }
                     base.ParseArgument(arg);
 
                     if (ConsoleOptions.FileName != null) {
-                        if (mainFileFromPath != null) {
-                            ConsoleOptions.FileName = FindMainFileFromPath(mainFileFromPath);
+                        if (_searchScript && ConsoleOptions.Command == null && ConsoleOptions.FileName != "-") {
+                            ConsoleOptions.FileName = FindMainFileFromPath(ConsoleOptions.FileName);
                         }
 
                         if (ConsoleOptions.Command == null) {
@@ -1003,7 +1004,20 @@ namespace IronRuby.Hosting {
         /// -S looks for the script in RUBYPATH and then in PATH; a name found in neither is taken
         /// as it is.
         /// </summary>
+        // -S: the script is looked for in RUBYPATH and then PATH
+        private bool _searchScript;
+
+        /// <summary>
+        /// MRI's -S search (dln_find_file_r): RUBYPATH's directories and then PATH's, a leading ~ in one being $HOME; a name
+        /// with a directory in it is not looked for. A directory that with the name does not fit a path buffer (PATH_MAX,
+        /// bytes) is passed over, with a warning under -w that names what had been copied of it (openpath). The name itself
+        /// when it is found nowhere, which the script's loading then reports missing.
+        /// </summary>
         private string FindMainFileFromPath(string mainFileFromPath) {
+            if (mainFileFromPath.StartsWith("/", StringComparison.Ordinal) || mainFileFromPath.StartsWith("./", StringComparison.Ordinal) ||
+                mainFileFromPath.StartsWith("../", StringComparison.Ordinal)) {
+                return mainFileFromPath;
+            }
             foreach (string variable in new[] { "RUBYPATH", "PATH" }) {
                 string path = Platform.GetEnvironmentVariable(variable);
                 if (String.IsNullOrEmpty(path)) {
@@ -1013,13 +1027,63 @@ namespace IronRuby.Hosting {
                     if (p.Length == 0) {
                         continue;
                     }
-                    string fullPath = RubyUtils.CombinePaths(p, mainFileFromPath);
+                    string directory = ExpandSearchDirectory(p, mainFileFromPath);
+                    if (directory == null) {
+                        continue;
+                    }
+                    string fullPath = RubyUtils.CombinePaths(directory, mainFileFromPath);
                     if (Platform.FileExists(fullPath)) {
                         return fullPath;
                     }
                 }
             }
             return mainFileFromPath;
+        }
+
+        // dln_find_1's buffer: MAXPATHLEN less the two bytes it keeps back
+        private const int SearchPathSpace = 4096 - 2;
+
+        /// <summary>
+        /// A directory of the -S search with its ~ expanded, or null when it and the name do not fit dln_find_1's buffer.
+        /// </summary>
+        private string ExpandSearchDirectory(string directory, string fileName) {
+            var encoding = System.Text.Encoding.UTF8;
+            int space = SearchPathSpace;
+            string copied = "";
+            string rest = directory;
+            if (rest.StartsWith("~", StringComparison.Ordinal) && (rest.Length == 1 || rest[1] == '/')) {
+                string home = Environment.GetEnvironmentVariable("HOME") ?? "";
+                int homeLength = encoding.GetByteCount(home);
+                if (space < homeLength) {
+                    return PathnameTooLong(copied, fileName);
+                }
+                space -= homeLength;
+                copied = home;
+                rest = rest.Substring(1);
+            }
+            if (rest.Length > 0) {
+                int restLength = encoding.GetByteCount(rest);
+                if (space < restLength) {
+                    return PathnameTooLong(copied, fileName);
+                }
+                space -= restLength;
+                copied += rest;
+            }
+            string withSeparator = copied.EndsWith("/", StringComparison.Ordinal) ? copied : copied + "/";
+            if (space < encoding.GetByteCount(fileName)) {
+                return PathnameTooLong(withSeparator, fileName);
+            }
+            return copied;
+        }
+
+        private string PathnameTooLong(string copied, string fileName) {
+            object verbosity;
+            if (LanguageSetup.Options.TryGetValue("Verbosity", out verbosity) && verbosity is int level && level >= 2) {
+                Console.Error.Write("ruby: warning: openpath: pathname too long (ignored)\n\tDirectory \"{0}\"{1}\n\tFile \"{2}\"{3}\n\n",
+                    copied.Length > 100 ? copied.Substring(0, 100) : copied, copied.Length > 100 ? "..." : "",
+                    fileName.Length > 100 ? fileName.Substring(0, 100) : fileName, fileName.Length > 100 ? "..." : "");
+            }
+            return null;
         }
 
         protected override void AfterParse() {
