@@ -1627,6 +1627,7 @@ namespace IronRuby.Tests {
                 HostingChdirOption1,
                 HostingInvalidSwitch1,
                 HostingSeparatorCluster1,
+                HostingParserOption1,
                 String_CompareInverse1,
                 String_EachLineParagraphChomp1,
                 String_UptoCopies1,

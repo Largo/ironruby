@@ -986,5 +986,31 @@ end
             }
             Assert(message == "ruby: invalid option -4  (-h will show valid options) (RuntimeError)");
         }
+
+        /// <summary>
+        /// --parser=prism and --parser=parse.y are accepted (IronRuby parses with prism either way), --parser takes the next
+        /// word, and any other parser is "unknown parser", as in MRI 3.3 on. CRuby's TestRubyOptions#test_parser_flag.
+        /// </summary>
+        public void HostingParserOption1() {
+            ParseRubyOptions("--parser=prism", "-e", "1");
+            ParseRubyOptions("--parser=parse.y", "-e", "1");
+            ParseRubyOptions("--parser", "prism", "-e", "1");
+            foreach (var pair in new[] {
+                new[] { "--parser=notreal", "ruby: unknown parser notreal (RuntimeError)" },
+                new[] { "--parser", "ruby: missing argument for --parser (RuntimeError)" },
+            }) {
+                string message = null;
+                try {
+                    if (pair[0] == "--parser") {
+                        ParseRubyOptions(pair[0]);
+                    } else {
+                        ParseRubyOptions(pair[0], "-e", "1");
+                    }
+                } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                    message = e.Message;
+                }
+                Assert(message == pair[1]);
+            }
+        }
     }
 }

@@ -481,6 +481,15 @@ namespace IronRuby.Hosting {
                 return;
             }
 
+            // --parser=prism / --parser=parse.y (MRI 3.3 on): IronRuby parses with prism, whichever is named
+            if (arg == "--parser" || arg.StartsWith("--parser=", StringComparison.Ordinal)) {
+                string parser = (arg == "--parser") ? PopArgumentOf(arg) : arg.Substring("--parser=".Length);
+                if (parser != "prism" && parser != "parse.y") {
+                    throw new InvalidOptionException(String.Format("ruby: unknown parser {0} (RuntimeError)", parser));
+                }
+                return;
+            }
+
             // --dump (MRI's parser and compiler dumps) is not supported; that it needs an argument is said
             // as MRI says it
             if (arg == "--dump") {
