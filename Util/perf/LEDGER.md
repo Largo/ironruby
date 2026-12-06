@@ -2875,6 +2875,12 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     before. Test `Dispatch_SharedMembers1`. Checks: gate-matrices on neq-share, respond-to, public-send,
     shared-rule-light, sdef, extend, iter-singleton, megamorphic, dmeth, hot-shapes, value-object and clr-class in
     the six modes and the switch: 84 same.
+  - Left, measured: each accessor proc OpenStruct makes (`Ractor.shareable_proc { @table[name] }`, two per member) is
+    frozen and marked shareable through two weak tables keyed by the object - RubyContext.FreezeObject, as a Proc is not
+    an IRubyObject, goes to the instance data table, and Shareability.MarkShareable to its own - twelve dependent GC
+    handles per OpenStruct of three members (CheckProc ~1,500 and FreezeObject ~1,400 instructions a proc). A Proc that
+    keeps both flags itself would take that away, but every frozen? and shareability test would have to read them
+    there; not this round. ModuleOps.DefineMethod (37.5 K of OpenStruct.new) is the other part left.
 
 - **Round twenty-two: the light compiler's allocations (2026-12-06, on claude/perf-singleton c3e8d862)** - not gated.
   Measured on `gem list`, irb to its first prompt (whole runs, callgrind, main thread, no tiering) and a larger load,
