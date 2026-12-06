@@ -2148,6 +2148,33 @@ Encoding::InvalidByteSequenceError
         }
 
         /// <summary>
+        /// JSON.parse converts a source that is neither UTF-8 nor BINARY with String#encode and makes
+        /// what that answers a String with to_str, as the json gem's StringValue does. It cast the answer to
+        /// a String in C#, so an encode answering an object with to_str was an InvalidCastException.
+        /// </summary>
+        public void Json_ParseEncodeResult1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+# what String#encode answers is made a String with to_str
+s = '[1]'.encode('UTF-16LE')
+def s.encode(*) = Class.new { def to_str = '[2]' }.new
+p JSON.parse(s)
+s = '[1]'.encode('UTF-16LE')
+def s.encode(*) = 5
+begin
+  JSON.parse(s)
+rescue TypeError => e
+  p e.class, e.message
+end
+", @"
+[2]
+TypeError
+""no implicit conversion of Integer into String""
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

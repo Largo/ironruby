@@ -487,11 +487,12 @@ namespace IronRuby.StandardLibrary.Json {
 
         [RubyMethod("parse", RubyMethodAttributes.PublicSingleton)]
         [RubyMethod("load", RubyMethodAttributes.PublicSingleton)]
-        public static object Parse(DecimalHookStorage/*!*/ decimalHook, BinaryOpStorage/*!*/ encodeStorage, object self,
+        public static object Parse(DecimalHookStorage/*!*/ decimalHook, BinaryOpStorage/*!*/ encodeStorage,
+            ConversionStorage<MutableString>/*!*/ toStr, object self,
             [DefaultProtocol, NotNull]MutableString/*!*/ source, [DefaultParameterValue(null)]Hash options) {
 
             var context = decimalHook.Context;
-            var parser = new JsonParser(SourceBytes(encodeStorage, source), context);
+            var parser = new JsonParser(SourceBytes(encodeStorage, toStr, source), context);
             parser.SymbolizeNames = TruthyOption(context, options, "symbolize_names");
             parser.AllowControlCharacters = TruthyOption(context, options, "allow_control_characters");
             parser.AllowNan = TruthyOption(context, options, "allow_nan");
@@ -519,13 +520,16 @@ namespace IronRuby.StandardLibrary.Json {
         /// over for a response body, and its bytes used to be taken for Latin-1, so "Zürich" came out
         /// of a parsed API response as "ZÃ¼rich". A String in any other encoding is converted with
         /// String#encode, which raises for bytes its encoding does not have: "\xFF" tagged US-ASCII
-        /// is an Encoding::InvalidByteSequenceError, where it used to be parsed.
+        /// is an Encoding::InvalidByteSequenceError, where it used to be parsed. What #encode answers is
+        /// made a String with to_str, as the gem's StringValue does: an encode that answers something
+        /// else is a TypeError, not an InvalidCastException.
         /// </summary>
-        private static byte[]/*!*/ SourceBytes(BinaryOpStorage/*!*/ encodeStorage, MutableString/*!*/ source) {
+        private static byte[]/*!*/ SourceBytes(BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr,
+            MutableString/*!*/ source) {
             var encoding = source.Encoding;
             if (encoding != RubyEncoding.UTF8 && encoding != RubyEncoding.Binary) {
                 var site = encodeStorage.GetCallSite("encode");
-                source = (MutableString)site.Target(site, source, RubyEncoding.UTF8);
+                source = Protocols.CastToString(toStr, site.Target(site, source, RubyEncoding.UTF8));
             }
             return source.ToByteArray();
         }
