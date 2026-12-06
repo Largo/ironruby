@@ -2727,6 +2727,47 @@ namespace IronRuby.Builtins {
             return site.Target(site, scope, self, block != null ? block.Proc : null, RubyOps.MakeArrayN(args));
         }
 
+        // obj.public_send(:name, a), (:name, a, b), (:name, a, b, c): a site of as many arguments, as send's have, with no
+        // argument array to make and splat again (the array overload took 88 ns a call against send's 32)
+        [RubyMethod("public_send")]
+        [ReceivesKeywords]
+        public static object PublicSendMessage(ConversionStorage<string>/*!*/ stringCast,
+            SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object>>/*!*/ sendStorage,
+            RubyScope/*!*/ scope, BlockParam block, object self, object name, object arg1) {
+
+            string methodName = ToVariableName(stringCast, name);
+            var site = GetSendSite(sendStorage, scope, methodName, new RubyCallSignature(1,
+                RubyCallFlags.HasScope | RubyCallFlags.HasBlock | RubyCallFlags.IsInteropCall)
+            );
+            return site.Target(site, scope, self, block != null ? block.Proc : null, arg1);
+        }
+
+        [RubyMethod("public_send")]
+        [ReceivesKeywords]
+        public static object PublicSendMessage(ConversionStorage<string>/*!*/ stringCast,
+            SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object, object>>/*!*/ sendStorage,
+            RubyScope/*!*/ scope, BlockParam block, object self, object name, object arg1, object arg2) {
+
+            string methodName = ToVariableName(stringCast, name);
+            var site = GetSendSite(sendStorage, scope, methodName, new RubyCallSignature(2,
+                RubyCallFlags.HasScope | RubyCallFlags.HasBlock | RubyCallFlags.IsInteropCall)
+            );
+            return site.Target(site, scope, self, block != null ? block.Proc : null, arg1, arg2);
+        }
+
+        [RubyMethod("public_send")]
+        [ReceivesKeywords]
+        public static object PublicSendMessage(ConversionStorage<string>/*!*/ stringCast,
+            SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object, object, object>>/*!*/ sendStorage,
+            RubyScope/*!*/ scope, BlockParam block, object self, object name, object arg1, object arg2, object arg3) {
+
+            string methodName = ToVariableName(stringCast, name);
+            var site = GetSendSite(sendStorage, scope, methodName, new RubyCallSignature(3,
+                RubyCallFlags.HasScope | RubyCallFlags.HasBlock | RubyCallFlags.IsInteropCall)
+            );
+            return site.Target(site, scope, self, block != null ? block.Proc : null, arg1, arg2, arg3);
+        }
+
         // ARGS: 0
         [RubyMethod("send")]
         [RubyStackTraceHidden]

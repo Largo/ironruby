@@ -2425,6 +2425,74 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   `gem list`) would need MaxLibraryArity raised. LibraryDispatcher.Generated.cs has no generator in the tree,
   so that is a generator first.
 
+- **perf/dm17, fifth step (2026-12-06) - a Proc made by Symbol#to_proc calls the method through sites per argument
+  count** (`BlockDispatcherSymbol`, sharing `BlockDispatcherWrapper` with the fourth step's; `IR_SYMBOL_PROC_SITES=0`) -
+  not gated. Measured first: `a.map(&:succ)` 221 ns against `a.map { |x| x.succ }`'s 140; every call made a RubyArray,
+  shifted the receiver off it and called through a splat.
+  - Time (R2R, alternating builds): `[1, 2, 3, 4].map(&:succ)` 221 -> 123 ns, `select(&:odd?)` 220 -> 126 (CRuby 215,
+    238: IronRuby now ahead); a yield to `&:m` 94 -> 69 (one argument), 120 -> 74 (two); `pr.call(o)` 86 -> 58.
+  - A probe's first shape read 91 ns on both builds and 65 on the change when run second: the first timed shape of
+    a probe file is not to be believed (tiering of the driver loop).
+  - Checks: new `Util/symbol-proc-matrix.rb` (CRuby's output on baseline, change, switch off), method-proc matrix still
+    CRuby's; new test Symbol_ToProcSites1; 319 related IronRuby.Tests pass.
+
+- **perf/dm17, fourth step (2026-12-06) - a Proc made by Method#to_proc calls the method through sites per argument
+  count** (`BlockDispatcherMethod`, `IR_METHOD_PROC_SITES=0`) - not gated. Measured first (`blockmeth-shapes.rb`):
+  `mprocall` 87-102 ns against `Method#call`'s 39 and CRuby's 55: every call went through a rest-parameter block that made
+  an argument array and a RubyArray and called Method#call with a splat. Calls with up to three arguments now go to a site
+  of that many.
+  - Time (R2R, alternating builds): no argument 69 -> 50 ns, one 112 -> 76, two 96 -> 68, three 83 -> 66 (CRuby 53-59);
+    `[1, 2, 3].map(&m.to_proc)` 182 -> 114 (CRuby 192).
+  - Left: one argument still 76 against `Method#call`'s 39 - the Proc call (BlockParam, lambda arity check) in front of
+    the Method#call site.
+  - Checks: new `Util/method-proc-matrix.rb` (CRuby's output on baseline, change, switch off); new test
+    Method_ToProcSites1; 289 related IronRuby.Tests pass.
+
+- **perf/dm17, third step (2026-12-05) - `public_send` with one, two and three arguments calls a site of as many**
+  (`KernelOps.PublicSendMessage`) - not gated. Measured first (`blockmeth-shapes.rb`): `o.public_send(:m, i)` 88 ns against
+  `send`'s 32 and CRuby's 56. `send` has overloads per argument count; `public_send` had only the array one, which made an
+  array and called a splatted site.
+  - Time (R2R, alternating builds, a probe of each arity): one argument 91 -> 68 ns, two 90 -> 72, three 94 -> 48, a
+    keyword call 135 -> 94 (CRuby 57, 59, 61, 132). One argument stays slower than three with or without the JIT
+    (81 against 59 under `-X:NoJIT`); not understood, not chased.
+  - Found, not fixed: CRuby's backtrace through `public_send` has a `Kernel#public_send` frame, IronRuby's has none
+    (the baseline too); `send` hides its frame in both.
+  - Checks: new `Util/public-send-matrix.rb` (CRuby's output on baseline, change, `-X:NoJIT`); new test
+    Kernel_PublicSendArities1; 80 related IronRuby.Tests pass.
+
+- **perf/dm17, second step (2026-12-05) - the method JIT takes a define_method body with keywords** (gap 23;
+  `BlockDefinition.IsJitMethodShape`, `JitBlockMethod`, `IR_JIT_DMETH_KEYWORDS=0`) - not gated. The first step gave such
+  a block a def's keyword lowering, whose prologue `JitKeywords` already recognized; the shape test still refused any
+  keywords. Now taken: the rule passes the keyword hash in ?kw?'s slot with its mark, takes only calls with every
+  mandatory argument (a keyword block is no longer counted by the rule), and the generic body drops an omitted ?kw?
+  before it yields.
+  - Time (R2R, alternating builds): `{ |x, k: 2| }` with keywords 164 -> 83 ns, without 124 -> 56 (the def 52, CRuby
+    40); `blockmeth-shapes.rb` (`ab.rb -r 3`): `bmkw` 256.5 -> 102.9 (0.40), `bmkwdef` 0.33, `bmkwreq` 0.48; `dmkw`,
+    `bmopt` overlap.
+  - Census: not applicable (it counts defs, not define_method blocks); `IR_JIT_VERBOSE` shows the bodies specialized.
+  - Checks: block-keywords (on, off, `-X:NoJIT`), dmeth-jit, dmeth, jit, jit-calls, kw-prologue, keyword-light matrices:
+    CRuby's output. New test Block_KeywordDispatcherJit1; related IronRuby.Tests pass.
+
+- **perf/dm17, first step (2026-12-05) - a block's keyword parameters bound by a dispatcher, not taken apart from a
+  splat** (gap 23's family; `BlockDispatcherKeywords`, `IR_BLOCK_KEYWORDS=0`) - not gated. Measured first
+  (`Util/bench/blockmeth-shapes.rb`, new, R2R against CRuby 4.0): define_method bodies with keywords were the worst of
+  the family, 5.0-6.8 times CRuby (`{ |x, k: 2| }` 216-257 ns against 38-40), where a def of the same signature is
+  1.7-2.8 times. Any brace block with keywords took the bridge's general lowering (`*?args?` taken apart on every call)
+  because a brace block auto-splats: `{ |x, k: 2| }` yielded to cost 147 ns against 73 for `{ |x| }`. Such a block with
+  up to three plain positionals is now lowered as a method's, onto a trailing `?kw?`, and a dispatcher of its own places
+  the keyword hash and auto-splats as MRI 3.2+ does.
+  - Time (R2R, alternating builds, `/tmp` probe as in the commit): define_method `{ |x, k: 2| }` without keywords
+    160 -> 120 ns, with them 177 -> 165; a yield to such a block 151 -> 105 / 186 -> 165. Instructions (callgrind,
+    `blockmeth-shapes.rb`): `bmkw` 4527 -> 4201 (0.93), `bmkwdef` 0.90, `bmkwreq` 0.93; `dmkw`, `yld`, `bmopt`,
+    `bmrest` 1.00. `ab.rb` timings of the same shapes overlapped under a load of 1-2 (spreads to 61%).
+  - Tried first in the same step and dropped: sharing the frozen empty keyword hash for blocks in LowerKeywords alone
+    changed nothing, since no brace block reached LowerKeywords (kept as part of this change).
+  - Left: with keywords passed, 165 ns against a def's 52 - the block call, its scope, and the keyword reads; the method
+    JIT does not take a define_method body with keywords (`IsJitMethodShape`), which `JitKeywords` could now recognize.
+  - Checks: new `Util/block-keywords-matrix.rb` (CRuby's output on, off, `-X:NoJIT -X:NoOSR`); kw-prologue,
+    keyword-light, keyword-rest-light, kwrest-call, kwsplat-forward, dmeth and block-given matrices CRuby's; new test
+    Block_KeywordDispatcher1, 251 related IronRuby.Tests pass.
+
 - **perf/jit-guards (2026-11-30) - type tests the .NET JIT turns into a method-table compare** (gap analysis rank 4,
   "cheaper guards and constants"). Measured first: the LBR call targets of Towers, Permute and DeltaBlue had
   `Object.GetType` at 12%, 14% and 5% of all calls and `CastHelpers.IsInstanceOfClass` at 5-8%. None came from a guard

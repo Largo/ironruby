@@ -9220,6 +9220,248 @@ p 40.times.map { |i| [opt(i % 2, k: i % 3), req(1, k: i % 2)] }.uniq.size
         }
 
         /// <summary>
+        /// A block with keyword parameters is bound by BlockDispatcherKeywords (onto a trailing hidden parameter), which
+        /// places a keyword hash and auto-splats as MRI 3.2+ does: a single Array to `|a, k: 1|' is a, to `|a, b, k: 1|'
+        /// it is split and none of it is keywords; a positional Hash is not keywords. define_method bodies and lambdas
+        /// count the positionals against the declared signature.
+        /// </summary>
+        public void Block_KeywordDispatcher1() {
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message}""
+p1 = proc { |a, k: 1| [a, k] }
+p2 = proc { |a, b, k: 1| [a, b, k] }
+p0 = proc { |k: 1| k }
+pk = proc { |a, **o| [a, o] }
+p p1.call([1, 2]), p1.call(1, 2), p1.call(1, {k: 2}), p1.call(k: 2), p1.call(1, k: 2), p1.call(1, 2, 3, k: 4), p1.call
+p p2.call([1, 2]), p2.call([1, 2, {k: 3}]), p2.call(k: 5), p2.call(1, k: 5), p2.call(*[1, 2], k: 6)
+p p0.call(1), p0.call({k: 2}), p0.call(k: 2), pk.call(1, x: 2), pk.call(1, {x: 2}), [[1, 2]].map(&p1), {a: 1}.map(&p2)
+p err { p1.call(1, j: 2) }, err { proc { |a, k:| [a, k] }.call(1) }, err { lambda { |a, k: 1| a }.call(1, 2) }
+class C
+  define_method(:kw) { |x, k: 2| x + k }
+  define_method(:kwr) { |x, k:| [x, k] }
+end
+c = C.new
+p c.kw(1), c.kw(1, k: 5), err { c.kw }, err { c.kw(1, 2) }, err { c.kwr(1) }, c.method(:kw).arity, c.method(:kwr).parameters
+p 40.times.map { |i| [p1.call(i % 2, k: i % 3), c.kw(i % 2), p2.call([i % 2, 1])] }.uniq.size
+", @"
+[[1, 2], 1]
+[1, 1]
+[1, 1]
+[nil, 2]
+[1, 2]
+[1, 4]
+[nil, 1]
+[1, 2, 1]
+[1, 2, 1]
+[nil, nil, 5]
+[1, nil, 5]
+[1, 2, 6]
+1
+1
+2
+[1, {x: 2}]
+[1, {}]
+[[[1, 2], 1]]
+[[:a, 1, 1]]
+""ArgumentError: unknown keyword: :j""
+""ArgumentError: missing keyword: :k""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+3
+6
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""ArgumentError: missing keyword: :k""
+-2
+[[:req, :x], [:keyreq, :k]]
+6
+");
+        }
+
+        /// <summary>
+        /// A Proc made by Symbol#to_proc calls the method on its first argument with up to two more through sites of as many
+        /// (BlockDispatcherSymbol), with more through the splat: arguments, keywords, a block, iterators and yields, the
+        /// receiver, arity, visibility and keyword errors.
+        /// </summary>
+        public void Symbol_ToProcSites1() {
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message[/\A[^\n]*/]}""
+class S
+  def initialize(v) = (@v = v)
+  attr_reader :v
+  def one(a) = [@v, a]
+  def two(a, b) = [@v, a, b]
+  def kw(a = 0, k: 1) = [@v, a, k]
+  def blk = block_given? ? yield(@v) : :noblk
+  private def priv = :priv
+end
+s = S.new(1)
+def y2(o, a) = yield(o, a)
+p :v.to_proc.call(s), :one.to_proc.call(s, 2), :two.to_proc.call(s, 2, 3), :kw.to_proc.call(s, 2, k: 3), err { :kw.to_proc.call(s, 2, 3, k: 4) }
+p [s, S.new(2)].map(&:v), [[1, 2]].map(&:first), y2(s, 5, &:one), y2(5, 3, &:+), :blk.to_proc.call(s) { |x| x + 10 }
+p err { :v.to_proc.call }, err { :v.to_proc.call(s, 1) }, err { :priv.to_proc.call(s) }, err { :kw.to_proc.call(s, j: 1) }
+c = 0
+300.times { |i| c += :one.to_proc.call(s, i)[1] + [i].map(&:succ)[0] }
+p c
+", @"
+1
+[1, 2]
+[1, 2, 3]
+[1, 2, 3]
+""ArgumentError: wrong number of arguments (given 2, expected 0..1)""
+[1, 2]
+[1]
+[1, 5]
+8
+11
+""ArgumentError: no receiver given""
+""ArgumentError: wrong number of arguments (given 1, expected 0)""
+""NoMethodError: private method 'priv' called for an instance of S""
+""ArgumentError: unknown keyword: :j""
+90000
+");
+        }
+
+        /// <summary>
+        /// A Proc made by Method#to_proc calls the method with up to three arguments through sites of as many
+        /// (BlockDispatcherMethod), with more through the splat: arguments, keywords, a block, iterators (no auto-splat), the
+        /// arity and keyword errors.
+        /// </summary>
+        public void Method_ToProcSites1() {
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message[/\A[^\n]*/]}""
+class M
+  def m0 = :m0
+  def m1(a) = [:m1, a]
+  def m2(a, b) = [:m2, a, b]
+  def m3(a, b, c) = [:m3, a, b, c]
+  def kw(a, k: 1) = [a, k]
+  def blk(a = 0) = block_given? ? yield(a) : :noblk
+  def rest(*a) = a
+end
+o = M.new
+p0, p1, p2, p3, pk, pb, pr = %i[m0 m1 m2 m3 kw blk rest].map { |n| o.method(n).to_proc }
+p p0.call, p1.call(1), p2.call(1, 2), p3.call(1, 2, 3), p1.(4), p2[5, 6], pr.call(1, 2, 3, 4)
+p pk.call(1, k: 2), pb.call(2) { |x| x * 3 }, pb.call, [[1, 2]].map(&p1), [1, 2].map(&p1)
+p err { p1.call }, err { p2.call(1) }, err { p3.call(1, 2, 3, 4) }, err { pk.call(1, j: 2) }, err { [[1, 2]].map(&p2) }
+s = 0
+300.times { |i| s += p1.call(i)[1] + p2.call(i, 1)[2] + p3.call(1, 2, i)[3] }
+p s
+", @"
+:m0
+[:m1, 1]
+[:m2, 1, 2]
+[:m3, 1, 2, 3]
+[:m1, 4]
+[:m2, 5, 6]
+[1, 2, 3, 4]
+[1, 2]
+6
+:noblk
+[[:m1, [1, 2]]]
+[[:m1, 1], [:m1, 2]]
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: wrong number of arguments (given 1, expected 2)""
+""ArgumentError: wrong number of arguments (given 4, expected 3)""
+""ArgumentError: unknown keyword: :j""
+""ArgumentError: wrong number of arguments (given 1, expected 2)""
+90000
+");
+        }
+
+        /// <summary>
+        /// Kernel#public_send with one, two and three arguments goes to a site of as many (KernelOps.PublicSendMessage), as
+        /// send does: arguments, keywords, a block, method_missing, the visibility and arity errors, a bad name.
+        /// </summary>
+        public void Kernel_PublicSendArities1() {
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message[/\A[^\n]*/]}""
+class P
+  def one(a) = [:one, a]
+  def two(a, b) = [:two, a, b]
+  def three(a, b, c) = [:three, a, b, c]
+  def kw(a, k: 1) = [a, k]
+  def blk(a, b = 0) = [a, b, block_given? ? yield(a) : :none]
+  def method_missing(name, *args, **kw) = name == :mm ? [:mm, args, kw] : super
+  def respond_to_missing?(name, priv = false) = name == :mm || super
+  protected def prot(a) = a
+  private def priv(a) = a
+end
+o = P.new
+p o.public_send(:one, 1), o.public_send(:two, 1, 2), o.public_send(""three"", 1, 2, 3), o.public_send(:kw, 1, k: 2)
+p o.public_send(:blk, 1) { |x| x * 10 }, o.public_send(:blk, 1, 2, &:succ), o.public_send(:mm, 1, k: 2)
+p err { o.public_send(:priv, 1) }, err { o.public_send(:prot, 1) }, err { o.public_send(:one, 1, 2) }
+p err { o.public_send(:kw, 1, { k: 2 }) }, err { o.public_send(1, 2) }, err { o.public_send(:nope, 1, 2, 3) }
+s = 0
+300.times { |i| s += o.public_send(:one, i)[1] + o.public_send(:two, i, 1)[2] + o.public_send(:kw, i, k: 2)[1] }
+p s
+", @"
+[:one, 1]
+[:two, 1, 2]
+[:three, 1, 2, 3]
+[1, 2]
+[1, 0, 10]
+[1, 2, 2]
+[:mm, [1], {k: 2}]
+""NoMethodError: private method 'priv' called for an instance of P""
+""NoMethodError: protected method 'prot' called for an instance of P""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""TypeError: 1 is not a symbol nor a string""
+""NoMethodError: undefined method 'nope' for an instance of P""
+45750
+");
+        }
+
+        /// <summary>
+        /// The method JIT takes a define_method body with keywords (lowered onto ?kw?, Parameters.BlockKeywords), as it takes a
+        /// def's (JitKeywords): calls with and without keywords run the typed body, and every call its entry refuses - too few
+        /// or too many positionals, keywords in a positional, a positional Hash, a missing or unknown keyword - runs the
+        /// generic body, which raises what MRI raises.
+        /// </summary>
+        public void Block_KeywordDispatcherJit1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message}""
+class C
+  def initialize = (@v = 10)
+  define_method(:kw) { |x, k: 2| x + k + @v }
+  define_method(:kwr) { |x, k:| x * k }
+  define_method(:kw0) { |k: 3, j: 4| k + j }
+  define_method(:kwo) { |x, **o| [x, o] }
+end
+c = C.new
+s = 0
+200.times { |i| s += c.kw(i) + c.kw(i, k: i) + c.kwr(i, k: 2) + c.kw0 + c.kw0(j: i) }
+p s, c.kwo(1, a: 2), c.kwo(3)
+p c.kw(1, k: 5), c.kw(2), c.kw0(k: 1, j: 1), c.kwr(3, k: 3)
+p err { c.kw }, err { c.kw(1, 2) }, err { c.kw(k: 1) }, err { c.kw(1, {k: 1}) }, err { c.kw(1, j: 1) }
+p err { c.kwr(1) }, err { c.kwr(1, k: 1, z: 2) }, err { c.kw0(1) }, err { c.kw0({k: 1}) }, err { c.kw(1, 2, k: 3) }
+p 40.times.map { |i| [c.kw(i % 2, k: i % 3), c.kw0(j: i % 2)] }.uniq.size
+", @"
+125800
+[1, {a: 2}]
+[3, {}]
+16
+14
+2
+9
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""ArgumentError: unknown keyword: :j""
+""ArgumentError: missing keyword: :k""
+""ArgumentError: unknown keyword: :z""
+""ArgumentError: wrong number of arguments (given 1, expected 0)""
+""ArgumentError: wrong number of arguments (given 1, expected 0)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+6
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 3, System.String.Format("methods specialized: {0} (expected 3)", specializedHere));
+        }
+
+        /// <summary>
         /// IR_EVAL_LOCAL_CACHE: eval'd code reads and writes the locals it knows by name through a site that remembers
         /// where the name resolved (LocalVariableSite) - one text on two bindings, locals an eval defined, local_variable_set
         /// after a read, a block of the text, a binding of a light frame, Binding#dup, a local another thread defined
