@@ -2354,6 +2354,26 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     `g.rb:-2`: left out of the test. Checks: gate-matrices on eval, eval-literals, eval-locals, eval-defined,
     binding-lvar, caller, raise, thread-backtrace, full-message and set-backtrace in the six modes and the switch: 56
     same, 14 baseline.
+  - **perf/escape - the names of eval'd code are escaped a run at a time, and the last path is kept.**
+    SourceUnitTree names each eval's code with RubyStackTraceBuilder.EncodeMethodName, which escaped the method name and
+    the file a character at a time, the file anew each time though most evals have the path of the one before
+    ("(eval at f:l)" from the same place, a template). The characters that need no escape are appended a run at a time,
+    and the last path and its escape are kept (a pair of strings for the process: the escape is a function of the path
+    alone); `IR_FAST_ESCAPE=0`. `eval "#{i} + 1"` 256,552 -> 246,478 instructions, class_eval of a def 261,666 ->
+    255,708; 5,000 of them, median of 5 alternating processes: 104.4 -> 94.7 us, 99.6 -> 98.0. Test
+    `Eval_EscapedNames1` (a bar, a percent sign, parentheses, a non-ASCII method name; two evals with one file). The
+    harness prints a non-ASCII path in `p` unescaped where `ir` and CRuby (C locale) print `\u00FC`, in both modes: an
+    ASCII path in the test. Checks: gate-matrices on eval, eval-literals, eval-locals, eval-defined, binding-lvar,
+    caller, raise, thread-backtrace, full-message, wide-lines and hot-shapes in the six modes and the switch: 63 same,
+    14 baseline.
+  - Measured for the next step: how many such evals start-up makes. `gem list` 91, all `eval` of a gemspec's text by
+    Gem::Specification.load (each text new); irb to its first prompt 211 - 62 gemspecs, 56 Forwardable delegators
+    (module_eval of a string), 92 FileUtils methods (module_eval, three places), 1 more. A gemspec (base64's, 23 lines,
+    a new version each time): 1,618 us an eval (CRuby 67), 2.45 M instructions - light compile 893 K (39%), the
+    transformation ~610 K, the bridge ~275 K, prism 159 K - and 211 KB allocated: parse and bridge 44 KB, transformation
+    35 KB, light compile 81 KB, the run and the rest ~50 KB; a one-line eval allocates 25 KB (9, 6 and 9 KB). The
+    allocator's slow path, entered ~24 times per gemspec eval to refill its buffer, is ~8% of the instructions. The
+    light compiler's own allocations are a DLR patch away (Build/dlr-patches): not this round.
 
 - **Round nineteen of the singleton line (2026-12-06, on claude/perf-singleton e1b358dc)** - not gated. What a singleton
   class costs, measured with gen0 large enough that no collection falls in the window (callgrind, 5,000 after 3,000

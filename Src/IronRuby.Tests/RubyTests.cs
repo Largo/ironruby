@@ -970,6 +970,7 @@ namespace IronRuby.Tests {
                 Singletons_ObjectSpace1,
                 Singletons_Dependents1,
                 Eval_DefaultLocation1,
+                Eval_EscapedNames1,
                 RuntimeClasses_LightSiteNew1,
 
                 Refinements1,

@@ -833,6 +833,32 @@ p [1, 2, 3].map { |i| eval(""#{i} + __LINE__"") }
         }
 
         /// <summary>
+        /// The names of compiled code carry the method's name and the file escaped (RubyStackTraceBuilder.EncodeMethodName, which
+        /// keeps the last path's escape): backtraces of methods and evals whose names and files hold characters that are escaped
+        /// there - a bar, a percent sign, parentheses, a non-ASCII letter - and two evals with the same file.
+        /// </summary>
+        public void Eval_EscapedNames1() {
+            TestOutput(@"
+# encoding: utf-8
+class K
+  define_method(""we|ird%(x)"") { raise ""a"" }
+  define_method(""ünï"") { caller(0, 1)[0].sub(/\A.*\//, '') }
+end
+p (begin; K.new.send(""we|ird%(x)""); rescue => e; e.backtrace[0].sub(/\A.*\//, ''); end)
+p K.new.send(""ünï"")
+p eval(""caller(0, 1)[0]"", nil, ""/tmp/a (b)|c%d/u.rb"", 7)
+p eval(""raise 'x' rescue $!.backtrace[0]"", nil, ""(weird) path|%.rb"", 3)
+p [1, 2].map { |i| eval(""__FILE__ + caller(0,1)[0]"", nil, ""same(path).rb"", i) }
+", @"
+""Eval_EscapedNames1.rb:4:in 'block in <class:K>'""
+""Eval_EscapedNames1.rb:5:in 'block in <class:K>'""
+""/tmp/a (b)|c%d/u.rb:7:in '<main>'""
+""(weird) path|%.rb:3:in '<main>'""
+[""same(path).rbsame(path).rb:1:in 'block in <main>'"", ""same(path).rbsame(path).rb:2:in 'block in <main>'""]
+");
+        }
+
+        /// <summary>
         /// One site over many objects whose methods define_singleton_method made of blocks: their dispatchers (LibraryDispatcher)
         /// go into the site's megamorphic table (LibraryDispatcher.IsKeyedByReceiverVersion); the objects called again, some of
         /// the methods redefined, and one with an optional parameter.

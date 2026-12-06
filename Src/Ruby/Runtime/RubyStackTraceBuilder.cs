@@ -1522,16 +1522,55 @@ namespace IronRuby.Runtime {
         internal const int MaxDebugModePathSize = 256; // PDB limit
 
         internal static string/*!*/ EncodeMethodName(string/*!*/ methodName, string sourcePath, SourceSpan location, bool debugMode) {
-            var result = new StringBuilder().Append(RubyMethodPrefix);
+            string path = debugMode && sourcePath != null && sourcePath.Length > MaxDebugModePathSize ? sourcePath.Substring(0, MaxDebugModePathSize) : sourcePath;
+            if (!_FastEscape) {
+                var slow = new StringBuilder().Append(RubyMethodPrefix);
+                AppendEscapedByChar(slow, methodName);
+                slow.Append(NamePartsSeparator).Append(location.IsValid ? location.Start.Line : 0).Append(NamePartsSeparator).
+                    Append(Interlocked.Increment(ref _Id)).Append(NamePartsSeparator);
+                AppendEscapedByChar(slow, path);
+                return slow.ToString();
+            }
+
+            // Every eval of a new text names its code so (SourceUnitTree.Transform), most often with the path of the eval before
+            // it - "(eval at file:line)" from the same place, a template's file - and the path was escaped a character at a time
+            // each time: about 4% of a short eval.
+            string escapedPath = EscapePath(path);
+            var result = new StringBuilder(RubyMethodPrefix.Length + methodName.Length + escapedPath.Length + 24).Append(RubyMethodPrefix);
             AppendEscaped(result, methodName);
             result.
                 Append(NamePartsSeparator).
                 Append(location.IsValid ? location.Start.Line : 0).
                 Append(NamePartsSeparator).
                 Append(Interlocked.Increment(ref _Id)).
-                Append(NamePartsSeparator);
-            AppendEscaped(result, debugMode && sourcePath != null && sourcePath.Length > MaxDebugModePathSize ? sourcePath.Substring(0, MaxDebugModePathSize) : sourcePath);
+                Append(NamePartsSeparator).
+                Append(escapedPath);
             return result.ToString();
+        }
+
+        // IR_FAST_ESCAPE=0: names are escaped a character at a time, the path of each anew.
+        private static readonly bool _FastEscape = Environment.GetEnvironmentVariable("IR_FAST_ESCAPE") != "0";
+
+        // The last path escaped and its escape (a function of the path alone, so one process-wide pair serves every runtime).
+        private sealed class EscapedPath {
+            internal readonly string/*!*/ Path, Escaped;
+            internal EscapedPath(string/*!*/ path, string/*!*/ escaped) { Path = path; Escaped = escaped; }
+        }
+        private static EscapedPath _lastEscapedPath;
+
+        private static string/*!*/ EscapePath(string path) {
+            if (path == null) {
+                return String.Empty;
+            }
+            var last = Volatile.Read(ref _lastEscapedPath);
+            if (last != null && String.Equals(last.Path, path)) {
+                return last.Escaped;
+            }
+            var builder = new StringBuilder(path.Length + 8);
+            AppendEscaped(builder, path);
+            string escaped = builder.ToString();
+            Volatile.Write(ref _lastEscapedPath, new EscapedPath(path, escaped));
+            return escaped;
         }
 
         private static bool NeedsEscape(char c) {
@@ -1540,7 +1579,23 @@ namespace IronRuby.Runtime {
             return c < 0x20 || c > 0x7e || c == NamePartsSeparator || c == '%' || c == '(';
         }
 
+        // what AppendEscapedByChar appends, the characters that need no escape a run at a time
         private static void AppendEscaped(StringBuilder/*!*/ result, string str) {
+            if (str == null) {
+                return;
+            }
+            int start = 0;
+            for (int i = 0; i < str.Length; i++) {
+                char c = str[i];
+                if (NeedsEscape(c)) {
+                    result.Append(str, start, i - start).Append('%').Append(((int)c).ToString("X4", CultureInfo.InvariantCulture));
+                    start = i + 1;
+                }
+            }
+            result.Append(str, start, str.Length - start);
+        }
+
+        private static void AppendEscapedByChar(StringBuilder/*!*/ result, string str) {
             if (str == null) {
                 return;
             }
