@@ -2703,17 +2703,6 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   `gem list`) would need MaxLibraryArity raised. LibraryDispatcher.Generated.cs has no generator in the tree,
   so that is a generator first.
 
-- **perf/dm17, fifth step (2026-12-06) - a Proc made by Symbol#to_proc calls the method through sites per argument
-  count** (`BlockDispatcherSymbol`, sharing `BlockDispatcherWrapper` with the fourth step's; `IR_SYMBOL_PROC_SITES=0`) -
-  not gated. Measured first: `a.map(&:succ)` 221 ns against `a.map { |x| x.succ }`'s 140; every call made a RubyArray,
-  shifted the receiver off it and called through a splat.
-  - Time (R2R, alternating builds): `[1, 2, 3, 4].map(&:succ)` 221 -> 123 ns, `select(&:odd?)` 220 -> 126 (CRuby 215,
-    238: IronRuby now ahead); a yield to `&:m` 94 -> 69 (one argument), 120 -> 74 (two); `pr.call(o)` 86 -> 58.
-  - A probe's first shape read 91 ns on both builds and 65 on the change when run second: the first timed shape of
-    a probe file is not to be believed (tiering of the driver loop).
-  - Checks: new `Util/symbol-proc-matrix.rb` (CRuby's output on baseline, change, switch off), method-proc matrix still
-    CRuby's; new test Symbol_ToProcSites1; 319 related IronRuby.Tests pass.
-
 - **perf/dm17, fourth step (2026-12-06) - a Proc made by Method#to_proc calls the method through sites per argument
   count** (`BlockDispatcherMethod`, `IR_METHOD_PROC_SITES=0`) - not gated. Measured first (`blockmeth-shapes.rb`):
   `mprocall` 87-102 ns against `Method#call`'s 39 and CRuby's 55: every call went through a rest-parameter block that made
@@ -2750,26 +2739,6 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   - Census: not applicable (it counts defs, not define_method blocks); `IR_JIT_VERBOSE` shows the bodies specialized.
   - Checks: block-keywords (on, off, `-X:NoJIT`), dmeth-jit, dmeth, jit, jit-calls, kw-prologue, keyword-light matrices:
     CRuby's output. New test Block_KeywordDispatcherJit1; related IronRuby.Tests pass.
-
-- **perf/dm17, first step (2026-12-05) - a block's keyword parameters bound by a dispatcher, not taken apart from a
-  splat** (gap 23's family; `BlockDispatcherKeywords`, `IR_BLOCK_KEYWORDS=0`) - not gated. Measured first
-  (`Util/bench/blockmeth-shapes.rb`, new, R2R against CRuby 4.0): define_method bodies with keywords were the worst of
-  the family, 5.0-6.8 times CRuby (`{ |x, k: 2| }` 216-257 ns against 38-40), where a def of the same signature is
-  1.7-2.8 times. Any brace block with keywords took the bridge's general lowering (`*?args?` taken apart on every call)
-  because a brace block auto-splats: `{ |x, k: 2| }` yielded to cost 147 ns against 73 for `{ |x| }`. Such a block with
-  up to three plain positionals is now lowered as a method's, onto a trailing `?kw?`, and a dispatcher of its own places
-  the keyword hash and auto-splats as MRI 3.2+ does.
-  - Time (R2R, alternating builds, `/tmp` probe as in the commit): define_method `{ |x, k: 2| }` without keywords
-    160 -> 120 ns, with them 177 -> 165; a yield to such a block 151 -> 105 / 186 -> 165. Instructions (callgrind,
-    `blockmeth-shapes.rb`): `bmkw` 4527 -> 4201 (0.93), `bmkwdef` 0.90, `bmkwreq` 0.93; `dmkw`, `yld`, `bmopt`,
-    `bmrest` 1.00. `ab.rb` timings of the same shapes overlapped under a load of 1-2 (spreads to 61%).
-  - Tried first in the same step and dropped: sharing the frozen empty keyword hash for blocks in LowerKeywords alone
-    changed nothing, since no brace block reached LowerKeywords (kept as part of this change).
-  - Left: with keywords passed, 165 ns against a def's 52 - the block call, its scope, and the keyword reads; the method
-    JIT does not take a define_method body with keywords (`IsJitMethodShape`), which `JitKeywords` could now recognize.
-  - Checks: new `Util/block-keywords-matrix.rb` (CRuby's output on, off, `-X:NoJIT -X:NoOSR`); kw-prologue,
-    keyword-light, keyword-rest-light, kwrest-call, kwsplat-forward, dmeth and block-given matrices CRuby's; new test
-    Block_KeywordDispatcher1, 251 related IronRuby.Tests pass.
 
 - **perf/nbody round 17, fourth (2026-12-06) - a conditional whose value nothing reads makes no box** (gap 2). The
   bisection of the third entry: `s += 0.5 if c` in a typed body made a Float box on every pass - the `if` merges its
