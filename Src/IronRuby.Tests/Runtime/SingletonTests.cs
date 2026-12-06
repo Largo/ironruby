@@ -859,6 +859,48 @@ p [1, 2].map { |i| eval(""__FILE__ + caller(0,1)[0]"", nil, ""same(path).rb"", i
         }
 
         /// <summary>
+        /// What DispatchIntrinsics asks of a library method (is it BasicObject#!=, Kernel#respond_to?) from the members it keeps once
+        /// (RubyLibraryMethodInfo.SharedMembers): `!=' shared across classes and not, an alias of it, respond_to? and an alias of it,
+        /// methods of singleton classes made by define_singleton_method and sent; Method#clr_members still a new array each time.
+        /// </summary>
+        public void Dispatch_SharedMembers1() {
+            TestOutput(@"
+require 'ruby4'
+class P; end
+class Q; def ==(o) = true; end
+objs = 20.times.map { |i| i.even? ? P.new : Q.new }
+p objs.map { |o| o != 1 }.tally
+p objs.map { |o| o.respond_to?(:==) }.uniq, 1.respond_to?(:+), nil.respond_to?(:foo)
+class Object; alias_method :ne2, :!=; end
+p P.new.ne2(1), Q.new.ne2(1)
+os = 10.times.map { |i| o = Object.new; o.define_singleton_method(:a) { i }; o.define_singleton_method(:b) { i * 2 }; o }
+p os.map { |o| o.a + o.b }, os.map { |o| o.respond_to?(:a) }.uniq, os[0].send(:a)
+class P; def !=(o) = :custom; end
+p objs.map { |o| o != 1 }.tally
+module Kernel; alias_method :rt2, :respond_to?; end
+p P.new.rt2(:!=)
+m = 1.method(:+)
+a = m.clr_members
+a[0] = nil
+p m.clr_members.equal?(m.clr_members), m.clr_members[0].nil?
+", @"
+{true => 10, false => 10}
+[true]
+true
+false
+true
+false
+[0, 3, 6, 9, 12, 15, 18, 21, 24, 27]
+[true]
+0
+{custom: 10, false => 10}
+true
+false
+false
+");
+        }
+
+        /// <summary>
         /// One site over many objects whose methods define_singleton_method made of blocks: their dispatchers (LibraryDispatcher)
         /// go into the site's megamorphic table (LibraryDispatcher.IsKeyedByReceiverVersion); the objects called again, some of
         /// the methods redefined, and one with an optional parameter.

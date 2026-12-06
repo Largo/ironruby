@@ -2851,6 +2851,31 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     whose `new` passes a block (OptionParser::Switch, `(S,0&)`), more than five arguments (`(S,8)`) or a splat, and an
     exception subclass with a library initialize. `String.new` and `Hash.new` are the prelude's.
 
+- **Round twenty-three: gaps 19 and 32 again (2026-12-06, on claude/perf-singleton 5f1671fe, round 18's gate merged)** -
+  not gated. Measured first, 50,000 in a loop (CRuby in brackets): `Class.new { def x = 1 }` 2.99 us (1.10), with
+  `.new.x` 12.20 (1.66); `o = Object.new; def o.x = 1` 1.59 (0.88), with `o.x` 8.97 (0.88); -X:NoJIT the first call
+  is 4.4 us less. So the first call of a method on a new class or singleton class is no longer 70-120 us: the body is
+  not compiled again for each module (the module factories, perf/deffactory, and per-method variants, round 18). Of
+  the ~15,700 instructions of the first call: RubyMethodBody.FromModuleFactory 10,100 - the factory's delegate for the
+  module ~5,800 (a closure and the body's scope description), JitStub.Wrap 3,800 (the screen 2,000) - and the
+  megamorphic site's learning and the dispatcher the rest. The stub is the JIT's (JitStub.cs not this round's), so
+  item 1 stops here.
+  OpenStruct now (ostr36-shapes, N=2000; IronRuby / CRuby, ns): os_new 11,325 / 8,135, os_read3 9,938 / 8,892,
+  os_app 15,308 / 13,425; define_singleton_method with a block is faster than CRuby's (597 / 819). Instructions of
+  OpenStruct.new of three members, 166,236: OpenStruct#update_to_values! and new_ostruct_member! nearly all of it;
+  ModuleOps.DefineMethod 37.5 K, Ractor.make_shareable of the readers' procs 27 K, and the shared rules' version tests
+  39 K (RubyCallAction.TryShareVersion, ~20 K of it DispatchIntrinsics.MaySpecialize).
+  - **perf/members - a library method keeps its members for the runtime's questions.** DispatchIntrinsics asks whether a
+    library method is Kernel#respond_to?, BasicObject#!= or Kernel#send from its overloads' CLR members, and each
+    question called RubyLibraryMethodInfo.GetMembers, which made a new MemberInfo[] each time; a shared rule's version
+    test asks for every class it takes in, the singleton class of each OpenStruct among them.
+    RubyLibraryMethodInfo.SharedMembers makes it once (GetMembers still a new array: Method#clr_members hands it to Ruby
+    code); `IR_MEMBERS_CACHE=0`. OpenStruct.new 166,236 -> 149,026 instructions (-10.4%), os_app 287,079 -> 263,201
+    (-8.3%); time (median of 5 alternating processes) os_new 9,073 -> 7,980 ns, os_app 18,249 -> 17,880, os_read3 as
+    before. Test `Dispatch_SharedMembers1`. Checks: gate-matrices on neq-share, respond-to, public-send,
+    shared-rule-light, sdef, extend, iter-singleton, megamorphic, dmeth, hot-shapes, value-object and clr-class in
+    the six modes and the switch: 84 same.
+
 - **Round twenty-two: the light compiler's allocations (2026-12-06, on claude/perf-singleton c3e8d862)** - not gated.
   Measured on `gem list`, irb to its first prompt (whole runs, callgrind, main thread, no tiering) and a larger load,
   `ruby -e "require 'rdoc'; require 'prism'"` (114 files, 64 evals; 19.83 G instructions, 115.4 MB, of which the

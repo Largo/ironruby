@@ -143,6 +143,26 @@ namespace IronRuby.Runtime.Calls {
             return ArrayUtils.ConvertAll(MethodBases, (o) => o.ReflectionInfo);
         }
 
+        /// <summary>
+        /// <see cref="GetMembers"/>, made once and shared: for the runtime's own questions about what the method is
+        /// (DispatchIntrinsics), which must not change it. A shared rule's version test asks them for every class it is to take
+        /// in, the singleton class of each OpenStruct among them, and each answer made a new array of the overloads' members
+        /// (some 17,000 instructions of an OpenStruct.new of three members). GetMembers' array goes to Ruby code, which may.
+        /// </summary>
+        internal MemberInfo/*!*/[]/*!*/ SharedMembers {
+            get {
+                if (!_CacheMembers) {
+                    return GetMembers();
+                }
+                return _sharedMembers ?? (_sharedMembers = GetMembers());
+            }
+        }
+
+        private MemberInfo[] _sharedMembers;
+
+        // IR_MEMBERS_CACHE=0: each question makes the array anew.
+        private static readonly bool _CacheMembers = Environment.GetEnvironmentVariable("IR_MEMBERS_CACHE") != "0";
+
         protected internal override RubyMemberInfo/*!*/ Copy(RubyMemberFlags flags, RubyModule/*!*/ module) {
             return new RubyLibraryMethodInfo(_overloads, flags, module);
         }
