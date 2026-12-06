@@ -545,6 +545,58 @@ p [o.from([1, 2, 3], 1), o.below([1, 2, 3], 9), o.from(""abcd"", 1.0)]
         }
 
         /// <summary>
+        /// `a, b = *v' in a typed body (JitCompiler.EmitDestructuringAssignment of a splat): an Array's elements, nil and
+        /// an Integer splatted by the generic body, the value a new Array. The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_SplatDestructure1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class D
+  def sub(s)
+    _, sub = *s.split(""/"")
+    sub
+  end
+  def value(v) = (_a, _b = *v)
+end
+d = D.new
+200.times { |i| d.sub(""text/#{i}""); d.value([i, i]) }
+v = [1, 2]
+r = d.value(v)
+p [d.sub(""text/html""), d.sub(""text""), r, r.equal?(v), d.value(nil), d.value(3)]
+", @"
+[""html"", nil, [1, 2], false, [], [3]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected at least 1)", specializedHere));
+        }
+
+        /// <summary>
+        /// `first, *rest = v' in a typed body (JitCompiler.HasNamedRest, JitRuntime.RestFrom): the rest a new Array of
+        /// the elements past the named targets, [] past the end; nil and an Integer through the generic body. The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_NamedRest1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class N
+  def split(v)
+    first, *rest = v
+    [first, rest]
+  end
+end
+n = N.new
+200.times { |i| n.split([i, i, i]) }
+v = [1, 2, 3]
+r = n.split(v)
+r[1] << 4
+p [r, v, n.split([1]), n.split([]), n.split(nil), n.split(5)]
+", @"
+[[1, [2, 3, 4]], [1, 2, 3], [1, []], [nil, []], [nil, []], [5, []]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected at least 1)", specializedHere));
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>

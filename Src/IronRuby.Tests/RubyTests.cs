@@ -453,6 +453,8 @@ namespace IronRuby.Tests {
                 JitCore_ReturnValues1,
                 JitCore_DiscardedRest1,
                 JitCore_OpenRangeSlice1,
+                JitCore_SplatDestructure1,
+                JitCore_NamedRest1,
                 JitCore_FloatIVars1,
                 JitCore_RaiseDeopt1,
                 FloatObjectId1,

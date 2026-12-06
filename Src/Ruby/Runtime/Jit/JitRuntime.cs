@@ -1549,6 +1549,27 @@ namespace IronRuby.Runtime.Jit {
         }
 
         /// <summary>
+        /// The rest of `a, *r = array' (JitCompiler.EmitDestructuringAssignment): a new Array of the elements past the named
+        /// targets, empty past the end - read one at a time, so that an end another thread moves (no GVL) only ends it
+        /// early, as ElementOrNil does.
+        /// </summary>
+        public static RubyArray/*!*/ RestFrom(RubyArray/*!*/ array, int start) {
+            var rest = new RubyArray();
+            for (int i = start; i < array.Count; i++) {
+                object item;
+                try {
+                    item = array[i];
+                } catch (ArgumentOutOfRangeException) {
+                    break;
+                } catch (IndexOutOfRangeException) {
+                    break;
+                }
+                rest.Add(item);
+            }
+            return rest;
+        }
+
+        /// <summary>
         /// `defined?(@x)' (JitCompiler.EmitDefinedInstanceVariable): whether self has the variable, read as
         /// RubyOps.IsDefinedInstanceVariable reads it.
         /// </summary>

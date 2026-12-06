@@ -1931,12 +1931,25 @@ namespace IronRuby.Runtime.Jit {
         /// <summary>
         /// `a, b = v': one value, not splatted, into the targets IsListAssignment takes - or `a, = v', `a, * = v', whose
         /// unnamed rest after the last target (the bridge's Placeholder) takes the elements past them and drops them
-        /// (DiscardedRest).
+        /// (DiscardedRest). The value may be splatted, `a, b = *v' (SplattedDestructuring).
         /// </summary>
         internal static bool IsDestructuringAssignment(ParallelAssignmentExpression/*!*/ node, int scopeDepth) {
-            return Destructuring && node.Right.Length == 1 && !(node.Right[0] is SplattedArgument) &&
-                (HasPlainTargets(node, scopeDepth) || HasDiscardedRest(node.Left) && HasPlainTargets(node.Left, node.Left.LeftValues.Length - 1, scopeDepth));
+            return Destructuring && node.Right.Length == 1 && (!(node.Right[0] is SplattedArgument) || DestructuringSplat) &&
+                (HasPlainTargets(node, scopeDepth) || HasDiscardedRest(node.Left) && HasPlainTargets(node.Left, node.Left.LeftValues.Length - 1, scopeDepth) ||
+                 HasNamedRest(node.Left) && HasPlainTargets(node.Left, node.Left.LeftValues.Length, scopeDepth));
         }
+
+        // IR_JIT_DESTRUCTURE_NAMED_REST=0 keeps `a, *r = v' out, as before
+        internal static readonly bool DestructuringNamedRest = Environment.GetEnvironmentVariable("IR_JIT_DESTRUCTURE_NAMED_REST") != "0";
+
+        // `first, *rest = v', `type, *_ = v': a rest that is named and the last of the targets (a local or an instance variable)
+        private static bool HasNamedRest(CompoundLeftValue/*!*/ left) {
+            return DestructuringNamedRest && left.HasUnsplattedValue && left.UnsplattedValueIndex == left.LeftValues.Length - 1 &&
+                !(left.UnsplattedValue is Placeholder) && left.LeftValues.Length >= 2;
+        }
+
+        // IR_JIT_DESTRUCTURE_SPLAT=0 keeps `a, b = *v' out, as before
+        internal static readonly bool DestructuringSplat = Environment.GetEnvironmentVariable("IR_JIT_DESTRUCTURE_SPLAT") != "0";
 
         // IR_JIT_DESTRUCTURE_REST=0 keeps `a, = v' and `a, * = v' out, as before
         internal static readonly bool DestructuringRest = Environment.GetEnvironmentVariable("IR_JIT_DESTRUCTURE_REST") != "0";
@@ -1964,13 +1977,21 @@ namespace IronRuby.Runtime.Jit {
         /// right, nil past its end, each written as `target = value' writes it (EmitAssignment). Any other value (nil, an
         /// object with a to_ary, which is Ruby code) deopts, after v is evaluated and before any target is written; a deopt
         /// there, like any, only before an effect. The value of the expression is v.
+        /// `a, b = *v' (prism's `_, sub = *str.split('/')', `@a, @b = *attrs'): the splat of an Array is a copy of it, whose
+        /// elements are the Array's (CRuby's splatarray takes a T_ARRAY as it is, calling no to_a), so the targets get what
+        /// `a, b = v' gives them; anything else (nil, which splats to [], an object with a to_a) deopts as above. The value
+        /// of the expression is that copy: a new plain Array, of an Array subclass's elements too.
+        /// `first, *rest = v' (HasNamedRest): the rest gets a new Array of the elements past the named targets (rb_ary_new of
+        /// them in CRuby's expandarray), written after them.
         /// </summary>
         private MSA.Expression/*!*/ EmitDestructuringAssignment(ParallelAssignmentExpression/*!*/ node, out JT type) {
             var lefts = node.Left.LeftValues;
-            // the named targets: all of them, or all but a discarded rest after them
-            int named = HasDiscardedRest(node.Left) ? lefts.Length - 1 : lefts.Length;
+            // the named targets: all of them, or all but a rest after them (discarded, or written below)
+            bool namedRest = HasNamedRest(node.Left);
+            int named = HasDiscardedRest(node.Left) || namedRest ? lefts.Length - 1 : lefts.Length;
+            var splat = node.Right[0] as SplattedArgument;
             JT t;
-            var v = Emit(node.Right[0], out t);
+            var v = Emit(splat != null ? splat.Argument : node.Right[0], out t);
             if (t == JT.None || t == JT.Never) { throw Bail("parallel assignment of a value that jumps away"); }
             var value = Ast.Variable(typeof(object), "#masgn");
             var list = Ast.Variable(typeof(RubyArray), "#masgnArray");
@@ -1984,10 +2005,18 @@ namespace IronRuby.Runtime.Jit {
                 JT ignored;
                 parts.Add(Emit(new SimpleAssignmentExpression(lefts[i], element, null, node.Location), out ignored));
             }
-            parts.Add(value);
+            if (namedRest) {
+                // `first, *rest = v': a new Array of the elements past the named targets, [] past the end
+                var rest = new EmittedValue(Ast.Convert(Ast.Call(JitRuntime.M("RestFrom"), list, Ast.Constant(named)), typeof(object)), JT.Obj);
+                JT ignored;
+                parts.Add(Emit(new SimpleAssignmentExpression(lefts[named], rest, null, node.Location), out ignored));
+            }
+            parts.Add(splat != null ? (MSA.Expression)Ast.Convert(Ast.New(_arrayCopy, list), typeof(object)) : value);
             type = JT.Obj;
             return Ast.Block(typeof(object), new[] { value, list }, parts);
         }
+
+        private static readonly System.Reflection.ConstructorInfo/*!*/ _arrayCopy = typeof(RubyArray).GetConstructor(new[] { typeof(RubyArray) });
 
         /// <summary>The parallel assignments EmitParallelAssignment takes (JitScreen walks the same).</summary>
         internal static bool IsListAssignment(ParallelAssignmentExpression/*!*/ node, int scopeDepth) {
@@ -5234,7 +5263,8 @@ namespace IronRuby.Runtime.Jit {
             if (parallel != null) {
                 if (!(JitCompiler.IsListAssignment(parallel, _scopeDepth) || JitCompiler.IsDestructuringAssignment(parallel, _scopeDepth)) || _inKeywordDefault) { return No(node); }
                 foreach (var value in parallel.Right) {
-                    if (!Walk(value)) { return false; }
+                    var splatted = value as SplattedArgument;
+                    if (!Walk(splatted != null ? splatted.Argument : value)) { return false; }
                 }
                 foreach (var target in parallel.Left.LeftValues) {
                     var targetLocal = target as LocalVariable;

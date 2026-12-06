@@ -2200,6 +2200,27 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/jitmasgnsplat (2026-12-06, census counted, not gated) - `a, b = *v` and `first, *rest = v` in the method
+  JIT's typed body** (ParallelAssignmentExpression, the screen's largest small refusal left after round 18: 35 methods;
+  switches `IR_JIT_DESTRUCTURE_SPLAT` and `IR_JIT_DESTRUCTURE_NAMED_REST`). Built on perf/jitopenslice 4e9c15a9.
+  - **What.** IsDestructuringAssignment takes a splatted value: the splat of an Array is a copy whose elements are its
+    own (splatarray calls no to_a on a T_ARRAY), so the targets get what `a, b = v` gives them, anything else deopts, and
+    the value is `new RubyArray(list)`. `JitCompiler.HasNamedRest` takes a named rest after the targets (a local or an
+    instance variable): it gets `JitRuntime.RestFrom`, a new Array of the elements past them read one at a time (an end
+    another thread moves only ends it early), written after them. A leading or middle rest (`*a, b = v`) stays out.
+  - **A generic-body bug on the way** (ea4cb6b3, its own commit): the value of `a, b = *v` was v itself, where CRuby's is a
+    new plain Array; the matrix's value rows found it under -X:NoJIT. Fixed in CompoundLeftValue.TransformWrite.
+  - **Census** (each switch off -> on): splat +1 (IO::ConsoleMode#initialize never -> compiles), named rest +1
+    (OpenURI::Meta#content_type never -> maybe). The other `first, *rest = v` methods (rbs, prism's ruby_parser,
+    repl_type_completor) stop at a call the screen refuses, or a leading rest.
+  - **Checks.** `Util/jit-masgn-matrix.rb` gets 19 rows (splat of an Array, empty, nil, an Integer, a String, a Hash, a
+    Range, a to_a beside a to_ary, a subclass, a frozen Array, the value's identity and class, a frozen self; the rest's
+    own Array, past the end, of a subclass, `@h, *@t`, a local retyped by it, `a, *r = *v`). CRuby's output with the JIT
+    on, -X:NoJIT -X:NoOSR, -X:NoJITCalls, IR_LIGHT_FRAMES=0 and each switch off; with jit, jit-calls, jit-objops,
+    jit-return, jit-rest and hot-shapes too, all 42 runs the same. ruby/spec language variables, optional_assignments,
+    block, for: no failures. IronRuby.Tests `JitCore_SplatDestructure1`, `JitCore_NamedRest1`,
+    `Scenario_ParallelAssignment11`. Not timed; not gated: net11.0, R2R.
+
 - **perf/jitopenslice (2026-12-06, census counted and timed, not gated) - `s[a..]` and `s[...b]` in the method JIT's
   typed body** (RangeExpression: the slice with one end open; switch `IR_JIT_OPEN_RANGE_SLICE`). Built on
   perf/jitmasgnrest 5a804373.
@@ -10586,6 +10607,13 @@ after master (#228 to #233) had been merged into both trees.
   See "Caught by the review and by the measurement (round twenty-one)".
 
 ## Rejected
+
+- **perf/jitrescuemod (2026-12-06) - `x rescue y` in typed bodies: looked at, not built.** RescueExpression is the next
+  small refusal (25 methods, 4 alone). EmitExceptionBody takes a begin only when its protected part cannot raise (no call,
+  no dynamic site), and every one of the 25 protects a call (`__ir_half_close_read rescue nil`, `import_run element
+  rescue nil`, `find ... rescue nil`): taken the same way, the screen would pass them and the compiler bail on each.
+  Taking them for real needs a try in the typed body that catches what the call raises but not a deopt, and sets and
+  restores $!, for 25 methods most of which stop at another call. Not worth it before PR 316's calls land.
 
 - **perf/jitwidelit (2026-12-06) - Array and Hash literals of more than five items in typed bodies: built, census
   counted, not kept.** JitCompiler.MaxArrayLiteral (5) is the number of MakeArray helpers with an argument each, not a
