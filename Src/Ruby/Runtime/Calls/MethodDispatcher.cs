@@ -122,10 +122,13 @@ namespace IronRuby.Runtime.Calls {
         /// <summary>
         /// Whether the dispatcher serves the Ruby objects whose class has the method version Version and no other receiver, so that a
         /// table can find it by that version (see MegamorphicSite.KeyOf): a Ruby method's, an attribute accessor's or a Struct
-        /// reader's for a Ruby object. A library method's dispatcher tests its receiver its own way.
+        /// reader's for a Ruby object, and a LibraryDispatcher whose receiver is a Ruby object (LibraryDispatcher.IsKeyedByReceiverVersion).
         /// </summary>
         internal bool IsKeyedByClassVersion {
-            get { return _clrType == null && (this is MethodDispatcher || this is AttributeDispatcher || this is RubyStructReaderDispatcher); }
+            get {
+                return _clrType == null && (this is MethodDispatcher || this is AttributeDispatcher || this is RubyStructReaderDispatcher ||
+                    this is LibraryDispatcher library && library.IsKeyedByReceiverVersion);
+            }
         }
 
         internal void SetClrReceiver(object target, RubyClass/*!*/ targetClass) {

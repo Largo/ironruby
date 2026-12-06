@@ -114,4 +114,28 @@ row("threads") do
   end
   ts.map(&:value).size
 end
+# a site that sees a new singleton class on every call (the table takes each in place and starts over past its 256
+# entries), the same objects again, the class's method redefined, and threads adding classes while others call
+class SC1; def m = 1; end
+row("singleton churn") do
+  objs = 1500.times.map { |i| o = SC1.new; (def o.m = 2) if i.odd?; o }
+  first = objs.sum { |o| call(o) }
+  again = 3.times.sum { objs.sum { |o| call(o) } }
+  SC1.class_eval { def m = 10 }
+  [first, again, objs.sum { |o| call(o) }]
+end
+row("singleton churn, threads") do
+  ts = 4.times.map do |t|
+    Thread.new do
+      bad = 0
+      2000.times do |i|
+        o = SC1.new
+        (def o.m = 3) if i % 3 == 0
+        bad += 1 unless call(o) == (i % 3 == 0 ? 3 : 10)
+      end
+      bad
+    end
+  end
+  ts.map(&:value)
+end
 puts "end"

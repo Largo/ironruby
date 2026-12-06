@@ -55,7 +55,7 @@ namespace IronRuby.Runtime.Calls {
             _lambda = block.ToLambda(this);
             _block = block;
             _definedRactor = definedRactor;
-            _isCoreLibrary = RubyStackTraceBuilder.IsInternalFile(block.Dispatcher.SourcePath);
+            _isCoreLibrary = block.Dispatcher.IsCoreLibrary;
             _definitionName = definitionName;
             _id = Interlocked.Increment(ref _Id);
             _bodyId = bodyId != 0 ? bodyId : _id;

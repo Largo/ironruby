@@ -525,5 +525,68 @@ MetaModule                     S(MetaModule)
 ");
         }
         
+
+        /// <summary>
+        /// A call site that sees a new singleton class on every call goes megamorphic, and its table takes each class in place,
+        /// starting over past MaxEntries (MegamorphicSite.Insert): the objects called again, and the class's method redefined.
+        /// </summary>
+        public void Singletons_MegamorphicChurn1() {
+            TestOutput(@"
+require 'ruby4'
+class C
+  def x = 1
+end
+def call_x(o) = o.x
+objs = 600.times.map { |i| o = C.new; (def o.x = 2) if i.odd?; o }
+s = objs.sum { |o| call_x(o) }
+s2 = 3.times.sum { objs.sum { |o| call_x(o) } }
+C.class_eval { remove_method :x; def x = 10 }
+p [s, s2, objs.sum { |o| call_x(o) }]
+", @"
+[900, 2700, 3600]
+");
+        }
+
+        /// <summary>
+        /// One site over many objects whose methods define_singleton_method made of blocks: their dispatchers (LibraryDispatcher)
+        /// go into the site's megamorphic table (LibraryDispatcher.IsKeyedByReceiverVersion); the objects called again, some of
+        /// the methods redefined, and one with an optional parameter.
+        /// </summary>
+        public void Singletons_MegamorphicBlockMethods1() {
+            TestOutput(@"
+require 'ruby4'
+def call_x(o) = o.x
+objs = 600.times.map { |i| o = Object.new; o.define_singleton_method(:x) { i % 3 }; o }
+s = objs.sum { |o| call_x(o) }
+s2 = 3.times.sum { objs.sum { |o| call_x(o) } }
+objs[0, 100].each { |o| o.singleton_class.send(:remove_method, :x); o.define_singleton_method(:x) { 100 } }
+s3 = objs.sum { |o| call_x(o) }
+q = Object.new
+q.define_singleton_method(:x) { |a = 7| a }
+p [s, s2, s3, call_x(q)]
+", @"
+[600, 1800, 10501, 7]
+");
+        }
+
+        /// <summary>
+        /// Class#new at a light site (a method that runs without a scope) over a new class each call takes a construction dispatcher,
+        /// as a site with a scope does, rather than a rule per class (RubyCallAction.BindPrecompiled): an initializer that takes the
+        /// block, a BasicObject subclass, and a class whose new is its own.
+        /// </summary>
+        public void RuntimeClasses_LightSiteNew1() {
+            TestOutput(@"
+def make(k) = k.new(2) { |x| x * 5 }
+r = []
+300.times { k = Class.new { def initialize(a) = (@v = a + (block_given? ? yield(a) : 0)); attr_reader :v }; r << make(k).v }
+b = Class.new(BasicObject) { def initialize(a) = (@a = a); def get = @a }
+r << b.new(3).get
+o = Class.new { def self.new(*, &) = :custom }
+r << make(o)
+p r.uniq
+", @"
+[12, 3, :custom]
+");
+        }
     }
 }

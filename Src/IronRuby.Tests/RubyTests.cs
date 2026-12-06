@@ -303,6 +303,7 @@ namespace IronRuby.Tests {
                 ConstantCaching_CrossRuntime1,
                 ConstantCaching_AutoUpdating1A,
                 ConstantCaching_AutoUpdating1B,
+                ConstantCaching_ConstantFreeMixins1,
 
                 Scenario_ClassVariables1,
                 Scenario_ClassVariables2,
@@ -969,6 +970,9 @@ namespace IronRuby.Tests {
                 ClassSingletons1, 
                 DummySingletons1, 
                 DummySingletons2, 
+                Singletons_MegamorphicChurn1,
+                Singletons_MegamorphicBlockMethods1,
+                RuntimeClasses_LightSiteNew1,
 
                 Refinements1,
                 Refinements2,

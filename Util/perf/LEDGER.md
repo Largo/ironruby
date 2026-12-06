@@ -2660,6 +2660,68 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   `delete`/`delete!` with nil or an Integer on an empty receiver (CRuby answers before converting), `delete!` on a
   frozen receiver whose set deletes nothing, and `start_with?`/`end_with?("#", nil)` saying `into Object`.
 
+- **Round seventeen of the singleton line (2026-12-06, on master 98266398; gaps 19, 32, 29) - five
+  changes** - not gated. Measured first (`gap-shapes.rb` in the session's notes; best of 7, ns an
+  object, CRuby / IronRuby): `Object.new.singleton_class` 410 / 1,608 (3.9x), `def o.x` with its call
+  1,168 / 5,321 (4.6x), `define_singleton_method` with its call 1,423 / 6,367 (4.5x), `extend(M)` 648 /
+  3,949 (6.1x), with a call 1,158 / 3,713, `Class.new { def a }` with a call 2,006 / 7,579 (3.8x),
+  `OpenStruct.new` of three keys 10,565 / 41,651 (3.9x). Timing of these shapes within a process
+  spread 30-200% (allocation and GC); the changes are judged by callgrind instructions and by whole
+  runs over alternating processes.
+  - **perf/mixinconst (b8ea24c3) - a mixin of a module with no constants leaves the constant version
+    alone.** Every include, prepend and extend moved ConstantAccessVersion, so after
+    `Object.new.extend(M)` every constant read in the program looked again under the hierarchy lock
+    (9% of an extend loop's instructions were constant lookups: the `M` of the next extend).
+    `MixinsChangedConstantsNoLock` leaves it when no module included in or prepended to the class has a
+    constant entry (an autoload is one; a CLR namespace or type counts as having some);
+    `IR_MIXIN_CONSTANTS=0`. 200,000 extends 1.048 -> 0.930 s, with a call 1.259 -> 1.195, a loop reading
+    five constants beside one extend an iteration 1.678 -> 1.277 (6 alternating processes). Test
+    `ConstantCaching_ConstantFreeMixins1`; extend-matrix rows 14-19 (a check that always said "no
+    constants" fails the first).
+  - **perf/mega (d0f2879d) - a megamorphic site takes a new class into its table in place.** `Insert`
+    copied the whole table for each new key (two arrays of up to 512 slots, up to 256 entries
+    rehashed): a site seeing a singleton class per call paid it per call (memset and Insert 19% of
+    `def o.x` with its call). Filled in place up to half, copied only to grow; slots published key
+    first, value with Volatile.Write, read with Volatile.Read. `def o.x` with its call 61,147 ->
+    39,649 instructions, 200,000 of them 1.753 -> 1.422 s. Test `Singletons_MegamorphicChurn1`;
+    megamorphic-matrix rows for 1,500 singleton classes and four threads.
+  - **perf/megalib (39613d1c) - a library dispatcher of a Ruby object goes into the table.** A
+    LibraryDispatcher (a define_method block's first calls, OpenStruct's readers) was not keyed by class
+    version, so a site past its chain kept binding, each miss trying dead dispatchers one by one. Its
+    test of a Ruby object is the version alone; keyed now except for Method#call (`IR_MEGA_LIBRARY=0`).
+    `define_singleton_method` with its call 76,540 -> 31,148; ostr36 (count.sh, off -> on): os_read3
+    0.61, os_app 0.64, dsm_blk_call 0.38, os_new 0.998. Test `Singletons_MegamorphicBlockMethods1`.
+  - **perf/lightnew (39a57104) - `new` from a light site builds no rule for each class.** A call of
+    `C.new` from a method without a scope went the compiled way: a rule per class, built through
+    expression trees and compiled (466,077 instructions for `Class.new { def a }.new.a`). The light
+    branch of BindPrecompiled now hands Class#new to `LibraryDispatcher.TryCreateConstruction`, as the
+    scoped sites do; a class with its own `self.new`, and keywords, keep the old way
+    (`IR_LIGHT_CONSTRUCTION=0`). 466,077 -> 59,833 instructions; 50,000 classes made, instantiated and
+    called 3.00 -> 0.96 s (CRuby 0.095). Test `RuntimeClasses_LightSiteNew1`; jit-construct-matrix
+    "light new:" rows; gate-matrices on twelve matrices in the six modes and the switch: 84 same.
+  - **perf/corelib (94f38f3d) - a block knows once whether it is in the core library.** Each
+    `define_method` with a block asked `RubyStackTraceBuilder.IsInternalFile` of the block's path (for
+    Ractor's check of core methods), string tests every time. BlockDispatcher keeps the answer
+    (0 unknown, 1 no, 2 yes, written with Volatile). `OpenStruct.new` of three keys 190,055 -> 175,700
+    instructions. Ractor tests (15) pass; hot-shapes, sdef, dmeth and dmeth-jit in jit, nojit and
+    nojitcalls: 12 same.
+  - Rejected: one weak handle shared by every singleton class's entry in the ObjectSpace module
+    registry (WeakReferenceRegistry kept a GCHandle per object; the extend loop allocates one). No
+    difference past the noise over alternating whole runs (200,000 extends 0.93 vs 0.92-0.95 s on
+    both); reverted.
+  Census (Util/perf/census.rb on StdLib and AWFY): as master, as expected of runtime-only changes
+  (82.7% light frames, 12.6% JIT compiles). Still open on these shapes: a singleton class is about
+  1.5 KB (81 fields); `Ractor.shareable_proc` about 4,200 instructions a proc; AddMethod about 4,700
+  a definition; an extend still about 22,000.
+  Checks: gate-matrices on hot-shapes, jit, jit-calls, jit-const, loop-const, deadconst, osr-array,
+  extend, prepend (both), refinement, sdef, megamorphic, shared-rule-light, respond-to, dmeth, struct,
+  delegate, forwardable, block-pass, splat-pass and keyword-light in the gate's six modes plus each
+  change's switch: PASS (77, 83 + 1 flaky, 112 same). The flaky one was sdef-matrix's thread row
+  racing on a global Array its section 12 left a hook appending to (gap 20), fixed in the matrix.
+  ruby/spec openstruct, kernel define_singleton_method, extend, singleton_class, respond_to, send,
+  public_send, basicobject method_missing, language constants and def, module const_get, include,
+  prepend, extend_object, define_method: as master (define_method's one known `into`/`to` error).
+
 - **perf/jit-guards (2026-11-30) - type tests the .NET JIT turns into a method-table compare** (gap analysis rank 4,
   "cheaper guards and constants"). Measured first: the LBR call targets of Towers, Permute and DeltaBlue had
   `Object.GetType` at 12%, 14% and 5% of all calls and `CastHelpers.IsInstanceOfClass` at 5-8%. None came from a guard
