@@ -2334,6 +2334,38 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     whose `new` passes a block (OptionParser::Switch, `(S,0&)`), more than five arguments (`(S,8)`) or a splat, and an
     exception subclass with a library initialize. `String.new` and `Hash.new` are the prelude's.
 
+- **Round twenty-one: code loading as a whole (gap 26, gap 31) (2026-12-06, on claude/perf-singleton 597528de)** - not
+  gated. IR_PHASE_TIMES now reports the bytes each phase allocates and an eval's light compile (d86efa1e). Measured
+  first, `gem list` and irb to its first prompt:
+  - On the release configuration (the composite ReadyToRun host, IR_CONFIG=R2R) the pipeline is hardly there: the
+    startup library has the code (`precompiled code load` 400 and 426 times), prism and the bridge 15 and 22 ms, the
+    transformation and light compile 5 and 26 ms of 575 and 674; the rest is running (405, 476 ms, the CLR's JIT of
+    what is not precompiled among it: 350 and 300 methods, 135 and 161 ms) and binding (143, 155 ms inclusive). The
+    gemspec evals are precompiled there too (`LightCompile (eval)` 0 and 2 times). Code loading is the lever for
+    what the startup library does not hold - an application's own files, its gems', evals at run time - and on a
+    build without it.
+  - Without ReadyToRun (Release): `gem list` 107 files and 93 evals, irb 141 and 214. Bytes by phase (gem list / irb):
+    light compile 70 / 87 MB (files 26 / 28, method bodies 37 / 52, evals 7 / 7), transformation 33 / 44 (files 15 /
+    17, bodies 18 / 27), bridge 22 / 35, prism 5 / 7, binding 10 / 10, running 68 / 56, of 218 / 251 MB. The slowest
+    files by own time (parse/transform/compile/run, ms; the JIT is in all of it): ruby4.rb 450 (90/76/46/238),
+    rubygems/config_file.rb 182, openssl.rb 175, rubygems.rb 124, uri/common.rb 99; irb: ruby4.rb 472, reline.rb 280
+    (10/7/20/244), irb.rb 189 (16/11/17/145), prism/node.rb 93 (62/11/14/6).
+  - What the light compiler allocates, by type (GC AllocationTick samples of ~100 KB, `gem list`): Instruction[] ~15.6 MB
+    (the instruction lists growing by doubling, then copied), `LightCompiler+<>c__DisplayClass112_0` ~12 MB and
+    `DisplayClass110_0` ~4 MB (a closure per call of Compile and CompileAsVoid), LabelScopeInfo ~11 MB (one per label
+    scope pushed, kept only where a label refers to it), Int32[] ~8.5 MB, BranchLabel and its arrays ~4 MB.
+  - **perf/dlrclosure - DLR patch 0114: no closure per node compiled.** Compile and CompileAsVoid held the lambda they
+    give StackGuard.RunOnFreshStack when the stack runs short, and C# makes a lambda's closure on entry to the method:
+    one object for every node. The lambdas are in methods of their own (also ClosureFinder.Visit and
+    FlowControlRewriter.Visit). No switch (a DLR patch); it is a refactoring with nothing to decide. Light compile
+    bytes in `gem list` 25.9 -> 19.8 MB (files), 37.2 -> 27.8 (bodies), 6.9 -> 5.3 (evals), 217.7 -> 201.0 MB in all;
+    a gemspec eval 197.6 -> 179.2 KB and 2,448,745 -> 2,386,359 instructions, a short eval 246,478 -> 242,634.
+    Whole runs (callgrind, main thread, no tiering, two each): `gem list` 23.41-23.43 G -> 23.38-23.39 G (-0.15%), irb
+    24.03 G -> 23.74-23.76 G (-1.1%). Checked: DeepNesting and the other deep-tree tests (9, the fresh-stack path),
+    the IronRuby.Tests suite, gate-matrices on the 37 eval-, jit-, light- and loop/rescue-light matrices and
+    hot-shapes in the six modes: 216 same, 6 baseline (the R2R mode ran an R2R build made before the patch). Existing
+    DLR checkouts need it applied by hand (`git -C ../dlr apply Build/dlr-patches/0114-no-closure-per-node.patch`).
+
 - **Round twenty: an eval of a new text (gap 31) (2026-12-06, on claude/perf-singleton 228303ea)** - not gated. Measured
   first: a short new text each time, 2,000 in a loop (time per eval, CRuby in brackets): `C.class_eval "def m#{i};
   @m#{i}; end"` 117 us (7.9), `o.instance_eval "@a + #{i}"` 130 (4.7), `eval "#{i} + 1"` 105 (6.3); the same text
