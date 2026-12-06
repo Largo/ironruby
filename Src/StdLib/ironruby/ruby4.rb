@@ -4324,8 +4324,10 @@ class String
   end
   private :__ir_scrub_replacement__
 
-  # A valid receiver is left alone - MRI does not even check it is frozen.
+  # A valid receiver is left alone - MRI does not even check it is frozen. The pair of a replacement and a block is
+  # refused first, valid or not, as #scrub refuses it.
   def scrub!(replacement = nil, &block)
+    ::Kernel.raise(::ArgumentError, "both of block and replacement given") if block && !replacement.nil?
     return self if valid_encoding?
     replace(scrub(replacement, &block))
   end unless method_defined?(:scrub!)

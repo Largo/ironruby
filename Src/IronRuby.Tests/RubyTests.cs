@@ -1702,6 +1702,7 @@ namespace IronRuby.Tests {
                 String_UptoCopies1,
                 String_StartWithRegexpLastMatch1,
                 String_TrOneCharacter1,
+                String_ScrubBangPair1,
                 String_SubPatternArgument1,
                 String_CountOneCharacter1,
                 String_EndWithString1,

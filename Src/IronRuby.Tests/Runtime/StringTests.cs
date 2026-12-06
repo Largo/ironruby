@@ -1803,6 +1803,32 @@ sub! frozen odd blk: TypeError: wrong argument type Odd (expected Regexp) | Stri
         }
 
         /// <summary>
+        /// String#scrub! refuses a replacement together with a block first, valid string or not, frozen or not, as #scrub and
+        /// MRI's str_scrub do.
+        /// </summary>
+        public void String_ScrubBangPair1() {
+            TestOutput(@"
+require 'ruby4'
+def t(s); r = yield; puts ""#{s}: #{r.inspect}""; rescue Exception => e; puts ""#{s}: #{e.class}: #{e.message} | #{e.backtrace_locations.map(&:label).first(1).join}""; end
+t(""scrub! valid"") { (+""abc"").scrub!(1) { } }
+t(""scrub! invalid"") { (+""a\xffc"").scrub!(""?"") { } }
+t(""scrub! frozen"") { ""abc"".freeze.scrub!(""?"") { } }
+t(""scrub! nil blk"") { (+""a\xffc"").scrub!(nil) { ""!"" } }
+t(""scrub! repl"") { (+""a\xffc"").scrub!(""?"") }
+t(""scrub! valid blk"") { (+""abc"").scrub! { raise ""x"" } }
+t(""scrub pair"") { ""abc"".scrub(""?"") { } }
+", @"
+scrub! valid: ArgumentError: both of block and replacement given | String#scrub!
+scrub! invalid: ArgumentError: both of block and replacement given | String#scrub!
+scrub! frozen: ArgumentError: both of block and replacement given | String#scrub!
+scrub! nil blk: ""a!c""
+scrub! repl: ""a?c""
+scrub! valid blk: ""abc""
+scrub pair: ArgumentError: both of block and replacement given | String#scrub
+");
+        }
+
+        /// <summary>
         /// #tr of one ASCII character for another copies the receiver with the one replaced, without a map of the two sets:
         /// a lone ^ or - is the character itself, the answer is a plain String in the receiver's encoding, a second byte of a
         /// Shift_JIS character is not replaced, and a broken receiver raises.
