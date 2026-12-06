@@ -1532,6 +1532,11 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     locals, and setters called as `o.x = v`, taken (`{ @h[name] }` 69.8 -> 53.3 ns, a `def` 49.7).
     Left: bodies that write a captured local (4 of 154 in the stdlib and gems), `yield`/`super`, and
     the `*args, &block` forwarders.
+    Round 17 (2026-12-06, see Landed, perf/dm17 steps one to five): the family measured
+    (`Util/bench/blockmeth-shapes.rb`); bodies with keywords taken (164 -> 83 ns with keywords, 124 -> 56 without, a def
+    52), `public_send`, `Method#to_proc` and `Symbol#to_proc` calls without an argument array. Left: `|*a|` bodies
+    (106 against a def's 71: the JIT takes no rest parameter of a block), `instance_exec`/`instance_eval` with a block
+    (1.5-1.8 times CRuby), a yield in general (64 against CRuby's 30).
 24. **Struct with `keyword_init: true`: creating an object is 3.2 times CRuby** (1162
     against 369 ns; positional creation is level at 142 against 131). And
     `h.each_pair { |k, v| }` / `each_with_index` are 1.6 to 1.9 times CRuby (gap 13 with
@@ -1849,6 +1854,15 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     is left of it is coreclr preparing code later start-up needs anyway, so deferring init
     work moves its cost and saves nothing; the yield helpers lost AggressiveOptimization
     (JIT at `-e 1` 133 -> 111 methods, -2% instructions on all four commands).
+    2026-12-06, round 17 (perf/s17 on master 98266398, R2R host, the composite one): `-e 1` 246 ms
+    (CRuby 37), `gem list` 508 (138), irb to its prompt 562 (103). Of `-e 1`'s 1,057 binds, 69 build
+    rules (~35 ms); calls of a library method with more than five arguments always did, and with more
+    than thirteen also made a delegate type. The prelude's twenty such calls are now splatted
+    (Landed, perf/s17): -4.8% main-thread instructions on `-e 1`, -2.2 to -4.8% on the rest. Left
+    after it: rules for `new` of library classes (~11 ms of `gem list` and irb), conversions (4-6 ms),
+    `super` (~6 ms of `gem list`), and calls of more than five arguments in vendored files (~5 ms);
+    the method JIT's typed-body compiles (~10 ms of `gem list`'s main thread is the IL compile and .NET
+    JIT). See Rejected for what did not hold up.
 27. **Closed (perf/crubydiff, third round): `send` frames are hidden.** Was: **`send` with a String name leaves a `Kernel#send` frame in backtraces** that CRuby
     does not show (`[1].send("sum") { raise }`: IronRuby "Array#sum < Kernel#send", CRuby
     "Array#sum < <caller>"); with a Symbol it is right. Found by /perf-core's probes, not a
