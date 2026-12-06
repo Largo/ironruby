@@ -4938,7 +4938,7 @@ namespace IronRuby.Runtime {
         internal static readonly string[]/*!*/ WarmStartProgramOptions = new[] {
             "LoopOverInput", "PrintEachLine", "AutoSplit", "ChopLines",
             "NoInputRecordSeparator", "InputRecordSeparator",
-            "SkipToRubyShebang", "ScriptSwitches", "CheckSyntaxOnly",
+            "SkipToRubyShebang", "ScriptSwitches", "CheckSyntaxOnly", "SyntaxCheckQuiet",
             "Verbosity", "WarningCategoryFlags", "BacktraceLimit",
         };
 
@@ -5112,8 +5112,10 @@ namespace IronRuby.Runtime {
 
                 // -c: parsing (and compiling) the program is all that is asked for
                 if (RubyOptions.CheckSyntaxOnly) {
-                    Console.Out.Write("Syntax OK\n");
-                    Console.Out.Flush();
+                    if (!RubyOptions.SyntaxCheckQuiet) {
+                        Console.Out.Write("Syntax OK\n");
+                        Console.Out.Flush();
+                    }
                     return 0;
                 }
                 Scope warmScope = TakeWarmMainScope();

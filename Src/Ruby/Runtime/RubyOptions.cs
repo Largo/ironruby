@@ -40,6 +40,7 @@ namespace IronRuby.Runtime {
         private readonly bool _debugFrozenStringLiteral;
         private readonly long _backtraceLimit;
         private readonly bool _checkSyntaxOnly;
+        private readonly bool _syntaxCheckQuiet;
         private readonly ReadOnlyCollection<string>/*!*/ _warningCategoryFlags;
         private readonly string _standardLibraryPath;
         private readonly string _applicationBase;
@@ -145,6 +146,13 @@ namespace IronRuby.Runtime {
         /// </summary>
         public bool CheckSyntaxOnly {
             get { return _checkSyntaxOnly; }
+        }
+
+        /// <summary>
+        /// -y: with <see cref="CheckSyntaxOnly"/>, nothing is printed either (MRI's parser trace, which prism has not).
+        /// </summary>
+        public bool SyntaxCheckQuiet {
+            get { return _syntaxCheckQuiet; }
         }
 
         /// <summary>
@@ -309,6 +317,7 @@ namespace IronRuby.Runtime {
             _debugFrozenStringLiteral = GetOption(options, "DebugFrozenStringLiteral", false);
             _backtraceLimit = GetOption(options, "BacktraceLimit", -1L);
             _checkSyntaxOnly = GetOption(options, "CheckSyntaxOnly", false);
+            _syntaxCheckQuiet = GetOption(options, "SyntaxCheckQuiet", false);
             _warningCategoryFlags = GetStringCollectionOption(options, "WarningCategoryFlags") ?? EmptyStringCollection;
 
             _mainFile = GetOption(options, "MainFile", (string)null);
