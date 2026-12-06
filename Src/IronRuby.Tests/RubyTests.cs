@@ -1643,6 +1643,7 @@ namespace IronRuby.Tests {
                 File_OpenErrorMessages1,
                 Array_Cycle1,
                 Range_Recursive1,
+                Range_PercentStep1,
                 Array_JoinRecursive1,
                 Array_JoinNested1,
                 Pack_FormatModifiedTrailing1,

@@ -13868,9 +13868,13 @@ class Range
   private :__r_less__
   private :__ir_range_step__
 
-  def %(n)
+  # MRI's range_percent_step is range_step under another name: with a block it steps (an error raised in its frame,
+  # `Range#%'), without one the sequence or Enumerator is named after it, "((1..3).%(2))", "1..3:%(o)".
+  def %(n, &block)
+    return __ir_range_step__([n], &block) if block
     seq = step(n)
-    seq.__send__(:__ir_set_hidden_ivar__, :@__inspect_str__, [:%, n]) if seq.is_a?(::Enumerator::ArithmeticSequence)
+    return to_enum(:%, n) { seq.size } unless seq.is_a?(::Enumerator::ArithmeticSequence)
+    seq.__send__(:__ir_set_hidden_ivar__, :@__inspect_str__, [:%, n])
     seq
   end
 
