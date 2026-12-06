@@ -1372,6 +1372,43 @@ invalid Unicode Property \p: /\p/
 true
 ", 0, 8);
         }
+
+        /// <summary>
+        /// A '[' followed by ':' in a class starts a POSIX bracket only if an unescaped ':]' comes before any unescaped ']'
+        /// (fetch_token_in_cc), else a nested class: [[:alpha\:]], [[:alpha:foo]]. In a bracket a known name that ':]' does not
+        /// follow is an error, as is ':]' after an unknown name of up to 20 characters; a longer one leaves the '[' a member of the
+        /// class, with a warning (parse_posix_bracket). A warning given before the error is still given. Expected output is CRuby
+        /// 4.0's.
+        /// </summary>
+        public void Regex_PosixBracketOpen1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+['[[:alpha\:]]', '[[:alpha:foo]0]', '[[:abcdefghijklmnopqrstu:]]+', '[[:alp:]]', '[[:alphax:]]', '[[:alpha', '[[:^digit:]x]'].each do |s|
+  r = Regexp.new(s)
+  puts ""#{s} #{%w(a : [ ] f 0 1 x).select { r.match?(_1) }.join}""
+rescue RegexpError => e
+  puts e.message
+end
+$VERBOSE = true
+Regexp.new('[[:alpha:') rescue puts $!.message
+", @"
+character class has duplicated range: /[[:alpha\:]]/
+[[:alpha\:]] a:
+character class has duplicated range: /[[:alpha:foo]0]/
+[[:alpha:foo]0] a:f0
+character class has '[' without escape: /[[:abcdefghijklmnopqrstu:]]+/
+character class has duplicated range: /[[:abcdefghijklmnopqrstu:]]+/
+regular expression has ']' without escape: /[[:abcdefghijklmnopqrstu:]]+/
+[[:abcdefghijklmnopqrstu:]]+ 
+invalid POSIX bracket type: /[[:alp:]]/
+invalid POSIX bracket type: /[[:alphax:]]/
+premature end of char-class: /[[:alpha/
+character class has duplicated range: /[[:^digit:]x]/
+[[:^digit:]x] a:[]fx
+character class has duplicated range: /[[:alpha:/
+premature end of char-class: /[[:alpha:/
+", 0, 7);
+        }
     }
 }
 

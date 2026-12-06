@@ -813,13 +813,25 @@ namespace IronRuby.Builtins {
         /// literal's come from the parser instead, when the file is compiled.
         /// </summary>
         public void ReportWarnings(RubyContext/*!*/ context) {
-            var warnings = _warnings;
+            ReportWarnings(context, _warnings, _pattern, Encoding);
+        }
+
+        /// <summary>
+        /// The warnings Onigmo gave about <paramref name="pattern"/> before what <paramref name="error"/> says is wrong with it,
+        /// which MRI has written by the time it raises.
+        /// </summary>
+        public static void ReportWarnings(RubyContext/*!*/ context, Exception/*!*/ error, MutableString/*!*/ pattern) {
+            ReportWarnings(context, error.Data[RegexpTransformer.WarningsKey] as List<RegexpWarning>, pattern, pattern.Encoding);
+        }
+
+        private static void ReportWarnings(RubyContext/*!*/ context, List<RegexpWarning> warnings, MutableString/*!*/ pattern,
+            RubyEncoding/*!*/ encoding) {
             if (warnings == null) {
                 return;
             }
-            byte[] pattern = _pattern.ToByteArray();
+            byte[] bytes = pattern.ToByteArray();
             foreach (var warning in warnings) {
-                context.ReportWarning(FormatWarning(warning.Message, pattern, Encoding), warning.IsVerbose);
+                context.ReportWarning(FormatWarning(warning.Message, bytes, encoding), warning.IsVerbose);
             }
         }
 
@@ -928,7 +940,11 @@ namespace IronRuby.Builtins {
                 try {
                     result = new Regex(RegexpTransformer.Transform(pattern, _options, out _hasGAnchor, out warnings), ToClrOptions(_options), timeout);
                 } catch (Exception e) {
-                    throw TranslationError(e.Message);
+                    var error = TranslationError(e.Message);
+                    if (e.Data.Contains(RegexpTransformer.WarningsKey)) {
+                        error.Data[RegexpTransformer.WarningsKey] = e.Data[RegexpTransformer.WarningsKey];
+                    }
+                    throw error;
                 }
                 _warnings = warnings;
                 SharedRegex.Add(pattern, _options, timeout, result, _hasGAnchor, warnings);

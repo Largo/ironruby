@@ -246,6 +246,7 @@ namespace IronRuby.Tests {
                 Regex_WarningPatternText1,
                 Regex_VerboseWarnings1,
                 Regex_EscapeWithoutArgument1,
+                Regex_PosixBracketOpen1,
                 Regex_Latin1Ctype1,
                 StringScanner_InsideCharacter1,
                 StringScanner_ShorterSubject1,
