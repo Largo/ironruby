@@ -225,8 +225,38 @@ namespace IronRuby.Runtime.Calls {
         internal RubyMemberInfo Callee { get; set; }
         internal string CalleeName { get; set; }
 
+        // the frame label of what the rule calls when it is no method (a constructor), or null
+        private string _calleeLabel;
+
         internal string GetCalleeFrameLabel() {
-            return Callee != null ? GetLibraryFrameLabel(Callee, CalleeName) : null;
+            return _calleeLabel ?? (Callee != null ? GetLibraryFrameLabel(Callee, CalleeName) : null);
+        }
+
+        /// <summary>
+        /// The rule calls a CLR constructor or factory for Class#new, which MRI's frame names `Exception#initialize': its
+        /// arity errors and argument conversion errors are raised in that frame (see <see cref="AddCalleeFrame(string)"/>).
+        /// </summary>
+        internal void SetCalleeLabel(string/*!*/ label) {
+            Callee = null;
+            CalleeName = null;
+            _calleeLabel = label;
+        }
+
+        /// <summary>
+        /// The frame of a wrong number of arguments of what <see cref="SetCalleeLabel"/> named.
+        /// </summary>
+        internal void AddCalleeFrame(string/*!*/ label) {
+            if (!_error || !_arityError) {
+                return;
+            }
+            _arityError = false;
+            SetCalleeFrame(null, 0, label);
+        }
+
+        private void SetCalleeFrame(string file, int line, string/*!*/ label) {
+            _result = Methods.SetCalleeFrame.OpCall(
+                AstUtils.Convert(_result, typeof(Exception)), AstUtils.Constant(file, typeof(string)), AstUtils.Constant(line), AstUtils.Constant(label)
+            );
         }
 
         internal void AddCalleeFrame(RubyMemberInfo/*!*/ method, string/*!*/ name) {
@@ -247,9 +277,7 @@ namespace IronRuby.Runtime.Calls {
             } else if ((label = GetLibraryFrameLabel(method, name)) == null) {
                 return;
             }
-            _result = Methods.SetCalleeFrame.OpCall(
-                AstUtils.Convert(_result, typeof(Exception)), AstUtils.Constant(file, typeof(string)), AstUtils.Constant(line), AstUtils.Constant(label)
-            );
+            SetCalleeFrame(file, line, label);
         }
 
         public void SetMetaResult(DynamicMetaObject/*!*/ metaResult, CallArguments/*!*/ args) {

@@ -1595,6 +1595,63 @@ Data#to_s bad: RuntimeError: Bad#inspect < Data#inspect < block in <main>
         }
 
         /// <summary>
+        /// A wrong number of arguments of Class#new raises in the frame of the initialize the class has, as MRI's does:
+        /// `Exception#initialize' for RuntimeError.new(1, 2), `Thread::Mutex#initialize' for Mutex.new(1), whose library defines no
+        /// initialize of its own, `A#initialize' for a Ruby one; a CLR constructor's argument conversions raise in that frame too.
+        /// </summary>
+        public void Backtrace_ConstructorArityFrames1() {
+            TestOutput(@"
+require 'ruby4'
+class Odd; end
+ODD = Odd.new
+def labels
+  yield
+  nil
+rescue Exception => e
+  ""#{e.class}: "" + e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" && l !~ /\Ablock in Object#probe/ }.join("" < "")
+end
+def probe(name, &body)
+  seen = [labels(&body)]
+  300.times { labels(&body) }
+  v = labels(&body)
+  seen << v unless seen.include?(v)
+  puts ""#{name}: #{seen.join('  |  ')}""
+end
+class A; def initialize(a); end; end
+class B < Exception; end
+probe(""Exception.new(1, 2)"") { Exception.new(1, 2) }
+probe(""RuntimeError.new(1, 2)"") { RuntimeError.new(1, 2) }
+probe(""B.new(1, 2)"") { B.new(1, 2) }
+probe(""KeyError.new(1, 2)"") { KeyError.new(1, 2) }
+probe(""Mutex.new(1)"") { Mutex.new(1) }
+probe(""Object.new(1)"") { Object.new(1) }
+probe(""Hash.new(1, 2)"") { Hash.new(1, 2) }
+probe(""Range.new(1)"") { Range.new(1) }
+probe(""Thread::Queue.new(1, 2)"") { Thread::Queue.new(1, 2) }
+probe(""Class.new(1, 2)"") { Class.new(1, 2) }
+probe(""Module.new(1)"") { Module.new(1) }
+probe(""Set.new(1, 2)"") { Set.new(1, 2) }
+probe(""A.new"") { A.new }
+probe(""Range.new(odd)"") { Range.new(1, 2, 3, 4) }
+", @"
+Exception.new(1, 2): ArgumentError: Exception#initialize < block in <main>
+RuntimeError.new(1, 2): ArgumentError: Exception#initialize < block in <main>
+B.new(1, 2): ArgumentError: Exception#initialize < block in <main>
+KeyError.new(1, 2): ArgumentError: KeyError#initialize < block in <main>
+Mutex.new(1): ArgumentError: Thread::Mutex#initialize < block in <main>
+Object.new(1): ArgumentError: BasicObject#initialize < block in <main>
+Hash.new(1, 2): ArgumentError: Hash#initialize < block in <main>
+Range.new(1): ArgumentError: Range#initialize < block in <main>
+Thread::Queue.new(1, 2): ArgumentError: Thread::Queue#initialize < block in <main>
+Class.new(1, 2): ArgumentError: Class#initialize < block in <main>
+Module.new(1): ArgumentError: Module#initialize < block in <main>
+Set.new(1, 2): ArgumentError: Set#initialize < block in <main>
+A.new: ArgumentError: A#initialize < block in <main>
+Range.new(odd): ArgumentError: Range#initialize < block in <main>
+");
+        }
+
+        /// <summary>
         /// The library frames of the backtrace tests above, in optimized code: a whole run of this suite in one process tiers the
         /// library methods up (.NET's tiered compilation), and their optimized code made the call each ends in a tail call, which
         /// took the frame with it - Kernel#public_send's, Kernel#Integer's, Enumerator#next's, and Kernel#send's, without which a
