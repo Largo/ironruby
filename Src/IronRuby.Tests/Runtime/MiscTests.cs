@@ -12037,5 +12037,41 @@ p q.pop(timeout: 0.2)
 nil
 ");
         }
+
+        /// <summary>
+        /// Process.wait gives way to Timeout.timeout, Thread#raise and a trap handler while the child runs, as MRI's waitpid
+        /// does (EnvUtil's terminate relies on it). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Process_WaitInterruptible1() {
+            // no sleep(1), SIGUSR1 or SIGKILL to spawn and send on Windows
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) { return; }
+            TestOutput(@"
+require 'ruby4'
+require 'timeout'
+pid = spawn(""sleep"", ""5"")
+t = Time.now
+begin
+  Timeout.timeout(0.5) { Process.wait(pid) }
+rescue Timeout::Error
+  p [:timeout, Time.now - t < 3]
+end
+th = Thread.new { Process.wait(pid) rescue $! }
+sleep 0.2 until th.status == ""sleep""
+th.raise(RuntimeError, ""stop"")
+p th.value.message
+Process.kill(:KILL, pid)
+p Process.wait2(pid)[1].signaled?
+trap(:USR1) { puts ""trap"" }
+pid = spawn(""sleep"", ""1"")
+Thread.new { sleep 0.3; Process.kill(:USR1, Process.pid) }
+p Process.wait(pid) == pid
+", @"
+[:timeout, true]
+""stop""
+true
+trap
+true
+");
+        }
     }
 }
