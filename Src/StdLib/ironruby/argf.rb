@@ -427,6 +427,8 @@ ARGF_CLASS = Class.new do
         return false
       end
       @__started__ = true
+      # MRI's argf_next_argv: standard input cannot be edited in place (rb_warn, at the caller's line)
+      warn("Can't do inplace edit for stdio", uplevel: 0) if @__inplace__
       set_current($stdin, "-")
       return true
     end
@@ -443,6 +445,11 @@ ARGF_CLASS = Class.new do
     end
 
     if name == "-"
+      if @__inplace__
+        # and a "-" among the files is passed over, not read
+        warn("Can't do inplace edit for stdio; skipping", uplevel: 0)
+        return open_next
+      end
       set_current($stdin, name)
     else
       set_current(open_input(name), name)

@@ -12108,5 +12108,35 @@ true
 [[[], {}]]
 ");
         }
+
+        /// <summary>
+        /// ARGF in place mode warns that standard input cannot be edited in place, and passes over a "-" among the files
+        /// ("; skipping") rather than reading it, as MRI's argf_next_argv. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void ARGF_InplaceStdin1() {
+            TestOutput(@"
+require 'ruby4'
+require 'stringio'
+def warnings
+  err = $stderr
+  $stderr = StringIO.new
+  r = yield
+  [r, $stderr.string.sub(/\A.*?warning: /, """")]
+ensure
+  $stderr = err
+end
+$stdin = StringIO.new(""foo\n"")
+a = ARGF.class.new
+a.inplace_mode = "".bak""
+p warnings { a.gets }
+$stdin = StringIO.new(""bar\n"")
+b = ARGF.class.new(""-"")
+b.inplace_mode = "".bak""
+p warnings { b.gets }
+", @"
+[""foo\n"", ""Can't do inplace edit for stdio\n""]
+[nil, ""Can't do inplace edit for stdio; skipping\n""]
+");
+        }
     }
 }
