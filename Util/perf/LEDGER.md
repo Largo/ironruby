@@ -6843,6 +6843,29 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   the frame of an error the binder raises before a library method runs (an arity error of a constructor, a protocol
   conversion), and other library methods that end in a tail call or are small enough to inline - the matrix is the
   way to find them.
+  Round 19 (2026-12-06, on d7577f11): Method#call, #[] and #=== have their frame (8e26233b: the rule's body lifted into a
+  lambda called through a labelled trampoline, MethodCallFrames; the dispatcher continues in a labelled method; bind_call's
+  and to_proc's sites are interop calls, which leave it out); ab.rb within noise - calling every library method of the
+  lifted body through a delegate cost a hot m.call of Array#size 15% and was dropped, so a small one that raises loses its
+  frame once inlined there ([].method(:fetch).call(9) warm). Util/backtrace-frames-scan.rb (654b4efb) walks every public
+  method of ~20 core objects; with it 3db4352b kept ~60 methods' frames (tail calls; NoInlining where not hot): probes
+  that change with tiering off 86 -> 9, after warm-up 141 -> 95. Tried and dropped: Array.new's, String.new's and
+  Class#new's frame above #initialize - the dispatcher and the method JIT tell a construction by the InstanceConstructor
+  generator's identity and the JIT builds objects inline (JitCompiler.Objects.cs, out of bounds this round), and the
+  Class#new frame cost a Foo.new {} 25% (ab.rb); it needs the JIT's construction to make the frame. Left, by size (the
+  scan, cold, against CRuby: 513 probes differ):
+  - 233: the method's frame on a conversion error the binder raises before it runs (Array#&(Object.new)). Design: a
+    conversion binder per callee (ProtocolConversionAction made with the method's label, by the factory, not cloned -
+    a clone shares the original's rule cache), whose error expression calls RubyOps.SetCalleeFrame; the rule's
+    conversions and LibraryCallPlan's (LibraryArgumentConversion) both take it. No cost on success; the DLR
+    interpreter has no exception filters, so a catch in the rule is not the way.
+  - 174 other frames: one C# method of several names labelled by the first (is_a? for kind_of?, merge! for update, to_s
+    for inspect - MRI shows the name called where it defines both, the original where it aliases); Enumerable methods
+    with an Array fast path that skips #each (sort_by, inject, each_with_object; Hash#sort) - and Array#sort_by is
+    Array's, Enumerable's in CRuby; helpers shown (Set#initialize under Enumerable#to_set, Hash#each under
+    Enumerable#sum). 33 raise another class.
+  - Kernel#is_a?/#kind_of? and Integer/Float comparisons lose their frame once inlined; NoInlining there costs a hot
+    path, so not taken. Numeric#step is Integer#step (a C# fast path, as before).
 - **perf/json (2026-11-27) - `case` over String literals looks its subject up once while String#===
   is the library's (gap 7)** - gated 2026-11-28 (round 6's gate entry). Commit 0a78877 on `claude/perf-strsearch`, based on
   claude/happy-gauss-95wm2j 15285eb with 0518f08 merged in. Measured first: a perf profile of AWFY

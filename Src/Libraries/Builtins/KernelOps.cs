@@ -3144,8 +3144,12 @@ namespace IronRuby.Builtins {
         /// one - names the caller's line and not the prelude's.
         /// </summary>
         [RubyMethod("singleton_class")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyClass/*!*/ GetSingletonClass(RubyScope/*!*/ scope, object self) {
-            return RubyOps.DefineSingletonClass(scope, self);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyClass kept = RubyOps.DefineSingletonClass(scope, self);
+            GC.KeepAlive(scope);
+            return kept;
         }
 
         // 1.9: public: public_method

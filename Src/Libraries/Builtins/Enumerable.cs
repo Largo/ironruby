@@ -693,10 +693,14 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("grep_v")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object GrepV(CallSiteStorage<EachSite>/*!*/ each, BinaryOpStorage/*!*/ caseEquals,
             ConversionStorage<MutableString>/*!*/ stringTryCast, RubyScope/*!*/ scope,
             BlockParam action, object self, object pattern) {
-            return Grep(each, caseEquals, stringTryCast, scope, action, self, pattern, false);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = Grep(each, caseEquals, stringTryCast, scope, action, self, pattern, false);
+            GC.KeepAlive(each);
+            return kept;
         }
 
         private static object Grep(CallSiteStorage<EachSite>/*!*/ each, BinaryOpStorage/*!*/ caseEquals,
@@ -867,12 +871,18 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("max")]
         public static object GetMaximum(CallSiteStorage<EachSite>/*!*/ each, ComparisonStorage/*!*/ comparisonStorage, BlockParam comparer, object self) {
-            return GetExtreme(each, comparisonStorage, comparer, self, +1);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = GetExtreme(each, comparisonStorage, comparer, self, +1);
+            GC.KeepAlive(each);
+            return kept;
         }
 
         [RubyMethod("min")]
         public static object GetMinimum(CallSiteStorage<EachSite>/*!*/ each, ComparisonStorage/*!*/ comparisonStorage, BlockParam comparer, object self) {
-            return GetExtreme(each, comparisonStorage, comparer, self, -1);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = GetExtreme(each, comparisonStorage, comparer, self, -1);
+            GC.KeepAlive(each);
+            return kept;
         }
 
         private static object GetExtreme(CallSiteStorage<EachSite>/*!*/ each, ComparisonStorage/*!*/ comparisonStorage, BlockParam comparer, object self, int comparisonValue) {
@@ -1055,8 +1065,12 @@ namespace IronRuby.Builtins {
         #region sort, sort_by
 
         [RubyMethod("sort")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Sort(CallSiteStorage<EachSite>/*!*/ each, ComparisonStorage/*!*/ comparisonStorage, BlockParam keySelector, object self) {
-            return ArrayOps.SortInPlace(comparisonStorage, keySelector, ToArray(each, self));
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = ArrayOps.SortInPlace(comparisonStorage, keySelector, ToArray(each, self));
+            GC.KeepAlive(each);
+            return kept;
         }
 
         [RubyMethod("sort_by")]
