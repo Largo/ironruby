@@ -4878,6 +4878,53 @@ namespace IronRuby.Builtins {
             return CallMatchingHelper(storage, scope, self, "__ir_rpartition__", pattern, pattern);
         }
 
+        // The usual call, a String separator, done here: rb_str_partition's rb_str_index and three
+        // rb_str_subseq. The helper in ruby4.rb cost a call through a site, a Ruby frame, an Array for
+        // its two answers and the caller's scope, which a light frame had to make for it (451 ns for
+        // a 63 character line against CRuby's 258, #rpartition 573 against 186:
+        // Util/bench/strsearch2-shapes.rb part_a, rpart_a). The separator in the answer is the
+        // argument itself, as in MRI, where the helper answered a copy; and a redefined String#index
+        // is not called. A Regexp or a #to_str separator still goes to the helper, which sets $~.
+        [RubyMethod("partition")]
+        public static RubyArray/*!*/ Partition(MutableString/*!*/ self, [NotNull]MutableString/*!*/ separator) {
+            object index = Index(self, separator, 0);
+            int length = GetCharacterLength(self);
+            var result = new RubyArray(3);
+            if (index == null) {
+                // str_duplicate(rb_cString, str) and two str_new_empty_String(str)
+                result.Add(GetSubstring(self, 0, length));
+                result.Add(GetSubstring(self, 0, 0));
+                result.Add(GetSubstring(self, 0, 0));
+                return result;
+            }
+            int start = (int)index;
+            int end = start + GetCharacterLength(separator);
+            result.Add(GetSubstring(self, 0, start));
+            result.Add(separator);
+            result.Add(GetSubstring(self, end, length - end));
+            return result;
+        }
+
+        // rb_str_rpartition with a String separator: #rindex from the end, see Partition above.
+        [RubyMethod("rpartition")]
+        public static RubyArray/*!*/ LastPartition(MutableString/*!*/ self, [NotNull]MutableString/*!*/ separator) {
+            object index = LastIndexOf(self, separator);
+            int length = GetCharacterLength(self);
+            var result = new RubyArray(3);
+            if (index == null) {
+                result.Add(GetSubstring(self, 0, 0));
+                result.Add(GetSubstring(self, 0, 0));
+                result.Add(GetSubstring(self, 0, length));
+                return result;
+            }
+            int start = (int)index;
+            int end = start + GetCharacterLength(separator);
+            result.Add(GetSubstring(self, 0, start));
+            result.Add(separator);
+            result.Add(GetSubstring(self, end, length - end));
+            return result;
+        }
+
         // Start in range ==> search range from the first character towards the end.
         //
         // [-length, 0)     ==> [0, length + start]
@@ -5052,7 +5099,30 @@ namespace IronRuby.Builtins {
             return false;
         }
 
+        // The usual call, one String suffix, without the scope and the array of suffixes: see
+        // StartsWithString. The overload above does not use its scope, but a light frame calling it
+        // made one for it all the same (134 ns against CRuby's 47: Util/bench/strsearch2-shapes.rb
+        // ew_a). A #to_str object or several suffixes still go above.
+        [RubyMethod("end_with?")]
+        public static bool EndsWithString(MutableString/*!*/ self, [NotNull]MutableString/*!*/ suffix) {
+            self.RequireCompatibleEncoding(suffix);
+            return EndsWith(self, suffix);
+        }
+
         private static bool EndsWith(MutableString/*!*/ self, MutableString/*!*/ subString) {
+            // An ASCII suffix is compared where both strings are: counting the receiver's bytes and
+            // reading them one by one switches a non-ASCII receiver held as characters to bytes. Only
+            // in UTF-8 and the single byte encodings is an ASCII byte never part of another
+            // character (in Shift_JIS "\x83A" does not end with "A"), which is what the test of
+            // the boundary below comes to for such a suffix.
+            if (FastSearchEnabled && subString.IsAscii()) {
+                RubyEncoding encoding = self.Encoding;
+                if (encoding == RubyEncoding.UTF8 || encoding.CodePage == RubyEncoding.CodePageBinary ||
+                    encoding.CodePage == RubyEncoding.CodePageAscii) {
+                    return self.EndsWithAscii(subString);
+                }
+            }
+
             int suffix = subString.GetByteCount();
             if (self.GetByteCount() < suffix) {
                 return false;
@@ -5196,6 +5266,26 @@ namespace IronRuby.Builtins {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given 0, expected 1+)"));
             }
             return InternalCount(self, strs);
+        }
+
+        // The usual call, one set, without the array of sets; and rb_str_count's own shortcut for a
+        // set that is one ASCII character, which is counted without building the selectors
+        // (CharacterSelectorSet.Parse: 143 ns for s.count("a") on a 63 character line against
+        // CRuby's 62, Util/bench/strsearch2-shapes.rb count1_a). One character is itself whichever
+        // it is: "^", "-" and "\\" mean something only next to another. The receiver is checked
+        // and read as InternalCount does.
+        [RubyMethod("count")]
+        public static object Count(MutableString/*!*/ self, [NotNull]MutableString/*!*/ set) {
+            if (FastSearchEnabled && set.GetCharCount() == 1 && set.IsAscii() && self.Encoding.IsAsciiIdentity) {
+                int c = set.GetChar(0);
+                RequireValidEncoding(self);
+                self.PrepareForCharacterRead();
+                ReadOnlySpan<char> chars;
+                ReadOnlySpan<byte> bytes;
+                int count = self.GetCharacterData(out chars, out bytes) ? chars.Count((char)c) : bytes.Count((byte)c);
+                return ScriptingRuntimeHelpers.Int32ToObject(count);
+            }
+            return InternalCount(self, new[] { set });
         }
 
         #endregion
@@ -6730,6 +6820,31 @@ namespace IronRuby.Builtins {
             }
             RequireValidEncoding(from);
             RequireValidEncoding(to);
+
+            // One ASCII character for another, as s.tr("-", "_") is: a copy with the one replaced,
+            // which .NET does many characters at a time, instead of a map of the two sets and a
+            // lookup and two virtual calls per character (800 ns for a 63 character line against
+            // CRuby's 240: Util/bench/strsearch2-shapes.rb tr1_a). A set of one character is that
+            // character ("^" and "-" too), and an ASCII one maps nothing else in any encoding that
+            // reads ASCII as itself; the receiver is read as characters, as below.
+            if (FastSearchEnabled && !inplace && !squeeze && encoding == originalEncoding && originalEncoding.IsAsciiIdentity &&
+                from.GetCharCount() == 1 && to.GetCharCount() == 1 && from.IsAscii() && to.IsAscii()) {
+                int f = from.GetChar(0), t = to.GetChar(0);
+                src.PrepareForCharacterRead();
+                ReadOnlySpan<char> chars;
+                ReadOnlySpan<byte> bytes;
+                if (src.GetCharacterData(out chars, out bytes)) {
+                    anyCharacterMaps = chars.Contains((char)f);
+                    char[] replaced = new char[chars.Length];
+                    chars.Replace(replaced, (char)f, (char)t);
+                    return src.CreateDerived(replaced, replaced.Length);
+                } else {
+                    anyCharacterMaps = bytes.Contains((byte)f);
+                    byte[] replaced = new byte[bytes.Length];
+                    bytes.Replace(replaced, (byte)f, (byte)t);
+                    return src.CreateDerived(replaced, replaced.Length);
+                }
+            }
 
             MutableString dst;
             if (inplace) {

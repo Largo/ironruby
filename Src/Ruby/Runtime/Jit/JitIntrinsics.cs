@@ -647,6 +647,32 @@ namespace IronRuby.Runtime.Jit {
             throw Deopt();
         }
 
+        /// <summary>
+        /// `(b..) === v' (<paramref name="endless"/>) or `(..e) === v' / `(...e) === v' with an Integer
+        /// bound, v an object: as CaseIntRange, with the one comparison such a range makes. A beginless
+        /// range asks the subject's own &lt;=&gt;, so <paramref name="noCoerce"/> is 0 for it and a subject
+        /// that is not a number deopts.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public static bool CaseOpenIntRange(object value, int bound, bool endless, bool exclusive, bool floats, int noCoerce) {
+            if (value is int) {
+                int v = (int)value;
+                return endless ? bound <= v : exclusive ? v < bound : v <= bound;
+            }
+            if (value is long) {
+                long v = (long)value;
+                return endless ? bound <= v : exclusive ? v < bound : v <= bound;
+            }
+            if (floats && value is double) {
+                double v = (double)value;
+                return endless ? bound <= v : exclusive ? v < bound : v <= bound;
+            }
+            if (((noCoerce >> CaseKind(value)) & 1) != 0) {
+                return false;
+            }
+            throw Deopt();
+        }
+
         // ---- Array#[], Hash#[], #key?, #fetch, #size -------------------------------------
         // The receiver is an object the specialization knows nothing about; the helper checks its
         // CLR type, which is exactly what makes it an instance of Array or Hash itself rather than

@@ -722,5 +722,72 @@ p (1..100).map { |i| own.find(i % 50 == 0 ? 2 : 1) }.uniq
             int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
             Assert(specializedHere >= 3, System.String.Format("methods specialized: {0} (expected at least 3)", specializedHere));
         }
+
+        /// <summary>
+        /// `when b..' and `when ..e' / `when ...e' with Integer bounds in a typed body: an endless range asks only
+        /// `b &lt;=&gt; v', a beginless one only the subject's own `v &lt;=&gt; e' - so it is answered for Integers and Floats, and
+        /// any other subject, or a redefined Integer#&lt;=&gt;, goes back to the generic code.
+        /// </summary>
+        public void JitCore_CaseOpenRange1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class OrGrade
+  LIMIT = 1000
+  def any(v)
+    case v
+    when ...0 then :negative
+    when 0..9 then :digit
+    when LIMIT.. then :big
+    else :other
+    end
+  end
+  def int(v)
+    case v
+    when ..-1 then :negative
+    when 500.. then :big
+    else :small
+    end
+  end
+  def flt(x)
+    case x
+    when ...0 then :negative
+    when 1000.. then :big
+    else :middle
+    end
+  end
+  def endless(v)
+    case v
+    when 5.. then :five_up
+    when String then :str
+    else :other
+    end
+  end
+end
+g = OrGrade.new
+mix = [3, 50, 2000, 'x', :s, nil, [1], { a: 1 }, true, 2.5, -7.5]
+300.times { |i| g.any(mix[i % mix.size]); g.endless(mix[i % mix.size]); g.int(i - 100); g.flt(i * 7.5 - 100.0) }
+edges = [-2**70, -1, 0, 9, 10, 999, 1000, 2**31, 2**70, -0.5, -0.0, 9.5, 1e30, -1e30, 0.0 / 0.0, 3r]
+p edges.map { |v| g.any(v) }
+p edges.map { |v| g.int(v) }
+p edges.map { |v| g.flt(v) }
+p (mix + edges).map { |v| g.endless(v) }
+p mix.map { |v| [g.any(v), g.int(v), g.flt(v)] }
+seen = []
+200.times do |i|
+  class Integer; alias_method :or_cmp, :<=>; def <=>(o) = (o == 77 ? -1 : or_cmp(o)); end if i == 100
+  seen << [g.any(77), g.int(77), g.endless(3)]
+end
+p seen.uniq
+", @"
+[:negative, :negative, :digit, :digit, :other, :other, :big, :big, :big, :negative, :digit, :other, :big, :negative, :other, :digit]
+[:negative, :negative, :small, :small, :small, :big, :big, :big, :big, :small, :small, :small, :big, :negative, :small, :small]
+[:negative, :negative, :middle, :middle, :middle, :middle, :big, :big, :big, :negative, :middle, :middle, :big, :negative, :middle, :middle]
+[:other, :five_up, :five_up, :str, :other, :other, :other, :other, :other, :other, :other, :other, :other, :other, :five_up, :five_up, :five_up, :five_up, :five_up, :five_up, :other, :other, :five_up, :five_up, :other, :other, :other]
+[[:digit, :small, :middle], [:other, :small, :middle], [:big, :big, :big], [:other, :small, :middle], [:other, :small, :middle], [:other, :small, :middle], [:other, :small, :middle], [:other, :small, :middle], [:other, :small, :middle], [:digit, :small, :middle], [:negative, :negative, :negative]]
+[[:other, :small, :other], [:big, :big, :other]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 4, System.String.Format("methods specialized: {0} (expected at least 4)", specializedHere));
+        }
     }
 }
