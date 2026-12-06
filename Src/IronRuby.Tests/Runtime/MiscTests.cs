@@ -2151,6 +2151,7 @@ Encoding::InvalidByteSequenceError
         /// JSON.parse converts a source that is neither UTF-8 nor BINARY with String#encode and makes
         /// what that answers a String with to_str, as the json gem's StringValue does. It cast the answer to
         /// a String in C#, so an encode answering an object with to_str was an InvalidCastException.
+        /// The gem converts twice, so a String that encode answers in another encoding is converted again.
         /// </summary>
         public void Json_ParseEncodeResult1() {
             TestOutput(@"
@@ -2167,10 +2168,24 @@ begin
 rescue TypeError => e
   p e.class, e.message
 end
+# the gem converts twice, so what an encode of the source's own answers is converted again
+s = '[0]'.encode('UTF-16LE')
+def s.encode(*) = '[1]'.encode('UTF-16LE')
+p JSON.parse(s)
+s = '[0]'.encode('UTF-16LE')
+def s.encode(*) = '[1]'.b
+p JSON.parse(s)
+s = '[0]'.encode('UTF-16LE')
+o = Class.new { def to_str = '[2]'.encode('UTF-16LE') }.new
+s.define_singleton_method(:encode) { |*| o }
+p JSON.parse(s)
 ", @"
 [2]
 TypeError
 ""no implicit conversion of Integer into String""
+[1]
+[1]
+[2]
 ");
         }
 

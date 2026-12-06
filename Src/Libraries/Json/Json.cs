@@ -531,16 +531,26 @@ namespace IronRuby.StandardLibrary.Json {
         /// String#encode, which raises for bytes its encoding does not have: "\xFF" tagged US-ASCII
         /// is an Encoding::InvalidByteSequenceError, where it used to be parsed. What #encode answers is
         /// made a String with to_str, as the gem's StringValue does: an encode that answers something
-        /// else is a TypeError, not an InvalidCastException.
+        /// else is a TypeError, not an InvalidCastException. The gem converts twice - Parser.parse
+        /// (cParser_m_parse) does, and cParser_parse does again - so a String that is still not UTF-8
+        /// after the first, which an encode of the source's own can answer, is converted once more.
         /// </summary>
         private static byte[]/*!*/ SourceBytes(BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr,
             MutableString/*!*/ source) {
-            var encoding = source.Encoding;
-            if (encoding != RubyEncoding.UTF8 && encoding != RubyEncoding.Binary) {
-                var site = encodeStorage.GetCallSite("encode");
-                source = Protocols.CastToString(toStr, site.Target(site, source, RubyEncoding.UTF8));
-            }
+            source = ConvertEncoding(encodeStorage, toStr, source);
+            source = ConvertEncoding(encodeStorage, toStr, source);
             return source.ToByteArray();
+        }
+
+        // convert_encoding, and StringValue on what it answers
+        private static MutableString/*!*/ ConvertEncoding(BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr,
+            MutableString/*!*/ source) {
+            var encoding = source.Encoding;
+            if (encoding == RubyEncoding.UTF8 || encoding == RubyEncoding.Binary) {
+                return source;
+            }
+            var site = encodeStorage.GetCallSite("encode");
+            return Protocols.CastToString(toStr, site.Target(site, source, RubyEncoding.UTF8));
         }
 
         /// <summary>The call site of JSON.__ir_decimal__(decimal_class, text), in json.rb.</summary>
