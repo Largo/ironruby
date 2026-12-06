@@ -208,9 +208,13 @@ namespace IronRuby.Builtins {
 
         // Integer(string), Integer(fixnum) and Integer(float), the common calls, without the storages and the keyword parameter of the
         // general overload below: the binder's dispatch to that one cost more than the conversion (~100 ns for a Fixnum).
+        // (not `return ParseInteger(...)', which optimized code - a tiered-up method, as a long run's are - made a tail call: the frame
+        // of Kernel#Integer went, and Integer("zz") had none; the GC.KeepAlive after the call generates no code)
         [RubyMethod("Integer", RubyMethodAttributes.PrivateInstance)]
         public static object ToInteger(RubyContext/*!*/ context, object self, [NotNull]MutableString/*!*/ value) {
-            return ParseInteger(value, 0, true, context);
+            object result = ParseInteger(value, 0, true, context);
+            GC.KeepAlive(value);
+            return result;
         }
 
         [RubyMethod("Integer", RubyMethodAttributes.PrivateInstance)]
@@ -240,7 +244,10 @@ namespace IronRuby.Builtins {
             // the common cases, without the keyword and protocol machinery
             if (radixOrOptions == Missing.Value) {
                 if (value is MutableString str) {
-                    return ParseInteger(str, 0, true, fixnumCast.Context);
+                    // (not a tail call: see the overload above)
+                    object parsed = ParseInteger(str, 0, true, fixnumCast.Context);
+                    GC.KeepAlive(str);
+                    return parsed;
                 }
                 if (value is int || value is long || value is BigInteger) {
                     return value;
@@ -2645,7 +2652,9 @@ namespace IronRuby.Builtins {
             var site = GetSendSite(sendStorage, scope, methodName, new RubyCallSignature(0,
                 RubyCallFlags.HasScope | RubyCallFlags.HasBlock | RubyCallFlags.IsInteropCall)
             );
-            return site.Target(site, scope, self, block != null ? block.Proc : null);
+            object result = site.Target(site, scope, self, block != null ? block.Proc : null);
+            GC.KeepAlive(site);
+            return result;
         }
 
         [RubyMethod("public_send")]
@@ -2658,8 +2667,15 @@ namespace IronRuby.Builtins {
             var site = GetSendSite(sendStorage, scope, methodName, new RubyCallSignature(1,
                 RubyCallFlags.HasScope | RubyCallFlags.HasSplattedArgument | RubyCallFlags.HasBlock | RubyCallFlags.IsInteropCall)
             );
-            return site.Target(site, scope, self, block != null ? block.Proc : null, RubyOps.MakeArrayN(args));
+            object result = site.Target(site, scope, self, block != null ? block.Proc : null, RubyOps.MakeArrayN(args));
+            GC.KeepAlive(site);
+            return result;
         }
+
+        // Every send and public_send ends in the site's call, then a GC.KeepAlive, which generates no code: optimized code (a tiered-up
+        // method, as a long run's are) made the call a tail call, and the frame went - public_send's, which a backtrace shows, and
+        // send's, which it hides but which keeps the frame of a method sent that has none as an operator ("s".freeze.send(:<<, "x"),
+        // RubyStackTraceOperatorAttribute).
 
         // ARGS: 0
         [RubyMethod("send")]
@@ -2670,7 +2686,9 @@ namespace IronRuby.Builtins {
             var site = GetSendSite(storage, scope, methodName,
                 new RubyCallSignature(0, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf)
             );
-            return site.Target(site, scope, self);
+            object result = site.Target(site, scope, self);
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: 0&
@@ -2682,7 +2700,9 @@ namespace IronRuby.Builtins {
             var site = GetSendSite(storage, scope, methodName,
                 new RubyCallSignature(0, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock)
             );
-            return site.Target(site, scope, self, block != null ? block.Proc : null);
+            object result = site.Target(site, scope, self, block != null ? block.Proc : null);
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: 1
@@ -2697,7 +2717,9 @@ namespace IronRuby.Builtins {
                 new RubyCallSignature(1, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf)
             );
 
-            return site.Target(site, scope, self, arg1);
+            object result = site.Target(site, scope, self, arg1);
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: 1&
@@ -2711,7 +2733,9 @@ namespace IronRuby.Builtins {
             var site = GetSendSite(storage, scope, methodName,
                 new RubyCallSignature(1, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock)
             );
-            return site.Target(site, scope, self, block != null ? block.Proc : null, arg1);
+            object result = site.Target(site, scope, self, block != null ? block.Proc : null, arg1);
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: 2
@@ -2726,7 +2750,9 @@ namespace IronRuby.Builtins {
                 new RubyCallSignature(2, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf)
             );
 
-            return site.Target(site, scope, self, arg1, arg2);
+            object result = site.Target(site, scope, self, arg1, arg2);
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: 2&
@@ -2740,7 +2766,9 @@ namespace IronRuby.Builtins {
             var site = GetSendSite(storage, scope, methodName,
                 new RubyCallSignature(2, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock)
             );
-            return site.Target(site, scope, self, block != null ? block.Proc : null, arg1, arg2);
+            object result = site.Target(site, scope, self, block != null ? block.Proc : null, arg1, arg2);
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: 3
@@ -2755,7 +2783,9 @@ namespace IronRuby.Builtins {
                 new RubyCallSignature(3, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf)
             );
 
-            return site.Target(site, scope, self, arg1, arg2, arg3);
+            object result = site.Target(site, scope, self, arg1, arg2, arg3);
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: 3&
@@ -2769,7 +2799,9 @@ namespace IronRuby.Builtins {
             var site = GetSendSite(storage, scope, methodName,
                 new RubyCallSignature(3, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock)
             );
-            return site.Target(site, scope, self, block != null ? block.Proc : null, arg1, arg2, arg3);
+            object result = site.Target(site, scope, self, block != null ? block.Proc : null, arg1, arg2, arg3);
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: N
@@ -2784,7 +2816,9 @@ namespace IronRuby.Builtins {
                 new RubyCallSignature(1, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasSplattedArgument)
             );
 
-            return site.Target(site, scope, self, RubyOps.MakeArrayN(args));
+            object result = site.Target(site, scope, self, RubyOps.MakeArrayN(args));
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: N&
@@ -2799,7 +2833,9 @@ namespace IronRuby.Builtins {
                 new RubyCallSignature(1, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasSplattedArgument |
                     RubyCallFlags.HasBlock)
             );
-            return site.Target(site, scope, self, block != null ? block.Proc : null, RubyOps.MakeArrayN(args));
+            object result = site.Target(site, scope, self, block != null ? block.Proc : null, RubyOps.MakeArrayN(args));
+            GC.KeepAlive(site);
+            return result;
         }
 
         // The site a send dispatches through: the send site's own (its storage), or - for a send made
