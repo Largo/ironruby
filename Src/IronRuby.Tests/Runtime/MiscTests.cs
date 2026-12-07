@@ -12665,6 +12665,64 @@ nil
         }
 
         /// <summary>
+        /// Set has no #pretty_print until pp is loaded, as in Ruby 4.0 (pp.rb defines Set's); a subclass's
+        /// "#<MySet: {1, 2}>" form is Set::SubclassCompatible's (set/subclass_compatible.rb), which pp.rb's Set#pretty_print does
+        /// not replace.
+        /// </summary>
+        public void Set_PrettyPrint1() {
+            TestOutput(@"
+require 'ruby4'
+require 'set'
+class MySet < Set; end
+p Set[1].respond_to?(:pretty_print), Set.method_defined?(:pretty_print_cycle), MySet.method_defined?(:pretty_print)
+pp Set[1, 2], MySet[1, 2], Set[], MySet[]
+s = Set[1]; s << s; pp s
+m = MySet[1]; m << m; pp m
+require ""pp""
+p Set.method_defined?(:pretty_print), Set.method_defined?(:pretty_print_cycle)
+pp Set[*(1..12).map { |i| ""x"" * i }]
+pp MySet[*(1..12).map { |i| ""x"" * i }]
+", @"
+false
+false
+true
+Set[1, 2]
+#<MySet: {1, 2}>
+Set[]
+#<MySet: {}>
+Set[1, Set[...]]
+#<MySet: {1, #<MySet: {...}>}>
+true
+true
+Set[""x"",
+ ""xx"",
+ ""xxx"",
+ ""xxxx"",
+ ""xxxxx"",
+ ""xxxxxx"",
+ ""xxxxxxx"",
+ ""xxxxxxxx"",
+ ""xxxxxxxxx"",
+ ""xxxxxxxxxx"",
+ ""xxxxxxxxxxx"",
+ ""xxxxxxxxxxxx""]
+#<MySet:
+ {""x"",
+  ""xx"",
+  ""xxx"",
+  ""xxxx"",
+  ""xxxxx"",
+  ""xxxxxx"",
+  ""xxxxxxx"",
+  ""xxxxxxxx"",
+  ""xxxxxxxxx"",
+  ""xxxxxxxxxx"",
+  ""xxxxxxxxxxx"",
+  ""xxxxxxxxxxxx""}>
+");
+        }
+
+        /// <summary>
         /// Process.wait gives way to Timeout.timeout, Thread#raise and a trap handler while the child runs, as MRI's waitpid
         /// does (EnvUtil's terminate relies on it). Expected output is CRuby 4.0's.
         /// </summary>

@@ -1745,6 +1745,90 @@ ArgumentError: wrong number of arguments (given 0, expected 1+)
         }
 
         /// <summary>
+        /// String#sub and #sub! with one argument that is neither a Regexp nor a String: without a block MRI's arity error
+        /// (given 1, expected 2), with one the pattern of get_pat_quoted - #to_str, or "wrong argument type Odd (expected Regexp)"
+        /// in String#sub's frame. The binder used to fall through to the block overload ("tried to create Proc object without a
+        /// block") and named the class of the previous call's argument.
+        /// </summary>
+        public void String_SubPatternArgument1() {
+            TestOutput(@"
+require 'ruby4'
+class S; def to_str = ""b""; end
+class Odd; end
+def t(s); r = yield; puts ""#{s}: #{r.inspect}""; rescue Exception => e; puts ""#{s}: #{e.class}: #{e.message} | #{e.backtrace_locations.map(&:label).first(1).join}""; end
+t(""sub S blk"") { ""abc"".sub(S.new) { ""X"" } }
+t(""sub S"") { ""abc"".sub(S.new) }
+t(""sub S str"") { ""abc"".sub(S.new, ""X"") }
+t(""sub odd"") { ""abc"".sub(Odd.new) }
+t(""sub odd blk"") { ""abc"".sub(Odd.new) { ""X"" } }
+t(""sub nil"") { ""abc"".sub(nil) }
+t(""sub nil blk"") { ""abc"".sub(nil) { ""X"" } }
+t(""sub 1 blk"") { ""abc"".sub(1) { ""X"" } }
+t(""sub re"") { ""abc"".sub(/b/) }
+t(""sub str"") { ""abc"".sub(""b"") }
+t(""sub re blk"") { ""abc"".sub(/b/) { ""X"" } }
+t(""sub str blk"") { ""abc"".sub(""b"") { ""X"" } }
+t(""sub $~"") { ""abc"".sub(S.new) { $~[0] + ""!"" } }
+t(""sub! S blk"") { (+""abc"").sub!(S.new) { ""X"" } }
+t(""sub! S"") { (+""abc"").sub!(S.new) }
+t(""sub! odd"") { (+""abc"").sub!(Odd.new) }
+t(""sub! odd blk"") { (+""abc"").sub!(Odd.new) { ""X"" } }
+t(""sub! re"") { (+""abc"").sub!(/b/) }
+t(""sub! re blk"") { (+""abc"").sub!(/b/) { ""X"" } }
+t(""sub! frozen odd"") { ""abc"".freeze.sub!(Odd.new) }
+t(""sub! frozen odd blk"") { ""abc"".freeze.sub!(Odd.new) { ""X"" } }
+", @"
+sub S blk: ""aXc""
+sub S: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub
+sub S str: ""aXc""
+sub odd: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub
+sub odd blk: TypeError: wrong argument type Odd (expected Regexp) | String#sub
+sub nil: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub
+sub nil blk: TypeError: wrong argument type nil (expected Regexp) | String#sub
+sub 1 blk: TypeError: wrong argument type Integer (expected Regexp) | String#sub
+sub re: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub
+sub str: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub
+sub re blk: ""aXc""
+sub str blk: ""aXc""
+sub $~: ""ab!c""
+sub! S blk: ""aXc""
+sub! S: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub!
+sub! odd: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub!
+sub! odd blk: TypeError: wrong argument type Odd (expected Regexp) | String#sub!
+sub! re: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub!
+sub! re blk: ""aXc""
+sub! frozen odd: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub!
+sub! frozen odd blk: TypeError: wrong argument type Odd (expected Regexp) | String#sub!
+");
+        }
+
+        /// <summary>
+        /// String#scrub! refuses a replacement together with a block first, valid string or not, frozen or not, as #scrub and
+        /// MRI's str_scrub do.
+        /// </summary>
+        public void String_ScrubBangPair1() {
+            TestOutput(@"
+require 'ruby4'
+def t(s); r = yield; puts ""#{s}: #{r.inspect}""; rescue Exception => e; puts ""#{s}: #{e.class}: #{e.message} | #{e.backtrace_locations.map(&:label).first(1).join}""; end
+t(""scrub! valid"") { (+""abc"").scrub!(1) { } }
+t(""scrub! invalid"") { (+""a\xffc"").scrub!(""?"") { } }
+t(""scrub! frozen"") { ""abc"".freeze.scrub!(""?"") { } }
+t(""scrub! nil blk"") { (+""a\xffc"").scrub!(nil) { ""!"" } }
+t(""scrub! repl"") { (+""a\xffc"").scrub!(""?"") }
+t(""scrub! valid blk"") { (+""abc"").scrub! { raise ""x"" } }
+t(""scrub pair"") { ""abc"".scrub(""?"") { } }
+", @"
+scrub! valid: ArgumentError: both of block and replacement given | String#scrub!
+scrub! invalid: ArgumentError: both of block and replacement given | String#scrub!
+scrub! frozen: ArgumentError: both of block and replacement given | String#scrub!
+scrub! nil blk: ""a!c""
+scrub! repl: ""a?c""
+scrub! valid blk: ""abc""
+scrub pair: ArgumentError: both of block and replacement given | String#scrub
+");
+        }
+
+        /// <summary>
         /// #tr of one ASCII character for another copies the receiver with the one replaced, without a map of the two sets:
         /// a lone ^ or - is the character itself, the answer is a plain String in the receiver's encoding, a second byte of a
         /// Shift_JIS character is not replaced, and a broken receiver raises.

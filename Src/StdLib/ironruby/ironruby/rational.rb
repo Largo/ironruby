@@ -299,11 +299,17 @@ class Rational < Numeric
   end
 
   # rb_rational_abs
+  # (abs and magnitude: a def of each, the same method - MRI's one function, named in a frame as called)
   def abs
     return ::Rational.__new_internal__(-numerator, denominator) if numerator < 0
     self
   end
-  alias magnitude abs
+
+  def magnitude
+    return ::Rational.__new_internal__(-numerator, denominator) if numerator < 0
+    self
+  end
+  __ir_same_method__(:magnitude, :abs)
 
   # nurat_floor / nurat_ceil / nurat_truncate: the precision-free forms.
   def __ir_floor__

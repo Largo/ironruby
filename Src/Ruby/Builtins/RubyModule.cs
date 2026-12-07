@@ -3843,6 +3843,13 @@ namespace IronRuby.Builtins {
                     }
 
                 } else if (!visited.ContainsKey(name)) {
+                    if (member.IsInteropMember && (module.Restrictions & ModuleRestrictions.NoNameMapping) != 0 &&
+                        ResolveMethodNoLock(name, VisibilityContext.AllVisible) is var resolved && resolved.Found && !ReferenceEquals(resolved.Owner, module)) {
+                        // a CLR member of the type behind a built-in that a call by the name does not reach - Time's DateTime
+                        // operator <, Float's Double !=: the call goes on to Comparable#< and BasicObject#!=, which are listed
+                        return false;
+                    }
+
                     if (instanceMethods && !inherited && (objectMethods ? firstClassOwned != null && firstClassOwned.Contains(module) : !ReferenceEquals(module, this)) ||
                         singletonMethods && !inherited && !ReferenceEquals(module, this)) {
                         // a prepended module's member: not this module's, and it must not hide

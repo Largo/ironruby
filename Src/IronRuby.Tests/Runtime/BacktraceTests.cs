@@ -1691,6 +1691,172 @@ Range.new(odd): ArgumentError: Range#initialize < block in <main>
         }
 
         /// <summary>
+        /// An argument none of a library method's overloads takes (7.to_s(Object.new), whose radix is a plain int) raises in the
+        /// method's frame, as a wrong number of arguments does and as MRI's C method raises it; Kernel#send and #__send__, which leave
+        /// no frame, raise in the caller's.
+        /// </summary>
+        public void Backtrace_ResolverErrorFrames1() {
+            TestOutput(@"
+require 'ruby4'
+def bt = yield rescue ""#{$!.class}: #{$!.message} | "" + $!.backtrace.first(2).map { _1.sub(/^.*?:\d+:in /, """") }.join("" < "")
+puts bt { 7.to_s(Object.new) }, bt { 7.inspect(Object.new) }, bt { (2**70).to_s(Object.new) }, bt { 7.public_send(:to_s, Object.new) }
+puts bt { 1.send(1) }, bt { 1.__send__(1) }, bt { 1.public_send(1) }, bt { 1.respond_to?(1) }
+puts bt { Comparable.instance_method(1) }, bt { [1].first(""x"") }, bt { ""a"".center(1, 2) }
+", @"
+TypeError: no implicit conversion of Object into Integer | 'Integer#to_s' < 'block in <main>'
+TypeError: no implicit conversion of Object into Integer | 'Integer#to_s' < 'block in <main>'
+TypeError: no implicit conversion of Object into Integer | 'Integer#to_s' < 'block in <main>'
+TypeError: no implicit conversion of Object into Integer | 'Integer#to_s' < 'Kernel#public_send'
+TypeError: 1 is not a symbol nor a string | 'block in <main>' < 'Object#bt'
+TypeError: 1 is not a symbol nor a string | 'block in <main>' < 'Object#bt'
+TypeError: 1 is not a symbol nor a string | 'Kernel#public_send' < 'block in <main>'
+TypeError: 1 is not a symbol nor a string | 'Kernel#respond_to?' < 'block in <main>'
+TypeError: 1 is not a symbol nor a string | 'Module#instance_method' < 'block in <main>'
+TypeError: no implicit conversion of String into Integer | 'Array#first' < 'block in <main>'
+TypeError: no implicit conversion of Integer into String | 'String#center' < 'block in <main>'
+");
+        }
+
+        /// <summary>
+        /// Enumerable#zip and Integer#remainder raise in their own frame, as MRI's C functions do: the prelude's used to call
+        /// Array#map and Numeric#remainder (an alias of it) on the way, whose frames showed.
+        /// </summary>
+        public void Backtrace_PreludeHelperFrames1() {
+            TestOutput(@"
+require 'ruby4'
+class Odd; end
+def l(s); yield; rescue Exception => e; puts ""#{s}: #{e.class}: #{e.message[0,60]} | #{e.backtrace_locations.map(&:label).first(3).join(' < ')}""; else puts ""#{s}: ok""; end
+l(""Hash#zip"") { {a: 1}.zip(Odd.new) }
+l(""Range#zip"") { (1..2).zip(Odd.new) }
+l(""Struct#zip"") { Struct.new(:a).new(1).zip([1], Odd.new) }
+l(""Integer#remainder"") { 7.remainder(Odd.new) }
+l(""Rational#remainder"") { 3r.remainder(Odd.new) }
+p({a: 1, b: 2}.reverse_each.to_a, {a: 1, b: 2}.reverse_each { |k, v| print k, v }, (1..3).zip([4, 5], 6..7), 7.remainder(-2), 3r.remainder(2), 7.remainder(2.5), -7.remainder(Float::INFINITY))
+", @"
+Hash#zip: TypeError: wrong argument type Odd (must respond to :each) | Enumerable#zip < block in <main> < Object#l
+Range#zip: TypeError: wrong argument type Odd (must respond to :each) | Enumerable#zip < block in <main> < Object#l
+Struct#zip: TypeError: wrong argument type Odd (must respond to :each) | Enumerable#zip < block in <main> < Object#l
+Integer#remainder: TypeError: Odd can't be coerced into Integer | Integer#remainder < block in <main> < Object#l
+Rational#remainder: TypeError: Odd can't be coerced into Rational | Numeric#remainder < block in <main> < Object#l
+b2a1[[:b, 2], [:a, 1]]
+{a: 1, b: 2}
+[[1, 4, 6], [2, 5, 7], [3, nil, nil]]
+1
+(1/1)
+2.0
+-7
+");
+        }
+
+        /// <summary>
+        /// MRI defines arg, angle and phase (rect and rectangular, % and modulo, fdiv and quo, to_a and entries and
+        /// deconstruct, abs and magnitude) with one C function: the same method to UnboundMethod#==, and a frame named as called -
+        /// Numeric#rect(1) raises in Numeric#rect. Prelude aliases named the original; each name is now a method of its own, made
+        /// the same method.
+        /// </summary>
+        public void Backtrace_SameMethodNames1() {
+            TestOutput(@"
+require 'ruby4'
+class Odd; end
+O = Odd.new
+def l(s); r = yield; puts ""#{s}: #{r.inspect}""; rescue Exception => e; puts ""#{s}: #{e.class}: #{e.message} | #{e.backtrace_locations.map(&:label).first(1).join}""; end
+[1, 2.5, 3r, -1, Complex(1, 2)].each do |x|
+  %i[arg angle phase rect rectangular].each { |m| l(""#{x.class}##{m}"") { x.public_send(m) }; l(""#{x.class}##{m}(1)"") { x.public_send(m, 1) } }
+end
+l(""Integer#modulo"") { 7.modulo(O) }; l(""Integer#%"") { 7 % O }; l(""big modulo"") { (2**70).modulo(O) }
+l(""Float#modulo"") { 2.5.modulo(O) }; l(""Float#%"") { 2.5 % O }
+l(""Float#quo()"") { 2.5.quo }; l(""Float#fdiv()"") { 2.5.fdiv }
+l(""Range#entries(1)"") { (1..2).entries(1) }; l(""Range#entries endless"") { (1..).entries }
+l(""Struct#deconstruct(1)"") { Struct.new(:a).new(1).deconstruct(1) }
+l(""Rational#magnitude(1)"") { 3r.magnitude(1) }
+l(""Numeric#%()"") { Class.new(Numeric).new.public_send(:%) }
+p 7.modulo(3), 2.5.modulo(2), 2.5.quo(2), (1..3).entries, Struct.new(:a).new(1).deconstruct, (-3r).magnitude, (-0.0).angle
+p Integer.instance_method(:modulo) == Integer.instance_method(:%), Float.instance_method(:modulo) == Float.instance_method(:%), Float.instance_method(:quo) == Float.instance_method(:fdiv)
+p Range.instance_method(:entries) == Range.instance_method(:to_a), Struct.instance_method(:deconstruct) == Struct.instance_method(:to_a), Rational.instance_method(:magnitude) == Rational.instance_method(:abs)
+p Numeric.instance_method(:%) == Numeric.instance_method(:modulo), Numeric.instance_method(:angle) == Numeric.instance_method(:arg), Complex.instance_method(:rect) == Complex.instance_method(:rectangular)
+", @"
+Integer#arg: 0
+Integer#arg(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#arg
+Integer#angle: 0
+Integer#angle(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#angle
+Integer#phase: 0
+Integer#phase(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#phase
+Integer#rect: [1, 0]
+Integer#rect(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#rect
+Integer#rectangular: [1, 0]
+Integer#rectangular(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#rectangular
+Float#arg: 0
+Float#arg(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Float#arg
+Float#angle: 0
+Float#angle(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Float#angle
+Float#phase: 0
+Float#phase(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Float#phase
+Float#rect: [2.5, 0]
+Float#rect(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#rect
+Float#rectangular: [2.5, 0]
+Float#rectangular(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#rectangular
+Rational#arg: 0
+Rational#arg(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#arg
+Rational#angle: 0
+Rational#angle(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#angle
+Rational#phase: 0
+Rational#phase(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#phase
+Rational#rect: [(3/1), 0]
+Rational#rect(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#rect
+Rational#rectangular: [(3/1), 0]
+Rational#rectangular(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#rectangular
+Integer#arg: 3.141592653589793
+Integer#arg(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#arg
+Integer#angle: 3.141592653589793
+Integer#angle(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#angle
+Integer#phase: 3.141592653589793
+Integer#phase(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#phase
+Integer#rect: [-1, 0]
+Integer#rect(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#rect
+Integer#rectangular: [-1, 0]
+Integer#rectangular(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#rectangular
+Complex#arg: 1.1071487177940904
+Complex#arg(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Complex#arg
+Complex#angle: 1.1071487177940904
+Complex#angle(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Complex#angle
+Complex#phase: 1.1071487177940904
+Complex#phase(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Complex#phase
+Complex#rect: [1, 2]
+Complex#rect(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Complex#rect
+Complex#rectangular: [1, 2]
+Complex#rectangular(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Complex#rectangular
+Integer#modulo: TypeError: Odd can't be coerced into Integer | Integer#modulo
+Integer#%: TypeError: Odd can't be coerced into Integer | Integer#%
+big modulo: TypeError: Odd can't be coerced into Integer | Integer#modulo
+Float#modulo: TypeError: Odd can't be coerced into Float | Float#modulo
+Float#%: TypeError: Odd can't be coerced into Float | Float#%
+Float#quo(): ArgumentError: wrong number of arguments (given 0, expected 1) | Float#quo
+Float#fdiv(): ArgumentError: wrong number of arguments (given 0, expected 1) | Float#fdiv
+Range#entries(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Range#entries
+Range#entries endless: RangeError: cannot convert endless range to an array | Range#entries
+Struct#deconstruct(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Struct#deconstruct
+Rational#magnitude(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Rational#magnitude
+Numeric#%(): ArgumentError: wrong number of arguments (given 0, expected 1) | Numeric#%
+1
+0.5
+1.25
+[1, 2, 3]
+[1]
+(3/1)
+3.141592653589793
+true
+true
+true
+true
+true
+true
+true
+true
+true
+");
+        }
+
+        /// <summary>
         /// The library frames of the backtrace tests above, in optimized code: a whole run of this suite in one process tiers the
         /// library methods up (.NET's tiered compilation), and their optimized code made the call each ends in a tail call, which
         /// took the frame with it - Kernel#public_send's, Kernel#Integer's, Enumerator#next's, and Kernel#send's, without which a
