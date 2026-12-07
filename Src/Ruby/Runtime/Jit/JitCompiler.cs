@@ -3938,7 +3938,11 @@ namespace IronRuby.Runtime.Jit {
             if (node.Target != null && argc == 0 && node.MethodName == "nil?") {
                 JT tt;
                 var t = Emit(node.Target, out tt);
-                return EmitIdentityCall(node.MethodName, Coerce(t, tt, JT.Obj), null, out type);
+                // An Integer is a new box here, not the cached one Coerce gives (CachedIntBoxes): IsNil only reads its class,
+                // and the .NET JIT folds IsNil's type tests to that one lookup only for a box it sees made. Through the cache,
+                // `v.nil?' on an Integer cost 1.3 times as much (Util/perf/micro.rb's nil?).
+                var value = (tt == JT.Int && !(t is MSA.ConstantExpression)) ? Ast.Convert(t, typeof(object)) : Coerce(t, tt, JT.Obj);
+                return EmitIdentityCall(node.MethodName, value, null, out type);
             }
 
             // `v.class' on any object (JitCompiler.Objects.cs).

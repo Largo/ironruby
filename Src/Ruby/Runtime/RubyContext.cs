@@ -819,6 +819,7 @@ namespace IronRuby.Runtime {
             ContractUtils.RequiresNotNull(manager, "manager");
             _options = new RubyOptions(options);
             _constructionOptions = options;
+            _optionsDictionary = options;
             if (_options.ObjectSpace) {
                 ObjectSpaceObjects = new ObjectSpaceRegistry();
             }
@@ -4954,6 +4955,34 @@ namespace IronRuby.Runtime {
         // that differs only in what is per program (MainFile, Arguments, RequiredPaths).
         private readonly IDictionary<string, object> _constructionOptions;
 
+        // the options _options was made of: the construction's, or a warm start request's
+        private IDictionary<string, object> _optionsDictionary;
+
+        /// <summary>
+        /// The switches on the main script's #!...ruby line, which count as if given on the command line (MRI's
+        /// moreswitches, read before the script is parsed): the -n/-p loop, -l, -a, the verbosity and $DEBUG, set as a cold
+        /// start with them on the command line would have set them.
+        /// </summary>
+        internal void ApplyScriptLineSwitches(IDictionary<string, object>/*!*/ switches) {
+            var options = new Dictionary<string, object>();
+            if (_optionsDictionary != null) {
+                foreach (var entry in _optionsDictionary) {
+                    options[entry.Key] = entry.Value;
+                }
+            }
+            foreach (var entry in switches) {
+                options[entry.Key] = entry.Value;
+            }
+            RubyOptions previous = _options;
+            _options = new RubyOptions(options);
+            _optionsDictionary = options;
+            ApplyProgramOptions(previous);
+            if (_options.DebugVariable && !previous.DebugVariable) {
+                // $DEBUG and $-d are one variable
+                SetGlobalVariable(null, "DEBUG", ScriptingRuntimeHelpers.True);
+            }
+        }
+
         // The main script's global scope, created ahead of time with the core prelude (and the pool's
         // -r libraries) already loaded into it, and how many of RequirePaths that covered.
         private Scope _warmMainScope;
@@ -5073,6 +5102,7 @@ namespace IronRuby.Runtime {
             }
             RubyOptions pool = _options;
             _options = new RubyOptions(options);
+            _optionsDictionary = options;
             ApplyProgramOptions(pool);
 
             // -I directories go in front of $LOAD_PATH, in order, where Loader.MakeLoadPaths puts them.
@@ -5201,7 +5231,26 @@ namespace IronRuby.Runtime {
         internal ObjectSpaceRegistry ObjectSpaceObjects;
 
         public List<object>/*!*/ GetObjectSpaceModules() {
-            return ObjectSpaceModules.GetObjects();
+            var result = ObjectSpaceModules.GetObjects();
+
+            // and the singleton classes of objects other than modules, which are not registered (see RubyClass's constructor):
+            // each is in the DependentClasses of its superclass, a registered class, and in no other's as a subclass
+            using (ClassHierarchyLocker()) {
+                int count = result.Count;
+                for (int i = 0; i < count; i++) {
+                    var dependents = (result[i] as RubyClass)?.DependentClassesOrNull;
+                    if (dependents == null) {
+                        continue;
+                    }
+                    foreach (RubyClass dependent in dependents) {
+                        if (dependent.SuperClass == result[i] &&
+                            RubyClass.IsObjectSingletonFoundByDependency(dependent.IsSingletonClass, dependent.SingletonClassOf, dependent.SuperClass)) {
+                            result.Add(dependent);
+                        }
+                    }
+                }
+            }
+            return result;
         }
 
         /// <summary>

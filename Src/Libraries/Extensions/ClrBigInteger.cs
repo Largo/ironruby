@@ -370,7 +370,10 @@ namespace IronRuby.Builtins {
                 return ClrInteger.PowerSlow(slow, Protocols.Normalize(self), exponent,
                     () => Math.Pow(Protocols.ToDouble(self), Protocols.ToDouble(exponent)));
             }
-            return PowerNonNegative(self, exponent);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = PowerNonNegative(self, exponent);
+            GC.KeepAlive(slow);
+            return kept;
         }
 
         /// <summary>
@@ -387,7 +390,10 @@ namespace IronRuby.Builtins {
             if (exponent < 0) {
                 return ClrInteger.PowerSlow(slow, self, exponent, () => Math.Pow(Protocols.ToDouble(self), exponent));
             }
-            return PowerNonNegative(self, exponent);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = PowerNonNegative(self, exponent);
+            GC.KeepAlive(slow);
+            return kept;
         }
 
         /// <summary>
@@ -534,7 +540,10 @@ namespace IronRuby.Builtins {
                 // a Complex (rational.rb)
                 return ClrInteger.PowerSlow(slow, self, exponent, () => Math.Pow(Protocols.ConvertToDouble(context, self), exponent));
             }
-            return Math.Pow(Protocols.ConvertToDouble(context, self), exponent);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = Math.Pow(Protocols.ConvertToDouble(context, self), exponent);
+            GC.KeepAlive(slow);
+            return kept;
         }
 
         /// <summary>
@@ -546,8 +555,11 @@ namespace IronRuby.Builtins {
         public static object Power(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite,
             CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slow, object/*!*/ self, object exponent) {
             // coerced the way rational.rb's __ir_num_coerce_bin__ does it
-            return ClrInteger.PowerSlow(slow, self, exponent,
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = ClrInteger.PowerSlow(slow, self, exponent,
                 () => Protocols.CoerceAndApply(coercionStorage, binaryOpSite, "**", self, exponent));
+            GC.KeepAlive(coercionStorage);
+            return kept;
         }
 
         #endregion
@@ -1299,6 +1311,7 @@ namespace IronRuby.Builtins {
         /// through to Numeric's own to_f behaviour.
         /// </remarks>
         [RubyMethod("coerce")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyArray/*!*/ Coerce(BigInteger/*!*/ self, [NotNull]BigInteger/*!*/ other) {
             return RubyOps.MakeArray2(Protocols.Normalize(other), Protocols.Normalize(self));
         }
@@ -1308,14 +1321,22 @@ namespace IronRuby.Builtins {
         /// rb_big2dbl does.
         /// </summary>
         [RubyMethod("coerce")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyArray/*!*/ Coerce(RubyContext/*!*/ context, BigInteger/*!*/ self, double other) {
-            return RubyOps.MakeArray2(other, Protocols.ConvertToDouble(context, self));
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyArray kept = RubyOps.MakeArray2(other, Protocols.ConvertToDouble(context, self));
+            GC.KeepAlive(context);
+            return kept;
         }
 
         [RubyMethod("coerce")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyArray/*!*/ Coerce(ConversionStorage<double>/*!*/ tof1, ConversionStorage<double>/*!*/ tof2,
             object/*!*/ self, object other) {
-            return Numeric.Coerce(tof1, tof2, self, other);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyArray kept = Numeric.Coerce(tof1, tof2, self, other);
+            GC.KeepAlive(tof1);
+            return kept;
         }
 
         #endregion

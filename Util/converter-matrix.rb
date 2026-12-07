@@ -269,3 +269,10 @@ end
 show("ASCIICOMPAT bogus       ") { Encoding::Converter.asciicompat_encoding("no-such-encoding") }
 show("SEARCH same             ") { Encoding::Converter.search_convpath("UTF-8", "UTF-8") }
 show("SEARCH decorated        ") { Encoding::Converter.search_convpath("UTF-8", "UTF-8", universal_newline: true) }
+
+# Characters a code page has that CRuby's converter leaves undefined (UndefinedConversions):
+# which bytes are blamed and what is left to read.
+[["IBM720", "UTF-8", [0x41, 0x80, 0x42]], ["Shift_JIS", "UTF-8", [0x41, 0xf0, 0x40, 0x42]],
+ ["GBK", "UTF-8", [0xa2, 0xa0, 0x41]], ["UTF-8", "IBM720", [0xc2, 0x80, 0x41]]].each do |from, to, bytes|
+  primitive_row("UNDEF #{from}->#{to} #{bytes_of(b(*bytes))}", [from, to], in_enc(b(*bytes), from), {}, nil, nil, 0)
+end
