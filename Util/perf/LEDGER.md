@@ -974,6 +974,28 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
    call with a literal block - what the rule, the BlockParam and the block's frame do per call, without
    allocating - which is /perf-frame's kind of work, and which every iterator call pays, not only
    Permute's. Not the loop tier.
+   Round 17+2 (2026-12-07, on 71bb5ed9) profiled it again with callgrind (10 iterations of `benchmark` after 60 of
+   warm-up, DOTNET_TieredCompilation=0, JIT frames named from the .NET perf map; 165.5M instructions, main thread).
+   The picture has moved since the entries above: `Permute#permute` is compiled now (IR|Permute#permute, the
+   `downto` block inline), and the block entry is gone from the profile. Self, grouped:
+   - permute's compiled body 20.1%;
+   - instance variables, through helpers that are calls: JitRuntime.GetIVar 7.4%, RubyOps.TryReadCached 5.3%,
+     RubyOps.AsRubyObject 3.1%, TryWriteCached 1.4%, SetIVar 1.3% - about 18.5% (`@count += 1` per call, `@v`
+     read four times per `swap`, two swaps per iteration);
+   - Array elements: JitRuntime.IndexInt 5.2%, RubyArray.JitReplaceElement 4.5%, IndexStoreInt 3.4%,
+     IndexStoreIntOrCall 3.0%, ExactArray 1.95%, JitElementOrNil 1.8% - about 20%;
+   - runtime helper stubs that the perf map does not name, attributed by their callers: three called from
+     IndexInt, ExactArray, IndexStoreInt and IndexStoreIntOrCall (6.6M + 5.5M + 5.5M, about 9.9% - by their callers
+     the type tests of RubyArray, which is not sealed: CORINFO_HELP_ISINSTANCEOFCLASS, as perf/jit-guards found for
+     RubyObject), one called only from JitReplaceElement (3.9M, 2.3% - most likely the covariance check of a store
+     into an object[]), and one called from permute's body (10.3M, 6.2%, not identified), libcoreclr 3.3%;
+   - Integer representation: DemoteToInt 2.2%, NarrowLong 1.05% (`n1 = n - 1` is a long the body narrows back);
+   - memset 1.8% (the allocations' zeroing), CheckStack 0.8%.
+   Where the 1.25 goes, then: not the block any more, but ivar and element access done as chains of helper calls
+   with type tests in them. Ways on, none in JitCompiler.cs or JitStub.cs: exact-type tests of RubyArray
+   (`GetType() == typeof(RubyArray)` and Unsafe.As, as perf/jit-guards did for RubyObject) in ExactArray, IndexInt
+   and IndexStoreInt; a store into RubyArray's own object[] without the covariance check (it never holds a covariant
+   array); and the GetIVar -> TryReadCached -> AsRubyObject chain inlined for a site's cached shape. Not tried yet.
 5. **Rules bake the interpreted LightLambda of a method the JIT never wraps**
    (`LightLambda::Run*`, ~1% of Richards' `schedule`): a rule-level read of the body's
    current delegate, as b78ec3f5 did for stubs, would remove the hop once the body is
