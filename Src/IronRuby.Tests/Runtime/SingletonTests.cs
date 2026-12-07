@@ -1100,5 +1100,54 @@ true
 [:a0, :a1, :a2]
 ");
         }
+
+        /// <summary>
+        /// instance_exec, class_exec and module_exec of no to three arguments take them as parameters of their own
+        /// (IR_EXEC_TYPED): no array and no dispatch on its count. Each count to four, a lone nil, keyword arguments (still
+        /// keywords), a Hash that is not, a lambda's strict arity, a break, no block.
+        /// </summary>
+        public void Exec_TypedEntries1() {
+            TestOutput(@"
+class V; def initialize = (@v = 10); end
+o = V.new
+r = (0..4).map { |n| o.instance_exec(*Array.new(n) { |i| i }) { |*a| [@v, a] } }
+r << o.instance_exec(nil) { |x| x.inspect }
+r << o.instance_exec(1, k: 2) { |x, k:| [x, k] }
+r << o.instance_exec(1, 2, k: 3) { |x, y, k:| [x, y, k] }
+r << o.instance_exec({ k: 2 }) { |h| h }
+r << (o.instance_exec(1, &lambda { |x, y| [x, y] }) rescue $!.message)
+r << o.instance_exec(1, 2, &lambda { |x, y| [x, y, @v] })
+r << o.instance_exec([1, 2]) { |x, y| [x, y] }
+r << o.instance_exec(1, 2, 3) { break :out }
+r << (o.instance_exec(1) rescue $!.class)
+m = Module.new
+r << (0..4).map { |n| m.module_exec(*Array.new(n) { |i| i }) { |*a| [self == m, a] } }
+r << (0..4).map { |n| Class.new.class_exec(*Array.new(n) { |i| i }) { |*a| a.size } }
+r << m.module_exec(k: 1) { |k:| k }
+r << m.module_exec(1, 2, 3) { |a, b, c| def mm = 1; [a, b, c, instance_methods(false)] }
+r << (Class.new.class_exec(1, 2) rescue $!.class)
+r.each { |x| p x }
+", @"
+[10, []]
+[10, [0]]
+[10, [0, 1]]
+[10, [0, 1, 2]]
+[10, [0, 1, 2, 3]]
+""nil""
+[1, 2]
+[1, 2, 3]
+{k: 2}
+""wrong number of arguments (given 1, expected 2)""
+[1, 2, 10]
+[1, 2]
+:out
+LocalJumpError
+[[true, []], [true, [0]], [true, [0, 1]], [true, [0, 1, 2]], [true, [0, 1, 2, 3]]]
+[0, 1, 2, 3, 4]
+1
+[1, 2, 3, [:mm]]
+LocalJumpError
+");
+        }
     }
 }

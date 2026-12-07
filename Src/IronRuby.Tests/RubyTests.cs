@@ -993,6 +993,7 @@ namespace IronRuby.Tests {
                 Hooks_NameFromSymbol1,
                 Hooks_SingletonFromClass1,
                 Exec_BlockReuse1,
+                Exec_TypedEntries1,
                 RuntimeClasses_LightSiteNew1,
 
                 Refinements1,

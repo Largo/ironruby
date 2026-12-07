@@ -2961,6 +2961,20 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     method-proc, nested-proc, eval, value-object, respond-to, hot-shapes in the six modes and with the switch off: 161
     same, 7 baseline (eval-matrix, as the base build); passed-block-matrix-refined is not a matrix of its own (it needs
     passed-block-matrix's `t'), CRuby stops at its first row.
+  - **perf/exectyped - instance_exec, class_exec and module_exec of no to three arguments have entries of their own
+    (`IR_EXEC_TYPED`).** Every call went through `params object[]` (a new array, the binder's packing) and
+    RubyOps.Yield's switch on its length. Overloads of 0-3 `object` parameters, [ReceivesKeywords] and [BlockNotKept]
+    like the params one, call RubyOps.Yield0-3 directly (RubyUtils.EvaluateInSingleton/EvaluateInModule of that
+    count); four or more still take the array. A keyword Hash stays marked and reaches the Yield of its count as it
+    reached Yield(object[]); a lone nil is an argument, not the params array; Method#arity and #parameters are -1 and
+    [[:rest]] as before, class_exec == module_exec still. Callgrind (count.sh, on over off): iexec 2,900 -> 2,693,
+    iexec0 2,321 -> 2,158, cexec 2,853 -> 2,762, iexec_proc 2,944 -> 2,736, iexec_lambda 3,028 -> 2,820, proccall
+    2,317 both. Time, median of five alternating processes: iexec 68.9 -> 62.0 ns, iexec0 56.0 -> 50.5, cexec 68.0 ->
+    61.7, iexec_proc 77.4 -> 71.9, iexec_lambda 81.8 -> 73.9, proccall 51.6 / 51.9. Test `Exec_TypedEntries1`.
+    Gate-matrices on iexec, hook, dmeth, dmeth-jit, sdef, extend, iter-singleton, refinement, refinement-binding,
+    passed-block, block-pass, held-block, block-keywords, kwsplat-forward, forward-rest, ivar, light-lambda,
+    method-proc, nested-proc, eval, value-object, respond-to, clr-class, hot-shapes in the six modes and with the switch
+    off: 161 same, 7 baseline (eval-matrix).
 - **Round twenty-five: the hooks of a new method name (2026-12-07, on claude/perf-singleton a380429c)** - not gated.
   - **perf/hookname - a Symbol taken as a name keeps its CLR string and files it (`IR_HOOK_NAME_FROM_SYMBOL`).** A
     library method that takes a name ([DefaultProtocol] string: define_method, attr_accessor, define_singleton_method,
