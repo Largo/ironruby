@@ -142,6 +142,10 @@ namespace IronRuby.StandardLibrary.Threading {
                 if (milliseconds != Timeout.Infinite && Environment.TickCount64 >= deadline) {
                     return false;
                 }
+                // The caller looks at the queue again: a slice that timed out has to take the lock back, and a push that took it
+                // first pulsed no one - the main thread then waited on beside the value it was waiting for, for ever when no other
+                // push came (respond-to-matrix's threads section hung about once in twenty runs under load).
+                return true;
             }
         }
 
