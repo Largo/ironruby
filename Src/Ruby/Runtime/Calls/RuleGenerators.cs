@@ -30,6 +30,11 @@ namespace IronRuby.Runtime.Calls {
 
         public static void MethodCall(MetaObjectBuilder/*!*/ metaBuilder, CallArguments/*!*/ args, string/*!*/ name) {
             ((RubyMethod)args.Target).BuildInvoke(metaBuilder, args);
+            // the frame of Method#call (#[], #===), which MRI shows (MethodCallFrames); not for UnboundMethod#bind_call's call, which
+            // marks its site an interop call: MRI's bind_call calls the method itself
+            if (!metaBuilder.Error && metaBuilder.Result != null && !args.Signature.IsInteropCall) {
+                metaBuilder.Result = MethodCallFrames.Wrap(metaBuilder.Result, name);
+            }
         }
     }
 }

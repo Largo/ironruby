@@ -329,9 +329,16 @@ namespace IronRuby.Runtime.Jit {
                     && (_calls == null || _calls.Resolves(cls));
             }
 
+            // A second class the site found to resolve the name to an expected method, under the same version: a site that sees
+            // two classes in turn (`opts[:wrap] != false' meeting true and false, `x == nil' meeting nil and an object) would
+            // otherwise look the method up again at every change of class.
+            private volatile Binding _bound2;
+
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             internal bool IsBoundTo(RubyClass/*!*/ cls) {
                 var b = _bound;
+                if (b != null && b.Class == cls && b.Version == RubyModule.GlobalMethodVersion) { return true; }
+                b = _bound2;
                 return b != null && b.Class == cls && b.Version == RubyModule.GlobalMethodVersion;
             }
 
@@ -340,7 +347,14 @@ namespace IronRuby.Runtime.Jit {
                 if (!Resolves(cls)) {
                     return false;
                 }
-                _bound = new Binding(cls, version);
+                var binding = new Binding(cls, version);
+                var first = _bound;
+                // the first slot keeps a class bound under this version; the second takes the other one
+                if (first != null && first.Class != cls && first.Version == version) {
+                    _bound2 = binding;
+                } else {
+                    _bound = binding;
+                }
                 return true;
             }
 
@@ -641,6 +655,32 @@ namespace IronRuby.Runtime.Jit {
             if (floats && value is double) {
                 double v = (double)value;
                 return begin <= v && (exclusive ? v < end : v <= end);
+            }
+            if (((noCoerce >> CaseKind(value)) & 1) != 0) {
+                return false;
+            }
+            throw Deopt();
+        }
+
+        /// <summary>
+        /// `(b..) === v' (<paramref name="endless"/>) or `(..e) === v' / `(...e) === v' with an Integer
+        /// bound, v an object: as CaseIntRange, with the one comparison such a range makes. A beginless
+        /// range asks the subject's own &lt;=&gt;, so <paramref name="noCoerce"/> is 0 for it and a subject
+        /// that is not a number deopts.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public static bool CaseOpenIntRange(object value, int bound, bool endless, bool exclusive, bool floats, int noCoerce) {
+            if (value is int) {
+                int v = (int)value;
+                return endless ? bound <= v : exclusive ? v < bound : v <= bound;
+            }
+            if (value is long) {
+                long v = (long)value;
+                return endless ? bound <= v : exclusive ? v < bound : v <= bound;
+            }
+            if (floats && value is double) {
+                double v = (double)value;
+                return endless ? bound <= v : exclusive ? v < bound : v <= bound;
             }
             if (((noCoerce >> CaseKind(value)) & 1) != 0) {
                 return false;

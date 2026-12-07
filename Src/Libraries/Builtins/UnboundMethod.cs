@@ -151,14 +151,21 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("bind_call")]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [RubyStackTraceDispatch]
         public static object BindCall(RubyScope/*!*/ scope, BlockParam block, UnboundMethod/*!*/ self, object target,
             params object[]/*!*/ args) {
 
             var bound = Bind(self, target);
             var site = scope.RubyContext.GetOrCreateSendSite<Func<CallSite, RubyScope, object, Proc, RubyArray, object>>(
-                "call", new RubyCallSignature(1, RubyCallFlags.HasScope | RubyCallFlags.HasSplattedArgument | RubyCallFlags.HasBlock)
+                "call", new RubyCallSignature(1, RubyCallFlags.HasScope | RubyCallFlags.HasSplattedArgument | RubyCallFlags.HasBlock |
+                    // an interop call: the Method#call rule leaves out the frame of Method#call, which MRI's bind_call has none of
+                    RubyCallFlags.IsInteropCall)
             );
-            return site.Target(site, scope, bound, block != null ? block.Proc : null, RubyOps.MakeArrayN(args));
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = site.Target(site, scope, bound, block != null ? block.Proc : null, RubyOps.MakeArrayN(args));
+            GC.KeepAlive(site);
+            return result;
         }
 
         [RubyMethod("name")]

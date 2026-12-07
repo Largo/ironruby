@@ -108,7 +108,72 @@ namespace IronRuby.StandardLibrary.Threading {
             }
         }
 
+        // How long the main thread waits on the queue between looks for a trap handler.
+        private const int SignalPollMilliseconds = 50;
+
+        /// <summary>
+        /// MRI's Queue#pop is an interrupt check: a trap handler runs on the main thread while it waits, and may push the value it
+        /// waits for (TestThread#test_ignore_deadlock). A signal wakes a sleeping main thread (ThreadOps.WakeForSignal), not a
+        /// Monitor wait, so the main thread waits in slices and runs what was parked for it between them, the queue's lock
+        /// released while the handler runs. True when the caller is to look at the queue again, false when the time ran out.
+        /// </summary>
         private bool WaitOnQueue(int milliseconds) {
+            if (!IronRuby.Builtins.PosixSignals.IsMainThread) {
+                return WaitOnQueueOnce(milliseconds);
+            }
+            long deadline = (milliseconds == Timeout.Infinite) ? 0 : Environment.TickCount64 + milliseconds;
+            while (true) {
+                int slice = SignalPollMilliseconds;
+                if (milliseconds != Timeout.Infinite) {
+                    slice = (int)Math.Max(0, Math.Min(slice, deadline - Environment.TickCount64));
+                }
+                if (WaitOnQueueOnce(slice)) {
+                    return true;
+                }
+                if (IronRuby.Builtins.PosixSignals.HasPending) {
+                    Monitor.Exit(_queue);
+                    bool nudged;
+                    try {
+                        RubyUtils.CheckAsyncException();
+                    } finally {
+                        nudged = EnterQueueUninterrupted();
+                    }
+                    if (nudged) {
+                        // The Thread#raise whose nudge came while the lock was being taken back, raised with the lock held as
+                        // WaitOnQueueOnce's catch raises one. An exception of the handler's own goes first; the raise stays parked.
+                        RubyUtils.TranslateThreadInterrupt();
+                    }
+                    return true;
+                }
+                if (milliseconds != Timeout.Infinite && Environment.TickCount64 >= deadline) {
+                    return false;
+                }
+                // The caller looks at the queue again: a slice that timed out has to take the lock back, and a push that took it
+                // first pulsed no one - the main thread then waited on beside the value it was waiting for, for ever when no other
+                // push came (respond-to-matrix's threads section hung about once in twenty runs under load).
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Takes the queue's lock back after a trap handler ran without it. Not Monitor.Enter alone: Thread.Interrupt breaks a contended
+        /// Monitor.Enter off (see RubyUtils.UninterruptedLock), and Dequeue's `lock` then released a monitor the thread no longer held -
+        /// a SynchronizationLockException in place of the Thread#raise or of the handler's own exception. True when a nudge came while
+        /// the lock was being taken.
+        /// </summary>
+        private bool EnterQueueUninterrupted() {
+            bool taken = false, nudged = false;
+            while (!taken) {
+                try {
+                    Monitor.Enter(_queue, ref taken);
+                } catch (ThreadInterruptedException) {
+                    nudged = true;
+                }
+            }
+            return nudged;
+        }
+
+        private bool WaitOnQueueOnce(int milliseconds) {
             string previous = IronRuby.Builtins.ThreadOps.EnterBlockingMethod(this is SizedQueue ? "Thread::SizedQueue#pop" : "Thread::Queue#pop");
             try {
                 using (RubyUtils.BlockingWait.Enter()) {

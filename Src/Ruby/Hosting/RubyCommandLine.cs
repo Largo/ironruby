@@ -160,7 +160,18 @@ namespace IronRuby.Hosting {
             }
 
             // The switches on the script's #!...ruby line count as if given on the command line (MRI's
-            // moreswitches); -s, which the script's own arguments depend on, is the one taken here.
+            // moreswitches), read before the script is parsed: the -n/-p loop, -l, -a, the verbosity and
+            // $DEBUG remake the options; -s, which the script's own arguments depend on, is taken here.
+            var lineSwitches = ScriptLineSwitches(shebang);
+            if (lineSwitches.Count != 0) {
+                var context = (RubyContext)Language;
+                bool looped = options.LoopOverInput;
+                context.ApplyScriptLineSwitches(lineSwitches);
+                options = context.RubyOptions;
+                if (options.LoopOverInput && !looped) {
+                    InputLoopOps.Define(context);
+                }
+            }
             if (!options.ScriptSwitches && ShebangHasScriptSwitches(shebang)) {
                 int? status = ProcessScriptSwitches((RubyContext)Language);
                 if (status.HasValue) {
@@ -202,6 +213,61 @@ namespace IronRuby.Hosting {
             } catch (UnauthorizedAccessException) {
                 return true;
             }
+        }
+
+        /// <summary>
+        /// The options the switches after "ruby" on a #! line set, of those that remake the options (-s aside): -n, -p, -l
+        /// and -a, -w and -W with its level, and -d. A word that is no switch is passed over, as MRI's moreswitches does.
+        /// </summary>
+        internal static Dictionary<string, object>/*!*/ ScriptLineSwitches(string shebang) {
+            var result = new Dictionary<string, object>();
+            int ruby = (shebang != null) ? shebang.IndexOf("ruby", StringComparison.Ordinal) : -1;
+            if (ruby < 0) {
+                return result;
+            }
+            foreach (string word in shebang.Substring(ruby + 4).Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)) {
+                if (word.Length < 2 || word[0] != '-' || word[1] == '-') {
+                    continue;
+                }
+                for (int i = 1; i < word.Length; i++) {
+                    char c = word[i];
+                    if (c == 'n') {
+                        result["LoopOverInput"] = true;
+                    } else if (c == 'p') {
+                        result["LoopOverInput"] = true;
+                        result["PrintEachLine"] = true;
+                    } else if (c == 'l') {
+                        result["ChopLines"] = true;
+                    } else if (c == 'a') {
+                        result["AutoSplit"] = true;
+                    } else if (c == 'w') {
+                        result["Verbosity"] = 2;
+                    } else if (c == 'd') {
+                        result["DebugVariable"] = true;
+                        result["Verbosity"] = 2;
+                    } else if (c == 'W') {
+                        // -W:category, the rest of the word, is no level: MRI has set the warning categories up before
+                        // it reads the #! line, so it changes nothing, $VERBOSE included (`#!ruby -W:deprecated` leaves
+                        // both false)
+                        if (i + 1 < word.Length && word[i + 1] == ':') {
+                            break;
+                        }
+                        char level = (i + 1 < word.Length) ? word[i + 1] : '2';
+                        if (level >= '0' && level <= '2') {
+                            result["Verbosity"] = level - '0';
+                            if (i + 1 < word.Length) {
+                                i++;
+                            }
+                        } else {
+                            result["Verbosity"] = 2;
+                        }
+                    } else if (c != 's') {
+                        // the rest of the word belongs to a switch taken nowhere here (-x, -K, -E, -I...)
+                        break;
+                    }
+                }
+            }
+            return result;
         }
 
         /// <summary>

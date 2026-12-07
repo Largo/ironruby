@@ -222,6 +222,12 @@ namespace IronRuby.Runtime.Jit {
             var whens = node.WhenClauses;
             var variables = new List<MSA.ParameterExpression>();
             var init = new List<MSA.Expression>();
+            // a case whose value nothing reads makes its arms for their effects only (as EmitIf: IsDiscarded)
+            bool discarded = IsDiscarded(node);
+            if (discarded) {
+                foreach (var when in whens) { DiscardLast(when.Statements); }
+                DiscardLast(node.ElseStatements);
+            }
             CaseSubject subject = null;
             if (node.Value != null) {
                 JT st;
@@ -267,8 +273,16 @@ namespace IronRuby.Runtime.Jit {
             }
             _pure &= pureAfterArms;
 
-            for (int i = whens.Length - 1; i >= 0; i--) {
-                result = Join(tests[i], thens[i], thenTypes[i], result, resultType, out resultType);
+            JT merged = resultType;
+            for (int i = whens.Length - 1; i >= 0; i--) { merged = Merge(thenTypes[i], merged); }
+            if (discarded && merged == JT.Obj) {
+                for (int i = whens.Length - 1; i >= 0; i--) { result = JoinDiscarded(tests[i], thens[i], result); }
+                result = Ast.Block(typeof(object), result, Ast.Constant(null, typeof(object)));
+                resultType = JT.Obj;
+            } else {
+                for (int i = whens.Length - 1; i >= 0; i--) {
+                    result = Join(tests[i], thens[i], thenTypes[i], result, resultType, out resultType);
+                }
             }
             type = resultType;
 
@@ -524,15 +538,30 @@ namespace IronRuby.Runtime.Jit {
             var statements = body.Statements;
             if (statements == null || statements.Count == 0) { return null; }
             var call = statements.Last as MethodCall;
-            if (call == null || call.MethodName != "new" || call.Block != null || !(call.Target is ConstantVariable)) { return null; }
+            return (call != null && IsConstructionShape(call)) ? call : null;
+        }
+
+        /// <summary>
+        /// `C.new(a, ...)' anywhere in a method body: the initialize it runs is Ruby code, so the call is one that may run Ruby
+        /// code (RubyCall) - it ends its statement, is the value of `x = C.new(...)', is an argument of a direct call that ends
+        /// one, or is the body's value; anywhere else the body is declined. IR_JIT_NEW_ANYWHERE=0: only the tail construction.
+        /// </summary>
+        internal static bool IsConstruction(MethodCall/*!*/ node) {
+            return _constructionsAnywhere && IsConstructionShape(node);
+        }
+
+        private static readonly bool _constructionsAnywhere = Environment.GetEnvironmentVariable("IR_JIT_NEW_ANYWHERE") != "0";
+
+        private static bool IsConstructionShape(MethodCall/*!*/ call) {
+            if (call.MethodName != "new" || call.Block != null || !(call.Target is ConstantVariable)) { return false; }
             var args = call.Arguments;
             if (args != null) {
-                if (args.Expressions.Length > JitRuntime.MaxConstructionArity) { return null; }
+                if (args.Expressions.Length > JitRuntime.MaxConstructionArity) { return false; }
                 foreach (var arg in args.Expressions) {
-                    if (arg is SplattedArgument || arg is HashConstructor) { return null; }
+                    if (arg is SplattedArgument || arg is HashConstructor) { return false; }
                 }
             }
-            return call;
+            return true;
         }
 
         /// <summary>
@@ -576,6 +605,8 @@ namespace IronRuby.Runtime.Jit {
             _pure = false;
             _effectNotOnSelf = true;
             _construction = true;
+            // the initialize may redefine a method or reassign a constant this body was compiled under, or enable a TracePoint
+            RubyCall(node);
             type = JT.Obj;
             return HelperCall(node, JitRuntime.M("Construct" + argc), callArgs.ToArray());
         }
@@ -806,6 +837,11 @@ namespace IronRuby.Runtime.Jit {
         /// Integer#&lt;=&gt; cannot coerce, `b &lt;=&gt; v' is nil and the test false (see NoCoerce).
         /// </summary>
         private MSA.Expression/*!*/ EmitRangeTest(RangeExpression/*!*/ range, CaseSubject/*!*/ subject) {
+            bool endless = IsNilLiteral(range.End), beginless = IsNilLiteral(range.Begin);
+            if (endless || beginless) {
+                if (endless && beginless) { throw Bail("when of a range without bounds"); }
+                return EmitOpenRangeTest(range, subject, endless);
+            }
             int b = RangeBound(range.Begin), e = RangeBound(range.End);
             bool exclusive = range.IsExclusive;
             if (!IsBuiltinMethod(_context.GetClass(typeof(IronRuby.Builtins.Range)), "===")) { throw Bail("Range#=== is not the built-in one"); }
@@ -851,6 +887,49 @@ namespace IronRuby.Runtime.Jit {
                 if (NoCoerce(KindClass(k))) { mask |= 1 << k; }
             }
             return mask;
+        }
+
+        /// <summary>
+        /// `(b..) === v' and `(..e) === v' / `(...e) === v' with an Integer literal bound: r_cover_p asks
+        /// only `b &lt;=&gt; v' of an endless range and only `v &lt;=&gt; e' of a beginless one. The second
+        /// is the subject's own &lt;=&gt;, so of a beginless range only an Integer or a Float is answered
+        /// here and any other subject deopts; an endless one is false for what Integer#&lt;=&gt; cannot
+        /// coerce, as a range with both ends is (EmitRangeTest).
+        /// </summary>
+        private MSA.Expression/*!*/ EmitOpenRangeTest(RangeExpression/*!*/ range, CaseSubject/*!*/ subject, bool endless) {
+            int bound = RangeBound(endless ? range.Begin : range.End);
+            bool exclusive = range.IsExclusive;
+            if (!IsBuiltinMethod(_context.GetClass(typeof(IronRuby.Builtins.Range)), "===")) { throw Bail("Range#=== is not the built-in one"); }
+            RequireBuiltin(JT.Int, "<=>");
+            bool floats = IsBuiltinMethod(KindClass(JitRuntime.KindFloat), "<=>");
+
+            var v = subject.Value;
+            switch (subject.Type) {
+                case JT.Int:
+                case JT.Lng:
+                    return BeyondBound(v, Ast.Constant(bound), endless, exclusive);
+                case JT.Dbl:
+                    if (!floats) { throw Bail("Float#<=> is not the built-in one"); }
+                    return BeyondBound(v, Ast.Constant((double)bound), endless, exclusive);
+                case JT.Obj:
+                    _canDeopt = true;
+                    return Ast.Condition(
+                        Ast.TypeIs(v, typeof(int)),
+                        BeyondBound(Ast.Unbox(v, typeof(int)), Ast.Constant(bound), endless, exclusive),
+                        Ast.Call(JitRuntime.M("CaseOpenIntRange"), v, Ast.Constant(bound), Ast.Constant(endless), Ast.Constant(exclusive),
+                            Ast.Constant(floats), Ast.Constant(endless ? NoCoerceKinds() : 0))
+                    );
+                default:
+                    throw Bail("when of a Range on a " + subject.Type);
+            }
+        }
+
+        /// <summary>`bound &lt;= v' for an endless range, `v &lt;= bound' or `v &lt; bound' for a beginless one.</summary>
+        private static MSA.Expression/*!*/ BeyondBound(MSA.Expression/*!*/ v, MSA.Expression/*!*/ bound, bool endless, bool exclusive) {
+            if (v.Type != bound.Type) {
+                bound = Ast.Convert(bound, v.Type);
+            }
+            return endless ? Ast.LessThanOrEqual(bound, v) : exclusive ? Ast.LessThan(v, bound) : Ast.LessThanOrEqual(v, bound);
         }
 
         /// <summary>A bound of a when's range: an Integer literal, or a constant holding an Int32.</summary>
@@ -1804,20 +1883,37 @@ namespace IronRuby.Runtime.Jit {
             internal Dictionary<string, RExpr>/*!*/ Sources() {
                 foreach (var name in _many) {
                     RExpr first;
-                    if (_sources.TryGetValue(name, out first)) { _first[name] = first; _sources.Remove(name); }
+                    if (_sources.TryGetValue(name, out first)) {
+                        RExpr next;
+                        _first[name] = (IsNil(first) && _afterNil.TryGetValue(name, out next)) ? next : first;
+                        _sources.Remove(name);
+                    }
                 }
                 return _sources;
             }
 
+            private static bool IsNil(RExpr/*!*/ e) {
+                var literal = e as Literal;
+                return literal != null && literal.GetType() == typeof(Literal) && literal.Value == null;
+            }
+
             // the right side of the first plain `x = v' of each local assigned more than once, if the first
-            // assignment is one (after Sources)
+            // assignment is one, or of the second if the first is `x = nil' (after Sources)
             internal Dictionary<string, RExpr>/*!*/ FirstSources() {
                 return _first;
             }
 
+            // the right side of the second plain `x = v' of a local whose first is `x = nil' (`y = nil' before a loop that
+            // assigns `y = x': CD's tree_insert), for FirstSources
+            private readonly Dictionary<string, RExpr>/*!*/ _afterNil = new Dictionary<string, RExpr>();
+
             public override bool Enter(SimpleAssignmentExpression/*!*/ node) {
                 var target = node.Left as LocalVariable;
                 if (target != null) {
+                    RExpr first;
+                    if (node.Operation == null && _sources.TryGetValue(target.Name, out first) && IsNil(first) && !_afterNil.ContainsKey(target.Name)) {
+                        _afterNil[target.Name] = node.Right;
+                    }
                     if (node.Operation != null || _sources.ContainsKey(target.Name)) {
                         _many.Add(target.Name);
                     } else {
