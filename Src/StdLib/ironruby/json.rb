@@ -20,8 +20,9 @@ module JSON
     index = 0
     index += 1 while (frame = frames[index]) && __ir_json_frame__(frame)
     if index == 0
-      # the parse was the program's own call: past the C# frame, if there is one, and its caller
-      index += 1 if (frame = frames[index]) && frame.label =~ /\A(Parser|ParserConfig)#parse\z/
+      # the parse was the program's own call: past the C# frame, if there is one, and its caller. A
+      # library frame's label names its module in full, as CRuby 3.4's labels do.
+      index += 1 if (frame = frames[index]) && frame.label =~ /\AJSON::Ext::(ParserMethods::Parser|ParserConfig)#parse\z/
       index += 1
     end
     frame = frames[index]
