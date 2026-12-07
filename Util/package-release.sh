@@ -122,6 +122,9 @@ fi
 # it, and starts faster with it: without the SDK, or if it fails to build or those checks, the archive goes without it, which costs only the
 # speedup, never a broken download. IR_STARTUP_LIBRARY=0 leaves it out. Made after the launchers are final,
 # because it is checked through them, as a user runs the unpacked archive.
+# A library that fails to build, though, is a break, not a judgment: with the SDK there, the compiler or its input
+# is wrong (a53b05b8 broke it for a release cycle, and every archive started 1.5-2.3x slower without a word). On
+# GitHub Actions that is a ::warning::, and with IR_REQUIRE_STARTUP_LIBRARY=1 (release.yml) it fails the packaging.
 bin="$STAGE/Src/Console/bin/Release/$IR_TFM"
 stage_ir() {
   case "$RID" in
@@ -167,7 +170,12 @@ if [ "${IR_STARTUP_LIBRARY:-1}" != 0 ]; then
   case $status in
     0) ;;
     3) startup_note "no startup library: building it needs the SDK and runtime of $IR_TFM" ;;
-    *) startup_note "no startup library: it failed to build (exit $status)" ;;
+    *) startup_note "no startup library: it failed to build (exit $status)"
+       if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::warning::$NAME: the startup library failed to build (exit $status)"; fi
+       if [ "${IR_REQUIRE_STARTUP_LIBRARY:-0}" = 1 ]; then
+         echo "package-release.sh: IR_REQUIRE_STARTUP_LIBRARY=1 and the startup library failed to build (exit $status)" >&2
+         exit 1
+       fi ;;
   esac
 fi
 if [ -f "$bin/IronRuby.Startup.dll" ]; then
