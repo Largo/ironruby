@@ -2262,11 +2262,14 @@ namespace IronRuby.Runtime.Jit {
             // into call site rules, so a method declined later still pays one extra indirect
             // call on every call for the life of the process.
             HashSet<string> otherUses;
+            bool perCountCaller = perCount;
             if (!JitScreen.CanEverCompile(ast, keywords,
                 // (no module: IsCandidate, which only asks whether the body may ever be wrapped)
                 (isLeafCallee != null) ? isLeafCallee : (declaringModule != null)
                     ? (name, onSelf) => IsLeafMethod(declaringModule, name, onSelf) ||
-                        (context.RubyOptions.JitCalls && (onSelf ? IsCallableMethod(declaringModule, name, 0) : IsCallableMethodOfSomeClass(context, name, 0)))
+                        // (a call on another object that is not a leaf only where the body binds it: TrySpecializePerCount
+                        // compiles without receiver callees, so a method with optional parameters would be declined each time)
+                        (context.RubyOptions.JitCalls && (onSelf ? IsCallableMethod(declaringModule, name, 0) : !perCountCaller && IsCallableMethodOfSomeClass(context, name, 0)))
                     : (Func<string, bool, bool>)((name, onSelf) => true), out rejectedBy, out otherUses, constantTruth)) {
                 return false;
             }

@@ -4645,15 +4645,34 @@ namespace IronRuby.Runtime.Jit {
             _tailConstruction = (keywords != null) ? null : JitCompiler.TailConstruction(ast);
             if (JitStub.BlockParameterOnlyPassed(ast)) { _passedBlock = ast.Parameters.Block; }
             _mayResume = keywords == null && ast.Parameters.Optional.Length == 0 && ast.Parameters.Unsplat == null && ast.Parameters.Block == null;
-            if (!_mayResume) {
-                _returnedValues = new HashSet<Node>();
-                JitCompiler.ClassifyResultUses(ast, new HashSet<Node>(), _returnedValues);
+            // where the typed body may make a call that runs Ruby code (JitCompiler.RubyCall): the values the method ends with,
+            // and in a body that may resume, the calls that end its statements
+            _rubyCallPlaces = new HashSet<Node>();
+            JitCompiler.ClassifyResultUses(ast, new HashSet<Node>(), _rubyCallPlaces);
+            if (_mayResume) {
+                JitCompiler.AddStatementEnds(JitCompiler.ResumeLists(ast), _rubyCallPlaces, new HashSet<Node>());
+            }
+            // an optional parameter's default (`def initialize(doc = Document.new)'), which a body for a call that passes the
+            // argument never evaluates
+            foreach (var optional in ast.Parameters.Optional) {
+                var assignment = optional as SimpleAssignmentExpression;
+                if (assignment != null && assignment.Right is MethodCall) { _rubyCallPlaces.Add(assignment.Right); }
             }
         }
 
-        // in a body that cannot resume (!_mayResume), the values the method ends with: the only place such a body may call
-        // Ruby code (JitCompiler.RubyCall)
-        private readonly HashSet<Node> _returnedValues;
+        // the places of calls that may run Ruby code (above)
+        private readonly HashSet<Node>/*!*/ _rubyCallPlaces;
+
+        // `C.new(a)' where the typed body takes it (JitCompiler.RubyCall): in a place of its own, or as an argument of a call in
+        // one (an argument that may run Ruby code, JitCompiler._rubyArgumentAllowed)
+        private bool ConstructionPlace(MethodCall/*!*/ node) {
+            if (_rubyCallPlaces.Contains(node)) { return true; }
+            foreach (var place in _rubyCallPlaces) {
+                var call = place as MethodCall;
+                if (call != null && call.Arguments != null && Array.IndexOf(call.Arguments.Expressions, node) >= 0) { return true; }
+            }
+            return false;
+        }
 
         // the method's block parameter, when it only passes it on (JitCompiler._passedBlock)
         private readonly LocalVariable _passedBlock;
@@ -5376,11 +5395,12 @@ namespace IronRuby.Runtime.Jit {
             }
 
             if (node == _tailConstruction || JitCompiler.IsArrayConstruction(node) ||
-                _arity >= 0 && JitCompiler.IsConstruction(node) && (_mayResume || _returnedValues.Contains(node))) {
+                _arity >= 0 && JitCompiler.IsConstruction(node) && ConstructionPlace(node)) {
                 // `C.new(a, b)' ending the method (JitCompiler.EmitConstruction), or `Array.new(n, v)'
                 // anywhere in it (JitCompiler.EmitArrayConstruction); elsewhere, `C.new(a, b)' where the typed body may
-                // make a call that runs Ruby code: in a body that may resume, or as the value of one that cannot (a method
-                // with optional parameters: `return C.new(a)'), which was otherwise screened in and declined each time
+                // make a call that runs Ruby code: as the method's value (`return C.new(a)' in a method with optional
+                // parameters too), or ending a statement of a body that may resume - not in the middle of an expression
+                // (`[C.new(a)]'), which was screened in and declined each time
                 if (args != null) {
                     foreach (var arg in args.Expressions) {
                         if (!Walk(arg)) { return false; }

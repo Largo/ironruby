@@ -37,7 +37,7 @@ namespace IronRuby.Runtime.Jit {
         // ---- the resume points -------------------------------------------------------------
 
         /// <summary>The statement lists whose statements are resume points (see the top of the file).</summary>
-        private static HashSet<Statements>/*!*/ ResumeLists(MethodDeclaration/*!*/ ast) {
+        internal static HashSet<Statements>/*!*/ ResumeLists(MethodDeclaration/*!*/ ast) {
             var result = new HashSet<Statements>();
             AddResumeList(result, ast.Body.Statements);
             return result;
@@ -475,33 +475,42 @@ namespace IronRuby.Runtime.Jit {
             get {
                 if (_statementEnds == null) {
                     _statementEnds = new HashSet<Node>();
-                    foreach (var list in _resumeLists ?? ResumeLists(_ast)) {
-                        foreach (var statement in list) {
-                            if (statement is MethodCall) { _statementEnds.Add(statement); }
-                            // `return x if m(...)': the call ends what is evaluated before a branch's first statement, a point
-                            // of its own, or the next statement - each starting with the check
-                            var ifs = statement as IfExpression;
-                            if (ifs != null && ifs.Condition is MethodCall && (ifs.ElseIfClauses == null || ifs.ElseIfClauses.Count == 0)) {
-                                _statementEnds.Add(ifs.Condition);
-                                _conditionEnds.Add(ifs.Condition);
-                            }
-                            var unless = statement as UnlessExpression;
-                            if (unless != null && unless.Condition is MethodCall) {
-                                _statementEnds.Add(unless.Condition);
-                                _conditionEnds.Add(unless.Condition);
-                            }
-                            var assign = statement as SimpleAssignmentExpression;
-                            if (assign != null && assign.Operation == null && assign.Left is LocalVariable && assign.Right is MethodCall) {
-                                _statementEnds.Add(assign.Right);
-                            }
-                            // `@x = m(...)': the store after the call does not deopt (JitRuntime.SetIVarAfterCall)
-                            if (assign != null && assign.Operation == null && assign.Left is InstanceVariable && assign.Right is MethodCall) {
-                                _statementEnds.Add(assign.Right);
-                            }
-                        }
-                    }
+                    AddStatementEnds(_resumeLists ?? ResumeLists(_ast), _statementEnds, _conditionEnds);
                 }
                 return _statementEnds;
+            }
+        }
+
+        /// <summary>
+        /// The calls that end a statement of the resume lists <paramref name="lists"/> (RubyCall), and of them the conditions of
+        /// an if or unless (<paramref name="conditionEnds"/>); also what JitScreen takes as where a body that resumes may call
+        /// Ruby code.
+        /// </summary>
+        internal static void AddStatementEnds(HashSet<Statements>/*!*/ lists, HashSet<Node>/*!*/ ends, HashSet<Node>/*!*/ conditionEnds) {
+            foreach (var list in lists) {
+                foreach (var statement in list) {
+                    if (statement is MethodCall) { ends.Add(statement); }
+                    // `return x if m(...)': the call ends what is evaluated before a branch's first statement, a point
+                    // of its own, or the next statement - each starting with the check
+                    var ifs = statement as IfExpression;
+                    if (ifs != null && ifs.Condition is MethodCall && (ifs.ElseIfClauses == null || ifs.ElseIfClauses.Count == 0)) {
+                        ends.Add(ifs.Condition);
+                        conditionEnds.Add(ifs.Condition);
+                    }
+                    var unless = statement as UnlessExpression;
+                    if (unless != null && unless.Condition is MethodCall) {
+                        ends.Add(unless.Condition);
+                        conditionEnds.Add(unless.Condition);
+                    }
+                    var assign = statement as SimpleAssignmentExpression;
+                    if (assign != null && assign.Operation == null && assign.Left is LocalVariable && assign.Right is MethodCall) {
+                        ends.Add(assign.Right);
+                    }
+                    // `@x = m(...)': the store after the call does not deopt (JitRuntime.SetIVarAfterCall)
+                    if (assign != null && assign.Operation == null && assign.Left is InstanceVariable && assign.Right is MethodCall) {
+                        ends.Add(assign.Right);
+                    }
+                }
             }
         }
 
