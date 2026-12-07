@@ -85,6 +85,11 @@ namespace IronRuby.StandardLibrary.Json {
             internal bool ScriptSafe;
             internal int Depth;
 
+            // strict: only what JSON has a form for is written; anything else goes to as_json, a Proc called
+            // with the object and whether it is a key, or is a GeneratorError
+            internal bool Strict;
+            internal Proc AsJson;
+
             internal static readonly GeneratorOptions Compact = new GeneratorOptions();
 
             /// <summary>The options as a Hash, for a JSON::State handed to an object's own to_json.</summary>
@@ -99,6 +104,8 @@ namespace IronRuby.StandardLibrary.Json {
                 hash[context.CreateAsciiSymbol("ascii_only")] = AsciiOnly;
                 hash[context.CreateAsciiSymbol("script_safe")] = ScriptSafe;
                 hash[context.CreateAsciiSymbol("max_nesting")] = MaxNesting;
+                hash[context.CreateAsciiSymbol("strict")] = Strict;
+                hash[context.CreateAsciiSymbol("as_json")] = (object)AsJson ?? false;
                 return hash;
             }
 
@@ -106,7 +113,7 @@ namespace IronRuby.StandardLibrary.Json {
                 return new GeneratorOptions { Indent = "  ", Space = " ", ObjectNl = "\n", ArrayNl = "\n" };
             }
 
-            internal static GeneratorOptions/*!*/ Parse(object opts, GeneratorOptions/*!*/ defaults) {
+            internal static GeneratorOptions/*!*/ Parse(UnaryOpStorage/*!*/ toProc, object opts, GeneratorOptions/*!*/ defaults) {
                 var hash = opts as Hash;
                 if (hash == null || hash.Count == 0) {
                     return defaults;
@@ -123,6 +130,8 @@ namespace IronRuby.StandardLibrary.Json {
                     AsciiOnly = defaults.AsciiOnly,
                     ScriptSafe = defaults.ScriptSafe,
                     Depth = defaults.Depth,
+                    Strict = defaults.Strict,
+                    AsJson = defaults.AsJson,
                 };
 
                 foreach (var entry in hash) {
@@ -138,6 +147,8 @@ namespace IronRuby.StandardLibrary.Json {
                         case "script_safe":
                         case "escape_slash": result.ScriptSafe = RubyOps.IsTrue(entry.Value); break;
                         case "depth": if (entry.Value is int) { result.Depth = (int)entry.Value; } break;
+                        case "strict": result.Strict = RubyOps.IsTrue(entry.Value); break;
+                        case "as_json": result.AsJson = RubyOps.IsTrue(entry.Value) ? ToProc(toProc, entry.Value) : null; break;
                         case "max_nesting":
                             if (entry.Value is int) {
                                 result.MaxNesting = (int)entry.Value;
@@ -148,6 +159,23 @@ namespace IronRuby.StandardLibrary.Json {
                     }
                 }
                 return result;
+            }
+
+            // configure_state_i: rb_convert_type(val, T_DATA, "Proc", "to_proc") - a Proc as it is, a Symbol its
+            // to_proc, anything else a TypeError (a Method, whose to_proc the gem's generator crashes on, too)
+            private static Proc/*!*/ ToProc(UnaryOpStorage/*!*/ toProc, object value) {
+                var proc = value as Proc;
+                if (proc != null) {
+                    return proc;
+                }
+                if (value is RubySymbol) {
+                    var site = toProc.GetCallSite("to_proc");
+                    proc = site.Target(site, value) as Proc;
+                    if (proc != null) {
+                        return proc;
+                    }
+                }
+                throw RubyExceptions.CreateTypeError("no implicit conversion of {0} into Proc", toProc.Context.GetClassDisplayName(value));
             }
 
             private static string KeyName(object key) {
@@ -168,9 +196,9 @@ namespace IronRuby.StandardLibrary.Json {
         [RubyMethod("generate", RubyMethodAttributes.PublicSingleton)]
         [RubyMethod("dump", RubyMethodAttributes.PublicSingleton)]
         public static MutableString/*!*/ Generate(ConversionStorage<MutableString>/*!*/ toS, ToJsonHookStorage/*!*/ toJson,
-            object self, object obj, [Optional]object opts) {
+            UnaryOpStorage/*!*/ toProc, object self, object obj, [Optional]object opts) {
 
-            var options = GeneratorOptions.Parse(opts, GeneratorOptions.Compact);
+            var options = GeneratorOptions.Parse(toProc, opts, GeneratorOptions.Compact);
             var writer = new Writer(toS, toJson, self, options);
             writer.WriteValue(obj, options.Depth);
             return MutableString.Create(writer.Builder.ToString(), RubyEncoding.UTF8);
@@ -178,9 +206,9 @@ namespace IronRuby.StandardLibrary.Json {
 
         [RubyMethod("pretty_generate", RubyMethodAttributes.PublicSingleton)]
         public static MutableString/*!*/ PrettyGenerate(ConversionStorage<MutableString>/*!*/ toS, ToJsonHookStorage/*!*/ toJson,
-            object self, object obj, [Optional]object opts) {
+            UnaryOpStorage/*!*/ toProc, object self, object obj, [Optional]object opts) {
 
-            var options = GeneratorOptions.Parse(opts, GeneratorOptions.Pretty());
+            var options = GeneratorOptions.Parse(toProc, opts, GeneratorOptions.Pretty());
             var writer = new Writer(toS, toJson, self, options);
             writer.WriteValue(obj, options.Depth);
             return MutableString.Create(writer.Builder.ToString(), RubyEncoding.UTF8);
@@ -232,7 +260,42 @@ namespace IronRuby.StandardLibrary.Json {
                 }
             }
 
+            // json_call_as_json: the as_json Proc, called with the object and whether it is a key
+            private object CallAsJson(object obj, bool isKey) {
+                return _options.AsJson.Call(null, obj, ScriptingRuntimeHelpers.BooleanToObject(isKey));
+            }
+
+            // CLASS_OF(obj) as a GeneratorError message names it: its singleton class, if it has one
+            private string/*!*/ ClassName(object obj) {
+                var context = _toS.Context;
+                return Protocols.ConvertToString(_toS, context.GetImmediateClassOf(obj)).ToString();
+            }
+
+            private bool IsFragment(object obj) {
+                if (!(obj is RubyStruct)) {
+                    return false;
+                }
+                if (_fragmentClass == null) {
+                    object fragment;
+                    var json = _jsonModule as RubyModule;
+                    if (json == null || !json.TryGetConstant(null, "Fragment", out fragment) || !(fragment is RubyClass)) {
+                        return false;
+                    }
+                    _fragmentClass = (RubyClass)fragment;
+                }
+                // RBASIC_CLASS: a Fragment with a singleton class (a to_json of its own) is not written as one
+                return _toS.Context.GetImmediateClassOf(obj) == _fragmentClass;
+            }
+
+            private RubyClass _fragmentClass;
+
+            // generate_json, as the gem's generator.c dispatches: what JSON has a form for is written as it is,
+            // a JSON::Fragment is its json as it is, and anything else - a subclass of String, Hash or Array
+            // too - is, under strict, what as_json makes of it (once) or a GeneratorError, and otherwise what
+            // its own to_json answers.
             internal void WriteValue(object obj, int depth) {
+                bool asJsonCalled = false;
+              start:
                 if (obj == null) {
                     Builder.Append("null");
                     return;
@@ -252,6 +315,15 @@ namespace IronRuby.StandardLibrary.Json {
                     double value = (double)obj;
                     if (Double.IsNaN(value) || Double.IsInfinity(value)) {
                         if (!_options.AllowNan) {
+                            // generate_json_float: under strict, as_json may answer something else, written a level deeper
+                            if (_options.Strict && _options.AsJson != null) {
+                                object casted = CallAsJson(obj, false);
+                                if (!ReferenceEquals(casted, obj)) {
+                                    EnterLevel(depth);
+                                    WriteValue(casted, depth + 1);
+                                    return;
+                                }
+                            }
                             throw new JsonGeneratorError(String.Format("{0} not allowed in JSON", FloatToRubyString(value)));
                         }
                         Builder.Append(FloatToRubyString(value));
@@ -263,14 +335,31 @@ namespace IronRuby.StandardLibrary.Json {
 
                 var str = obj as MutableString;
                 if (str != null && str.GetType() == typeof(MutableString)) {
-                    WriteString(StringContent(str));
-                    return;
+                    string content;
+                    if (TryStringContent(str, out content)) {
+                        WriteString(content);
+                        return;
+                    }
+                    if (!asJsonCalled) {
+                        // ensure_valid_encoding: under strict, as_json may answer a String that is valid, or something else
+                        object coerced = CoerceInvalidString(str, false);
+                        asJsonCalled = true;
+                        if (coerced != null) {
+                            obj = coerced;
+                            goto start;
+                        }
+                    }
+                    throw MalformedString();
                 }
 
-                // a Symbol is not one of the classes the json gem writes directly: json/add/symbol gives it
-                // a to_json of its own, and the generic one writes its name
+                // a Symbol is not one of the classes the json gem writes directly: under strict it is its name,
+                // otherwise json/add/symbol gives it a to_json of its own, and the generic one writes its name
                 var symbol = obj as RubySymbol;
                 if (symbol != null) {
+                    if (_options.Strict) {
+                        WriteString(symbol.ToString());
+                        return;
+                    }
                     MutableString ownSymbol = TryOwnToJson(obj, depth);
                     if (ownSymbol != null) {
                         Builder.Append(StringContent(ownSymbol));
@@ -292,6 +381,26 @@ namespace IronRuby.StandardLibrary.Json {
                     return;
                 }
 
+                // generate_json_fragment: a JSON::Fragment (not a subclass) is its json, which must be a String
+                if (IsFragment(obj)) {
+                    object fragment = ((RubyStruct)obj)[0];
+                    var fragmentString = fragment as MutableString;
+                    if (fragmentString == null) {
+                        throw RubyExceptions.CreateUnexpectedTypeError(_toS.Context, fragment, "String");
+                    }
+                    Builder.Append(StringContent(fragmentString));
+                    return;
+                }
+
+                if (_options.Strict) {
+                    if (_options.AsJson != null && !asJsonCalled) {
+                        obj = CallAsJson(obj, false);
+                        asJsonCalled = true;
+                        goto start;
+                    }
+                    throw new JsonGeneratorError(ClassName(obj) + " not allowed in JSON");
+                }
+
                 MutableString own = TryOwnToJson(obj, depth);
                 if (own != null) {
                     Builder.Append(StringContent(own));
@@ -311,6 +420,31 @@ namespace IronRuby.StandardLibrary.Json {
                 }
             }
 
+            /// <summary>
+            /// ensure_valid_encoding's as_json: under strict with an as_json, what it answers for a String that is
+            /// not valid UTF-8, when that is not the String itself - a String must then be valid, and anything but a
+            /// String is refused as a key. Null when there is nothing to call or it answered the String.
+            /// </summary>
+            private object CoerceInvalidString(MutableString/*!*/ str, bool isKey) {
+                if (!_options.Strict || _options.AsJson == null) {
+                    return null;
+                }
+                object coerced = CallAsJson(str, false);
+                if (ReferenceEquals(coerced, str)) {
+                    return null;
+                }
+                var coercedString = coerced as MutableString;
+                if (coercedString != null) {
+                    string content;
+                    if (!TryStringContent(coercedString, out content)) {
+                        throw MalformedString();
+                    }
+                } else if (isKey) {
+                    throw new JsonGeneratorError(ClassName(coerced) + " not allowed as object key in JSON");
+                }
+                return coerced;
+            }
+
             private void WriteHash(Hash/*!*/ hash, int depth) {
                 EnterLevel(depth);
                 Builder.Append('{');
@@ -322,21 +456,7 @@ namespace IronRuby.StandardLibrary.Json {
                     first = false;
                     NewLine(_options.ObjectNl, depth + 1);
 
-                    // JSON object keys are strings: a String or Symbol as it is, anything else
-                    // by its to_s - nil is "" (the Hash keeps it as a sentinel object, whose CLR
-                    // ToString was "System.Object"), 1.5 is "1.5"
-                    object key = CustomStringDictionary.ObjToNull(entry.Key);
-                    var keyString = key as MutableString;
-                    var keySymbol = key as RubySymbol;
-                    if (keyString != null) {
-                        WriteString(StringContent(keyString));
-                    } else if (keySymbol != null) {
-                        WriteString(keySymbol.ToString());
-                    } else if (key == null) {
-                        WriteString("");
-                    } else {
-                        WriteString(StringContent(Protocols.ConvertToString(_toS, key)));
-                    }
+                    WriteKey(CustomStringDictionary.ObjToNull(entry.Key));
 
                     Builder.Append(_options.SpaceBefore);
                     Builder.Append(':');
@@ -347,6 +467,49 @@ namespace IronRuby.StandardLibrary.Json {
                     NewLine(_options.ObjectNl, depth);
                 }
                 Builder.Append('}');
+            }
+
+            // json_object_i's key: JSON object keys are strings - a String or Symbol as it is; anything else under
+            // strict what as_json makes of it (once), called as a key, or a GeneratorError; and otherwise its to_s:
+            // nil is "" (the Hash keeps it as a sentinel object, whose CLR ToString was "System.Object"), 1.5 "1.5"
+            private void WriteKey(object key) {
+                bool asJsonCalled = false;
+              start:
+                var keyString = key as MutableString;
+                if (keyString != null) {
+                    string content;
+                    if (TryStringContent(keyString, out content)) {
+                        WriteString(content);
+                        return;
+                    }
+                    if (!asJsonCalled) {
+                        object coerced = CoerceInvalidString(keyString, true);
+                        if (coerced != null) {
+                            // a valid String, as CoerceInvalidString has seen
+                            WriteString(StringContent((MutableString)coerced));
+                            return;
+                        }
+                    }
+                    throw MalformedString();
+                }
+                var keySymbol = key as RubySymbol;
+                if (keySymbol != null) {
+                    WriteString(keySymbol.ToString());
+                    return;
+                }
+                if (_options.Strict) {
+                    if (_options.AsJson != null && !asJsonCalled) {
+                        key = CallAsJson(key, true);
+                        asJsonCalled = true;
+                        goto start;
+                    }
+                    throw new JsonGeneratorError(ClassName(key) + " not allowed as object key in JSON");
+                }
+                if (key == null) {
+                    WriteString("");
+                } else {
+                    WriteString(StringContent(Protocols.ConvertToString(_toS, key)));
+                }
             }
 
             private void WriteArray(IList<object>/*!*/ list, int depth) {
@@ -412,19 +575,35 @@ namespace IronRuby.StandardLibrary.Json {
         /// its byte read as Latin-1. A string in another encoding is written as its characters.
         /// </summary>
         private static string/*!*/ StringContent(MutableString/*!*/ str) {
+            string content;
+            if (!TryStringContent(str, out content)) {
+                throw MalformedString();
+            }
+            return content;
+        }
+
+        private static bool TryStringContent(MutableString/*!*/ str, out string content) {
             var encoding = str.Encoding;
             if ((encoding == RubyEncoding.Binary || encoding == RubyEncoding.UTF8 || encoding == RubyEncoding.Ascii) && !str.IsAscii()) {
                 byte[] bytes = str.ToByteArray();
                 try {
-                    return new UTF8Encoding(false, true).GetString(bytes);
+                    content = new UTF8Encoding(false, true).GetString(bytes);
+                    return true;
                 } catch (DecoderFallbackException) {
-                    throw new JsonGeneratorError(String.Format("source sequence is illegal/malformed utf-8"));
+                    content = null;
+                    return false;
                 }
             }
             if (str.ContainsInvalidCharacters()) {
-                throw new JsonGeneratorError(String.Format("source sequence is illegal/malformed utf-8"));
+                content = null;
+                return false;
             }
-            return str.ConvertToString();
+            content = str.ConvertToString();
+            return true;
+        }
+
+        private static Exception/*!*/ MalformedString() {
+            return new JsonGeneratorError("source sequence is illegal/malformed utf-8");
         }
 
         private static string/*!*/ FloatToRubyString(double value) {

@@ -2548,6 +2548,107 @@ true
         }
 
         /// <summary>
+        /// JSON::Fragment, JSON::Coder and the generator's strict and as_json, as in the json gem: a
+        /// Fragment is written as its json, strict writes only what JSON has a form for and hands anything
+        /// else to as_json (the object and whether it is a key) or raises, State#generate writes to an IO,
+        /// and a Coder is a strict State with its block as as_json and a ParserConfig. None of it existed.
+        /// </summary>
+        public void Json_FragmentCoder1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'; require 'stringio'
+
+def t(label)
+  puts ""#{label}: #{yield.inspect}""
+rescue => e
+  puts ""#{label}: #{e.class}: #{e.message.sub(/0x\h+/, 'X')}""
+end
+
+# JSON::Fragment: a piece of JSON written as it is
+F = JSON::Fragment
+t('fragment') { [F.new('[1, 2]'), F.members, F.new('1').to_json(nil, 1)] }
+t('to_str') { F.new(Class.new { def to_str = '""s""' }.new).json }
+t('not a string') { F.new(1) }
+t('generate') { JSON.generate({ count: 2, items: F.new('[1, 2]') }) }
+t('pretty') { JSON.pretty_generate([F.new('[1,2]'), { 'a' => F.new('x y') }]) }
+t('strict') { JSON.generate([F.new('{ }')], strict: true) }
+t('subclass strict') { JSON.generate([Class.new(F).new('1')], strict: true) }
+t('own to_json') { f = F.new('1'); def f.to_json(*) = '2'; JSON.generate([f]) }
+
+# the generator's strict and as_json: as_json is called with the object and whether it is a key
+t('strict object') { JSON.generate([Object.new], strict: true) }
+t('strict symbol') { JSON.generate([:a, { b: :c }], strict: true) }
+t('strict key') { JSON.generate({ 1 => 1 }, strict: true) }
+t('strict nan') { JSON.generate([0.0 / 0], strict: true) }
+t('strict subclass') { JSON.generate([Class.new(Hash).new], strict: true) }
+t('as_json') { JSON.generate([1r, { 2r => 3r }], strict: true, as_json: ->(o, k) { ""#{o}#{k}"" }) }
+t('as_json one arg') { JSON.generate([1r], strict: true, as_json: ->(o) { o.to_s }) }
+t('as_json not a proc') { JSON.generate([1r], strict: true, as_json: 1) }
+t('as_json same') { JSON.generate([1r], strict: true, as_json: ->(o, k) { o }) }
+t('as_json key') { JSON.generate({ 1r => 1 }, strict: true, as_json: ->(o, k) { 2r }) }
+t('as_json nan') { JSON.generate([0.0 / 0], strict: true, as_json: ->(o, k) { [1] }, indent: ' ', array_nl: ""\n"") }
+t('as_json bad utf8') { JSON.generate([""\xff"".b, { ""\xfe"".b => 1 }], strict: true, as_json: ->(o, k) { 'ok' }) }
+t('as_json bad utf8 key') { JSON.generate({ ""\xff"".b => 1 }, strict: true, as_json: ->(o, k) { 1 }) }
+t('not strict') { JSON.generate([1r], as_json: ->(o, k) { 'x' }) }
+t('to_json state') { [1r].to_json(JSON::State.new(strict: true)) }
+t('state') { s = JSON::State.new(strict: true); [s.strict?, s.as_json, s.generate([1], nil)] }
+t('state io') { io = StringIO.new; [JSON::State.new.generate([1], io).equal?(io), io.string] }
+
+# JSON::Coder: a strict State with the block as its as_json, and a ParserConfig from the same options
+c = JSON::Coder.new { |o| o.to_s }
+t('dump') { c.dump([1, 1r, :s, { 2r => nil }]) }
+t('generate') { c.generate(F.new('{}')) }
+t('load') { [c.load('{""a"":[1,2.5]}'), c.parse('[1]')] }
+t('io') { io = StringIO.new; [c.dump([1], io).equal?(io), io.string] }
+t('no block') { JSON::Coder.new.dump([Object.new]) }
+t('options') { JSON::Coder.new(symbolize_names: true, allow_trailing_comma: true).load('{""a"":1,}') }
+t('generator options') { JSON::Coder.new(indent: '  ', object_nl: ""\n"", allow_nan: true).dump({ 'a' => 0.0 / 0 }) }
+t('strict false') { JSON::Coder.new(strict: false).dump([Object.new]) }
+t('frozen') { [c.instance_variables, c.instance_variable_get(:@state).frozen?, c.instance_variable_get(:@parser_config).frozen?] }
+t('options kept') { h = { strict: false }; JSON::Coder.new(h); h }
+t('nesting') { [JSON::Coder.new(max_nesting: 1).dump([[1]])] }
+t('nesting load') { JSON::Coder.new(max_nesting: 1).load('[[1]]') }
+", @"
+fragment: [#<struct JSON::Fragment json=""[1, 2]"">, [:json], ""1""]
+to_str: ""\""s\""""
+not a string: TypeError:  no implicit conversion of Integer into String
+generate: ""{\""count\"":2,\""items\"":[1, 2]}""
+pretty: ""[\n  [1,2],\n  {\n    \""a\"": x y\n  }\n]""
+strict: ""[{ }]""
+subclass strict: JSON::GeneratorError: #<Class:X> not allowed in JSON
+own to_json: ""[2]""
+strict object: JSON::GeneratorError: Object not allowed in JSON
+strict symbol: ""[\""a\"",{\""b\"":\""c\""}]""
+strict key: JSON::GeneratorError: Integer not allowed as object key in JSON
+strict nan: JSON::GeneratorError: NaN not allowed in JSON
+strict subclass: JSON::GeneratorError: #<Class:X> not allowed in JSON
+as_json: ""[\""1/1false\"",{\""2/1true\"":\""3/1false\""}]""
+as_json one arg: ArgumentError: wrong number of arguments (given 2, expected 1)
+as_json not a proc: TypeError: no implicit conversion of Integer into Proc
+as_json same: JSON::GeneratorError: Rational not allowed in JSON
+as_json key: JSON::GeneratorError: Rational not allowed as object key in JSON
+as_json nan: ""[\n [\n   1\n  ]\n]""
+as_json bad utf8: ""[\""ok\"",{\""ok\"":1}]""
+as_json bad utf8 key: JSON::GeneratorError: Integer not allowed as object key in JSON
+not strict: ""[\""1/1\""]""
+to_json state: JSON::GeneratorError: Rational not allowed in JSON
+state: [true, false, ""[1]""]
+state io: [true, ""[1]""]
+dump: ""[1,\""1/1\"",\""s\"",{\""2/1\"":null}]""
+generate: ""{}""
+load: [{""a"" => [1, 2.5]}, [1]]
+io: [true, ""[1]""]
+no block: JSON::GeneratorError: Object not allowed in JSON
+options: {a: 1}
+generator options: ""{\n  \""a\"":NaN\n}""
+strict false: JSON::GeneratorError: Object not allowed in JSON
+frozen: [[:@state, :@parser_config], true, true]
+options kept: {strict: false}
+nesting: JSON::NestingError: nesting of 1 is too deep. Did you try to serialize objects with circular references?
+nesting load: JSON::NestingError: nesting of 2 is too deep
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

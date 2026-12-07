@@ -219,8 +219,12 @@ module JSON
       @__options__[name.to_sym] = value
     end
 
-    def generate(obj)
-      JSON.generate(obj, to_h)
+    # cState_generate: to an IO, if one is given, and then the IO is the answer
+    def generate(obj, io = nil)
+      json = JSON.generate(obj, to_h)
+      return json if io.nil?
+      io.write(json)
+      io
     end
   end
 
@@ -541,6 +545,53 @@ module JSON
           "and will be removed in 3.0, use JSON.unsafe_load or explicitly " \
           "pass `create_additions: true`"
       end
+    end
+  end
+
+  # json/common.rb's Fragment: a piece of JSON written as it is; the generator writes a Fragment's
+  # json, as it writes what any object's to_json answers.
+  Fragment = Struct.new(:json) do
+    def initialize(json)
+      unless string = String.try_convert(json)
+        raise TypeError, " no implicit conversion of #{json.class} into String"
+      end
+
+      super(string)
+    end
+
+    def to_json(state = nil, *)
+      json
+    end
+  end
+
+  # json/common.rb's Coder: a strict generator State, its as_json the block, and a ParserConfig made
+  # from the same options.
+  class Coder
+    def initialize(options = nil, &as_json)
+      if options.nil?
+        options = { strict: true }
+      else
+        options = options.dup
+        options[:strict] = true
+      end
+      options[:as_json] = as_json if as_json
+
+      @state = State.new(options).freeze
+      @parser_config = Ext::Parser::Config.new(ParserOptions.prepare(options)).freeze
+    end
+
+    def dump(object, io = nil)
+      @state.generate(object, io)
+    end
+    alias_method :generate, :dump
+
+    def load(source)
+      @parser_config.parse(source)
+    end
+    alias_method :parse, :load
+
+    def load_file(path)
+      load(File.read(path, encoding: Encoding::UTF_8))
     end
   end
 
