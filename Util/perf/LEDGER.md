@@ -1901,6 +1901,12 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     instructions, irb -0.7% and -1.8%. Binding: `gem list` 2,763 binds, 208 rules; the rules' families
     are all small now (`new` 34 rules 12 ms, conversions 34 8 ms, the process's first rule 6-8 ms,
     `super` 17 6.5 ms). See Rejected for the ones measured and left.
+    2026-12-07, round 20 (claude/perf-startup on round 19's happy-gauss): the two blocked leads. A
+    generator for the dispatchers' generated files (Util/gen-dispatchers.rb, byte for byte first); with it,
+    non-generic Invoke methods (`gem list` JITs 28 instantiating stubs, not 48) - kept; MaxLibraryArity 8
+    measured nothing - rejected. The method JIT waits for 4x its threshold while a thread loads a file
+    (irb's start compiles 5 typed bodies, not 12: -2.0% instructions) - kept; `gem list`'s compiles happen
+    while its command runs and stay.
 27. **Closed (perf/crubydiff, third round): `send` frames are hidden.** Was: **`send` with a String name leaves a `Kernel#send` frame in backtraces** that CRuby
     does not show (`[1].send("sum") { raise }`: IronRuby "Array#sum < Kernel#send", CRuby
     "Array#sum < <caller>"); with a Symbol it is right. Found by /perf-core's probes, not a
@@ -2257,6 +2263,23 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     fixed order. Undecided: a matter of what IronRuby promises under threads, as gap 20 is.
 
 ## Landed
+
+- **round 20 (2026-12-07), claude/perf-startup - dispatchers' generator, their instantiating stubs, the method JIT
+  during loads (gap 26)** - not gated. Base happy-gauss bde41408 + round 19's branch (dfbab315), round 19 merged at
+  the end. R2R host with the startup library; runtime JIT events; callgrind; wall best of 10 alternating.
+  - 0bcc01b8: Util/gen-dispatchers.rb writes LibraryDispatcher.Generated.cs whole and re-runs
+    MethodDispatcher.Generated.cs's own templates (`#if GENERATOR` blocks, IronRuby's old MethodDispatcher.Generator.rb
+    convention); it reproduced both files byte for byte, committed alone; `--check`; in CLAUDE.md's table.
+  - a79b4d53: the dispatchers with a scope or a block have a typed Invoke and an InvokeUntyped instead of one generic
+    Invoke<TScope, TProc>, whose delegates needed instantiating stubs. `gem list`'s main thread JITs 28 stubs, not 48
+    (4.5 ms, not 7.2); instructions -0.3..+0.1%; wall `gem list` -4.0% / -3.2%, irb -5.5% / +0.5%.
+  - 1d46a06f: while its thread runs a file's top level through the loader (prelude, require, load, autoload; not the
+    main script: Loader.IsRequiringFile), a method JIT stub compiles at 4x the threshold (JitStub.DeferredWhileRequiring;
+    IR_JIT_LOAD_DEFER=0 for the old way). irb's start: 12 typed bodies specialized and 5 declined -> 5 and 3, main-thread
+    JIT 69-76 -> 55-58 ms; instructions irb -2.0%, `require "irb"` -2.7%, `gem list` -0.9%; wall within this machine's
+    +-4%. AWFY both orders geomean 0.985 / 0.998, Queens, Storage, Bounce (1.6-5.1% slower in both orders) make the same
+    JIT decisions on both trees; micro-table no line slower than 1.08 (veach1, one run).
+  Checked on the final commit: Util/parallel-tests.sh and a whole IronRuby.Tests run in one process, Release build.
 
 - **round 19 (2026-12-07), claude/perf-startup - start-up on the release configuration (gap 26)** - not gated.
   Base happy-gauss bde41408. R2R host (composite, with the startup library), runtime JIT events
@@ -11314,6 +11337,14 @@ after master (#228 to #233) had been merged into both trees.
   See "Caught by the review and by the measurement (round twenty-one)".
 
 ## Rejected
+
+- **round 20 (2026-12-07) - MaxLibraryArity 5 -> 8** (gap 26). With Util/gen-dispatchers.rb it is one constant: 12 more
+  classes (266 lines), delegates up to Func<CallSite, RubyScope, object, Proc, object x 8, object>, within Func's 16 and
+  MethodDispatcher.UntypedFuncs' 15 arguments; library calls of six to eight arguments then take dispatchers (`gem list`:
+  attr_reader/attr_accessor of 6-8 names, Struct.new of 7, wrap of 7). Measured against a79b4d53: instructions
+  -e 1 -0.1%, `gem list` +0.06% / +0.05%, irb -0.1%; wall mixed. Five binds of `gem list` is too little to show. Class#new
+  of a Ruby class whose initialize takes 7-8 arguments (optparse's Switch) still builds a rule (TryCreateConstruction goes
+  through the Ruby method delegate types, MaxPrecompiledArity 5).
 
 - **round 19 (2026-12-07) - start-up candidates measured and left** (gap 26). Base happy-gauss bde41408, R2R host.
   - Instantiating stubs: `gem list` JITs 48 (6.6 ms on the main thread), from System.Linq.Expressions'
