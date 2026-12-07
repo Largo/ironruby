@@ -6905,6 +6905,22 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   Also c5472cbc: the merge's BlockDispatcherMethod sites are interop calls (Backtrace_MethodCallFrames1 failed after it), as
   the parent's gate branch made them. ab.rb against the round-19 tip on Range#% (with and without a block), with_index
   (both), sub with a String and a block, sub with a Regexp, Hash#max(n), scrub!: within noise. The scan, cold: 243 -> 197.
+  Round 22 (2026-12-07, happy-gauss 79544e7d merged in 36c9ac8f): the scan's 112 other frame differences -> 66 (total 197 ->
+  153). Fixed: d9c8176f, Enumerable#zip and Integer#remainder raise in their own frame (a loop for zip's conversions;
+  Numeric#remainder's body is the helper __ir_num_remainder__); 31c6f4cd, names MRI gives one C function name their frame as
+  called (arg/angle/phase, rect/rectangular, modulo/%, fdiv/quo, to_a/entries/deconstruct, abs/magnitude: a def of each made
+  the same method with __ir_same_method__, Struct#deconstruct a third [RubyMethod] name, a SameRubyMethod wrapper for the
+  catch-all overload of Float's and Integer's modulo); 5e71950e, Enumerator#to_s is Kernel's ("#<Enumerator:0x...>" - it was
+  #inspect, in behaviour too). ab.rb: zip 0.94, remainder 0.92, the pairs 0.89-1.00, all in noise; a Ruby loop in
+  Enumerable#reverse_each (to drop Array#reverse_each's frame) cost Hash#reverse_each 12-17% and was not kept. Left of the 66:
+  - structural, ~36: CRuby's C calls an operator or walks in C - Rational#/ under Numeric#div (6), Array#each and Range#each
+    under Enumerable's (13), Hash#each under #sum and Set#initialize under #to_set (8, CRuby's fast paths), Encoding#name
+    (no frame in CRuby at all, 4), Array#reverse_each under Enumerable#reverse_each (4, the perf trade above);
+  - owner, ~18: C# methods on the class where CRuby has the module's - Array#sort_by, Hash#sort, Integer/Float#to_c,
+    Symbol#eql?, Time#==, Array#one?, Array#each_with_object, Exception#respond_to? (CRuby's own): moving them is a
+    restructuring of fast paths, not taken;
+  - labels, 8: String#slice and Symbol#slice (a wrapper for each of ~18 overloads), Enumerator#each_with_object (its
+    cursors key on the prelude's #with_object).
 - **perf/json (2026-11-27) - `case` over String literals looks its subject up once while String#===
   is the library's (gap 7)** - gated 2026-11-28 (round 6's gate entry). Commit 0a78877 on `claude/perf-strsearch`, based on
   claude/happy-gauss-95wm2j 15285eb with 0518f08 merged in. Measured first: a perf profile of AWFY
