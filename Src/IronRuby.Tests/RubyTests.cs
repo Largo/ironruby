@@ -1699,6 +1699,7 @@ namespace IronRuby.Tests {
                 HostingChdirOption1,
                 HostingChdirOption2,
                 HostingInvalidSwitch1,
+                HostingIgnoredSwitches1,
                 HostingSeparatorCluster1,
                 HostingParserOption1,
                 HostingDebugFeatures1,

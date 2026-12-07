@@ -257,7 +257,7 @@ namespace IronRuby.Hosting {
                                 arg += args[++i];
                                 break;
                             case "--encoding": case "--external-encoding": case "--internal-encoding":
-                            case "--enable": case "--disable": case "--backtrace-limit":
+                            case "--enable": case "--disable": case "--backtrace-limit": case "--crash-report":
                                 arg += "=" + args[++i];
                                 break;
                         }
@@ -289,21 +289,19 @@ namespace IronRuby.Hosting {
                     case "--external-encoding":
                     case "--internal-encoding":
                     case "--backtrace-limit":
-                    case "--jit":
-                    case "--yjit":
-                    case "--zjit":
+                    case "--crash-report":
                         break;
                     default:
+                        // the JIT switches as on the command line, where a spelling MRI does not take (--jit=1) is
+                        // an invalid option
                         if (!name.StartsWith("--enable", StringComparison.Ordinal) &&
                             !name.StartsWith("--disable", StringComparison.Ordinal) &&
-                            !name.StartsWith("--yjit-", StringComparison.Ordinal) &&
-                            !name.StartsWith("--zjit-", StringComparison.Ordinal)) {
+                            !name.StartsWith("--jit", StringComparison.Ordinal) &&
+                            !name.StartsWith("--yjit", StringComparison.Ordinal) &&
+                            !name.StartsWith("--zjit", StringComparison.Ordinal)) {
                             throw InvalidRubyOptSwitch(name);
                         }
                         break;
-                }
-                if (name == "--jit" || name.StartsWith("--yjit", StringComparison.Ordinal) || name.StartsWith("--zjit", StringComparison.Ordinal)) {
-                    return;
                 }
                 ParseArgument(arg);
                 return;
@@ -488,6 +486,21 @@ namespace IronRuby.Hosting {
                     CommonConsoleOptions.Command += "\n";
                 }
                 CommonConsoleOptions.Command += command;
+                return;
+            }
+
+            // MRI's JIT switches - --jit, --yjit and --zjit, and the --yjit-x and --zjit-x settings - and --crash-report,
+            // the template of the report MRI writes when it crashes: IronRuby's JIT is the CLR's and it writes no such
+            // report, so they are taken and do nothing. --jit=1, --yjitx and --yjit- are invalid options, as in MRI.
+            if (arg == "--jit" || arg == "--yjit" || arg == "--zjit" || arg.Length > "--yjit-".Length &&
+                (arg.StartsWith("--yjit-", StringComparison.Ordinal) || arg.StartsWith("--zjit-", StringComparison.Ordinal))) {
+                return;
+            }
+            if (arg == "--crash-report" || arg.StartsWith("--crash-report=", StringComparison.Ordinal)) {
+                string template = (arg == "--crash-report") ? PopArgumentOf(arg) : arg.Substring("--crash-report=".Length);
+                if (template.Length == 0) {
+                    throw new InvalidOptionException("ruby: missing argument for --crash-report (RuntimeError)");
+                }
                 return;
             }
 

@@ -1041,6 +1041,8 @@ end
                 new[] { "--foobarbazqux", "--foobarbazqux" }, new[] { "-Z", "-Z" }, new[] { "-Zabc", "-Z" },
                 new[] { "-\x01", "-\\x01" }, new[] { "-\rx", "-\\r" }, new[] { "--debug-", "--debug-" }, new[] { "--debugx", "--debugx" },
                 new[] { "--versionx", "--versionx" }, new[] { "-wZ", "-Z" },
+                new[] { "--jit=1", "--jit=1" }, new[] { "--jitx", "--jitx" }, new[] { "--yjitx", "--yjitx" }, new[] { "--yjit-", "--yjit-" },
+                new[] { "--crash-reportx", "--crash-reportx" },
             }) {
                 string message = null;
                 try {
@@ -1053,6 +1055,47 @@ end
             Assert((string)ParseRubyOptions("-\r", "-e", "1").Options["MainFile"] == "-e");
             Assert((string)ParseRubyOptions("-e", "1", "--", "--foo").Options["MainFile"] == "-e");
             Assert((string)ParseRubyOptions("-e", "1", "x", "--foo").Options["MainFile"] == "-e");
+        }
+
+        /// <summary>
+        /// MRI's JIT switches (--jit, --yjit, --zjit and their --yjit-x and --zjit-x settings) and --crash-report, whose
+        /// template takes the next word too, are taken and do nothing, on the command line and in RUBYOPT; IronRuby's JIT
+        /// is the CLR's. CRuby 4.0 runs the program after each.
+        /// </summary>
+        public void HostingIgnoredSwitches1() {
+            foreach (var arg in new[] { "--jit", "--yjit", "--zjit", "--yjit-call-threshold=1", "--zjit-call-threshold=1", "--crash-report=x" }) {
+                Assert((string)ParseRubyOptions(arg, "-e", "1").Options["MainFile"] == "-e");
+            }
+            // the x is the template, not the script
+            Assert((string)ParseRubyOptions("--crash-report", "x", "-e", "1").Options["MainFile"] == "-e");
+
+            foreach (var args in new[] { new[] { "--crash-report=", "-e", "1" }, new[] { "-e", "1", "--crash-report" } }) {
+                string message = null;
+                try {
+                    ParseRubyOptions(args);
+                } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                    message = e.Message;
+                }
+                Assert(message == "ruby: missing argument for --crash-report (RuntimeError)");
+            }
+
+            string rubyopt = Environment.GetEnvironmentVariable("RUBYOPT");
+            try {
+                foreach (var value in new[] { "--jit", "--yjit-call-threshold=1", "--crash-report=x", "--crash-report x", "--zjit" }) {
+                    Environment.SetEnvironmentVariable("RUBYOPT", value);
+                    Assert((string)ParseRubyOptions("-e", "1").Options["MainFile"] == "-e");
+                }
+                Environment.SetEnvironmentVariable("RUBYOPT", "--jit=1");
+                string message = null;
+                try {
+                    ParseRubyOptions("-e", "1");
+                } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                    message = e.Message;
+                }
+                Assert(message == "ruby: invalid option --jit=1  (-h will show valid options) (RuntimeError)");
+            } finally {
+                Environment.SetEnvironmentVariable("RUBYOPT", rubyopt);
+            }
         }
 
         /// <summary>
