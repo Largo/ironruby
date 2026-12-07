@@ -1816,5 +1816,36 @@ TypeError: no implicit conversion of Integer into String
 nil
 ");
         }
+
+        /// <summary>
+        /// CRuby's converters from UTF-8 write a few characters as bytes its converters to UTF-8 leave undefined - Big5-HKSCS
+        /// writes U+20AC as A3E1, U+2550 as F9F9, U+FF0F as A1FE - so encoding refuses the bytes UndefinedConversions has only for a
+        /// character CRuby does not write as them; read back they stay undefined. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Encode_OneWayToCodePage1() {
+            TestOutput(@"
+p ""€"".encode(""Big5-HKSCS""), ""price: 5€"".encode(""Big5-HKSCS"", undef: :replace)
+p ""\u2550\uFF0F"".encode(""Big5-HKSCS""), Encoding::Converter.new(""UTF-8"", ""Big5-HKSCS"").convert(""€"")
+begin
+  ""\xA3\xE1"".b.force_encoding(""Big5-HKSCS"").encode(""UTF-8"")
+rescue Encoding::UndefinedConversionError => e
+  p e.message
+end
+begin
+  ""\uF8F0"".encode(""Shift_JIS"")
+rescue Encoding::UndefinedConversionError => e
+  p e.message
+end
+p ""\uE000"".encode(""Windows-31J"")
+", @"
+""\x{A3E1}""
+""price: 5\x{A3E1}""
+""\x{F9F9}\x{A1FE}""
+""\x{A3E1}""
+""\""\\xA3\\xE1\"" from Big5-HKSCS to UTF-8""
+""U+F8F0 from UTF-8 to Shift_JIS""
+""\x{F040}""
+");
+        }
     }
 }

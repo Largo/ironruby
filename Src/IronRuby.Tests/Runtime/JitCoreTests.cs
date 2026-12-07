@@ -1005,6 +1005,185 @@ p (1..100).map { |i| own.find(i % 50 == 0 ? 2 : 1) }.uniq
         }
 
         /// <summary>
+        /// A call on another receiver made through its site on a class miss (JitCompiler.EmitReceiverSiteCall): `x = o.m(...)'
+        /// that is itself the body's value has no next statement to resume at with a value x cannot hold, so it is not taken as
+        /// a site call (it returned 0, x's default, for m's String); and a construction that is not the value of a method with
+        /// optional parameters, which no body that resumes is compiled for, is turned down by the screen.
+        /// </summary>
+        public void JitCore_ReceiverSiteReview1() {
+            TestOutput(@"
+class RsC
+  def m(a) = (@k = a; a + 1)
+end
+class RsD
+  def m(a) = ""s#{a}""
+end
+class RsPt
+  attr_reader :y
+  def initialize(a) = @y = a
+end
+def rs_f(o) = (_x = o.m(1))
+def rs_g(o, n)
+  y = n
+  _x = o.m(y)
+end
+def rs_k(o, c)
+  if c
+    _x = o.m(2)
+  else
+    0
+  end
+end
+def rs_opt(a, b = 1)
+  x = RsPt.new(a)
+  x.y + b
+end
+c = RsC.new
+300.times { |i| rs_f(c); rs_g(c, i); rs_k(c, true); rs_opt(i) }
+p [rs_f(RsD.new), rs_g(RsD.new, 3), rs_k(RsD.new, true), rs_k(RsD.new, false)]
+p [rs_f(c), rs_g(c, 3), rs_k(c, true), rs_opt(4), rs_opt(4, 2)]
+", @"
+[""s1"", ""s3"", ""s2"", 0]
+[2, 4, 3, 5, 6]
+");
+        }
+
+        /// <summary>
+        /// `@x = ...' in a typed body run in a non-main Ractor, self a class or a String: the cached store of an IRubyObject that
+        /// is not a RubyObject skipped RactorIsolation's check (the class's variable was set), and after a call that may run Ruby
+        /// code (JitRuntime.SetIVarAfterCall) a deopt made the call, and the construction, again.
+        /// </summary>
+        public void JitCore_RactorIVarStore1() {
+            TestOutput(RactorPrologue + @"
+Ractor.new { 1 }.value
+class RiProbe
+  def initialize(log = nil) = (log << 1 if log)
+end
+class RiHolder
+  def self.mk = 1
+  def self.store = @x = RiProbe.new
+  def self.store_inlined = @x = mk
+end
+class String
+  def ri_stash(log) = @x = RiProbe.new(log)
+end
+300.times { RiHolder.store; RiHolder.store_inlined; (+'a').ri_stash([]) }
+RiHolder.instance_variable_set(:@x, :sentinel)
+p Ractor.new {
+  r = [:store, :store_inlined].map { |m| begin; RiHolder.send(m); :stored; rescue Ractor::IsolationError => e; e.message; end }
+  log = []
+  s = +'b'
+  s.ri_stash(log)
+  r << log << s.instance_variable_get(:@x).class
+}.value
+p RiHolder.instance_variable_get(:@x)
+p RiHolder.store.class, RiHolder.instance_variable_get(:@x).class
+", @"
+[""can not set instance variables of classes/modules by non-main Ractors"", ""can not set instance variables of classes/modules by non-main Ractors"", [1], RiProbe]
+:sentinel
+RiProbe
+RiProbe
+");
+        }
+        /// <summary>
+        /// A typed body's call through its site with a scope of its locals (JitSelfCallSite.InvokeFull: the body's value, here
+        /// instance_eval through an alias): an eval's "(eval at file:line)" names the line of the call, as CRuby does, not the
+        /// line of the typed body's own caller, which the frame records alone named.
+        /// </summary>
+        public void JitCore_SiteCallEvalLabel1() {
+            TestOutput(@"
+class ElC
+  def m(a) = (@k = a; a + 1)
+end
+class ElIE; alias m instance_eval; end
+class ElP
+  def go(o, a)
+    x = 10
+    x += 1
+    o.m(a)
+  end
+end
+pr = ElP.new
+c = ElC.new
+k = 0
+300.times { k += 1; pr.go(c, k.odd? ? 3 : 's') rescue nil }
+p pr.go(ElIE.new, ""__FILE__.sub(/^.*:/, '')""), pr.go(ElIE.new, '[x, a.size]'), pr.go(c, 1)
+", @"
+""10)""
+[11, 11]
+2
+");
+        }
+        /// <summary>
+        /// A typed body that cannot resume (an optional parameter) whose value is a call through its site that asks for the
+        /// caller's scope (instance_eval of a string, through an alias): the scope the site makes has no block, so the body is
+        /// entered only for calls without one; a call with a block, which `yield' and block_given? in the string see, runs the
+        /// generic body. The typed body raised LocalJumpError and answered false.
+        /// </summary>
+        public void JitCore_SiteCallBlock1() {
+            TestOutput(@"
+class SbC
+  def m(a) = (@k = a; a)
+end
+class SbIE; alias m instance_eval; end
+class SbP
+  attr_writer :o
+  def go(c, d = 0) = @o.m(c)
+end
+pr = SbP.new
+pr.o = SbC.new
+300.times { |i| pr.go(i.to_s, 0) }
+pr.o = SbIE.new
+# (the warning that go may ignore its block, which the string reads)
+verbose, $VERBOSE = $VERBOSE, nil
+p((pr.go('yield + 1', 0) { 41 } rescue $!.class))
+p((pr.go('block_given?', 0) { 41 } rescue $!.class))
+$VERBOSE = verbose
+p pr.go('block_given?', 0), pr.go('self.class', 0)
+", @"
+42
+true
+false
+SbIE
+");
+        }
+        /// <summary>
+        /// `j = o.m(j)' in the block of an iterator a typed body runs inline, j being the block's parameter: on a class miss
+        /// whose m returned what j's type cannot hold, the value was kept for the resume at the next statement, which the
+        /// iterator's next iteration came to after binding j again, so the resume put the old value back (go gave 1.5). Such a
+        /// call deopts on a miss instead.
+        /// </summary>
+        public void JitCore_SiteCallIterParameter1() {
+            TestOutput(@"
+class KpC; def m(a) = (@k = a; 0); end
+class KpF; def m(a) = 1.5; end
+class KpP
+  def go(o)
+    t = 0
+    2.times { |j| t += j; j = o.m(j) }
+    t
+  end
+  def go2(o)
+    t = 0
+    3.times do |j|
+      j = o.m(j)
+      t += j
+    end
+    t
+  end
+end
+pr = KpP.new; c = KpC.new
+300.times { pr.go(c); pr.go2(c) }
+p pr.go(KpF.new), pr.go2(KpF.new), pr.go(c), pr.go2(c)
+", @"
+1
+4.5
+1
+0
+");
+        }
+
+        /// <summary>
         /// `when b..' and `when ..e' / `when ...e' with Integer bounds in a typed body: an endless range asks only
         /// `b &lt;=&gt; v', a beginless one only the subject's own `v &lt;=&gt; e' - so it is answered for Integers and Floats, and
         /// any other subject, or a redefined Integer#&lt;=&gt;, goes back to the generic code.
