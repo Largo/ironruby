@@ -1531,6 +1531,9 @@ namespace IronRuby.Runtime {
         internal RubyMethodScope Scope;
         internal readonly Proc[]/*!*/ Procs;
         internal int ThreadId;
+        // The scope's locals tuple, cleared when it was parked (RubyOps.EndPark), for the call that takes the scope to fill
+        // instead of making one (RubyOps.TakeParkedLocals); null if there is none to reuse.
+        internal MutableTuple Locals;
 
         internal ParkedProcs(int count) {
             Procs = new Proc[count];
@@ -1538,6 +1541,7 @@ namespace IronRuby.Runtime {
 
         internal void Clear() {
             Scope = null;
+            Locals = null;
             Array.Clear(Procs, 0, Procs.Length);
         }
     }
