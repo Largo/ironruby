@@ -63,9 +63,12 @@ if RUBY_ENGINE == 'ironruby'
   # a deopt of a body that resumes in the interpreter (on by default) is counted as a resume, not as a deopt
   JIT_RESUMES = System::Type.get_type('IronRuby.Runtime.Jit.JitResumeInterp, IronRuby').get_field('Resumes', JIT_STATIC)
   JIT_RESUME_ON = System::Type.get_type('IronRuby.Runtime.Jit.JitResumeInterp, IronRuby').get_field('Enabled', JIT_STATIC).get_value(nil)
-  # whether the JIT is on, from the launcher's options (-X:NoJIT turns it off): not from what it has compiled, which a
-  # screen that turned every method down would make look like a run without the JIT
-  JIT_ON = !System::Environment.get_command_line_args.map(&:to_s).include?('-X:NoJIT')
+  # whether the JIT is on, from the launcher's options: not from what it has compiled, which a screen that turned every
+  # method down would make look like a run without the JIT. The last of -X:JIT and -X:NoJIT before the script's name wins,
+  # as in the launcher; one after it is the script's argument.
+  jit_args = System::Environment.get_command_line_args.map(&:to_s)
+  jit_args = jit_args.take(jit_args.index { |a| File.basename(a) == File.basename(__FILE__) } || jit_args.size)
+  JIT_ON = jit_args.reverse.find { |a| a == '-X:JIT' || a == '-X:NoJIT' } != '-X:NoJIT'
   UNBOUND_METHOD_TYPE = System::Type.get_type('IronRuby.Builtins.UnboundMethod, IronRuby.Libraries')
 
   def jit_member(o, name)
