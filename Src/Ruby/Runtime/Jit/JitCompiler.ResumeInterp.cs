@@ -37,7 +37,7 @@ namespace IronRuby.Runtime.Jit {
         // ---- the resume points -------------------------------------------------------------
 
         /// <summary>The statement lists whose statements are resume points (see the top of the file).</summary>
-        private static HashSet<Statements>/*!*/ ResumeLists(MethodDeclaration/*!*/ ast) {
+        internal static HashSet<Statements>/*!*/ ResumeLists(MethodDeclaration/*!*/ ast) {
             var result = new HashSet<Statements>();
             AddResumeList(result, ast.Body.Statements);
             return result;
@@ -95,6 +95,7 @@ namespace IronRuby.Runtime.Jit {
             bool enteringPure = _pure, enteringLocal = _stmtLocalWrite;
             bool listImpure = false, listLocal = false;
             int outer = _currentPoint;
+            bool outerDropped = _stmtValueDropped;
             var parts = new List<MSA.Expression>(statements.Count);
             type = JT.Obj;
             for (int i = 0; i < statements.Count; i++) {
@@ -114,8 +115,17 @@ namespace IronRuby.Runtime.Jit {
                 _pure = true;
                 _stmtLocalWrite = false;
                 _currentPoint = point;
+                _stmtValueDropped = i < statements.Count - 1;
                 // after a call that may have run Ruby code: nothing of this statement is done yet, so a resume here is exact
                 var check = _worldCheck ? CallReturnCheck() : null;
+                // A body that takes its block enters its light frame (WrapYieldFrame) with a safe point, after the entry's guards:
+                // a signal handler waiting there runs Ruby code, which may redefine an operator the body has inlined. So its first
+                // statement checks too, and resumes there, in the frame it is in - not a deopt out of the frame to the entry, which
+                // a body that resumes lets none of out to its callers (JitCode.Deopts), and which would leave the frame first.
+                if (check == null && i == 0 && _takesBlock && statements == MethodStatements) {
+                    check = CallReturnCheck();
+                    _entryWorldCheck = true;
+                }
                 JT t;
                 var e = Emit(statement, out t);
                 if (!_pure) { listImpure = true; _effectSeen = true; }
@@ -126,6 +136,7 @@ namespace IronRuby.Runtime.Jit {
                 type = t;
             }
             _currentPoint = outer;
+            _stmtValueDropped = outerDropped;
             _pure = enteringPure && !listImpure;
             _stmtLocalWrite = enteringLocal || listLocal;
             var result = (parts.Count == 1) ? parts[0] : Ast.Block(ClrType(type), parts);
@@ -190,6 +201,12 @@ namespace IronRuby.Runtime.Jit {
                 Parameters = parameters, Iter = iterInfos,
             };
             _interpInfo = info;
+            if (_siteObjects != null) {
+                foreach (var site in _siteObjects) { site.Info = info; }
+            }
+            if (_keptSlots != null) {
+                foreach (var kept in _keptSlots) { kept.Key.Index = variables.IndexOf(kept.Value); }
+            }
             if (JitRuntime.Verbose || JitResumeInterp.Verbose) {
                 Console.Error.WriteLine("[jit] {0}: resumes in the interpreter at {1} statements, locals {2}", ast.Name, _interpPoints.Count,
                     String.Join(",", names));
@@ -209,8 +226,10 @@ namespace IronRuby.Runtime.Jit {
             var deopt = Ast.Variable(typeof(JitDeoptException), "#deopt");
             var end = Ast.Label("#end");
 
+            // a body that takes its block hands it to the generic body (JitCompiler.Yield.cs)
             MSA.Expression resumed = Ast.Call(typeof(JitResumeInterp).GetMethod("ResumeTyped"), Ast.Constant(info), _stmtVar, _self,
-                Ast.NewArrayInit(typeof(object), values), (MSA.Expression)_madeScope ?? Ast.Constant(null, typeof(JitCallScope)));
+                Ast.NewArrayInit(typeof(object), values), (MSA.Expression)_madeScope ?? Ast.Constant(null, typeof(JitCallScope)),
+                _takesBlock ? (MSA.Expression)BlockParameter : Ast.Constant(null, typeof(IronRuby.Builtins.Proc)));
             var fit = JitResumeInterp.FitMethod(resultType);
             var resume = (fit != null) ? Ast.Call(fit, resumed) : (MSA.Expression)Ast.Convert(resumed, resultType);
 
@@ -422,11 +441,18 @@ namespace IronRuby.Runtime.Jit {
         private int _rubyCalls;
         // one has been emitted: every resume point from here on starts with CallReturnCheck
         private bool _worldCheck;
+        // the first statement of a body that takes its block checks the world (EmitResumeList)
+        private bool _entryWorldCheck;
         // the calls that end a statement of a resume list (RubyCall)
         private HashSet<Node> _statementEnds;
 
         /// <summary>A call of a body that may run Ruby code (see above) at <paramref name="node"/>: bails out where it may not be made.</summary>
         private void RubyCall(MethodCall/*!*/ node) {
+            RubyCall(node, node.MethodName);
+        }
+
+        // (a yield is such a call too: JitCompiler.Yield.cs)
+        private void RubyCall(RExpr/*!*/ node, string/*!*/ name) {
             _runsRuby = true;
             _rubyCalls++;
             // an argument of a direct call that ends its statement (EmitDirectCall, FallbackAfterRubyArgument)
@@ -442,7 +468,7 @@ namespace IronRuby.Runtime.Jit {
                 return;
             }
             if (ends) { _bailWouldResume = true; }
-            throw Bail("a call of " + node.MethodName + ", which may run Ruby code, " +
+            throw Bail("a call of " + name + ", which may run Ruby code, " +
                 (ends ? "followed by more of a body that does not resume" : "with more of its statement after it"));
         }
 
@@ -469,29 +495,43 @@ namespace IronRuby.Runtime.Jit {
             get {
                 if (_statementEnds == null) {
                     _statementEnds = new HashSet<Node>();
-                    foreach (var list in _resumeLists ?? ResumeLists(_ast)) {
-                        foreach (var statement in list) {
-                            if (statement is MethodCall) { _statementEnds.Add(statement); }
-                            // `return x if m(...)': the call ends what is evaluated before a branch's first statement, a point
-                            // of its own, or the next statement - each starting with the check
-                            var ifs = statement as IfExpression;
-                            if (ifs != null && ifs.Condition is MethodCall && (ifs.ElseIfClauses == null || ifs.ElseIfClauses.Count == 0)) {
-                                _statementEnds.Add(ifs.Condition);
-                                _conditionEnds.Add(ifs.Condition);
-                            }
-                            var unless = statement as UnlessExpression;
-                            if (unless != null && unless.Condition is MethodCall) {
-                                _statementEnds.Add(unless.Condition);
-                                _conditionEnds.Add(unless.Condition);
-                            }
-                            var assign = statement as SimpleAssignmentExpression;
-                            if (assign != null && assign.Operation == null && assign.Left is LocalVariable && assign.Right is MethodCall) {
-                                _statementEnds.Add(assign.Right);
-                            }
-                        }
-                    }
+                    AddStatementEnds(_resumeLists ?? ResumeLists(_ast), _statementEnds, _conditionEnds);
                 }
                 return _statementEnds;
+            }
+        }
+
+        /// <summary>
+        /// The calls that end a statement of the resume lists <paramref name="lists"/> (RubyCall), and of them the conditions of
+        /// an if or unless (<paramref name="conditionEnds"/>); also what JitScreen takes as where a body that resumes may call
+        /// Ruby code.
+        /// </summary>
+        internal static void AddStatementEnds(HashSet<Statements>/*!*/ lists, HashSet<Node>/*!*/ ends, HashSet<Node>/*!*/ conditionEnds) {
+            foreach (var list in lists) {
+                foreach (var statement in list) {
+                    // (a yield runs Ruby code too: JitCompiler.Yield.cs)
+                    if (statement is MethodCall || statement is YieldCall) { ends.Add(statement); }
+                    // `return x if m(...)': the call ends what is evaluated before a branch's first statement, a point
+                    // of its own, or the next statement - each starting with the check
+                    var ifs = statement as IfExpression;
+                    if (ifs != null && (ifs.Condition is MethodCall || ifs.Condition is YieldCall) && (ifs.ElseIfClauses == null || ifs.ElseIfClauses.Count == 0)) {
+                        ends.Add(ifs.Condition);
+                        conditionEnds.Add(ifs.Condition);
+                    }
+                    var unless = statement as UnlessExpression;
+                    if (unless != null && (unless.Condition is MethodCall || unless.Condition is YieldCall)) {
+                        ends.Add(unless.Condition);
+                        conditionEnds.Add(unless.Condition);
+                    }
+                    var assign = statement as SimpleAssignmentExpression;
+                    if (assign != null && assign.Operation == null && assign.Left is LocalVariable && (assign.Right is MethodCall || assign.Right is YieldCall)) {
+                        ends.Add(assign.Right);
+                    }
+                    // `@x = m(...)': the store after the call does not deopt (JitRuntime.SetIVarAfterCall)
+                    if (assign != null && assign.Operation == null && assign.Left is InstanceVariable && assign.Right is MethodCall) {
+                        ends.Add(assign.Right);
+                    }
+                }
             }
         }
 
@@ -501,6 +541,9 @@ namespace IronRuby.Runtime.Jit {
         // The scope a call through a site made of the typed locals (JitSelfCallSite.Invoke), for the resume at the next
         // statement; null until one has. A variable of the function's scope; null if the body makes no such call.
         private MSA.ParameterExpression _madeScope;
+        // a call is made that sets it (an unset one is replaced with null when the body is done); one through a site with an
+        // explicit receiver, after which the world checks test it (CallReturnCheck, UnusedMadeScope)
+        private bool _madeScopeSet, _receiverSiteScope;
 
         // `x = m(...)': x, for the call m; null for a call whose value is no local's
         private string AssignedLocal(MethodCall/*!*/ node) {
@@ -512,6 +555,42 @@ namespace IronRuby.Runtime.Jit {
                 }
             }
             return null;
+        }
+
+        /// <summary>
+        /// Whether `x = o.m(...)' at <paramref name="node"/> assigns a parameter of the block of an iterator the typed body runs
+        /// inline (`3.times { |j| j = o.m(j) }'): a value kept for the resume at the next statement (KeepInLocal) would outlive
+        /// the iterator binding the parameter for the next iteration, which the resume would then undo.
+        /// </summary>
+        private bool AssignsIteratorParameter(MethodCall/*!*/ node) {
+            LocalVariable local = null;
+            var lists = _resumeLists ?? ResumeLists(_ast);
+            foreach (var list in lists) {
+                foreach (var statement in list) {
+                    var assign = statement as SimpleAssignmentExpression;
+                    if (assign != null && assign.Operation == null && assign.Right == node) { local = assign.Left as LocalVariable; }
+                }
+            }
+            if (local == null) { return false; }
+            foreach (var list in lists) {
+                foreach (var statement in list) {
+                    var iterator = InlineIteratorOf(statement);
+                    var ps = (iterator != null) ? ((BlockDefinition)iterator.Block).Parameters : null;
+                    if (ps == null) { continue; }
+                    foreach (var p in ps.Mandatory) {
+                        if (SameLocal(p as LocalVariable, local)) { return true; }
+                    }
+                    foreach (var o in ps.Optional) {
+                        if (SameLocal(o.Left as LocalVariable, local)) { return true; }
+                    }
+                    if (SameLocal(ps.Unsplat as LocalVariable, local) || SameLocal(ps.Block, local)) { return true; }
+                }
+            }
+            return false;
+        }
+
+        private static bool SameLocal(LocalVariable a, LocalVariable/*!*/ b) {
+            return a != null && a.Name == b.Name && a.DefinitionLexicalDepth == b.DefinitionLexicalDepth;
         }
 
         // What evaluating the arguments from <paramref name="start"/> on assumes of the world: nothing, for a local, a literal, self.
@@ -561,24 +640,10 @@ namespace IronRuby.Runtime.Jit {
             if (code.InterpResumes && callee.Spec != null) {
                 invoke = Ast.Block(invoke.Type, JitStub.CountEntry(callee.Spec), invoke);
             }
-            // the typed locals, for the scope a call that asks for it is made with (JitSelfCallSite.MakeScope)
-            var slotNames = (_interpTable != null) ? _interpTable.SlotNames : null;
-            var liveNames = new List<string>();
-            var liveValues = new List<MSA.Expression>();
-            for (int v = 0; v < _vars.Count; v++) {
-                foreach (var entry in _vars[v]) {
-                    liveNames.Add(entry.Key);
-                    liveValues.Add(Coerce(entry.Value, _types[v][entry.Key], JT.Obj));
-                }
-            }
-            if (slotNames == null) { slotNames = liveNames.ToArray(); }
-            var liveSlots = new int[liveNames.Count];
-            for (int i = 0; i < liveSlots.Length; i++) { liveSlots[i] = Array.IndexOf(slotNames, liveNames[i]); }
-            string assigned = AssignedLocal(node);
-            var site = new JitSelfCallSite(_context, node.MethodName, argc,
-                new MethodFrameShape(slotNames, _ast.Parameters.Mandatory.Length << 2, _ast.Name), _constantScope.GetMethodDefinitionOwner(),
-                liveSlots, (assigned != null) ? Array.IndexOf(slotNames, assigned) : -1);
+            MSA.Expression[] liveValues;
+            var site = NewCallSite(node, argc, false, out liveValues);
             if (_madeScope == null) { _madeScope = Ast.Variable(typeof(JitCallScope), "#madeScope"); }
+            _madeScopeSet = true;
             MSA.Expression generic = Ast.Block(
                 Ast.Assign(_madeScope, Ast.New(typeof(JitCallScope))),
                 HelperCall(node, typeof(JitSelfCallSite).GetMethod("Invoke"), Ast.Constant(site), Ast.Constant(_constantScope, typeof(RubyScope)), _self,
@@ -589,6 +654,45 @@ namespace IronRuby.Runtime.Jit {
             }
             body.Add(Ast.Condition(WorldMoved(), generic, invoke));
             return Ast.Block(invoke.Type, temps, body);
+        }
+
+        /// <summary>
+        /// The site of the call <paramref name="node"/> as the generic body makes it (JitSelfCallSite), and the typed locals boxed
+        /// (<paramref name="liveValues"/>), for the scope a call that asks for it is made with (JitSelfCallSite.MakeScope).
+        /// </summary>
+        private JitSelfCallSite/*!*/ NewCallSite(MethodCall/*!*/ node, int argc, bool explicitReceiver, out MSA.Expression[]/*!*/ liveValues) {
+            // the scope the site may call with has no block (JitSelfCallSite.MakeScope): a string eval in it (`yield',
+            // block_given?) would not see the caller's, so the body is entered only for calls without one (JitCode.AssumesNoBlock)
+            _siteScopeWithoutBlock = true;
+            var slotNames = (_interpTable != null) ? _interpTable.SlotNames : null;
+            var liveNames = new List<string>();
+            for (int v = 0; v < _vars.Count; v++) {
+                foreach (var entry in _vars[v]) { liveNames.Add(entry.Key); }
+            }
+            if (slotNames == null) { slotNames = liveNames.ToArray(); }
+            var liveSlots = new int[liveNames.Count];
+            for (int i = 0; i < liveSlots.Length; i++) { liveSlots[i] = Array.IndexOf(slotNames, liveNames[i]); }
+            string assigned = AssignedLocal(node);
+            liveValues = LiveValues();
+            var site = new JitSelfCallSite(_context, node, node.MethodName, argc,
+                new MethodFrameShape(slotNames, _ast.Parameters.Mandatory.Length << 2, _ast.Name), _constantScope.GetMethodDefinitionOwner(),
+                liveSlots, (assigned != null) ? Array.IndexOf(slotNames, assigned) : -1, explicitReceiver ? _constantScope : null);
+            if (explicitReceiver) { (_siteObjects ?? (_siteObjects = new List<JitSelfCallSite>())).Add(site); }
+            return site;
+        }
+
+        // the sites with an explicit receiver the body calls through, which are told its resume info (JitSelfCallSite.ScopeRequired)
+        private List<JitSelfCallSite> _siteObjects;
+        // the locals a value they could not hold is kept for (KeepInLocal), each with the slot WrapInterpResume finds it at
+        private List<KeyValuePair<JitKeptSlot, MSA.ParameterExpression>> _keptSlots;
+
+        // the typed locals in scope, boxed, in the order NewCallSite gives the site their slots
+        private MSA.Expression[]/*!*/ LiveValues() {
+            var values = new List<MSA.Expression>();
+            for (int v = 0; v < _vars.Count; v++) {
+                foreach (var entry in _vars[v]) { values.Add(Coerce(entry.Value, _types[v][entry.Key], JT.Obj)); }
+            }
+            return values.ToArray();
         }
 
         /// <summary>
@@ -612,7 +716,13 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         /// (Not a deopt the body's callers see, nor one after an effect: it is at a resume point, always taken as a jump.)
         private MSA.Expression/*!*/ CallReturnCheck() {
-            return Ast.IfThen(WorldMoved(), Ast.Call(JitRuntime.M("CallReturnDeopt")));
+            MSA.Expression moved = WorldMoved();
+            // a call through a site with an explicit receiver (JitCompiler.Calls.cs) whose value the body's local could not
+            // hold (JitCallScope.Keep): the rest is resumed with it
+            if (_madeScope != null && _receiverCallees != null) {
+                moved = Ast.OrElse(Ast.Call(typeof(JitCallScope).GetMethod(nameof(JitCallScope.Made)), _madeScope), moved);
+            }
+            return Ast.IfThen(moved, Ast.Call(JitRuntime.M("CallReturnDeopt")));
         }
 
         // ---- calls of bodies that resume -----------------------------------------------------
@@ -625,50 +735,64 @@ namespace IronRuby.Runtime.Jit {
         private void ClassifyResultUses() {
             _valueDropped = new HashSet<Node>();
             _valueReturned = new HashSet<Node>();
-            var statements = MethodStatements;
-            if (statements != null) {
-                ClassifyResultUses(statements, true, true);
-            } else if (_ast != null && _ast.Body.Statements != null) {
-                // a rescue, else or ensure clause comes after the statements: their last one's value is not simply returned
-                ClassifyResultUses(_ast.Body.Statements, true, false);
-            }
+            if (_ast != null) { ClassifyResultUses(_ast, _valueDropped, _valueReturned); }
         }
 
-        private void ClassifyResultUses(Statements/*!*/ statements, bool used, bool returned) {
+        /// <summary>
+        /// The statements of <paramref name="ast"/> whose value nothing takes, and those whose value is the method's; also what
+        /// JitScreen takes as the value a body that does not resume may end with.
+        /// </summary>
+        internal static void ClassifyResultUses(MethodDeclaration/*!*/ ast, HashSet<Node>/*!*/ dropped, HashSet<Node>/*!*/ returned) {
+            var body = ast.Body;
+            if (body.Statements == null) { return; }
+            // a rescue, else or ensure clause comes after the statements: their last one's value is not simply returned
+            bool plain = body.RescueClauses == null && body.ElseStatements == null && body.EnsureStatements == null;
+            ClassifyResultUses(body.Statements, true, plain, dropped, returned);
+        }
+
+        private static void ClassifyResultUses(Statements/*!*/ statements, bool used, bool returned, HashSet<Node>/*!*/ droppedSet,
+            HashSet<Node>/*!*/ returnedSet) {
             for (int i = 0; i < statements.Count; i++) {
                 bool last = i == statements.Count - 1;
-                ClassifyResultUse(statements[i], used && last, returned && last);
+                ClassifyResultUse(statements[i], used && last, returned && last, droppedSet, returnedSet);
             }
         }
 
-        private void ClassifyResultUse(RExpr/*!*/ node, bool used, bool returned) {
-            if (!used) { _valueDropped.Add(node); }
-            if (returned) { _valueReturned.Add(node); }
+        private static void ClassifyResultUse(RExpr/*!*/ node, bool used, bool returned, HashSet<Node>/*!*/ droppedSet,
+            HashSet<Node>/*!*/ returnedSet) {
+            if (!used) { droppedSet.Add(node); }
+            if (returned) { returnedSet.Add(node); }
+            // `return m(...)' (or `return C.new(...)'), wherever the statement is: the call's value is the method's
+            var jump = node as ReturnStatement;
+            if (jump != null && jump.Arguments != null && jump.Arguments.Expressions.Length == 1 && jump.Arguments.Expressions[0] is MethodCall) {
+                returnedSet.Add(jump.Arguments.Expressions[0]);
+                return;
+            }
             // the value of a block an iterator runs is dropped (JitCompiler.Iter.cs)
             var iterator = InlineIteratorOf(node);
-            if (iterator != null) { ClassifyResultUses(((BlockDefinition)iterator.Block).Body, false, false); }
+            if (iterator != null) { ClassifyResultUses(((BlockDefinition)iterator.Block).Body, false, false, droppedSet, returnedSet); }
             var ifs = node as IfExpression;
             if (ifs != null) {
-                ClassifyResultUses(ifs.Body, used, returned);
+                ClassifyResultUses(ifs.Body, used, returned, droppedSet, returnedSet);
                 if (ifs.ElseIfClauses != null) {
-                    foreach (var clause in ifs.ElseIfClauses) { ClassifyResultUses(clause.Statements, used, returned); }
+                    foreach (var clause in ifs.ElseIfClauses) { ClassifyResultUses(clause.Statements, used, returned, droppedSet, returnedSet); }
                 }
                 return;
             }
             var unless = node as UnlessExpression;
             if (unless != null) {
-                ClassifyResultUses(unless.Statements, used, returned);
-                if (unless.ElseClause != null) { ClassifyResultUses(unless.ElseClause.Statements, used, returned); }
+                ClassifyResultUses(unless.Statements, used, returned, droppedSet, returnedSet);
+                if (unless.ElseClause != null) { ClassifyResultUses(unless.ElseClause.Statements, used, returned, droppedSet, returnedSet); }
                 return;
             }
             var begin = node as Body;
             if (begin != null && begin.RescueClauses == null && begin.ElseStatements == null && begin.EnsureStatements == null) {
-                ClassifyResultUses(begin.Statements, used, returned);
+                ClassifyResultUses(begin.Statements, used, returned, droppedSet, returnedSet);
                 return;
             }
             var loop = node as WhileLoopExpression;
             if (loop != null) {
-                ClassifyResultUses(loop.Statements, false, false);
+                ClassifyResultUses(loop.Statements, false, false, droppedSet, returnedSet);
             }
         }
 
@@ -700,6 +824,29 @@ namespace IronRuby.Runtime.Jit {
         private bool TakesResumeResult(MethodCall/*!*/ node) {
             if (_valueDropped == null) { ClassifyResultUses(); }
             return _valueDropped.Contains(node) || _valueReturned.Contains(node);
+        }
+
+        // The world checks' test of a made scope (CallReturnCheck) where no call through a site with an explicit receiver may
+        // leave one: false; and the variable null where no call sets it at all.
+        private sealed class UnusedMadeScope : MSA.ExpressionVisitor {
+            private readonly MSA.ParameterExpression/*!*/ _variable;
+            private readonly bool _unset;
+
+            internal UnusedMadeScope(MSA.ParameterExpression/*!*/ variable, bool unset) {
+                _variable = variable;
+                _unset = unset;
+            }
+
+            protected override MSA.Expression/*!*/ VisitMethodCall(MSA.MethodCallExpression/*!*/ node) {
+                if (node.Method.DeclaringType == typeof(JitCallScope) && node.Method.Name == nameof(JitCallScope.Made) && node.Arguments[0] == _variable) {
+                    return Ast.Constant(false);
+                }
+                return base.VisitMethodCall(node);
+            }
+
+            protected override MSA.Expression/*!*/ VisitParameter(MSA.ParameterExpression/*!*/ node) {
+                return (_unset && node == _variable) ? (MSA.Expression)Ast.Constant(null, typeof(JitCallScope)) : node;
+            }
         }
 
         private sealed class ReplaceVariable : MSA.ExpressionVisitor {
