@@ -1149,5 +1149,22 @@ end
             Assert(Context.RubyOptions.ChopLines && Context.RubyOptions.AutoSplit && !Context.RubyOptions.LoopOverInput);
             TestOutput(@"p [$-l, $-a, $-p, $DEBUG, $-d]", @"[true, true, false, true, true]");
         }
+
+        /// <summary>
+        /// A program read from stdin (`ruby - args`) has its #!...ruby line's switches taken as a script file's are, -s among
+        /// them (CRuby's TestRubyOptions#test_sflag): the line is the program's first, if it is a #! line that names ruby.
+        /// </summary>
+        public void StdinShebang1() {
+            Func<string, string> shebang = s => {
+                byte[] bytes = System.Text.Encoding.Latin1.GetBytes(s);
+                return IronRuby.Hosting.RubyCommandLine.StdinShebang(bytes, bytes.Length);
+            };
+            Assert(shebang("#!ruby -s\np $abc\n") == "#!ruby -s");
+            Assert(shebang("#!/usr/bin/env ruby -w\r\nx") == "#!/usr/bin/env ruby -w");
+            Assert(shebang("#!ruby -s") == "#!ruby -s");
+            Assert(shebang("#!/bin/sh\np 1\n") == null);
+            Assert(shebang("p 1\n#!ruby -s\n") == null);
+            Assert(shebang("#") == null);
+        }
     }
 }
