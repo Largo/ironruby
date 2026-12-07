@@ -9361,6 +9361,37 @@ p c
         }
 
         /// <summary>
+        /// A Symbol#to_proc Proc called or yielded to with keywords alone takes the call's keyword hash for its receiver, which
+        /// the method and whatever it hands self on to see as a plain Hash: the next method taking keywords binds it as an
+        /// argument, not as its keywords, cold and warm, and so does a splat of it.
+        /// </summary>
+        public void Symbol_ToProcKeywordReceiver1() {
+            TestOutput(@"
+require 'ruby4'
+def m(a = nil, **kw) = [a, kw]
+p m(:itself.to_proc.call(k: 1))
+def y = yield(a: 1)
+p m(y(&:itself))
+module Log; def self.info(msg = nil, **opts) = [msg, opts]; end
+class Hash; def log = Log.info(self); end
+p :log.to_proc.call(user: 1)
+h = :itself.to_proc.call(k: 2)
+p m(*[h]), m(h), h.frozen?
+r = nil
+300.times { |i| r = m(:itself.to_proc.call(k: i)) }
+p r
+", @"
+[{k: 1}, {}]
+[{a: 1}, {}]
+[{user: 1}, {}]
+[{k: 2}, {}]
+[{k: 2}, {}]
+false
+[{k: 299}, {}]
+");
+        }
+
+        /// <summary>
         /// A Proc made by Method#to_proc calls the method with up to three arguments through sites of as many
         /// (BlockDispatcherMethod), with more through the splat: arguments, keywords, a block, iterators (no auto-splat), the
         /// arity and keyword errors.

@@ -1354,6 +1354,7 @@ namespace IronRuby.Tests {
                 Method_KeywordPrologue1,
                 Block_KeywordDispatcher1,
                 Symbol_ToProcSites1,
+                Symbol_ToProcKeywordReceiver1,
                 Method_ToProcSites1,
                 Kernel_PublicSendArities1,
                 Block_KeywordDispatcherJit1,
