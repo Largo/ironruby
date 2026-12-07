@@ -2317,7 +2317,7 @@ namespace IronRuby.Builtins {
         /// The member values of a Data instance <paramref name="obj"/>, in member order, read from the hidden
         /// variables its class's layout names (as Data#deconstruct reads them, not through the readers); nil when its
         /// class has no layout (a plain subclass of Data) or obj is not a RubyObject. With <paramref name="leafOnly"/>,
-        /// nil too unless every value is an Integer, a Float, a Symbol, a String, nil, true or false: values whose #hash,
+        /// nil too unless every value is an Integer, a Float, a Symbol, a plain String, nil, true or false: values whose #hash,
         /// #== and #eql? cannot come back to a Data, so that Data#hash, #== and #eql? need no recursion guard for them
         /// (perf/data).
         /// </summary>
@@ -2332,7 +2332,7 @@ namespace IronRuby.Builtins {
             for (int i = 0; i < variables.Length; i++) {
                 object value;
                 context.TryGetInstanceVariable(obj, variables[i], out value);
-                if (leafOnly && !IsDataLeaf(value)) {
+                if (leafOnly && !IsDataLeaf(context, value)) {
                     return null;
                 }
                 result.Add(value);
@@ -2359,9 +2359,13 @@ namespace IronRuby.Builtins {
             return result;
         }
 
-        private static bool IsDataLeaf(object value) {
+        // A String is a leaf only when it is a plain one: the #==, #eql? or #hash of a subclass (a MutableString.Subclass), or
+        // a string's own (def s.==, a singleton class), can come back to the Data, where MRI's rb_exec_recursive_paired stops
+        // the recursion.
+        private static bool IsDataLeaf(RubyContext/*!*/ context, object value) {
             return value == null || value is int || value is bool || value is double || value is RubySymbol
-                || value is BigInteger || value is long || value is MutableString;
+                || value is BigInteger || value is long
+                || value.GetType() == typeof(MutableString) && !context.GetImmediateClassOf(value).IsSingletonClass;
         }
 
         // The layout of obj's class (or a class above it, up to dataClass), whatever its initialize is: what Data.define

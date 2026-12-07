@@ -42,6 +42,13 @@ row "yield", begin
   def y4(o) = yield(o, 1, 2, 3)
   [y1(s1, &:v), y2(s1, 7, &:one), y3(s1, 7, 8, &:two), yk(s1, &:kw), r { y4(s1, &:two) }, y1([1, 2], &:last), y2(5, 3, &:+)]
 end
+row "keywords alone", begin
+  # the call's keyword hash is the receiver, a plain Hash to whatever takes it next
+  def kwm(a = nil, **kw) = [a, kw]
+  def yka = yield(a: 1)
+  h = :itself.to_proc.call(k: 2)
+  [kwm(:itself.to_proc.call(k: 1)), kwm(yka(&:itself)), kwm(*[h]), kwm(h), (1..300).map { |i| kwm(:itself.to_proc.call(k: i)) }.last]
+end
 row "blocks through", [:blk.to_proc.call(s1) { |v| v * 10 }, :blk.to_proc.call(s1), [s2].map(&:blk)]
 row "core receivers", [:+.to_proc.call(1, 2), :center.to_proc.call("ab", 6, "*"), :fetch.to_proc.call({ a: 1 }, :a), :fetch.to_proc.call([1], 5, :d), :to_s.to_proc.call(nil), :between?.to_proc.call(5, 1, 9)]
 row "lambda and arity", [:v.to_proc.lambda?, :v.to_proc.arity, :v.to_proc.parameters, :v.to_proc == :v.to_proc]
