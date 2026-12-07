@@ -12,18 +12,30 @@ module JSON
   VERSION_BUILD = VERSION_ARRAY[2] # :nodoc:
 
   # json/common.rb's deprecation_warning, which the parser calls for an object that names a key twice
-  # when allow_duplicate_key is not given: a warning in the deprecated category, attributed to the
-  # first caller outside json.
+  # when allow_duplicate_key is not given: a warning in the deprecated category. Upstream starts
+  # uplevel frames up and moves past frames inside json; the C function that parses is one frame, so
+  # that is the first caller outside json - or, when the program called Parser.parse or
+  # ParserConfig#parse itself, that caller's caller (nothing at the top level). The C# parse is a
+  # frame here only some of the time (not once its caller is compiled), so the frame is found by
+  # that rule rather than counted, and the location is written here rather than by warn's uplevel.
   def self.deprecation_warning(message, uplevel = 3) # :nodoc:
-    caller_locations(uplevel, 10).each do |frame|
-      if frame.path.nil? || frame.path == __FILE__ || frame.path.start_with?(__dir__ + "/json/")
-        uplevel += 1
-      else
-        break
-      end
+    frames = caller_locations(uplevel - 2) || []
+    index = 0
+    index += 1 while (frame = frames[index]) && __ir_json_frame__(frame)
+    if index == 0
+      # the parse was the program's own call: past the C# frame, if there is one, and its caller
+      index += 1 if (frame = frames[index]) && frame.label =~ /\A(Parser|ParserConfig)#parse\z/
+      index += 1
     end
-    warn(message, uplevel: uplevel, category: :deprecated)
+    frame = frames[index]
+    warn(frame ? "#{frame.path}:#{frame.lineno}: warning: #{message}" : "warning: #{message}", category: :deprecated)
   end
+
+  def self.__ir_json_frame__(frame)
+    path = frame.path
+    path.nil? || path == __FILE__ || path.start_with?(__dir__ + "/json/")
+  end
+  private_class_method :__ir_json_frame__
 
   # json/common.rb's create identifier, which the json/add/* files name their class under.
   def self.create_id=(new_value)
@@ -385,6 +397,43 @@ module JSON
       value.freeze
     end
   end
+
+  # json/ext.rb's parser classes. JSON::Parser is JSON::Ext::Parser, which keeps the source and a
+  # ParserConfig made from the options; JSON::Ext::Parser.parse and ParserConfig, which are C
+  # upstream, are C# (Src/Libraries/Json). None of these existed.
+  module Ext
+    class Parser
+      define_singleton_method(:parse, ParserMethods::Parser.instance_method(:parse))
+
+      def initialize(source, opts = nil)
+        @source = source
+        @config = Config.new(opts)
+      end
+
+      def source
+        @source.dup
+      end
+
+      def parse
+        @config.parse(@source)
+      end
+    end
+
+    Parser::Config = ParserConfig
+    remove_const :ParserMethods
+  end
+
+  class << self
+    # json/common.rb: the parser class, JSON::Parser
+    attr_reader :parser
+
+    def parser=(parser) # :nodoc:
+      @parser = parser
+      remove_const :Parser if const_defined?(:Parser, false)
+      const_set :Parser, parser
+    end
+  end
+  self.parser = Ext::Parser
 
   # json/common.rb: the class a create_additions name refers to
   def self.deep_const_get(path)

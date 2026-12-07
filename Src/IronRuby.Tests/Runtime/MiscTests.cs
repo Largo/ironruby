@@ -2314,6 +2314,110 @@ true
         }
 
         /// <summary>
+        /// JSON::Parser is JSON::Ext::Parser, as in the json gem: a source and a ParserConfig made from the
+        /// options, JSON::Parser.parse, JSON.parser and JSON.parser=. ParserConfig reads the grammar's options,
+        /// not object_class or create_additions, and converts the source's encoding once where Parser.parse
+        /// does twice. A duplicate key's warning names the line the gem's names. None of it existed.
+        /// </summary>
+        public void Json_Parser1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+def t
+  p yield
+rescue => e
+  p [e.class, e.message]
+end
+
+# json/ext.rb's JSON::Parser: JSON::Ext::Parser, a source and a ParserConfig
+p JSON::Parser, JSON.parser, JSON::Ext::Parser::Config, JSON::Ext.constants.sort
+p JSON::Parser.instance_methods(false).sort, JSON::Parser.private_instance_methods(false)
+p JSON::Parser.singleton_methods(false), JSON::Parser.method(:parse).arity, JSON::Ext::ParserConfig.instance_methods(false)
+pr = JSON::Parser.new('{""a"":[1.5]}', symbolize_names: true, decimal_class: Rational)
+p pr.parse, pr.source, pr.instance_variables
+s = +'[1]'
+pr = JSON::Parser.new(s)
+s << ' '
+p pr.source, pr.source.equal?(s), pr.parse
+t { JSON::Parser.new('{""a"":""b""}', freeze: true).parse.values[0].frozen? }
+t { JSON::Parser.parse('[1]', nil) }
+t { JSON::Parser.parse('[NaN]', allow_nan: true)[0].nan? }
+t { JSON::Ext::ParserConfig.new(nil).parse(Class.new { def to_str = '[2]' }.new) }
+# the options JSON.parse handles itself are not the parser's, nor are String keys
+t { JSON::Parser.new('{""a"":1}', object_class: Struct).parse.class }
+t { JSON::Parser.new('[NaN]', 'allow_nan' => true).parse }
+# errors: the source is made a String when it is parsed, the options must be a Hash
+t { JSON::Parser.new('[1]', 1) }
+t { JSON::Parser.new(1).parse }
+t { JSON::Parser.parse(1, 1) }
+t { JSON::Parser.parse('[1]', true) }
+t { JSON::Parser.new }
+t { JSON::Ext::ParserConfig.new }
+t { JSON::Parser.new('{""a"":1,""a"":2}', allow_duplicate_key: false).parse }
+# ParserConfig#parse converts the source's encoding once; Parser.parse, as JSON.parse, twice
+u = '[0]'.encode('UTF-16LE')
+def u.encode(*) = '[1]'.encode('UTF-16LE')
+t { JSON::Parser.parse(u, nil) }
+t { JSON::Parser.new(u).parse }
+# JSON.parser= replaces JSON::Parser
+c = Class.new
+JSON.parser = c
+p JSON::Parser.equal?(c)
+JSON.parser = JSON::Ext::Parser
+p JSON::Parser
+# a duplicate key's deprecation warning names the caller, as the gem's does (one frame too far for Parser.parse)
+def Warning.warn(message, category: nil)
+  puts ""#{category.inspect} #{message.sub(/\A[^:]*:(\d+): /, 'line \1: ').sub(/ in JSON object.*column/, ' column')}""
+end
+Warning[:deprecated] = true
+d = '{""a"":1,""a"":2}'
+def parse_it(doc) = JSON::Parser.parse(doc, nil)
+p parse_it(d)
+p JSON::Parser.new(d).parse
+p JSON::Ext::ParserConfig.new({}).parse(d)
+", @"
+JSON::Ext::Parser
+JSON::Ext::Parser
+JSON::Ext::ParserConfig
+[:Generator, :Parser, :ParserConfig]
+[:parse, :source]
+[:initialize]
+[:parse]
+2
+[:parse]
+{a: [(3/2)]}
+""{\""a\"":[1.5]}""
+[:@source, :@config]
+""[1] ""
+false
+[1]
+true
+[1]
+true
+[2]
+Hash
+[JSON::ParserError, ""unexpected token 'NaN]' at line 1 column 2""]
+[TypeError, ""wrong argument type Integer (expected Hash)""]
+[TypeError, ""no implicit conversion of Integer into String""]
+[TypeError, ""no implicit conversion of Integer into String""]
+[TypeError, ""wrong argument type true (expected Hash)""]
+[ArgumentError, ""wrong number of arguments (given 0, expected 1..2)""]
+[ArgumentError, ""wrong number of arguments (given 0, expected 1)""]
+[JSON::ParserError, ""duplicate key \""a\"" at line 1 column 1""]
+[1]
+[JSON::ParserError, ""unexpected end of input at line 1 column 2""]
+true
+JSON::Ext::Parser
+:deprecated line 53: warning: detected duplicate key ""a"" column 1
+{""a"" => 2}
+:deprecated line 54: warning: detected duplicate key ""a"" column 1
+{""a"" => 2}
+:deprecated warning: detected duplicate key ""a"" column 1
+{""a"" => 2}
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a
