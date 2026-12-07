@@ -2748,35 +2748,6 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     block, for: no failures. IronRuby.Tests `JitCore_SplatDestructure1`, `JitCore_NamedRest1`,
     `Scenario_ParallelAssignment11`. Not timed; not gated: net11.0, R2R.
 
-- **perf/r17 cycle (2026-12-05) - `Array#cycle` takes `next` on a cursor (gap 35)** - not gated.
-  The prelude's Array#cycle (registered with `__iter_cursor_method__`) with no count, nil or a
-  Fixnum gets a `CycleCursor`: the Array as it is on each pass, for ever or the count of passes,
-  while it is not empty, and nil for StopIteration#result (MRI's rb_ary_cycle). A count that needs
-  #to_int keeps the fiber. `ab.rb -r 6`, ns per `next`, CRuby / base / new: 180 / 9,570 / 63 (0.01);
-  `ary_small` and `map_next` level. `Util/extiter-matrix.rb` (369 probes, 18 new: counts nil, 0,
-  negative, 2, Float, #to_int, a bad one; empty; cleared, appended and shrunk during a pass; size;
-  rewind; a subclass's and a singleton's #cycle; Hash and Range (Enumerable#cycle, still the
-  fiber); with_index; threads) prints CRuby's output. Left as it was: with #size or #[] redefined
-  in an Array subclass the prelude's Array#cycle - its block form, and #next on the fiber - goes
-  through them where MRI reads the Array (`cy_size_redef`; base and IR_FAST_NEXT=0 differ there,
-  the cursor matches CRuby). IronRuby.Tests `Enumerator_ExternalCursorCycle1` (new).
-
-- **perf/r17 zip-enum (2026-12-05) - an enumerator over another enumerator takes `next` on a
-  cursor of the inner one's (gap 35)** - not gated. Base 98266398 (master). Round seventeen's
-  survey (CRuby / master, ns per `next`): a raw fiber round trip 116 / 7,130 (62x), lazy chains
-  433-857 / 18,711-37,312 (43x), the prelude's `each_entry` 42x, StringIO lines 40x, Enumerable#zip
-  with an enumerator argument 39x, `produce` 39x, `Array#cycle` 38x, `Integer#step` and `Range#step`
-  32-34x, String#each_line 30x; every source with a cursor 0.4-1.3x. Enumerable#zip takes an
-  enumerator argument with `next` on `to_enum(:each)` of it, an Enumerator whose target is the
-  enumerator: no cursor had such a target. `TryCreateEachCursor` now gives an Enumerator target a
-  fresh cursor of its own iteration (`TryCreateCursor`, which checks its #each is the built-in one;
-  a singleton or redefined #each, a lazy and a generator keep the fiber). `ab.rb -r 6`, ns, CRuby /
-  base / off / new: `zip_ext` (a Hash's `each_key.zip` of an Array enumerator) 344 / 12,795 /
-  14,030 / 1,001 (0.08 of base); the cursor controls level. `Util/extiter-matrix.rb` (351 probes, 19
-  new: to_enum of each, map with feed, each_with_index, a Hash's, nested, the inner one started or
-  rewound, a generator, a lazy, a singleton #each, a class's #each redefined after, appends, size,
-  zip with and without a block, threads) prints CRuby's output; IronRuby.Tests
-  `Enumerator_ExternalCursorOfEnumerator1` (new).
 - **perf/jitopenslice (2026-12-06, census counted and timed, not gated) - `s[a..]` and `s[...b]` in the method JIT's
   typed body** (RangeExpression: the slice with one end open; switch `IR_JIT_OPEN_RANGE_SLICE`). Built on
   perf/jitmasgnrest 5a804373.
@@ -11932,12 +11903,6 @@ after master (#228 to #233) had been merged into both trees.
     alias of Enumerable#count taken at load, which a module included into Range later would no longer reach.
   - **Hash#sum { }, Array#sum { } over Floats** (2.6x): per-element Ruby loops (Enumerable#sum's `|*values|` block,
     `__array_sum_from__`), which this skill does not write more of.
-- **perf/jitrescuemod (2026-12-06) - `x rescue y` in typed bodies: looked at, not built.** RescueExpression is the next
-  small refusal (25 methods, 4 alone). EmitExceptionBody takes a begin only when its protected part cannot raise (no call,
-  no dynamic site), and every one of the 25 protects a call (`__ir_half_close_read rescue nil`, `import_run element
-  rescue nil`, `find ... rescue nil`): taken the same way, the screen would pass them and the compiler bail on each.
-  Taking them for real needs a try in the typed body that catches what the call raises but not a deopt, and sets and
-  restores $!, for 25 methods most of which stop at another call. Not worth it before PR 316's calls land.
 
 - **perf/jitwidelit (2026-12-06) - Array and Hash literals of more than five items in typed bodies: built, census
   counted, not kept.** JitCompiler.MaxArrayLiteral (5) is the number of MakeArray helpers with an argument each, not a
