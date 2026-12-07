@@ -772,7 +772,7 @@ namespace IronRuby.StandardLibrary.Json {
         public static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
             BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<IntegerValue>/*!*/ integerCast,
             UnaryOpStorage/*!*/ newStorage, IndexSetStorage/*!*/ indexSet, BinaryOpStorage/*!*/ appendStorage,
-            AdditionStorage/*!*/ additionStorage,
+            AdditionStorage/*!*/ additionStorage, UnaryOpStorage/*!*/ createIdStorage,
             object self, [DefaultProtocol, NotNull]MutableString/*!*/ source, [DefaultParameterValue(null)]Hash options) {
 
             var context = decimalHook.Context;
@@ -780,12 +780,21 @@ namespace IronRuby.StandardLibrary.Json {
 
             // create_additions (anything but false, nil included), when json.rb has seen there is no object_class or
             // match_string: create_additions_proc's work on an object, JSON.__ir_create_addition__ in json.rb, done
-            // for each completed object before object_class and array_class
+            // for each completed object that names a class under JSON.create_id (read once for the parse, where the
+            // proc reads it for each object), before object_class and array_class
             object createAdditions;
             if (options != null && options.TryGetValue(context.CreateAsciiSymbol("create_additions"), out createAdditions) &&
                 !(createAdditions is bool && !(bool)createAdditions)) {
+                var createIdSite = createIdStorage.GetCallSite("create_id");
+                object createId = createIdSite.Target(createIdSite, self);
                 var site = additionStorage.GetCallSite("__ir_create_addition__", 2);
-                additionsHook = value => site.Target(site, self, value, createAdditions);
+                additionsHook = value => {
+                    object classPath;
+                    if (((Hash)value).TryGetValue(CustomStringDictionary.NullToObj(createId), out classPath) && classPath != null) {
+                        return site.Target(site, self, value, createAdditions);
+                    }
+                    return value;
+                };
             }
 
             object objectClass, arrayClass;
