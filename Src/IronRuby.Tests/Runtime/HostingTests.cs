@@ -567,7 +567,7 @@ end
 
         /// <summary>
         /// Single-letter switches cluster as in MRI's proc_options, which reads a cluster a letter at a time: -cw is
-        /// -c -w, -wr lib is -w -r lib, -W takes a digit or nothing before the rest goes on (-Wx is -W -x, -W0c is
+        /// -c -w, -yc is -y -c, -wr lib is -w -r lib, -W takes a digit or nothing before the rest goes on (-Wx is -W -x, -W0c is
         /// -W0 -c), and -K a letter (-cKe is -c -Ke). CRuby's TestRubyOptions#test_syntax_check, #test_warning and
         /// #test_assignment_in_conditional run them.
         /// </summary>
@@ -589,6 +589,14 @@ end
 
             options = ParseRubyOptions("-cKe", "-e", "1").Options;
             Assert((bool)options["CheckSyntaxOnly"] && ((RubyEncoding)options["DefaultEncoding"]).Name == "EUC-JP");
+
+            // -y and -U take no argument either: `ruby -yc' says "Syntax OK", -yw parses quietly, -Uw is -U -w
+            options = ParseRubyOptions("-yc", "-e", "1").Options;
+            Assert((bool)options["CheckSyntaxOnly"] && !options.ContainsKey("SyntaxCheckQuiet"));
+            options = ParseRubyOptions("-yw", "-e", "1").Options;
+            Assert((bool)options["SyntaxCheckQuiet"] && (int)options["Verbosity"] == 2);
+            options = ParseRubyOptions("-Uw", "-e", "1").Options;
+            Assert((string)options["InternalEncoding"] == "UTF-8" && (int)options["Verbosity"] == 2);
         }
 
         /// <summary>

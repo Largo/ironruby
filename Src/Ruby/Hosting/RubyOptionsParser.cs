@@ -448,12 +448,12 @@ namespace IronRuby.Hosting {
             }
 
             // The flags that take no argument cluster with whatever follows them, as in MRI's proc_options,
-            // which reads a cluster a letter at a time: -ne 'code' is -n -e 'code', -cw is -c -w, and
-            // -wr lib is -w -r lib. -W takes a digit (or nothing) and -K a letter before the rest goes
-            // on: -Wx is -W -x, -wKe is -w -Ke. Peeling one off at a time covers the longer clusters.
-            // IronRuby's own -profile and -compileRegexps are words, not clusters.
+            // which reads a cluster a letter at a time: -ne 'code' is -n -e 'code', -cw is -c -w, -yc is
+            // -y -c, -Uw is -U -w and -wr lib is -w -r lib. -W takes a digit (or nothing) and -K a letter
+            // before the rest goes on: -Wx is -W -x, -wKe is -w -Ke. Peeling one off at a time covers the
+            // longer clusters. IronRuby's own -profile and -compileRegexps are words, not clusters.
             if (arg.Length > 2 && arg[0] == '-' && arg != "-profile" && arg != "-compileRegexps") {
-                if ("npladscvw".IndexOf(arg[1]) >= 0) {
+                if ("npladscvwyU".IndexOf(arg[1]) >= 0) {
                     ParseArgument(arg.Substring(0, 2));
                     ParseArgument("-" + arg.Substring(2));
                     return;
