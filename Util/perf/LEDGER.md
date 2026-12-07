@@ -11314,11 +11314,11 @@ after master (#228 to #233) had been merged into both trees.
   tuple (flat, 1, 2, 4 or 8 objects, exact types) and kept it on the ParkedProcs; the call that took the scope
   (TakeParkedScope's one exchange) took the tuple with a plain read, RubyOps.TakeParkedLocals<T> - the full prologue
   taking the scope first, a light frame with register locals when it made the scope. Switch IR_PARKED_TUPLE.
-  Correct:  (round forty's rows plus re-entry from the method's own block, throw
+  Correct: `Util/parked-tuple-matrix.rb` (round forty's rows plus re-entry from the method's own block, throw
   through it, Fiber.yield inside it) printed CRuby 4.0.10's output as built, with the switch off, IR_PARKED_SCOPES=0,
   IR_LIGHT_FRAMES=0, -X:NoJIT -X:NoOSR and -X:NoJITCalls, and three rows went wrong with the clear left out.
-  Bytes: NBody 24.15 -> 0.15 per  (6.04 MB -> about 40 KB per iteration). Callgrind instructions per call,
-  switch off -> on (, one shape per process, 20,000 calls): sum_with 2730.0 ->
+  Bytes: NBody 24.15 -> 0.15 per `advance` (6.04 MB -> about 40 KB per iteration). Callgrind instructions per call,
+  switch off -> on (`Util/bench/parked-tuple-shapes.rb`, one shape per process, 20,000 calls): sum_with 2730.0 ->
   2730.1, has_some 2300.7 -> 2300.7, advance 26784.9 -> 26786.9, locals4 2803.7 -> 2803.7, locals8 3058.7 -> 3058.7;
   with collections in the section (sum_with 400,000 calls, advance 40,000): 2770.4 -> 2770.4, 26778.4 -> 26780.4 -
   the take and the clear cost what the allocation does, and a gen0 collection of tuples nothing keeps costs next to
