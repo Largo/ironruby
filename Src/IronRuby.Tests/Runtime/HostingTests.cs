@@ -724,6 +724,76 @@ end
         }
 
         /// <summary>
+        /// --verbose is -v without the version and without -w's warning categories: $VERBOSE is true, and with neither -e
+        /// nor a script the run ends there, as MRI's process_options returns before it would read the standard input. A -v
+        /// after it is nothing. RUBYOPT's -w, -W and -v give way to the command line's, while --verbose and -d set $VERBOSE
+        /// from either: only the first three look at MRI's opt->warning. The cases are CRuby 4.0's.
+        /// </summary>
+        public void HostingVerboseSwitch1() {
+            // the parser forgets the LanguageSetup it was given once Parse returns
+            IronRuby.Hosting.RubyConsoleOptions console = null;
+            IDictionary<string, object> options = null;
+            Action<string[]> parse = args => {
+                var parser = new IronRuby.Hosting.RubyOptionsParser();
+                var setup = Ruby.CreateRubySetup();
+                parser.Parse(args, new ScriptRuntimeSetup(), setup, PlatformAdaptationLayer.Default);
+                console = (IronRuby.Hosting.RubyConsoleOptions)parser.CommonConsoleOptions;
+                options = setup.Options;
+            };
+            Func<int> verbosity = () => (int)options["Verbosity"];
+            Func<bool> deprecated = () => ((List<string>)options["WarningCategoryFlags"]).Contains("deprecated");
+
+            string rubyopt = Environment.GetEnvironmentVariable("RUBYOPT");
+            try {
+                Environment.SetEnvironmentVariable("RUBYOPT", null);
+
+                parse(new[] { "--verbose" });
+                Assert(console.Exit && !console.PrintVersion && console.FileName == null && verbosity() == 2);
+                parse(new[] { "--verbose", "-c" });
+                Assert(console.Exit && console.FileName == null);
+                parse(new[] { "-v", "--verbose" });
+                Assert(console.Exit && console.PrintVersion);
+
+                parse(new[] { "--verbose", "-e", "1" });
+                Assert(!console.Exit && verbosity() == 2 && !deprecated());
+                parse(new[] { "--verbose", "-v", "-e", "1" });
+                Assert(!console.DisplayVersion && !deprecated());
+                parse(new[] { "--verbose", "-W0", "-e", "1" });
+                Assert(verbosity() == 0);
+                parse(new[] { "-W0", "--verbose", "-e", "1" });
+                Assert(verbosity() == 2);
+
+                foreach (var c in new[] {
+                    // RUBYOPT, the command line, $VERBOSE's level
+                    new { RubyOpt = "-W0", Args = new[] { "--verbose" }, Level = 0 },
+                    new { RubyOpt = "--verbose", Args = new[] { "-W0" }, Level = 2 },
+                    new { RubyOpt = "-W0", Args = new[] { "-d" }, Level = 0 },
+                    new { RubyOpt = "-d", Args = new[] { "-W0" }, Level = 2 },
+                    new { RubyOpt = "-w", Args = new[] { "-W0" }, Level = 0 },
+                    new { RubyOpt = "-W1", Args = new[] { "-w" }, Level = 2 },
+                    new { RubyOpt = "-W0", Args = new[] { "-v" }, Level = 2 },
+                    new { RubyOpt = "-v", Args = new[] { "-W0" }, Level = 0 },
+                    new { RubyOpt = "-W0 -w", Args = new string[0], Level = 2 },
+                    new { RubyOpt = "--verbose -W0", Args = new string[0], Level = 0 },
+                    new { RubyOpt = "-W0", Args = new[] { "-W1", "--verbose" }, Level = 2 },
+                }) {
+                    Environment.SetEnvironmentVariable("RUBYOPT", c.RubyOpt);
+                    var args = new List<string>(c.Args);
+                    args.AddRange(new[] { "-e", "1" });
+                    parse(args.ToArray());
+                    Assert(verbosity() == c.Level);
+                }
+
+                // RUBYOPT=--verbose with no program ends the run too
+                Environment.SetEnvironmentVariable("RUBYOPT", "--verbose");
+                parse(new string[0]);
+                Assert(console.Exit);
+            } finally {
+                Environment.SetEnvironmentVariable("RUBYOPT", rubyopt);
+            }
+        }
+
+        /// <summary>
         /// MRI changes directory as it reads each -C, so a second -C is relative to the first (CRuby's
         /// TestRubyOptions#test_chdir); an absolute one replaces it.
         /// </summary>

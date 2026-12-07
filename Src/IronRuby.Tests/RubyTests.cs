@@ -1695,6 +1695,7 @@ namespace IronRuby.Tests {
                 HostingBacktraceLimitOption1,
                 HostingBacktraceLimitOption2,
                 HostingRubyOptClusters1,
+                HostingVerboseSwitch1,
                 HostingChdirOption1,
                 HostingChdirOption2,
                 HostingInvalidSwitch1,
