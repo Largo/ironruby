@@ -102,6 +102,10 @@ namespace IronRuby.Builtins {
         private Thread _targetThread;
         private TraceTarget _target;
 
+        // The Ractor that enabled the hook (null: the main Ractor). MRI keeps hooks per Ractor (rb_ractor_hooks): a
+        // TracePoint enabled in one sees only the events of that Ractor's threads.
+        private RactorLocals _ractor;
+
         // A hook of Kernel#set_trace_func or Thread#set_trace_func/add_trace_func: _handler is called
         // with MRI's six arguments rather than with the TracePoint.
         private readonly bool _isTraceFunc;
@@ -143,6 +147,7 @@ namespace IronRuby.Builtins {
                     return;
                 }
                 _enabled = true;
+                _ractor = _context.RactorsStarted ? RactorIsolation.GetNonMain(_context) : null;
                 var list = new List<TracePoint>(_enabledTracePoints);
                 // MRI runs the most recently enabled hook first.
                 list.Insert(0, this);
@@ -261,6 +266,8 @@ namespace IronRuby.Builtins {
 
             var tracePoints = _enabledTracePoints;
             Thread thread = null;
+            RactorLocals ractor = null;
+            bool ractorKnown = false;
 
             // MRI calls the global hooks before the ones enabled for a target.
             for (int pass = 0; pass < 2; pass++) {
@@ -271,6 +278,16 @@ namespace IronRuby.Builtins {
 
                     if (tp._targetThread != null && tp._targetThread != (thread ?? (thread = RubyUtils.CurrentRubyThread))) {
                         continue;
+                    }
+
+                    if (tp._ractor != null || info.Context.RactorsStarted) {
+                        if (!ractorKnown) {
+                            ractor = RactorIsolation.GetNonMain(info.Context);
+                            ractorKnown = true;
+                        }
+                        if (tp._ractor != ractor) {
+                            continue;
+                        }
                     }
 
                     var target = tp._target;

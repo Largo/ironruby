@@ -1407,6 +1407,7 @@ namespace IronRuby.Tests {
                 Ractor_IsolatedProcs1,
                 Ractor_IsolatedProcs2,
                 Ractor_RequireInMain1,
+                Ractor_TracePointLocal1,
                 Reflection_Misc1,
                 Float_Format1,
                 Array_Struct_Misc1,
