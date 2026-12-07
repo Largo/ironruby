@@ -78,7 +78,7 @@ ARGF_CLASS = Class.new do
     unless @__current__.nil? || @__current__.closed? || @__current__.equal?($stdin)
       @__current__.close
     end
-    finish_inplace
+    # the in-place output stays $stdout (see start_inplace)
     @__spent__ = true
     self
   end
@@ -361,6 +361,7 @@ ARGF_CLASS = Class.new do
 
   def inplace_mode=(extension)
     @__inplace__ = extension.nil? ? nil : String(extension)
+    register_inplace_exit if @__inplace__
     self
   end
 
@@ -481,7 +482,7 @@ ARGF_CLASS = Class.new do
     if @__current__ && !@__current__.closed? && !@__current__.equal?($stdin)
       @__current__.close
     end
-    finish_inplace
+    # the in-place output stays $stdout (see start_inplace)
     @__spent__ = true
   end
 
@@ -536,9 +537,13 @@ ARGF_CLASS = Class.new do
     end
   end
 
-  # In-place editing: the file being read is moved aside and a new one takes
-  # its name, with $stdout pointed at it for as long as that file is current.
+  # In-place editing: the file being read is moved aside and a new one takes its name, with $stdout pointed at it until
+  # the next file is opened, as MRI's next_argv does: reading a file to its end, ARGF.close and ARGF.skip leave it there,
+  # so what `ruby -i -e "print ARGF.read.upcase" a b' prints after the last file is read goes to that file - restoring
+  # $stdout there wrote it to the terminal and left the file empty. The last one is closed at exit.
   def start_inplace(name)
+    finish_inplace
+    register_inplace_exit
     if @__inplace__.empty?
       backup = name + ".ARGF-inplace"
     else
@@ -554,6 +559,15 @@ ARGF_CLASS = Class.new do
     @__saved_stdout__ = $stdout
     $stdout = @__output__
     input
+  end
+
+  # The last file's output is closed (and a backup -i made without an extension deleted) at exit, after the program's
+  # own at_exit blocks, which still print into it: registered when in-place mode is turned on, before those.
+  def register_inplace_exit
+    return if @__inplace_at_exit__
+    @__inplace_at_exit__ = true
+    argf = self
+    at_exit { argf.__send__(:finish_inplace) }
   end
 
   def finish_inplace

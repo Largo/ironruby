@@ -13165,6 +13165,38 @@ p warnings { b.gets }
         }
 
         /// <summary>
+        /// ARGF in place mode keeps $stdout at the last file's output until the next file opens, even once ARGF is closed, and
+        /// ends that output at exit (MRI's argf_next_argv and argf_close): reading every file with ARGF.read wrote nothing to the files.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void ARGF_InplaceRead1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |dir|
+  a, b = File.join(dir, ""a.txt""), File.join(dir, ""b.txt"")
+  File.write(a, ""a1\na2\n"")
+  File.write(b, ""b1\n"")
+  argf = ARGF.class.new(a, b)
+  argf.inplace_mode = """"
+  print argf.read.upcase
+  print ""more""
+  STDOUT.puts $stdout.equal?(STDOUT)
+  argf.close
+  STDOUT.puts $stdout.equal?(STDOUT)
+  $stdout.flush
+  STDOUT.puts File.read(a).inspect, File.read(b).inspect
+  $stdout = STDOUT
+end
+", @"
+false
+false
+""""
+""A1\nA2\nB1\nmore""
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.
