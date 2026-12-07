@@ -34,11 +34,15 @@ namespace IronRuby.StandardLibrary.Iconv {
 
         [RubyConstructor]
         [RubyMethod("open", RubyMethodAttributes.PublicSingleton)]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static Iconv/*!*/ Create(RubyClass/*!*/ self,
             [DefaultProtocol, NotNull]MutableString/*!*/ toEncoding, [DefaultProtocol, NotNull]MutableString/*!*/ fromEncoding) {
 
             Iconv converter = new Iconv();
-            return Initialize(self.Context, converter, toEncoding, fromEncoding);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            Iconv kept = Initialize(self.Context, converter, toEncoding, fromEncoding);
+            GC.KeepAlive(self);
+            return kept;
         }
 
         private void ResetByteOrderMark() {
@@ -244,6 +248,7 @@ namespace IronRuby.StandardLibrary.Iconv {
             public BrokenLibrary(string message, Exception inner) : base(message ?? "BrokenLibrary", inner) { }
 
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static BrokenLibrary/*!*/ Factory(RubyClass/*!*/ self, object arg1, object arg2, object arg3) {
                 BrokenLibrary result = new BrokenLibrary(GetMessage(arg2, arg3));
                 return result;
@@ -257,6 +262,7 @@ namespace IronRuby.StandardLibrary.Iconv {
             public InvalidEncoding(string message, Exception inner) : base(message ?? "InvalidEncoding", inner) { }
 
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static InvalidEncoding/*!*/ Factory(RubyClass/*!*/ self, object arg1, object arg2, object arg3) {
                 InvalidEncoding result = new InvalidEncoding(GetMessage(arg2, arg3));
                 return result;
@@ -270,6 +276,7 @@ namespace IronRuby.StandardLibrary.Iconv {
             public InvalidCharacter(string message, Exception inner) : base(message ?? "InvalidCharacter", inner) { }
 
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static InvalidCharacter/*!*/ Factory(RubyClass/*!*/ self, object arg1, object arg2, object arg3) {
                 InvalidCharacter result = new InvalidCharacter(GetMessage(arg2, arg3));
                 return result;
@@ -283,6 +290,7 @@ namespace IronRuby.StandardLibrary.Iconv {
             public IllegalSequence(string message, Exception inner) : base(message ?? "IllegalSequence", inner) { }
 
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static IllegalSequence/*!*/ Factory(RubyClass/*!*/ self, object arg1, object arg2, object arg3) {
                 IllegalSequence result = new IllegalSequence(GetMessage(arg2, arg3));
                 return result;
@@ -296,6 +304,7 @@ namespace IronRuby.StandardLibrary.Iconv {
             public OutOfRange(string message, Exception inner) : base(message ?? "OutOfRange", inner) { }
 
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static OutOfRange/*!*/ Factory(RubyClass/*!*/ self, object arg1, object arg2, object arg3) {
                 OutOfRange result = new OutOfRange(GetMessage(arg2, arg3));
                 return result;

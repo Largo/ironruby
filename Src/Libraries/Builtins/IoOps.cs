@@ -116,6 +116,7 @@ namespace IronRuby.Builtins {
         #region Ruby Constructors
 
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyIO/*!*/ CreateFile(
             ConversionStorage<int?>/*!*/ toInt,
             ConversionStorage<IDictionary<object, object>>/*!*/ toHash,
@@ -125,7 +126,10 @@ namespace IronRuby.Builtins {
             [Optional]object optionsOrMode,
             [Keywords, Optional]object options) {
 
-            return Reinitialize(toInt, toHash, toStr, new RubyIO(self.Context), descriptor, optionsOrMode, options);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyIO kept = Reinitialize(toInt, toHash, toStr, new RubyIO(self.Context), descriptor, optionsOrMode, options);
+            GC.KeepAlive(toInt);
+            return kept;
         }
 
         [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]

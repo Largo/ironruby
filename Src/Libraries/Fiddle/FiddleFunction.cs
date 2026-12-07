@@ -207,6 +207,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
             }
 
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static Function/*!*/ Create(ConversionStorage<int>/*!*/ fixnumCast, RubyClass/*!*/ self, object address,
                 object argTypes, object returnType,
                 [DefaultParameterValue(null)]object abi, [DefaultParameterValue(null)]object options) {

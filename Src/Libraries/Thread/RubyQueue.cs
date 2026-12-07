@@ -13,6 +13,7 @@
  *
  * ***************************************************************************/
 
+using System.Runtime.CompilerServices;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -186,11 +187,13 @@ namespace IronRuby.StandardLibrary.Threading {
         #region initialize
 
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyQueue/*!*/ CreateQueue(RubyClass/*!*/ self) {
             return new RubyQueue();
         }
 
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyQueue/*!*/ CreateQueue(ConversionStorage<IList>/*!*/ toA, RubyContext/*!*/ context, RubyClass/*!*/ self, object items) {
             RubyQueue result = new RubyQueue();
             Fill(toA, context, result, items);

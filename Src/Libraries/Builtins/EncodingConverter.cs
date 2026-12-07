@@ -1658,6 +1658,7 @@ namespace IronRuby.Builtins {
             #region Ruby methods
 
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static RubyConverter/*!*/ Create(ConversionStorage<MutableString>/*!*/ toStr,
                 ConversionStorage<IDictionary<object, object>>/*!*/ toHash, RubyClass/*!*/ self,
                 object source, [Optional]object destination, [Optional]object options) {

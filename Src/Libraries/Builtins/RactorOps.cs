@@ -985,6 +985,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RactorPort/*!*/ Create(RubyClass/*!*/ self) {
             var owner = RubyRactor.GetCurrent(self.Context);
             var port = new RactorPort(owner, owner.NextPortId());

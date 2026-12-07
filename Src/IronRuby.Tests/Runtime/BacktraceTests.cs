@@ -1857,6 +1857,48 @@ true
         }
 
         /// <summary>
+        /// A library constructor raises in X#initialize's frame once the call is optimized too (Range.new(1, "a") after 3000
+        /// calls): a [RubyConstructor] method is not inlined into the rule that calls it, and its last call is not a tail call.
+        /// </summary>
+        public void Backtrace_ConstructorFrames2() {
+            TestOutput(@"
+require 'ruby4'
+def labels
+  yield
+  :none
+rescue Exception => e
+  e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" && l !~ /\Ablock in Object#probe/ }.join("" < "")
+end
+# each cold, then after 3000 calls: optimized code may inline a constructor or leave a tail call
+def probe(name, &body)
+  seen = [labels(&body)]
+  3000.times { labels(&body) }
+  v = labels(&body)
+  seen << v unless seen.include?(v)
+  puts ""#{name}: #{seen.join(""  |  "")}""
+end
+require ""zlib""; require ""date""
+probe(""Range.new"") { Range.new(1, ""a"") }
+probe(""Time.new"") { Time.new(2000, 13) }
+probe(""Time.new str"") { Time.new(""x"") }
+probe(""Thread::Queue.new"") { Thread::Queue.new(1) }
+probe(""Dir.new"") { Dir.new(""/no_such_dir_xyz"") }
+probe(""Zlib::Inflate.new"") { Zlib::Inflate.new(""x"") }
+probe(""Date.new"") { Date.new(2000, 13) }
+probe(""Regexp.new"") { Regexp.new(""("") }
+", @"
+Range.new: Range#initialize < block in <main>
+Time.new: Time#initialize < block in <main>
+Time.new str: Time#initialize < block in <main>
+Thread::Queue.new: Thread::Queue#initialize < block in <main>
+Dir.new: Dir#initialize < block in <main>
+Zlib::Inflate.new: Zlib::Inflate#initialize < block in <main>
+Date.new: Date#initialize < block in <main>
+Regexp.new: Regexp#initialize < block in <main>
+");
+        }
+
+        /// <summary>
         /// The library frames of the backtrace tests above, in optimized code: a whole run of this suite in one process tiers the
         /// library methods up (.NET's tiered compilation), and their optimized code made the call each ends in a tail call, which
         /// took the frame with it - Kernel#public_send's, Kernel#Integer's, Enumerator#next's, and Kernel#send's, without which a

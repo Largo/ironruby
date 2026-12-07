@@ -1185,6 +1185,7 @@ namespace IronRuby.StandardLibrary.Oj {
                 }
 
                 [RubyConstructor]
+                [MethodImpl(MethodImplOptions.NoInlining)]
                 public static Encoder/*!*/ Create(RubyClass/*!*/ self, params object[]/*!*/ args) {
                     RubyContext context = self.Context;
                     var e = new Encoder(self);
