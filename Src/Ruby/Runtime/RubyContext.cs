@@ -3853,6 +3853,44 @@ namespace IronRuby.Runtime {
         #region Symbols
 
         private readonly Dictionary<MutableString, RubySymbol>/*!*/ _symbols;
+
+        // ObjectSpace._id2ref: every object of this runtime that has been asked for its id, by the id,
+        // held weakly. Entries whose objects have died are swept when the table has doubled since the
+        // last sweep, so a program that asks many short-lived objects for their ids does not grow it.
+        private readonly Dictionary<long, WeakReference<object>>/*!*/ _objectsById = new Dictionary<long, WeakReference<object>>();
+        private int _objectsByIdSweepAt = 1024;
+
+        internal void RegisterObjectId(long id, object/*!*/ obj) {
+            lock (_objectsById) {
+                if (_objectsById.TryGetValue(id, out var existing) && existing.TryGetTarget(out _)) {
+                    return;
+                }
+                if (_objectsById.Count >= _objectsByIdSweepAt) {
+                    var dead = new List<long>();
+                    foreach (var entry in _objectsById) {
+                        if (!entry.Value.TryGetTarget(out _)) {
+                            dead.Add(entry.Key);
+                        }
+                    }
+                    foreach (long key in dead) {
+                        _objectsById.Remove(key);
+                    }
+                    _objectsByIdSweepAt = Math.Max(1024, _objectsById.Count * 2);
+                }
+                _objectsById[id] = new WeakReference<object>(obj);
+            }
+        }
+
+        /// <summary>The live object of this runtime whose id is <paramref name="id"/>, if it was ever asked for it.</summary>
+        public bool TryGetObjectById(long id, out object obj) {
+            lock (_objectsById) {
+                if (_objectsById.TryGetValue(id, out var reference) && reference.TryGetTarget(out obj)) {
+                    return true;
+                }
+            }
+            obj = null;
+            return false;
+        }
         private object SymbolsLock { get { return _symbols; } }
 
         public RubySymbol/*!*/ CreateSymbol(MutableString/*!*/ str) {

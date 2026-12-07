@@ -1502,6 +1502,32 @@ realdirpath: ./real/new
         }
 
         /// <summary>
+        /// Linux: a link whose target is not there while the link itself can be stat'ed resolves to the link, as in MRI's
+        /// realpath_rec (its fallback): /proc/PID/fd/N of a pipe reads "pipe:[1234]", and File.realpath of /dev/fd/N gives
+        /// /proc/PID/fd/N rather than ENOENT. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void File_RealpathPipeDescriptor1() {
+            if (!OperatingSystem.IsLinux()) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+IO.pipe do |r, _w|
+  path = ""/dev/fd/#{r.fileno}""
+  p File.pipe?(path)
+  puts File.realpath(path).sub(""/#{$$}/"", ""/PID/"").sub(/\d+\z/, ""N"")
+  puts File.realdirpath(path).sub(""/#{$$}/"", ""/PID/"").sub(/\d+\z/, ""N"")
+  puts File.realpath(""/proc/self/fd/#{r.fileno}"").sub(""/#{$$}/"", ""/PID/"").sub(/\d+\z/, ""N"")
+end
+", @"
+true
+/proc/PID/fd/N
+/proc/PID/fd/N
+/proc/PID/fd/N
+");
+        }
+
+        /// <summary>
         /// Unix: an error from opening a file names rb_sysopen, the C function MRI names (rb_syserr_fail_path_in): ENOENT, EISDIR,
         /// EEXIST, ENOTDIR, from File.open, File.new, IO.read and IO.copy_stream. Expected output is CRuby 4.0's.
         /// </summary>

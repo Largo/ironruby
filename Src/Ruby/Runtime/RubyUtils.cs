@@ -407,7 +407,7 @@ namespace IronRuby.Runtime {
                 // an anonymous class has no Name to print, and MRI does not leave a blank there:
                 // it uses how the class describes itself, "#<#<Class:0x...>:0x...>"
                 self.ImmediateClass.GetNonSingletonClass().GetNonNullName(context),
-                self.GetInstanceData().ObjectId
+                GetObjectId(context, self)
             );
         }
 
@@ -521,7 +521,50 @@ namespace IronRuby.Runtime {
                 if (TryGetFlonumId((double)obj, out id)) return id;
             }
 
-            return context.GetInstanceData(obj).ObjectId;
+            // A Symbol's id is made of its serial number with 0x0c in the low byte, as a static
+            // symbol's is in MRI (RUBY_SYMBOL_FLAG), so it is apart from every heap object's.
+            var symbol = obj as RubySymbol;
+            if (symbol != null) {
+                long symbolId = ((long)symbol.Id << 8) | SymbolIdFlag;
+                context.RegisterObjectId(symbolId, symbol);
+                return symbolId;
+            }
+
+            var data = context.GetInstanceData(obj);
+            if (data.HasObjectId) {
+                return data.ObjectId;
+            }
+
+            // The first time an object is asked for its id, ObjectSpace._id2ref learns where it is.
+            long objectId = data.ObjectId;
+            context.RegisterObjectId(objectId, obj);
+            return objectId;
+        }
+
+        /// <summary>The low byte of a Symbol's object_id (MRI's RUBY_SYMBOL_FLAG).</summary>
+        public const long SymbolIdFlag = 0x0c;
+
+        /// <summary>
+        /// The Float whose object_id <paramref name="id"/> is, if it is one TryGetFlonumId gives out:
+        /// MRI's rb_float_flonum_value. The two bits of the exponent the id leaves out follow from the one
+        /// it keeps, since only exponents whose top bits are 011 or 100 are held as flonums.
+        /// </summary>
+        public static bool TryGetFlonumFromId(long id, out double value) {
+            ulong v = unchecked((ulong)id);
+            if ((v & 3) != 2) {
+                value = 0;
+                return false;
+            }
+            if (v == 0x8000000000000002UL) {
+                value = 0.0;
+                return true;
+            }
+            ulong b60 = v >> 63;
+            ulong t = (v & ~7UL) | (((v >> 2) & 1) << 2) | ((1 - b60) << 1) | b60;
+            ulong bits = (t >> 3) | (t << 61);
+            value = BitConverter.Int64BitsToDouble(unchecked((long)bits));
+            long check;
+            return TryGetFlonumId(value, out check) && check == id;
         }
 
         /// <summary>

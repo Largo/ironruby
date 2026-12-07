@@ -983,5 +983,46 @@ p seen.uniq
             int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
             Assert(specializedHere >= 4, System.String.Format("methods specialized: {0} (expected at least 4)", specializedHere));
         }
+
+        /// <summary>
+        /// ObjectSpace._id2ref turns every kind of id back into its object, as MRI's id2ref does: Integers (2n + 1),
+        /// flonums, Symbols (low byte 0x0c), and any other object asked for its id (multiples of 8, looked up in the
+        /// runtime's weak table). Ids it never gave out raise RangeError with MRI's messages.
+        /// </summary>
+        public void ObjectSpace_Id2RefRoundTrip1() {
+            TestOutput(@"
+Warning[:deprecated] = false
+o = Object.new
+p o.object_id % 8
+[:a.object_id + 256, o.object_id + 1000, 2**80].each do |i|
+  begin
+    ObjectSpace._id2ref(i)
+  rescue RangeError => e
+    puts e.message.sub(/\A\d+ /, ""N "").sub(/0x\h+/, ""0x.."")
+  end
+end
+s = ""str""
+big = 2**70
+[1, -1, 2**40, nil, :a, :""dyn#{1}"", 1.5, 0.0, o, s, big].each do |x|
+  p ObjectSpace._id2ref(x.object_id).equal?(x) || ObjectSpace._id2ref(x.object_id) == x
+end
+", @"
+0
+0x.. is not a symbol id value
+N is not an id value
+N is not an id value
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+");
+        }
     }
 }
