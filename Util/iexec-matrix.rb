@@ -132,11 +132,14 @@ t('the block\'s binding sees outer locals') { outer = 41; o.instance_exec { oute
 t('outer local assigned in the block') { v = 1; o.instance_exec { v = @a }; v }
 t('self after the call') { o.instance_exec { 1 }; self.to_s }
 t('__method__ in the block') { def mm(o) = o.instance_exec { __method__ }; mm(o) }
-# (The message names the block's self in CRuby, the method's in IronRuby - a difference of its own, not checked here.)
-t('super in the block raises') {
+t('super in the block raises, naming the block\'s self') {
   def sup_in(o) = o.instance_exec { super() }
-  begin; sup_in(o); rescue NoMethodError => e; [e.class, e.name]; end
+  begin; sup_in(o); rescue NoMethodError => e; [e.message.sub(/0x\h+/, 'X'), e.name, e.receiver.equal?(o)]; end
 }
+class SupP; def m = [:p, @tag]; end
+class SupC < SupP; def initialize(t) = (@tag = t); def m(o) = o.instance_exec { super() }; end
+t('super in the block runs on the block\'s self') { SupC.new(:a).m(SupC.new(:b)) }
+t('super in the block, self of another class') { SupC.new(:a).m(Object.new) }
 t('throw/catch across the block') { catch(:t) { o.instance_exec { throw :t, @a } } }
 t('exception from the block') { o.instance_exec { raise ArgumentError, "x#{@a}" } }
 t('singleton made by instance_exec def is the receiver\'s') {

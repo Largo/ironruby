@@ -2936,6 +2936,18 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     whose `new` passes a block (OptionParser::Switch, `(S,0&)`), more than five arguments (`(S,8)`) or a splat, and an
     exception subclass with a library initialize. `String.new` and `Hash.new` are the prelude's.
 
+- **Round twenty-seven: instance_exec's loose ends (2026-12-07, on claude/perf-singleton 60922d5d)** - not gated.
+  - **A super in an instance_exec'd block runs on the block's self (fix, no switch).** Round twenty-six's matrix found the
+    NoMethodError of `o.instance_exec { super() }` naming main where CRuby 4.0.10 names o; the cause was wider: the super
+    call ran the superclass method on the method's self, not the block's (`a.m(b)` with `def m(o) = o.instance_exec {
+    super() }` ran P#m on a). MRI's vm_search_super_method checks the current self against the method's class (IronRuby
+    did that already, RubyOps.RequireSuperSelf, #136) and then calls with it: RubyOps.GetSuperCallTarget returns the
+    current self, and SuperCallAction binds on it. Test `Super_InstanceExecSelf1`; iexec-matrix's row checks the whole
+    message and the receiver, two rows more (the superclass method's self, a self of another class). ruby/spec
+    language/super_spec 61 examples, 0 failures, as before. Gate-matrices on iexec, super-light, dmeth, dmeth-jit,
+    refinement, refinement-binding, prepend, prepend2, extend, sdef, eval, light-lambda, method-proc, nested-proc,
+    block-pass, passed-block, forward-rest, kwsplat-forward, anon-forward, value-object, respond-to, clr-class,
+    megamorphic, hot-shapes in the six modes: 138 same, 6 baseline (eval-matrix).
 - **Round twenty-six: instance_exec's own cost (2026-12-07, on claude/perf-singleton 4d7740f2)** - not gated. Starts
   from perf/iexec's measurement (claude/perf-dmethjit 9de78cc9, its bench Util/bench/iexec-shapes.rb taken over): over a
   `pr.call(i)` (2,316 instructions with the driver), instance_exec's own part ~550 and the literal block's Proc ~210.

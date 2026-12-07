@@ -1022,6 +1022,7 @@ namespace IronRuby.Tests {
                 SuperParameterlessKeywordRest1,
                 SuperMethodForwarder1,
                 Super_ArgumentsBeforeBlockArgument1,
+                Super_InstanceExecSelf1,
                 SuperKeywordSplat1,
                 SuperKeywordRestPassOn1,
                 SuperParameterlessKeywordRest2,
