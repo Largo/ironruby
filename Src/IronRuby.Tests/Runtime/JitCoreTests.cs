@@ -849,6 +849,49 @@ p t.all(9), t.all(10)
             Assert(specializedHere >= 6, System.String.Format("methods specialized: {0} (expected at least 6)", specializedHere));
         }
 
+        // An element store of a typed body (RubyArray.JitReplaceElement, inlined, storing into an exact object[] without
+        // the covariance check: IR_JIT_ARRAY_STORE): hot, then into an array whose storage does not start at its first
+        // slot (after shift), a subclass with a []= of its own, a frozen array, an index past the end and one before the
+        // start - what CRuby 4.0.10 does.
+        public void JitCore_ArrayStore1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class AsStore
+  def initialize(a); @a = a; end
+  attr_accessor :a
+  def swap(i, j); tmp = @a[i]; @a[i] = @a[j]; @a[j] = tmp; end
+  def put(i, v); @a[i] = v; nil; end
+end
+class AsLoud < Array
+  def []=(i, v); super(i, v * 10); end
+end
+s = AsStore.new((1..6).to_a)
+3000.times { |n| s.swap(n % 6, (n * 5) % 6); s.put(n % 6, n) }
+p s.a
+s.a.shift
+s.put(0, :first)
+s.put(-1, :last)
+p s.a
+s.a = AsLoud.new([1, 2, 3])
+s.swap(0, 2)
+p s.a
+s.a = [7, 8].freeze
+p [(s.put(0, 1) rescue $!.class), s.a]
+s.a = [1]
+s.put(3, :grown)
+p s.a, (s.put(-9, 0) rescue $!.class)
+", @"
+[2994, 2, 3, 2997, 2998, 2999]
+[:first, 3, 2997, 2998, :last]
+[30, 2, 10]
+[FrozenError, [7, 8]]
+[1, nil, nil, :grown]
+IndexError
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected at least 2)", specializedHere));
+        }
+
         public void JitCore_FloatIVars1() {
             int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
             TestOutput(@"

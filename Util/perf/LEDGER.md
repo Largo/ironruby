@@ -2280,6 +2280,28 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/nbody round 17+3, first (2026-12-07) - a typed body's element store skips the covariance check and the
+  byref barriers** (gap 4, Permute). Candidate 1 of the round, exact-type tests of RubyArray in ExactArray, IndexInt
+  and IndexStoreInt, was moot: DOTNET_JitDisasm shows their fast paths already test `GetType() == typeof(RubyArray)`
+  (perf/jit-guards) and call no type-test helper; the unnamed stubs round 17+2's profile charged to them are not
+  type tests. What the disassembly did show is in RubyArray.JitReplaceElement, called (not inlined, 134 bytes) by
+  IndexStoreInt, IndexStoreIntOrCall and IndexStoreIntBranch: the element store was CORINFO_HELP_ARRADDR_ST (the
+  covariance check of a store into an object[]), and `out position`, `out old` were stores through byrefs, each a
+  CORINFO_HELP_CHECKED_ASSIGN_REF. Now JitReplaceElement is AggressiveInlining (its outs become the caller's locals),
+  reads `_content` once, bounds-checks against that array (another thread may have replaced it: no GVL), and stores
+  through `Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(content), i)` when the storage is exactly an object[] -
+  what every RubyArray allocates; the internal constructor takes any object[], and a covariant one keeps the checked
+  store. IR_JIT_ARRAY_STORE=0 calls the old body. Callgrind (`Util/bench/permute-shapes.rb`, one shape per process,
+  instructions per unit, off -> on): permute 393,254.0 -> 374,655.3 (0.953), permute_while 388,268.3 -> 374,592.3
+  (0.965). Time: ab.rb permute, 8 rounds, 18,589 -> 13,015 ns (0.70); AWFY 12 s, two runs, on/off: Permute 0.898 and
+  0.812, Queens 0.841 and 0.896, Sieve 0.975 and 0.897, Towers 0.988 and 0.969, Bounce 1.019 and 0.998; geomean of
+  the five 0.942 and 0.912. `Util/jit-array-store-matrix.rb` (new: a subclass with []= and [] of its own, a subclass
+  without, a frozen array, negative and past-the-end indices, an array shrunk, grown, emptied and replaced while the
+  store runs, storage not at its start after shift and unshift, elements of every kind, a store raising in a hot loop,
+  threads on their own and on one array): CRuby 4.0.10's output as built, with the switch off, IR_PARKED_SCOPES=0,
+  IR_LIGHT_FRAMES=0, -X:NoJIT -X:NoOSR and -X:NoJITCalls; storing at `index` instead of `_start + index` breaks the
+  shift row. JitCore_ArrayStore1. No JitCompiler.cs or JitStub.cs line.
+
 - **perf/nbody round 17+1, first (2026-12-07) - a type-tested Integer is boxed where the .NET JIT sees it made**
   (the audit round 19's gate asked for: f9fd23af, Coerce's Int -> Obj through Int32ToObject, made `v.nil?` of an
   Integer 1.3x master, since the .NET JIT cannot see the exact type of the cache's box, so the inlined IsNil kept

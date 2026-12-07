@@ -463,6 +463,7 @@ namespace IronRuby.Tests {
                 JitCore_IntArms1,
                 JitCore_DiscardedArms1,
                 JitCore_TestedBoxes1,
+                JitCore_ArrayStore1,
                 JitCore_RaiseDeopt1,
                 JitCore_CaseOpenRange1,
                 FloatObjectId1,
