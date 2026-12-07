@@ -2447,6 +2447,66 @@ nil
         }
 
         /// <summary>
+        /// JSON.parse's max_nesting is read as the json gem's parser_config_init reads it, RTEST(val) ?
+        /// FIX2INT(val) : 0: nil and false for no limit, anything else converted as NUM2INT converts it, with
+        /// its TypeError and RangeError, when a ParserConfig is made. Anything but an Integer was the default 100.
+        /// </summary>
+        public void Json_MaxNesting1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+def t(label)
+  puts ""#{label}: #{yield.inspect}""
+rescue => e
+  puts ""#{label}: #{e.class}: #{e.message}""
+end
+
+# max_nesting is read as the gem's parser_config_init reads it: nil and false for no limit, else NUM2INT
+to_int = Object.new
+def to_int.to_int = 2
+deep = '[[[1]]]'
+['x', true, :a, 1.5, 2.9, Rational(5, 2), to_int, nil, false, 0, -1, 2, 3,
+ 2**31, -2**31 - 1, 2**63, -2**64, 3e9, Float::NAN, Float::INFINITY].each_with_index do |v, i|
+  t(""parse #{i}"") { JSON.parse(deep, max_nesting: v) }
+end
+# a ParserConfig reads it when it is made, and Parser.parse, parse! and load as JSON.parse does
+t('Parser.new') { JSON::Parser.new(deep, max_nesting: 'x') }
+t('Parser.new 1.5') { JSON::Parser.new(deep, max_nesting: 1.5).parse }
+t('ParserConfig.new') { JSON::Ext::ParserConfig.new(max_nesting: true) }
+t('Parser.parse') { JSON::Parser.parse(deep, max_nesting: 2**40) }
+t('parse!') { JSON.parse!(deep, max_nesting: 2.5) }
+t('load') { JSON.load(deep, nil, max_nesting: :a) }
+", @"
+parse 0: TypeError: no implicit conversion of String into Integer
+parse 1: TypeError: no implicit conversion of true into Integer
+parse 2: TypeError: no implicit conversion of Symbol into Integer
+parse 3: JSON::NestingError: nesting of 2 is too deep
+parse 4: JSON::NestingError: nesting of 3 is too deep
+parse 5: JSON::NestingError: nesting of 3 is too deep
+parse 6: JSON::NestingError: nesting of 3 is too deep
+parse 7: [[[1]]]
+parse 8: [[[1]]]
+parse 9: [[[1]]]
+parse 10: JSON::NestingError: nesting of 1 is too deep
+parse 11: JSON::NestingError: nesting of 3 is too deep
+parse 12: [[[1]]]
+parse 13: RangeError: integer 2147483648 too big to convert to 'int'
+parse 14: RangeError: integer -2147483649 too small to convert to 'int'
+parse 15: RangeError: bignum too big to convert into 'long'
+parse 16: RangeError: bignum too big to convert into 'long'
+parse 17: RangeError: integer 3000000000 too big to convert to 'int'
+parse 18: RangeError: float NaN out of range of integer
+parse 19: RangeError: float Inf out of range of integer
+Parser.new: TypeError: no implicit conversion of String into Integer
+Parser.new 1.5: JSON::NestingError: nesting of 2 is too deep
+ParserConfig.new: TypeError: no implicit conversion of true into Integer
+Parser.parse: RangeError: integer 1099511627776 too big to convert to 'int'
+parse!: JSON::NestingError: nesting of 3 is too deep
+load: TypeError: no implicit conversion of Symbol into Integer
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

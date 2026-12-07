@@ -506,10 +506,10 @@ namespace IronRuby.StandardLibrary.Json {
                 public static class ParserOps {
                     [RubyMethod("parse")]
                     public static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
-                        BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, object self,
-                        [DefaultProtocol, NotNull]MutableString/*!*/ source, object options) {
+                        BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<IntegerValue>/*!*/ integerCast,
+                        object self, [DefaultProtocol, NotNull]MutableString/*!*/ source, object options) {
 
-                        return ParserConfig.Parse(decimalHook, deprecationWarning, encodeStorage, toStr,
+                        return ParserConfig.Parse(decimalHook, deprecationWarning, encodeStorage, toStr, integerCast,
                             source, ParserConfig.CheckOptions(decimalHook.Context, options), 2);
                     }
                 }
@@ -540,36 +540,38 @@ namespace IronRuby.StandardLibrary.Json {
                 }
 
                 [RubyConstructor]
-                public static ParserConfig/*!*/ Create(RubyClass/*!*/ self, object options) {
+                public static ParserConfig/*!*/ Create(ConversionStorage<IntegerValue>/*!*/ integerCast, RubyClass/*!*/ self, object options) {
                     var result = new ParserConfig(self);
-                    Initialize(result, options);
+                    Initialize(integerCast, result, options);
                     return result;
                 }
 
+                // The options are read when the config is made, so a max_nesting that is no Integer raises here.
                 [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
-                public static void Initialize(ParserConfig/*!*/ self, object options) {
+                public static void Initialize(ConversionStorage<IntegerValue>/*!*/ integerCast, ParserConfig/*!*/ self, object options) {
                     var hash = CheckOptions(self.ImmediateClass.Context, options);
+                    MaxNestingOption(integerCast, hash);
                     self._options = hash != null ? new Hash(hash) : null;
                 }
 
                 // cParserConfig_parse: the source's encoding is converted once
                 [RubyMethod("parse")]
                 public static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
-                    BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, ParserConfig/*!*/ self,
-                    [DefaultProtocol, NotNull]MutableString/*!*/ source) {
+                    BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<IntegerValue>/*!*/ integerCast,
+                    ParserConfig/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ source) {
 
-                    return Parse(decimalHook, deprecationWarning, encodeStorage, toStr, source, self._options, 1);
+                    return Parse(decimalHook, deprecationWarning, encodeStorage, toStr, integerCast, source, self._options, 1);
                 }
 
                 // The parse, then freeze: every value frozen, as the gem's parser freezes each one it makes.
                 internal static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
-                    BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr,
+                    BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<IntegerValue>/*!*/ integerCast,
                     MutableString/*!*/ source, Hash options, int conversions) {
 
                     var context = decimalHook.Context;
                     object json;
                     context.ObjectClass.TryGetConstant(null, "JSON", out json);
-                    var result = JsonModule.Parse(decimalHook, deprecationWarning, encodeStorage, toStr, json, source, options, conversions);
+                    var result = JsonModule.Parse(decimalHook, deprecationWarning, encodeStorage, toStr, integerCast, json, source, options, conversions);
                     if (TruthyOption(context, options, "freeze")) {
                         DeepFreeze(context, result);
                     }
@@ -604,10 +606,10 @@ namespace IronRuby.StandardLibrary.Json {
         [RubyMethod("parse", RubyMethodAttributes.PublicSingleton)]
         [RubyMethod("load", RubyMethodAttributes.PublicSingleton)]
         public static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
-            BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, object self,
-            [DefaultProtocol, NotNull]MutableString/*!*/ source, [DefaultParameterValue(null)]Hash options) {
+            BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<IntegerValue>/*!*/ integerCast,
+            object self, [DefaultProtocol, NotNull]MutableString/*!*/ source, [DefaultParameterValue(null)]Hash options) {
 
-            return Parse(decimalHook, deprecationWarning, encodeStorage, toStr, self, source, options, 2);
+            return Parse(decimalHook, deprecationWarning, encodeStorage, toStr, integerCast, self, source, options, 2);
         }
 
         /// <summary>
@@ -615,11 +617,13 @@ namespace IronRuby.StandardLibrary.Json {
         /// times, and JSON.deprecation_warning called on <paramref name="self"/>, the JSON module.
         /// </summary>
         internal static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
-            BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, object self,
-            MutableString/*!*/ source, Hash options, int conversions) {
+            BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<IntegerValue>/*!*/ integerCast,
+            object self, MutableString/*!*/ source, Hash options, int conversions) {
 
             var context = decimalHook.Context;
-            var parser = new JsonParser(SourceBytes(encodeStorage, toStr, source, conversions), context);
+            var bytes = SourceBytes(encodeStorage, toStr, source, conversions);
+            int? maxNesting = MaxNestingOption(integerCast, options);
+            var parser = new JsonParser(bytes, context);
             parser.SymbolizeNames = TruthyOption(context, options, "symbolize_names");
             parser.AllowControlCharacters = TruthyOption(context, options, "allow_control_characters");
             parser.AllowNan = TruthyOption(context, options, "allow_nan");
@@ -635,10 +639,8 @@ namespace IronRuby.StandardLibrary.Json {
                 parser.DeprecationWarning = message => site.Target(site, self, MutableString.Create(message, RubyEncoding.UTF8));
             }
 
-            // max_nesting: 100 unless given; false or nil (or 0) for no limit
-            object maxNesting;
-            if (options != null && options.TryGetValue(context.CreateAsciiSymbol("max_nesting"), out maxNesting)) {
-                parser.MaxNesting = (maxNesting is int) ? (int)maxNesting : RubyOps.IsTrue(maxNesting) ? 100 : 0;
+            if (maxNesting.HasValue) {
+                parser.MaxNesting = maxNesting.Value;
             }
 
             // decimal_class: each Float literal goes to JSON.__ir_decimal__(decimal_class, its text) instead
@@ -649,6 +651,21 @@ namespace IronRuby.StandardLibrary.Json {
             }
 
             return parser.Parse();
+        }
+
+        /// <summary>
+        /// max_nesting, as parser_config_init reads it: RTEST(val) ? FIX2INT(val) : 0 - so nil and false
+        /// mean no limit, an Integer, a Float or anything with to_int is converted as NUM2INT converts it
+        /// (NumericRounding.GetNDigits: a TypeError for a String or true, a RangeError past a long and
+        /// then past an int), and null when it is not given.
+        /// Anything but an Integer, nil or false was taken for the default 100, a TypeError's 'x' included.
+        /// </summary>
+        internal static int? MaxNestingOption(ConversionStorage<IntegerValue>/*!*/ integerCast, Hash options) {
+            object value;
+            if (options == null || !options.TryGetValue(integerCast.Context.CreateAsciiSymbol("max_nesting"), out value)) {
+                return null;
+            }
+            return RubyOps.IsTrue(value) ? NumericRounding.GetNDigits(integerCast, value) : 0;
         }
 
         /// <summary>
