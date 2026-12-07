@@ -1899,6 +1899,58 @@ Regexp.new: Regexp#initialize < block in <main>
         }
 
         /// <summary>
+        /// Method#call sent - public_send(:call), send(:call), method(:call).call - has its frame, as in MRI: public_send's
+        /// sites are interop calls, which the Method#call rule took for UnboundMethod#bind_call's and a Method's Proc's, the calls
+        /// that have none. Those now say so themselves (RubyCallFlags.HidesMethodCallFrame).
+        /// </summary>
+        public void Backtrace_MethodCallSendFrames1() {
+            TestOutput(@"
+require 'ruby4'
+def labels
+  yield
+  :none
+rescue Exception => e
+  e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" && l !~ /\Ablock in Object#probe/ }.join("" < "")
+end
+# each cold, then after 3000 calls: optimized code may inline a constructor or leave a tail call
+def probe(name, &body)
+  seen = [labels(&body)]
+  3000.times { labels(&body) }
+  v = labels(&body)
+  seen << v unless seen.include?(v)
+  puts ""#{name}: #{seen.join(""  |  "")}""
+end
+class C; def boom(*) = raise(""x""); end
+o = C.new
+m = o.method(:boom)
+um = C.instance_method(:boom)
+probe(""public_send(:call)"") { m.public_send(:call, 1) }
+probe(""send(:call)"") { m.send(:call, 1) }
+probe(""__send__(:call)"") { m.__send__(:call, 1) }
+probe(""method(:call).call"") { m.method(:call).call(1) }
+probe(""public_send(:[])"") { m.public_send(:[], 1) }
+probe(""public_send(:===)"") { m.public_send(:===, 1) }
+probe(""bind_call"") { um.bind_call(o, 1) }
+probe(""public_send(:bind_call)"") { um.public_send(:bind_call, o, 1) }
+probe(""to_proc.call"") { m.to_proc.call(1) }
+probe(""to_proc public_send(:call)"") { m.to_proc.public_send(:call, 1) }
+probe(""each(&m)"") { [1].each(&m) }
+", @"
+public_send(:call): C#boom < Method#call < Kernel#public_send < block in <main>
+send(:call): C#boom < Method#call < block in <main>
+__send__(:call): C#boom < Method#call < block in <main>
+method(:call).call: C#boom < Method#call < Method#call < block in <main>
+public_send(:[]): C#boom < Method#[] < Kernel#public_send < block in <main>
+public_send(:===): C#boom < Method#=== < Kernel#public_send < block in <main>
+bind_call: C#boom < UnboundMethod#bind_call < block in <main>
+public_send(:bind_call): C#boom < UnboundMethod#bind_call < Kernel#public_send < block in <main>
+to_proc.call: C#boom < block in <main>
+to_proc public_send(:call): C#boom < Kernel#public_send < block in <main>
+each(&m): C#boom < Array#each < block in <main>
+");
+        }
+
+        /// <summary>
         /// The library frames of the backtrace tests above, in optimized code: a whole run of this suite in one process tiers the
         /// library methods up (.NET's tiered compilation), and their optimized code made the call each ends in a tail call, which
         /// took the frame with it - Kernel#public_send's, Kernel#Integer's, Enumerator#next's, and Kernel#send's, without which a
