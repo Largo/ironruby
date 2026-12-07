@@ -748,6 +748,13 @@ namespace IronRuby.Builtins {
                     throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no receiver given"));
                 }
                 object target = unsplat[0];
+                if (unsplat.Count == 1 && !unsplat.IsLastItemPositional && target is Hash keywords && keywords.IsRuby2KeywordsHash) {
+                    // the keywords the proc was called with, and no other argument: the receiver, which takes them as a plain
+                    // Hash, as MRI's symbol proc hands its keyword hash on (BlockDispatcherSymbol does the same). The rest list
+                    // holds a marked copy of its own (RubyOps.NormalizePassedOnRestArgument); a ruby2_keywords hash given as a
+                    // positional argument is the caller's (IsLastItemPositional), and stays marked.
+                    keywords.IsRuby2KeywordsHash = false;
+                }
                 unsplat.RemoveAt(0);
                 return site.Target(site, scope, target, procArg, unsplat);
             });

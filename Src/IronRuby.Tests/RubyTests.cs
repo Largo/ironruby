@@ -1702,6 +1702,7 @@ namespace IronRuby.Tests {
                 Queue_PopRunsTrap1,
                 Process_WaitInterruptible1,
                 SymbolProc_Ruby2KeywordsSameHash1,
+                SymbolProc_SplatKeywordReceiver1,
                 ARGF_InplaceStdin1,
                 Encode_UndefinedInCodePage1,
                 IO_ReadlineStorageConversions1,

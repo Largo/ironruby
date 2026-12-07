@@ -13294,5 +13294,59 @@ rt(:dig, true)
 #<TypeError: Object does not have #dig method>
 ");
         }
+
+        /// <summary>
+        /// A Symbol#to_proc Proc called with a splat whose only element is a ruby2_keywords hash hands that hash
+        /// to the method as a plain Hash (a copy), as MRI's symbol proc does; one passed positionally stays the caller's,
+        /// still marked. The splat goes through the generic dispatcher with IR_SYMBOL_PROC_SITES on or off.
+        /// </summary>
+        public void SymbolProc_SplatKeywordReceiver1() {
+            TestOutput(@"
+require 'ruby4'
+class C; def m(*a, **k) = [a, k]; def r(x) = Hash.ruby2_keywords_hash?(x); end
+o = C.new
+h = Hash.ruby2_keywords_hash({k: 1})
+pr = :itself.to_proc
+q = ->(x) { Hash.ruby2_keywords_hash?(x) }
+r = pr.call(*[h])
+p Hash.ruby2_keywords_hash?(h), q.(r), r.equal?(h)
+h2 = Hash.ruby2_keywords_hash({k: 1})
+r2 = pr.call(h2)
+p Hash.ruby2_keywords_hash?(h2), q.(r2), r2.equal?(h2)
+p q.(pr.call(k: 1)), q.(pr.call(*[], k: 1)), q.(pr.call(**{k: 2})), q.(pr.call(*[], **{k: 2}))
+p q.(pr.(*[h])), q.(pr[*[h]]), q.(pr.yield(*[h]))
+ruby2_keywords def fw(*args) = :itself.to_proc.call(*args)
+p q.(fw(k: 4))
+p :m.to_proc.call(o, *[h]), :m.to_proc.call(o, *[1, h]), :m.to_proc.(o, *[h]), :m.to_proc.call(*[o, h])
+ruby2_keywords def fw3(*args) = :m.to_proc.call(*args)
+p fw3(o, k: 6), fw3(o, 1, k: 7)
+p :r.to_proc.call(o, *[h]), :r.to_proc.call(*[o, h])
+p [[o, h]].map { |a| :m.to_proc.call(*a) }
+", @"
+true
+false
+false
+true
+true
+true
+false
+false
+false
+false
+false
+false
+false
+false
+[[], {k: 1}]
+[[1], {k: 1}]
+[[], {k: 1}]
+[[], {k: 1}]
+[[], {k: 6}]
+[[1], {k: 7}]
+false
+false
+[[[], {k: 1}]]
+");
+        }
     }
 }
