@@ -6559,7 +6559,8 @@ true
 
         /// <summary>
         /// Data#hash, #==, #eql?, #deconstruct and #to_h read the members' values from the stored layout (perf/data): the
-        /// recursion guard only for values that can lead back to a Data, the same hash, and a NaN member equal to itself,
+        /// recursion guard only for values that can lead back to a Data (a String subclass's #== and a string's own can), the
+        /// same hash, and a NaN member equal to itself,
         /// as CRuby's rb_equal answers for the same object.
         /// </summary>
         public void Data_LayoutValues1() {
@@ -6582,6 +6583,19 @@ p [D.new(x: n, y: 1) == D.new(x: n, y: 1), D.new(x: n, y: 1).eql?(D.new(x: n, y:
 p [d.to_h, d.to_h { |key, v| [key.to_s, v * 2] }, d.to_h.equal?(d.to_h), d.deconstruct]
 p({ D.new(x: 1, y: 2) => :v }[D.new(x: 1, y: 2)])
 p Class.new(D).new(x: 1, y: 2).to_h
+class Evil < String
+  def ==(_) = $d1 == $d2
+  def eql?(_) = $d1.eql?($d2)
+  def hash = $d1.hash
+end
+$d1 = D.new(x: Evil.new(""a""), y: 1)
+$d2 = D.new(x: Evil.new(""a""), y: 1)
+p [$d1 == $d2, $d1.eql?($d2), $d1.hash.class]
+s = +""a""
+def s.==(_) = $e1 == $e2
+$e1 = D.new(x: s, y: 1)
+$e2 = D.new(x: +""a"", y: 1)
+p $e1 == $e2
 ", @"
 [true, false, false]
 [Integer, true]
@@ -6591,6 +6605,8 @@ p Class.new(D).new(x: 1, y: 2).to_h
 [{x: 1, y: 2}, {""x"" => 2, ""y"" => 4}, false, [1, 2]]
 :v
 {x: 1, y: 2}
+[true, true, Integer]
+true
 ");
         }
 
