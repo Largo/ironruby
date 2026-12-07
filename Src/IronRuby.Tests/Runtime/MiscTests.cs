@@ -2268,6 +2268,52 @@ err('{""a"":1,""b"":2}', :allow_duplicate_key => false)
         }
 
         /// <summary>
+        /// Without allow_duplicate_key, an object that names a key twice keeps the last value and calls
+        /// JSON.deprecation_warning, as the json gem's parser does: a warning in the deprecated category,
+        /// at the object's opening brace and attributed to the first caller outside json. It was silent.
+        /// </summary>
+        public void Json_DuplicateKeyWarning1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+def Warning.warn(message, category: nil)
+  puts ""#{category.inspect} #{message.sub(/\A[^:]*:(\d+): /, 'line \1: ')}""
+end
+D = '{""a"":1,""a"":2}'
+
+# without allow_duplicate_key, a duplicate key is a deprecation warning attributed to the caller
+Warning[:deprecated] = true
+p JSON.parse(D)
+p JSON.parse(%Q([1,\n {""b"":1, ""b"":2, ""c"":{""d"":1,""d"":2}}]), symbolize_names: true)
+p JSON.load(D)
+p JSON(D)
+p JSON.parse('{""%s"":1,""%s"":2}')
+# not when it is allowed, or forbidden, or the category is off
+p JSON.parse(D, allow_duplicate_key: true)
+p((JSON.parse(D, allow_duplicate_key: false) rescue $!.message))
+Warning[:deprecated] = false
+p JSON.parse(D)
+p JSON.respond_to?(:deprecation_warning)
+", @"
+:deprecated line 11: warning: detected duplicate key ""a"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 1
+{""a"" => 2}
+:deprecated line 12: warning: detected duplicate key ""d"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 21
+:deprecated line 12: warning: detected duplicate key ""b"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 2
+[1, {b: 2, c: {d: 2}}]
+:deprecated line 13: warning: detected duplicate key ""a"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 1
+{""a"" => 2}
+:deprecated line 14: warning: detected duplicate key ""a"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 1
+{""a"" => 2}
+:deprecated line 15: warning: detected duplicate key ""%s"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 1
+{""%s"" => 2}
+{""a"" => 2}
+""duplicate key \""a\"" at line 1 column 1""
+{""a"" => 2}
+true
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

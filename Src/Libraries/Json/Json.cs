@@ -491,8 +491,8 @@ namespace IronRuby.StandardLibrary.Json {
 
         [RubyMethod("parse", RubyMethodAttributes.PublicSingleton)]
         [RubyMethod("load", RubyMethodAttributes.PublicSingleton)]
-        public static object Parse(DecimalHookStorage/*!*/ decimalHook, BinaryOpStorage/*!*/ encodeStorage,
-            ConversionStorage<MutableString>/*!*/ toStr, object self,
+        public static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
+            BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, object self,
             [DefaultProtocol, NotNull]MutableString/*!*/ source, [DefaultParameterValue(null)]Hash options) {
 
             var context = decimalHook.Context;
@@ -502,10 +502,15 @@ namespace IronRuby.StandardLibrary.Json {
             parser.AllowNan = TruthyOption(context, options, "allow_nan");
             parser.AllowTrailingComma = TruthyOption(context, options, "allow_trailing_comma");
 
-            // allow_duplicate_key: false raises for an object that names a key twice; true, or no option, keeps the last value
+            // allow_duplicate_key: false raises for an object that names a key twice, true keeps the last value,
+            // and without the option the last value is kept with a warning, JSON.deprecation_warning's
             object allowDuplicateKey;
-            parser.RaiseOnDuplicateKey = options != null &&
-                options.TryGetValue(context.CreateAsciiSymbol("allow_duplicate_key"), out allowDuplicateKey) && !RubyOps.IsTrue(allowDuplicateKey);
+            if (options != null && options.TryGetValue(context.CreateAsciiSymbol("allow_duplicate_key"), out allowDuplicateKey)) {
+                parser.OnDuplicateKey = RubyOps.IsTrue(allowDuplicateKey) ? DuplicateKeyAction.Ignore : DuplicateKeyAction.Raise;
+            } else {
+                var site = deprecationWarning.GetCallSite("deprecation_warning", 1);
+                parser.DeprecationWarning = message => site.Target(site, self, MutableString.Create(message, RubyEncoding.UTF8));
+            }
 
             // max_nesting: 100 unless given; false or nil (or 0) for no limit
             object maxNesting;
@@ -558,6 +563,11 @@ namespace IronRuby.StandardLibrary.Json {
             public DecimalHookStorage(RubyContext/*!*/ context) : base(context) { }
         }
 
+        /// <summary>The call site of JSON.deprecation_warning(message), in json.rb.</summary>
+        public sealed class DeprecationWarningStorage : CallSiteStorage<Func<CallSite, object, object, object>> {
+            public DeprecationWarningStorage(RubyContext/*!*/ context) : base(context) { }
+        }
+
         /// <summary>
         /// One keyword of the options Hash JSON.parse takes.  Only the options this parser
         /// can honour are read: symbolize_names, allow_control_characters, and allow_comments, which needs no flag
@@ -576,6 +586,13 @@ namespace IronRuby.StandardLibrary.Json {
         }
 
         #endregion
+    }
+
+    /// <summary>enum duplicate_key_action: what JSON.parse does with an object that names a key twice.</summary>
+    internal enum DuplicateKeyAction {
+        Deprecated,
+        Ignore,
+        Raise,
     }
 
     #region exception types
@@ -652,11 +669,14 @@ namespace IronRuby.StandardLibrary.Json {
         /// <summary>
         /// allow_duplicate_key: false - an object that names a key twice is a JSON::ParserError, raised
         /// when the object closes (so an error in a later member's value is reported first) at the
-        /// object's opening brace, as json_decode_object raises it. It was ignored: the last value won.
-        /// (Without the option the gem keeps the last value and warns in the deprecated category; this
-        /// parser keeps the last value without the warning.)
+        /// object's opening brace, as json_decode_object raises it. true keeps the last value. Without
+        /// the option (Deprecated) the last value is kept and <see cref="DeprecationWarning"/> is told,
+        /// with the same position; the warning was missing.
         /// </summary>
-        internal bool RaiseOnDuplicateKey { get; set; }
+        internal DuplicateKeyAction OnDuplicateKey { get; set; }
+
+        /// <summary>JSON.deprecation_warning, for a duplicate key when allow_duplicate_key is not given.</summary>
+        internal Action<string> DeprecationWarning { get; set; }
 
         /// <summary>
         /// max_nesting, counted as the json gem's parser counts it - an Array or object is a level once it
@@ -793,9 +813,29 @@ namespace IronRuby.StandardLibrary.Json {
             _cursor = objectStart;
             int line, column;
             CursorPosition(out line, out column);
+            return NewError("duplicate key " + InspectKey(key), line, column);
+        }
+
+        // emit_duplicate_key_warning: emit_parse_warning's message, the position of the object's opening
+        // brace; the parse then goes on after the object.
+        private void DuplicateKeyWarning(object/*!*/ key, int objectStart) {
+            int end = _cursor;
+            _cursor = objectStart;
+            int line, column;
+            CursorPosition(out line, out column);
+            _cursor = end;
+            DeprecationWarning(
+                "detected duplicate key " + InspectKey(key) +
+                " in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true`" +
+                " at line " + line.ToString(CultureInfo.InvariantCulture) + " column " + column.ToString(CultureInfo.InvariantCulture)
+            );
+        }
+
+        // rb_inspect of json_find_duplicated_key's answer: a Symbol key is its String
+        private string/*!*/ InspectKey(object/*!*/ key) {
             var symbol = key as RubySymbol;
             var name = symbol != null ? symbol.String : (MutableString)key;
-            return NewError("duplicate key " + MutableStringOps.Inspect(_context, name).ToString(), line, column);
+            return MutableStringOps.Inspect(_context, name).ToString();
         }
 
         // hash[key] = value, remembering the first key that was already there
@@ -1345,8 +1385,13 @@ namespace IronRuby.StandardLibrary.Json {
                             if (next == '}') {
                                 _cursor++;
                                 _currentNesting--;
-                                if (duplicate != null && RaiseOnDuplicateKey) {
-                                    throw DuplicateKeyError(duplicate, objectStart);
+                                if (duplicate != null) {
+                                    if (OnDuplicateKey == DuplicateKeyAction.Raise) {
+                                        throw DuplicateKeyError(duplicate, objectStart);
+                                    }
+                                    if (OnDuplicateKey == DuplicateKeyAction.Deprecated && DeprecationWarning != null) {
+                                        DuplicateKeyWarning(duplicate, objectStart);
+                                    }
                                 }
                                 return hash;
                             }

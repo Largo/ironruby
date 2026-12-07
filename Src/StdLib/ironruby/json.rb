@@ -11,6 +11,20 @@ module JSON
   VERSION_MINOR = VERSION_ARRAY[1] # :nodoc:
   VERSION_BUILD = VERSION_ARRAY[2] # :nodoc:
 
+  # json/common.rb's deprecation_warning, which the parser calls for an object that names a key twice
+  # when allow_duplicate_key is not given: a warning in the deprecated category, attributed to the
+  # first caller outside json.
+  def self.deprecation_warning(message, uplevel = 3) # :nodoc:
+    caller_locations(uplevel, 10).each do |frame|
+      if frame.path.nil? || frame.path == __FILE__ || frame.path.start_with?(__dir__ + "/json/")
+        uplevel += 1
+      else
+        break
+      end
+    end
+    warn(message, uplevel: uplevel, category: :deprecated)
+  end
+
   # json/common.rb's create identifier, which the json/add/* files name their class under.
   def self.create_id=(new_value)
     Thread.current[:"JSON.create_id"] = new_value.dup.freeze
