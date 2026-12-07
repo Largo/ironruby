@@ -3206,7 +3206,10 @@ namespace IronRuby.Builtins {
         /// <summary>
         /// Array#minmax is [min, max] - MRI's ary_minmax calls the two, so a custom &lt;=&gt; sees
         /// the same comparisons - and gets their Fixnum fast paths. With a block it is
-        /// Enumerable#minmax, as MRI hands it to super.
+        /// Enumerable#minmax, as MRI hands it to super. The max comes first: ary_minmax is
+        /// rb_assoc_new(rb_ary_min(...), rb_ary_max(...)), and the C compiler CRuby is built with
+        /// evaluates those arguments right to left, so a &lt;=&gt; that logs or counts sees max's
+        /// comparisons before min's.
         /// </summary>
         [RubyMethod("minmax")]
         public static object/*!*/ GetMinMax(CallSiteStorage<Func<CallSite, object, Proc, object>>/*!*/ each,
@@ -3214,8 +3217,8 @@ namespace IronRuby.Builtins {
             if (comparer != null) {
                 return Enumerable.GetExtremes(each, comparisonStorage, comparer, self);
             }
-            object min = GetExtreme(comparisonStorage, null, self, -1);
             object max = GetExtreme(comparisonStorage, null, self, +1);
+            object min = GetExtreme(comparisonStorage, null, self, -1);
             return new RubyArray(2) { min, max };
         }
 
