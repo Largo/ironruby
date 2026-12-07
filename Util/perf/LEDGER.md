@@ -11297,6 +11297,19 @@ after master (#228 to #233) had been merged into both trees.
 
 ## Rejected
 
+- **perf/nbody round 17+1, second (2026-12-07) - JitRuntime.ClassOf tests Integer and Float first** (rejected).
+  ClassOf casts to IRubyObject first, the slowest test for a boxed Int32 or Double (generic math's interfaces);
+  RubyContext.GetImmediateClassOf tests int and double first. Two forms, switch IR_JIT_CLASSOF_IMMEDIATE, callgrind
+  instructions per call (`Util/bench/int-test-shapes.rb`, one shape per process, off -> on). (a) `self is int ||
+  self is double` -> GetImmediateClassOf, before the cast: Integer's and Float's type tests 140-150 fewer (nilq
+  1673.3 -> 1523.3, isa 2193.7 -> 2043.8, fisa 2234.0 -> 2092.0, fnilq 1699.0 -> 1556.9), but a Ruby object's
+  `o.is_a?(C)` 54 more (oisa 1926.7 -> 1980.7); entry guards with Integer or Float arguments did not move (int_args,
+  flt_args, obj_args equal: those guards do not call ClassOf). (b) an exact RubyObject type test first, then int and
+  double: oisa still 17 more (1929.6 -> 1946.7) and the numbers' gain shrank to 17-52. AWFY with (a), eight
+  benchmarks, 12 s, two runs: geomean 0.998 and 0.991 (noise). Kept neither: the numbers' gain is real, a Ruby
+  object's is_a? pays for it, and no benchmark moves; the type tests of a number the body holds unboxed already get
+  their fold from a plain box (BoxForTest, round 17+1's first entry).
+
 - **Round 17 of /perf-core (2026-12-05, on 98266398) - tried and not kept:**
   - **Array#dig** (still 5.7-10x CRuby in the survey): `[[1, 2]].dig(0, 1)` 222 ns, its floor `@n[0][1]` 49. Without the
     rest parameter 191, without the `__ir_responds_to__` check 152; three keys (`[{k: [3]}].dig(0, :k, 0)`, 414 against 104)
