@@ -118,6 +118,14 @@ namespace IronRuby.Runtime.Jit {
                 _stmtValueDropped = i < statements.Count - 1;
                 // after a call that may have run Ruby code: nothing of this statement is done yet, so a resume here is exact
                 var check = _worldCheck ? CallReturnCheck() : null;
+                // A body that takes its block enters its light frame (WrapYieldFrame) with a safe point, after the entry's guards:
+                // a signal handler waiting there runs Ruby code, which may redefine an operator the body has inlined. So its first
+                // statement checks too, and resumes there, in the frame it is in - not a deopt out of the frame to the entry, which
+                // a body that resumes lets none of out to its callers (JitCode.Deopts), and which would leave the frame first.
+                if (check == null && i == 0 && _takesBlock && statements == MethodStatements) {
+                    check = CallReturnCheck();
+                    _entryWorldCheck = true;
+                }
                 JT t;
                 var e = Emit(statement, out t);
                 if (!_pure) { listImpure = true; _effectSeen = true; }
@@ -427,6 +435,8 @@ namespace IronRuby.Runtime.Jit {
         private int _rubyCalls;
         // one has been emitted: every resume point from here on starts with CallReturnCheck
         private bool _worldCheck;
+        // the first statement of a body that takes its block checks the world (EmitResumeList)
+        private bool _entryWorldCheck;
         // the calls that end a statement of a resume list (RubyCall)
         private HashSet<Node> _statementEnds;
 

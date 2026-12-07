@@ -480,11 +480,12 @@ end
         /// A typed body that yields enters its light frame with a safe point (RubyOps.EnterLightMethod), after the entry's guards:
         /// a signal handler that runs there and redefines Integer#+ must leave the body's first statements using the new one, as
         /// in CRuby, where a handler that has run (here: $jy_done read true before the addition) is seen by the addition. The
-        /// signal lands at some safe point of the loop, so a body without the check after the frame's entry failed this about
+        /// signal lands at some safe point of the loop, so a body without the check at its first statement failed this about
         /// one run in four; a correct one never does.
         /// </summary>
         public void JitYield_SignalAtEntry1() {
             if (System.Environment.OSVersion.Platform == System.PlatformID.Win32NT) { return; }
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
             TestOutput(@"
 class JySig
   def y(x)
@@ -508,6 +509,9 @@ p bad, 1 + 1
 nil
 99
 ");
+            // JySig#y (the warm-up, before the signal) is the only method this test can specialize
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected at least 1)", specializedHere));
         }
     }
 }

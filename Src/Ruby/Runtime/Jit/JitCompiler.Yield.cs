@@ -318,20 +318,17 @@ namespace IronRuby.Runtime.Jit {
                 _yieldBfcVar = Ast.Variable(typeof(BlockParam), "#yield-bfc");
             }
             if (body.Type != typeof(object)) { throw Bail("a body that yields typed other than an object"); }
+            // the check after the frame's safe point (EmitResumeList) needs the first statement to be a point of its own
+            if (!_entryWorldCheck) { throw Bail("a body that yields whose first statement is no resume point"); }
             // A break from the block that unwinds to this frame (a generic block the call goes on in after a resume breaks with a
             // MethodUnwinder aimed at the frame the literal block is: RubyOps.YieldBlockBreak) is the call's value, as the light
             // frame's filter makes it.
             var unwinder = Ast.Variable(typeof(MethodUnwinder), "#unwinder");
             var result = Ast.Variable(typeof(object), "#framed");
-            // EnterLightMethod makes a safe point, after the entry's guards: a signal handler waiting there runs Ruby code, which
-            // may redefine an operator the body has inlined before its first statement. As after a yield (CallReturnCheck): if
-            // what the body was compiled under moved, a deopt, which the entry takes, before any statement, to the generic body.
             return Ast.Block(typeof(object), new[] { _yieldRfc, _yieldBfcVar, result },
                 Ast.Assign(_yieldRfc, Ast.Call(typeof(RubyOps).GetMethod("EnterLightMethod"), BlockParameter)),
                 Ast.TryCatchFinally(
-                    Ast.Block(
-                        Ast.IfThen(WorldMoved(), Ast.Call(JitRuntime.M("CallReturnDeopt"))),
-                        Ast.Assign(result, body)),
+                    Ast.Assign(result, body),
                     Ast.Call(typeof(RubyOps).GetMethod("LeaveLightMethodFrame"), _yieldRfc, Ast.Constant(null, typeof(RubyScope))),
                     Ast.Catch(unwinder, Ast.Assign(result, Ast.Field(unwinder, "ReturnValue")),
                         Ast.ReferenceEqual(Ast.Field(unwinder, "TargetFrame"), _yieldRfc))
