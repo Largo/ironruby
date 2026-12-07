@@ -1106,14 +1106,16 @@ end
             try {
                 Environment.SetEnvironmentVariable("RUBYPATH", dir);
                 options = ParseRubyOptions("-S", "-w", name, "arg").Options;
-                Assert(((string)options["MainFile"]).EndsWith(System.IO.Path.Combine(System.IO.Path.GetFileName(dir), name)) && (int)options["Verbosity"] == 2);
+                // the search joins the directory and the name with a '/' (RubyUtils.CombinePaths), on Windows too
+                string found = System.IO.Path.GetFileName(dir) + "/" + name;
+                Assert(((string)options["MainFile"]).EndsWith(found) && (int)options["Verbosity"] == 2);
                 Assert(((string[])options["Arguments"]).Length == 1);
 
                 // ~ is $HOME
                 Environment.SetEnvironmentVariable("HOME", dir);
                 Environment.SetEnvironmentVariable("RUBYPATH", "~");
                 options = ParseRubyOptions("-S", name).Options;
-                Assert(((string)options["MainFile"]).EndsWith(System.IO.Path.Combine(System.IO.Path.GetFileName(dir), name)));
+                Assert(((string)options["MainFile"]).EndsWith(found));
 
                 // a directory that does not fit a path is passed over: the name is left as it is
                 Environment.SetEnvironmentVariable("HOME", String.Concat(System.Linq.Enumerable.Repeat("/foo", 1024)));

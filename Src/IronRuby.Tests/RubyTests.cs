@@ -341,6 +341,7 @@ namespace IronRuby.Tests {
                 Scenario_ParallelAssignment8,
                 Scenario_ParallelAssignment9,
                 Scenario_ParallelAssignment10,
+                Scenario_ParallelAssignment11,
 
                 BlockEmpty,
                 RubyBlocks0,
@@ -463,6 +464,10 @@ namespace IronRuby.Tests {
                 JitCore_ReturnValues1,
                 JitCore_DiscardedRest1,
                 JitCore_OpenRangeSlice1,
+                JitCore_SplatDestructure1,
+                JitCore_NamedRest1,
+                LightFrame_InterpolatedSymbol1,
+                LightFrame_ForLoop1,
                 JitCore_FloatIVars1,
                 JitCore_IntArms1,
                 JitCore_DiscardedArms1,
@@ -989,6 +994,8 @@ namespace IronRuby.Tests {
                 Singletons_ClassLookups1,
                 Singletons_LazyMetaclass1,
                 Singletons_MethodVariants1,
+                Singletons_ObjectSpace1,
+                Singletons_Dependents1,
                 RuntimeClasses_LightSiteNew1,
 
                 Refinements1,
@@ -1577,6 +1584,9 @@ namespace IronRuby.Tests {
                 Backtrace_SentOperatorFrames1,
                 Backtrace_TailCalledLibraryFrames2,
                 Backtrace_ConstructorFrames1,
+                Backtrace_MethodCallFrames1,
+                Backtrace_MethodProcFrames1,
+                Backtrace_TailCalledLibraryFrames3,
                 Backtrace_OptimizedLibraryFrames1,
                 Backtrace_FileInitializeFrames1,
 
