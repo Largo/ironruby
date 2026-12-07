@@ -2246,6 +2246,30 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/rtchurn (2026-12-07, timed, not gated) - a respond_to? of a name just defined or removed: 5.2-5.3 -> 2.1-2.3 us**
+  (three switches: `IR_TYPED_DISPATCHER_CACHE`, `IR_MEGA_COPY`, `IR_LOOKUP_CARRY`). Follows perf/rtleak.
+  - **Where the 5.6 us went.** In a thread, a respond_to? of a name other than the changed one cost 0.1 us: its site holds
+    a shared rule whose version set takes each new version in. The name changed went to a site of dispatchers, one per
+    class version; past eight it is a MegamorphicSite, which learned every new version by a bind of its own
+    (BindPrecompiled under the class hierarchy lock, TryCreateTypedDispatcher's two MakeGenericType calls), and every
+    change emptied the class's lookup cache, so the lookups of respond_to? and of the name were resolved and filed again
+    (each ~1.3 us: the walk, the failed CLR-member lookup on Object, a table copy).
+  - **What.** (1) The typed dispatcher's class per delegate type, count and scope in a static cache (CLR types only).
+    (2) MegamorphicSite.TryCopyLearned: a new version of the class the site last learned, where the class's lookup cache
+    answers the same method and visibility, gets a copy of the dispatcher with the version and a fresh budget
+    (LibraryDispatcher.CopyForVersion; not send's, Class#new's or Method#call's, not with refinements or c-call tracing,
+    not once the call is hot). (3) RubyModule.NamedChange: a version bump by a definition or removal of one name records
+    the name (a chain of up to four); the lookup cache's lock-free read takes an entry of an older table when no change
+    since touched its name, and a refill carries the other entries over.
+  - **Clock** (Release, -X:NoJIT, pinned to one CPU, best of three; the build server was busy at times): 5.2-5.3 us all
+    off, 4.0 with (1), 2.7-2.8 with (1)+(2), 2.1-2.3 with all three. CRuby 4.0: 0.1 us net. Left: the copy (~0.7 us:
+    clone, delegate, table insert) and the name's own refill (~0.8 us) at each version, and the answer cache's per-version key.
+  - **Checks.** `Util/respond-to-matrix.rb` +1 section (row 280: a name changed through the class, superclass, an included
+    and a prepended module, alias, undef, visibility, with changes of other names around each, more than the chain holds):
+    CRuby's 310 lines on, -X:NoJIT -X:NoOSR, each new switch off, IR_TYPED_SCOPE_DISPATCH=0 with IR_COMPILE_BACKLOG=0,
+    IR_LIGHT_FRAMES=0. The 18 matrices of perf/rtleak the same with the three switches on and off. IronRuby.Tests
+    MethodLookupCarry1 (also with each switch off).
+
 - **perf/rtleak (2026-12-06, timed, not gated) - a respond_to? after each change of a class's methods: 158.5 -> 5.6 us a
   call, and the heap that grew some 4 KB a change stays flat** (LibraryDispatcher.TypedScopeLibraryDispatcher, switch
   `IR_TYPED_SCOPE_DISPATCH`; DLR patch 0114 and RubyContext.MaxPendingCompilations, switch `IR_COMPILE_BACKLOG`).

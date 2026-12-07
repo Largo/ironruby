@@ -857,6 +857,67 @@ bounded
             }
         }
 
+        /// <summary>
+        /// A class's lookup cache keeps its answers for other names across a definition or removal of one (RubyModule.NamedChange),
+        /// and a megamorphic site copies its dispatcher to the class's next version when the call resolves the same there
+        /// (MegamorphicSite.TryCopyLearned): the name asked sees every change made to it - in the class, its superclass, an included
+        /// or a prepended module, by alias, undef or visibility - with changes of other names around each, more than the cache
+        /// follows; and a call keeps calling its method through 60 versions until the method itself changes.
+        /// </summary>
+        public void MethodLookupCarry1() {
+            TestOutput(@"
+class CarryBase; end
+module CarryMod; end
+class CarryC < CarryBase; include CarryMod; end
+co = CarryC.new
+other = lambda { |n| n.times { |i| CarryC.class_eval { define_method(:""o_#{i}"") {} } }; n.times { |i| CarryC.class_eval { remove_method(:""o_#{i}"") } } }
+steps = [
+  lambda { CarryBase.class_eval { def cm; :base; end } },
+  lambda { CarryMod.module_eval { def cm; :mod; end } },
+  lambda { CarryC.class_eval { def cm; :own; end } },
+  lambda { CarryC.class_eval { private :cm } },
+  lambda { CarryC.class_eval { public :cm } },
+  lambda { CarryC.class_eval { remove_method :cm } },
+  lambda { CarryMod.module_eval { remove_method :cm } },
+  lambda { CarryC.class_eval { alias_method :cm2, :cm; undef_method :cm } },
+  lambda { CarryC.class_eval { define_method(:cm) { :again } } },
+  lambda { CarryC.send(:prepend, Module.new { def cm; :prepended; end }) },
+  lambda { CarryBase.class_eval { remove_method :cm } },
+]
+steps.each_with_index do |step, i|
+  other.call(i % 6)
+  a = [co.respond_to?(:cm), co.respond_to?(:cm, true), (co.cm rescue $!.class)]
+  step.call
+  other.call(5 - i % 6)
+  b = [co.respond_to?(:cm), co.respond_to?(:cm, true), (co.cm rescue $!.class)]
+  puts ""#{i}: #{a.inspect} -> #{b.inspect}""
+end
+# a site that keeps calling one method while other names of its class change, then the method itself
+class MegaC; def m; :one; end; end
+mo = MegaC.new
+r = []
+60.times do |i|
+  MegaC.class_eval { define_method(:""x#{i}"") {} }
+  r << mo.m
+  MegaC.class_eval { remove_method :m; def m; :two; end } if i == 40
+end
+p [r.count(:one), r.count(:two)]
+", @"
+0: [false, false, NoMethodError] -> [true, true, :base]
+1: [true, true, :base] -> [true, true, :mod]
+2: [true, true, :mod] -> [true, true, :own]
+3: [true, true, :own] -> [false, true, NoMethodError]
+4: [false, true, NoMethodError] -> [true, true, :own]
+5: [true, true, :own] -> [true, true, :mod]
+6: [true, true, :mod] -> [true, true, :base]
+7: [true, true, :base] -> [false, false, NoMethodError]
+8: [false, false, NoMethodError] -> [true, true, :again]
+9: [true, true, :again] -> [true, true, :prepended]
+10: [true, true, :prepended] -> [true, true, :prepended]
+[41, 19]
+");
+        }
+
         public void Protocol_OneParameterRespondToDefinedHere1() {
             TestOutput(@"
 Warning[:deprecated] = false

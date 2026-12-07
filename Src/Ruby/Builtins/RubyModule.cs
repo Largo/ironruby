@@ -1088,20 +1088,57 @@ namespace IronRuby.Builtins {
             DependentClasses.Add(dependentClass.WeakSelf);
         }
 
-        private void IncrementMethodVersion() {
+        // changedName: the one name whose methods the update changed, or null for any other update (see LastNamedChange).
+        private void IncrementMethodVersion(string changedName = null) {
             if (IsClass) {
+                int from = Version.Method;
                 Version.Method = Interlocked.Increment(ref _globalMethodVersion);
                 Interlocked.Increment(ref _methodTableVersion);
+                // published after the version (see IsUnchangedSince):
+                Volatile.Write(ref _lastNamedChange, (changedName != null) ? new NamedChange(from, Version.Method, changedName, _lastNamedChange) : null);
             }
         }
 
+        /// <summary>
+        /// The last update of the class's method version, if it was a definition or removal of the methods of one name - in the class or
+        /// in a module or superclass it depends on: no lookup of any other name resolves differently at the new version than it did at the
+        /// old one (see FillMethodLookup) - and the updates of that kind right before it (Previous), a few. Under the class hierarchy lock.
+        /// </summary>
+        internal sealed class NamedChange {
+            internal const int MaxDepth = 4;
+
+            internal readonly int From, To, Depth;
+            internal readonly string/*!*/ Name;
+            internal readonly NamedChange Previous;
+
+            internal NamedChange(int from, int to, string/*!*/ name, NamedChange previous) {
+                From = from;
+                To = to;
+                Name = name;
+                // the chain goes back only through updates that followed each other, and not too far:
+                if (previous != null && previous.To == from && previous.Depth < MaxDepth) {
+                    Previous = previous;
+                    Depth = previous.Depth + 1;
+                } else {
+                    Depth = 1;
+                }
+            }
+        }
+
+        private NamedChange _lastNamedChange;
+
         internal void MethodsUpdated(string/*!*/ reason) {
+            MethodsUpdated(reason, null);
+        }
+
+        /// <param name="changedName">The name whose methods were defined or removed, if the update is of nothing else.</param>
+        internal void MethodsUpdated(string/*!*/ reason, string changedName) {
             Context.RequiresClassHierarchyLock();
 
             int affectedModules = 0;
             int affectedRules = 0;
             Func<RubyModule, bool> visitor = (module) => {
-                module.IncrementMethodVersion();
+                module.IncrementMethodVersion(changedName);
 #if DEBUG
                 affectedModules++;
                 affectedRules += module._referringMethodRulesSinceLastUpdate;
@@ -1119,7 +1156,8 @@ namespace IronRuby.Builtins {
             // of modules alone (an extend, a singleton class) leaves every compiled body and loop current.
             if (GlobalMethodVersion != version) { RubyUtils.InvalidateCompiledCode(); }
 
-            Utils.Log(String.Format("{0,-50} {1,-30} affected={2,-5} rules={3,-5}", Name, reason, affectedModules, affectedRules), "UPDATED");
+            Utils.Log(String.Format("{0,-50} {1,-30} affected={2,-5} rules={3,-5}", Name, (changedName != null) ? reason + ": " + changedName : reason,
+                affectedModules, affectedRules), "UPDATED");
         }
 
         /// <summary>
@@ -2776,7 +2814,7 @@ namespace IronRuby.Builtins {
                     } else if (method.IsRemovable) {
                         // Method is used in a dynamic site or group => update version of all dependencies of this module.
                         if (method.InvalidateSitesOnOverride || method.InvalidateGroupsOnRemoval) {
-                            MethodsUpdated("RemoveMethod: " + name);
+                            MethodsUpdated("RemoveMethod", name);
                         }
 
                         // Method hides CLR overloads => update method groups in all dependencies of this module.

@@ -490,3 +490,39 @@ hlog = Hash.new(0)
   hlog[[i % 6, hobj.respond_to?(:hot), hobj.respond_to?(:hot, true), hobj.respond_to?(:other)]] += 1
 end
 t('hot site through 3000 changes') { hlog.sort }
+
+# A class's lookup cache keeps its answers for the other names across definitions and removals of one name
+# (RubyModule.NamedChange; IR_LOOKUP_CARRY=0 empties it at every change), and a megamorphic site copies its dispatcher
+# to the class's next version (IR_MEGA_COPY=0 binds again). The name asked must still see every change made to it by
+# any route - the class, its superclass, an included or a prepended module, alias, undef, visibility, an include in
+# between - with changes of other names before and after each, more of them than the cache follows (four).
+class CarryBase; end
+module CarryMod; end
+class CarryC < CarryBase; include CarryMod; end
+co = CarryC.new
+clog = []
+ask = -> { [co.respond_to?(:cm), co.respond_to?(:cm, true), CarryC.method_defined?(:cm), (co.cm rescue $!.class)] }
+other = ->(n) { n.times { |i| CarryC.class_eval { define_method(:"other_#{i}") {} } }; n.times { |i| CarryC.class_eval { remove_method(:"other_#{i}") } } }
+steps = [
+  -> { CarryBase.class_eval { def cm = :base } },
+  -> { CarryMod.module_eval { def cm = :mod } },
+  -> { CarryC.class_eval { def cm = :own } },
+  -> { CarryC.class_eval { private :cm } },
+  -> { CarryC.class_eval { public :cm } },
+  -> { CarryC.class_eval { remove_method :cm } },
+  -> { CarryMod.module_eval { remove_method :cm } },
+  -> { CarryC.class_eval { alias_method :cm2, :cm; undef_method :cm } },
+  -> { CarryC.class_eval { define_method(:cm) { :again } } },
+  -> { CarryC.prepend(Module.new { def cm = :prepended }) },
+  -> { CarryBase.class_eval { remove_method :cm } },
+  -> { CarryC.include(Module.new { def cm = :late }) },
+  -> { CarryC.class_eval { def method_missing(n, *) = n == :cm ? :mm : super } },
+]
+steps.each_with_index do |step, i|
+  other.(i % 6)
+  clog << ask.()
+  step.()
+  other.(5 - i % 6)
+  clog << ask.()
+end
+t('carried lookups through changes of one name') { clog }
