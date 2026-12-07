@@ -383,6 +383,7 @@ namespace IronRuby.Runtime.Jit {
 
             // a method that passes its block parameter on and was called with a block declines now (TrySpecialize)
             if (++_calls < Threshold && !(_calledWithBlock && _ast.Parameters.Block != null)) { return; }
+            if (DeferredWhileRequiring()) { return; }
             _calls = 0;
 
             if (Interlocked.CompareExchange(ref _compiling, 1, 0) != 0) { return; }
@@ -405,6 +406,19 @@ namespace IronRuby.Runtime.Jit {
                 _argSample = null;
                 Volatile.Write(ref _compiling, 0);
             }
+        }
+
+        // Start-up policy: a method that reaches the threshold while its thread loads a file (a require, the prelude - not the main
+        // script, see Loader.IsRequiringFile) is compiled at LoadThresholdFactor times the threshold instead. What only start-up calls
+        // often - irb's set-up while `require "irb"' runs, the prelude's helpers - was compiled and then hardly called: irb's start JIT-
+        // compiled ~12 typed bodies. A hot loop in a required file is still compiled, later; outside a require nothing changes.
+        // IR_JIT_LOAD_DEFER=0 compiles at the threshold everywhere, as before.
+        internal const int LoadThresholdFactor = 4;
+        internal static readonly bool LoadDeferral = Environment.GetEnvironmentVariable("IR_JIT_LOAD_DEFER") != "0";
+
+        private bool DeferredWhileRequiring() {
+            return LoadDeferral && _calls < Threshold * LoadThresholdFactor && !(_calledWithBlock && _ast.Parameters.Block != null) &&
+                Loader.IsRequiringFile;
         }
 
         private static void ObserveType(ref Type seen, object value) {
