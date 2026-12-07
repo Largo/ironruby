@@ -731,13 +731,17 @@ namespace IronRuby.Hosting {
             }
 
             // "--" ends the interpreter's options: what follows is the script and its arguments,
-            // or with -e only arguments.
+            // or with -e only arguments. -S looks for a script given after it as for one before it: MRI's
+            // process_options searches whatever opt->script is, so `ruby -S -- irb` runs the irb in PATH.
             if (arg == "--") {
                 string[] rest = PopRemainingArgs();
                 if (ConsoleOptions.Command != null) {
                     LanguageSetup.Options["MainFile"] = "-e";
                     LanguageSetup.Options["Arguments"] = rest;
                 } else if (rest.Length > 0) {
+                    if (_searchScript && rest[0] != "-") {
+                        rest[0] = FindMainFileFromPath(rest[0]);
+                    }
                     ConsoleOptions.FileName = rest[0];
                     LanguageSetup.Options["MainFile"] = RubyUtils.CanonicalizePath(rest[0]);
                     LanguageSetup.Options["Arguments"] = ArrayUtils.ShiftLeft(rest, 1);

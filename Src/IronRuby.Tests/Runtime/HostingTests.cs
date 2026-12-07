@@ -1070,8 +1070,8 @@ end
 
         /// <summary>
         /// -S is a switch of the cluster, as in MRI's proc_options (-Sw is -S -w): the script, the first argument that is no
-        /// switch, is looked for in RUBYPATH and PATH, a leading ~ in them being $HOME. CRuby's TestRequire#test_require_path_home_1
-        /// and _2 run it with a $HOME too long for a path, which is passed over with a warning.
+        /// switch (or the first after "--"), is looked for in RUBYPATH and PATH, a leading ~ in them being $HOME. CRuby's
+        /// TestRequire#test_require_path_home_1 and _2 run it with a $HOME too long for a path, which is passed over with a warning.
         /// </summary>
         public void HostingSearchSwitch1() {
             var options = ParseRubyOptions("-Sw", "-e", "1").Options;
@@ -1089,6 +1089,11 @@ end
                 string found = System.IO.Path.GetFileName(dir) + "/" + name;
                 Assert(((string)options["MainFile"]).EndsWith(found) && (int)options["Verbosity"] == 2);
                 Assert(((string[])options["Arguments"]).Length == 1);
+
+                // a script after "--" is looked for as one before it: `ruby -S -- name` does not run ./name
+                options = ParseRubyOptions("-S", "--", name, "arg").Options;
+                Assert(((string)options["MainFile"]).EndsWith(found) && ((string[])options["Arguments"]).Length == 1);
+                Assert((string)ParseRubyOptions("-S", "--", "-").Options["MainFile"] == "-");
 
                 // ~ is $HOME
                 Environment.SetEnvironmentVariable("HOME", dir);
