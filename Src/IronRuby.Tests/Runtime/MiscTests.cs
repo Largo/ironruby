@@ -2811,6 +2811,76 @@ Parser ignores them:
         }
 
         /// <summary>
+        /// JSON.load and unsafe_load are the json gem's: the proc is the parser's on_load, and JSON.load's
+        /// create_additions is nil, which makes the objects a document names with a deprecation warning
+        /// attributed to the caller; JSON.restore and the default-option accessors warn as deprecated.
+        /// </summary>
+        public void Json_Load1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'; require 'stringio'
+
+require 'json/add/core'
+def Warning.warn(message, category: nil)
+  puts ""#{category.inspect} #{message.sub(/\A[^:]*:(\d+): /, 'line \1: ')}""
+end
+Warning[:deprecated] = true
+d = '{""a"":{""json_class"":""Range"",""a"":[1,2,false]}}'
+
+# JSON.load's defaults are the gem's: create_additions nil makes the objects with a deprecation
+# warning, once per object, attributed to the caller
+p JSON.load(d)
+def load_it(doc) = JSON.load(doc)
+p load_it(d)
+p JSON.parse(d, create_additions: nil)
+p JSON.restore(d, nil, create_additions: false)
+p JSON.unsafe_load(d), JSON.load(d, nil, create_additions: true)
+p JSON.load_default_options
+JSON.load_default_options = JSON.load_default_options.merge(create_additions: false)
+p JSON.load(d)
+p JSON.unsafe_load_default_options.keys
+Warning[:deprecated] = false
+p JSON.load('{""json_class"":""Range"",""a"":[5,6,false]}', nil, create_additions: nil)
+
+# the proc is on_load; the source may be an IO or have read; blank is null
+p JSON.load('[1,[2]]', ->(v) { v.is_a?(Integer) ? v * 10 : v })
+p JSON.load('[1]', :to_s)
+p JSON.load(nil), JSON.load(''), (JSON.load(nil, nil, allow_blank: false) rescue $!.message)
+p JSON.load(StringIO.new('[1]')), JSON.load(Struct.new(:read).new('[2]'))
+p((JSON.load('[1]', symbolize_names: true) rescue $!.message))
+p JSON.respond_to?(:restore), JSON.private_instance_methods.include?(:restore)
+", @"
+:deprecated line 13: warning: JSON.load implicit support for `create_additions: true` is deprecated and will be removed in 3.0, use JSON.unsafe_load or explicitly pass `create_additions: true`
+{""a"" => 1..2}
+:deprecated line 14: warning: JSON.load implicit support for `create_additions: true` is deprecated and will be removed in 3.0, use JSON.unsafe_load or explicitly pass `create_additions: true`
+{""a"" => 1..2}
+:deprecated line 16: warning: JSON.load implicit support for `create_additions: true` is deprecated and will be removed in 3.0, use JSON.unsafe_load or explicitly pass `create_additions: true`
+{""a"" => 1..2}
+:deprecated line 17: warning: JSON.restore is deprecated and will be removed in json 3.0.0, just use JSON.load
+{""a"" => {""json_class"" => ""Range"", ""a"" => [1, 2, false]}}
+{""a"" => 1..2}
+{""a"" => 1..2}
+:deprecated line 19: warning: JSON.load_default_options is deprecated and will be removed in json 3.0.0
+{allow_nan: true, allow_blank: true, create_additions: nil}
+:deprecated line 20: warning: JSON.load_default_options is deprecated and will be removed in json 3.0.0
+:deprecated line 20: warning: JSON.load_default_options= is deprecated and will be removed in json 3.0.0
+{""a"" => {""json_class"" => ""Range"", ""a"" => [1, 2, false]}}
+:deprecated line 22: warning: JSON.unsafe_load_default_options is deprecated and will be removed in json 3.0.0
+[:max_nesting, :allow_nan, :allow_blank, :create_additions]
+5..6
+[10, [20]]
+""[\""1\""]""
+nil
+nil
+""no implicit conversion of nil into String""
+[1]
+[2]
+[1]
+true
+true
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

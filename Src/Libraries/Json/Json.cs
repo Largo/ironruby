@@ -772,10 +772,22 @@ namespace IronRuby.StandardLibrary.Json {
         public static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
             BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<IntegerValue>/*!*/ integerCast,
             UnaryOpStorage/*!*/ newStorage, IndexSetStorage/*!*/ indexSet, BinaryOpStorage/*!*/ appendStorage,
+            AdditionStorage/*!*/ additionStorage,
             object self, [DefaultProtocol, NotNull]MutableString/*!*/ source, [DefaultParameterValue(null)]Hash options) {
 
             var context = decimalHook.Context;
-            Func<object, object> objectClassHook = null, arrayClassHook = null;
+            Func<object, object> objectClassHook = null, arrayClassHook = null, additionsHook = null;
+
+            // create_additions (anything but false, nil included), when json.rb has seen there is no object_class or
+            // match_string: create_additions_proc's work on an object, JSON.__ir_create_addition__ in json.rb, done
+            // for each completed object before object_class and array_class
+            object createAdditions;
+            if (options != null && options.TryGetValue(context.CreateAsciiSymbol("create_additions"), out createAdditions) &&
+                !(createAdditions is bool && !(bool)createAdditions)) {
+                var site = additionStorage.GetCallSite("__ir_create_addition__", 2);
+                additionsHook = value => site.Target(site, self, value, createAdditions);
+            }
+
             object objectClass, arrayClass;
             if (options != null && options.TryGetValue(context.CreateAsciiSymbol("object_class"), out objectClass) && RubyOps.IsTrue(objectClass)) {
                 var newSite = newStorage.GetCallSite("new");
@@ -800,7 +812,12 @@ namespace IronRuby.StandardLibrary.Json {
                 };
             }
             return Parse(decimalHook, deprecationWarning, encodeStorage, toStr, integerCast, self, source, options, 2,
-                objectClassHook, arrayClassHook);
+                objectClassHook, arrayClassHook, additionsHook);
+        }
+
+        /// <summary>The call site of JSON.__ir_create_addition__(object, create_additions), in json.rb.</summary>
+        public sealed class AdditionStorage : CallSiteStorage<Func<CallSite, object, object, object, object>> {
+            public AdditionStorage(RubyContext/*!*/ context) : base(context) { }
         }
 
         /// <summary>The call site of object[key] = value, for object_class.</summary>
@@ -815,7 +832,8 @@ namespace IronRuby.StandardLibrary.Json {
         internal static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
             BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<IntegerValue>/*!*/ integerCast,
             object self, MutableString/*!*/ source, Hash options, int conversions,
-            Func<object, object> objectClassHook = null, Func<object, object> arrayClassHook = null) {
+            Func<object, object> objectClassHook = null, Func<object, object> arrayClassHook = null,
+            Func<object, object> additionsHook = null) {
 
             var context = decimalHook.Context;
             var bytes = SourceBytes(encodeStorage, toStr, source, conversions);
@@ -828,6 +846,7 @@ namespace IronRuby.StandardLibrary.Json {
             parser.Freeze = TruthyOption(context, options, "freeze");
             parser.ObjectClassHook = objectClassHook;
             parser.ArrayClassHook = arrayClassHook;
+            parser.AdditionsHook = additionsHook;
 
             // on_load: a Proc, called with each value as it is completed (anything else crashes the gem's parser)
             object onLoad;
@@ -1049,6 +1068,9 @@ namespace IronRuby.StandardLibrary.Json {
         internal Func<object, object> ObjectClassHook { get; set; }
         internal Func<object, object> ArrayClassHook { get; set; }
 
+        /// <summary>JSON.parse's create_additions: what a completed object is made into before anything else.</summary>
+        internal Func<object, object> AdditionsHook { get; set; }
+
         /// <summary>
         /// freeze: each String value, Array and object is frozen as it is made, before on_load sees it; equal
         /// String values are one String, as keys are. It was a pass over the result after the parse, so on_load
@@ -1061,9 +1083,12 @@ namespace IronRuby.StandardLibrary.Json {
         // place left its Hash unable to find it.
         private Dictionary<string, MutableString> _keys;
 
-        // json_push_value, the on_load of ParserOptions.prepare's object_class and array_class procs first
+        // json_push_value, the on_load of ParserOptions.prepare's create_additions, then object_class and array_class procs first
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private object Push(object value) {
+            if (AdditionsHook != null && value is Hash) {
+                value = AdditionsHook(value);
+            }
             if (ObjectClassHook != null && value is Hash) {
                 value = ObjectClassHook(value);
             } else if (ArrayClassHook != null && value is RubyArray) {
