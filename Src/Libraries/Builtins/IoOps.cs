@@ -2147,10 +2147,12 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
-        /// A length no string here can hold. MRI takes it as a C long (NUM2LONG: a RangeError past one) and, in io_setstrbuf,
-        /// makes room for it: in a buffer given, whose rb_str_modify_expand refuses a length that with the encoding's
-        /// terminator passes LONG_MAX ("string size too big"), or in a new string; and then fails to allocate it, the
-        /// length and terminator together too large a size for xmalloc when they pass LONG_MAX.
+        /// A length past an Int32. MRI takes it as a C long (NUM2LONG: a RangeError past one) and, in io_setstrbuf, makes room
+        /// for it before it reads: in a buffer given, whose rb_str_modify_expand refuses a length that with the encoding's
+        /// terminator passes LONG_MAX ("string size too big"), or in a new string. Allocating that much fails when the length
+        /// and terminator pass LONG_MAX ("too large allocation size") or the host has not the memory ("failed to allocate
+        /// memory"); otherwise it reads. Here a length the host's memory could hold reads as much as a string can hold (an
+        /// array's worth), and only a stream with more than that left is the NoMemoryError.
         /// </summary>
         [RubyMethod("read")]
         public static MutableString Read(RubyIO/*!*/ self, [NotNull]BigInteger bytes, [DefaultProtocol, Optional]MutableString buffer) {
@@ -2166,8 +2168,23 @@ namespace IronRuby.Builtins {
             if (buffer != null && overflows) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string size too big"));
             }
-            throw new OutOfMemoryException(overflows ? "too large allocation size" : "failed to allocate memory");
+            if (overflows) {
+                throw new OutOfMemoryException("too large allocation size");
+            }
+            if ((long)bytes + terminator > GC.GetGCMemoryInfo().TotalAvailableMemoryBytes) {
+                throw new OutOfMemoryException("failed to allocate memory");
+            }
+            int cap = Array.MaxLength - terminator;
+            var result = Read(self, cap, buffer, true);
+            if (result != null && result.GetByteCount() >= cap) {
+                throw new OutOfMemoryException("failed to allocate memory");
+            }
+            return result;
         }
+
+        // The most a read that waits for the whole length asks of the stream at a time: what it asks for is allocated, and a
+        // length near Int32.MaxValue is more than an array holds.
+        private const int ReadChunk = 64 * 1024 * 1024;
 
         /// <summary>
         /// IO#read(n) reads n bytes, or what is left before the end of the stream: a pipe or a
@@ -2182,10 +2199,10 @@ namespace IronRuby.Builtins {
             self.RequireByteReadable();
 
             buffer = PrepareReadBuffer(self, buffer);
-            int bytesRead = self.AppendBytes(buffer, bytes);
+            int bytesRead = self.AppendBytes(buffer, fully ? Math.Min(bytes, ReadChunk) : bytes);
             if (fully && bytesRead > 0) {
                 int more;
-                while (bytesRead < bytes && (more = self.AppendBytes(buffer, bytes - bytesRead)) > 0) {
+                while (bytesRead < bytes && (more = self.AppendBytes(buffer, Math.Min(bytes - bytesRead, ReadChunk))) > 0) {
                     bytesRead += more;
                 }
             }

@@ -1292,7 +1292,8 @@ module Kernel
   # has no #nil? or #respond_to?, nothing it cannot answer.
   def __dig_step__(value, rest)
     return value if rest.empty? || nil.equal?(value)
-    return __dig_missing__(value, rest) unless __ir_responds_to__(value, :dig)
+    missing = __ir_check_funcall__(value, :dig)
+    return __dig_missing__(value, rest, missing) unless missing < 0
     value.__send__(:dig, *rest)
   end
 
@@ -1300,8 +1301,8 @@ module Kernel
   # method_missing of its own (check_funcall_missing), the keys as they are - keywords given
   # to #dig are the last of them, a Hash - and a NoMethodError from it means that there is no
   # #dig after all, unless a respond_to_missing? of its own said there was (check_funcall_failed).
-  def __dig_missing__(value, rest)
-    missing = __ir_check_funcall_missing__(value, :dig)
+  # missing is what __ir_check_funcall__ answered.
+  def __dig_missing__(value, rest, missing)
     if missing != 0
       begin
         return value.__send__(:dig, *rest)
@@ -1388,7 +1389,8 @@ class Array
   def dig(key, *rest)
     value = __ary_at__(::Integer === key ? key : __array_to_int__(key))
     return value if rest.empty? || nil.equal?(value)
-    return __dig_missing__(value, rest) unless __ir_responds_to__(value, :dig)
+    missing = __ir_check_funcall__(value, :dig)
+    return __dig_missing__(value, rest, missing) unless missing < 0
     return value.__send__(:dig, rest[0]) if rest.size == 1
     __dig_step__(value, rest)
   end unless method_defined?(:dig)
@@ -2095,12 +2097,16 @@ class Hash
   alias :__hash_dup__ :dup
   alias :__hash_delete_if__ :delete_if
   private :__hash_dup__, :__hash_delete_if__
-  IR_NIL_VALUE = proc { |_, value| nil.equal?(value) }
-  private_constant :IR_NIL_VALUE
+  # Hidden, as MRI keeps the test in C: Hash::NIL_VALUE__ and Hash.const_defined? do not see it. A Hash
+  # subclass's unqualified name still finds it, as it finds a private constant of Hash's, so it has the
+  # trailing "__" of the prelude's other hidden constants: as IR_NIL_VALUE it took the place of a
+  # program's own top-level IR_NIL_VALUE in every Hash subclass.
+  NIL_VALUE__ = proc { |_, value| nil.equal?(value) }
+  __hide_constant__ :NIL_VALUE__
 
   def compact
     result = __hash_dup__
-    result.__send__(:__hash_delete_if__, &IR_NIL_VALUE)
+    result.__send__(:__hash_delete_if__, &NIL_VALUE__)
     result
     # instance_methods(false) rather than method_defined?: Hash includes Enumerable,
     # whose #compact is defined by this point and returns an Array of pairs, so
@@ -12991,23 +12997,26 @@ class Struct
   # member list and the slots, not a subclass's own #members or #[].
   alias :__struct_members__ :members
   alias :__struct_values__ :values
-  private :__struct_members__, :__struct_values__
+  alias :__struct_aref__ :[]
+  private :__struct_members__, :__struct_values__, :__struct_aref__
 
   # Without a block an index loop over the two, where a block per member through #each_with_index
   # and #[] made Struct.new(:x, :y).new(1, 2).to_h 549 ns against CRuby's 133 (perf/structtoh).
   def to_h(&block)
     result = {}
     names = __struct_members__
-    values = __struct_values__
     i = 0
     if block
-      # each member and its value yielded from this loop, as rb_struct_to_h does, not through #each_pair
+      # each member and its value yielded from this loop, as rb_struct_to_h does, not through #each_pair;
+      # the value is read from its slot as the loop comes to it, so a block that sets a later member
+      # yields the new value
       while i < names.size
-        pair = __to_h_pair__(yield(names[i], values[i]))
+        pair = __to_h_pair__(yield(names[i], __struct_aref__(i)))
         result[pair[0]] = pair[1]
         i = i.succ
       end
     else
+      values = __struct_values__
       while i < names.size
         result[names[i]] = values[i]
         i = i.succ
@@ -14458,7 +14467,7 @@ class Enumerator
     # included (rb_proc_call_kw), and what it answers is the answer - without a block given to
     # #each too, when it is only the yielder that cannot be yielded to.
     ruby2_keywords def each(*args, &block)
-      block ||= ::Kernel.proc { |*| ::Kernel.raise(::LocalJumpError, "no block given") }
+      block ||= ::Kernel.proc { |*| ::Kernel.raise(::LocalJumpError.__no_block__) }
       @__block__.call(::Enumerator::Yielder.new(&block), *args)
     end
   end unless const_defined?(:Generator, false)

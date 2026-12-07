@@ -246,6 +246,12 @@ namespace IronRuby.Hosting {
                         result["DebugVariable"] = true;
                         result["Verbosity"] = 2;
                     } else if (c == 'W') {
+                        // -W:category, the rest of the word, is no level: MRI has set the warning categories up before
+                        // it reads the #! line, so it changes nothing, $VERBOSE included (`#!ruby -W:deprecated` leaves
+                        // both false)
+                        if (i + 1 < word.Length && word[i + 1] == ':') {
+                            break;
+                        }
                         char level = (i + 1 < word.Length) ? word[i + 1] : '2';
                         if (level >= '0' && level <= '2') {
                             result["Verbosity"] = level - '0';
