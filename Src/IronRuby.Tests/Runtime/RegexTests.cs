@@ -1456,6 +1456,39 @@ true
 1
 ");
         }
+
+        /// <summary>
+        /// An interpolated regexp reports Onigmo's warnings about its pattern each time it is made (once with /o), as MRI's
+        /// rb_reg_new_ary does through rb_reg_initialize, and those given before what is wrong with it when it is refused; $VERBOSE
+        /// decides the verbose ones when it is made. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_InterpolatedWarnings1() {
+            TestOutput(@"
+def Warning.warn(m, **) = print(m.sub(/\A.*?warning: /, """"))
+x = ""a""
+r = nil
+2.times { r = /#{x}**/ }
+r = /#{x}**/o
+r = /#{x}*#{x}**/
+$VERBOSE = true
+re = ""[[:alpha:""
+(%r""#{re}"" rescue puts ""#{$!.class}: #{$!.message}"")
+y = ""[aa]""
+r = /#{y}/
+$VERBOSE = false
+r = /#{y}/
+p r
+", @"
+regular expression has redundant nested repeat operator '*': /a**/
+regular expression has redundant nested repeat operator '*': /a**/
+regular expression has redundant nested repeat operator '*': /a**/
+regular expression has redundant nested repeat operator '*': /a*a**/
+character class has duplicated range: /[[:alpha:/
+RegexpError: premature end of char-class: /[[:alpha:/
+character class has duplicated range: /[aa]/
+/[aa]/
+", 0, 6);
+        }
     }
 }
 

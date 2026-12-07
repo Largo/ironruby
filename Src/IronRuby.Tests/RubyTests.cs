@@ -248,6 +248,7 @@ namespace IronRuby.Tests {
                 Regex_EscapeWithoutArgument1,
                 Regex_PosixBracketOpen1,
                 Regex_LookBehindPattern1,
+                Regex_InterpolatedWarnings1,
                 Kernel_OptimizedMethodRedefinition1,
                 Kernel_OptimizedMethodTable1,
                 Regex_Latin1Ctype1,

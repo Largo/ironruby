@@ -824,6 +824,17 @@ namespace IronRuby.Builtins {
             ReportWarnings(context, error.Data[RegexpTransformer.WarningsKey] as List<RegexpWarning>, pattern, pattern.Encoding);
         }
 
+        /// <summary>The same, of the pattern the regexp that raised <paramref name="error"/> was made of.</summary>
+        public static void ReportWarnings(RubyContext/*!*/ context, Exception/*!*/ error) {
+            var pattern = error.Data[WarningsPatternKey] as MutableString;
+            if (pattern != null) {
+                ReportWarnings(context, error, pattern);
+            }
+        }
+
+        // The pattern an exception carrying Onigmo's warnings (RegexpTransformer.WarningsKey) was raised about.
+        private const string WarningsPatternKey = "IronRuby.RegexpWarningsPattern";
+
         private static void ReportWarnings(RubyContext/*!*/ context, List<RegexpWarning> warnings, MutableString/*!*/ pattern,
             RubyEncoding/*!*/ encoding) {
             if (warnings == null) {
@@ -943,6 +954,7 @@ namespace IronRuby.Builtins {
                     var error = TranslationError(e.Message);
                     if (e.Data.Contains(RegexpTransformer.WarningsKey)) {
                         error.Data[RegexpTransformer.WarningsKey] = e.Data[RegexpTransformer.WarningsKey];
+                        error.Data[WarningsPatternKey] = _pattern;
                     }
                     throw error;
                 }
