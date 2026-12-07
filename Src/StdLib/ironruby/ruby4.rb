@@ -2095,12 +2095,16 @@ class Hash
   alias :__hash_dup__ :dup
   alias :__hash_delete_if__ :delete_if
   private :__hash_dup__, :__hash_delete_if__
-  IR_NIL_VALUE = proc { |_, value| nil.equal?(value) }
-  private_constant :IR_NIL_VALUE
+  # Hidden, as MRI keeps the test in C: Hash::NIL_VALUE__ and Hash.const_defined? do not see it. A Hash
+  # subclass's unqualified name still finds it, as it finds a private constant of Hash's, so it has the
+  # trailing "__" of the prelude's other hidden constants: as IR_NIL_VALUE it took the place of a
+  # program's own top-level IR_NIL_VALUE in every Hash subclass.
+  NIL_VALUE__ = proc { |_, value| nil.equal?(value) }
+  __hide_constant__ :NIL_VALUE__
 
   def compact
     result = __hash_dup__
-    result.__send__(:__hash_delete_if__, &IR_NIL_VALUE)
+    result.__send__(:__hash_delete_if__, &NIL_VALUE__)
     result
     # instance_methods(false) rather than method_defined?: Hash includes Enumerable,
     # whose #compact is defined by this point and returns an Array of pairs, so

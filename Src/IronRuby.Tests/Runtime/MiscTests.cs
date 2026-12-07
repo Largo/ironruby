@@ -6673,7 +6673,8 @@ p r
 
         /// <summary>
         /// Hash#compact copies and deletes with the core's own #dup and #delete_if and tests for nil itself, as
-        /// rb_hash_compact does (perf/hcompact): a subclass's #dup or #delete_if and a value's #nil? are not called.
+        /// rb_hash_compact does (perf/hcompact): a subclass's #dup or #delete_if and a value's #nil? are not called. The
+        /// test's Proc is a hidden constant that no constant reflection sees and a program's own IR_NIL_VALUE is not hidden by.
         /// </summary>
         public void Hash_CompactCore1() {
             TestOutput(@"
@@ -6693,6 +6694,10 @@ sub2 = Class.new(Hash) { def delete_if = :mine }
 p sub2.new.merge!(a: nil, b: 1).compact
 c = {a: nil, b: 1}.freeze.compact
 p [c, c.frozen?]
+IR_NIL_VALUE = :mine
+class MyHash < Hash; p IR_NIL_VALUE; end
+p [Hash.constants, Hash.const_defined?(:NIL_VALUE__), (Hash::NIL_VALUE__ rescue $!.message)]
+p MyHash.new.merge!(a: nil, b: 1).compact
 ", @"
 [{a: 1, c: false, d: 2}, {}]
 [{b: 1}, 5, 5]
@@ -6700,6 +6705,9 @@ p [c, c.frozen?]
 {b: 1}
 {b: 1}
 [{b: 1}, false]
+:mine
+[[], false, ""uninitialized constant Hash::NIL_VALUE__""]
+{b: 1}
 ");
         }
 
