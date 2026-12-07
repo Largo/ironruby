@@ -1667,6 +1667,7 @@ namespace IronRuby.Tests {
                 String_LinesAfterByteRead1,
                 Hash_DigSubclass1,
                 Dig_MethodMissing1,
+                Dig_RespondToMissingAsked1,
                 Ruby2Keywords_SplatToDefineMethod1,
                 Generator_EachWithoutBlock1,
                 Proc_Ruby2KeywordsWarnings1,
