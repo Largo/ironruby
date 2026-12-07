@@ -2975,6 +2975,13 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     passed-block, block-pass, held-block, block-keywords, kwsplat-forward, forward-rest, ivar, light-lambda,
     method-proc, nested-proc, eval, value-object, respond-to, clr-class, hot-shapes in the six modes and with the switch
     off: 161 same, 7 baseline (eval-matrix).
+  - **Together**, against perf/iexec's baseline (callgrind, count.sh): iexec 3,086 -> 2,693 instructions (of the ~760
+    over proccall's 2,316, ~390 gone), iexec0 2,511 -> 2,158, cexec 3,095 -> 2,762, iexec_proc 2,870 -> 2,736. Time, the
+    bench at its default N (2,000,000), median of three processes, this machine, base a380429c / now / CRuby 4.0.10:
+    iexec 93.4 / 61.9 / 81.7 ns, iexec0 80.0 / 48.6 / 72.6, ieval_one 85.1 / 62.0 / 78.9, cexec 90.0 / 59.6 / 78.3,
+    iexec_proc 76.0 / 71.9 / 81.8, proccall 51.8 / 52.4 / 31.7 - at this N, faster than CRuby on every exec shape (the
+    2.1x of perf/iexec was at N=300,000 on one CPU). Checks on 74e3a92b: parallel-tests.sh (1,664 tests, Release,
+    net10.0) and one whole run in one process: PASSED.
 - **Round twenty-five: the hooks of a new method name (2026-12-07, on claude/perf-singleton a380429c)** - not gated.
   - **perf/hookname - a Symbol taken as a name keeps its CLR string and files it (`IR_HOOK_NAME_FROM_SYMBOL`).** A
     library method that takes a name ([DefaultProtocol] string: define_method, attr_accessor, define_singleton_method,
