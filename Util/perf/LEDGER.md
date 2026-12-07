@@ -13914,3 +13914,51 @@ What to take from it:
   AWFY order instead. Round 19 ran them all, over all three rounds: the sweep found nothing, the
   micro table found round 17's `nil?` (above). A step skipped because a round "does not touch"
   what it measures is the step that would have said that it does.
+
+### Caught by the gate (round thirty-seven, rounds 20 and 21)
+
+- **Two faults, both from merges.** Round 20 was perf-startup dfbab315, perf-singleton f988f0e4,
+  perf-crubydiff 10855e90, cruby-test 27eb5708 and perf-dmethjit 34be1c6e on round 19. Round 21
+  was perf-singleton 4d7740f2, perf-crubydiff b9e52500, perf-nbody d993aa58, perf-startup e253f694
+  and perf-dmethjit 9de78cc9, then master 787a7084 (#314), fix/json-parse-binary-utf8 b734a51e and
+  master 6bb67c92 (#319), and after the gate below master 5aa1ad54 (#316).
+  - Round 20's fault: perf-singleton's c3e8d862 had added DLR patch 0114
+    (no-closure-per-node), and perf-dmethjit's compile-backlog patch was also 0114. The merge
+    (3da39c20) renumbered the second one 0115, with its README row, ledger entry and
+    ProtocolTests' comment. The two patches touch different files.
+  - Round 21's fault: Json_Parser1 failed. b734a51e's duplicate-key warning skipped the C# parse
+    frame by its label, `/\A(Parser|ParserConfig)#parse\z/`, but #319 had given library frames
+    CRuby 3.4's fully qualified labels (`JSON::Ext::ParserMethods::Parser#parse`). The warning
+    then named the parser's line instead of the caller's. Each branch passed its own suite. Fixed
+    in c1346d70, and the JSON branch carries the same line. CRuby labels the frame
+    `JSON::Ext::Parser.parse`; that difference went to the JSON session.
+  - Round 20's merges also wrote three ledger entries twice; 005569b5 removed the copies.
+- **What ran.**
+  - IronRuby.Tests (`Util/parallel-tests.sh` on Release and Debug, and one process on Release):
+    round 20 1,678 tests, round 21 1,709, and 1,714 after master 5aa1ad54, all passing.
+  - Matrices, round 20: 237 in eight modes (the six, untiered, and the round's switches off)
+    against master as it was then. 16 DIFF: string-race's unsynchronized rows, and
+    backtrace-frames' `Array.new block` row, which the branch had and master did not yet.
+  - Matrices, round 21: 240 in eight modes (switches off: IR_HOOK_FROM_CLASS, IR_HOOK_NAME_FROM_SYMBOL,
+    IR_JIT_LOAD_DEFER, IR_JIT_TESTED_BOXES, IR_LOOKUP_CARRY, IR_MEGA_COPY,
+    IR_TYPED_DISPATCHER_CACHE) against 6bb67c92: 8 DIFF, all string-race.
+  - Matrices after the master merge: the 38 JIT matrices against 5aa1ad54 in the six modes,
+    round 21's switches off, and #316's three switches off (IR_JIT_RECEIVER_SITES,
+    IR_JIT_NEW_ANYWHERE, IR_JIT_RECEIVER_CALLS), then built and untiered: no DIFF.
+    resume-matrix r2r is baseline on both trees. jit-construct-matrix with #316's switches off
+    dies on both trees: it asserts that the constructions it measures are compiled.
+  - ruby/spec's five suites on round 21 (`Util/ci-sweep.sh`, `Util/sweep-check.rb`, Release, four
+    jobs, eight minutes; core 23,130 examples, library 6,011, language 2,935, command_line 175,
+    security 34): no failure the known-failures list does not name, and no file without a
+    summary line.
+  - Timing, after the master merge against 5aa1ad54:
+    - AWFY at twelve iterations in both orders: geomeans 1.000 and 0.998, nothing more than 5%
+      slower in both (Queens 1.020 and 1.018 the most).
+    - The micro table in both orders: nothing more than 5% slower in both; `nil?` and `==`
+      faster in both.
+    - Start-up on the ReadyToRun host, best of ten: `-e 1` 0.967, `gem --version` 1.023,
+      `gem list` 1.005, `require "irb"` 0.978, `irb` 0.934.
+    - `Util/aot/check-startup.sh` ok on both trees.
+- **A .rb edited after the build makes the ReadyToRun startup library stale.** After c1346d70
+  gate-matrices refused the r2r mode, as 3dd24335 meant it to, until the console was rebuilt
+  (0 of 214 files stale).
