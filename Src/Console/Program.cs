@@ -63,11 +63,14 @@ internal sealed class Host : RubyConsoleHost {
         return console;
     }
 
+    private RubyConsoleOptions _rubyOptions;
+
     protected override ConsoleOptions ParseOptions(string/*!*/[]/*!*/ args, ScriptRuntimeSetup/*!*/ runtimeSetup, LanguageSetup/*!*/ languageSetup) {
         var rubyOptions = (RubyConsoleOptions)base.ParseOptions(args, runtimeSetup, languageSetup);
         if (rubyOptions == null) {
             return null;
         }
+        _rubyOptions = rubyOptions;
 
         // MRI enters each -C's directory as it reads the option, and names the one it cannot enter as written
         if (!rubyOptions.EnterDirectories()) {
@@ -81,9 +84,17 @@ internal sealed class Host : RubyConsoleHost {
         return rubyOptions;
     }
 
-    // ruby -v / --version print RUBY_DESCRIPTION
+    // ruby -v / --version print RUBY_DESCRIPTION; --copyright prints RUBY_COPYRIGHT, after the version of a -v given
+    // without a program (with one, ParseOptions has printed it as the banner)
     protected override void PrintVersion() {
-        Console.WriteLine(RubyContext.MakeDescriptionString());
+        var options = _rubyOptions;
+        if (options == null || !options.PrintCopyright ||
+            options.DisplayVersion && options.Command == null && options.FileName == null) {
+            Console.WriteLine(RubyContext.MakeDescriptionString());
+        }
+        if (options != null && options.PrintCopyright) {
+            Console.WriteLine(RubyContext.CopyrightString);
+        }
     }
 
     protected override void ReportInvalidOption(InvalidOptionException e) {

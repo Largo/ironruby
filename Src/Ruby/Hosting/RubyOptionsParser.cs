@@ -33,6 +33,8 @@ namespace IronRuby.Hosting {
         // each -C's directory as written, in order: the console enters them one by one, and names the one it cannot enter
         public readonly List<string>/*!*/ ChangeDirectorySteps = new List<string>();
         public bool DisplayVersion;
+        // --copyright: RUBY_COPYRIGHT is printed, after -v's version, and the run ends there
+        public bool PrintCopyright;
 
         /// <summary>
         /// Enters each -C's directory in turn, as MRI's process_options does as it reads them, and reports the one it
@@ -67,6 +69,8 @@ namespace IronRuby.Hosting {
         private readonly List<string>/*!*/ _warningCategoryFlags = new List<string>();
         // MRI's opt->verbose: -v or --verbose was given
         private bool _verbose;
+        // --version (or --dump=version) was given
+        private bool _versionSwitch;
         // MRI's opt->warning as RUBYOPT is read: the command line had a -w, -W or -v (SetWarningLevel)
         private bool _commandLineWarningLevel;
         private bool _parsingRubyOpt;
@@ -930,7 +934,9 @@ namespace IronRuby.Hosting {
                     break;
 
                 case "--copyright":
-                    throw new InvalidOptionException(String.Format("Option '{0}' not supported", optionName));
+                    ConsoleOptions.PrintCopyright = true;
+                    ConsoleOptions.Exit = true;
+                    break;
 
                 case "-n":
                     LanguageSetup.Options["LoopOverInput"] = true;
@@ -968,6 +974,7 @@ namespace IronRuby.Hosting {
                 case "--version":
                     ConsoleOptions.PrintVersion = true;
                     ConsoleOptions.Exit = true;
+                    _versionSwitch = true;
                     break;
 
                 // A -v once -v or --verbose has been given is nothing, as MRI's proc_options passes over it once opt->verbose
@@ -1343,6 +1350,19 @@ namespace IronRuby.Hosting {
                     ConsoleOptions.PrintVersion = true;
                 }
                 ConsoleOptions.Exit = true;
+            }
+
+            // What process_options prints in its order: the usage (-h, --help, --dump=usage) alone; else the version, -v's
+            // or --version's, which then ends the run; else --copyright's RUBY_COPYRIGHT, after -v's version (which the
+            // console prints as the program's banner when there is a program).
+            if (ConsoleOptions.PrintUsage) {
+                ConsoleOptions.PrintVersion = ConsoleOptions.DisplayVersion = ConsoleOptions.PrintCopyright = false;
+            } else if (ConsoleOptions.PrintCopyright) {
+                if (_versionSwitch) {
+                    ConsoleOptions.PrintCopyright = false;
+                } else {
+                    ConsoleOptions.PrintVersion = true;
+                }
             }
 
             // `ruby` with neither -e nor a script reads the program from stdin until EOF, as if "-"

@@ -1731,6 +1731,7 @@ namespace IronRuby.Tests {
                 HostingDebugFeatures1,
                 HostingDumpOption1,
                 HostingOptionNameMatch1,
+                HostingCopyrightOption1,
                 HostingSearchSwitch1,
                 HostingSearchSwitch2,
                 ScriptLineSwitches1,

@@ -1067,6 +1067,32 @@ end
         }
 
         /// <summary>
+        /// --copyright prints RUBY_COPYRIGHT and ends the run. What MRI's process_options prints comes in its order: the usage
+        /// alone (-h, --help, --dump=usage), else the version, -v's or --version's (which then ends the run), else
+        /// --copyright's text, after -v's version. CRuby 4.0.10: `ruby -v --copyright` prints both, `ruby --version
+        /// --copyright` and `ruby -v -h` one each.
+        /// </summary>
+        public void HostingCopyrightOption1() {
+            Func<string[], IronRuby.Hosting.RubyConsoleOptions> parse = args => {
+                var parser = new IronRuby.Hosting.RubyOptionsParser();
+                parser.Parse(args, new ScriptRuntimeSetup(), Ruby.CreateRubySetup(), PlatformAdaptationLayer.Default);
+                return (IronRuby.Hosting.RubyConsoleOptions)parser.CommonConsoleOptions;
+            };
+            var options = parse(new[] { "--copyright", "-e", "1" });
+            Assert(options.PrintCopyright && options.PrintVersion && options.Exit && !options.DisplayVersion);
+            options = parse(new[] { "--dump=c" });
+            Assert(options.PrintCopyright && options.Exit);
+            options = parse(new[] { "-v", "--copyright" });
+            Assert(options.PrintCopyright && options.PrintVersion && options.DisplayVersion);
+            options = parse(new[] { "--copyright", "--version" });
+            Assert(!options.PrintCopyright && options.PrintVersion && options.Exit);
+            foreach (var args in new[] { new[] { "-h", "--copyright" }, new[] { "-v", "-h" }, new[] { "--version", "--help" }, new[] { "--dump=v,u" } }) {
+                options = parse(args);
+                Assert(options.PrintUsage && !options.PrintVersion && !options.PrintCopyright && !options.DisplayVersion);
+            }
+        }
+
+        /// <summary>
         /// MRI's JIT switches (--jit, --yjit, --zjit and their --yjit-x and --zjit-x settings) and --crash-report, whose
         /// template takes the next word too, are taken and do nothing, on the command line and in RUBYOPT; IronRuby's JIT
         /// is the CLR's. CRuby 4.0 runs the program after each.
