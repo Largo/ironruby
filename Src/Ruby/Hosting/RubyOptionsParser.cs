@@ -33,6 +33,23 @@ namespace IronRuby.Hosting {
         // each -C's directory as written, in order: the console enters them one by one, and names the one it cannot enter
         public readonly List<string>/*!*/ ChangeDirectorySteps = new List<string>();
         public bool DisplayVersion;
+
+        /// <summary>
+        /// Enters each -C's directory in turn, as MRI's process_options does as it reads them, and reports the one it
+        /// cannot enter as written: `-C base -C x' says "Can't chdir to x", a fatal error before anything runs (exit
+        /// status 1). False when one could not be entered. The cold start (the console host) and warm start both use it.
+        /// </summary>
+        public bool EnterDirectories() {
+            foreach (string directory in ChangeDirectorySteps) {
+                try {
+                    Environment.CurrentDirectory = directory;
+                } catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentException) {
+                    Console.Error.WriteLine("ruby: Can't chdir to {0} (fatal)", directory);
+                    return false;
+                }
+            }
+            return true;
+        }
     }
 
     public sealed class RubyOptionsParser : OptionsParser<RubyConsoleOptions> {
