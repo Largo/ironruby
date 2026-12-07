@@ -1251,7 +1251,7 @@ end
         /// <summary>
         /// The switches on the main script's #!...ruby line count as if given on the command line (MRI's moreswitches): -n,
         /// -p, -l, -a, -w, -W with its level and -d remake the options before the script is parsed, and a word that is no
-        /// switch is passed over. CRuby's TestRubyOptions#test_flag_in_shebang runs `#!ruby -p`.
+        /// switch, or a -W:category, is passed over. CRuby's TestRubyOptions#test_flag_in_shebang runs `#!ruby -p`.
         /// </summary>
         public void ScriptLineSwitches1() {
             var switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!/usr/bin/env ruby -anl -W0");
@@ -1264,6 +1264,10 @@ end
             Assert(IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches(null).Count == 0);
             switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -Kun -s -w");
             Assert(switches.Count == 1 && (int)switches["Verbosity"] == 2);
+            // -W:category is no level, and the next word is read as usual
+            Assert(IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!/usr/bin/env ruby -W:no-deprecated").Count == 0);
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!/usr/bin/env ruby -W:performance -l");
+            Assert(switches.Count == 1 && (bool)switches["ChopLines"]);
 
             Context.ApplyScriptLineSwitches(new System.Collections.Generic.Dictionary<string, object> {
                 { "ChopLines", true }, { "AutoSplit", true }, { "DebugVariable", true }
