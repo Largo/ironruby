@@ -115,7 +115,9 @@ end
 # probe does not deopt.
 def after(mod, name, label, generic: false, &probe)
   stats = jit_stats
-  on = stats && stats[0] > 0
+  # (the JIT is on if a method has specialized, or if this one is wrapped in a stub: with -X:NoJIT none is, and nothing
+  # specializes, so that run is semantics only; a JIT that compiles nothing at all still fails the checks below)
+  on = stats && (stats[0] > 0 || !jit_stub(mod, name).nil?)
   compiled, dropped = jit_method_state(mod, name) if on
   t(label, &probe)
   return unless on

@@ -740,6 +740,9 @@ class DcmEvalM
   alias_method :m, :instance_eval
   public :m
 end
+class DcmStrSize
+  def m(x) = x.size
+end
 class DcmRaiseM
   def m(x) = raise(ArgumentError, "no #{x}")
 end
@@ -781,6 +784,12 @@ class DcmSite
     r = o.m(x)
     [r, y]
   end
+  # ev for String arguments: an entry typed for an Integer x would send the eval rows' Strings to the generic body
+  def evs(o, x)
+    y = 10
+    r = o.m(x)
+    [r, y]
+  end
   def two(o, x)
     a = o.m(x)
     b = o.m(x)
@@ -807,11 +816,11 @@ class DcmSite
     r = o.m(x)
     r + 1
   end
-  def red(o, x)
+  def red(o, x, a1)
     r = o.m(x)
-    # (the bound DcmA1#m again, on another receiver than o: after a miss that redefines it, a caller that went on with its
-    # stale binding would answer the old sum here)
-    s = SA1.m(x)
+    # (the bound DcmA1#m again, on another receiver than o, a parameter so that the call is bound: after a miss that
+    # redefines it, a caller that went on with its stale binding would answer the old sum here)
+    s = a1.m(x)
     [r, s]
   end
 end
@@ -856,9 +865,12 @@ t('site: the value used by the next statement, hot after') { hot { [SI.use(SA1, 
 typed('site: value used', DcmSite, :use)
 t('site: a callee that takes a block') { [SI.go(DcmBlockM.new, 1), SI.ret(DcmBlockM.new, 1)] }
 t('site: binding in the callee is its own') { [SI.go(DcmBindM.new, 1), SI.ev(DcmBindM.new, 1)] }
-t('site: instance_eval reads and writes the caller') { [SI.ev(DcmEvalM.new, 'y = 42; y + 1'), SI.ev(DcmEvalM.new, 'x.size'), SI.ev(SA1, 5)] }
-t('site: instance_eval returns from the caller') { SI.ev(DcmEvalM.new, 'return :out') rescue $!.class }
-t('site: hot after eval') { hot { SI.ev(SA1, 1) } }
+SSZ = DcmStrSize.new
+t('site: the eval caller, hot with Strings') { hot { SI.evs(SSZ, 'abc') } }
+typed('site: the eval caller', DcmSite, :evs)
+t('site: instance_eval reads and writes the caller') { [SI.evs(DcmEvalM.new, 'y = 42; y + 1'), SI.evs(DcmEvalM.new, 'x.size'), SI.evs(SSZ, 'abcde')] }
+t('site: instance_eval returns from the caller') { SI.evs(DcmEvalM.new, 'return :out') rescue $!.class }
+t('site: hot after eval') { hot { [SI.ev(SA1, 1), SI.evs(SSZ, 'a')] } }
 t('site: a callee that raises') { begin; SI.go(DcmRaiseM.new, 7); rescue ArgumentError => e; [e.message, bt(e, 3)]; end }
 t('site: a callee that raises, dropped') { begin; SI.drop(DcmRaiseM.new, 7); rescue ArgumentError => e; [e.message, bt(e, 3)]; end }
 t('site: a callee that resumes, hot') { o = DcmResumeM.new; hot { SI.go(o, 2) }; [SI.go(o, 2.5), SI.go(o, 2), o.instance_variable_get(:@n)] }
@@ -889,9 +901,10 @@ class DcmRedefA1M
     x
   end
 end
-t('site: redefining the bound callee, hot') { hot { SI.red(SA1, 1) } }
-t('site: a miss redefines the bound callee') { [SI.red(DcmRedefA1M.new, 1), SI.red(SA1, 1), SI.red(SA2, 1)] }
-t('site: restored') { DcmA1.class_eval { def m(x) = x + @k }; hot { SI.red(SA1, 1) } }
+t('site: redefining the bound callee, hot') { hot { SI.red(SA1, 1, SA1) } }
+typed('site: redefining the bound callee', DcmSite, :red)
+t('site: a miss redefines the bound callee') { [SI.red(DcmRedefA1M.new, 1, SA1), SI.red(SA1, 1, SA1), SI.red(SA2, 1, SA1)] }
+t('site: restored') { DcmA1.class_eval { def m(x) = x + @k }; hot { SI.red(SA1, 1, SA1) } }
 class DcmPlusM
   def m(x)
     Integer.class_eval { alias_method :dcm_site_plus, :+; def +(y) = y == 1 ? 4242 : dcm_site_plus(y) }
