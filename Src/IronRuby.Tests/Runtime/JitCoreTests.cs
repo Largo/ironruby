@@ -447,5 +447,33 @@ p (1..100).map { |i| own.find(i % 50 == 0 ? 2 : 1) }.uniq
             int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
             Assert(specializedHere >= 3, System.String.Format("methods specialized: {0} (expected at least 3)", specializedHere));
         }
+
+        /// <summary>
+        /// A yield without a block from a typed body (JitCompiler.EmitYield): the LocalJumpError's backtrace has the yielder's
+        /// frame, at the yield's line, as CRuby's does. Its frame is found by the helper the body calls on that line, which the
+        /// ReadyToRun host inlined until JitYields.ReuseBfcForYield kept it out of line.
+        /// </summary>
+        public void JitYield_NoBlockBacktrace1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class JyBt
+  def y1(x)
+    yield x
+  end
+end
+o = JyBt.new
+300.times { o.y1(1) { |v| v } }
+begin
+  o.y1(1)
+rescue LocalJumpError => e
+  p e.message, e.backtrace.first(2).map { |l| l =~ /:(\d+):in '([^']*)'/ && [$1.to_i, $2] }
+end
+", @"
+""no block given (yield)""
+[[4, ""JyBt#y1""], [10, ""<main>""]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected at least 1)", specializedHere));
+        }
     }
 }

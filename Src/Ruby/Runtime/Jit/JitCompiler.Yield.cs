@@ -60,6 +60,16 @@ namespace IronRuby.Runtime.Jit {
             return finder.Yields && !finder.Refused;
         }
 
+        /// <summary>
+        /// RubyOps.ReuseBfcForYield for a typed body's yield (JitCompiler.EmitYield), not inlined: with no block it raises the
+        /// LocalJumpError, whose backtrace finds the yielder's frame by the method the typed body calls on the yield's line
+        /// (JitFrames). The ReadyToRun host inlined RubyOps.ReuseBfcForYield into the body and left the yielder out.
+        /// </summary>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        public static BlockParam/*!*/ ReuseBfcForYield(BlockParam previous, Proc proc) {
+            return RubyOps.ReuseBfcForYield(previous, proc);
+        }
+
         // ---- Proc#call from a typed body (JitCompiler.EmitProcCall): ProcOps.Call's work on a plain Proc, a deopt otherwise. Not
         // inlined: a backtrace finds the typed body's frame by the method it calls on the line (JitFrames).
 
@@ -176,7 +186,7 @@ namespace IronRuby.Runtime.Jit {
             // as the generic yield: the BlockParam first (no block given raises here, before the arguments), then the arguments
             // on the yield's line too: the LocalJumpError of a yield without a block has the yielder's frame
             parts.Add(Ast.Assign(_yieldBfcVar, HelperCall(node.Location.Start.Line + ((_iter != null) ? _iter.LineOffset : 0),
-                typeof(RubyOps).GetMethod("ReuseBfcForYield"), _yieldBfcVar, block)));
+                typeof(JitYields).GetMethod("ReuseBfcForYield"), _yieldBfcVar, block)));
             if (node.Arguments != null) {
                 foreach (var arg in node.Arguments.Expressions) {
                     JT at;
