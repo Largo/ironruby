@@ -935,7 +935,9 @@ namespace IronRuby.Runtime.Jit {
                 var entryBody = c._interpEntryBody;
                 if (c._takesBlock) {
                     if (c._selfCall) { return Declined("a self-call in a body that yields"); }
-                    if (c._madeScope != null) { return Declined("a call that asks for the scope in a body that yields"); }
+                    // (a call that makes the scope: the variable alone is made up front for the world checks after receiver site calls,
+                    // and dropped below when no call makes it - UnusedMadeScope)
+                    if (c._madeScopeSet) { return Declined("a call that asks for the scope in a body that yields"); }
                     // the scope InvokeFull calls with has no block (JitSelfCallSite.MakeScope), where a string eval's `yield' would
                     // not see the call's; AssumesNoBlock, which keeps other bodies with such a site from calls with a block, would
                     // keep this one from every call it yields in
