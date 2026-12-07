@@ -13232,3 +13232,85 @@ What to take from it:
 - **backtrace-frames-matrix is DIFF against master by design** in two rows (`Array.new block`,
   `instance_method bind_call`): the candidate has a frame master lacks and still lacks one CRuby
   has, so its line differs from both.
+
+### Caught by the gate (round thirty-seven, round 19)
+
+- **Two faults, one from a merge and one from round 17, and one in my own test.** perf-jitbody
+  9b2ef087, cruby-test 9ec6815e, perf-singleton 228303ea and perf-crubydiff c8389bf1 on round 18,
+  then perf-startup 5298477e, then the fix below (51efa3da): IronRuby.Tests 1,656 on Release and
+  Debug with `Util/parallel-tests.sh` and in one process on Release; every matrix in the six modes
+  and with DOTNET_TieredCompilation=0, the ReadyToRun mode once more after each host loaded its
+  startup library, and after the fix as built, untiered and on the ReadyToRun hosts; 24 matrices
+  with IR_OBJECTSPACE_SINGLETONS=1, IR_WEAKLIST_SET=1, IR_LIGHT_FOR=0 and IR_METHOD_PROC_SITES=0,
+  and 12 with the round's first three switches off (IR_JIT_DESTRUCTURE_SPLAT,
+  IR_JIT_DESTRUCTURE_NAMED_REST, IR_LIGHT_DSYM); ruby/spec's five suites (`Util/ci-sweep.sh`, then
+  `Util/sweep-check.rb`, Release, four jobs, six minutes: core 23,130 examples, library 6,011,
+  language 2,935, command_line 175, security 34) with no failure the known-failures list does not
+  name, none of its entries newly passing and no file without a summary line; AWFY at twelve
+  iterations in both orders with no FAIL (geomeans 1.018 with master's column first, 0.991 with the
+  candidate's first; nothing more than 5% slower in both orders); the micro table in both orders
+  after the fix, where `symcase`, `selfcall` and `s_map2` were more than 5% slower in both and level
+  in alternating processes of their own (medians 1.01 and 1.03 of master's over six, `s_map2` 1.02
+  over ten, `s_map1` and `s_map4` with it 1.02 and 1.00); start-up on the
+  ReadyToRun host 0.91 to 0.96 of master's in the five commands (best of ten each: `-e 1` 0.909,
+  `gem --version` 0.962, `gem list` 0.944, `require "irb"` 0.963, `irb` 0.924), and
+  `Util/aot/check-startup.sh` ok. The merge's fault: perf-crubydiff left the Method#call frame out
+  of a proc of a method by making its splatted site an interop call, and perf-dmethjit (round 17)
+  had already sent that proc's calls of one to three arguments to BlockDispatcherMethod's own sites,
+  which were not: `m.to_proc.call(1)` and `[1].each(&m)` showed a frame CRuby does not, and
+  Backtrace_MethodCallFrames1 failed on the merged tree. Neither branch could see it: each passed
+  its own suite. Fixed in 8e8338aa (Backtrace_MethodProcFrames1), whose first version forgot
+  `require 'ruby4'` (157b1141) - the suite, not the probe, ran it without the prelude. Two branches
+  that each change how one call reaches its method need a probe of the merged tree over every way
+  in, cold and warm, with each branch's switch on and off.
+- **`v.nil?` on an Integer took 1.3 times master's time from round 17 on** (perf-nbody's f9fd23af),
+  found by step 4's micro table: `nil?` 28 -> 45 ns in the table, 1.22 to 1.33 in six alternating
+  processes of its own, every other line within its spread. f9fd23af boxes a typed body's Integer
+  through the small-integer cache where it becomes an object (Coerce), which saved Mandelbrot its
+  3.2 MB an iteration; but the .NET JIT cannot see the exact type of what
+  `ScriptingRuntimeHelpers.Int32ToObject` returns, so JitRuntime.IsNil, inlined into the body, tested
+  the value against RubyObject, bool and RubySymbol and cast it to IRubyObject before it found
+  Integer's class, where for a box made in the body (`box int32`) it had folded all of that into
+  one class lookup. The body grew from 782 to 1014 bytes and called JitRuntime.ClassOf twice;
+  `DOTNET_JitDisasm` on both trees showed it, and IR_JIT_CACHED_INTS=0 restored the time (0.98).
+  51efa3da boxes an Integer for `nil?` itself and leaves the cache everywhere else: 0.97 (median) and
+  1.01 (least) of master's, the body master's shape again (812 bytes), and a probe of `nil?` on
+  Integers cold, warm, with Integer#nil? redefined, removed and refined prints CRuby's output in
+  every mode. A box from a cache is an object of unknown type to the code after it: an
+  allocation saved can cost more than it saves in the type tests the JIT can no longer fold, and
+  only the machine code shows which.
+- **Storage was slower in both AWFY orders** (1.066 and 1.035, and 1.022 in an earlier run of eight
+  iterations), so it was measured as step 4 asks, in fixed processes of 120 iterations, eight of
+  each tree taken in turn: medians of the last sixty 70.7 ms on master and 72.2 on the candidate
+  (1.020, the eight processes of each spanning 68.1-73.2 and 69.4-73.1 ms), 71.6 with
+  IR_JIT_CACHED_INTS=0. The same within its spread, as in round seven.
+- **backtrace-frames-matrix's `Array.new block` row stays DIFF against master by design** (one frame
+  closer to CRuby, still one short); its `bind_call` row of round 18 now prints CRuby's frames.
+  string-race-matrix as in rounds 17 and 18. respond-to-matrix ran out of memory once with -X:NoJIT
+  -X:NoOSR and printed master's output twice alone. Its churn threads define and remove a method
+  with a `respond_to?` after each change, and master's build grows by the same 3 to 5 KB a cycle in
+  that loop (252 MB after 5,000 cycles, 452 MB after 59,000, `GC.start` between samples), so the
+  leak is older than the round; handed to perf-dmethjit.
+
+### Missed by the gate (round thirty-seven, rounds 17 and 18)
+
+- **The branch's ReadyToRun host ran without its startup library from round 17 to round 19.**
+  perf-nbody's a53b05b8 (round 17) made a Float literal, and an Integer one that fits in 64 bits, an
+  object constant holding one shared box; IronRuby.Aot took the constant for an IL literal by the
+  type of its value, could not emit an int typed as object, and died on ruby4.rb, so
+  `Util/aot/build-startup.sh` installed no library, and the host - what `ir.sh` runs when IR_CONFIG
+  is not set, and what a release would ship - compiled every start-up file from source: everything
+  printed the same and took 1.5 to 2.3 times as long to start (best of ten on round 19's host
+  with the library and with IR_STARTUP_DLL=none: `-e 1` 0.36 against 0.55 s, `gem --version` 0.35
+  against 0.64, `gem list` 0.62 against 1.41, `require "irb"` 0.64 against 1.28, `irb` 0.71
+  against 1.51). No release was cut from the branch. The start-up session found it, not the gate,
+  which had two ways to and took neither: rounds 17 and 18 skipped step 4's start-up timings, and
+  the r2r mode ran every matrix on master's host, which loaded its library, against the
+  candidate's, which had none, and compared only what they printed. Fixed in 5298477e
+  (perf-startup); `gate-matrices.rb` now refuses an r2r run in which one host loads its library and
+  the other does not (3dd24335), and says so when neither does.
+- **Rounds 17 and 18 went without three more of the gate's steps**: the five-suite sweep (step 3),
+  the micro table and the second order of AWFY (step 4), with ruby/spec's language suite and one
+  AWFY order instead. Round 19 ran them all, over all three rounds: the sweep found nothing, the
+  micro table found round 17's `nil?` (above). A step skipped because a round "does not touch"
+  what it measures is the step that would have said that it does.
