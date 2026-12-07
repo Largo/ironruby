@@ -1166,5 +1166,28 @@ end
             Assert(shebang("p 1\n#!ruby -s\n") == null);
             Assert(shebang("#") == null);
         }
+
+        /// <summary>
+        /// A feature --enable or --disable sets on the command line keeps that setting over RUBYOPT's (MRI's FEATURE_SET_RESTORE
+        /// in process_options), --enable=all and --disable=all included; one the command line does not name takes RUBYOPT's
+        /// (CRuby's TestRubyOptions#test_frozen_string_literal).
+        /// </summary>
+        public void HostingRubyOptFeatures1() {
+            string rubyopt = Environment.GetEnvironmentVariable("RUBYOPT");
+            Func<string, string[], object> frozen = (env, args) => {
+                Environment.SetEnvironmentVariable("RUBYOPT", env);
+                object value;
+                return ParseRubyOptions(args).Options.TryGetValue("FrozenStringLiteral", out value) ? value : null;
+            };
+            try {
+                Assert((int)frozen("--enable=frozen-string-literal", new[] { "--disable=frozen-string-literal", "-e", "1" }) == -1);
+                Assert((int)frozen("--disable=frozen-string-literal", new[] { "--enable=frozen_string_literal", "-e", "1" }) == 1);
+                Assert((int)frozen("--enable=frozen-string-literal", new[] { "-e", "1" }) == 1);
+                Assert((int)frozen("--enable=all", new[] { "--disable=frozen-string-literal", "-e", "1" }) == -1);
+                Assert((int)frozen("--disable=all", new[] { "--enable=frozen-string-literal", "-e", "1" }) == 1);
+            } finally {
+                Environment.SetEnvironmentVariable("RUBYOPT", rubyopt);
+            }
+        }
     }
 }

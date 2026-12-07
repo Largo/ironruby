@@ -96,7 +96,20 @@ namespace IronRuby.Hosting {
         /// </summary>
         private void SetFeature(string/*!*/ feature, bool enable) {
             // MRI treats '-' and '_' in a feature name alike.
-            switch (feature.Replace('-', '_')) {
+            string name = feature.Replace('-', '_');
+            if (name == "gem") {
+                name = "gems";
+            }
+            // A feature the command line sets keeps its setting over RUBYOPT's (MRI's FEATURE_SET_RESTORE in
+            // process_options): RUBYOPT=--enable=frozen-string-literal does not undo --disable=frozen-string-literal.
+            if (_readingRubyOpt) {
+                if (_commandLineFeatures.Contains(name)) {
+                    return;
+                }
+            } else {
+                _commandLineFeatures.Add(name);
+            }
+            switch (name) {
                 case "gems":
                 case "gem":
                     _disableRubyGems = !enable;
@@ -127,12 +140,10 @@ namespace IronRuby.Hosting {
                     break;
 
                 case "all":
-                    _disableRubyGems = !enable;
-                    _disableRubyOpt = !enable;
-                    _disableDidYouMean = !enable;
-                    _disableErrorHighlight = !enable;
-                    _disableSyntaxSuggest = !enable;
-                    LanguageSetup.Options["FrozenStringLiteral"] = enable ? 1 : -1;
+                    _commandLineFeatures.Remove("all");
+                    foreach (string each in new[] { "gems", "rubyopt", "did_you_mean", "error_highlight", "syntax_suggest", "frozen_string_literal" }) {
+                        SetFeature(each, enable);
+                    }
                     break;
 
                 case "jit":
@@ -222,6 +233,10 @@ namespace IronRuby.Hosting {
         /// merely configure the interpreter are allowed there. The command line wins over it for
         /// the warning level and the encodings, and its -I and -r come after the command line's.
         /// </summary>
+        // The features --enable and --disable on the command line set, and whether RUBYOPT is being read (SetFeature).
+        private readonly HashSet<string>/*!*/ _commandLineFeatures = new HashSet<string>();
+        private bool _readingRubyOpt;
+
         private void ProcessRubyOpt(string/*!*/ rubyopt) {
             string[] args = rubyopt.Split(new[] { ' ', '\t', '\n', '\r', '\f', '\v' }, StringSplitOptions.RemoveEmptyEntries);
             if (args.Length == 0) {
@@ -256,7 +271,12 @@ namespace IronRuby.Hosting {
                     }
                 }
 
-                ParseRubyOptSwitch(arg);
+                _readingRubyOpt = true;
+                try {
+                    ParseRubyOptSwitch(arg);
+                } finally {
+                    _readingRubyOpt = false;
+                }
             }
 
             if (verbositySet) {
