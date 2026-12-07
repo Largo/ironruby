@@ -1249,6 +1249,52 @@ end
         }
 
         /// <summary>
+        /// -S's search: an empty element of PATH is the current directory, where the name is found as it is (CRuby 4.0:
+        /// PATH=":dir" ruby -S prog.rb runs ./prog.rb, with $0 "prog.rb"), and it searches in -C's directory, which MRI has
+        /// already entered (PATH="sub2" ruby -C sub -S prog.rb runs sub/sub2/prog.rb, $0 "sub2/prog.rb", and so does -S -C sub).
+        /// </summary>
+        public void HostingSearchSwitch2() {
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ir-search-" + Guid.NewGuid().ToString("N"));
+            string sub = System.IO.Path.Combine(dir, "sub"), bin = System.IO.Path.Combine(dir, "bin");
+            System.IO.Directory.CreateDirectory(System.IO.Path.Combine(sub, "sub2"));
+            System.IO.Directory.CreateDirectory(bin);
+            string name = "prog.rb";
+            foreach (string d in new[] { dir, sub, bin, System.IO.Path.Combine(sub, "sub2") }) {
+                System.IO.File.WriteAllText(System.IO.Path.Combine(d, name), "");
+            }
+            string rubyPath = Environment.GetEnvironmentVariable("RUBYPATH"), path = Environment.GetEnvironmentVariable("PATH");
+            string cwd = Environment.CurrentDirectory;
+            char separator = System.IO.Path.PathSeparator;
+            try {
+                Environment.CurrentDirectory = dir;
+                Environment.SetEnvironmentVariable("RUBYPATH", null);
+
+                // an empty element, first, in the middle or last, is the current directory
+                Environment.SetEnvironmentVariable("PATH", separator + bin);
+                Assert((string)ParseRubyOptions("-S", name).Options["MainFile"] == name);
+                Environment.SetEnvironmentVariable("PATH", "nothere" + separator + separator + bin);
+                Assert((string)ParseRubyOptions("-S", name).Options["MainFile"] == name);
+                Environment.SetEnvironmentVariable("PATH", bin + separator);
+                Assert(((string)ParseRubyOptions("-S", name).Options["MainFile"]).EndsWith("bin/" + name));
+
+                // a relative directory is one in -C's, whichever side of -S it is on
+                Environment.SetEnvironmentVariable("PATH", "sub2");
+                Assert((string)ParseRubyOptions("-C", "sub", "-S", name).Options["MainFile"] == "sub2/" + name);
+                Assert((string)ParseRubyOptions("-S", "-C", "sub", name).Options["MainFile"] == "sub2/" + name);
+                Environment.SetEnvironmentVariable("PATH", "bin");
+                Assert((string)ParseRubyOptions("-S", name).Options["MainFile"] == "bin/" + name);
+                Assert((string)ParseRubyOptions("-C", "sub", "-S", name).Options["MainFile"] == name);
+                Environment.SetEnvironmentVariable("PATH", separator.ToString());
+                Assert((string)ParseRubyOptions("-C", "sub", "-S", name).Options["MainFile"] == name);
+            } finally {
+                Environment.CurrentDirectory = cwd;
+                Environment.SetEnvironmentVariable("RUBYPATH", rubyPath);
+                Environment.SetEnvironmentVariable("PATH", path);
+                System.IO.Directory.Delete(dir, true);
+            }
+        }
+
+        /// <summary>
         /// The switches on the main script's #!...ruby line count as if given on the command line (MRI's moreswitches): -n,
         /// -p, -l, -a, -w, -W with its level and -d remake the options before the script is parsed, and a word that is no
         /// switch, or a -W:category, is passed over. CRuby's TestRubyOptions#test_flag_in_shebang runs `#!ruby -p`.

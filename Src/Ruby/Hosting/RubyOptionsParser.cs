@@ -1065,8 +1065,10 @@ namespace IronRuby.Hosting {
         /// <summary>
         /// MRI's -S search (dln_find_file_r): RUBYPATH's directories and then PATH's, a leading ~ in one being $HOME; a name
         /// with a directory in it is not looked for. A directory that with the name does not fit a path buffer (PATH_MAX,
-        /// bytes) is passed over, with a warning under -w that names what had been copied of it (openpath). The name itself
-        /// when it is found nowhere, which the script's loading then reports missing.
+        /// bytes) is passed over, with a warning under -w that names what had been copied of it (openpath). An empty element
+        /// is the current directory, where the name is found as it is. The name itself when it is found nowhere, which the
+        /// script's loading then reports missing. MRI enters -C's directory (and -x's) before it searches (process_options
+        /// runs the chdir as it reads the option), so a relative directory of the path is one in -C's.
         /// </summary>
         private string FindMainFileFromPath(string mainFileFromPath) {
             if (mainFileFromPath.StartsWith("/", StringComparison.Ordinal) || mainFileFromPath.StartsWith("./", StringComparison.Ordinal) ||
@@ -1079,15 +1081,18 @@ namespace IronRuby.Hosting {
                     continue;
                 }
                 foreach (string p in path.Split(Path.PathSeparator)) {
+                    string fullPath;
                     if (p.Length == 0) {
-                        continue;
+                        fullPath = mainFileFromPath;
+                    } else {
+                        string directory = ExpandSearchDirectory(p, mainFileFromPath);
+                        if (directory == null) {
+                            continue;
+                        }
+                        fullPath = RubyUtils.CombinePaths(directory, mainFileFromPath);
                     }
-                    string directory = ExpandSearchDirectory(p, mainFileFromPath);
-                    if (directory == null) {
-                        continue;
-                    }
-                    string fullPath = RubyUtils.CombinePaths(directory, mainFileFromPath);
-                    if (Platform.FileExists(fullPath)) {
+                    string changeDirectory = ConsoleOptions.ChangeDirectory;
+                    if (Platform.FileExists(changeDirectory != null ? Path.Combine(changeDirectory, fullPath) : fullPath)) {
                         return fullPath;
                     }
                 }
