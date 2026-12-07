@@ -328,6 +328,42 @@ namespace IronRuby.Hosting {
             if (command.IndexOf('\uFFFD') < 0) {
                 return null;
             }
+            var args = ReadProcessArguments();
+            if (args == null) {
+                return null;
+            }
+
+            var joined = new List<byte>();
+            bool any = false;
+            for (int i = 0; i < args.Count; i++) {
+                byte[] arg = args[i];
+                byte[] code = null;
+                if (arg.Length == 2 && arg[0] == '-' && arg[1] == 'e' && i + 1 < args.Count) {
+                    code = args[++i];
+                } else if (arg.Length > 2 && arg[0] == '-' && arg[1] == 'e') {
+                    code = new byte[arg.Length - 2];
+                    Array.Copy(arg, 2, code, 0, code.Length);
+                } else if (arg.Length == 2 && arg[0] == '-' && arg[1] == '-') {
+                    break;
+                }
+                if (code != null) {
+                    if (any) {
+                        joined.Add((byte)'\n');
+                    }
+                    joined.AddRange(code);
+                    any = true;
+                }
+            }
+
+            byte[] result = joined.ToArray();
+            return any && Encoding.UTF8.GetString(result) == command ? result : null;
+        }
+
+        /// <summary>
+        /// The process's command line as the bytes it was given (on Linux, /proc/self/cmdline), which .NET has decoded as
+        /// UTF-8, U+FFFD in place of what is none. Null where it cannot be read.
+        /// </summary>
+        internal static List<byte[]> ReadProcessArguments() {
             try {
                 const string cmdline = "/proc/self/cmdline";
                 if (!File.Exists(cmdline)) {
@@ -344,31 +380,7 @@ namespace IronRuby.Hosting {
                         start = i + 1;
                     }
                 }
-
-                var joined = new List<byte>();
-                bool any = false;
-                for (int i = 0; i < args.Count; i++) {
-                    byte[] arg = args[i];
-                    byte[] code = null;
-                    if (arg.Length == 2 && arg[0] == '-' && arg[1] == 'e' && i + 1 < args.Count) {
-                        code = args[++i];
-                    } else if (arg.Length > 2 && arg[0] == '-' && arg[1] == 'e') {
-                        code = new byte[arg.Length - 2];
-                        Array.Copy(arg, 2, code, 0, code.Length);
-                    } else if (arg.Length == 2 && arg[0] == '-' && arg[1] == '-') {
-                        break;
-                    }
-                    if (code != null) {
-                        if (any) {
-                            joined.Add((byte)'\n');
-                        }
-                        joined.AddRange(code);
-                        any = true;
-                    }
-                }
-
-                byte[] result = joined.ToArray();
-                return any && Encoding.UTF8.GetString(result) == command ? result : null;
+                return args;
             } catch (IOException) {
                 return null;
             } catch (UnauthorizedAccessException) {

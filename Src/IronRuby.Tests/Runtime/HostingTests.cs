@@ -1067,6 +1067,23 @@ end
         }
 
         /// <summary>
+        /// An invalid switch's character is named as MRI's proc_options does: as it is when Onigmo's [[:graph:]] holds it,
+        /// else as ruby_escaped_char writes it (\c? for DEL), else its code point in "\x%.2x" (lowercase, as many digits as
+        /// it needs). A U+FFFD that is not on the process's command line as invalid UTF-8 is a character like any other.
+        /// Messages are CRuby 4.0.10's.
+        /// </summary>
+        public void HostingInvalidSwitch2() {
+            foreach (var pair in new[] {
+                new[] { "-\x1f", "-\\x1f" }, new[] { "-\x7f", "-\\c?" }, new[] { "-\x1b", "-\\e" }, new[] { "-\u00a0", "-\\xa0" },
+                new[] { "-\u0085", "-\\x85" }, new[] { "-\u2028", "-\\x2028" }, new[] { "-\U0010FFFF", "-\\x10ffff" },
+                new[] { "-\u200b", "-\u200b" }, new[] { "-\ufeff", "-\ufeff" }, new[] { "-\u00e9", "-\u00e9" },
+                new[] { "-\U0001F600", "-\U0001F600" }, new[] { "-\ufffd", "-\ufffd" }, new[] { "- ", "-\\x20" },
+            }) {
+                Assert(OptionError(pair[0], "-e", "1") == "ruby: invalid option " + pair[1] + "  (-h will show valid options) (RuntimeError)");
+            }
+        }
+
+        /// <summary>
         /// --copyright prints RUBY_COPYRIGHT and ends the run. What MRI's process_options prints comes in its order: the usage
         /// alone (-h, --help, --dump=usage), else the version, -v's or --version's (which then ends the run), else
         /// --copyright's text, after -v's version. CRuby 4.0.10: `ruby -v --copyright` prints both, `ruby --version

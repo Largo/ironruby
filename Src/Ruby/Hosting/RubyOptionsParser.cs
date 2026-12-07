@@ -522,8 +522,9 @@ namespace IronRuby.Hosting {
         }
 
         /// <summary>
-        /// MRI's "invalid option": a long option is named whole, a short one by its letter, which is escaped if it
-        /// cannot be printed (-\r, -\x01).
+        /// MRI's "invalid option": a long option is named whole, a short one by its character (proc_options' default case):
+        /// as it is when Onigmo's [[:graph:]] holds it, else as ruby_escaped_char writes it (-\r, -\e, -\c? for DEL), else
+        /// its code point as "\x%.2x" (-\x1f, -\xa0, -\x2028), or the first byte when it is no valid UTF-8 (-\xff).
         /// </summary>
         private static InvalidOptionException/*!*/ InvalidSwitch(string/*!*/ arg) {
             string name;
@@ -540,16 +541,45 @@ namespace IronRuby.Hosting {
                     case '\a': name = "-\\a"; break;
                     case '\b': name = "-\\b"; break;
                     case '\x1b': name = "-\\e"; break;
+                    case '\x7f': name = "-\\c?"; break;
                     default:
-                        if (c < 0x20 || c == 0x7f) {
-                            name = "-\\x" + ((int)c).ToString("X2", CultureInfo.InvariantCulture);
+                        int invalidByte = (c == '\uFFFD') ? InvalidLeadByte(arg) : -1;
+                        if (invalidByte >= 0) {
+                            name = "-\\x" + invalidByte.ToString("x2", CultureInfo.InvariantCulture);
+                            break;
+                        }
+                        bool pair = Char.IsHighSurrogate(c) && arg.Length > 2 && Char.IsLowSurrogate(arg[2]);
+                        int codepoint = pair ? Char.ConvertToUtf32(c, arg[2]) : c;
+                        if (CodePointRanges.Contains(UnicodeProperties.GetRanges(UnicodeProperties.FindPosix("graph")), codepoint, codepoint)) {
+                            name = arg.Substring(0, pair ? 3 : 2);
                         } else {
-                            name = arg.Substring(0, (Char.IsHighSurrogate(c) && arg.Length > 2) ? 3 : 2);
+                            name = "-\\x" + codepoint.ToString("x2", CultureInfo.InvariantCulture);
                         }
                         break;
                 }
             }
             return new InvalidOptionException(String.Format("ruby: invalid option {0}  (-h will show valid options) (RuntimeError)", name));
+        }
+
+        /// <summary>
+        /// The byte after the '-' of a switch that .NET decoded lossily (a U+FFFD for bytes that are no UTF-8), read back
+        /// from the process's command line; -1 when the switch is not there or its character really was U+FFFD.
+        /// </summary>
+        private static int InvalidLeadByte(string/*!*/ arg) {
+            // the host's decoder and Encoding.UTF8 need not make as many U+FFFDs of a bad sequence (an encoded surrogate)
+            var arguments = RubyCommandLine.ReadProcessArguments();
+            string decoded = arg.Replace("\uFFFD", "");
+            if (arguments != null) {
+                foreach (byte[] raw in arguments) {
+                    if (raw.Length > 1 && raw[0] == (byte)'-' && System.Text.Encoding.UTF8.GetString(raw).Replace("\uFFFD", "") == decoded) {
+                        System.Text.Rune rune;
+                        int consumed;
+                        return System.Text.Rune.DecodeFromUtf8(new ReadOnlySpan<byte>(raw, 1, raw.Length - 1), out rune, out consumed) ==
+                            System.Buffers.OperationStatus.Done ? -1 : raw[1];
+                    }
+                }
+            }
+            return -1;
         }
 
         private static InvalidOptionException/*!*/ CannotChdir() {
