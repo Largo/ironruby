@@ -867,6 +867,18 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
    on other receivers are PR 316's (perf/jit-direct-calls), not attempted here; a Float written to an Array
    element (arr_write, 24 bytes: the element holds an object; a double[] strategy for Arrays would be the
    change); and a block loop's closure variable written back at each entry (each_sum, 3 bytes an element).
+   Round 17+2 (2026-12-07, on d300dc54) measured NBody again: 6.04 MB per iteration, 24.15 bytes per `advance`,
+   and by type (the GC AllocationTick listener, 57 of 57 samples) all of it is `MutableTuple<object>`, the
+   locals tuple `advance`'s method prologue makes (MethodDefinition, `scope.MakeLocalsStorage()`) before it takes
+   its parked scope (`IR_PARKED_SCOPES=verbose`: `advance` and `energy` park; with IR_PARKED_SCOPES=0 the same
+   `advance` costs 448 bytes - scope 160, two Procs, two BlockParams). Nothing in the typed bodies allocates any
+   more: no Float, Integer or Array of results. The tuple is outside the JIT - the parked-scope prologue - and is
+   perf/parkedtuple's (round forty, rejected for time: a second interlocked take of a kept tuple and its clear cost
+   what the 24-byte allocation does). Not attempted again here. The way that rejection names: the prologue takes
+   the parked scope first and the scope brings its tuple, one exchange for both, so a call that parks makes no
+   tuple and pays no second take - a change to how every parking light frame enters (MethodDefinition's
+   prologue, RubyOps.TakeParkedScope, ScopeBuilder.MaterializeLocals), with parked-scope-matrix and
+   parked-tuple-matrix rows to write first.
 3. **CD's red-black tree** (`put`, `tree_insert`, `find_node`, `Vector2D#compare_to`:
    18.5% of self time now that `is_in_voxel` is compiled). `compare_to` is
    screen-rejected over its self call of `compare_numbers`, a three-line Float-only
@@ -962,6 +974,28 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
    call with a literal block - what the rule, the BlockParam and the block's frame do per call, without
    allocating - which is /perf-frame's kind of work, and which every iterator call pays, not only
    Permute's. Not the loop tier.
+   Round 17+2 (2026-12-07, on 71bb5ed9) profiled it again with callgrind (10 iterations of `benchmark` after 60 of
+   warm-up, DOTNET_TieredCompilation=0, JIT frames named from the .NET perf map; 165.5M instructions, main thread).
+   The picture has moved since the entries above: `Permute#permute` is compiled now (IR|Permute#permute, the
+   `downto` block inline), and the block entry is gone from the profile. Self, grouped:
+   - permute's compiled body 20.1%;
+   - instance variables, through helpers that are calls: JitRuntime.GetIVar 7.4%, RubyOps.TryReadCached 5.3%,
+     RubyOps.AsRubyObject 3.1%, TryWriteCached 1.4%, SetIVar 1.3% - about 18.5% (`@count += 1` per call, `@v`
+     read four times per `swap`, two swaps per iteration);
+   - Array elements: JitRuntime.IndexInt 5.2%, RubyArray.JitReplaceElement 4.5%, IndexStoreInt 3.4%,
+     IndexStoreIntOrCall 3.0%, ExactArray 1.95%, JitElementOrNil 1.8% - about 20%;
+   - runtime helper stubs that the perf map does not name, attributed by their callers: three called from
+     IndexInt, ExactArray, IndexStoreInt and IndexStoreIntOrCall (6.6M + 5.5M + 5.5M, about 9.9% - by their callers
+     the type tests of RubyArray, which is not sealed: CORINFO_HELP_ISINSTANCEOFCLASS, as perf/jit-guards found for
+     RubyObject), one called only from JitReplaceElement (3.9M, 2.3% - most likely the covariance check of a store
+     into an object[]), and one called from permute's body (10.3M, 6.2%, not identified), libcoreclr 3.3%;
+   - Integer representation: DemoteToInt 2.2%, NarrowLong 1.05% (`n1 = n - 1` is a long the body narrows back);
+   - memset 1.8% (the allocations' zeroing), CheckStack 0.8%.
+   Where the 1.25 goes, then: not the block any more, but ivar and element access done as chains of helper calls
+   with type tests in them. Ways on, none in JitCompiler.cs or JitStub.cs: exact-type tests of RubyArray
+   (`GetType() == typeof(RubyArray)` and Unsafe.As, as perf/jit-guards did for RubyObject) in ExactArray, IndexInt
+   and IndexStoreInt; a store into RubyArray's own object[] without the covariance check (it never holds a covariant
+   array); and the GetIVar -> TryReadCached -> AsRubyObject chain inlined for a site's cached shape. Not tried yet.
 5. **Rules bake the interpreted LightLambda of a method the JIT never wraps**
    (`LightLambda::Run*`, ~1% of Richards' `schedule`): a rule-level read of the body's
    current delegate, as b78ec3f5 did for stubs, would remove the hop once the body is
@@ -2386,6 +2420,26 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     a probe file is not to be believed (tiering of the driver loop).
   - Checks: new `Util/symbol-proc-matrix.rb` (CRuby's output on baseline, change, switch off), method-proc matrix still
     CRuby's; new test Symbol_ToProcSites1; 319 related IronRuby.Tests pass.
+
+- **perf/nbody round 17+1, first (2026-12-07) - a type-tested Integer is boxed where the .NET JIT sees it made**
+  (the audit round 19's gate asked for: f9fd23af, Coerce's Int -> Obj through Int32ToObject, made `v.nil?` of an
+  Integer 1.3x master, since the .NET JIT cannot see the exact type of the cache's box, so the inlined IsNil kept
+  its type tests and calls of ClassOf; happy-gauss's 51efa3da gives nil? a plain box). The other consumers of
+  Coerce's Int -> Obj, read one by one: IsIdentical's argument (`o == i`, `o.equal?(i)`) is only compared by
+  reference (an Integer receiver deopts first), nothing to fold; CaseSubjectNotClrName and the case/when helpers
+  take an object-typed subject, never a coerced Int (a typed subject has typed tests), and `whenmod` counts the
+  same either way; `NIL_CONSTANT == i` and StringEqualsString take one but are rare and were not changed;
+  IsKindOf (is_a?, kind_of?, instance_of?) and ModuleCaseEquals (`C === i`) type-test it through ClassOf, inlined.
+  `Util/bench/int-test-shapes.rb` (new), callgrind instructions per call, one shape per process, cache's box ->
+  plain box: isa 2199.3 -> 2190.7, kindof 2237.3 -> 2228.8, insof 2130.3 -> 2121.8, caseeq 2004.4 -> 1995.8 (each
+  -8.5, master's count again); DOTNET_JitDisasm of `jitentry$isa`: 1184 -> 1117 bytes, the calls of ClassOf,
+  IsImmediateValue and Int32ToObject gone, ClassOf folded into one GetImmediateClassOfNonRubyObject. Time (ab.rb,
+  six rounds, master / switch off / on): isa 66.6 / 67.2 / 67.0, caseeq 61.7 / 62.6 / 59.2 ns, overlapping (the
+  generic driver loop is most of a row). JitCompiler.BoxForTest gives those two a plain Convert of an Int;
+  IR_JIT_TESTED_BOXES=0 restores Coerce. JitCore_TestedBoxes1 and hot-shapes-matrix rows (cold, hot, Integer
+  including a module, an is_a? of its own defined and removed, String.=== defined; CRuby 4.0.10's output, the
+  same as built, with -X:NoJIT -X:NoOSR, with the switch off and on master).
+
 - **Round 17 of /perf-core (2026-12-05, on 98266398, not gated): seven prelude entries, survey of Ruby-defined core
   methods ordinary programs call** (probes per method, ab.rb 4 rounds of 300k against the unchanged build,
   rows added to `Util/bench/core-small.rb`). A survey of 33 such methods against CRuby found the far ones outside
@@ -11714,6 +11768,38 @@ after master (#228 to #233) had been merged into both trees.
   rescue nil`, `find ... rescue nil`): taken the same way, the screen would pass them and the compiler bail on each.
   Taking them for real needs a try in the typed body that catches what the call raises but not a deopt, and sets and
   restores $!, for 25 methods most of which stop at another call. Not worth it before PR 316's calls land.
+
+- **perf/nbody round 17+2 (0f527559, reverted in the next commit, 2026-12-07) - a parked scope brings its locals tuple
+  to the call that takes it** (gap 2; the design perf/parkedtuple's rejection named). EndPark cleared the scope's
+  tuple (flat, 1, 2, 4 or 8 objects, exact types) and kept it on the ParkedProcs; the call that took the scope
+  (TakeParkedScope's one exchange) took the tuple with a plain read, RubyOps.TakeParkedLocals<T> - the full prologue
+  taking the scope first, a light frame with register locals when it made the scope. Switch IR_PARKED_TUPLE.
+  Correct: `Util/parked-tuple-matrix.rb` (round forty's rows plus re-entry from the method's own block, throw
+  through it, Fiber.yield inside it) printed CRuby 4.0.10's output as built, with the switch off, IR_PARKED_SCOPES=0,
+  IR_LIGHT_FRAMES=0, -X:NoJIT -X:NoOSR and -X:NoJITCalls, and three rows went wrong with the clear left out.
+  Bytes: NBody 24.15 -> 0.15 per `advance` (6.04 MB -> about 40 KB per iteration). Callgrind instructions per call,
+  switch off -> on (`Util/bench/parked-tuple-shapes.rb`, one shape per process, 20,000 calls): sum_with 2730.0 ->
+  2730.1, has_some 2300.7 -> 2300.7, advance 26784.9 -> 26786.9, locals4 2803.7 -> 2803.7, locals8 3058.7 -> 3058.7;
+  with collections in the section (sum_with 400,000 calls, advance 40,000): 2770.4 -> 2770.4, 26778.4 -> 26780.4 -
+  the take and the clear cost what the allocation does, and a gen0 collection of tuples nothing keeps costs next to
+  nothing per call. AWFY 12 s, thirteen benchmarks (--quick), on/off in both orders: geomean 0.979 and 1.009; none
+  more than 5% slower in both (Queens 1.070 and 1.042, CD 1.044 and 1.008); NBody 0.945 and 0.937 - faster in both
+  orders, the one benchmark the bytes are most of. Rejected by the round's rule - kept only if callgrind on parked
+  light frames is lower than without, not equal - though, unlike round forty's form (+2-3%), it was not dearer
+  either. If it is taken up again, the case for it is NBody's time in both orders and the bytes, not instructions.
+
+- **perf/nbody round 17+1, second (2026-12-07) - JitRuntime.ClassOf tests Integer and Float first** (rejected).
+  ClassOf casts to IRubyObject first, the slowest test for a boxed Int32 or Double (generic math's interfaces);
+  RubyContext.GetImmediateClassOf tests int and double first. Two forms, switch IR_JIT_CLASSOF_IMMEDIATE, callgrind
+  instructions per call (`Util/bench/int-test-shapes.rb`, one shape per process, off -> on). (a) `self is int ||
+  self is double` -> GetImmediateClassOf, before the cast: Integer's and Float's type tests 140-150 fewer (nilq
+  1673.3 -> 1523.3, isa 2193.7 -> 2043.8, fisa 2234.0 -> 2092.0, fnilq 1699.0 -> 1556.9), but a Ruby object's
+  `o.is_a?(C)` 54 more (oisa 1926.7 -> 1980.7); entry guards with Integer or Float arguments did not move (int_args,
+  flt_args, obj_args equal: those guards do not call ClassOf). (b) an exact RubyObject type test first, then int and
+  double: oisa still 17 more (1929.6 -> 1946.7) and the numbers' gain shrank to 17-52. AWFY with (a), eight
+  benchmarks, 12 s, two runs: geomean 0.998 and 0.991 (noise). Kept neither: the numbers' gain is real, a Ruby
+  object's is_a? pays for it, and no benchmark moves; the type tests of a number the body holds unboxed already get
+  their fold from a plain box (BoxForTest, round 17+1's first entry).
 
 - **Round 17 of /perf-core (2026-12-05, on 98266398) - tried and not kept:**
   - **Array#dig** (still 5.7-10x CRuby in the survey): `[[1, 2]].dig(0, 1)` 222 ns, its floor `@n[0][1]` 49. Without the
