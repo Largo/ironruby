@@ -164,7 +164,9 @@ namespace IronRuby.Runtime.Jit {
                 // `x = o.m(...)' that is the body's value (`def f(o); x = o.m(1); end'): a value x cannot hold would be kept for a
                 // resume at the next statement (KeepInLocal), and there is none, so the body would return x's default. A miss
                 // deopts before the call instead, and the generic body makes it.
-                return AssignmentReturned(node) ? ReceiverSiteUse.None : ReceiverSiteUse.Local;
+                // Nor one that assigns an inline iterator's block parameter, which the iterator binds again before the resume
+                // (AssignsIteratorParameter).
+                return (AssignmentReturned(node) || AssignsIteratorParameter(node)) ? ReceiverSiteUse.None : ReceiverSiteUse.Local;
             }
             return ReceiverSiteUse.Value;
         }

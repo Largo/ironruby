@@ -536,6 +536,42 @@ namespace IronRuby.Runtime.Jit {
             return null;
         }
 
+        /// <summary>
+        /// Whether `x = o.m(...)' at <paramref name="node"/> assigns a parameter of the block of an iterator the typed body runs
+        /// inline (`3.times { |j| j = o.m(j) }'): a value kept for the resume at the next statement (KeepInLocal) would outlive
+        /// the iterator binding the parameter for the next iteration, which the resume would then undo.
+        /// </summary>
+        private bool AssignsIteratorParameter(MethodCall/*!*/ node) {
+            LocalVariable local = null;
+            var lists = _resumeLists ?? ResumeLists(_ast);
+            foreach (var list in lists) {
+                foreach (var statement in list) {
+                    var assign = statement as SimpleAssignmentExpression;
+                    if (assign != null && assign.Operation == null && assign.Right == node) { local = assign.Left as LocalVariable; }
+                }
+            }
+            if (local == null) { return false; }
+            foreach (var list in lists) {
+                foreach (var statement in list) {
+                    var iterator = InlineIteratorOf(statement);
+                    var ps = (iterator != null) ? ((BlockDefinition)iterator.Block).Parameters : null;
+                    if (ps == null) { continue; }
+                    foreach (var p in ps.Mandatory) {
+                        if (SameLocal(p as LocalVariable, local)) { return true; }
+                    }
+                    foreach (var o in ps.Optional) {
+                        if (SameLocal(o.Left as LocalVariable, local)) { return true; }
+                    }
+                    if (SameLocal(ps.Unsplat as LocalVariable, local) || SameLocal(ps.Block, local)) { return true; }
+                }
+            }
+            return false;
+        }
+
+        private static bool SameLocal(LocalVariable a, LocalVariable/*!*/ b) {
+            return a != null && a.Name == b.Name && a.DefinitionLexicalDepth == b.DefinitionLexicalDepth;
+        }
+
         // What evaluating the arguments from <paramref name="start"/> on assumes of the world: nothing, for a local, a literal, self.
         private static bool AssumesNothing(RExpr[]/*!*/ arguments, int start) {
             for (int i = start; i < arguments.Length; i++) {
