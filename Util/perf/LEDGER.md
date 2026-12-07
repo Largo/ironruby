@@ -2968,6 +2968,17 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     `Hooks_SingletonFromClass1`; hook-matrix gains clone and dup rows (51). Gate-matrices on hook, dmeth, dmeth-jit,
     respond-to, sdef, struct, extend, prepend, prepend2, iter-singleton, refinement, value-object, clr-class,
     megamorphic, dup, hot-shapes in the six modes and with the switch off: 112 same.
+  - **Measured together (both switches on against both off, the same build).** Callgrind: `C.define_method` of a new
+    name 18,782 -> 15,893 instructions (round 24: 18,637), of the same name 8,948 -> 8,932, define_singleton_method on a
+    new object 16,381 -> 14,426 (round 24: 16,338), attr_accessor of a new name 32,514 -> 29,640, OpenStruct.new
+    135,223 -> 133,711 (round 24: 133,891), os_app 245,713 -> 242,833, Struct.new(:a, :b) 77,736 -> 77,822 (its
+    accessors are defined without hooks). Time, one shape per process, best of 7 by the monotonic clock, median of 6
+    alternating processes: define_method of a new name 2,052 -> 1,716 ns, define_singleton_method 1,138 -> 930,
+    attr_accessor 4,279 -> 3,916, Struct.new 8,287 -> 8,316 (noise). ostr36-shapes N=3000 against the base build
+    a380429c, 10 alternating processes: os_new 6,667 -> 6,667 ns (the bench's tick resolution; round 24 had 6,061),
+    os_app 14,215 -> 14,289 (spread 11,300-18,200 on both: noise), dsm_blk 514 -> 400. Pinned with taskset to one
+    core, os_new read 16 us on both builds: that core is slower, not the change. Checks on 04199b0d: parallel-tests.sh
+    (1,662 tests, Release, net10.0) and one whole run in one process: PASSED.
 - **Round twenty-four: define_method and the Proc's flags (2026-12-07, on claude/perf-singleton f988f0e4)** - not gated.
   Measured first (callgrind, main thread, 3,000 after 3,000 warm-up, gen0 large enough that no collection falls in the
   window): `Object.new` 4,640 instructions, with `define_singleton_method(:x, &pr)` 17,444; `C.define_method` of a new
