@@ -6559,7 +6559,8 @@ true
 
         /// <summary>
         /// Data#hash, #==, #eql?, #deconstruct and #to_h read the members' values from the stored layout (perf/data): the
-        /// recursion guard only for values that can lead back to a Data, the same hash, and a NaN member equal to itself,
+        /// recursion guard only for values that can lead back to a Data (a String subclass's #== and a string's own can), the
+        /// same hash, and a NaN member equal to itself,
         /// as CRuby's rb_equal answers for the same object.
         /// </summary>
         public void Data_LayoutValues1() {
@@ -6582,6 +6583,19 @@ p [D.new(x: n, y: 1) == D.new(x: n, y: 1), D.new(x: n, y: 1).eql?(D.new(x: n, y:
 p [d.to_h, d.to_h { |key, v| [key.to_s, v * 2] }, d.to_h.equal?(d.to_h), d.deconstruct]
 p({ D.new(x: 1, y: 2) => :v }[D.new(x: 1, y: 2)])
 p Class.new(D).new(x: 1, y: 2).to_h
+class Evil < String
+  def ==(_) = $d1 == $d2
+  def eql?(_) = $d1.eql?($d2)
+  def hash = $d1.hash
+end
+$d1 = D.new(x: Evil.new(""a""), y: 1)
+$d2 = D.new(x: Evil.new(""a""), y: 1)
+p [$d1 == $d2, $d1.eql?($d2), $d1.hash.class]
+s = +""a""
+def s.==(_) = $e1 == $e2
+$e1 = D.new(x: s, y: 1)
+$e2 = D.new(x: +""a"", y: 1)
+p $e1 == $e2
 ", @"
 [true, false, false]
 [Integer, true]
@@ -6591,12 +6605,15 @@ p Class.new(D).new(x: 1, y: 2).to_h
 [{x: 1, y: 2}, {""x"" => 2, ""y"" => 4}, false, [1, 2]]
 :v
 {x: 1, y: 2}
+[true, true, Integer]
+true
 ");
         }
 
         /// <summary>
         /// Struct#to_h reads the member list and the slots, with a block yielding each member and value from its own
-        /// loop, as rb_struct_to_h does (perf/structtoh): not a subclass's own #[], #members or #each_pair.
+        /// loop, as rb_struct_to_h does (perf/structtoh): not a subclass's own #[], #members or #each_pair, and each value
+        /// as the loop comes to its slot, so a block that sets a later member yields the new value.
         /// </summary>
         public void Struct_ToHashSlots1() {
             TestOutput(@"
@@ -6608,12 +6625,15 @@ p [Class.new(S) { def [](_) = 99 }.new(1, 2).to_h, Class.new(S) { def members = 
 p Class.new(S) { def each_pair = yield(:z, 0) }.new(1, 2).to_h { |a, b| [a, b] }
 p [(s.to_h { |k, _| k } rescue $!.class), (s.to_h { |k, _| [k] } rescue $!.message), s.to_h { break 42 }]
 p [Struct.new(:a, :b, keyword_init: true).new(a: 1, b: 2).to_h, s.to_h.equal?(s.to_h)]
+t = S.new(1, 2)
+p [t.to_h { |k, v| t.y = 99 if k == :x; [k, v] }, Class.new(S) { def [](_) = 99 }.new(1, 2).to_h { |k, v| [k, v] }]
 ", @"
 [{x: 1, y: 2}, {""x"" => 1, ""y"" => 2}, {1 => :x, 2 => :y}]
 [{x: 1, y: 2}, {x: 1, y: 2}]
 {x: 1, y: 2}
 [TypeError, ""element has wrong array length (expected 2, was 1)"", 42]
 [{a: 1, b: 2}, false]
+[{x: 1, y: 99}, {x: 1, y: 2}]
 ");
         }
 
@@ -6653,7 +6673,8 @@ p r
 
         /// <summary>
         /// Hash#compact copies and deletes with the core's own #dup and #delete_if and tests for nil itself, as
-        /// rb_hash_compact does (perf/hcompact): a subclass's #dup or #delete_if and a value's #nil? are not called.
+        /// rb_hash_compact does (perf/hcompact): a subclass's #dup or #delete_if and a value's #nil? are not called. The
+        /// test's Proc is a hidden constant that no constant reflection sees and a program's own IR_NIL_VALUE is not hidden by.
         /// </summary>
         public void Hash_CompactCore1() {
             TestOutput(@"
@@ -6673,6 +6694,10 @@ sub2 = Class.new(Hash) { def delete_if = :mine }
 p sub2.new.merge!(a: nil, b: 1).compact
 c = {a: nil, b: 1}.freeze.compact
 p [c, c.frozen?]
+IR_NIL_VALUE = :mine
+class MyHash < Hash; p IR_NIL_VALUE; end
+p [Hash.constants, Hash.const_defined?(:NIL_VALUE__), (Hash::NIL_VALUE__ rescue $!.message)]
+p MyHash.new.merge!(a: nil, b: 1).compact
 ", @"
 [{a: 1, c: false, d: 2}, {}]
 [{b: 1}, 5, 5]
@@ -6680,6 +6705,9 @@ p [c, c.frozen?]
 {b: 1}
 {b: 1}
 [{b: 1}, false]
+:mine
+[[], false, ""uninitialized constant Hash::NIL_VALUE__""]
+{b: 1}
 ");
         }
 
@@ -9357,6 +9385,37 @@ p c
 ""NoMethodError: private method 'priv' called for an instance of S""
 ""ArgumentError: unknown keyword: :j""
 90000
+");
+        }
+
+        /// <summary>
+        /// A Symbol#to_proc Proc called or yielded to with keywords alone takes the call's keyword hash for its receiver, which
+        /// the method and whatever it hands self on to see as a plain Hash: the next method taking keywords binds it as an
+        /// argument, not as its keywords, cold and warm, and so does a splat of it.
+        /// </summary>
+        public void Symbol_ToProcKeywordReceiver1() {
+            TestOutput(@"
+require 'ruby4'
+def m(a = nil, **kw) = [a, kw]
+p m(:itself.to_proc.call(k: 1))
+def y = yield(a: 1)
+p m(y(&:itself))
+module Log; def self.info(msg = nil, **opts) = [msg, opts]; end
+class Hash; def log = Log.info(self); end
+p :log.to_proc.call(user: 1)
+h = :itself.to_proc.call(k: 2)
+p m(*[h]), m(h), h.frozen?
+r = nil
+300.times { |i| r = m(:itself.to_proc.call(k: i)) }
+p r
+", @"
+[{k: 1}, {}]
+[{a: 1}, {}]
+[{user: 1}, {}]
+[{k: 2}, {}]
+[{k: 2}, {}]
+false
+[{k: 299}, {}]
 ");
         }
 
@@ -12296,7 +12355,8 @@ false
 
         /// <summary>
         /// Enumerator::Generator#each calls its block with a yielder and the arguments, keywords included, with or without a
-        /// block (generator_each); the yielder of a call without one raises LocalJumpError when yielded to. Expected output is CRuby 4.0's.
+        /// block (generator_each); the yielder of a call without one raises LocalJumpError, reason :noreason, when yielded to.
+        /// Expected output is CRuby 4.0's.
         /// </summary>
         public void Generator_EachWithoutBlock1() {
             TestOutput(@"
@@ -12304,7 +12364,7 @@ require 'ruby4'
 g = Enumerator::Generator.new { |y, *a| y << 1; y.yield 2, 3; [:done, a] }
 p g.each { |*x| p x }
 p g.each(4, 5) { |*x| p x }
-begin; g.each; rescue LocalJumpError => e; p e.message; end
+begin; g.each; rescue LocalJumpError => e; p [e.message, e.reason]; end
 p Enumerator::Generator.new { |_| 7 }.each
 f = ->(_) { true }
 p Enumerator::Generator.new(&f).each(**{})
@@ -12317,7 +12377,7 @@ p Enumerator::Generator.new { |_, **kw| kw }.each(a: 1)
 [1]
 [2, 3]
 [:done, [4, 5]]
-""no block given""
+[""no block given"", :noreason]
 7
 true
 ""wrong number of arguments (given 2, expected 1)""

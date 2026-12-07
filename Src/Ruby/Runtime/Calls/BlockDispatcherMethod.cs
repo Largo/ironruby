@@ -171,6 +171,10 @@ namespace IronRuby.Runtime.Calls {
 
         public override object Invoke(BlockParam/*!*/ param, object self, Proc procArg, object arg1) {
             var site = GetSite(ref _site0, _methodName, Signature(0));
+            // Called with keywords alone (`:itself.to_proc.call(k: 1)`), the call's keyword hash is the receiver: a plain Hash
+            // to the method and to whatever it hands self on to, as the generic dispatcher's rest list made it. Still marked,
+            // the next method that takes keywords bound it as its keywords (RubyOps.ClearKeywordArguments).
+            arg1 = RubyOps.ClearKeywordArguments(arg1);
             return site.Target(site, _scope, arg1, procArg);
         }
 
