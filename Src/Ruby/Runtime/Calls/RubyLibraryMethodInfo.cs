@@ -253,7 +253,10 @@ namespace IronRuby.Runtime.Calls {
         /// <summary>
         /// :c_call before and :c_return after <paramref name="call"/>, the body of a rule for <paramref name="info"/>, a
         /// method CRuby implements in C (a library method, an attr_reader or attr_writer). Only for a rule bound while
-        /// c_call is traced: switching it on or off rebinds every rule.
+        /// c_call is traced: switching it on or off rebinds every rule. A call left by an exception (a raise, throw, a break
+        /// out of its block) reports :c_return with nil on its way out, as MRI does when it pops the C frame
+        /// (rb_vm_pop_cfunc_frame); the hook of a normal return is outside the handler, so an exception it raises is not
+        /// reported again.
         /// </summary>
         internal static Expression/*!*/ AddCallTracing(RubyMemberInfo/*!*/ info, Expression/*!*/ call, CallArguments/*!*/ args, string/*!*/ name) {
             Expression scope = AstUtils.Convert(args.MetaScope.Expression, typeof(RubyScope));
@@ -261,15 +264,23 @@ namespace IronRuby.Runtime.Calls {
             Expression method = AstUtils.Constant(info, typeof(RubyMemberInfo));
             Expression methodName = AstUtils.Constant(name);
             Expression before = Methods.TraceLibraryCall.OpCall(scope, target, method, methodName);
+            Expression unwound = Methods.TraceLibraryReturn.OpCall(scope, target, method, methodName, AstUtils.Constant(null));
 
             if (call.Type == typeof(void)) {
-                return Ast.Block(before, call, Methods.TraceLibraryReturn.OpCall(scope, target, method, methodName, AstUtils.Constant(null)));
+                return Ast.Block(
+                    before,
+                    Ast.TryCatch(call, Ast.Catch(typeof(Exception), Ast.Block(unwound, Ast.Rethrow()))),
+                    Methods.TraceLibraryReturn.OpCall(scope, target, method, methodName, AstUtils.Constant(null))
+                );
             }
 
             var result = Ast.Variable(call.Type, "#result");
             return Ast.Block(new[] { result },
                 before,
-                Ast.Assign(result, call),
+                Ast.TryCatch(
+                    Ast.Block(typeof(void), Ast.Assign(result, call)),
+                    Ast.Catch(typeof(Exception), Ast.Block(unwound, Ast.Rethrow()))
+                ),
                 Methods.TraceLibraryReturn.OpCall(scope, target, method, methodName, AstUtils.Convert(result, typeof(object))),
                 result
             );

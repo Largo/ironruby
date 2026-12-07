@@ -13395,5 +13395,45 @@ p (begin; TracePoint.new(:call) {}.enable(target: blk) {}; rescue => e; e; end)
 #<ArgumentError: can not enable any hooks>
 ");
         }
+
+        /// <summary>
+        /// A library method left by an exception (a raise in it, a throw through it, a break out of its block) reports :c_return
+        /// with nil, as MRI does when it pops the C frame; a normal return reports its value.
+        /// </summary>
+        public void TracePoint_CReturnOnException1() {
+            TestOutput(@"
+ev = []
+ids = [:each, :throw, :catch, :const_missing, :+, :map, :fetch]
+tp = TracePoint.new(:c_call, :c_return) { |t| ev << [t.event, t.method_id, (t.event == :c_return ? t.return_value : nil)].compact if ids.include?(t.method_id) }
+tp.enable do
+  catch(:t) { [2].each { throw :t } }
+  (C::Nope rescue nil)
+  (""a"" + 1 rescue nil)
+  [1].each { break }
+  [1].map { |x| x + 1 }
+  ({}.fetch(:k) rescue nil)
+end
+ev.each { |e| p e }
+", @"
+[:c_call, :catch]
+[:c_call, :each]
+[:c_call, :throw]
+[:c_return, :throw]
+[:c_return, :each]
+[:c_return, :catch]
+[:c_call, :const_missing]
+[:c_return, :const_missing]
+[:c_call, :+]
+[:c_return, :+]
+[:c_call, :each]
+[:c_return, :each]
+[:c_call, :map]
+[:c_call, :+]
+[:c_return, :+, 2]
+[:c_return, :map, [2]]
+[:c_call, :fetch]
+[:c_return, :fetch]
+");
+        }
     }
 }
