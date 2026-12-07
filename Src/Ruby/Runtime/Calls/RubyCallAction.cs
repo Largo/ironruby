@@ -301,6 +301,12 @@ namespace IronRuby.Runtime.Calls {
                     return LibraryDispatcher.TryCreateRubyCall(this, delegateType, Signature, method.Info, targetClass, target, clrTest, version, args,
                         name: _methodName);
                 }
+                // Class#new of a plain Ruby class too, as at a site with a scope (below): its construction reads no scope either. Without
+                // it a light site's `Class.new { ... }.new' built and compiled a rule for every class (~145,000 instructions apiece).
+                var lightConstructor = method.Info as RubyCustomMethodInfo;
+                if (_LightConstruction && lightConstructor != null && lightConstructor.IsInstanceConstructor && target is RubyClass && !passesKeywords) {
+                    return LibraryDispatcher.TryCreateConstruction(this, delegateType, Signature, (RubyClass)target, targetClass, version, args);
+                }
                 var lightLibraryMethod = method.Info as RubyLibraryMethodInfo;
                 return (lightLibraryMethod != null && !TracePoint.CCallTracing && !DispatchIntrinsics.IsSend(lightLibraryMethod)) ?
                     LibraryDispatcher.TryCreate(this, delegateType, Signature, lightLibraryMethod, targetClass, target, clrTest, version, args) :
@@ -381,6 +387,9 @@ namespace IronRuby.Runtime.Calls {
 
         // IR_SHARED_SHAPES=0: one shared rule per method, receiver type and delegate type; a call it does not match gets a rule of its own.
         private static readonly bool _ShareShapes = Environment.GetEnvironmentVariable("IR_SHARED_SHAPES") != "0";
+
+        // IR_LIGHT_CONSTRUCTION=0: Class#new at a light site gets a rule, as before (see BindPrecompiled).
+        private static readonly bool _LightConstruction = Environment.GetEnvironmentVariable("IR_LIGHT_CONSTRUCTION") != "0";
 
         private const RubyCallFlags SharableCallFlags = RubyCallFlags.HasScope | RubyCallFlags.HasSplattedArgument | RubyCallFlags.HasRhsArgument |
             RubyCallFlags.HasBlock | RubyCallFlags.HasImplicitSelf | RubyCallFlags.IsVariableCall | RubyCallFlags.HasSourceBlock |

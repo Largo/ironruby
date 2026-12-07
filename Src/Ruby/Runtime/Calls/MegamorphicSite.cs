@@ -135,11 +135,14 @@ namespace IronRuby.Runtime.Calls {
     }
 
     internal sealed class MegamorphicSite<T> : MegamorphicSite where T : class {
-        // an immutable snapshot: open addressing over a power of two, a null value is an empty slot
+        // Open addressing over a power of two, a null value is an empty slot. A slot goes from empty to taken once: the key is
+        // written first and the value published after it (Volatile.Write), so a reader that sees the value sees its key; a
+        // taken slot's value may be replaced, never its key. Writers hold the site's lock. A table is filled up to half its
+        // slots in place and then copied into one twice its size; past MaxEntries a new small one starts over.
         private sealed class Table {
             internal readonly int[]/*!*/ Keys;
             internal readonly T[]/*!*/ Values;
-            internal readonly int Count;
+            internal int Count;
 
             internal Table(int capacity, int count) {
                 Keys = new int[capacity];
@@ -180,7 +183,7 @@ namespace IronRuby.Runtime.Calls {
             Table table = Volatile.Read(ref _table);
             int mask = table.Keys.Length - 1;
             for (int i = key & mask; ; i = (i + 1) & mask) {
-                T value = table.Values[i];
+                T value = Volatile.Read(ref table.Values[i]);
                 if (value == null) {
                     return null;
                 }
@@ -222,40 +225,56 @@ namespace IronRuby.Runtime.Calls {
             return Entry;
         }
 
-        // The table is replaced whole under the lock, so that a call on another thread reads a complete one.
+        // Under the lock. A key the table has gets its value replaced; a new one takes an empty slot of the table in place while
+        // the table stays at most half full. Copying the whole table for each new key (as this did) cost a site that sees a new
+        // class on every call - a singleton class per object: `o.x' after `def o.x', OpenStruct's readers - two arrays of up to
+        // 512 slots allocated and zeroed and up to 256 entries rehashed per call, 13% of `def o.x' with its call.
         private void Insert(int key, T/*!*/ value) {
             lock (this) {
-                Table old = _table;
-                bool replaces = Find(key) != null;
-                int count = replaces ? old.Count : old.Count + 1;
-                Table table;
+                Table table = _table;
+                if (Replace(table, key, value)) {
+                    return;
+                }
+                int count = table.Count + 1;
                 if (count > MaxEntries) {
-                    table = new Table(16, 1);
-                } else {
-                    int capacity = old.Keys.Length;
-                    while (count * 2 > capacity) {
-                        capacity *= 2;
-                    }
-                    table = new Table(capacity, count);
-                    for (int i = 0; i < old.Values.Length; i++) {
-                        if (old.Values[i] != null && old.Keys[i] != key) {
-                            Insert(table, old.Keys[i], old.Values[i]);
+                    table = new Table(16, 0);
+                } else if (count * 2 > table.Keys.Length) {
+                    var grown = new Table(table.Keys.Length * 2, table.Count);
+                    for (int i = 0; i < table.Values.Length; i++) {
+                        if (table.Values[i] != null) {
+                            Insert(grown, table.Keys[i], table.Values[i]);
                         }
                     }
+                    table = grown;
                 }
                 Insert(table, key, value);
+                table.Count++;
+                // a new table is published once filled; one filled in place already is
                 Volatile.Write(ref _table, table);
             }
         }
 
+        // the slot of the key, if the table has it, takes the value
+        private static bool Replace(Table/*!*/ table, int key, T/*!*/ value) {
+            int mask = table.Keys.Length - 1;
+            for (int i = key & mask; table.Values[i] != null; i = (i + 1) & mask) {
+                if (table.Keys[i] == key) {
+                    Volatile.Write(ref table.Values[i], value);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // an empty slot takes the key and the value, the key first: a reader that sees the value sees the key
         private static void Insert(Table/*!*/ table, int key, T/*!*/ value) {
             int mask = table.Keys.Length - 1;
             int i = key & mask;
-            while (table.Values[i] != null && table.Keys[i] != key) {
+            while (table.Values[i] != null) {
                 i = (i + 1) & mask;
             }
             table.Keys[i] = key;
-            table.Values[i] = value;
+            Volatile.Write(ref table.Values[i], value);
         }
     }
 }

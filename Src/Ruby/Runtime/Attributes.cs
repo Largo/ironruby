@@ -374,6 +374,16 @@ namespace IronRuby.Runtime {
     }
 
     /// <summary>
+    /// A library method that calls the method it is about through a call site, as MRI's does as a method: Kernel#public_send,
+    /// UnboundMethod#bind_call. A library frame right below it is that method's, not one this method calls directly in C# (which
+    /// a backtrace reports as this one alone, RubyStackTraceBuilder), even when nothing of the site is left in the stack between
+    /// them: the site's rule, compiled, makes its call a tail call, and its frame goes.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
+    public sealed class RubyStackTraceDispatchAttribute : Attribute {
+    }
+
+    /// <summary>
     /// Marks a library method that needs a Ruby caller's frame and that MRI refuses to run for a
     /// caller that is not Ruby code: Kernel#binding called through a Method object
     /// (Method#call, UnboundMethod#bind_call, Method#to_proc) raises RuntimeError "Cannot create

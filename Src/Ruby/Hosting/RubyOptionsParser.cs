@@ -28,7 +28,10 @@ using Microsoft.Scripting.Utils;
 
 namespace IronRuby.Hosting {
     public sealed class RubyConsoleOptions : ConsoleOptions {
+        // where the -C options lead, all of them taken together
         public string ChangeDirectory;
+        // each -C's directory as written, in order: the console enters them one by one, and names the one it cannot enter
+        public readonly List<string>/*!*/ ChangeDirectorySteps = new List<string>();
         public bool DisplayVersion;
     }
 
@@ -45,6 +48,11 @@ namespace IronRuby.Hosting {
         private bool _disableSyntaxSuggest;
         private readonly List<string>/*!*/ _stdLibPaths = new List<string>();
         private readonly List<string>/*!*/ _warningCategoryFlags = new List<string>();
+        // MRI's opt->verbose: -v or --verbose was given
+        private bool _verbose;
+        // MRI's opt->warning as RUBYOPT is read: the command line had a -w, -W or -v (SetWarningLevel)
+        private bool _commandLineWarningLevel;
+        private bool _parsingRubyOpt;
 
 #if DEBUG
         private ConsoleTraceListener _debugListener;
@@ -217,7 +225,8 @@ namespace IronRuby.Hosting {
         /// <summary>
         /// RUBYOPT holds switches for every ruby run, separated by whitespace. Only the ones that
         /// merely configure the interpreter are allowed there. The command line wins over it for
-        /// the warning level and the encodings, and its -I and -r come after the command line's.
+        /// the encodings, and for the warning level where it has a -w, -W or -v (SetWarningLevel);
+        /// its -I and -r come after the command line's.
         /// </summary>
         private void ProcessRubyOpt(string/*!*/ rubyopt) {
             string[] args = rubyopt.Split(new[] { ' ', '\t', '\n', '\r', '\f', '\v' }, StringSplitOptions.RemoveEmptyEntries);
@@ -225,8 +234,7 @@ namespace IronRuby.Hosting {
                 return;
             }
 
-            object verbosity, backtraceLimit;
-            bool verbositySet = LanguageSetup.Options.TryGetValue("Verbosity", out verbosity);
+            object backtraceLimit;
             // the command line's --backtrace-limit wins over RUBYOPT's, which is read after it
             bool backtraceLimitSet = LanguageSetup.Options.TryGetValue("BacktraceLimit", out backtraceLimit);
             string external = _externalEncodingName, internalName = _internalEncodingName;
@@ -237,28 +245,30 @@ namespace IronRuby.Hosting {
             var cliWarningFlags = new List<string>(_warningCategoryFlags);
             _warningCategoryFlags.Clear();
 
-            for (int i = 0; i < args.Length; i++) {
-                string arg = args[i].StartsWith("-", StringComparison.Ordinal) ? args[i] : "-" + args[i];
+            _parsingRubyOpt = true;
+            try {
+                for (int i = 0; i < args.Length; i++) {
+                    string arg = args[i].StartsWith("-", StringComparison.Ordinal) ? args[i] : "-" + args[i];
 
-                // a switch whose argument is the next word
-                if (i + 1 < args.Length) {
-                    switch (arg) {
-                        case "-I": case "-r": case "-E":
-                            arg += args[++i];
-                            break;
-                        case "--encoding": case "--external-encoding": case "--internal-encoding":
-                        case "--enable": case "--disable": case "--backtrace-limit":
-                            arg += "=" + args[++i];
-                            break;
+                    // a switch whose argument is the next word
+                    if (i + 1 < args.Length) {
+                        switch (arg) {
+                            case "-I": case "-r": case "-E":
+                                arg += args[++i];
+                                break;
+                            case "--encoding": case "--external-encoding": case "--internal-encoding":
+                            case "--enable": case "--disable": case "--backtrace-limit": case "--crash-report":
+                                arg += "=" + args[++i];
+                                break;
+                        }
                     }
+
+                    ParseRubyOptSwitch(arg);
                 }
-
-                ParseRubyOptSwitch(arg);
+            } finally {
+                _parsingRubyOpt = false;
             }
 
-            if (verbositySet) {
-                LanguageSetup.Options["Verbosity"] = verbosity;
-            }
             if (backtraceLimitSet) {
                 LanguageSetup.Options["BacktraceLimit"] = backtraceLimit;
             }
@@ -279,21 +289,19 @@ namespace IronRuby.Hosting {
                     case "--external-encoding":
                     case "--internal-encoding":
                     case "--backtrace-limit":
-                    case "--jit":
-                    case "--yjit":
-                    case "--zjit":
+                    case "--crash-report":
                         break;
                     default:
+                        // the JIT switches as on the command line, where a spelling MRI does not take (--jit=1) is
+                        // an invalid option
                         if (!name.StartsWith("--enable", StringComparison.Ordinal) &&
                             !name.StartsWith("--disable", StringComparison.Ordinal) &&
-                            !name.StartsWith("--yjit-", StringComparison.Ordinal) &&
-                            !name.StartsWith("--zjit-", StringComparison.Ordinal)) {
+                            !name.StartsWith("--jit", StringComparison.Ordinal) &&
+                            !name.StartsWith("--yjit", StringComparison.Ordinal) &&
+                            !name.StartsWith("--zjit", StringComparison.Ordinal)) {
                             throw InvalidRubyOptSwitch(name);
                         }
                         break;
-                }
-                if (name == "--jit" || name.StartsWith("--yjit", StringComparison.Ordinal) || name.StartsWith("--zjit", StringComparison.Ordinal)) {
-                    return;
                 }
                 ParseArgument(arg);
                 return;
@@ -385,9 +393,45 @@ namespace IronRuby.Hosting {
             }
             string current = ConsoleOptions.ChangeDirectory;
             ConsoleOptions.ChangeDirectory = (current == null) ? directory : Path.Combine(current, directory);
+            ConsoleOptions.ChangeDirectorySteps.Add(directory);
         }
 
         // -C (and -X) with no directory: MRI tries to chdir to nothing
+        private static bool IsHostSwitch(string/*!*/ arg) {
+            return arg == "-h" || arg == "-help" || arg == "-?" || arg == "-D" || arg.StartsWith("-X:", StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// MRI's "invalid option": a long option is named whole, a short one by its letter, which is escaped if it
+        /// cannot be printed (-\r, -\x01).
+        /// </summary>
+        private static InvalidOptionException/*!*/ InvalidSwitch(string/*!*/ arg) {
+            string name;
+            if (arg.StartsWith("--", StringComparison.Ordinal)) {
+                name = arg;
+            } else {
+                char c = arg[1];
+                switch (c) {
+                    case '\t': name = "-\\t"; break;
+                    case '\n': name = "-\\n"; break;
+                    case '\r': name = "-\\r"; break;
+                    case '\f': name = "-\\f"; break;
+                    case '\v': name = "-\\v"; break;
+                    case '\a': name = "-\\a"; break;
+                    case '\b': name = "-\\b"; break;
+                    case '\x1b': name = "-\\e"; break;
+                    default:
+                        if (c < 0x20 || c == 0x7f) {
+                            name = "-\\x" + ((int)c).ToString("X2", CultureInfo.InvariantCulture);
+                        } else {
+                            name = arg.Substring(0, (Char.IsHighSurrogate(c) && arg.Length > 2) ? 3 : 2);
+                        }
+                        break;
+                }
+            }
+            return new InvalidOptionException(String.Format("ruby: invalid option {0}  (-h will show valid options) (RuntimeError)", name));
+        }
+
         private static InvalidOptionException/*!*/ CannotChdir() {
             return new InvalidOptionException("ruby: Can't chdir (fatal)");
         }
@@ -396,15 +440,20 @@ namespace IronRuby.Hosting {
         protected override void ParseArgument(string arg) {
             ContractUtils.RequiresNotNull(arg, "arg");
 
-            string mainFileFromPath = null;
+
+            // a carriage return ending a switch, as a shebang line written with DOS line ends has: MRI's
+            // proc_options takes "-\r" for nothing
+            if (arg == "-\r") {
+                return;
+            }
 
             // The flags that take no argument cluster with whatever follows them, as in MRI's proc_options,
-            // which reads a cluster a letter at a time: -ne 'code' is -n -e 'code', -cw is -c -w, and
-            // -wr lib is -w -r lib. -W takes a digit (or nothing) and -K a letter before the rest goes
-            // on: -Wx is -W -x, -wKe is -w -Ke. Peeling one off at a time covers the longer clusters.
-            // IronRuby's own -profile and -compileRegexps are words, not clusters.
+            // which reads a cluster a letter at a time: -ne 'code' is -n -e 'code', -cw is -c -w, -yc is
+            // -y -c, -Uw is -U -w and -wr lib is -w -r lib. -W takes a digit (or nothing) and -K a letter
+            // before the rest goes on: -Wx is -W -x, -wKe is -w -Ke. Peeling one off at a time covers the
+            // longer clusters. IronRuby's own -profile and -compileRegexps are words, not clusters.
             if (arg.Length > 2 && arg[0] == '-' && arg != "-profile" && arg != "-compileRegexps") {
-                if ("npladscvw".IndexOf(arg[1]) >= 0) {
+                if ("npladscvwyU".IndexOf(arg[1]) >= 0) {
                     ParseArgument(arg.Substring(0, 2));
                     ParseArgument("-" + arg.Substring(2));
                     return;
@@ -440,13 +489,74 @@ namespace IronRuby.Hosting {
                 return;
             }
 
-            // --dump (MRI's parser and compiler dumps) is not supported; that it needs an argument is said
-            // as MRI says it
-            if (arg == "--dump") {
-                if (PopNextArgOrNull() == null) {
-                    throw new InvalidOptionException("ruby: missing argument for --dump (RuntimeError)");
+            // MRI's JIT switches - --jit, --yjit and --zjit, and the --yjit-x and --zjit-x settings - and --crash-report,
+            // the template of the report MRI writes when it crashes: IronRuby's JIT is the CLR's and it writes no such
+            // report, so they are taken and do nothing. --jit=1, --yjitx and --yjit- are invalid options, as in MRI.
+            if (arg == "--jit" || arg == "--yjit" || arg == "--zjit" || arg.Length > "--yjit-".Length &&
+                (arg.StartsWith("--yjit-", StringComparison.Ordinal) || arg.StartsWith("--zjit-", StringComparison.Ordinal))) {
+                return;
+            }
+            if (arg == "--crash-report" || arg.StartsWith("--crash-report=", StringComparison.Ordinal)) {
+                string template = (arg == "--crash-report") ? PopArgumentOf(arg) : arg.Substring("--crash-report=".Length);
+                if (template.Length == 0) {
+                    throw new InvalidOptionException("ruby: missing argument for --crash-report (RuntimeError)");
                 }
-                PushArgBack();
+                return;
+            }
+
+            // --parser=prism / --parser=parse.y (MRI 3.3 on): IronRuby parses with prism, whichever is named
+            if (arg == "--parser" || arg.StartsWith("--parser=", StringComparison.Ordinal)) {
+                string parser = (arg == "--parser") ? PopArgumentOf(arg) : arg.Substring("--parser=".Length);
+                if (parser != "prism" && parser != "parse.y") {
+                    throw new InvalidOptionException(String.Format("ruby: unknown parser {0} (RuntimeError)", parser));
+                }
+                return;
+            }
+
+            // --debug=feature,... and --debug-feature name MRI's debugging aids, of which there is one; an empty
+            // --debug= is --debug, and --debug- names nothing (an invalid option, below).
+            if (arg.StartsWith("--debug=", StringComparison.Ordinal) ||
+                arg.StartsWith("--debug-", StringComparison.Ordinal) && arg.Length > "--debug-".Length) {
+                string features = arg.Substring("--debug=".Length);
+                if (features.Length == 0) {
+                    ParseArgument("--debug");
+                    return;
+                }
+                foreach (var feature in features.Split(',')) {
+                    if (feature.Replace('-', '_') == "frozen_string_literal") {
+                        LanguageSetup.Options["DebugFrozenStringLiteral"] = true;
+                    } else {
+                        Console.Error.WriteLine("ruby: warning: unknown argument for --debug: '{0}'", feature);
+                        Console.Error.WriteLine("ruby: warning: debug features are [frozen_string_literal].");
+                    }
+                }
+                return;
+            }
+
+            // --dump=item,... (MRI's process_options): what is dumped instead of running the program. version, usage
+            // and help are the switches of those names, syntax is -c and yydebug is -y; a parse tree and the
+            // instructions are MRI's own, and refused. An item's +modifiers (parsetree+error_tolerant) are dropped.
+            if (arg == "--dump" || arg.StartsWith("--dump=", StringComparison.Ordinal)) {
+                string items = (arg == "--dump") ? PopArgumentOf(arg) : arg.Substring("--dump=".Length);
+                foreach (var entry in items.Split(',')) {
+                    int plus = entry.IndexOf('+');
+                    string item = (plus >= 0) ? entry.Substring(0, plus) : entry;
+                    switch (item) {
+                        case "": break;
+                        case "version": ParseArgument("--version"); break;
+                        case "usage": case "help": ParseArgument("-h"); break;
+                        case "syntax": ParseArgument("-c"); break;
+                        case "yydebug": case "y": ParseArgument("-y"); break;
+                        case "copyright": ParseArgument("--copyright"); break;
+                        case "parsetree": case "parse": case "insns":
+                            throw new InvalidOptionException(String.Format("ruby: --dump={0} is not supported (RuntimeError)", item));
+                        default:
+                            Console.Error.WriteLine("ruby: warning: don't know how to dump '{0}',", item);
+                            Console.Error.WriteLine("ruby: warning: but only [version, copyright, usage, help, yydebug, syntax, parsetree, insns].");
+                            break;
+                    }
+                }
+                return;
             }
 
             // --backtrace-limit=N caps how many frames an uncaught exception prints; Ruby code
@@ -465,12 +575,14 @@ namespace IronRuby.Hosting {
                 return;
             }
 
+            // -S is a switch of the cluster (-Sw is -S -w), as in MRI's proc_options: the script, the first argument that is
+            // no switch, is then looked for in RUBYPATH and PATH. With no script the program is the standard input, as without.
             if (arg.StartsWith("-S", StringComparison.Ordinal)) {
-                mainFileFromPath = arg == "-S" ? PopNextArgOrNull() : arg.Substring(2);
-                if (mainFileFromPath == null) {
-                    // nothing after it: the program comes from standard input, as without -S (MRI)
-                    return;
+                _searchScript = true;
+                if (arg.Length > 2) {
+                    ParseArgument("-" + arg.Substring(2));
                 }
+                return;
             }
 
             if (arg.StartsWith("-I", StringComparison.Ordinal)) {
@@ -582,18 +694,22 @@ namespace IronRuby.Hosting {
 
             // -0 alone means "\0", -0<octal> names the byte, as in -072 for ':'; as in MRI a value of
             // 0 given in digits (-00) is paragraph mode ("") and one of 0400 or more (-0777) is nil.
+            // MRI's proc_options reads at most three digits (scan_oct), and what follows them is more
+            // switches: -0e is -0 -e, -0141e is -0141 -e.
             if (arg.StartsWith("-0", StringComparison.Ordinal)) {
                 int separator = 0;
-                for (int i = 2; i < arg.Length; i++) {
-                    if (arg[i] < '0' || arg[i] > '7') {
-                        throw new InvalidOptionException(String.Format("Option '{0}' not supported", arg));
-                    }
-                    separator = separator * 8 + (arg[i] - '0');
+                int end = 2;
+                while (end < arg.Length && end < 5 && arg[end] >= '0' && arg[end] <= '7') {
+                    separator = separator * 8 + (arg[end] - '0');
+                    end++;
                 }
                 if (separator >= 0x100) {
                     LanguageSetup.Options["NoInputRecordSeparator"] = true;
                 } else {
-                    LanguageSetup.Options["InputRecordSeparator"] = (separator == 0 && arg.Length > 2) ? "" : ((char)separator).ToString();
+                    LanguageSetup.Options["InputRecordSeparator"] = (separator == 0 && end > 2) ? "" : ((char)separator).ToString();
+                }
+                if (end < arg.Length) {
+                    ParseArgument("-" + arg.Substring(end));
                 }
                 return;
             }
@@ -635,13 +751,17 @@ namespace IronRuby.Hosting {
             }
 
             // "--" ends the interpreter's options: what follows is the script and its arguments,
-            // or with -e only arguments.
+            // or with -e only arguments. -S looks for a script given after it as for one before it: MRI's
+            // process_options searches whatever opt->script is, so `ruby -S -- irb` runs the irb in PATH.
             if (arg == "--") {
                 string[] rest = PopRemainingArgs();
                 if (ConsoleOptions.Command != null) {
                     LanguageSetup.Options["MainFile"] = "-e";
                     LanguageSetup.Options["Arguments"] = rest;
                 } else if (rest.Length > 0) {
+                    if (_searchScript && rest[0] != "-") {
+                        rest[0] = FindMainFileFromPath(rest[0]);
+                    }
                     ConsoleOptions.FileName = rest[0];
                     LanguageSetup.Options["MainFile"] = RubyUtils.CanonicalizePath(rest[0]);
                     LanguageSetup.Options["Arguments"] = ArrayUtils.ShiftLeft(rest, 1);
@@ -670,6 +790,17 @@ namespace IronRuby.Hosting {
                 // -c: compile the program and report "Syntax OK" instead of running it
                 case "-c":
                     LanguageSetup.Options["CheckSyntaxOnly"] = true;
+                    LanguageSetup.Options.Remove("SyntaxCheckQuiet");
+                    break;
+
+                // -y and --yydebug trace MRI's parse.y parser; prism has no such trace, and `ruby -y' with prism parses
+                // the program and neither runs it nor prints anything. With -c as well, "Syntax OK" is still said.
+                case "-y":
+                case "--yydebug":
+                    if (!LanguageSetup.Options.ContainsKey("CheckSyntaxOnly")) {
+                        LanguageSetup.Options["CheckSyntaxOnly"] = true;
+                        LanguageSetup.Options["SyntaxCheckQuiet"] = true;
+                    }
                     break;
 
                 case "--copyright":
@@ -701,10 +832,6 @@ namespace IronRuby.Hosting {
                     LanguageSetup.Options["DebugFrozenStringLiteral"] = true;
                     break;
 
-                case "--debug-frozen-string-literal":
-                    LanguageSetup.Options["DebugFrozenStringLiteral"] = true;
-                    break;
-
                 // MRI's long form of -h. test/unit's EnvUtil.invoke_ruby runs `ruby --help` before every
                 // child Ruby it starts (it looks for a --parser= line), and an IronRuby that took --help for a
                 // script name started a whole runtime to fail on it.
@@ -717,9 +844,22 @@ namespace IronRuby.Hosting {
                     ConsoleOptions.Exit = true;
                     break;
 
+                // A -v once -v or --verbose has been given is nothing, as MRI's proc_options passes over it once opt->verbose
+                // is set: `--verbose -v' prints no version and leaves -w's warning categories alone.
                 case "-v":
+                    if (_verbose) {
+                        break;
+                    }
+                    _verbose = true;
                     ConsoleOptions.DisplayVersion = true;
                     goto case "-W2";
+
+                // --verbose is -v without the version and without -w's warning categories: $VERBOSE becomes true whatever
+                // came before, and with no program the run ends there (AfterParse).
+                case "--verbose":
+                    _verbose = true;
+                    LanguageSetup.Options["Verbosity"] = 2;
+                    break;
 
                 // -W:deprecated, -W:no-deprecated and the other category switches. The parser has
                 // already split the colon off, so optionValue is the category.
@@ -734,19 +874,19 @@ namespace IronRuby.Hosting {
                 // proc_W_option does over RB_WARN_CATEGORY_DEFAULT_BITS (deprecated|experimental).
                 // They share the ordered list with -W:category so that the later flag wins per bit.
                 case "-W0":
-                    LanguageSetup.Options["Verbosity"] = 0; // $VERBOSE = nil
+                    SetWarningLevel(0); // $VERBOSE = nil
                     _warningCategoryFlags.Add("no-deprecated");
                     _warningCategoryFlags.Add("no-experimental");
                     break;
 
                 case "-W1":
-                    LanguageSetup.Options["Verbosity"] = 1; // $VERBOSE = false
+                    SetWarningLevel(1); // $VERBOSE = false
                     _warningCategoryFlags.Add("no-deprecated");
                     break;
 
                 case "-w":
                 case "-W2":
-                    LanguageSetup.Options["Verbosity"] = 2; // $VERBOSE = true
+                    SetWarningLevel(2); // $VERBOSE = true
                     _warningCategoryFlags.Add("deprecated");
                     _warningCategoryFlags.Add("experimental");
                     break;
@@ -860,11 +1000,16 @@ namespace IronRuby.Hosting {
                     goto default;
                     
                default:
+                    // MRI's proc_options: a switch it does not know is an error, not the name of the script. "-" is the
+                    // standard input; -h, -?, -D and the -X: options are the host's.
+                    if (arg.Length > 1 && arg[0] == '-' && !IsHostSwitch(arg)) {
+                        throw InvalidSwitch(arg);
+                    }
                     base.ParseArgument(arg);
 
                     if (ConsoleOptions.FileName != null) {
-                        if (mainFileFromPath != null) {
-                            ConsoleOptions.FileName = FindMainFileFromPath(mainFileFromPath);
+                        if (_searchScript && ConsoleOptions.Command == null && ConsoleOptions.FileName != "-") {
+                            ConsoleOptions.FileName = FindMainFileFromPath(ConsoleOptions.FileName);
                         }
 
                         if (ConsoleOptions.Command == null) {
@@ -875,6 +1020,20 @@ namespace IronRuby.Hosting {
                     } 
                     break;
             }
+        }
+
+        /// <summary>
+        /// The $VERBOSE of a -w, -W or -v. RUBYOPT's give way to the command line's, as MRI's proc_options sets
+        /// ruby_verbose for them only while opt->warning, which the command line's pass sets, is not; --verbose
+        /// and -d, which do not look at it, set $VERBOSE from RUBYOPT as well.
+        /// </summary>
+        private void SetWarningLevel(int level) {
+            if (!_parsingRubyOpt) {
+                _commandLineWarningLevel = true;
+            } else if (_commandLineWarningLevel) {
+                return;
+            }
+            LanguageSetup.Options["Verbosity"] = level;
         }
 
         private void SetupOptionsForMainFile() {
@@ -900,7 +1059,20 @@ namespace IronRuby.Hosting {
         /// -S looks for the script in RUBYPATH and then in PATH; a name found in neither is taken
         /// as it is.
         /// </summary>
+        // -S: the script is looked for in RUBYPATH and then PATH
+        private bool _searchScript;
+
+        /// <summary>
+        /// MRI's -S search (dln_find_file_r): RUBYPATH's directories and then PATH's, a leading ~ in one being $HOME; a name
+        /// with a directory in it is not looked for. A directory that with the name does not fit a path buffer (PATH_MAX,
+        /// bytes) is passed over, with a warning under -w that names what had been copied of it (openpath). The name itself
+        /// when it is found nowhere, which the script's loading then reports missing.
+        /// </summary>
         private string FindMainFileFromPath(string mainFileFromPath) {
+            if (mainFileFromPath.StartsWith("/", StringComparison.Ordinal) || mainFileFromPath.StartsWith("./", StringComparison.Ordinal) ||
+                mainFileFromPath.StartsWith("../", StringComparison.Ordinal)) {
+                return mainFileFromPath;
+            }
             foreach (string variable in new[] { "RUBYPATH", "PATH" }) {
                 string path = Platform.GetEnvironmentVariable(variable);
                 if (String.IsNullOrEmpty(path)) {
@@ -910,13 +1082,65 @@ namespace IronRuby.Hosting {
                     if (p.Length == 0) {
                         continue;
                     }
-                    string fullPath = RubyUtils.CombinePaths(p, mainFileFromPath);
+                    string directory = ExpandSearchDirectory(p, mainFileFromPath);
+                    if (directory == null) {
+                        continue;
+                    }
+                    string fullPath = RubyUtils.CombinePaths(directory, mainFileFromPath);
                     if (Platform.FileExists(fullPath)) {
                         return fullPath;
                     }
                 }
             }
             return mainFileFromPath;
+        }
+
+        // dln_find_1's buffer: MAXPATHLEN less the two bytes it keeps back
+        private const int SearchPathSpace = 4096 - 2;
+
+        /// <summary>
+        /// A directory of the -S search with its ~ expanded, or null when it and the name do not fit dln_find_1's buffer.
+        /// </summary>
+        private string ExpandSearchDirectory(string directory, string fileName) {
+            var encoding = System.Text.Encoding.UTF8;
+            int space = SearchPathSpace;
+            string copied = "";
+            string rest = directory;
+            if (rest.StartsWith("~", StringComparison.Ordinal) && (rest.Length == 1 || rest[1] == '/')) {
+                string home = Environment.GetEnvironmentVariable("HOME") ?? "";
+                int homeLength = encoding.GetByteCount(home);
+                if (space < homeLength) {
+                    return PathnameTooLong(copied, fileName);
+                }
+                space -= homeLength;
+                copied = home;
+                rest = rest.Substring(1);
+            }
+            if (rest.Length > 0) {
+                int restLength = encoding.GetByteCount(rest);
+                if (space < restLength) {
+                    return PathnameTooLong(copied, fileName);
+                }
+                space -= restLength;
+                copied += rest;
+            }
+            string withSeparator = copied.EndsWith("/", StringComparison.Ordinal) ? copied : copied + "/";
+            if (space < encoding.GetByteCount(fileName)) {
+                return PathnameTooLong(withSeparator, fileName);
+            }
+            // dln_find_1 puts a '/' after the directory whatever it came to: a ~ with HOME unset or empty is "/", so the
+            // name is looked for at the root, not in the current directory, which only an empty element of the path means
+            return copied.Length == 0 ? "/" : copied;
+        }
+
+        private string PathnameTooLong(string copied, string fileName) {
+            object verbosity;
+            if (LanguageSetup.Options.TryGetValue("Verbosity", out verbosity) && verbosity is int level && level >= 2) {
+                Console.Error.Write("ruby: warning: openpath: pathname too long (ignored)\n\tDirectory \"{0}\"{1}\n\tFile \"{2}\"{3}\n\n",
+                    copied.Length > 100 ? copied.Substring(0, 100) : copied, copied.Length > 100 ? "..." : "",
+                    fileName.Length > 100 ? fileName.Substring(0, 100) : fileName, fileName.Length > 100 ? "..." : "");
+            }
+            return null;
         }
 
         protected override void AfterParse() {
@@ -981,8 +1205,12 @@ namespace IronRuby.Hosting {
                 System.Threading.Thread.CurrentThread.CurrentCulture = new System.Globalization.CultureInfo(culture, false);
             }
 #endif
-            if (ConsoleOptions.DisplayVersion && ConsoleOptions.Command == null && ConsoleOptions.FileName == null) {
-                ConsoleOptions.PrintVersion = true;
+            // MRI's process_options: with neither -e nor a script, -v prints the version and the run ends there, as it does
+            // after --verbose, which prints nothing: the standard input is not read for a program, under -c or -n either.
+            if (_verbose && ConsoleOptions.Command == null && ConsoleOptions.FileName == null) {
+                if (ConsoleOptions.DisplayVersion) {
+                    ConsoleOptions.PrintVersion = true;
+                }
                 ConsoleOptions.Exit = true;
             }
 

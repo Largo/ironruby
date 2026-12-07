@@ -81,6 +81,9 @@ namespace IronRuby.Runtime.Jit {
         internal RubyClass InlinedSelfClass;
         // A call inlined on a parameter checks the one class the profile saw the parameter hold (TryInlineCall).
         internal bool InlinedOnArgumentClass;
+        // -X:JITCalls: some of those checks are of a call on another receiver in the middle of an expression (JitCompiler.Calls.cs),
+        // which deopts on a miss: a window of them has the method profiled again rather than weighed (JitStub.OnDeopt)
+        internal bool ReceiverGuardOnArgument;
 
         // -X:JITCalls. What a body that calls this one directly takes over from it (JitCompiler.EmitDirectCall):
         // Deopts and IvarWrite are the two halves of CanDeopt, Pure and EffectNotOnSelf are the compiler's
@@ -112,6 +115,9 @@ namespace IronRuby.Runtime.Jit {
         // The body calls the typed bodies of other methods: the entry pins the receiver class they
         // were resolved from.
         internal bool DirectCalls;
+        // -X:JITCalls: the body calls typed bodies of methods of other objects, each behind a check of the object's class
+        // (JitCompiler.TryReceiverCall); unlike DirectCalls, nothing about self's class
+        internal bool ReceiverCalls;
         // -X:JITResume: the body falls back to an operation's call at so many sites after its first effect, takes the
         // block after its parameters and makes its frame (JitResume.cs); null when it has none.
         internal JitResumeInfo Resume;
@@ -132,6 +138,10 @@ namespace IronRuby.Runtime.Jit {
         internal MSA.Expression/*!*/ Target;
         // the callee's specialization the body was bound from (JitStub.BindCallee)
         internal JitStub.Specialization Spec;
+
+        // -X:JITCalls on another receiver: a public Ruby method with no typed body to bind, which the caller calls through a
+        // site (JitCompiler.Calls.cs, JitStub.FindReceiverCallee)
+        internal static readonly JitCallee/*!*/ Unbound = new JitCallee();
     }
 
     internal sealed partial class JitCompiler {
@@ -145,6 +155,8 @@ namespace IronRuby.Runtime.Jit {
         private readonly LocalVariable _passedBlock;
         // The body answered `block_given?' with false, for a call without a block (EmitBlockGiven).
         private bool _blockGivenFalse;
+        // The body makes a call through a site that may make a scope of its locals, which has no block (NewCallSite).
+        private bool _siteScopeWithoutBlock;
         private readonly int _scopeDepth;
 
         // The refinements active where the code being compiled was written: the calls it binds itself
@@ -204,6 +216,9 @@ namespace IronRuby.Runtime.Jit {
         private readonly List<List<JT>> _interpLiveTypes = new List<List<JT>>();
         private readonly Dictionary<Node, int> _pointOf = new Dictionary<Node, int>();
         private HashSet<Statements> _resumeLists;
+        // a body that resumes has a while loop whose own statement is no resume point (EmitWhile): a deopt at its safe point
+        // does not enter the loop again from its start
+        private bool _loopWithoutPoint;
         private bool _stmtLocalWrite;
         private bool _effectSeen;
         private int _currentPoint = -1;
@@ -657,10 +672,10 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         internal static JitCode TryCompile(MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, JT[]/*!*/ paramTypes, JitKeywords keywords,
             RefinementActivation/*!*/ refinements, int supplied, RubyScope constantScope, ReceiverHints hints,
-            Func<string, int, JitCallee> callees, long epoch = 0) {
+            Func<string, int, JitCallee> callees, long epoch = 0, Func<RubyClass, string, int, JitCallee> receiverCallees = null) {
             bool resumeWouldHelp = false;
             var code = TryCompileMode(ast, context, paramTypes, keywords, refinements, supplied, constantScope, hints, callees, epoch, false,
-                ref resumeWouldHelp);
+                ref resumeWouldHelp, receiverCallees);
             // IR_JIT_RESUME_INTERP: a body the old rule declines for a deopt after an effect, or that logs its element writes for
             // a restart to undo, is compiled again to resume in the interpreter instead (JitCompiler.ResumeInterp.cs); the others
             // stay as they are
@@ -671,7 +686,7 @@ namespace IronRuby.Runtime.Jit {
             string decline = LastDecline;
             bool ignored = false;
             var resumed = TryCompileMode(ast, context, paramTypes, keywords, refinements, supplied, constantScope, hints, callees, epoch, true,
-                ref ignored);
+                ref ignored, receiverCallees);
             if (resumed != null) { return resumed; }
             if (JitRuntime.Verbose) { LastDecline = (decline ?? "?") + "; resuming: " + (LastDecline ?? "?"); }
             return code;
@@ -679,7 +694,8 @@ namespace IronRuby.Runtime.Jit {
 
         private static JitCode TryCompileMode(MethodDeclaration/*!*/ ast, RubyContext/*!*/ context, JT[]/*!*/ paramTypes, JitKeywords keywords,
             RefinementActivation/*!*/ refinements, int supplied, RubyScope constantScope, ReceiverHints hints,
-            Func<string, int, JitCallee> callees, long epoch, bool interp, ref bool resumeWouldHelp) {
+            Func<string, int, JitCallee> callees, long epoch, bool interp, ref bool resumeWouldHelp,
+            Func<RubyClass, string, int, JitCallee> receiverCallees) {
             // The self-recursive call needs the method's return type before the body has been
             // typed. Guess, compile, and re-run once if the guess was wrong.
             // Rounds: each retry widens the guess (Int -> Lng -> Dbl/Obj), so the lattice bounds
@@ -707,6 +723,9 @@ namespace IronRuby.Runtime.Jit {
                 c._hints = hints;
                 c._refinements = refinements;
                 c._callees = callees;
+                c._receiverCallees = receiverCallees;
+                // (before the first statement: every world check after a call through a site with an explicit receiver reads it)
+                if (interp && receiverCallees != null) { c._madeScope = Ast.Variable(typeof(JitCallScope), "#madeScope"); }
                 c._resume = (hints != null && keywords == null && supplied < 0 && paramTypes.Length == 0) ? hints.Resume : null;
                 c._noArrayLocals = !arrayParameters;
                 if (hints != null && hints.SelfSample != null) { c._ivarProfile = IVarProfile(context, hints.SelfSample); }
@@ -759,7 +778,14 @@ namespace IronRuby.Runtime.Jit {
                 // looks only at the callee's constants, so a body that folds one after calling such a callee stays
                 // generic. (Gap 29: such a body that had nothing else to deopt for went on with the old value.)
                 if (c._foldedAfterCalleeLoop) { return Declined("a constant folded after a call of a callee with a loop"); }
-                if (c._foldedInLoop) { c._canDeopt = true; }
+                // In a body that resumes, the deopt at the safe point of a loop whose body is a resume list resumes at the loop's
+                // own statement, which enters it again with the locals as they are: not a deopt after the effects of the
+                // iterations already run.
+                // (LoopsResume looks at the loops' bodies: a loop whose own statement has no point - one of a list where another
+                // statement has none - resumes at whatever point was last set, _loopWithoutPoint)
+                if (c._foldedInLoop) {
+                    if (c._interp && !c._loopWithoutPoint && LoopsResume(ast, c._resumeLists)) { c._canDeoptValue = true; } else { c._canDeopt = true; }
+                }
 
                 // Writes held back that the body cannot keep (JitCompiler.Sink.cs): compile it storing them where they are.
                 if (c._sunk != null && c._sinkObstacle != null) {
@@ -866,7 +892,11 @@ namespace IronRuby.Runtime.Jit {
                 // when the body calls itself: the outer invocation goes on after the inner one's initialize has run,
                 // which may have redefined an operator the body has inlined. The self-call does not check the
                 // method version again, so such a body stays generic.
-                if (c._construction && c._selfCall) { return Declined("a construction in a self-recursive body"); }
+                // (A body that resumes checks the world after either call (RubyCall).)
+                if (c._construction && c._selfCall && !c._interp) {
+                    resumeWouldHelp = true;
+                    return Declined("a construction in a self-recursive body");
+                }
                 // A body that does not resume and calls one that may run Ruby code takes the call only as its value (RubyCall); its
                 // self-call is such a call too, after which the outer invocation goes on.
                 if (!c._interp && c._runsRuby && c._selfCall) {
@@ -895,6 +925,12 @@ namespace IronRuby.Runtime.Jit {
                         entryBody = new StackCheckPlacer(c._selfCalls).Visit(entryBody);
                         entryBody = KeepOutOfTailPosition(entryBody, c._self);
                     }
+                } else if (c._linePoints != null) {
+                    // A body a caller calls directly is compiled on its own: a call that may run Ruby code in its tail position
+                    // (`def make(x) = P.new(x)') would be a tail call there, and its frame, which a backtrace reports at the line
+                    // of the call (JitFrames), would be gone while the call runs.
+                    body = KeepOutOfTailPosition(body, c._self);
+                    if (entryBody != null) { entryBody = KeepOutOfTailPosition(entryBody, c._self); }
                 }
 
                 var parameters = new List<MSA.ParameterExpression>(paramTypes.Length + 1);
@@ -909,6 +945,8 @@ namespace IronRuby.Runtime.Jit {
                 if (c._fallbackSites > 0) { parameters.Add(c._blockVariable); }
                 // logged element writes: a body that resumes would make them in place
                 if (!c._interp && c._undoLog != null) { resumeWouldHelp = true; }
+                // a call on another object that a body that resumes makes through a site when the class check misses
+                if (!c._interp && c._siteWouldResume) { resumeWouldHelp = true; }
                 if (c._interp && c._undoLog != null) {
                     // stores are made in place: a deopt after one resumes after its statement
                     body = new ReplaceVariable(c._undoLog, Ast.Constant(null, typeof(JitUndoLog))).Visit(body);
@@ -917,6 +955,14 @@ namespace IronRuby.Runtime.Jit {
                     c._hashWrite = false;
                 }
                 if (c._interp) { functionScope.Add(c._stmtVar); }
+                if (c._madeScope != null && !c._receiverSiteScope) {
+                    // made for the world checks after calls through sites with an explicit receiver, of which the body makes none:
+                    // the checks' test of it goes, and so does the variable if no other call sets it (UnusedMadeScope)
+                    var unused = new UnusedMadeScope(c._madeScope, !c._madeScopeSet);
+                    body = unused.Visit(body);
+                    if (entryBody != null) { entryBody = unused.Visit(entryBody); }
+                    if (!c._madeScopeSet) { c._madeScope = null; }
+                }
                 if (c._madeScope != null) { functionScope.Add(c._madeScope); }
                 if (c._undoLog != null) {
                     // the element writes are logged where the entry's mark says (JitStub.WithUndoLog)
@@ -974,17 +1020,19 @@ namespace IronRuby.Runtime.Jit {
                     GlobalsRead = c._globalsRead,
                     GlobalsWritten = c._globalsWritten,
                     DirectCalls = c._directCalls,
+                    ReceiverCalls = c._receiverCalls,
                     BoundCallees = (c._boundCallees != null) ? c._boundCallees.ToArray() : null,
-                    Inlinable = !c._interpWrapped && c._pure && !c._selfCall && !c._directCalls && !c._hasLoop && !c._construction && !c._ivarWrite && !c._usesConstants &&
+                    Inlinable = !c._interpWrapped && c._pure && !c._selfCall && !c._directCalls && !c._receiverCalls && !c._hasLoop && !c._construction && !c._ivarWrite && !c._usesConstants &&
                         !c._hashWrite && c._undoLog == null && c._arrayLoads == null && keywords == null && supplied < 0 &&
                         ast.Parameters.Optional.Length == 0 && ast.Parameters.Unsplat == null && ast.Parameters.Block == null &&
                         ast.Parameters.Mandatory.Length == paramTypes.Length,
                     InlinedSelfClass = c._inlinedSelfClass,
                     InlinedOnArgumentClass = c._inlinedOnArgumentClass,
+                    ReceiverGuardOnArgument = c._receiverGuardOnArgument,
                     Resume = (c._fallbackSites > 0) ? c._resume : null,
                     FallbackSites = c._fallbackSites,
                     // (a body that resumes hands the generic body no block: it runs for calls without one)
-                    AssumesNoBlock = c._passedBlock != null || c._blockGivenFalse || c._interpWrapped,
+                    AssumesNoBlock = c._passedBlock != null || c._blockGivenFalse || c._interpWrapped || c._siteScopeWithoutBlock,
                     InterpResumes = c._interpWrapped,
                     RunsRuby = c._interpWrapped || c._runsRuby,
                     PassesResumeResult = c._passesResumeResult,
@@ -1316,6 +1364,23 @@ namespace IronRuby.Runtime.Jit {
 
         // return, break, next, redo or retry in the statements, else or ensure clause of a begin (not in its rescue clauses,
         // which the typed body does not emit)
+        // Every `while' loop of the body has a statement list of resume points (JitCompiler.ResumeInterp.cs).
+        private static bool LoopsResume(MethodDeclaration/*!*/ ast, HashSet<Statements>/*!*/ resumeLists) {
+            var finder = new ResumeLoopFinder { ResumeLists = resumeLists };
+            ast.Body.Walk(finder);
+            return finder.Ok;
+        }
+
+        private sealed class ResumeLoopFinder : Walker {
+            internal HashSet<Statements> ResumeLists;
+            internal bool Ok = true;
+            public override bool Enter(WhileLoopExpression/*!*/ node) {
+                if (node.Statements == null || !ResumeLists.Contains(node.Statements)) { Ok = false; }
+                return true;
+            }
+            public override bool Enter(ForLoopExpression/*!*/ node) { Ok = false; return false; }
+        }
+
         private sealed class JumpFinder : Walker {
             private bool _found;
 
@@ -1415,6 +1480,7 @@ namespace IronRuby.Runtime.Jit {
             }
             var parts = new List<MSA.Expression>(count);
             type = JT.None;
+            for (int i = start; i < statements.Count - 1; i++) { Discard(statements[i]); }
             for (int i = start; i < statements.Count; i++) {
                 parts.Add(EmitTopStatement(statements, i, out type));
             }
@@ -1443,6 +1509,7 @@ namespace IronRuby.Runtime.Jit {
             var parts = new List<MSA.Expression>();
             foreach (var s in statements.AllButLast) {
                 JT ignored;
+                Discard(s);
                 parts.Add(Emit(s, out ignored));
             }
             parts.Add(Emit(statements.Last, out type));
@@ -1508,7 +1575,7 @@ namespace IronRuby.Runtime.Jit {
             if (call != null) { return EmitCall(call, out type); }
 
             var cond = node as ConditionalExpression;
-            if (cond != null) { return EmitIfLike(cond.Condition, cond.TrueExpression, cond.FalseExpression, out type); }
+            if (cond != null) { return EmitIfLike(cond.Condition, cond.TrueExpression, cond.FalseExpression, IsDiscarded(cond), out type); }
 
             var ifExpr = node as IfExpression;
             if (ifExpr != null) { return EmitIf(ifExpr, out type); }
@@ -1527,6 +1594,13 @@ namespace IronRuby.Runtime.Jit {
 
             var isDefined = node as IsDefinedExpression;
             if (isDefined != null && IsDefinedInstanceVariable(isDefined)) { return EmitDefinedInstanceVariable(isDefined, out type); }
+            if (isDefined != null && IsDefinedConstant(isDefined)) {
+                // the String the generic body answers (Expression.TransformIsDefined: the frozen US-ASCII "constant"), or nil
+                type = JT.Obj;
+                return Ast.Condition(EmitDefinedConstantTest((ConstantVariable)isDefined.Expression),
+                    Ast.Convert(StringLiteral.TransformFrozen("constant", RubyEncoding.Ascii, null), typeof(object)),
+                    Ast.Constant(null, typeof(object)), typeof(object));
+            }
 
             var cvar = node as ClassVariable;
             if (cvar != null) { return EmitClassVariableRead(cvar, out type); }
@@ -1716,6 +1790,9 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         internal const int MaxArrayLiteral = 5;
 
+        // IR_JIT_RETURN_VALUES=0 keeps `return a, b' out of typed bodies, as before (EmitReturn)
+        internal static readonly bool ReturnValues = Environment.GetEnvironmentVariable("IR_JIT_RETURN_VALUES") != "0";
+
         private MSA.Expression/*!*/ EmitArrayLiteral(ArrayConstructor/*!*/ node, out JT type) {
             var items = node.Arguments.Expressions;
             if (items.Length > MaxArrayLiteral) { throw Bail("array literal of " + items.Length); }
@@ -1783,13 +1860,27 @@ namespace IronRuby.Runtime.Jit {
         // IR_JIT_SYMBOL_EQ=0 turns IsSymbolComparison off
         internal static readonly bool SymbolComparisons = Environment.GetEnvironmentVariable("IR_JIT_SYMBOL_EQ") != "0";
 
-        /// <summary>`x == :sym', `:sym != x', `x.equal?(:sym)': a comparison with a Symbol literal on one side.</summary>
+        /// <summary>
+        /// `x == :sym', `:sym != x', `x.equal?(:sym)': a comparison with a Symbol literal on one side - or nil, true or false
+        /// (LiteralComparisons), whose == is identity as well. The other side, when it is the receiver, is checked as a
+        /// Symbol's is: JitRuntime.IsIdentical deopts unless its class's == is BasicObject's or one of the identity ones.
+        /// </summary>
         internal static bool IsSymbolComparison(MethodCall/*!*/ node) {
             if (!SymbolComparisons || node.Target == null || node.Block != null) { return false; }
             if (node.MethodName != "==" && node.MethodName != "!=" && node.MethodName != "equal?") { return false; }
             var args = node.Arguments;
             if (args == null || args.Expressions.Length != 1) { return false; }
-            return node.Target is SymbolLiteral || args.Expressions[0] is SymbolLiteral;
+            return node.Target is SymbolLiteral || args.Expressions[0] is SymbolLiteral ||
+                LiteralComparisons && (IsIdentityLiteral(node.Target) || IsIdentityLiteral(args.Expressions[0]));
+        }
+
+        // IR_JIT_LITERAL_EQ=0 leaves `x == false', `x != nil', `true == x' out of IsSymbolComparison
+        internal static readonly bool LiteralComparisons = Environment.GetEnvironmentVariable("IR_JIT_LITERAL_EQ") != "0";
+
+        // `nil', `true', `false': objects whose == is identity, as a Symbol's is (`options[:wrap] != false')
+        private static bool IsIdentityLiteral(RExpr/*!*/ node) {
+            var literal = node as Literal;
+            return literal != null && (literal.Value == null || literal.Value is bool);
         }
 
         // IR_JIT_SPLAT_LITERAL=0 turns EmitSplattingArrayLiteral off
@@ -1904,9 +1995,47 @@ namespace IronRuby.Runtime.Jit {
         // IR_JIT_DESTRUCTURE=0 turns EmitDestructuringAssignment off
         internal static readonly bool Destructuring = Environment.GetEnvironmentVariable("IR_JIT_DESTRUCTURE") != "0";
 
-        /// <summary>`a, b = v': one value, not splatted, into the targets IsListAssignment takes.</summary>
+        /// <summary>
+        /// `a, b = v': one value, not splatted, into the targets IsListAssignment takes - or `a, = v', `a, * = v', whose
+        /// unnamed rest after the last target (the bridge's Placeholder) takes the elements past them and drops them
+        /// (DiscardedRest). The value may be splatted, `a, b = *v' (SplattedDestructuring).
+        /// </summary>
         internal static bool IsDestructuringAssignment(ParallelAssignmentExpression/*!*/ node, int scopeDepth) {
-            return Destructuring && node.Right.Length == 1 && !(node.Right[0] is SplattedArgument) && HasPlainTargets(node, scopeDepth);
+            return Destructuring && node.Right.Length == 1 && (!(node.Right[0] is SplattedArgument) || DestructuringSplat) &&
+                (HasPlainTargets(node, scopeDepth) || HasDiscardedRest(node.Left) && HasPlainTargets(node.Left, node.Left.LeftValues.Length - 1, scopeDepth) ||
+                 HasNamedRest(node.Left) && HasPlainTargets(node.Left, node.Left.LeftValues.Length, scopeDepth));
+        }
+
+        // IR_JIT_DESTRUCTURE_NAMED_REST=0 keeps `a, *r = v' out, as before
+        internal static readonly bool DestructuringNamedRest = Environment.GetEnvironmentVariable("IR_JIT_DESTRUCTURE_NAMED_REST") != "0";
+
+        // `first, *rest = v', `type, *_ = v': a rest that is named and the last of the targets (a local or an instance variable)
+        private static bool HasNamedRest(CompoundLeftValue/*!*/ left) {
+            return DestructuringNamedRest && left.HasUnsplattedValue && left.UnsplattedValueIndex == left.LeftValues.Length - 1 &&
+                !(left.UnsplattedValue is Placeholder) && left.LeftValues.Length >= 2;
+        }
+
+        // IR_JIT_DESTRUCTURE_SPLAT=0 keeps `a, b = *v' out, as before
+        internal static readonly bool DestructuringSplat = Environment.GetEnvironmentVariable("IR_JIT_DESTRUCTURE_SPLAT") != "0";
+
+        // IR_JIT_DESTRUCTURE_REST=0 keeps `a, = v' and `a, * = v' out, as before
+        internal static readonly bool DestructuringRest = Environment.GetEnvironmentVariable("IR_JIT_DESTRUCTURE_REST") != "0";
+
+        // `a, = v', `a, b, * = v': an unnamed rest that is the last of the targets
+        private static bool HasDiscardedRest(CompoundLeftValue/*!*/ left) {
+            return DestructuringRest && left.HasUnsplattedValue && left.UnsplattedValueIndex == left.LeftValues.Length - 1 &&
+                left.UnsplattedValue is Placeholder && left.LeftValues.Length >= 2;
+        }
+
+        // the first <paramref name="count"/> targets are locals of the method or instance variables
+        private static bool HasPlainTargets(CompoundLeftValue/*!*/ left, int count, int scopeDepth) {
+            for (int i = 0; i < count; i++) {
+                var target = left.LeftValues[i];
+                if (target is InstanceVariable) { continue; }
+                var local = target as LocalVariable;
+                if (local == null || local.DefinitionLexicalDepth != scopeDepth) { return false; }
+            }
+            return true;
         }
 
         /// <summary>
@@ -1915,11 +2044,21 @@ namespace IronRuby.Runtime.Jit {
         /// right, nil past its end, each written as `target = value' writes it (EmitAssignment). Any other value (nil, an
         /// object with a to_ary, which is Ruby code) deopts, after v is evaluated and before any target is written; a deopt
         /// there, like any, only before an effect. The value of the expression is v.
+        /// `a, b = *v' (prism's `_, sub = *str.split('/')', `@a, @b = *attrs'): the splat of an Array is a copy of it, whose
+        /// elements are the Array's (CRuby's splatarray takes a T_ARRAY as it is, calling no to_a), so the targets get what
+        /// `a, b = v' gives them; anything else (nil, which splats to [], an object with a to_a) deopts as above. The value
+        /// of the expression is that copy: a new plain Array, of an Array subclass's elements too.
+        /// `first, *rest = v' (HasNamedRest): the rest gets a new Array of the elements past the named targets (rb_ary_new of
+        /// them in CRuby's expandarray), written after them.
         /// </summary>
         private MSA.Expression/*!*/ EmitDestructuringAssignment(ParallelAssignmentExpression/*!*/ node, out JT type) {
             var lefts = node.Left.LeftValues;
+            // the named targets: all of them, or all but a rest after them (discarded, or written below)
+            bool namedRest = HasNamedRest(node.Left);
+            int named = HasDiscardedRest(node.Left) || namedRest ? lefts.Length - 1 : lefts.Length;
+            var splat = node.Right[0] as SplattedArgument;
             JT t;
-            var v = Emit(node.Right[0], out t);
+            var v = Emit(splat != null ? splat.Argument : node.Right[0], out t);
             if (t == JT.None || t == JT.Never) { throw Bail("parallel assignment of a value that jumps away"); }
             var value = Ast.Variable(typeof(object), "#masgn");
             var list = Ast.Variable(typeof(RubyArray), "#masgnArray");
@@ -1928,15 +2067,23 @@ namespace IronRuby.Runtime.Jit {
                 Ast.Assign(list, Ast.Call(JitRuntime.M("DestructuredArray"), value)),
             };
             _canDeopt = true;
-            for (int i = 0; i < lefts.Length; i++) {
+            for (int i = 0; i < named; i++) {
                 var element = new EmittedValue(Ast.Call(JitRuntime.M("ElementOrNil"), list, Ast.Constant(i)), JT.Obj);
                 JT ignored;
                 parts.Add(Emit(new SimpleAssignmentExpression(lefts[i], element, null, node.Location), out ignored));
             }
-            parts.Add(value);
+            if (namedRest) {
+                // `first, *rest = v': a new Array of the elements past the named targets, [] past the end
+                var rest = new EmittedValue(Ast.Convert(Ast.Call(JitRuntime.M("RestFrom"), list, Ast.Constant(named)), typeof(object)), JT.Obj);
+                JT ignored;
+                parts.Add(Emit(new SimpleAssignmentExpression(lefts[named], rest, null, node.Location), out ignored));
+            }
+            parts.Add(splat != null ? (MSA.Expression)Ast.Convert(Ast.New(_arrayCopy, list), typeof(object)) : value);
             type = JT.Obj;
             return Ast.Block(typeof(object), new[] { value, list }, parts);
         }
+
+        private static readonly System.Reflection.ConstructorInfo/*!*/ _arrayCopy = typeof(RubyArray).GetConstructor(new[] { typeof(RubyArray) });
 
         /// <summary>The parallel assignments EmitParallelAssignment takes (JitScreen walks the same).</summary>
         internal static bool IsListAssignment(ParallelAssignmentExpression/*!*/ node, int scopeDepth) {
@@ -2119,6 +2266,45 @@ namespace IronRuby.Runtime.Jit {
         internal static readonly bool LoopIVarWrites = Environment.GetEnvironmentVariable("IR_LOOP_IVAR_WRITES") != "0";
 
         /// <summary>
+        /// IR_JIT_CACHED_INTS=0: a typed body's Integer that becomes an object where two types meet (Coerce: the arms of an
+        /// `if', a `break' value) is a new box, not the cached one, as it was.
+        /// </summary>
+        internal static readonly bool CachedIntBoxes = Environment.GetEnvironmentVariable("IR_JIT_CACHED_INTS") != "0";
+
+        /// <summary>
+        /// IR_JIT_DISCARDED_ARMS=0: an `if', `unless', `case' or `c ? a : b' whose value nothing reads still makes it, its arms
+        /// joined to one type - an Integer or Float arm beside nil boxed on every pass - as it did.
+        /// </summary>
+        internal static readonly bool DiscardedArms = Environment.GetEnvironmentVariable("IR_JIT_DISCARDED_ARMS") != "0";
+
+        // The statements whose value nothing reads: each statement of a list but the last, the last of a `while' body,
+        // and the last of an arm of one that is itself discarded (Discard, IsDiscarded). Marked by the statements'
+        // emitter before it emits them; the same in every round, since it depends on the tree alone.
+        private HashSet<RExpr> _discarded;
+
+        private void Discard(RExpr node) {
+            if (!DiscardedArms || node == null) { return; }
+            if (_discarded == null) { _discarded = new HashSet<RExpr>(); }
+            _discarded.Add(node);
+        }
+
+        private void DiscardLast(Statements statements) {
+            if (statements != null && statements.Count > 0) { Discard(statements.Last); }
+        }
+
+        private bool IsDiscarded(RExpr/*!*/ node) {
+            return _discarded != null && _discarded.Contains(node);
+        }
+
+        /// <summary>
+        /// The arms of a conditional whose value nothing reads (IsDiscarded) when they do not have one type: made for their
+        /// effects only, none of them converted to an object - `s += 0.5 if c' boxed the Float on every pass. The value is nil.
+        /// </summary>
+        private static MSA.Expression/*!*/ JoinDiscarded(MSA.Expression/*!*/ test, MSA.Expression/*!*/ a, MSA.Expression/*!*/ b) {
+            return Ast.Condition(test, a, b, typeof(void));
+        }
+
+        /// <summary>
         /// `@x = v' / `@x op= v' in an outlined loop: the store `o.x = v' makes there (EmitAttributeWrite), into self's
         /// variable (JitRuntime.WriteSelfIVar). It logs the value it replaces, so that a deopt later in the iteration
         /// takes it back and the iteration restarts in the generic code as if it had not been made (the loop's
@@ -2200,7 +2386,17 @@ namespace IronRuby.Runtime.Jit {
                         throw Bail("instance variable op-assign on " + ct + ", " + vt);
                     }
                 } else {
+                    int rubyCalls = _rubyCalls;
                     v = Emit(node.Right, out vt);
+                    if (_rubyCalls != rubyCalls && _interp && node.Right is MethodCall) {
+                        // `@x = m(...)' after a call that may run Ruby code (RubyCall): the store must not deopt, which would run the
+                        // statement, call and all, again; a frozen self raises FrozenError from here, at the call's line.
+                        _pure = false;
+                        _ivarWrite = true;
+                        type = JT.Obj;
+                        return HelperCall((MethodCall)node.Right, JitRuntime.M("SetIVarAfterCall"), Ast.Constant(_context), _self,
+                            Coerce(v, vt, JT.Obj), Ast.Constant(new InstanceVariableSite(ivarTarget.Name)));
+                    }
                 }
                 var sunk = TrySinkIVarWrite(node, ivarTarget.Name, v, vt, conditional, out type);
                 if (sunk != null) { return sunk; }
@@ -2242,7 +2438,11 @@ namespace IronRuby.Runtime.Jit {
             if (op == null) { NoteLoopSample(target, node.Right); }
 
             JT rhsType;
+            var keptPending = _keptPending;
+            _keptPending = null;
             var rhs = Emit(node.Right, out rhsType);
+            var kept = _keptPending;
+            _keptPending = keptPending;
 
             MSA.ParameterExpression p;
             JT lt;
@@ -2257,6 +2457,7 @@ namespace IronRuby.Runtime.Jit {
                     rhsType = JT.Obj;
                 }
                 p = Declare(Key(target), rhsType);
+                KeptFor(kept, p);
                 type = rhsType;
                 return Ast.Assign(p, rhs);
             }
@@ -2304,6 +2505,7 @@ namespace IronRuby.Runtime.Jit {
             } else {
                 p = Declare(target.Name, rhsType);
             }
+            KeptFor(kept, p);
             type = rhsType;
             if (_interp) { _stmtLocalWrite = true; }
             return (_loop != null) ? StoreLoopSlot(p, rhs) : (MSA.Expression)Ast.Assign(p, rhs);
@@ -2319,6 +2521,11 @@ namespace IronRuby.Runtime.Jit {
             var clauses = node.ElseIfClauses;
             int n = (clauses != null) ? clauses.Count : 0;
             bool hasElse = n > 0 && clauses[n - 1].Condition == null;
+            bool discarded = IsDiscarded(node);
+            if (discarded) {
+                DiscardLast(node.Body);
+                for (int i = 0; i < n; i++) { DiscardLast(clauses[i].Statements); }
+            }
             int tests = 1 + (hasElse ? n - 1 : n);
             var conds = new MSA.Expression[tests];
             var arms = new MSA.Expression[tests];
@@ -2344,6 +2551,15 @@ namespace IronRuby.Runtime.Jit {
                 elseExpr = EmitRegion(clauses[n - 1].Statements, out elseType);
             }
             _pure &= pureAfterArms;
+            if (discarded) {
+                JT merged = elseType;
+                for (int i = tests - 1; i >= 0; i--) { merged = Merge(armTypes[i], merged); }
+                if (merged == JT.Obj) {
+                    for (int i = tests - 1; i >= 0; i--) { elseExpr = JoinDiscarded(conds[i], arms[i], elseExpr); }
+                    type = JT.Obj;
+                    return Ast.Block(typeof(object), elseExpr, Ast.Constant(null, typeof(object)));
+                }
+            }
             for (int i = tests - 1; i >= 0; i--) {
                 elseExpr = Join(conds[i], arms[i], armTypes[i], elseExpr, elseType, out elseType);
             }
@@ -2356,6 +2572,11 @@ namespace IronRuby.Runtime.Jit {
             if (TryEmitConstantGuarded(node, out guarded, out type)) { return guarded; }
             var test = Ast.Not(EmitCondition(node.Condition));
             bool pureAfterTest = _pure;
+            bool discarded = IsDiscarded(node);
+            if (discarded) {
+                DiscardLast(node.Statements);
+                if (node.ElseClause != null) { DiscardLast(node.ElseClause.Statements); }
+            }
             JT thenType;
             var thenExpr = EmitRegion(node.Statements, out thenType);
             bool pureAfterThen = _pure;
@@ -2373,7 +2594,7 @@ namespace IronRuby.Runtime.Jit {
                 }
             }
             _pure &= pureAfterThen;
-            return Join(test, thenExpr, thenType, elseExpr, elseType, out type);
+            return JoinOrDiscard(discarded, test, thenExpr, thenType, elseExpr, elseType, out type);
         }
 
         /// <summary>
@@ -2459,9 +2680,11 @@ namespace IronRuby.Runtime.Jit {
             if (_interp && (!_pure || _stmtLocalWrite)) { _canDeopt = true; }
             int whilePoint = -1;
             bool loopPoint = _interp && _pointOf.TryGetValue(node, out whilePoint);
+            if (_interp && !loopPoint) { _loopWithoutPoint = true; }
             JT ignored;
             int yieldIndex = (node == _loop && _yieldBlock != null) ? node.GetYieldIndex() : -1;
             int rubyCalls = _rubyCalls;
+            if (yieldIndex < 0) { DiscardLast(node.Statements); }
             var body = (yieldIndex >= 0) ? EmitYieldLoopBody(node.Statements, yieldIndex) : EmitRegion(node.Statements, out ignored);
             if (loopPoint) {
                 // a deopt in the condition or at the safe point resumes at the loop's own statement, which enters it again; the
@@ -2470,6 +2693,8 @@ namespace IronRuby.Runtime.Jit {
                     ? Ast.Block(typeof(bool), Ast.Assign(_stmtVar, Ast.Constant(whilePoint)), CallReturnCheck(), test)
                     : Ast.Block(typeof(bool), Ast.Assign(_stmtVar, Ast.Constant(whilePoint)), test);
             } else if (_rubyCalls != rubyCalls) {
+                // (a body that resumes gives the loop one)
+                if (!_interp) { _bailWouldResume = true; }
                 throw Bail("a loop with no resume point of its own around a call that may run Ruby code");
             }
             // A loop whose body statements have no points of their own (an operand: `[i, (while ...; end)]'): the next
@@ -2780,6 +3005,16 @@ namespace IronRuby.Runtime.Jit {
         /// The value is JT.Never: control does not continue here, so whatever the context wanted
         /// this expression to be, it may be.
         /// </summary>
+        /// <summary>`return a, b, c': several values, none splatted, as many as an Array literal may have (ReturnValues).</summary>
+        internal static bool IsReturnOfValues(ReturnStatement/*!*/ node) {
+            var args = node.Arguments;
+            if (!ReturnValues || args == null || args.Expressions.Length < 2 || args.Expressions.Length > MaxArrayLiteral) { return false; }
+            foreach (var item in args.Expressions) {
+                if (item is SplattedArgument) { return false; }
+            }
+            return true;
+        }
+
         private MSA.Expression/*!*/ EmitReturn(ReturnStatement/*!*/ node, out JT type) {
             // In loop mode the body being emitted is one loop outlined out of its method, entered
             // and left by the OSR site. A `return' there returns from the *method*, which the
@@ -2794,6 +3029,17 @@ namespace IronRuby.Runtime.Jit {
                 value = Ast.Constant(null, typeof(object));
             } else if (args.Expressions.Length == 1 && !(args.Expressions[0] is SplattedArgument)) {
                 value = Emit(args.Expressions[0], out vt);
+            } else if (IsReturnOfValues(node)) {
+                // `return a, b': the new Array of the values, left to right, as the generic body makes it (MakeArrayOpCall)
+                var values = new List<MSA.Expression>(args.Expressions.Length);
+                foreach (var item in args.Expressions) {
+                    JT t;
+                    var e = Emit(item, out t);
+                    if (t == JT.Never) { type = JT.Never; return e; }
+                    values.Add(Coerce(e, t, JT.Obj));
+                }
+                vt = JT.Obj;
+                value = IronRuby.Compiler.Methods.MakeArrayOpCall(values);
             } else {
                 throw Bail("return of several values");
             }
@@ -2817,7 +3063,11 @@ namespace IronRuby.Runtime.Jit {
             return Ast.Return(_returnLabel, Coerce(value, vt, _selfReturn), typeof(object));
         }
 
-        private MSA.Expression/*!*/ EmitIfLike(RExpr/*!*/ c, RExpr/*!*/ t, RExpr/*!*/ f, out JT type) {
+        private MSA.Expression/*!*/ EmitIfLike(RExpr/*!*/ c, RExpr/*!*/ t, RExpr/*!*/ f, bool discarded, out JT type) {
+            if (discarded) {
+                Discard(t);
+                Discard(f);
+            }
             var test = EmitCondition(c);
             bool pureAfterTest = _pure;
             JT tt, ft;
@@ -2832,7 +3082,17 @@ namespace IronRuby.Runtime.Jit {
             _pure = pureAfterTest;
             var fe = EmitRegion(f, out ft);
             _pure &= pureAfterThen;    // as EmitIf
-            return Join(test, te, tt, fe, ft, out type);
+            return JoinOrDiscard(discarded, test, te, tt, fe, ft, out type);
+        }
+
+        // Join, or for a conditional whose value nothing reads and whose arms have two types, JoinDiscarded.
+        private MSA.Expression/*!*/ JoinOrDiscard(bool discarded, MSA.Expression/*!*/ test, MSA.Expression/*!*/ a, JT at,
+            MSA.Expression/*!*/ b, JT bt, out JT type) {
+            if (discarded && Merge(at, bt) == JT.Obj) {
+                type = JT.Obj;
+                return Ast.Block(typeof(object), JoinDiscarded(test, a, b), Ast.Constant(null, typeof(object)));
+            }
+            return Join(test, a, at, b, bt, out type);
         }
 
         private MSA.Expression/*!*/ Join(MSA.Expression/*!*/ test, MSA.Expression/*!*/ a, JT at, MSA.Expression/*!*/ b, JT bt, out JT type) {
@@ -2895,6 +3155,9 @@ namespace IronRuby.Runtime.Jit {
                 var constant = e as MSA.ConstantExpression;
                 if (constant != null) { return Ast.Constant(constant.Value, typeof(object)); }
                 if (from == JT.Bool) { return Ast.Call(typeof(Microsoft.Scripting.Runtime.ScriptingRuntimeHelpers).GetMethod("BooleanToObject"), e); }
+                // An Integer from -100 to 999 is the cached box, as BoxForStore and the generic code give it: an arm of
+                // `if c; escape = 1; end' (Mandelbrot) made a new box on every pass.
+                if (from == JT.Int && CachedIntBoxes) { return Ast.Call(typeof(Microsoft.Scripting.Runtime.ScriptingRuntimeHelpers).GetMethod("Int32ToObject"), e); }
                 return Ast.Convert(e, typeof(object));
             }
             throw JitBailout.Instance;
@@ -2916,6 +3179,11 @@ namespace IronRuby.Runtime.Jit {
                 if (_loop != null) { throw Bail("defined?(@x) in an outlined loop"); }
                 t = JT.Bool;
                 return Ast.Call(JitRuntime.M("HasInstanceVariable"), Ast.Constant(_context), _self, Ast.Constant(((InstanceVariable)isDefined.Expression).Name));
+            }
+            // `if defined?(C)': the test alone (EmitDefinedConstantTest)
+            if (isDefined != null && IsDefinedConstant(isDefined)) {
+                t = JT.Bool;
+                return EmitDefinedConstantTest((ConstantVariable)isDefined.Expression);
             }
             // `a && b' / `a || b' tested for truth: only the truth of the operands matters
             var and = node as AndExpression;
@@ -3128,8 +3396,18 @@ namespace IronRuby.Runtime.Jit {
             var args = node.Arguments;
             if (args == null || args.Expressions.Length != 1) { return false; }
             var range = args.Expressions[0] as RangeExpression;
-            return range != null && range.GetType() == typeof(RangeExpression) && range.Begin != null && range.End != null &&
-                !IsNilLiteral(range.Begin) && !IsNilLiteral(range.End);
+            if (range == null || range.GetType() != typeof(RangeExpression)) { return false; }
+            bool begins = !IsOpenEnd(range.Begin), ends = !IsOpenEnd(range.End);
+            // `s[a..]', `s[...b]' (OpenRangeSlices): one end left open
+            return begins && ends || OpenRangeSlices && (begins || ends);
+        }
+
+        // IR_JIT_OPEN_RANGE_SLICE=0 keeps `s[a..]' and `s[..b]' out, as before
+        internal static readonly bool OpenRangeSlices = Environment.GetEnvironmentVariable("IR_JIT_OPEN_RANGE_SLICE") != "0";
+
+        // An end of a range literal that is left open: none (`a..') or a nil literal (`a..nil')
+        internal static bool IsOpenEnd(RExpr node) {
+            return node == null || IsNilLiteral(node);
         }
 
         private static bool IsNilLiteral(RExpr/*!*/ node) {
@@ -3151,9 +3429,24 @@ namespace IronRuby.Runtime.Jit {
             JT rt;
             var recv = Emit(node.Target, out rt);
             if (rt != JT.Obj) { throw Bail("[] of a range on a " + rt); }
+            // An open end is what String#[] and Array#[] make of it (rb_range_component_beg_len): `a..' and `a...' are `a..-1',
+            // `..b' is `0..b' - the same Strings and Arrays, nil for a start past the end, as for those ends written out.
             JT bt, et;
-            var begin = NumericIVar(range.Begin, Emit(range.Begin, out bt), ref bt);
-            var end = NumericIVar(range.End, Emit(range.End, out et), ref et);
+            bool exclusive = range.IsExclusive;
+            MSA.Expression begin, end;
+            if (IsOpenEnd(range.Begin)) {
+                bt = JT.Int;
+                begin = Ast.Constant(0);
+            } else {
+                begin = NumericIVar(range.Begin, Emit(range.Begin, out bt), ref bt);
+            }
+            if (IsOpenEnd(range.End)) {
+                et = JT.Int;
+                end = Ast.Constant(-1);
+                exclusive = false;
+            } else {
+                end = NumericIVar(range.End, Emit(range.End, out et), ref et);
+            }
             if (!IsInteger(bt) || !IsInteger(et)) { throw Bail("[] of a range of " + bt + " and " + et); }
             var stringClass = KindClass(JitRuntime.KindString);
             bool strings = IsPlainLibraryMethod(stringClass, "[]") && IsPublic(stringClass, "[]");
@@ -3162,7 +3455,7 @@ namespace IronRuby.Runtime.Jit {
             _canDeopt = true;
             type = JT.Obj;
             return Ast.Call(JitRuntime.M("RangeSlice"), recv, Ast.Convert(begin, typeof(long)), Ast.Convert(end, typeof(long)),
-                Ast.Constant(range.IsExclusive), Ast.Constant(strings), Ast.Constant(arrays));
+                Ast.Constant(exclusive), Ast.Constant(strings), Ast.Constant(arrays));
         }
 
         // IR_JIT_DEFINED_IVAR=0 turns EmitDefinedInstanceVariable off
@@ -3191,6 +3484,102 @@ namespace IronRuby.Runtime.Jit {
                 Ast.Convert(str, typeof(object)),
                 Ast.Constant(null, typeof(object)),
                 typeof(object));
+        }
+
+        // IR_JIT_DEFINED_CONST=0 turns EmitDefinedConstantTest off
+        internal static readonly bool DefinedConstants = Environment.GetEnvironmentVariable("IR_JIT_DEFINED_CONST") != "0";
+
+        /// <summary>`defined?(C)', `defined?(::C)', `defined?(A::B)', `defined?(::A::B)': qualified by constants only, not by an expression.</summary>
+        internal static bool IsDefinedConstant(IsDefinedExpression/*!*/ node) {
+            var constant = node.Expression as ConstantVariable;
+            return DefinedConstants && constant != null && JitScreen.IsFoldableConstant(constant);
+        }
+
+        /// <summary>
+        /// Whether the constant is defined, as the generic body asks it (ConstantVariable.MakeCachedRead with OpIsDefined): the
+        /// site's answer while ConstantAccessVersion has not moved since it was cached, else RubyOps.IsDefinedUnqualifiedConstant,
+        /// IsDefinedGlobalConstant or IsDefinedQualifiedConstant, which cache it again (JitRuntime.IsDefinedConstant). They read the
+        /// runtime, the global scope and the lexical chain from the scope they are given: here the method's declaring scope, which
+        /// the method's own scope would walk up to, having no module (as a light frame hands it them, IR_LIGHT_LEXICAL). So an
+        /// autoload, a private or deprecated constant and one defined or removed later are answered as there, and nothing is
+        /// folded or guarded. Reads only; not in an outlined loop, whose scope is a frame's.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitDefinedConstantTest(ConstantVariable/*!*/ constant) {
+            if (_loop != null) { throw Bail("defined? of a constant in an outlined loop"); }
+            if (_constantScope == null) { throw Bail("constant without a scope"); }
+            object name;
+            int kind;
+            var qualifier = constant.Qualifier as ConstantVariable;
+            if (qualifier == null) {
+                name = constant.Name;
+                kind = constant.IsGlobal ? JitRuntime.DefinedGlobalConstant : JitRuntime.DefinedUnqualifiedConstant;
+            } else {
+                // `A::B::C': the names outermost first, and whether the outermost is `::A'
+                var names = new List<string> { constant.Name };
+                ConstantVariable outermost = constant;
+                for (var q = qualifier; q != null; q = q.Qualifier as ConstantVariable) {
+                    names.Add(q.Name);
+                    outermost = q;
+                }
+                names.Reverse();
+                name = names.ToArray();
+                kind = outermost.IsGlobal ? JitRuntime.DefinedQualifiedGlobalConstant : JitRuntime.DefinedQualifiedConstant;
+            }
+            return Ast.Call(JitRuntime.M("IsDefinedConstant"), Ast.Constant(_constantScope, typeof(RubyScope)),
+                Ast.Constant(new IsDefinedConstantSiteCache()), Ast.Constant(name, typeof(object)), Ast.Constant(kind));
+        }
+
+        // IR_JIT_BITS=0 turns EmitBitsQuery off
+        internal static readonly bool BitsQueries = Environment.GetEnvironmentVariable("IR_JIT_BITS") != "0";
+
+        /// <summary>`x.anybits?(m)', `x.allbits?(m)', `x.nobits?(m)': Integer's bit queries, with one argument and no block.</summary>
+        internal static bool IsBitsQuery(MethodCall/*!*/ node) {
+            if (!BitsQueries || node.Target == null || node.Block != null) { return false; }
+            if (node.MethodName != "anybits?" && node.MethodName != "allbits?" && node.MethodName != "nobits?") { return false; }
+            var args = node.Arguments;
+            return args != null && args.Expressions.Length == 1 && !(args.Expressions[0] is SplattedArgument);
+        }
+
+        /// <summary>
+        /// `flags.anybits?(NodeFlags::NEWLINE)' (prism's node predicates), `allbits?', `nobits?': Integer#anybits? and the others
+        /// on a receiver and a mask that are Integers - typed so, or objects speculated to be (JitRuntime.SpeculateLong, which
+        /// deopts for anything else, a Bignum beyond 64 bits included: the generic call converts or raises) - while Integer's
+        /// methods of the name are the library ones (the entry's method version guard keeps them). Within 64 bits `x & m' is
+        /// the infinite two's complement the library method's BigInteger arithmetic computes, so the answer is `(x & m) != 0',
+        /// `(x & m) == m' or `(x & m) == 0'. A Float on either side is the generic call's.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitBitsQuery(MethodCall/*!*/ node, out JT type) {
+            if (!_refinements.IsEmpty) { throw Bail(node.MethodName + " with refinements active"); }
+            var maskNode = node.Arguments.Expressions[0];
+            JT lt, rt;
+            var l = Emit(node.Target, out lt);
+            var r = Emit(maskNode, out rt);
+            l = NumericIVar(node.Target, l, ref lt);
+            r = NumericIVar(maskNode, r, ref rt);
+            RequireBuiltin(JT.Int, node.MethodName);
+            var x = BitsOperand(l, lt, node.Target, node.MethodName);
+            var m = BitsOperand(r, rt, maskNode, node.MethodName);
+            // the mask is evaluated after the receiver, and both before either is speculated
+            var mask = Ast.Variable(typeof(long), "#mask");
+            var receiver = Ast.Variable(typeof(long), "#bits");
+            MSA.Expression and = Ast.And(receiver, mask);
+            MSA.Expression test;
+            switch (node.MethodName) {
+                case "anybits?": test = Ast.NotEqual(and, Ast.Constant(0L)); break;
+                case "allbits?": test = Ast.Equal(and, mask); break;
+                default: test = Ast.Equal(and, Ast.Constant(0L)); break;
+            }
+            type = JT.Bool;
+            return Ast.Block(typeof(bool), new[] { receiver, mask }, Ast.Assign(receiver, x), Ast.Assign(mask, m), test);
+        }
+
+        // An operand of EmitBitsQuery as a long: an Integer as it is, an object speculated to be one.
+        private MSA.Expression/*!*/ BitsOperand(MSA.Expression/*!*/ value, JT t, RExpr/*!*/ node, string/*!*/ name) {
+            if (t == JT.Int || t == JT.Lng) { return Coerce(value, t, JT.Lng); }
+            if (t != JT.Obj) { throw Bail(name + " on " + t); }
+            RequireNumericObservation(node, name);
+            _canDeopt = true;
+            return Ast.Call(JitRuntime.M("SpeculateLong"), value);
         }
 
         // IR_JIT_CASE_EQ=0 turns EmitModuleCaseEquality off
@@ -3327,6 +3716,9 @@ namespace IronRuby.Runtime.Jit {
 
             // `x.is_a?(C)', `kind_of?', `instance_of?' (EmitTypeTest)
             if (IsTypeTest(node)) { return EmitTypeTest(node, out type); }
+
+            // `flags.anybits?(Flags::X)', `allbits?', `nobits?' (EmitBitsQuery)
+            if (IsBitsQuery(node)) { return EmitBitsQuery(node, out type); }
             if (_loop != null && IsModuleCaseCompare(node)) { return EmitModuleCaseCompare(node, out type); }
 
             // `s[a..b]', `ary[a...b]' (EmitRangeSlice)
@@ -3383,6 +3775,13 @@ namespace IronRuby.Runtime.Jit {
                 !JitScreen.IsBinaryOperator(node.MethodName) && node.MethodName != "[]")) {
                 var inlined = TryInlineCall(node, out type);
                 if (inlined != null) { return inlined; }
+            }
+
+            // -X:JITCalls: `o.m(x)', o a local or an instance variable, m's typed body on the class the profile saw o hold
+            // (JitCompiler.Calls.cs).
+            if (_receiverCallees != null && (node.Target is LocalVariable || node.Target is InstanceVariable)) {
+                var bound = TryReceiverCall(node, argc, out type);
+                if (bound != null) { return bound; }
             }
 
             // -X:JITCalls: `norm(x, y)' or `self.norm(x, y)', norm another method of the receiver that has
@@ -3609,8 +4008,8 @@ namespace IronRuby.Runtime.Jit {
                 return EmitArrayConstruction(node, out type);
             }
 
-            // `C.new(a, b)' ending the method (JitCompiler.Objects.cs).
-            if (_ast != null && _loop == null && _keywords == null && node == TailConstruction(_ast)) {
+            // `C.new(a, b)' ending the method, or anywhere where a call that may run Ruby code may be (JitCompiler.Objects.cs).
+            if (_ast != null && _loop == null && _keywords == null && (node == TailConstruction(_ast) || IsConstruction(node))) {
                 return EmitConstruction(node, out type);
             }
 
@@ -3628,7 +4027,11 @@ namespace IronRuby.Runtime.Jit {
             if (node.Target != null && argc == 0 && node.MethodName == "nil?") {
                 JT tt;
                 var t = Emit(node.Target, out tt);
-                return EmitIdentityCall(node.MethodName, Coerce(t, tt, JT.Obj), null, out type);
+                // An Integer is a new box here, not the cached one Coerce gives (CachedIntBoxes): IsNil only reads its class,
+                // and the .NET JIT folds IsNil's type tests to that one lookup only for a box it sees made. Through the cache,
+                // `v.nil?' on an Integer cost 1.3 times as much (Util/perf/micro.rb's nil?).
+                var value = (tt == JT.Int && !(t is MSA.ConstantExpression)) ? Ast.Convert(t, typeof(object)) : Coerce(t, tt, JT.Obj);
+                return EmitIdentityCall(node.MethodName, value, null, out type);
             }
 
             // `x', `self.x', `@o.x', `o.x' in a method, x an attr_reader of the receiver (JitCompiler.Objects.cs).
@@ -3640,6 +4043,13 @@ namespace IronRuby.Runtime.Jit {
             // `Math.sqrt(x)' on a number (JitCompiler.Objects.cs).
             if (argc == 1 && IsMathSqrt(node)) {
                 return EmitMathSqrt(node, out type);
+            }
+
+            // -X:JITCalls: `o.m(x)' on an object the profile knows nothing of, where a call that may run Ruby code may be: through
+            // the site the generic body would call it through (JitCompiler.Calls.cs).
+            if (_receiverCallees != null && (node.Target is LocalVariable || node.Target is InstanceVariable)) {
+                var site = TryUnknownReceiverSiteCall(node, argc, out type);
+                if (site != null) { return site; }
             }
 
             // Binary operators on Fixnum/Float, and Array#[] / Hash#[] on an object.
@@ -3735,6 +4145,15 @@ namespace IronRuby.Runtime.Jit {
         /// types the callee was compiled for, and its deopts and effects become this body's.
         /// </summary>
         private MSA.Expression/*!*/ EmitDirectCall(MethodCall/*!*/ node, JitCallee/*!*/ callee, int argc, out JT type) {
+            return EmitDirectCall(node, callee, argc, null, out type);
+        }
+
+        /// <summary>
+        /// <paramref name="receiver"/>: a call on another object (TryReceiverCall), the variable holding it, whose class has
+        /// been checked; null for a call on self.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitDirectCall(MethodCall/*!*/ node, JitCallee/*!*/ callee, int argc, MSA.ParameterExpression receiver,
+            out JT type) {
             for (int i = 0; i < argc; i++) {
                 if (node.Arguments.Expressions[i] is SplattedArgument) { throw Bail("call with a splat: " + node.MethodName); }
             }
@@ -3744,7 +4163,7 @@ namespace IronRuby.Runtime.Jit {
             if (code.RunsRuby) { callee = CalleeFor(node, callee); }
 
             var callArgs = new MSA.Expression[argc + 1];
-            callArgs[0] = _self;
+            callArgs[0] = (MSA.Expression)receiver ?? _self;
             // An argument that is a call that may run Ruby code (RubyCall), followed only by arguments that assume nothing (locals,
             // literals): this call is then made through its site if what the body was compiled under moved (FallbackAfterRubyArgument).
             int rubyArgument = -1;
@@ -3760,35 +4179,7 @@ namespace IronRuby.Runtime.Jit {
                 callArgs[i + 1] = CoerceArgument(a, at, code.ParameterTypes[i], node.MethodName);
             }
 
-            // A deopt of the callee leaves through this body to its entry, which runs the generic
-            // body of this method from the top, and the callee's effects are observable part way
-            // through this one: both are recorded here, where the call is, in the order the callee
-            // runs them - its deopts come before its effects, or TryCompile would not have accepted
-            // it (_deoptAfterEffect).
-            if (code.Deopts) { _canDeopt = true; }
-            if (callee.Spec != null || code.BoundCallees != null) {
-                if (_boundCallees == null) { _boundCallees = new List<JitStub.Specialization>(); }
-                if (callee.Spec != null) { _boundCallees.Add(callee.Spec); }
-                if (code.BoundCallees != null) { _boundCallees.AddRange(code.BoundCallees); }
-            }
-            if (code.IvarWrite) {
-                // The callee's self is this body's, so its first instance variable write is still
-                // the first one that could meet a frozen object - unless this body has already done
-                // something elsewhere, as for a write of its own (EmitAssignment).
-                // (Not a callee that resumes its own deopts: its frozen-self deopt never reaches this body.)
-                if (_effectNotOnSelf && !(code.InterpResumes && !code.Deopts)) { _canDeopt = true; }
-                _ivarWrite = true;
-            }
-            if (!code.Pure) { _pure = false; }
-            if (code.EffectNotOnSelf) { _effectNotOnSelf = true; }
-            if (code.UsesConstants) { _usesConstants = true; TakeFoldedConstants(code); }
-            if (code.HasLoop) { _calleeLoop = true; }
-            // after the arguments, which may read a global themselves
-            TakeGlobals(code, node.MethodName);
-            _directCalls = true;
-
-            // the callee may run Ruby code that changes what this body was compiled under (RubyCall)
-            if (code.RunsRuby) { RubyCall(node); }
+            TakeCallee(node, callee, receiver != null);
 
             type = code.ReturnType;
             if (rubyArgument >= 0) {
@@ -3801,6 +4192,48 @@ namespace IronRuby.Runtime.Jit {
                 return Ast.Block(invoke.Type, JitStub.CountEntry(callee.Spec), invoke);
             }
             return invoke;
+        }
+
+        /// <summary>
+        /// What a direct call of <paramref name="callee"/> makes this body: its deopts, effects, folded constants, globals and
+        /// bound callees are this body's from the call on. <paramref name="onOther"/>: a call on another object (JitCompiler.Calls.cs).
+        /// </summary>
+        private void TakeCallee(MethodCall/*!*/ node, JitCallee/*!*/ callee, bool onOther) {
+            var code = callee.Code;
+            // A deopt of the callee leaves through this body to its entry, which runs the generic
+            // body of this method from the top, and the callee's effects are observable part way
+            // through this one: both are recorded here, where the call is, in the order the callee
+            // runs them - its deopts come before its effects, or TryCompile would not have accepted
+            // it (_deoptAfterEffect).
+            if (code.Deopts) { _canDeopt = true; }
+            if (callee.Spec != null || code.BoundCallees != null) {
+                if (_boundCallees == null) { _boundCallees = new List<JitStub.Specialization>(); }
+                if (callee.Spec != null) { _boundCallees.Add(callee.Spec); }
+                if (code.BoundCallees != null) { _boundCallees.AddRange(code.BoundCallees); }
+            }
+            if (code.IvarWrite && onOther) {
+                // The callee's self is another object: its write is an effect on something that is not self, and its deopt on
+                // that object being frozen comes back here unless the callee resumes its own deopts.
+                if (!(code.InterpResumes && !code.Deopts)) { _canDeopt = true; }
+                _effectNotOnSelf = true;
+            } else if (code.IvarWrite) {
+                // The callee's self is this body's, so its first instance variable write is still
+                // the first one that could meet a frozen object - unless this body has already done
+                // something elsewhere, as for a write of its own (EmitAssignment).
+                // (Not a callee that resumes its own deopts: its frozen-self deopt never reaches this body.)
+                if (_effectNotOnSelf && !(code.InterpResumes && !code.Deopts)) { _canDeopt = true; }
+                _ivarWrite = true;
+            }
+            if (!code.Pure) { _pure = false; }
+            if (code.EffectNotOnSelf || onOther && !code.Pure) { _effectNotOnSelf = true; }
+            if (code.UsesConstants) { _usesConstants = true; TakeFoldedConstants(code); }
+            if (code.HasLoop) { _calleeLoop = true; }
+            // after the arguments, which may read a global themselves
+            TakeGlobals(code, node.MethodName);
+            if (onOther) { _receiverCalls = true; } else { _directCalls = true; }
+
+            // the callee may run Ruby code that changes what this body was compiled under (RubyCall)
+            if (code.RunsRuby) { RubyCall(node); }
         }
 
         /// <summary>
@@ -4523,6 +4956,34 @@ namespace IronRuby.Runtime.Jit {
             _arity = (keywords != null || ast.Parameters.Unsplat != null) ? -1 : ast.Parameters.Mandatory.Length + ast.Parameters.Optional.Length;
             _tailConstruction = (keywords != null) ? null : JitCompiler.TailConstruction(ast);
             if (JitStub.BlockParameterOnlyPassed(ast)) { _passedBlock = ast.Parameters.Block; }
+            _mayResume = keywords == null && ast.Parameters.Optional.Length == 0 && ast.Parameters.Unsplat == null && ast.Parameters.Block == null;
+            // where the typed body may make a call that runs Ruby code (JitCompiler.RubyCall): the values the method ends with,
+            // and in a body that may resume, the calls that end its statements
+            _rubyCallPlaces = new HashSet<Node>();
+            JitCompiler.ClassifyResultUses(ast, new HashSet<Node>(), _rubyCallPlaces);
+            if (_mayResume) {
+                JitCompiler.AddStatementEnds(JitCompiler.ResumeLists(ast), _rubyCallPlaces, new HashSet<Node>());
+            }
+            // an optional parameter's default (`def initialize(doc = Document.new)'), which a body for a call that passes the
+            // argument never evaluates
+            foreach (var optional in ast.Parameters.Optional) {
+                var assignment = optional as SimpleAssignmentExpression;
+                if (assignment != null && assignment.Right is MethodCall) { _rubyCallPlaces.Add(assignment.Right); }
+            }
+        }
+
+        // the places of calls that may run Ruby code (above)
+        private readonly HashSet<Node>/*!*/ _rubyCallPlaces;
+
+        // `C.new(a)' where the typed body takes it (JitCompiler.RubyCall): in a place of its own, or as an argument of a call in
+        // one (an argument that may run Ruby code, JitCompiler._rubyArgumentAllowed)
+        private bool ConstructionPlace(MethodCall/*!*/ node) {
+            if (_rubyCallPlaces.Contains(node)) { return true; }
+            foreach (var place in _rubyCallPlaces) {
+                var call = place as MethodCall;
+                if (call != null && call.Arguments != null && Array.IndexOf(call.Arguments.Expressions, node) >= 0) { return true; }
+            }
+            return false;
         }
 
         // the method's block parameter, when it only passes it on (JitCompiler._passedBlock)
@@ -4807,11 +5268,26 @@ namespace IronRuby.Runtime.Jit {
 
         private bool WalkStatements(Statements statements) {
             if (statements == null) { return true; }
-            foreach (var s in statements) {
-                if (!Walk(s)) { return false; }
+            var outer = _iteratorStatement;
+            try {
+                foreach (var s in statements) {
+                    // the call an iterator may be (WalkInlineIterator): the statement, or the value of `x = call'
+                    var assign = s as SimpleAssignmentExpression;
+                    _iteratorStatement = (assign != null && assign.Operation == null && assign.Left is LocalVariable) ? assign.Right as MethodCall : s as MethodCall;
+                    if (!Walk(s)) { return false; }
+                }
+            } finally {
+                _iteratorStatement = outer;
             }
             return true;
         }
+
+        // the call of the statement being walked that an inline iterator may be (EmitInlineIterator takes no other)
+        private MethodCall _iteratorStatement;
+
+        // a body that may resume, which an inline iterator needs: TryCompile compiles none for optional parameters, a rest, a
+        // block parameter or keywords
+        private readonly bool _mayResume;
 
         /// <summary>
         /// Mirrors JitCompiler.EmitCondition, which takes an operand of any type: an object is tested
@@ -4880,7 +5356,7 @@ namespace IronRuby.Runtime.Jit {
             if (node is ClassVariable) { return JitCompiler.ClassVariables || No(node); }
             // `defined?(@x)' (JitCompiler.EmitDefinedInstanceVariable)
             var isDefined = node as IsDefinedExpression;
-            if (isDefined != null) { return JitCompiler.IsDefinedInstanceVariable(isDefined) || No(node); }
+            if (isDefined != null) { return JitCompiler.IsDefinedInstanceVariable(isDefined) || JitCompiler.IsDefinedConstant(isDefined) || No(node); }
             // a String literal is any other object (JitCompiler.EmitStringLiteral), never an operand (WalkOperand)
             if (node is StringLiteral) { return _inOperand == 0 || No(node); }
             // and so is an interpolated String (JitCompiler.EmitInterpolation), whose parts are any values
@@ -5013,12 +5489,18 @@ namespace IronRuby.Runtime.Jit {
             // `return' / `return v'. Emit's ReturnStatement case lands in a parallel change; the
             // screen already says yes so that the two merge into a working whole. Until then a
             // method with a `return' is wrapped and declined, which is what it always was. A
-            // multi-value return builds an Array, which no typed body produces.
+            // multi-value return builds an Array of its values (JitCompiler.IsReturnOfValues).
             var ret = node as ReturnStatement;
             if (ret != null) {
                 var retArgs = ret.Arguments;
                 if (retArgs == null || retArgs.Expressions.Length == 0) { return true; }
-                if (retArgs.Expressions.Length != 1) { return No(node); }
+                if (retArgs.Expressions.Length != 1) {
+                    if (!JitCompiler.IsReturnOfValues(ret)) { return No(node); }
+                    foreach (var item in retArgs.Expressions) {
+                        if (!Walk(item)) { return false; }
+                    }
+                    return true;
+                }
                 return Walk(retArgs.Expressions[0]);
             }
 
@@ -5027,7 +5509,8 @@ namespace IronRuby.Runtime.Jit {
             if (parallel != null) {
                 if (!(JitCompiler.IsListAssignment(parallel, _scopeDepth) || JitCompiler.IsDestructuringAssignment(parallel, _scopeDepth)) || _inKeywordDefault) { return No(node); }
                 foreach (var value in parallel.Right) {
-                    if (!Walk(value)) { return false; }
+                    var splatted = value as SplattedArgument;
+                    if (!Walk(splatted != null ? splatted.Argument : value)) { return false; }
                 }
                 foreach (var target in parallel.Left.LeftValues) {
                     var targetLocal = target as LocalVariable;
@@ -5192,7 +5675,13 @@ namespace IronRuby.Runtime.Jit {
             if (literal != null) { return literal.Value is int || literal.Value == null || literal.Value is bool; }
             if (node is SymbolLiteral || node is StringLiteral) { return true; }
             var range = node as RangeExpression;
-            if (range != null) { return IsRangeBound(range.Begin) && IsRangeBound(range.End); }
+            if (range != null) {
+                // `b..' and `..e' (EmitOpenRangeTest): one end may be missing - the parser writes nil for it - not both
+                var begin = range.Begin as Literal;
+                var end = range.End as Literal;
+                bool endless = end != null && end.Value == null, beginless = begin != null && begin.Value == null;
+                return (endless || IsRangeBound(range.End)) && (beginless || IsRangeBound(range.Begin)) && !(endless && beginless);
+            }
             return false;
         }
 
@@ -5217,7 +5706,8 @@ namespace IronRuby.Runtime.Jit {
             if (JitCompiler.IsRangeSlice(node)) {
                 // `s[a..b]' (JitCompiler.EmitRangeSlice): the ends are Integers or the body bails
                 var sliceRange = (RangeExpression)args.Expressions[0];
-                return Walk(node.Target) && WalkOperand(sliceRange.Begin) && WalkOperand(sliceRange.End);
+                return Walk(node.Target) && (JitCompiler.IsOpenEnd(sliceRange.Begin) || WalkOperand(sliceRange.Begin)) &&
+                    (JitCompiler.IsOpenEnd(sliceRange.End) || WalkOperand(sliceRange.End));
             }
 
             if (node.Target != null && ((node.MethodName == "[]" && argc == 1) || JitCompiler.IsHashQuery(node.MethodName, argc))) {
@@ -5230,9 +5720,13 @@ namespace IronRuby.Runtime.Jit {
                 return true;
             }
 
-            if (node == _tailConstruction || JitCompiler.IsArrayConstruction(node)) {
+            if (node == _tailConstruction || JitCompiler.IsArrayConstruction(node) ||
+                _arity >= 0 && JitCompiler.IsConstruction(node) && ConstructionPlace(node)) {
                 // `C.new(a, b)' ending the method (JitCompiler.EmitConstruction), or `Array.new(n, v)'
-                // anywhere in it (JitCompiler.EmitArrayConstruction)
+                // anywhere in it (JitCompiler.EmitArrayConstruction); elsewhere, `C.new(a, b)' where the typed body may
+                // make a call that runs Ruby code: as the method's value (`return C.new(a)' in a method with optional
+                // parameters too), or ending a statement of a body that may resume - not in the middle of an expression
+                // (`[C.new(a)]'), which was screened in and declined each time
                 if (args != null) {
                     foreach (var arg in args.Expressions) {
                         if (!Walk(arg)) { return false; }
@@ -5278,6 +5772,11 @@ namespace IronRuby.Runtime.Jit {
                 node.Target is LocalVariable) && !(node.Target == null && node.MethodName == _methodName && _arity <= 0)) {
                 // `x', `self.x', `@o.x', `o.x': an attr_reader read if the profile finds one (JitCompiler.EmitMethodAttrRead)
                 return node.Target == null || Walk(node.Target) || No(node);
+            }
+
+            if (JitCompiler.IsBitsQuery(node)) {
+                // `flags.anybits?(Flags::X)' (JitCompiler.EmitBitsQuery): two Integers, or objects speculated to be
+                return WalkOperand(node.Target) && WalkOperand(args.Expressions[0]);
             }
 
             if (argc == 1 && JitCompiler.IsMathSqrt(node)) {
@@ -5350,6 +5849,9 @@ namespace IronRuby.Runtime.Jit {
         private bool WalkInlineIterator(MethodCall/*!*/ node) {
             JitIterKind kind;
             if (_inlineDepth != 0 || _loops != 0 || _blockMethod != null || !JitIterators.Enabled || !JitIterators.TryGetKind(node, out kind)) { return false; }
+            // only where the typed body can run it: a statement, or `x = call', of a body that resumes (an iterator in an
+            // expression, `[n.times { ... }]', or in a method with optional parameters was screened in, and declined each time)
+            if (!_mayResume || node != _iteratorStatement) { return false; }
             var block = (BlockDefinition)node.Block;
             if (block.Body == null || block.Body.Count == 0) { return false; }
             int depth = block.DefinedScope.Depth;
