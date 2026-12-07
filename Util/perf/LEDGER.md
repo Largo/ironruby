@@ -2334,6 +2334,22 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/nbody round 17+6 (2026-12-07, on master 5aa1ad54 with #316) - a typed body's Integer narrowing inlined**
+  (gap 4, candidate (a)'s first half; no JitCompiler.cs or JitStub.cs line). DOTNET_JitDisasm outside valgrind of
+  Permute-shaped methods (`n1 = n - 1`, `@count += 1`, `n1.downto(0) { }`, an Int handed on to an Int parameter):
+  JitRuntime.DemoteToInt, NarrowLong, AddInt, SubInt and MulInt stayed calls - each holds a `throw Deopt()`, which
+  keeps RyuJIT from inlining a method - for a compare and a cast (7 call sites in the probe's bodies). Now they are
+  AggressiveInlining, the test in the body and the throw in a cold block; IR_JIT_INLINE_NARROW=0 calls the old
+  bodies (static readonly, folded). Probe: 7 -> 0 narrowing calls, 4,375 -> 4,584 bytes of code. Time on this machine
+  (4 CPUs), nothing else running: ab.rb permute, 8 rounds, 8,974 -> 8,463 ns (0.94, overlapping); AWFY 12 s, on/off,
+  both orders: Permute 0.958 and 0.912, Sieve 0.891 and 0.871, Mandelbrot 0.963 and 1.003, Bounce 1.005 and 0.988,
+  Queens 1.024 and 0.996, Towers 0.997 and 1.018, NBody 0.975 and 1.051 (noise, opposite ways); geomean 0.972 and
+  0.976. `Util/jit-narrow-matrix.rb` (new: decrements, increments, products, sums, an ivar counter, element stores,
+  downto, a loop sum and a recursion crossing Int32 - and Int64 - after running hot, identities and classes after
+  the boundary): CRuby 4.0.10's output as built, with the switch off, IR_PARKED_SCOPES=0, IR_LIGHT_FRAMES=0, -X:NoJIT
+  -X:NoOSR and -X:NoJITCalls; DemoteToInt without its lower bound breaks its first row. JitCore_InlineNarrow1.
+  The casts of candidate (a) are code JitCompiler emits and wait for #317.
+
 - **perf/nbody round 17+3, first (2026-12-07) - a typed body's element store skips the covariance check and the
   byref barriers** (gap 4, Permute). Candidate 1 of the round, exact-type tests of RubyArray in ExactArray, IndexInt
   and IndexStoreInt, was moot: DOTNET_JitDisasm shows their fast paths already test `GetType() == typeof(RubyArray)`

@@ -464,6 +464,7 @@ namespace IronRuby.Tests {
                 JitCore_DiscardedArms1,
                 JitCore_TestedBoxes1,
                 JitCore_ArrayStore1,
+                JitCore_InlineNarrow1,
                 JitCore_RaiseDeopt1,
                 JitCore_ReceiverSiteReview1,
                 JitCore_RactorIVarStore1,
