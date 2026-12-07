@@ -2737,6 +2737,80 @@ Parser freeze:
         }
 
         /// <summary>
+        /// JSON.parse does object_class, array_class and create_additions as the json gem does, as on_load procs
+        /// (ParserOptions.prepare) that run on each value as the parser completes it, before the program's
+        /// on_load. They were a pass over the result after the parse.
+        /// </summary>
+        public void Json_ParserOptions1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+require 'json/add/core'
+$log = []
+def rec = ->(v) { $log << ""#{v.inspect}:#{v.class}#{v.frozen? ? ':F' : ''}""; v }
+def run(label)
+  $log = []
+  r = begin; yield.inspect; rescue => e; ""#{e.class}: #{e.message}""; end
+  puts ""#{label}: #{$log.join(' | ')}"", ""  => #{r}""
+end
+class UpHash < Hash
+  def []=(k, v)
+    super(k.to_s.upcase, v)
+  end
+end
+class MyArray < Array; end
+
+# JSON.parse makes object_class, array_class and create_additions on_load procs (ParserOptions.prepare),
+# which run before the program's on_load on each value
+doc = '{""a"":[1,{""b"":2.5}],""c"":""s""}'
+run('object_class') { JSON.parse(doc, on_load: rec, object_class: UpHash) }
+run('array_class') { JSON.parse(doc, on_load: rec, array_class: MyArray) }
+run('both') { JSON.parse(doc, object_class: UpHash, array_class: MyArray) }
+run('object_class freeze') { r = JSON.parse('{""a"":[1]}', object_class: UpHash, freeze: true); [r, r.frozen?, r['A'].frozen?] }
+run('create_additions') { JSON.parse('{""x"":{""json_class"":""Range"",""a"":[1,2,false]}}', on_load: rec, create_additions: true) }
+run('create_additions object_class') { JSON.parse('{""x"":{""json_class"":""Range"",""a"":[1,2,false]}}', create_additions: true, object_class: UpHash) }
+run('create_additions false') { JSON.parse('{""json_class"":""Range"",""a"":[1,2,false]}', create_additions: false) }
+run('create_id') { JSON.create_id = 'k'; JSON.parse('{""k"":""Range"",""a"":[1,2,true]}', create_additions: true) }
+JSON.create_id = nil
+run('symbolize_names and create_additions') { JSON.parse('{}', symbolize_names: true, create_additions: true) }
+run('unknown class') { JSON.parse('{""json_class"":""NoSuchClass""}', create_additions: true) }
+run('parse!') { JSON.parse!('[NaN, [[1]]]', object_class: UpHash).size }
+run('options not a Hash') { JSON.parse('{}', [[:symbolize_names, true]]) }
+run('nil options') { JSON.parse('{""a"":1}', nil) }
+run('Parser ignores them') { JSON::Parser.new('{""a"":[1]}', object_class: UpHash, array_class: MyArray).parse.class }
+", @"
+object_class: ""a"":String:F | 1:Integer:F | ""b"":String:F | 2.5:Float:F | {""B"" => 2.5}:UpHash | [1, {""B"" => 2.5}]:Array | ""c"":String:F | ""s"":String | {""A"" => [1, {""B"" => 2.5}], ""C"" => ""s""}:UpHash
+  => {""A"" => [1, {""B"" => 2.5}], ""C"" => ""s""}
+array_class: ""a"":String:F | 1:Integer:F | ""b"":String:F | 2.5:Float:F | {""b"" => 2.5}:Hash | [1, {""b"" => 2.5}]:MyArray | ""c"":String:F | ""s"":String | {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s""}:Hash
+  => {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s""}
+both: 
+  => {""A"" => [1, {""B"" => 2.5}], ""C"" => ""s""}
+object_class freeze: 
+  => [{""A"" => [1]}, false, true]
+create_additions: ""x"":String:F | ""json_class"":String:F | ""Range"":String | ""a"":String:F | 1:Integer:F | 2:Integer:F | false:FalseClass:F | [1, 2, false]:Array | 1..2:Range:F | {""x"" => 1..2}:Hash
+  => {""x"" => 1..2}
+create_additions object_class: 
+  => {""X"" => {""JSON_CLASS"" => ""Range"", ""A"" => [1, 2, false]}}
+create_additions false: 
+  => {""json_class"" => ""Range"", ""a"" => [1, 2, false]}
+create_id: 
+  => 1...2
+symbolize_names and create_additions: 
+  => ArgumentError: options :symbolize_names and :create_additions cannot be  used in conjunction
+unknown class: 
+  => ArgumentError: can't get const NoSuchClass: uninitialized constant NoSuchClass
+parse!: 
+  => 2
+options not a Hash: 
+  => TypeError: no implicit conversion of Symbol into Integer
+nil options: 
+  => {""a"" => 1}
+Parser ignores them: 
+  => Hash
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

@@ -758,13 +758,54 @@ namespace IronRuby.StandardLibrary.Json {
 
         #region parse
 
+        /// <summary>
+        /// JSON.parse's parse (json.rb) when create_additions is false: JSON::Parser.parse's, and object_class
+        /// and array_class done as ParserOptions.prepare's procs do them - a completed object made into
+        /// object_class.new by []=, an Array into array_class.new by &lt;&lt;, before on_load sees it - but here,
+        /// so that keys and scalars, which those procs pass on as they are, are not each a call of a Ruby
+        /// lambda (a large document with an object_class parsed a seventh slower that way).
+        /// </summary>
+        // also JSON.parse and JSON.load for a program that loads the library without json.rb, which defines both
         [RubyMethod("parse", RubyMethodAttributes.PublicSingleton)]
         [RubyMethod("load", RubyMethodAttributes.PublicSingleton)]
+        [RubyMethod("__ir_parse__", RubyMethodAttributes.PrivateSingleton)]
         public static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
             BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<IntegerValue>/*!*/ integerCast,
+            UnaryOpStorage/*!*/ newStorage, IndexSetStorage/*!*/ indexSet, BinaryOpStorage/*!*/ appendStorage,
             object self, [DefaultProtocol, NotNull]MutableString/*!*/ source, [DefaultParameterValue(null)]Hash options) {
 
-            return Parse(decimalHook, deprecationWarning, encodeStorage, toStr, integerCast, self, source, options, 2);
+            var context = decimalHook.Context;
+            Func<object, object> objectClassHook = null, arrayClassHook = null;
+            object objectClass, arrayClass;
+            if (options != null && options.TryGetValue(context.CreateAsciiSymbol("object_class"), out objectClass) && RubyOps.IsTrue(objectClass)) {
+                var newSite = newStorage.GetCallSite("new");
+                var setSite = indexSet.GetCallSite("[]=", 2);
+                objectClassHook = value => {
+                    object result = newSite.Target(newSite, objectClass);
+                    foreach (var entry in (Hash)value) {
+                        setSite.Target(setSite, result, CustomStringDictionary.ObjToNull(entry.Key), entry.Value);
+                    }
+                    return result;
+                };
+            }
+            if (options != null && options.TryGetValue(context.CreateAsciiSymbol("array_class"), out arrayClass) && RubyOps.IsTrue(arrayClass)) {
+                var newSite = newStorage.GetCallSite("new");
+                var appendSite = appendStorage.GetCallSite("<<");
+                arrayClassHook = value => {
+                    object result = newSite.Target(newSite, arrayClass);
+                    foreach (var item in (RubyArray)value) {
+                        appendSite.Target(appendSite, result, item);
+                    }
+                    return result;
+                };
+            }
+            return Parse(decimalHook, deprecationWarning, encodeStorage, toStr, integerCast, self, source, options, 2,
+                objectClassHook, arrayClassHook);
+        }
+
+        /// <summary>The call site of object[key] = value, for object_class.</summary>
+        public sealed class IndexSetStorage : CallSiteStorage<Func<CallSite, object, object, object, object>> {
+            public IndexSetStorage(RubyContext/*!*/ context) : base(context) { }
         }
 
         /// <summary>
@@ -773,7 +814,8 @@ namespace IronRuby.StandardLibrary.Json {
         /// </summary>
         internal static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
             BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<IntegerValue>/*!*/ integerCast,
-            object self, MutableString/*!*/ source, Hash options, int conversions) {
+            object self, MutableString/*!*/ source, Hash options, int conversions,
+            Func<object, object> objectClassHook = null, Func<object, object> arrayClassHook = null) {
 
             var context = decimalHook.Context;
             var bytes = SourceBytes(encodeStorage, toStr, source, conversions);
@@ -784,6 +826,8 @@ namespace IronRuby.StandardLibrary.Json {
             parser.AllowNan = TruthyOption(context, options, "allow_nan");
             parser.AllowTrailingComma = TruthyOption(context, options, "allow_trailing_comma");
             parser.Freeze = TruthyOption(context, options, "freeze");
+            parser.ObjectClassHook = objectClassHook;
+            parser.ArrayClassHook = arrayClassHook;
 
             // on_load: a Proc, called with each value as it is completed (anything else crashes the gem's parser)
             object onLoad;
@@ -1001,6 +1045,10 @@ namespace IronRuby.StandardLibrary.Json {
         /// </summary>
         internal Proc OnLoad { get; set; }
 
+        /// <summary>JSON.parse's object_class and array_class: what a completed object or Array is made into first.</summary>
+        internal Func<object, object> ObjectClassHook { get; set; }
+        internal Func<object, object> ArrayClassHook { get; set; }
+
         /// <summary>
         /// freeze: each String value, Array and object is frozen as it is made, before on_load sees it; equal
         /// String values are one String, as keys are. It was a pass over the result after the parse, so on_load
@@ -1013,9 +1061,14 @@ namespace IronRuby.StandardLibrary.Json {
         // place left its Hash unable to find it.
         private Dictionary<string, MutableString> _keys;
 
-        // json_push_value
+        // json_push_value, the on_load of ParserOptions.prepare's object_class and array_class procs first
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private object Push(object value) {
+            if (ObjectClassHook != null && value is Hash) {
+                value = ObjectClassHook(value);
+            } else if (ArrayClassHook != null && value is RubyArray) {
+                value = ArrayClassHook(value);
+            }
             return OnLoad != null ? OnLoad.Call(null, value) : value;
         }
 
@@ -1599,8 +1652,7 @@ namespace IronRuby.StandardLibrary.Json {
         // json_parse_any: a value, and what on_load makes of it
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal object ParseAny() {
-            object value = ParseValue();
-            return OnLoad != null ? OnLoad.Call(null, value) : value;
+            return Push(ParseValue());
         }
 
         private object ParseValue() {

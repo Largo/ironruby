@@ -268,23 +268,30 @@ module JSON
     map { |klass| klass.instance_method(:to_json) }.freeze
   __hide_constant__ :GENERIC_TO_JSON
 
-  # json/common.rb's parsing API on top of the C# parser. The parser reads the grammar's options
-  # itself (symbolize_names, allow_control_characters, allow_nan, allow_trailing_comma,
-  # max_nesting, decimal_class, freeze, on_load); object_class, array_class and create_additions
-  # are done here, bottom up as upstream does them. None of these, nor JSON.load's IO and blank handling, load_file, parse!,
-  # unsafe_load or Kernel#JSON, existed before.
+  # json/common.rb's parsing API on top of the C# parser (JSON::Parser.parse). As upstream's, JSON.parse
+  # makes object_class, array_class and create_additions on_load procs (ParserOptions.prepare), which
+  # the parser calls with each value as it is completed - or, without create_additions, does what the
+  # object_class and array_class procs do itself. They were a pass over the result after the
+  # parse, so an on_load saw neither them nor what they made. None of these, nor JSON.load's IO and
+  # blank handling, load_file, parse!, unsafe_load or Kernel#JSON, existed before.
   class << self
-    alias_method :__ir_parse__, :parse
-
     def parse(source, opts = nil)
-      opts = __ir_parse_options__(opts)
-      source = source.to_str if !source.is_a?(::String) && source.respond_to?(:to_str)
-      result = __ir_parse__(source, opts)
-      __ir_after_parse__(result, opts)
+      if opts.is_a?(::Hash) && opts.fetch(:create_additions, false) == false
+        # ParserOptions.prepare would make object_class and array_class on_load procs; the parser does
+        # what they do itself (JsonModule.Parse), without a call of a lambda for every key and scalar
+        __ir_parse__(source, opts)
+      else
+        opts = ParserOptions.prepare(opts) unless opts.nil?
+        Parser.parse(source, opts)
+      end
     end
 
     def parse!(source, opts = nil)
-      parse(source, PARSE_L_OPTIONS.merge(__ir_parse_options__(opts) || {}))
+      if opts.nil?
+        parse(source, PARSE_L_OPTIONS)
+      else
+        parse(source, PARSE_L_OPTIONS.merge(opts))
+      end
     end
 
     def load_file(filespec, opts = nil)
@@ -343,49 +350,6 @@ module JSON
         pairs.each { |k, v| value[k] = v }
       end
       proc.call(value)
-    end
-
-    def __ir_parse_options__(opts)
-      return nil if opts.nil?
-      opts = opts.to_hash if !opts.is_a?(::Hash) && opts.respond_to?(:to_hash)
-      opts = opts.to_h if !opts.is_a?(::Hash) && opts.respond_to?(:to_h)
-      opts
-    end
-
-    def __ir_after_parse__(result, opts)
-      return result if opts.nil?
-      object_class = opts[:object_class]
-      array_class = opts[:array_class]
-      additions = opts[:create_additions]
-      if object_class || array_class || additions
-        create_id = opts[:create_id] || JSON.create_id
-        result = __ir_rebuild__(result, object_class, array_class, additions, create_id)
-      end
-      result
-    end
-
-    def __ir_rebuild__(value, object_class, array_class, additions, create_id)
-      case value
-      when ::Array
-        items = value.map { |x| __ir_rebuild__(x, object_class, array_class, additions, create_id) }
-        if array_class
-          rebuilt = array_class.new
-          items.each { |x| rebuilt << x }
-          rebuilt
-        else
-          items
-        end
-      when ::Hash
-        rebuilt = object_class ? object_class.new : {}
-        value.each { |k, v| rebuilt[k] = __ir_rebuild__(v, object_class, array_class, additions, create_id) }
-        if additions && (class_name = rebuilt[create_id])
-          klass = JSON.deep_const_get(class_name)
-          return klass.json_create(rebuilt) if klass.respond_to?(:json_creatable?) ? klass.json_creatable? : klass.respond_to?(:json_create)
-        end
-        rebuilt
-      else
-        value
-      end
     end
   end
 
@@ -584,13 +548,6 @@ module JSON
       load(File.read(path, encoding: Encoding::UTF_8))
     end
   end
-
-  # json/common.rb: the class a create_additions name refers to
-  def self.deep_const_get(path)
-    ::Object.const_get(path)
-  rescue ::NameError => e
-    ::Kernel.raise ::ArgumentError, "can't get const #{path}: #{e}"
-  end unless respond_to?(:deep_const_get)
 
   # The decimal_class of JSON.parse, given a Float literal's text, as upstream's parser makes it:
   # Kernel#BigDecimal for BigDecimal, else the class's try_convert, its new, or the Kernel method
