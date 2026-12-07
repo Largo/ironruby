@@ -1022,6 +1022,34 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
    Round 17+3's array store counted 0.953 there and ran 0.70 (ab.rb) and 0.81-0.90 (AWFY): its time was the measure.
    Until this is understood, a change's verdict should rest on time (ab.rb, AWFY in both orders) and on
    DOTNET_JitDisasm outside valgrind, with count.sh as a hint.
+   Round 17+5 (2026-12-07) looked for the cause and did not find it (perf/castcheck had found the split first, on
+   2026-11-27, and ruled out DOTNET_JITMinOpts=0 and ZapDisable=1). DOTNET_JitDisasmSummary=1 of `ir -e` under
+   callgrind, FullOpts / MinOpts: as count.sh runs it 3,374 / 4,479 (outside valgrind 5,345 / 0); DOTNET_ReadyToRun=0
+   5,462 / 7,723; TieredPGO=0 3,374 / 4,480; TC_OnStackReplacement=0 3,374 / 4,480; EnableHWIntrinsic=0 5,427 / 7,729;
+   EnableAVX512F=0 and EnableAVX2=0 (Permute driver) 3,723 / 5,151 and 3,721 / 5,160; JitNoInline=1 2,138 / 6,174
+   (more MinOpts, not fewer: not the inliner); --smc-check=all 3,374 / 4,479; --vex-iropt-register-updates=
+   allregs-at-mem-access 3,374 / 4,480; --fair-sched=yes 3,374 / 4,479; valgrind --tool=none 3,358 / 4,432 (so valgrind
+   itself, not callgrind's instrumentation). With tiered compilation on, the methods that skip Tier0 (75 FullOpts
+   outside) are 51 MinOpts and 27 FullOpts under valgrind. No other valgrind than 3.22.0 in apt; no checked JIT at
+   hand to print its reason. A FullOpts compile is abandoned (an empty FullOpts listing, then a MinOpts one, under
+   DOTNET_JitDisasm); the ones that survive are mostly small bodies without calls (median IL 10 bytes against 49).
+   count.sh's header and the perf-ab skill now say what a count can be trusted for: work a change takes off a path
+   whatever the optimizer does (a call, an allocation, a scope, a box not made), not a gain that is the optimizer's.
+   The last rounds' verdicts that rested on count.sh, re-checked where inlining or folding is the point:
+   - round 17+1, first (BoxForTest, kept): its count (-8.5) was backed by DOTNET_JitDisasm outside valgrind
+     (jitentry$isa 1184 -> 1117 bytes, ClassOf folded); stands.
+   - round 17+1, second (ClassOf, rejected on oisa +54 against the numbers' -140 to -150): rebuilt for the re-check.
+     DOTNET_JitDisasm outside valgrind of jitentry$oisa and jitentry$isa: the same code with the switch on and off
+     (1,088 and 1,115 bytes, one call of ClassOf each) - the counts' differences were MinOpts code's. ab.rb, 8 rounds,
+     off / on: oisa 59.8 / 61.2, isa 68.6 / 70.9, nilq 44.2 / 45.7, fisa 70.5 / 66.6 ns, all overlapping. Still
+     rejected - nothing gained - but not for the reason given.
+   - round 17+2 (parked tuple, rejected): rested on counts equal; TakeParkedLocals<T> and the fill are what MinOpts
+     leaves uninlined, so the count can only have overstated its cost. Its AWFY in both orders (NBody 0.945 and
+     0.937, Queens 1.070 and 1.042) is the record that matters; the orchestrating session kept it rejected on that.
+   - round 17+3 (array store, kept): judged by time (ab.rb 0.70, AWFY); its count (0.953) understated it.
+   - round 17, second (unseen counters, kept): bytes and time; the count agreed.
+   Older entries that rest on count.sh name what they count; perf/castcheck already classed perf/lframe's and
+   perf/lconst's as work removed. None of the re-checked verdicts flips.
 5. **Rules bake the interpreted LightLambda of a method the JIT never wraps**
    (`LightLambda::Run*`, ~1% of Richards' `schedule`): a rule-level read of the body's
    current delegate, as b78ec3f5 did for stubs, would remove the hop once the body is
