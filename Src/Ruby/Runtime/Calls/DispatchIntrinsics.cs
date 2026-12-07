@@ -58,7 +58,7 @@ namespace IronRuby.Runtime.Calls {
                 return false;
             }
 
-            var members = libraryMethod.GetMembers();
+            var members = libraryMethod.SharedMembers;
             if (members.Length == 1 && members[0].Name == clrName && members[0].DeclaringType.FullName == "IronRuby.Builtins.KernelOps") {
                 last = method;
                 return true;
@@ -196,7 +196,7 @@ namespace IronRuby.Runtime.Calls {
             if (libraryMethod == null) {
                 return false;
             }
-            var members = libraryMethod.GetMembers();
+            var members = libraryMethod.SharedMembers;
             if (members.Length == 0) {
                 return false;
             }

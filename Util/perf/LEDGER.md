@@ -2973,6 +2973,129 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     whose `new` passes a block (OptionParser::Switch, `(S,0&)`), more than five arguments (`(S,8)`) or a splat, and an
     exception subclass with a library initialize. `String.new` and `Hash.new` are the prelude's.
 
+- **Round twenty-three: gaps 19 and 32 again (2026-12-06, on claude/perf-singleton 5f1671fe, round 18's gate merged)** -
+  not gated. Measured first, 50,000 in a loop (CRuby in brackets): `Class.new { def x = 1 }` 2.99 us (1.10), with
+  `.new.x` 12.20 (1.66); `o = Object.new; def o.x = 1` 1.59 (0.88), with `o.x` 8.97 (0.88); -X:NoJIT the first call
+  is 4.4 us less. So the first call of a method on a new class or singleton class is no longer 70-120 us: the body is
+  not compiled again for each module (the module factories, perf/deffactory, and per-method variants, round 18). Of
+  the ~15,700 instructions of the first call: RubyMethodBody.FromModuleFactory 10,100 - the factory's delegate for the
+  module ~5,800 (a closure and the body's scope description), JitStub.Wrap 3,800 (the screen 2,000) - and the
+  megamorphic site's learning and the dispatcher the rest. The stub is the JIT's (JitStub.cs not this round's), so
+  item 1 stops here.
+  OpenStruct now (ostr36-shapes, N=2000; IronRuby / CRuby, ns): os_new 11,325 / 8,135, os_read3 9,938 / 8,892,
+  os_app 15,308 / 13,425; define_singleton_method with a block is faster than CRuby's (597 / 819). Instructions of
+  OpenStruct.new of three members, 166,236: OpenStruct#update_to_values! and new_ostruct_member! nearly all of it;
+  ModuleOps.DefineMethod 37.5 K, Ractor.make_shareable of the readers' procs 27 K, and the shared rules' version tests
+  39 K (RubyCallAction.TryShareVersion, ~20 K of it DispatchIntrinsics.MaySpecialize).
+  - **perf/members - a library method keeps its members for the runtime's questions.** DispatchIntrinsics asks whether a
+    library method is Kernel#respond_to?, BasicObject#!= or Kernel#send from its overloads' CLR members, and each
+    question called RubyLibraryMethodInfo.GetMembers, which made a new MemberInfo[] each time; a shared rule's version
+    test asks for every class it takes in, the singleton class of each OpenStruct among them.
+    RubyLibraryMethodInfo.SharedMembers makes it once (GetMembers still a new array: Method#clr_members hands it to Ruby
+    code); `IR_MEMBERS_CACHE=0`. OpenStruct.new 166,236 -> 149,026 instructions (-10.4%), os_app 287,079 -> 263,201
+    (-8.3%); time (median of 5 alternating processes) os_new 9,073 -> 7,980 ns, os_app 18,249 -> 17,880, os_read3 as
+    before. Test `Dispatch_SharedMembers1`. Checks: gate-matrices on neq-share, respond-to, public-send,
+    shared-rule-light, sdef, extend, iter-singleton, megamorphic, dmeth, hot-shapes, value-object and clr-class in
+    the six modes and the switch: 84 same.
+  - Left, measured: each accessor proc OpenStruct makes (`Ractor.shareable_proc { @table[name] }`, two per member) is
+    frozen and marked shareable through two weak tables keyed by the object - RubyContext.FreezeObject, as a Proc is not
+    an IRubyObject, goes to the instance data table, and Shareability.MarkShareable to its own - twelve dependent GC
+    handles per OpenStruct of three members (CheckProc ~1,500 and FreezeObject ~1,400 instructions a proc). A Proc that
+    keeps both flags itself would take that away, but every frozen? and shareability test would have to read them
+    there; not this round. ModuleOps.DefineMethod (37.5 K of OpenStruct.new) is the other part left.
+
+- **Round twenty-two: the light compiler's allocations (2026-12-06, on claude/perf-singleton c3e8d862)** - not gated.
+  Measured on `gem list`, irb to its first prompt (whole runs, callgrind, main thread, no tiering) and a larger load,
+  `ruby -e "require 'rdoc'; require 'prism'"` (114 files, 64 evals; 19.83 G instructions, 115.4 MB, of which the
+  bridge 21 MB, the transformation 19.5 MB, light compile 31 MB).
+  - Rejected: **DLR patch 0115, label scopes used again** (LabelScopeInfo made resettable; a scope and the scopes around
+    it pinned when a label is defined in it or a jump starts in it, LabelInfo keeping it; the unpinned ones popped
+    into a pool shared with the compilers of nested lambdas). It computed the same (90 tests of labels, jumps, break,
+    next, redo, retry, ensure, rescue and deep nesting) and cut the bytes - light compile in `gem list` 52.9 -> 45.0 MB,
+    192.2 MB in all against 201.0; the larger load 115.4 -> 110.3 MB - but not the instructions: `gem list` 23.392 G
+    against 23.383-23.388, irb 23.761 against 23.742-23.762, the larger load 19.841 G against 19.827-19.833 (+0.05%).
+    An allocation of a small object is a pointer bump and its share of the zeroing, and the pool's bookkeeping costs
+    as much. Not taken.
+  - Not tried, by the same measure: the instruction arrays' growth (~15.6 MB of Instruction[], two thirds of it the
+    arrays a list outgrows): building into a buffer kept per thread would save their copies and zeroing, a few
+    million instructions of the ~20 G these runs take - under what the counts tell apart - and the transformation's
+    33-44 MB are allocations of the same kind. What cut instructions was 0114's, a closure per node that also cost a
+    delegate's worth of work; the light compiler's instructions are the walk itself (CompileNoLabelPush and the
+    expression visitors), not its allocations.
+
+- **Round twenty-one: code loading as a whole (gap 26, gap 31) (2026-12-06, on claude/perf-singleton 597528de)** - not
+  gated. IR_PHASE_TIMES now reports the bytes each phase allocates and an eval's light compile (d86efa1e). Measured
+  first, `gem list` and irb to its first prompt:
+  - On the release configuration (the composite ReadyToRun host, IR_CONFIG=R2R) the pipeline is hardly there: the
+    startup library has the code (`precompiled code load` 400 and 426 times), prism and the bridge 15 and 22 ms, the
+    transformation and light compile 5 and 26 ms of 575 and 674; the rest is running (405, 476 ms, the CLR's JIT of
+    what is not precompiled among it: 350 and 300 methods, 135 and 161 ms) and binding (143, 155 ms inclusive). The
+    gemspec evals are precompiled there too (`LightCompile (eval)` 0 and 2 times). Code loading is the lever for
+    what the startup library does not hold - an application's own files, its gems', evals at run time - and on a
+    build without it.
+  - Without ReadyToRun (Release): `gem list` 107 files and 93 evals, irb 141 and 214. Bytes by phase (gem list / irb):
+    light compile 70 / 87 MB (files 26 / 28, method bodies 37 / 52, evals 7 / 7), transformation 33 / 44 (files 15 /
+    17, bodies 18 / 27), bridge 22 / 35, prism 5 / 7, binding 10 / 10, running 68 / 56, of 218 / 251 MB. The slowest
+    files by own time (parse/transform/compile/run, ms; the JIT is in all of it): ruby4.rb 450 (90/76/46/238),
+    rubygems/config_file.rb 182, openssl.rb 175, rubygems.rb 124, uri/common.rb 99; irb: ruby4.rb 472, reline.rb 280
+    (10/7/20/244), irb.rb 189 (16/11/17/145), prism/node.rb 93 (62/11/14/6).
+  - What the light compiler allocates, by type (GC AllocationTick samples of ~100 KB, `gem list`): Instruction[] ~15.6 MB
+    (the instruction lists growing by doubling, then copied), `LightCompiler+<>c__DisplayClass112_0` ~12 MB and
+    `DisplayClass110_0` ~4 MB (a closure per call of Compile and CompileAsVoid), LabelScopeInfo ~11 MB (one per label
+    scope pushed, kept only where a label refers to it), Int32[] ~8.5 MB, BranchLabel and its arrays ~4 MB.
+  - **perf/dlrclosure - DLR patch 0114: no closure per node compiled.** Compile and CompileAsVoid held the lambda they
+    give StackGuard.RunOnFreshStack when the stack runs short, and C# makes a lambda's closure on entry to the method:
+    one object for every node. The lambdas are in methods of their own (also ClosureFinder.Visit and
+    FlowControlRewriter.Visit). No switch (a DLR patch); it is a refactoring with nothing to decide. Light compile
+    bytes in `gem list` 25.9 -> 19.8 MB (files), 37.2 -> 27.8 (bodies), 6.9 -> 5.3 (evals), 217.7 -> 201.0 MB in all;
+    a gemspec eval 197.6 -> 179.2 KB and 2,448,745 -> 2,386,359 instructions, a short eval 246,478 -> 242,634.
+    Whole runs (callgrind, main thread, no tiering, two each): `gem list` 23.41-23.43 G -> 23.38-23.39 G (-0.15%), irb
+    24.03 G -> 23.74-23.76 G (-1.1%). Checked: DeepNesting and the other deep-tree tests (9, the fresh-stack path),
+    the IronRuby.Tests suite, gate-matrices on the 37 eval-, jit-, light- and loop/rescue-light matrices and
+    hot-shapes in the six modes: 216 same, 6 baseline (the R2R mode ran an R2R build made before the patch). Existing
+    DLR checkouts need it applied by hand (`git -C ../dlr apply Build/dlr-patches/0114-no-closure-per-node.patch`).
+
+- **Round twenty: an eval of a new text (gap 31) (2026-12-06, on claude/perf-singleton 228303ea)** - not gated. Measured
+  first: a short new text each time, 2,000 in a loop (time per eval, CRuby in brackets): `C.class_eval "def m#{i};
+  @m#{i}; end"` 117 us (7.9), `o.instance_eval "@a + #{i}"` 130 (4.7), `eval "#{i} + 1"` 105 (6.3); the same text
+  each time (`eval "1 + 1"`, shared code) 21 (6.1). The phase timer puts most of a new text in "run (everything
+  else)", so instructions instead (callgrind, 1,000 new texts after 3,000, gen0 large enough that no collection falls
+  in the window): about 275,000 an eval for all three. Inclusive, of `eval "#{i} + 1"`: RubyContext.ParseSourceCode
+  131K (PrismAstBridge.ParseText 48K, of it PrismParser.Parse 32K; TransformTree 69K), RubyScriptCode.CompileLambda
+  (light compile) 89K, RubyUtils.DefaultEvalFileName 23K (a RubyStackTraceBuilder of eight frames, 20K, for the
+  "(eval at f:l)" name), SourceUnitTree.GetEncodedName 11K (the frame name escaped from the file name), the run 9K.
+  - **perf/evalloc - the place of an eval is read from the frame records without making frames.** DefaultEvalFileName
+    made up to eight Ruby frames as strings ("file:line:in 'label'", with the label escaped and the path encoded) and
+    parsed the first that names a file back into a path and a line. RubyStackTraceBuilder.TryGetFirstRecordedLocation
+    walks the same records and stops at that frame's file and line (`IR_EVAL_LOCATION=0`). `eval "#{i} + 1"` 272,081
+    -> 254,922 instructions, `instance_eval` 275,855 -> 258,070 (-6.3%); 5,000 of them, median of 5 alternating
+    processes: 117.4 -> 112.5 us, 109.6 -> 94.8. Test `Eval_DefaultLocation1` (in a method, a block, nested evals,
+    instance_eval, class_eval, a binding, a given file, 30 frames deep, a backtrace). The harness gives
+    `(eval at g.rb:1)` for an eval with file "g.rb" and line -2 inside another, on master too, where `ir` gives CRuby's
+    `g.rb:-2`: left out of the test. Checks: gate-matrices on eval, eval-literals, eval-locals, eval-defined,
+    binding-lvar, caller, raise, thread-backtrace, full-message and set-backtrace in the six modes and the switch: 56
+    same, 14 baseline.
+  - **perf/escape - the names of eval'd code are escaped a run at a time, and the last path is kept.**
+    SourceUnitTree names each eval's code with RubyStackTraceBuilder.EncodeMethodName, which escaped the method name and
+    the file a character at a time, the file anew each time though most evals have the path of the one before
+    ("(eval at f:l)" from the same place, a template). The characters that need no escape are appended a run at a time,
+    and the last path and its escape are kept (a pair of strings for the process: the escape is a function of the path
+    alone); `IR_FAST_ESCAPE=0`. `eval "#{i} + 1"` 256,552 -> 246,478 instructions, class_eval of a def 261,666 ->
+    255,708; 5,000 of them, median of 5 alternating processes: 104.4 -> 94.7 us, 99.6 -> 98.0. Test
+    `Eval_EscapedNames1` (a bar, a percent sign, parentheses, a non-ASCII method name; two evals with one file). The
+    harness prints a non-ASCII path in `p` unescaped where `ir` and CRuby (C locale) print `\u00FC`, in both modes: an
+    ASCII path in the test. Checks: gate-matrices on eval, eval-literals, eval-locals, eval-defined, binding-lvar,
+    caller, raise, thread-backtrace, full-message, wide-lines and hot-shapes in the six modes and the switch: 63 same,
+    14 baseline.
+  - Measured for the next step: how many such evals start-up makes. `gem list` 91, all `eval` of a gemspec's text by
+    Gem::Specification.load (each text new); irb to its first prompt 211 - 62 gemspecs, 56 Forwardable delegators
+    (module_eval of a string), 92 FileUtils methods (module_eval, three places), 1 more. A gemspec (base64's, 23 lines,
+    a new version each time): 1,618 us an eval (CRuby 67), 2.45 M instructions - light compile 893 K (39%), the
+    transformation ~610 K, the bridge ~275 K, prism 159 K - and 211 KB allocated: parse and bridge 44 KB, transformation
+    35 KB, light compile 81 KB, the run and the rest ~50 KB; a one-line eval allocates 25 KB (9, 6 and 9 KB). The
+    allocator's slow path, entered ~24 times per gemspec eval to refill its buffer, is ~8% of the instructions. The
+    light compiler's own allocations are a DLR patch away (Build/dlr-patches): not this round.
+
 - **Round nineteen of the singleton line (2026-12-06, on claude/perf-singleton e1b358dc)** - not gated. What a singleton
   class costs, measured with gen0 large enough that no collection falls in the window (callgrind, 5,000 after 3,000
   warm-up runs; steady to a few instructions between processes): `Object.new` 3,216, `Object.new.singleton_class`

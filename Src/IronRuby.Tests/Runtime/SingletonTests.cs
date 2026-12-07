@@ -792,6 +792,115 @@ p (1..4).map { Thread.new { 200.times.count { K.new.extend(M).m == :m3 } } }.map
         }
 
         /// <summary>
+        /// The file and line an eval told no file name is named after: the innermost frame with a file, read from the frame
+        /// records without making the frames (RubyStackTraceBuilder.TryGetFirstRecordedLocation) - in a method, a block, nested
+        /// evals, instance_eval and class_eval, a binding, a given file and negative line, 30 frames deep, a backtrace.
+        /// </summary>
+        public void Eval_DefaultLocation1() {
+            TestOutput(@"
+def m = eval(""[__FILE__, __LINE__]"")
+p m.map { _1.to_s.sub(/\/.*\//, '') }
+p eval(""__FILE__"").sub(/\/.*\//, '')
+p eval(""eval('__FILE__')"").sub(/\/.*\//, '')
+p [1].map { eval(""__LINE__"") }
+p instance_eval(""__FILE__"").sub(/\/.*\//, '')
+class K; end
+p K.class_eval(""__FILE__"").sub(/\/.*\//, '')
+p eval(""__FILE__"", binding).sub(/\/.*\//, '')
+p eval(""__FILE__"", nil, ""given.rb"", -5), eval(""__LINE__"", nil, ""given.rb"", -5)
+def deep(n) = n == 0 ? eval(""__FILE__ + ':' + __LINE__.to_s"") : deep(n - 1)
+p deep(30).sub(/\/.*\//, '')
+p (begin; eval(""\n\nraise 'x'""); rescue => e; e.backtrace.first.sub(/\/.*\//, ''); end)
+p [:a].each_with_object([]) { |_, a| a << eval(""__FILE__"").sub(/\/.*\//, '') }
+p Struct.new(:a).new(1).instance_eval(""__FILE__"").sub(/\/.*\//, '')
+p [1, 2, 3].map { |i| eval(""#{i} + __LINE__"") }
+", @"
+[""(eval at Eval_DefaultLocation1.rb:2)"", ""1""]
+""(eval at Eval_DefaultLocation1.rb:4)""
+""(eval at (eval at Eval_DefaultLocation1.rb:5):1)""
+[1]
+""(eval at Eval_DefaultLocation1.rb:7)""
+""(eval at Eval_DefaultLocation1.rb:9)""
+""(eval at Eval_DefaultLocation1.rb:10)""
+""given.rb""
+-5
+""(eval at Eval_DefaultLocation1.rb:12):1""
+""(eval at Eval_DefaultLocation1.rb:14):3:in '<main>'""
+[""(eval at Eval_DefaultLocation1.rb:15)""]
+""(eval at Eval_DefaultLocation1.rb:16)""
+[2, 3, 4]
+");
+        }
+
+        /// <summary>
+        /// The names of compiled code carry the method's name and the file escaped (RubyStackTraceBuilder.EncodeMethodName, which
+        /// keeps the last path's escape): backtraces of methods and evals whose names and files hold characters that are escaped
+        /// there - a bar, a percent sign, parentheses, a non-ASCII letter - and two evals with the same file.
+        /// </summary>
+        public void Eval_EscapedNames1() {
+            TestOutput(@"
+# encoding: utf-8
+class K
+  define_method(""we|ird%(x)"") { raise ""a"" }
+  define_method(""ünï"") { caller(0, 1)[0].sub(/\A.*\//, '') }
+end
+p (begin; K.new.send(""we|ird%(x)""); rescue => e; e.backtrace[0].sub(/\A.*\//, ''); end)
+p K.new.send(""ünï"")
+p eval(""caller(0, 1)[0]"", nil, ""/tmp/a (b)|c%d/u.rb"", 7)
+p eval(""raise 'x' rescue $!.backtrace[0]"", nil, ""(weird) path|%.rb"", 3)
+p [1, 2].map { |i| eval(""__FILE__ + caller(0,1)[0]"", nil, ""same(path).rb"", i) }
+", @"
+""Eval_EscapedNames1.rb:4:in 'block in <class:K>'""
+""Eval_EscapedNames1.rb:5:in 'block in <class:K>'""
+""/tmp/a (b)|c%d/u.rb:7:in '<main>'""
+""(weird) path|%.rb:3:in '<main>'""
+[""same(path).rbsame(path).rb:1:in 'block in <main>'"", ""same(path).rbsame(path).rb:2:in 'block in <main>'""]
+");
+        }
+
+        /// <summary>
+        /// What DispatchIntrinsics asks of a library method (is it BasicObject#!=, Kernel#respond_to?) from the members it keeps once
+        /// (RubyLibraryMethodInfo.SharedMembers): `!=' shared across classes and not, an alias of it, respond_to? and an alias of it,
+        /// methods of singleton classes made by define_singleton_method and sent; Method#clr_members still a new array each time.
+        /// </summary>
+        public void Dispatch_SharedMembers1() {
+            TestOutput(@"
+require 'ruby4'
+class P; end
+class Q; def ==(o) = true; end
+objs = 20.times.map { |i| i.even? ? P.new : Q.new }
+p objs.map { |o| o != 1 }.tally
+p objs.map { |o| o.respond_to?(:==) }.uniq, 1.respond_to?(:+), nil.respond_to?(:foo)
+class Object; alias_method :ne2, :!=; end
+p P.new.ne2(1), Q.new.ne2(1)
+os = 10.times.map { |i| o = Object.new; o.define_singleton_method(:a) { i }; o.define_singleton_method(:b) { i * 2 }; o }
+p os.map { |o| o.a + o.b }, os.map { |o| o.respond_to?(:a) }.uniq, os[0].send(:a)
+class P; def !=(o) = :custom; end
+p objs.map { |o| o != 1 }.tally
+module Kernel; alias_method :rt2, :respond_to?; end
+p P.new.rt2(:!=)
+m = 1.method(:+)
+a = m.clr_members
+a[0] = nil
+p m.clr_members.equal?(m.clr_members), m.clr_members[0].nil?
+", @"
+{true => 10, false => 10}
+[true]
+true
+false
+true
+false
+[0, 3, 6, 9, 12, 15, 18, 21, 24, 27]
+[true]
+0
+{custom: 10, false => 10}
+true
+false
+false
+");
+        }
+
+        /// <summary>
         /// One site over many objects whose methods define_singleton_method made of blocks: their dispatchers (LibraryDispatcher)
         /// go into the site's megamorphic table (LibraryDispatcher.IsKeyedByReceiverVersion); the objects called again, some of
         /// the methods redefined, and one with an optional parameter.
