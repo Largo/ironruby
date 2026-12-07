@@ -867,6 +867,18 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
    on other receivers are PR 316's (perf/jit-direct-calls), not attempted here; a Float written to an Array
    element (arr_write, 24 bytes: the element holds an object; a double[] strategy for Arrays would be the
    change); and a block loop's closure variable written back at each entry (each_sum, 3 bytes an element).
+   Round 17+2 (2026-12-07, on d300dc54) measured NBody again: 6.04 MB per iteration, 24.15 bytes per `advance`,
+   and by type (the GC AllocationTick listener, 57 of 57 samples) all of it is `MutableTuple<object>`, the
+   locals tuple `advance`'s method prologue makes (MethodDefinition, `scope.MakeLocalsStorage()`) before it takes
+   its parked scope (`IR_PARKED_SCOPES=verbose`: `advance` and `energy` park; with IR_PARKED_SCOPES=0 the same
+   `advance` costs 448 bytes - scope 160, two Procs, two BlockParams). Nothing in the typed bodies allocates any
+   more: no Float, Integer or Array of results. The tuple is outside the JIT - the parked-scope prologue - and is
+   perf/parkedtuple's (round forty, rejected for time: a second interlocked take of a kept tuple and its clear cost
+   what the 24-byte allocation does). Not attempted again here. The way that rejection names: the prologue takes
+   the parked scope first and the scope brings its tuple, one exchange for both, so a call that parks makes no
+   tuple and pays no second take - a change to how every parking light frame enters (MethodDefinition's
+   prologue, RubyOps.TakeParkedScope, ScopeBuilder.MaterializeLocals), with parked-scope-matrix and
+   parked-tuple-matrix rows to write first.
 3. **CD's red-black tree** (`put`, `tree_insert`, `find_node`, `Vector2D#compare_to`:
    18.5% of self time now that `is_in_voxel` is compiled). `compare_to` is
    screen-rejected over its self call of `compare_numbers`, a three-line Float-only
