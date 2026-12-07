@@ -11338,6 +11338,36 @@ after master (#228 to #233) had been merged into both trees.
 
 ## Rejected
 
+- **round 21 (2026-12-07) - the Ruby classes' CLR types start-up emits, prebuilt in the startup library** (gap 26). Base
+  happy-gauss 1d94b9fe merged with master 5aa1ad54, R2R host with the startup library. Asked: the largest single start-up
+  item. Binding (~155 ms of `gem list`: 2,444 dispatcher binds, median 4 us to create but 40 of them 22 ms; 209 rules,
+  84 ms) and main-thread JIT (~56 ms, 171 methods) are spread thin; the largest single item in every command was
+  Reflection.Emit of the CLR type of a Ruby class mixing in Enumerable or Comparable (GetImpliedClrInterface):
+  ARGF_CLASS's (`include Enumerable`, argf.rb) is the first, its `ARGF_CLASS.new` dispatcher bind 9-10 ms (CreateType
+  4.9-5.6 ms, the allocator's DynamicMethod 0.4), then Gem::Version's 1.2-1.5 ms and in `gem list` a RuntimeError
+  subclass's 0.8. Built: RubyTypeDispenser.DefinePrebuiltTypes emits the Object + IEnumerable / IComparable / both
+  types and RuntimeError's subclass type with CreateType's own code into IronRuby.Startup.dll (IronRuby.Aot; a persisted
+  type's static constructor makes its conversion sites in IL, ClsTypeEmitter.AllocateDynamicSite(signature,
+  binderFactory, toType), not through DynamicSiteFactories), with Class#new's allocators in RubyStartupIndex;
+  PrecompiledCode registers them when it loads the library (IR_PREBUILT_SUBCLASSES=0). Nothing was emitted in `-e 1`,
+  `gem list`, `require "irb"` or irb any more. Same output as the emitted types: ClrPrebuiltClassTypes1 (CLR sort,
+  foreach, CompareTo's error, ToString/Equals/GetHashCode, ivars, freeze, dup/clone, Marshal, an exception subclass, a
+  subclass that redefines <=> later; emitted and prebuilt instances print alike) and ClrPrebuiltClassTypes2 (two
+  runtimes' instances of one prebuilt type, calls alternating); a probe through the real library with a second runtime
+  (IronRuby.create_engine) the same with the switch off, without the library and on the Release host but for the CLR
+  type names (Object$1 -> Object$IComparable...); gate-matrices clr-class, enumerable2, enum, marshal, dup, struct,
+  hash-struct, raise, full-message, error-message, extend in 7 modes plus R2R with the switch off and without the
+  library: all the same as master; check-startup.sh, startup-files.rb --check, IronRuby.Tests (Debug, one process) pass.
+  Main-thread instructions (callgrind, two runs each, on vs off): `-e 1` -2.8% / -2.8%, `gem --version` -2.0 / -1.9,
+  `gem list` -1.7 / -2.2, `require "irb"` -1.5 / -1.6, irb -1.3 / -1.3. Time does not follow, beyond `-e 1`: paired
+  alternating runs, on - off, `-e 1` (60) CPU median -7.6 ms, lower in 47/60, wall -3.6 ms, 34/60; `gem list` (50)
+  wall -4.9 ms 26/50, CPU -7.0 ms 29/50; irb wall +2.3 ms 24/50, CPU -4.2 ms 27/50; `require "irb"` wall -4.1 ms
+  26/50, CPU +5.8 ms 21/50; best of 10 in two batches within +-9%. Rejected: not faster beyond the spread on `gem list`
+  and irb. (Before the RuntimeError type was prebuilt too, `gem list` paired 60 runs were +20 ms on, 24/60: the first
+  emission's cost moved to OptionParser's error classes.) The ~5 ms of a first emission is real but the rest of the
+  start hides it; worth taking again only with something else that removes Reflection.Emit's first use from start-up.
+  The change is kept on a local branch of that session (perf/prebuilt-subclasses, c19c2aa8), not pushed.
+
 - **round 20 (2026-12-07) - MaxLibraryArity 5 -> 8** (gap 26). With Util/gen-dispatchers.rb it is one constant: 12 more
   classes (266 lines), delegates up to Func<CallSite, RubyScope, object, Proc, object x 8, object>, within Func's 16 and
   MethodDispatcher.UntypedFuncs' 15 arguments; library calls of six to eight arguments then take dispatchers (`gem list`:
