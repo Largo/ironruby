@@ -1081,7 +1081,9 @@ namespace IronRuby.Hosting {
             if (space < encoding.GetByteCount(fileName)) {
                 return PathnameTooLong(withSeparator, fileName);
             }
-            return copied;
+            // dln_find_1 puts a '/' after the directory whatever it came to: a ~ with HOME unset or empty is "/", so the
+            // name is looked for at the root, not in the current directory, which only an empty element of the path means
+            return copied.Length == 0 ? "/" : copied;
         }
 
         private string PathnameTooLong(string copied, string fileName) {

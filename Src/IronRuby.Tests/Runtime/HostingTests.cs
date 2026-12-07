@@ -1105,6 +1105,21 @@ end
                 Environment.SetEnvironmentVariable("HOME", String.Concat(System.Linq.Enumerable.Repeat("/foo", 1024)));
                 options = ParseRubyOptions("-S", name).Options;
                 Assert(((string)options["MainFile"]).EndsWith(name) && !((string)options["MainFile"]).Contains(System.IO.Path.GetFileName(dir)));
+
+                // a ~ with HOME empty is "/" (MRI's dln_find_1), not the current directory: its file of the name is not taken
+                string cwd = Environment.CurrentDirectory, otherDir = dir + "-cwd";
+                System.IO.Directory.CreateDirectory(otherDir);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(otherDir, name), "");
+                try {
+                    Environment.CurrentDirectory = otherDir;
+                    Environment.SetEnvironmentVariable("HOME", "");
+                    Environment.SetEnvironmentVariable("RUBYPATH", "~" + System.IO.Path.PathSeparator + dir);
+                    options = ParseRubyOptions("-S", name).Options;
+                    Assert(((string)options["MainFile"]).EndsWith(found));
+                } finally {
+                    Environment.CurrentDirectory = cwd;
+                    System.IO.Directory.Delete(otherDir, true);
+                }
             } finally {
                 Environment.SetEnvironmentVariable("RUBYPATH", rubyPath);
                 Environment.SetEnvironmentVariable("HOME", home);
