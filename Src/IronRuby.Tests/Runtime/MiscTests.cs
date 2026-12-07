@@ -13348,5 +13348,52 @@ false
 [[[], {k: 1}]]
 ");
         }
+
+        /// <summary>
+        /// TracePoint#enable(target:) with a method made by define_method traces its :call and :return and its block's events. MRI hooks
+        /// :call and :return on the method's definition: an alias of it is traced, another method defined with the same Proc is not.
+        /// A Proc target has block events only, so one wanting :call alone can enable no hook.
+        /// </summary>
+        public void TracePoint_BlockMethodTarget1() {
+            TestOutput(@"
+require 'ruby4'
+ev = []
+obj = Object.new
+obj.define_singleton_method(:foo) { 1 }
+bm = obj.method(:foo)
+tp1 = TracePoint.new(:return) { ev << :tp1 }
+tp2 = TracePoint.new(:return) { ev << :tp2 }
+tp1.enable(target: bm) { tp2.enable(target: bm) { obj.foo } }
+p ev
+ev = []
+rec = ->(tp) { ev << [tp.event, tp.method_id, tp.lineno] }
+a = TracePoint.new(:call, :return, &rec); b = TracePoint.new(:b_call, :b_return, :line, &rec)
+a.enable(target: bm) { b.enable(target: bm) { obj.foo }; obj.foo }
+p ev
+blk = Proc.new {}
+o = Object.new
+o.define_singleton_method(:one, &blk); o.define_singleton_method(:two, &blk)
+ev = []
+t1 = TracePoint.new(:call, :return, &rec); t2 = TracePoint.new(:call, :return, &rec)
+t1.enable(target: o.method(:one)) { o.one; o.two }
+p ev; ev = []
+t1.enable(target: o.method(:one)) { o.one; t2.enable(target: o.method(:two)) { o.two }; o.two; o.one }
+p ev; ev = []
+class << o; alias three one; end
+t1.enable(target: o.method(:one)) { o.three }
+p ev; ev = []
+t1.enable(target: o.method(:three)) { o.one }
+p ev; ev = []
+p (begin; TracePoint.new(:call) {}.enable(target: blk) {}; rescue => e; e; end)
+", @"
+[:tp2, :tp1]
+[[:call, :foo, 5], [:b_call, :foo, 5], [:line, :foo, 5], [:b_return, :foo, 5], [:return, :foo, 5], [:call, :foo, 5], [:return, :foo, 5]]
+[[:call, :one, 16], [:return, :one, 16]]
+[[:call, :one, 16], [:return, :one, 16], [:call, :two, 16], [:return, :two, 16], [:call, :one, 16], [:return, :one, 16]]
+[[:call, :one, 16], [:return, :one, 16]]
+[[:call, :one, 16], [:return, :one, 16]]
+#<ArgumentError: can not enable any hooks>
+");
+        }
     }
 }

@@ -727,6 +727,7 @@ namespace IronRuby.Builtins {
         private readonly RubyModule _methodModule;
         private readonly string _methodName;
         private readonly BlockDispatcher _block;
+        private readonly RubyLambdaMethodInfo _blockMethod;
         private readonly int _line;
 
         public TraceTarget(RubyModule/*!*/ methodModule, string/*!*/ methodName, int line) {
@@ -738,6 +739,16 @@ namespace IronRuby.Builtins {
         public TraceTarget(BlockDispatcher/*!*/ block, int line) {
             _block = block;
             _line = line;
+        }
+
+        /// <summary>
+        /// A method made by define_method: its :call and :return, and the events of its block. A method defined with
+        /// the same block under another name runs the same code but is another method; MRI hooks its :call and :return
+        /// on the method's definition (rb_hook_list_connect_tracepoint with the bmethod's hooks), so it is not traced.
+        /// </summary>
+        public TraceTarget(RubyLambdaMethodInfo/*!*/ blockMethod, int line)
+            : this(blockMethod.Lambda.Dispatcher, line) {
+            _blockMethod = blockMethod;
         }
 
         public bool Matches(TraceEventInfo/*!*/ info) {
@@ -752,8 +763,14 @@ namespace IronRuby.Builtins {
                         var methodScope = (RubyMethodScope)scope;
                         return _methodName != null && methodScope.DefinitionName == _methodName && methodScope.DeclaringModule == _methodModule;
 
-                    case ScopeKind.Block:
                     case ScopeKind.BlockMethod:
+                        if (scope == info.Scope && (info.Event & (TraceEvents.Call | TraceEvents.Return)) != 0) {
+                            var method = ((RubyBlockScope)scope).BlockFlowControl.Proc.Method;
+                            return _blockMethod != null && method != null && method.HasSameBody(_blockMethod);
+                        }
+                        goto case ScopeKind.Block;
+
+                    case ScopeKind.Block:
                     case ScopeKind.BlockModule:
                         if (_block != null && ((RubyBlockScope)scope).BlockFlowControl.Proc.Dispatcher == _block) {
                             return true;

@@ -1699,6 +1699,7 @@ namespace IronRuby.Tests {
                 TraceFunc_InstallerReturn1,
                 TracePoint_CCallNoBinding1,
                 TracePoint_AliasedCMethodId1,
+                TracePoint_BlockMethodTarget1,
                 SymbolProc_Ruby2KeywordsPositional1,
                 Queue_PopRunsTrap1,
                 Process_WaitInterruptible1,
