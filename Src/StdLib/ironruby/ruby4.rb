@@ -8096,6 +8096,8 @@ class Data
     end
     result
   end
+  alias :__data_to_h__ :to_h
+  private :__data_to_h__
 
   def deconstruct
     __ir_data_values__(self, ::Data, false) || __data_members__.map { |name| __data_value__(name) }
@@ -8105,7 +8107,8 @@ class Data
   # keys, in the same order, and the same stop at the first one that is not a member; any other key, from the
   # start, through the conversions below (perf/datadk).
   def deconstruct_keys(keys)
-    return to_h if keys.nil?
+    # the members' Hash (rb_data_deconstruct_keys's rb_struct_to_h), not a redefined #to_h's
+    return __ir_data_to_h__(self, ::Data) || __data_to_h__ if keys.nil?
     if ::Array === keys && (all = __ir_data_to_h__(self, ::Data))
       return {} if keys.size > all.size
       result = {}
@@ -13117,6 +13120,9 @@ class Struct
     # definition would be skipped - leaving Struct with a #to_h that walks each (the
     # values) instead of each_pair.
   end unless instance_methods(false).include?(:to_h)
+  # #deconstruct_keys(nil) is rb_struct_to_h, whatever a subclass's own #to_h is
+  alias :__struct_to_h__ :to_h
+  private :__struct_to_h__
 
   def dig(key, *rest)
     value = begin
@@ -13145,7 +13151,7 @@ class Struct
   end
 
   def deconstruct_keys(keys)
-    return to_h if keys.nil?
+    return __struct_to_h__ if keys.nil?
     unless keys.is_a?(Array)
       raise TypeError, "wrong argument type #{keys.class} (expected Array or nil)"
     end
