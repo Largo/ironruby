@@ -5939,7 +5939,7 @@ class Enumerator
     "#<#{self.class}: #{__inspect_detail__(recv, meth, args)}>"
   end
   private :__inspect_unguarded__
-  alias :to_s :inspect
+  # #to_s is Kernel's, "#<Enumerator:0x...>", for Enumerator and every class of the family, as in MRI
 
   # --- external iteration ------------------------------------------------
   # #next, #peek, #next_values, #peek_values and #feed are C# (Enumerator.cs). They walk a
@@ -6230,7 +6230,6 @@ class Enumerator
       return __ir_binary_if_ascii__("#<#{self.class}: uninitialized>") if @__generator__.nil?
       __ir_binary_if_ascii__("#<#{self.class}: ...>")
     end
-    alias :to_s :inspect
 
     def map(&block)
       __need_block__("map", block)
@@ -6777,7 +6776,6 @@ class Enumerator
       return __ir_binary_if_ascii__("#<Enumerator::Chain: uninitialized>") if @__enums__.nil?
       __ir_binary_if_ascii__("#<Enumerator::Chain: #{@__enums__.inspect}>")
     end
-    alias :to_s :inspect
 
     def +(other)
       Chain.new(self, other)
@@ -6883,7 +6881,6 @@ class Enumerator
         ::Thread.current[:__enumerator_product_inspect__] = nil if seen.empty?
       end
     end
-    alias :to_s :inspect
 
     def __check_frozen__
       return unless frozen?
@@ -7869,7 +7866,6 @@ class Enumerator
         "((#{@__source__.inspect}).%(#{@__step__.inspect}))"
       end
     end
-    alias :to_s :inspect
   end
 end
 

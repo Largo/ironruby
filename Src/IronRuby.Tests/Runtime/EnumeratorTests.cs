@@ -519,6 +519,44 @@ map.wi ti: [2, 6]
         }
 
         /// <summary>
+        /// Enumerator#to_s is Kernel's, "#<Enumerator:0x...>", for Enumerator and every class of its family, as in MRI:
+        /// it used to be #inspect.
+        /// </summary>
+        public void Enumerator_ToSKernel1() {
+            TestOutput(@"
+require 'ruby4'
+[[1].each, [1].lazy, [1].each + [2].each, (1..3).step(2), Enumerator.product([1], [2]), 1.step(10, 3)].each do |x|
+  puts x.to_s.sub(/0x\h+/, ""X""), ""#{x}"".sub(/0x\h+/, ""X""), x.inspect
+end
+p [Enumerator, Enumerator::Lazy, Enumerator::Chain, Enumerator::ArithmeticSequence, Enumerator::Product].map { |c| c.instance_method(:to_s).owner }
+p 1.to_s, nil.to_s, Object.new.to_s.start_with?(""#<Object:0x"")
+", @"
+#<Enumerator:X>
+#<Enumerator:X>
+#<Enumerator: [1]:each>
+#<Enumerator::Lazy:X>
+#<Enumerator::Lazy:X>
+#<Enumerator::Lazy: [1]>
+#<Enumerator::Chain:X>
+#<Enumerator::Chain:X>
+#<Enumerator::Chain: [#<Enumerator: [1]:each>, #<Enumerator: [2]:each>]>
+#<Enumerator::ArithmeticSequence:X>
+#<Enumerator::ArithmeticSequence:X>
+((1..3).step(2))
+#<Enumerator::Product:X>
+#<Enumerator::Product:X>
+#<Enumerator::Product: [[1], [2]]>
+#<Enumerator::ArithmeticSequence:X>
+#<Enumerator::ArithmeticSequence:X>
+(1.step(10, 3))
+[Kernel, Kernel, Kernel, Kernel, Kernel]
+""1""
+""""
+true
+");
+        }
+
+        /// <summary>
         /// Kernel#to_enum without a block makes an enumerator with no size function: #size is nil whatever the
         /// receiver and method, as in MRI. The core methods' own enumerators keep theirs.
         /// </summary>
