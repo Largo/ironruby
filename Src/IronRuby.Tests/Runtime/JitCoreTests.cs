@@ -655,6 +655,129 @@ p f.sum(true, [3, 9, 1]) { |x| -x }
         }
 
         /// <summary>
+        /// A hot `for' over an Array or an Integer Range is outlined into the iterator's loop (BlockLoopSite, IR_FOR_LOOP_OSR): its
+        /// variable is the method's local, assigned by the copy and kept after the loop; the body's locals likewise; the loop's
+        /// value is the receiver; an element of another type part way and a raise leave the locals as the block would;
+        /// caller from the body sees the block's frame and the iterator's.
+        /// </summary>
+        public void LightFrame_ForLoopOutlined1() {
+            int specialized = IronRuby.Runtime.Osr.OsrLoopSite.Specialized;
+            TestOutput(@"
+require 'ruby4'
+class F
+  def sum(list)
+    s = 0
+    r = for e in list
+      s += e
+      last = e * 2
+    end
+    [s, e, last, r.equal?(list)]
+  end
+  def range(n)
+    s = 0
+    for i in 1..n
+      s += i
+    end
+    [s, i]
+  end
+  def mixed(list)
+    s = 0
+    for e in list
+      s += e
+    end
+    [s, e]
+  rescue TypeError
+    [:type_error, s, e]
+  end
+  def callers(list)
+    seen = nil
+    for e in list
+      seen = caller_locations(0, 3).map(&:label) if e == list.last
+    end
+    seen
+  end
+end
+f = F.new
+a = (1..200).to_a
+r = nil
+300.times { |i| r = [f.sum(a + [i % 2]), f.range(150 + i % 2), f.mixed(a), f.callers(a)] }
+p r
+p f.sum([]), f.range(0), f.mixed(a + [0.5]), f.mixed(a + [nil] + a)
+", @"
+[[20101, 1, 2, true], [11476, 151], [20100, 200], [""block in F#callers"", ""Array#each"", ""F#callers""]]
+[0, nil, nil, true]
+[0, nil]
+[20100.5, 0.5]
+[:type_error, 20100, nil]
+");
+            int specializedHere = IronRuby.Runtime.Osr.OsrLoopSite.Specialized - specialized;
+            Assert(specializedHere >= 3, System.String.Format("loops specialized: {0} (expected 3)", specializedHere));
+        }
+
+        /// <summary>
+        /// `self::C' and `k::C' in the typed body (JitRuntime.ExpressionQualifiedConstant): the constant the generic bodies cached
+        /// for the module, from the last few modules they read; a constant set again, removed or made private, a subclass's own,
+        /// and a qualifier that is not a module go back to the generic body, which answers as MRI does.
+        /// </summary>
+        public void JitCore_QualifiedConstant1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def tq(x) = (x.call rescue [$!.class, $!.message])
+class QA; C = :qa; def self.c = self::C; def m(k) = k::C; end
+class QB < QA; C = :qb; end
+class QC < QA; end
+r = nil
+400.times { |i| r = [QA.c, QB.c, QC.c, QA.new.m(i.odd? ? QA : QB)] }
+p r
+QC.const_set(:C, :qc)
+QA.send(:remove_const, :C); QA.const_set(:C, :qa2)
+p [QA.c, QB.c, QC.c]
+p tq(-> { QA.new.m(5) }), tq(-> { QA.new.m(nil) })
+QC.private_constant(:C)
+p tq(-> { QC.c })
+", @"
+[:qa, :qb, :qa, :qa]
+[:qa2, :qb, :qc]
+[TypeError, ""5 is not a class/module""]
+[TypeError, ""nil is not a class/module""]
+[NameError, ""private constant QC::C referenced""]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected 1)", specializedHere));
+        }
+
+        /// <summary>
+        /// `v.class' and `self.class::C' in the typed body (JitRuntime.ClassOfValue): Kernel#class's answer for every kind of
+        /// value, a singleton class left out; a BasicObject and a class with a `class' of its own go back to the generic body.
+        /// </summary>
+        public void JitCore_ClassCall1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def tq(x) = (x.call rescue [$!.class, $!.message])
+class KC; C = :kc; def k(v) = v.class; def sc = self.class::C; end
+class KD < KC; C = :kd; end
+o, d = KC.new, KD.new
+r = nil
+400.times { |i| r = [o.k(i), o.k(1.5), o.k(nil), o.k(:s), o.k(d), o.sc, d.sc] }
+p r
+s = Object.new
+def s.z = 1
+p o.k(s), o.k(KC), tq(-> { o.k(BasicObject.new) })
+class KD; def class; :mine; end; end
+p o.k(d), tq(-> { d.sc })
+", @"
+[Integer, Float, NilClass, Symbol, KD, :kc, :kd]
+Object
+Class
+[NoMethodError, ""undefined method 'class' for an instance of BasicObject""]
+:mine
+[TypeError, "":mine is not a class/module""]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected 2)", specializedHere));
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>

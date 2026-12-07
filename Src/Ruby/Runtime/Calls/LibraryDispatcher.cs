@@ -1033,25 +1033,47 @@ namespace IronRuby.Runtime.Calls {
             return true;
         }
 
-        // Func<CallSite, TSelf, T0, ..., object> with reference types, no scope nor block:
+        /// <summary>
+        /// IR_TYPED_SCOPE_DISPATCH=0: a site with a scope whose delegate types its arguments gets no dispatcher, as before. Such a site
+        /// is what compiled code makes of `o.respond_to?(:name)' (the Symbol typed): a call of it after every change of the receiver's
+        /// class - a method defined and removed, as mocks do - built a rule (about 140 us) and queued its compilation.
+        /// </summary>
+        internal static readonly bool TypedScopeDispatchEnabled = Environment.GetEnvironmentVariable("IR_TYPED_SCOPE_DISPATCH") != "0";
+
+        // Func<CallSite, [RubyScope,] TSelf, T0, ..., object> with reference types and no block:
         private static LibraryDispatcher TryCreateTypedDispatcher(Type/*!*/ delegateType, int count, RubyCallSignature signature) {
-            if (signature.HasScope || signature.HasBlock || count > 2 || !delegateType.IsGenericType) {
+            if (signature.HasBlock || count > 2 || !delegateType.IsGenericType || signature.HasScope && !TypedScopeDispatchEnabled) {
                 return null;
             }
+            // Func<CallSite, [RubyScope,] self, arguments..., object>
+            int lead = signature.HasScope ? 1 : 0;
             var args = GetDelegateTypeArguments(delegateType);
-            if (args.Length != count + 3 || args[0] != typeof(CallSite) || args[args.Length - 1] != typeof(object) ||
-                delegateType != (count == 0 ? typeof(Func<,,>) : count == 1 ? typeof(Func<,,,>) : typeof(Func<,,,,>)).MakeGenericType(args)) {
+            if (args.Length != count + 3 + lead || args[0] != typeof(CallSite) || lead == 1 && args[1] != typeof(RubyScope) ||
+                args[args.Length - 1] != typeof(object) || delegateType != GetFuncType(args.Length).MakeGenericType(args)) {
                 return null;
             }
             var types = new Type[count + 1];
             for (int i = 0; i < types.Length; i++) {
-                types[i] = args[i + 1];
+                types[i] = args[i + 1 + lead];
                 if (types[i].IsValueType || types[i].IsPointer || types[i].IsByRef) {
                     return null;
                 }
             }
-            var generic = (count == 0) ? typeof(TypedLibraryDispatcher<>) : (count == 1) ? typeof(TypedLibraryDispatcher<,>) : typeof(TypedLibraryDispatcher<,,>);
+            var generic = (lead == 0)
+                ? ((count == 0) ? typeof(TypedLibraryDispatcher<>) : (count == 1) ? typeof(TypedLibraryDispatcher<,>) : typeof(TypedLibraryDispatcher<,,>))
+                : ((count == 0) ? typeof(TypedScopeLibraryDispatcher<>) : (count == 1) ? typeof(TypedScopeLibraryDispatcher<,>) : typeof(TypedScopeLibraryDispatcher<,,>));
             return (LibraryDispatcher)Activator.CreateInstance(generic.MakeGenericType(types));
+        }
+
+        // Func<...> of that many type arguments, the result's included
+        private static Type/*!*/ GetFuncType(int typeArgumentCount) {
+            switch (typeArgumentCount) {
+                case 3: return typeof(Func<,,>);
+                case 4: return typeof(Func<,,,>);
+                case 5: return typeof(Func<,,,,>);
+                case 6: return typeof(Func<,,,,,>);
+                default: throw new ArgumentOutOfRangeException("typeArgumentCount");
+            }
         }
 
         internal bool TryInvoke(RubyScope/*!*/ scope, object self, object blockArg, object[]/*!*/ args, out object result) {
@@ -1676,6 +1698,50 @@ namespace IronRuby.Runtime.Calls {
                 return result;
             }
             return ((CallSite<Func<CallSite, TSelf, T0, object>>)callSite).Update(callSite, self, arg0);
+        }
+    }
+
+    // The same for a site that passes the scope (TryCreateTypedDispatcher): what compiled code makes of a call with a typed argument,
+    // a Symbol literal's, at a site with a scope.
+    public sealed class TypedScopeLibraryDispatcher<TSelf> : LibraryDispatcher where TSelf : class {
+        public override object/*!*/ CreateDelegate(bool isUntyped) {
+            return new Func<CallSite, RubyScope, TSelf, object>(Invoke);
+        }
+
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, TSelf self) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, null, ArrayUtils.EmptyObjects, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, RubyScope, TSelf, object>>)callSite).Update(callSite, scope, self);
+        }
+    }
+
+    public sealed class TypedScopeLibraryDispatcher<TSelf, T0> : LibraryDispatcher where TSelf : class where T0 : class {
+        public override object/*!*/ CreateDelegate(bool isUntyped) {
+            return new Func<CallSite, RubyScope, TSelf, T0, object>(Invoke);
+        }
+
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, TSelf self, T0 arg0) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, null, new object[] { arg0 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, RubyScope, TSelf, T0, object>>)callSite).Update(callSite, scope, self, arg0);
+        }
+    }
+
+    public sealed class TypedScopeLibraryDispatcher<TSelf, T0, T1> : LibraryDispatcher where TSelf : class where T0 : class where T1 : class {
+        public override object/*!*/ CreateDelegate(bool isUntyped) {
+            return new Func<CallSite, RubyScope, TSelf, T0, T1, object>(Invoke);
+        }
+
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, TSelf self, T0 arg0, T1 arg1) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, null, new object[] { arg0, arg1 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, RubyScope, TSelf, T0, T1, object>>)callSite).Update(callSite, scope, self, arg0, arg1);
         }
     }
 

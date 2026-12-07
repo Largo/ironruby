@@ -421,6 +421,15 @@ namespace IronRuby.Runtime.Jit {
             return value == null;
         }
 
+        /// <summary>
+        /// `v.class': Kernel#class - v's class, its singleton class left out (rb_obj_class, RubyContext.GetClassOf) - once the site
+        /// found v's class to answer `class' with Kernel's; a deopt otherwise (a `class' of one's own, a BasicObject).
+        /// </summary>
+        public static object ClassOfValue(RubyContext/*!*/ context, object value, IdentityCallSite/*!*/ site) {
+            RequireIdentityMethod(context, value, site);
+            return context.GetClassOf(value);
+        }
+
         /// <summary>IsNil, answering false where it deopts (JitCompiler.BranchingGuards).</summary>
         public static bool IsNilBranch(RubyContext/*!*/ context, object value, IdentityCallSite/*!*/ site, out bool result) {
             result = value == null;

@@ -311,4 +311,161 @@ row("11. deprecate_constant: 3 reads") do |r|
   r.out << !$warnings.empty? << $warnings.uniq
 end
 
+# ---------------------------------------------------------------- 12. `expr::C' (JitRuntime.ExpressionQualifiedConstant)
+# The typed body reads what the generic bodies cached for the module (the last few modules), and deopts otherwise.
+
+def tq(x) = (x.call rescue [$!.class, $!.message])
+class QA; C = :qa; def self.c = self::C; def ic = self.class; def m(k) = k::C; def iv = @k::C; def initialize(k = QA) = (@k = k); end
+class QB < QA; C = :qb; end
+class QC < QA; end
+row("12a. self::C, then the constant set again") do |r|
+  r.warm { QA.c }
+  QA.send(:remove_const, :C); QA.const_set(:C, :qa2)
+  r.call { QA.c }; r.warm { QA.c }; r.call { QA.c }
+end
+row("12b. two modules in turn, then five") do |r|
+  r.warm { [QA.c, QB.c] }
+  ks = 5.times.map { |i| Class.new(QA).tap { |k| k.const_set(:C, i) } }
+  r.warm { ks.map(&:c) + [QA.c, QB.c] }
+  r.call { ks.map(&:c) }
+end
+row("12c. inherited, then the subclass's own") do |r|
+  r.warm { QC.c }
+  QC.const_set(:C, :qc)
+  r.call { QC.c }; r.warm { [QC.c, QA.c] }
+end
+class QD < QA; C = :tmp; end
+row("12d. removed, then const_missing") do |r|
+  k = QD
+  r.warm { k.c }
+  k.send(:remove_const, :C)
+  r.call { k.c }
+  QA.send(:remove_const, :C)
+  r.call { tq(-> { k.c }) }
+  def QA.const_missing(n) = [:missing, n]
+  r.call { k.c }; r.warm { k.c }
+  QA.singleton_class.send(:remove_method, :const_missing)
+  QA.const_set(:C, :qa3)
+  r.call { k.c }
+end
+class QP < QA; C = :p; end
+row("12e. a private constant") do |r|
+  k = QP
+  r.warm { k.c }
+  k.private_constant(:C)
+  r.call { tq(-> { k.c }) }; r.warm { tq(-> { k.c }) }
+end
+row("12f. a local and an instance variable, a value that is not a module") do |r|
+  o = QA.new(QB)
+  r.warm { [o.m(QA), o.m(QB), o.iv] }
+  r.call { tq(-> { o.m(5) }) }; r.call { tq(-> { o.m(nil) }) }; r.call { tq(-> { QA.new(:x).iv }) }
+  r.warm { o.m(QB) }
+end
+row("12g. Object's constants through a class and a module") do |r|
+  r.warm { [tq(-> { QA.new.m(Integer).nil? }), QA.new.m(Comparable)] } rescue r.out << :raised
+  Comparable.const_set(:C, :cmp)
+  r.call { QA.new.m(Comparable) }
+  r.call { tq(-> { QA.new.m(Integer) }) }
+end
+row("12h. autoload") do |r|
+  Dir.mktmpdir do |dir|
+    File.write(File.join(dir, "qlazy.rb"), "class QL; LAZY = :loaded; end")
+    ql = Class.new(QA) { def self.lazy = self::LAZY }
+    Object.const_set(:QL, ql)
+    QL.autoload(:LAZY, File.join(dir, "qlazy.rb")) rescue nil
+    r.call { tq(-> { QL.lazy }) }
+    r.warm { tq(-> { QL.lazy }) }
+  end
+end
+row("12i. threads, three modules") do |r|
+  r.call { 4.times.map { |t| Thread.new { (1..2000).map { |i| [QA, QB, QC][(i + t) % 3].c }.uniq.sort_by(&:to_s) } }.map(&:value) }
+end
+
+# ---------------------------------------------------------------- 13. `v.class' (JitRuntime.ClassOfValue) and `self.class::C'
+
+class KC; C = :kc; def k(v) = v.class; def sc = self.class::C; def me = self.class; end
+class KD < KC; C = :kd; end
+row("13a. v.class of every kind of value") do |r|
+  o = KC.new
+  vals = [1, 2.5, 2**70, nil, true, false, :s, "s", [1], { a: 1 }, 1..2, KC, Comparable, o, KD.new, Object.new.tap { |x| def x.y = 1 }, Struct.new(:a).new(1)]
+  r.warm { vals.map { |v| o.k(v) }.map { |c| c.name || :anon } }
+end
+row("13b. self.class::C, a subclass, then the class's own class method") do |r|
+  a, b = KC.new, KD.new
+  r.warm { [a.sc, b.sc, a.me, b.me] }
+  class KD; def class; :mine; end; end
+  r.call { tq(-> { [a.me, b.me, a.k(b)] }) }
+  r.call { tq(-> { b.sc }) }
+  class KD; remove_method :class; end
+  r.warm { [a.sc, b.sc, a.k(b)] }
+end
+row("13c. a BasicObject, Kernel#class redefined and restored") do |r|
+  o = KC.new
+  r.warm { o.k(o) }
+  r.call { tq(-> { o.k(BasicObject.new) }) }
+  module Kernel; alias_method :__kc_class, :class; def class; :kernel_class; end; end
+  r.call { o.k(o) }
+  module Kernel; alias_method :class, :__kc_class; remove_method :__kc_class; end
+  r.warm { o.k(o) }
+end
+row("13d. a singleton class and an extended object") do |r|
+  o = KC.new
+  x = KD.new; x.singleton_class.class_eval { def z = 1 }
+  y = KC.new.extend(Comparable)
+  r.warm { [o.k(x), o.k(y), o.k(x.singleton_class), o.k(KD.singleton_class)] }
+end
+row("13e. threads") do |r|
+  o = KC.new
+  r.call { 4.times.map { |t| Thread.new { (1..2000).map { |i| o.k([1, 1.0, :s, nil][(i + t) % 4]) }.uniq.map(&:name) } }.map(&:value) }
+end
+
+# ---------------------------------------------------------------- 14. `expr::C' read by the generic code from the site's
+# last few modules (ExpressionQualifiedConstantSiteCache.Recent, IR_QUALIFIED_CONSTANT_RECENT): a block and the top level,
+# which the method JIT does not compile, reading through several modules in turn, with constants changed between reads.
+
+class RA; C = :ra; end
+class RB < RA; C = :rb; end
+class RC < RA; end
+module RM; C = :rm; end
+ROWS14 = [RA, RB, RC, RM]
+row("14a. four modules in turn, then five") do |r|
+  r.warm { ROWS14.map { |k| k::C } }
+  re = Class.new(RA) { const_set(:C, :re) }
+  r.warm { (ROWS14 + [re]).map { |k| k::C } }
+end
+row("14b. set again, removed, a subclass's own, between reads") do |r|
+  read = -> { ROWS14.map { |k| tq(-> { k::C }) } }
+  r.warm { read.() }
+  RB.send(:remove_const, :C); RB.const_set(:C, :rb2)
+  r.call { read.() }
+  RC.const_set(:C, :rc)
+  r.call { read.() }
+  RC.send(:remove_const, :C); RB.send(:remove_const, :C)
+  r.call { read.() }; r.warm { read.() }
+  RB.const_set(:C, :rb3)
+  r.call { read.() }
+end
+row("14c. autoloaded between reads") do |r|
+  Dir.mktmpdir do |dir|
+    File.write(File.join(dir, "rlazy.rb"), "class RLZ < RA; C = :loaded; end")
+    Object.autoload(:RLZ, File.join(dir, "rlazy.rb"))
+    r.warm { [RA::C, RB::C] }
+    r.call { [RA::C, RLZ::C, RB::C] }
+    r.warm { [RLZ::C, RA::C, RB::C] }
+  end
+end
+row("14d. a second thread defining the constant while the first reads") do |r|
+  k1 = Class.new(RA); k2 = Class.new(RA)
+  stop = false
+  reader = Thread.new { seen = []; until stop; [k1, k2, RA].each { |k| v = k::C; seen << v unless seen.include?(v) }; end; seen.sort_by(&:to_s) }
+  writer = Thread.new { 200.times { |i| k1.const_set(:C, i); k2.const_set(:C, -i); k1.send(:remove_const, :C); k2.send(:remove_const, :C) }; k1.const_set(:C, :k1); k2.const_set(:C, :k2) }
+  writer.join
+  sleep 0.05
+  stop = true
+  seen = reader.value
+  r.call { [k1::C, k2::C, RA::C] }
+  # every value the reader saw is one the constant had: an Integer the writer set, or the inherited :ra
+  r.call { seen.all? { |v| v == :ra || v == :k1 || v == :k2 || v.is_a?(Integer) } }
+end
+
 puts 'end'

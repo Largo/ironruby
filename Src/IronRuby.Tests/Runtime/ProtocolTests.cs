@@ -792,6 +792,71 @@ deprecated: respond_to? is defined here
         /// With $VERBOSE set and :deprecated off, Warning.warn still gets 'respond_to? is defined here' (MRI's rb_category_compile_warn
         /// asks only $VERBOSE), alone: the default one drops it, an override sees it.
         /// </summary>
+        /// <summary>
+        /// A method defined and removed again and again, with a respond_to? of it at a hot site after each change, kept the heap
+        /// growing some 4 KB a change: the site (a compiled block's, typed by its Symbol argument) got no dispatcher, so each class
+        /// version bound a rule, and each rule queued its compilation faster than the thread pool compiled them. The site's
+        /// dispatcher (TypedScopeLibraryDispatcher) and the bound on queued compilations (BackgroundCompilation.MaxPending) each
+        /// keep it flat. How much the heap grew without them depended on how fast the pool compiled, so the bound below is only
+        /// a generous one; CompileBacklogBounded1 checks the bound itself.
+        /// </summary>
+        public void RespondToChurnBoundedMemory1() {
+            TestOutput(@"
+class TC; end
+o = TC.new
+answers = Hash.new(0)
+heap = nil
+Thread.new do
+  2.times do |round|
+    heap = System::GC.get_total_memory(true) if round == 1
+    2000.times do
+      TC.class_eval { define_method(:churn) {} }
+      answers[[:defined, o.respond_to?(:churn)]] += 1
+      TC.class_eval { remove_method(:churn) }
+      answers[[:removed, o.respond_to?(:churn)]] += 1
+    end
+  end
+end.join
+grown = System::GC.get_total_memory(true) - heap
+p answers
+puts grown < 4_000_000 ? 'bounded' : ""grew #{grown} bytes""
+", @"
+{[:defined, true] => 4000, [:removed, false] => 4000}
+bounded
+");
+        }
+
+        /// <summary>
+        /// No more than BackgroundCompilation.MaxPending compilations wait in the thread pool at once: a lambda that reaches its
+        /// threshold while that many do is given its threshold again and keeps being interpreted (DLR patch 0115). 400 lambdas
+        /// reaching their thresholds in a row queued 400 compilations before. Compilations queued before the bound is set are not
+        /// taken back, so the count can start above it, and only go down from there.
+        /// </summary>
+        public void CompileBacklogBounded1() {
+            int saved = Microsoft.Scripting.Interpreter.BackgroundCompilation.MaxPending;
+            Microsoft.Scripting.Interpreter.BackgroundCompilation.MaxPending = 4;
+            try {
+                var x = System.Linq.Expressions.Expression.Parameter(typeof(int), "x");
+                var lambdas = new System.Collections.Generic.List<Func<int, int>>();
+                for (int i = 0; i < 400; i++) {
+                    lambdas.Add(Microsoft.Scripting.Generation.CompilerHelpers.LightCompile(System.Linq.Expressions.Expression.Lambda<Func<int, int>>(
+                        System.Linq.Expressions.Expression.Add(x, System.Linq.Expressions.Expression.Constant(i)), x), 2));
+                }
+                // compilations earlier tests queued may still be pending: none starts while as many as the bound are
+                int bound = Math.Max(4, Microsoft.Scripting.Interpreter.BackgroundCompilation.Pending);
+                int most = 0;
+                for (int round = 0; round < 5; round++) {
+                    for (int i = 0; i < lambdas.Count; i++) {
+                        Assert(lambdas[i](1) == i + 1);
+                        most = Math.Max(most, Microsoft.Scripting.Interpreter.BackgroundCompilation.Pending);
+                    }
+                }
+                Assert(most <= bound, "pending compilations: " + most + ", bound " + bound);
+            } finally {
+                Microsoft.Scripting.Interpreter.BackgroundCompilation.MaxPending = saved;
+            }
+        }
+
         public void Protocol_OneParameterRespondToDefinedHere1() {
             TestOutput(@"
 Warning[:deprecated] = false

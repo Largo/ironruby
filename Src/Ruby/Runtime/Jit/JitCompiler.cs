@@ -1607,7 +1607,9 @@ namespace IronRuby.Runtime.Jit {
             }
 
             var constant = node as ConstantVariable;
-            if (constant != null) { return EmitConstant(constant, out type); }
+            if (constant != null) {
+                return IsExpressionQualified(constant) ? EmitExpressionQualifiedConstant(constant, out type) : EmitConstant(constant, out type);
+            }
 
             var caseExpr = node as CaseExpression;
             if (caseExpr != null) { return EmitCase(caseExpr, out type); }
@@ -3943,6 +3945,9 @@ namespace IronRuby.Runtime.Jit {
                 return EmitIdentityCall(node.MethodName, value, null, out type);
             }
 
+            // `v.class' on any object (JitCompiler.Objects.cs).
+            if (IsClassCall(node)) { return EmitClassCall(node, out type); }
+
             // `x', `self.x', `@o.x', `o.x' in a method, x an attr_reader of the receiver (JitCompiler.Objects.cs).
             if (argc == 0 && _loop == null) {
                 var read = EmitMethodAttrRead(node, out type);
@@ -5389,7 +5394,7 @@ namespace IronRuby.Runtime.Jit {
             if (body != null) { return WalkBody(body); }
 
             var constant = node as ConstantVariable;
-            if (constant != null) { return WalkConstant(constant) || No(node); }
+            if (constant != null) { return WalkConstant(constant) || (JitCompiler.IsExpressionQualified(constant) && Walk(constant.Qualifier)) || No(node); }
 
             var caseExpr = node as CaseExpression;
             if (caseExpr != null) { return WalkCase(caseExpr); }
@@ -5581,6 +5586,8 @@ namespace IronRuby.Runtime.Jit {
                 // `x.is_a?(C)' and the like (JitCompiler.EmitTypeTest): x is any object, C a constant
                 return (node.Target == null || Walk(node.Target)) && (WalkConstant((ConstantVariable)args.Expressions[0]) || No(node));
             }
+
+            if (JitCompiler.IsClassCall(node)) { return Walk(node.Target); }
 
             // `v.nil?', `v == w', `v != w', `v.equal?(w)' on any object (JitCompiler.EmitIdentityCall); `=='
             // and `!=' between numbers stay EmitBinary's, and `s == "lit"' is EmitStringLiteralComparison's,

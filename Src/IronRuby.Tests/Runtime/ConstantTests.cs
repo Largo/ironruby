@@ -546,6 +546,36 @@ A::B::C::D
 ");
         }
 
+        /// <summary>
+        /// `k::C' read by the generic code from the site's last few modules (ExpressionQualifiedConstantSiteCache.Recent):
+        /// four modules in turn, then a constant removed, set on a subclass, removed from the superclass, and const_missing.
+        /// </summary>
+        public void ConstantCaching_QualifiedRecent1() {
+            TestOutput(@"
+class RA; C = :ra; end
+class RB < RA; C = :rb; end
+class RC < RA; end
+module RM; C = :rm; end
+ks = [RA, RB, RC, RM]
+r = nil
+300.times { r = ks.map { |k| k::C } }
+p r
+RB.send(:remove_const, :C)
+RC.const_set(:C, :rc)
+p ks.map { |k| k::C }
+RA.send(:remove_const, :C)
+p((RC::C rescue :rc_missing), (RB::C rescue $!.class))
+def RA.const_missing(n) = [:missing, n]
+p RB::C
+", @"
+[:ra, :rb, :ra, :rm]
+[:ra, :ra, :rc, :rm]
+:rc
+NameError
+[:missing, :C]
+");
+        }
+
         public void ConstantCaching_Qualified2() {
             TestOutput(@"
 module A

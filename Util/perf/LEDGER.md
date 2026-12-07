@@ -2283,6 +2283,109 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     -5.3%, irb to its prompt even over 20 alternating runs twice (best 710/704, 733/739 ms).
   Checked on the final commit: Util/parallel-tests.sh and a whole IronRuby.Tests run in one process, Release build.
 
+- **perf/rtleak (2026-12-06, timed, not gated) - a respond_to? after each change of a class's methods: 158.5 -> 5.6 us a
+  call, and the heap that grew some 4 KB a change stays flat** (LibraryDispatcher.TypedScopeLibraryDispatcher, switch
+  `IR_TYPED_SCOPE_DISPATCH`; DLR patch 0115 and RubyContext.MaxPendingCompilations, switch `IR_COMPILE_BACKLOG`).
+  - **What grew, and what held it.** Once the DLR compiled the block, `tobj.respond_to?(:sym)` was a site of a typed
+    delegate with a scope (`Func<CallSite, RubyScope, object, RubySymbol, object>`), which LibraryDispatcher.TryCreate
+    refused (TryCreateTypedDispatcher took no scope): every class version - each define and remove, once respond_to? had
+    put the name in MissingMethodsCachedInSites - bound a full rule (~140 us). Nothing kept the rules: the site holds 10,
+    the binder 128, and what the site, the binder and the RubyContext reach stayed at ~3,600 objects from 5,000 binds to
+    60,000. A rule of a hot site has a compilation threshold of 2, and each queued its compilation on the thread pool
+    (CachedBindingInfo.CheckCompiled), a Task holding the rule's whole tree; the churn made them faster than the pool
+    compiled them, so the queue grew. Never compiling rules kept it flat; once the churn stopped the heap went from 99 MB
+    back to 18.5 MB in 10 s, as the queue drained - compilations of rules no site used any more.
+  - **What.** (1) TypedScopeLibraryDispatcher<TSelf[, T0[, T1]]>: the typed dispatcher for a site with a scope, so the
+    site gets a dispatcher and binds no rule at a new class version. (2) BackgroundCompilation.MaxPending (DLR patch
+    0115), set to 64 by IronRuby: a lambda or rule that reaches its threshold while 64 compilations are queued or running
+    counts again, as one held back does, instead of queueing another - for the shapes that still bind a rule a version.
+  - **Clock** (R2R, -X:NoJIT): respond_to? after a change 158.5 -> 5.6 us (CRuby well under 1 us). Under load (a CRuby
+    run of the matrix shared the 4 CPUs), two threads defining, asking, removing, asking for 20 s: dispatcher on 3.1M cycles, heap 19 MB
+    flat, either bound; dispatcher off and no bound 88,908 cycles, heap 20 -> 386 MB, RSS 255 -> 645 MB; dispatcher off
+    with the bound 125,557 cycles, heap 18-19 MB flat (the pool no longer compiles rules nobody runs).
+  - **Checks.** `Util/respond-to-matrix.rb` +1 row (a hot site through 3000 changes: define, private, public, remove,
+    respond_to_missing?, undef; with include_all): CRuby's 308 lines on, -X:NoJIT -X:NoOSR, IR_TYPED_SCOPE_DISPATCH=0,
+    IR_COMPILE_BACKLOG=0, both off, IR_LIGHT_FRAMES=0. IronRuby.Tests RespondToChurnBoundedMemory1 (the answers, and a
+    generous heap bound: how much it grew without the fixes depended on the pool's speed) and CompileBacklogBounded1 (400
+    lambdas reaching their thresholds in a row never have more than MaxPending compilations pending).
+
+- **perf/qualconstrecent (2026-12-06, timed, not gated) - the generic read of `expr::C` from the site's last four
+  modules** (RubyOps.GetExpressionQualifiedConstant, ExpressionQualifiedConstantSiteCache.Recent; switch
+  `IR_QUALIFIED_CONSTANT_RECENT`). Follows perf/jitqualconst, whose Recent the typed body used.
+  - **What.** When Condition is another module's, the read looks in Recent (entries never changed, each with the
+    constant version it was read at and its runtime) before taking the class hierarchy lock; any constant set or removed
+    moves the version on, so a current entry is what a locked lookup would find now.
+  - **Clock** (R2R, -X:NoJIT, alternating runs, load average 1.8-3.4): two classes in turn 400-420 -> 75-89 ns, a block's
+    `k::C` over four modules 315 -> 63-66, one module 62 -> 62; CRuby 57, 39, 38. Census: not applicable.
+  - **Checks.** `Util/jit-const-matrix.rb` +4 rows (14a-d: several modules, constants set/removed/autoloaded between
+    reads, a second thread defining the constant): CRuby's output on, off, -X:NoJIT -X:NoOSR, -X:NoJITCalls,
+    IR_LIGHT_FRAMES=0, IR_JIT_QUALIFIED_CONSTANT=0. IronRuby.Tests ConstantCaching_QualifiedRecent1; 88 related pass.
+
+- **perf/jitclasscall (2026-12-06, census counted and timed, not gated) - `v.class` and `self.class::C` in the method
+  JIT's typed body** (MethodCall class, the screen's first refusal in 82 methods; switch `IR_JIT_CLASS_CALL`).
+  - **What.** `v.class` as the identity calls are taken (JitRuntime.IdentityCallSite: the receiver's class resolves
+    `class` to Kernel#class under the method version), answering RubyContext.GetClassOf; a deopt otherwise, a refinement
+    refused. `self.class` (and a local's, an ivar's) may qualify a constant (perf/jitqualconst). JitCompiler.cs: two lines.
+  - **Census** (switch off -> on): compiles 3589 -> 3598, maybe 3697 -> 3710, never 21111 -> 21089; 25 up, none down.
+    Fewer than 82: most of them have other refusals behind the call of `class`.
+  - **Clock** (R2R, alternating runs): `self.class::C` 65 -> 52 ns; `v.class` alone and `o.class == self.class` unchanged.
+  - **Checks.** `Util/jit-const-matrix.rb` +5 rows: CRuby's output on, both switches off, -X:NoJIT -X:NoOSR, -X:NoJITCalls,
+    IR_LIGHT_FRAMES=0; jit, jit-calls, jit-objops, jit-isa, jit-caseeq, jit-defined CRuby's. IronRuby.Tests
+    JitCore_ClassCall1; 163 related tests pass.
+
+- **perf/jitqualconst (2026-12-06, census counted and timed, not gated) - `self::C`, `x::C` and `@m::C` in the method
+  JIT's typed body** (ConstantVariable, the screen's refusal alone in 40 methods; switch `IR_JIT_QUALIFIED_CONSTANT`).
+  - **What.** A typed body reads what the generic bodies cached: one ExpressionQualifiedConstantSiteCache per node and
+    runtime (RubyContext.GetExpressionQualifiedConstantCache), which also keeps the last four modules it was filled for at
+    the current constant version (Recent); `JitRuntime.ExpressionQualifiedConstant` finds the module there or deopts, and
+    the generic body looks the constant up (autoload, const_missing, private, not a module, Ractor) and caches it. Only
+    `self`, a local or an ivar as the qualifier: `self.class::C` (the other half of the 40) would pass the screen and be
+    declined on `class`. JitCompiler.cs: two lines (Emit's and the screen's ConstantVariable cases).
+  - **First version deopted on every call** of `self::DEFAULT_PORT` alternating URI::HTTP and URI::HTTPS (16 deopts in
+    15 calls, retired and retried): each deopt's generic call filled the one-module cache with the module the next typed
+    call did not ask for. Recent fixed it: 0 deopts.
+  - **Census** (switch off -> on): JIT never 21134 -> 21111, compiles 3575 -> 3589, maybe 3688 -> 3697; 23 up, none down
+    (URI::Generic.default_port/component/use_registry in three copies, Net::HTTPResponse.body_permitted?/exception_type in
+    two, Rake::LinkedList.empty, rss's registries maybe on `constant without a scope`). A run against it: 0 differ.
+  - **Clock** (R2R, alternating runs): `P.port` 62 -> 53 ns, alternating two classes 412 -> 79 (the generic path
+    re-resolves under a lock on every change of module: Recent could serve it too, not done).
+  - **Checks.** `Util/jit-const-matrix.rb` +9 rows: CRuby's output on, off, -X:NoJIT -X:NoOSR, -X:NoJITCalls,
+    IR_LIGHT_FRAMES=0; jit, jit-calls, jit-defined, jit-isa, jit-caseeq on and off. IronRuby.Tests
+    JitCore_QualifiedConstant1; 86 related tests pass.
+  - **Left.** `self.class::C` (about 19 methods) needs `self.class` in the typed body.
+
+- **perf/lightfor, step 2 (2026-12-06, timed, not gated) - a hot `for` body outlined into the iterator's loop**
+  (`BlockLoopInfo.TryGetParameter`, OSR; switch `IR_FOR_LOOP_OSR`). Taken over from the census session at 9b2ef087.
+  - **Measured first.** `for x in a; s += x; end` over 100 elements took 2,383 ns where `a.each { |x| s += x }` took
+    1,029 and a `while` 1,037; `for i in 1..n` 2,722 against `n.times` 943 (CRuby runs `for` and `each` alike, 3,500-3,900).
+    With `-X:NoOSR` the `for` was the faster of the two: the difference was OSR outlining the `each` block (BlockLoopSite)
+    and never the `for` body, whose variable is the scope's local where the copy wanted the block's own parameter.
+  - **Not as designed.** The design's step 2 was an inline loop of the light frame. It would lose CRuby's `block in m`
+    and `Array#each`/`Range#each` frames from backtraces and caller (CRuby has both for a `for`), and TracePoint's
+    b_call/c_call events; and the time was not in the light frame. The outlining keeps both frames as it does for an
+    `each` block (matrix rows: caller from the body of a specialized loop).
+  - **What.** A `for` body (a PaddingLexicalScope block) may have its scope's local as the parameter; the copy assigns it
+    each iteration through that scope's tuple; it takes no slot of the block's tuple and is not dead at exit. The body's
+    locals are the scope's already. Screen, iterator check, deopts as for an `each` block.
+  - **Clock** (`Util/bench/for-shapes.rb`, new, ab.rb -r 4, off -> on): for_array 2383.2 -> 975.6 (0.41), for_cond 0.38,
+    for_range 2722.3 -> 600.0 (0.22), for_locals 3600.0 -> 998.2 (0.28); each_array, while_array, times overlap.
+  - **Checks.** `Util/light-for-matrix.rb` +16 rows of outlined loops (`IR_OSR_VERBOSE` shows 6 of them specialized; the
+    list growing or shrinking, a raise and binding are not, and print CRuby's output generically): CRuby's output on,
+    switch off, IR_LIGHT_FOR=0, IR_LIGHT_FRAMES=0, -X:NoJIT -X:NoOSR, -X:NoJITCalls; 12 loop, OSR and block matrices
+    CRuby's on and off; ruby/spec language for, block, break, next, redo pass; IronRuby.Tests LightFrame_ForLoopOutlined1.
+  - **Left for step 3.** A `for` reached on every call keeps its scope (step 1); the method JIT's screen still refuses a
+    ForLoopExpression. Bodies with break/next/redo/return/yield are not outlined (as for an `each` block).
+
+- **perf/dm17, fifth step (2026-12-06) - a Proc made by Symbol#to_proc calls the method through sites per argument
+  count** (`BlockDispatcherSymbol`, sharing `BlockDispatcherWrapper` with the fourth step's; `IR_SYMBOL_PROC_SITES=0`) -
+  not gated. Measured first: `a.map(&:succ)` 221 ns against `a.map { |x| x.succ }`'s 140; every call made a RubyArray,
+  shifted the receiver off it and called through a splat.
+  - Time (R2R, alternating builds): `[1, 2, 3, 4].map(&:succ)` 221 -> 123 ns, `select(&:odd?)` 220 -> 126 (CRuby 215,
+    238: IronRuby now ahead); a yield to `&:m` 94 -> 69 (one argument), 120 -> 74 (two); `pr.call(o)` 86 -> 58.
+  - A probe's first shape read 91 ns on both builds and 65 on the change when run second: the first timed shape of
+    a probe file is not to be believed (tiering of the driver loop).
+  - Checks: new `Util/symbol-proc-matrix.rb` (CRuby's output on baseline, change, switch off), method-proc matrix still
+    CRuby's; new test Symbol_ToProcSites1; 319 related IronRuby.Tests pass.
 - **Round 17 of /perf-core (2026-12-05, on 98266398, not gated): seven prelude entries, survey of Ruby-defined core
   methods ordinary programs call** (probes per method, ab.rb 4 rounds of 300k against the unchanged build,
   rows added to `Util/bench/core-small.rb`). A survey of 33 such methods against CRuby found the far ones outside
@@ -2383,6 +2486,25 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   rewound, a generator, a lazy, a singleton #each, a class's #each redefined after, appends, size,
   zip with and without a block, threads) prints CRuby's output; IronRuby.Tests
   `Enumerator_ExternalCursorOfEnumerator1` (new).
+- **perf/dm17, first step (2026-12-05) - a block's keyword parameters bound by a dispatcher, not taken apart from a
+  splat** (gap 23's family; `BlockDispatcherKeywords`, `IR_BLOCK_KEYWORDS=0`) - not gated. Measured first
+  (`Util/bench/blockmeth-shapes.rb`, new, R2R against CRuby 4.0): define_method bodies with keywords were the worst of
+  the family, 5.0-6.8 times CRuby (`{ |x, k: 2| }` 216-257 ns against 38-40), where a def of the same signature is
+  1.7-2.8 times. Any brace block with keywords took the bridge's general lowering (`*?args?` taken apart on every call)
+  because a brace block auto-splats: `{ |x, k: 2| }` yielded to cost 147 ns against 73 for `{ |x| }`. Such a block with
+  up to three plain positionals is now lowered as a method's, onto a trailing `?kw?`, and a dispatcher of its own places
+  the keyword hash and auto-splats as MRI 3.2+ does.
+  - Time (R2R, alternating builds, `/tmp` probe as in the commit): define_method `{ |x, k: 2| }` without keywords
+    160 -> 120 ns, with them 177 -> 165; a yield to such a block 151 -> 105 / 186 -> 165. Instructions (callgrind,
+    `blockmeth-shapes.rb`): `bmkw` 4527 -> 4201 (0.93), `bmkwdef` 0.90, `bmkwreq` 0.93; `dmkw`, `yld`, `bmopt`,
+    `bmrest` 1.00. `ab.rb` timings of the same shapes overlapped under a load of 1-2 (spreads to 61%).
+  - Tried first in the same step and dropped: sharing the frozen empty keyword hash for blocks in LowerKeywords alone
+    changed nothing, since no brace block reached LowerKeywords (kept as part of this change).
+  - Left: with keywords passed, 165 ns against a def's 52 - the block call, its scope, and the keyword reads; the method
+    JIT does not take a define_method body with keywords (`IsJitMethodShape`), which `JitKeywords` could now recognize.
+  - Checks: new `Util/block-keywords-matrix.rb` (CRuby's output on, off, `-X:NoJIT -X:NoOSR`); kw-prologue,
+    keyword-light, keyword-rest-light, kwrest-call, kwsplat-forward, dmeth and block-given matrices CRuby's; new test
+    Block_KeywordDispatcher1, 251 related IronRuby.Tests pass.
 - **perf/lightfor (2026-12-06, census counted, not timed, not gated) - a `for` loop in a light frame, step 1 of 3**
   (the light side's ForLoopExpression refusal, 21 methods; switch `IR_LIGHT_FOR`). Built on perf/lightdsym ed23946e.
   - **The design.** `for x in list ... end` is `list.each` with a literal block whose variables (x, and every local first
@@ -2468,6 +2590,35 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     block, for: no failures. IronRuby.Tests `JitCore_SplatDestructure1`, `JitCore_NamedRest1`,
     `Scenario_ParallelAssignment11`. Not timed; not gated: net11.0, R2R.
 
+- **perf/r17 cycle (2026-12-05) - `Array#cycle` takes `next` on a cursor (gap 35)** - not gated.
+  The prelude's Array#cycle (registered with `__iter_cursor_method__`) with no count, nil or a
+  Fixnum gets a `CycleCursor`: the Array as it is on each pass, for ever or the count of passes,
+  while it is not empty, and nil for StopIteration#result (MRI's rb_ary_cycle). A count that needs
+  #to_int keeps the fiber. `ab.rb -r 6`, ns per `next`, CRuby / base / new: 180 / 9,570 / 63 (0.01);
+  `ary_small` and `map_next` level. `Util/extiter-matrix.rb` (369 probes, 18 new: counts nil, 0,
+  negative, 2, Float, #to_int, a bad one; empty; cleared, appended and shrunk during a pass; size;
+  rewind; a subclass's and a singleton's #cycle; Hash and Range (Enumerable#cycle, still the
+  fiber); with_index; threads) prints CRuby's output. Left as it was: with #size or #[] redefined
+  in an Array subclass the prelude's Array#cycle - its block form, and #next on the fiber - goes
+  through them where MRI reads the Array (`cy_size_redef`; base and IR_FAST_NEXT=0 differ there,
+  the cursor matches CRuby). IronRuby.Tests `Enumerator_ExternalCursorCycle1` (new).
+
+- **perf/r17 zip-enum (2026-12-05) - an enumerator over another enumerator takes `next` on a
+  cursor of the inner one's (gap 35)** - not gated. Base 98266398 (master). Round seventeen's
+  survey (CRuby / master, ns per `next`): a raw fiber round trip 116 / 7,130 (62x), lazy chains
+  433-857 / 18,711-37,312 (43x), the prelude's `each_entry` 42x, StringIO lines 40x, Enumerable#zip
+  with an enumerator argument 39x, `produce` 39x, `Array#cycle` 38x, `Integer#step` and `Range#step`
+  32-34x, String#each_line 30x; every source with a cursor 0.4-1.3x. Enumerable#zip takes an
+  enumerator argument with `next` on `to_enum(:each)` of it, an Enumerator whose target is the
+  enumerator: no cursor had such a target. `TryCreateEachCursor` now gives an Enumerator target a
+  fresh cursor of its own iteration (`TryCreateCursor`, which checks its #each is the built-in one;
+  a singleton or redefined #each, a lazy and a generator keep the fiber). `ab.rb -r 6`, ns, CRuby /
+  base / off / new: `zip_ext` (a Hash's `each_key.zip` of an Array enumerator) 344 / 12,795 /
+  14,030 / 1,001 (0.08 of base); the cursor controls level. `Util/extiter-matrix.rb` (351 probes, 19
+  new: to_enum of each, map with feed, each_with_index, a Hash's, nested, the inner one started or
+  rewound, a generator, a lazy, a singleton #each, a class's #each redefined after, appends, size,
+  zip with and without a block, threads) prints CRuby's output; IronRuby.Tests
+  `Enumerator_ExternalCursorOfEnumerator1` (new).
 - **perf/jitopenslice (2026-12-06, census counted and timed, not gated) - `s[a..]` and `s[...b]` in the method JIT's
   typed body** (RangeExpression: the slice with one end open; switch `IR_JIT_OPEN_RANGE_SLICE`). Built on
   perf/jitmasgnrest 5a804373.
@@ -2644,17 +2795,6 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   `gem list`) would need MaxLibraryArity raised. LibraryDispatcher.Generated.cs has no generator in the tree,
   so that is a generator first.
 
-- **perf/dm17, fifth step (2026-12-06) - a Proc made by Symbol#to_proc calls the method through sites per argument
-  count** (`BlockDispatcherSymbol`, sharing `BlockDispatcherWrapper` with the fourth step's; `IR_SYMBOL_PROC_SITES=0`) -
-  not gated. Measured first: `a.map(&:succ)` 221 ns against `a.map { |x| x.succ }`'s 140; every call made a RubyArray,
-  shifted the receiver off it and called through a splat.
-  - Time (R2R, alternating builds): `[1, 2, 3, 4].map(&:succ)` 221 -> 123 ns, `select(&:odd?)` 220 -> 126 (CRuby 215,
-    238: IronRuby now ahead); a yield to `&:m` 94 -> 69 (one argument), 120 -> 74 (two); `pr.call(o)` 86 -> 58.
-  - A probe's first shape read 91 ns on both builds and 65 on the change when run second: the first timed shape of
-    a probe file is not to be believed (tiering of the driver loop).
-  - Checks: new `Util/symbol-proc-matrix.rb` (CRuby's output on baseline, change, switch off), method-proc matrix still
-    CRuby's; new test Symbol_ToProcSites1; 319 related IronRuby.Tests pass.
-
 - **perf/dm17, fourth step (2026-12-06) - a Proc made by Method#to_proc calls the method through sites per argument
   count** (`BlockDispatcherMethod`, `IR_METHOD_PROC_SITES=0`) - not gated. Measured first (`blockmeth-shapes.rb`):
   `mprocall` 87-102 ns against `Method#call`'s 39 and CRuby's 55: every call went through a rest-parameter block that made
@@ -2691,26 +2831,6 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   - Census: not applicable (it counts defs, not define_method blocks); `IR_JIT_VERBOSE` shows the bodies specialized.
   - Checks: block-keywords (on, off, `-X:NoJIT`), dmeth-jit, dmeth, jit, jit-calls, kw-prologue, keyword-light matrices:
     CRuby's output. New test Block_KeywordDispatcherJit1; related IronRuby.Tests pass.
-
-- **perf/dm17, first step (2026-12-05) - a block's keyword parameters bound by a dispatcher, not taken apart from a
-  splat** (gap 23's family; `BlockDispatcherKeywords`, `IR_BLOCK_KEYWORDS=0`) - not gated. Measured first
-  (`Util/bench/blockmeth-shapes.rb`, new, R2R against CRuby 4.0): define_method bodies with keywords were the worst of
-  the family, 5.0-6.8 times CRuby (`{ |x, k: 2| }` 216-257 ns against 38-40), where a def of the same signature is
-  1.7-2.8 times. Any brace block with keywords took the bridge's general lowering (`*?args?` taken apart on every call)
-  because a brace block auto-splats: `{ |x, k: 2| }` yielded to cost 147 ns against 73 for `{ |x| }`. Such a block with
-  up to three plain positionals is now lowered as a method's, onto a trailing `?kw?`, and a dispatcher of its own places
-  the keyword hash and auto-splats as MRI 3.2+ does.
-  - Time (R2R, alternating builds, `/tmp` probe as in the commit): define_method `{ |x, k: 2| }` without keywords
-    160 -> 120 ns, with them 177 -> 165; a yield to such a block 151 -> 105 / 186 -> 165. Instructions (callgrind,
-    `blockmeth-shapes.rb`): `bmkw` 4527 -> 4201 (0.93), `bmkwdef` 0.90, `bmkwreq` 0.93; `dmkw`, `yld`, `bmopt`,
-    `bmrest` 1.00. `ab.rb` timings of the same shapes overlapped under a load of 1-2 (spreads to 61%).
-  - Tried first in the same step and dropped: sharing the frozen empty keyword hash for blocks in LowerKeywords alone
-    changed nothing, since no brace block reached LowerKeywords (kept as part of this change).
-  - Left: with keywords passed, 165 ns against a def's 52 - the block call, its scope, and the keyword reads; the method
-    JIT does not take a define_method body with keywords (`IsJitMethodShape`), which `JitKeywords` could now recognize.
-  - Checks: new `Util/block-keywords-matrix.rb` (CRuby's output on, off, `-X:NoJIT -X:NoOSR`); kw-prologue,
-    keyword-light, keyword-rest-light, kwrest-call, kwsplat-forward, dmeth and block-given matrices CRuby's; new test
-    Block_KeywordDispatcher1, 251 related IronRuby.Tests pass.
 
 - **perf/nbody round 17, fourth (2026-12-06) - a conditional whose value nothing reads makes no box** (gap 2). The
   bisection of the third entry: `s += 0.5 if c` in a typed body made a Float box on every pass - the `if` merges its
@@ -11474,6 +11594,12 @@ after master (#228 to #233) had been merged into both trees.
     exception marking is a method group dispatcher of its own, for well under 1%. `super` has no precompiled
     dispatcher (17 rules, 6.5 ms in `gem list`), conversion actions none either (34 rules, 8 ms): each is a binder
     kind's worth of new dispatching for 1-1.5%.
+- **perf/jitrescuemod (2026-12-06) - `x rescue y` in typed bodies: looked at, not built.** RescueExpression is the next
+  small refusal (25 methods, 4 alone). EmitExceptionBody takes a begin only when its protected part cannot raise (no call,
+  no dynamic site), and every one of the 25 protects a call (`__ir_half_close_read rescue nil`, `import_run element
+  rescue nil`, `find ... rescue nil`): taken the same way, the screen would pass them and the compiler bail on each.
+  Taking them for real needs a try in the typed body that catches what the call raises but not a deopt, and sets and
+  restores $!, for 25 methods most of which stop at another call. Not worth it before PR 316's calls land.
 
 - **Round 17 of /perf-core (2026-12-05, on 98266398) - tried and not kept:**
   - **Array#dig** (still 5.7-10x CRuby in the survey): `[[1, 2]].dig(0, 1)` 222 ns, its floor `@n[0][1]` 49. Without the
