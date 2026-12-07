@@ -2418,6 +2418,35 @@ JSON::Ext::Parser
         }
 
         /// <summary>
+        /// JSON::VERSION is 2.18.3, the json gem CRuby 4.0 ships and the one the C# parser reproduces, with
+        /// 2.18.2's and 2.18.3's fixes; like that gem's, JSON has no VERSION_ARRAY, VERSION_MAJOR,
+        /// VERSION_MINOR or VERSION_BUILD. It said 2.18.0 and had all four.
+        /// </summary>
+        public void Json_Version1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# json 2.18.3's version: VERSION alone
+p JSON::VERSION
+p defined?(JSON::VERSION_MAJOR), defined?(JSON::VERSION_MINOR), defined?(JSON::VERSION_BUILD), defined?(JSON::VERSION_ARRAY)
+# 2.18.2: a duplicate key is not a format
+p((JSON.parse('{""%s%s"":1,""%s%s"":2}', allow_duplicate_key: false) rescue $!.message))
+# 2.18.3: a backslash before a raw control character
+p((JSON.parse('[""a\\' + 9.chr + 'b""]', allow_control_characters: true) rescue $!.message))
+p((JSON.parse('[""a\\' + 10.chr + '""]') rescue $!.message))
+", @"
+""2.18.3""
+nil
+nil
+nil
+nil
+""duplicate key \""%s%s\"" at line 1 column 1""
+""invalid escape character in string: '\\' at line 1 column 4""
+""Invalid unescaped newline character (\\n) in string: '\\' at line 1 column 4""
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

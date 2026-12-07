@@ -3,13 +3,10 @@
 load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
 
 module JSON
-  # IronRuby implements the JSON 2.x API in C#; this is the version of that
-  # API, not of upstream's C extension.
-  VERSION = "2.18.0"
-  VERSION_ARRAY = VERSION.split(".").map {|x| x.to_i } # :nodoc:
-  VERSION_MAJOR = VERSION_ARRAY[0] # :nodoc:
-  VERSION_MINOR = VERSION_ARRAY[1] # :nodoc:
-  VERSION_BUILD = VERSION_ARRAY[2] # :nodoc:
+  # The json gem whose behaviour the C# library reproduces: 2.18.3, the one CRuby 4.0 ships. Like
+  # json/version.rb it defines VERSION alone; VERSION_ARRAY, VERSION_MAJOR, VERSION_MINOR and
+  # VERSION_BUILD were older gems' and CRuby 4.0's json has none of them.
+  VERSION = "2.18.3"
 
   # json/common.rb's deprecation_warning, which the parser calls for an object that names a key twice
   # when allow_duplicate_key is not given: a warning in the deprecated category. Upstream starts
