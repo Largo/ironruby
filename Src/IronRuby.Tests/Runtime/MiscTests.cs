@@ -2649,6 +2649,94 @@ nesting load: JSON::NestingError: nesting of 2 is too deep
         }
 
         /// <summary>
+        /// on_load and freeze as the json gem's parser has them: on_load is called with every value as it is
+        /// completed (a key before its value, a container after its contents, made of what on_load answered),
+        /// and freeze freezes each String, Array and object as it is made, before on_load sees it. on_load was
+        /// ignored, and freeze was a pass over the result.
+        /// </summary>
+        public void Json_OnLoad1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+$log = []
+def rec = ->(v) { $log << ""#{v.inspect}:#{v.class}#{v.frozen? ? ':F' : ''}""; v }
+def run(label)
+  $log = []
+  r = begin; yield.inspect; rescue => e; ""#{e.class}: #{e.message}""; end
+  puts ""#{label}: #{$log.join(' | ')}"", ""  => #{r}""
+end
+
+# on_load sees every value as it is completed, bottom up: a key before its value, a container after
+# its contents, which are what on_load answered for them
+doc = '{""a"":[1,{""b"":2.5}],""c"":""s"",""d"":null,""e"":true}'
+run('plain') { JSON.parse(doc, on_load: rec) }
+run('scalars') { [JSON.parse('1', on_load: rec), JSON.parse('""s""', on_load: rec), JSON.parse('[]', on_load: rec), JSON.parse('{}', on_load: rec)] }
+run('transform') { JSON.parse(doc, on_load: ->(v) { $log << v.inspect; v.is_a?(Integer) ? v + 1 : v.is_a?(Array) ? v.reverse : v }) }
+run('keys') { JSON.parse('{""a"":{""b"":1}}', on_load: ->(v) { $log << v.inspect; v.is_a?(String) ? v.upcase : v }) }
+run('symbolize') { JSON.parse('{""a"":[1]}', on_load: rec, symbolize_names: true) }
+run('decimal') { JSON.parse('[1.5, 2]', on_load: rec, decimal_class: Rational) }
+run('dup keys') { JSON.parse('{""a"":1,""a"":2}', on_load: rec, allow_duplicate_key: true) }
+run('nan') { JSON.parse('[NaN, 12345678901234567890]', on_load: rec, allow_nan: true) }
+run('nil, false') { [JSON.parse('[1]', on_load: nil), JSON.parse('[1]', on_load: false)] }
+run('raises') { JSON.parse('[1,2]', on_load: ->(v) { $log << v.inspect; raise 'x' if v == 2; v }) }
+run('parse error') { JSON.parse('[1,2,', on_load: rec) }
+run('Parser') { JSON::Parser.new('[1,{""a"":2}]', on_load: rec).parse }
+run('Parser.parse') { JSON::Parser.parse('[1]', on_load: rec) }
+run('ParserConfig') { JSON::Ext::ParserConfig.new(on_load: rec).parse('{""a"":[]}') }
+run('Coder') { JSON::Coder.new(on_load: rec).load('[1]') }
+
+# freeze: Strings, Arrays and objects are frozen as they are made, before on_load sees them;
+# what on_load answers is not frozen, and equal Strings are one String
+run('freeze') { JSON.parse(doc, on_load: rec, freeze: true) }
+run('freeze answer') { r = JSON.parse('{""a"":[1]}', on_load: ->(v) { $log << ""#{v.inspect}#{v.frozen?}""; v.is_a?(Array) ? v + [2] : v }, freeze: true); [r, r.frozen?, r['a'].frozen?] }
+run('freeze shared') { h = JSON.parse('{""a"":""a"",""b"":[""a"",""b""]}', freeze: true); [h.keys[0].equal?(h['a']), h['a'].equal?(h['b'][0]), h.frozen?, h['b'].frozen?] }
+run('no freeze') { a = JSON.parse('[""a"",""a"",[]]'); [a[0].equal?(a[1]), a[0].frozen?, a[2].frozen?, a.frozen?] }
+run('Parser freeze') { r = JSON::Parser.new('{""a"":[""s""]}', freeze: true).parse; [r.frozen?, r['a'].frozen?, r['a'][0].frozen?] }
+", @"
+plain: ""a"":String:F | 1:Integer:F | ""b"":String:F | 2.5:Float:F | {""b"" => 2.5}:Hash | [1, {""b"" => 2.5}]:Array | ""c"":String:F | ""s"":String | ""d"":String:F | nil:NilClass:F | ""e"":String:F | true:TrueClass:F | {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s"", ""d"" => nil, ""e"" => true}:Hash
+  => {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s"", ""d"" => nil, ""e"" => true}
+scalars: 1:Integer:F | ""s"":String | []:Array | {}:Hash
+  => [1, ""s"", [], {}]
+transform: ""a"" | 1 | ""b"" | 2.5 | {""b"" => 2.5} | [2, {""b"" => 2.5}] | ""c"" | ""s"" | ""d"" | nil | ""e"" | true | {""a"" => [{""b"" => 2.5}, 2], ""c"" => ""s"", ""d"" => nil, ""e"" => true}
+  => {""a"" => [{""b"" => 2.5}, 2], ""c"" => ""s"", ""d"" => nil, ""e"" => true}
+keys: ""a"" | ""b"" | 1 | {""B"" => 1} | {""A"" => {""B"" => 1}}
+  => {""A"" => {""B"" => 1}}
+symbolize: :a:Symbol:F | 1:Integer:F | [1]:Array | {a: [1]}:Hash
+  => {a: [1]}
+decimal: (3/2):Rational:F | 2:Integer:F | [(3/2), 2]:Array
+  => [(3/2), 2]
+dup keys: ""a"":String:F | 1:Integer:F | ""a"":String:F | 2:Integer:F | {""a"" => 2}:Hash
+  => {""a"" => 2}
+nan: NaN:Float:F | 12345678901234567890:Integer:F | [NaN, 12345678901234567890]:Array
+  => [NaN, 12345678901234567890]
+nil, false: 
+  => [[1], [1]]
+raises: 1 | 2
+  => RuntimeError: x
+parse error: 1:Integer:F | 2:Integer:F
+  => JSON::ParserError: unexpected end of input at line 1 column 6
+Parser: 1:Integer:F | ""a"":String:F | 2:Integer:F | {""a"" => 2}:Hash | [1, {""a"" => 2}]:Array
+  => [1, {""a"" => 2}]
+Parser.parse: 1:Integer:F | [1]:Array
+  => [1]
+ParserConfig: ""a"":String:F | []:Array | {""a"" => []}:Hash
+  => {""a"" => []}
+Coder: 1:Integer:F | [1]:Array
+  => [1]
+freeze: ""a"":String:F | 1:Integer:F | ""b"":String:F | 2.5:Float:F | {""b"" => 2.5}:Hash:F | [1, {""b"" => 2.5}]:Array:F | ""c"":String:F | ""s"":String:F | ""d"":String:F | nil:NilClass:F | ""e"":String:F | true:TrueClass:F | {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s"", ""d"" => nil, ""e"" => true}:Hash:F
+  => {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s"", ""d"" => nil, ""e"" => true}
+freeze answer: ""a""true | 1true | [1]true | {""a"" => [1, 2]}true
+  => [{""a"" => [1, 2]}, true, false]
+freeze shared: 
+  => [true, true, true, true]
+no freeze: 
+  => [false, false, false, false]
+Parser freeze: 
+  => [true, true, true]
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

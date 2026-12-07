@@ -270,9 +270,8 @@ module JSON
 
   # json/common.rb's parsing API on top of the C# parser. The parser reads the grammar's options
   # itself (symbolize_names, allow_control_characters, allow_nan, allow_trailing_comma,
-  # max_nesting, decimal_class); what upstream does with the values as each Array or object is
-  # closed - object_class, array_class, create_additions - and freeze are done here, bottom up as
-  # upstream does them. None of these, nor JSON.load's IO and blank handling, load_file, parse!,
+  # max_nesting, decimal_class, freeze, on_load); object_class, array_class and create_additions
+  # are done here, bottom up as upstream does them. None of these, nor JSON.load's IO and blank handling, load_file, parse!,
   # unsafe_load or Kernel#JSON, existed before.
   class << self
     alias_method :__ir_parse__, :parse
@@ -362,7 +361,6 @@ module JSON
         create_id = opts[:create_id] || JSON.create_id
         result = __ir_rebuild__(result, object_class, array_class, additions, create_id)
       end
-      __ir_deep_freeze__(result) if opts[:freeze]
       result
     end
 
@@ -388,14 +386,6 @@ module JSON
       else
         value
       end
-    end
-
-    def __ir_deep_freeze__(value)
-      case value
-      when ::Array then value.each { |x| __ir_deep_freeze__(x) }
-      when ::Hash then value.each { |k, v| __ir_deep_freeze__(k); __ir_deep_freeze__(v) }
-      end
-      value.freeze
     end
   end
 

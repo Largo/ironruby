@@ -742,7 +742,6 @@ namespace IronRuby.StandardLibrary.Json {
                     return Parse(decimalHook, deprecationWarning, encodeStorage, toStr, integerCast, source, self._options, 1);
                 }
 
-                // The parse, then freeze: every value frozen, as the gem's parser freezes each one it makes.
                 internal static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
                     BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<IntegerValue>/*!*/ integerCast,
                     MutableString/*!*/ source, Hash options, int conversions) {
@@ -750,30 +749,7 @@ namespace IronRuby.StandardLibrary.Json {
                     var context = decimalHook.Context;
                     object json;
                     context.ObjectClass.TryGetConstant(null, "JSON", out json);
-                    var result = JsonModule.Parse(decimalHook, deprecationWarning, encodeStorage, toStr, integerCast, json, source, options, conversions);
-                    if (TruthyOption(context, options, "freeze")) {
-                        DeepFreeze(context, result);
-                    }
-                    return result;
-                }
-
-                private static void DeepFreeze(RubyContext/*!*/ context, object value) {
-                    var array = value as RubyArray;
-                    if (array != null) {
-                        foreach (var item in array) {
-                            DeepFreeze(context, item);
-                        }
-                    }
-                    var hash = value as Hash;
-                    if (hash != null) {
-                        foreach (var entry in hash) {
-                            DeepFreeze(context, entry.Key);
-                            DeepFreeze(context, entry.Value);
-                        }
-                    }
-                    if (RubyUtils.HasObjectState(value)) {
-                        context.FreezeObject(value);
-                    }
+                    return JsonModule.Parse(decimalHook, deprecationWarning, encodeStorage, toStr, integerCast, json, source, options, conversions);
                 }
             }
         }
@@ -807,6 +783,16 @@ namespace IronRuby.StandardLibrary.Json {
             parser.AllowControlCharacters = TruthyOption(context, options, "allow_control_characters");
             parser.AllowNan = TruthyOption(context, options, "allow_nan");
             parser.AllowTrailingComma = TruthyOption(context, options, "allow_trailing_comma");
+            parser.Freeze = TruthyOption(context, options, "freeze");
+
+            // on_load: a Proc, called with each value as it is completed (anything else crashes the gem's parser)
+            object onLoad;
+            if (options != null && options.TryGetValue(context.CreateAsciiSymbol("on_load"), out onLoad) && RubyOps.IsTrue(onLoad)) {
+                parser.OnLoad = onLoad as Proc;
+                if (parser.OnLoad == null) {
+                    throw RubyExceptions.CreateUnexpectedTypeError(context, onLoad, "Proc");
+                }
+            }
 
             // allow_duplicate_key: false raises for an object that names a key twice, true keeps the last value,
             // and without the option the last value is kept with a warning, JSON.deprecation_warning's
@@ -1008,10 +994,38 @@ namespace IronRuby.StandardLibrary.Json {
         /// <summary>decimal_class: what a Float literal's text is made into, instead of a Float.</summary>
         internal Func<string, object> DecimalClass { get; set; }
 
+        /// <summary>
+        /// on_load: json_push_value's proc, called with every value as it is completed - a key before its
+        /// value, an Array or object after what is in it, which is made of what the proc answered - and
+        /// what it answers is the value. It was ignored.
+        /// </summary>
+        internal Proc OnLoad { get; set; }
+
+        /// <summary>
+        /// freeze: each String value, Array and object is frozen as it is made, before on_load sees it; equal
+        /// String values are one String, as keys are. It was a pass over the result after the parse, so on_load
+        /// saw nothing frozen and what it answered was frozen too.
+        /// </summary>
+        internal bool Freeze { get; set; }
+
         // Keys are frozen, as Hash#[]= makes a String key, and one String per distinct key is shared by
         // every object of the document, as the json gem does. They were mutable: changing one in
         // place left its Hash unable to find it.
         private Dictionary<string, MutableString> _keys;
+
+        // json_push_value
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private object Push(object value) {
+            return OnLoad != null ? OnLoad.Call(null, value) : value;
+        }
+
+        // json_decode_array and json_decode_object under freeze
+        private object FreezeContainer(object container) {
+            if (Freeze) {
+                _context.FreezeObject(container);
+            }
+            return container;
+        }
 
         private MutableString/*!*/ KeyString(string/*!*/ name) {
             if (_keys == null) {
@@ -1458,6 +1472,17 @@ namespace IronRuby.StandardLibrary.Json {
             return MutableString.CreateBinary(length, RubyEncoding.UTF8).Append(bytes, start, length);
         }
 
+        // a String value under freeze: frozen, and one String for equal ones, as a key is
+        private MutableString/*!*/ FrozenString(byte[]/*!*/ bytes, int start, int length) {
+            var span = new ReadOnlySpan<byte>(bytes, start, length);
+            if (Utf8.IsValid(span)) {
+                return KeyString(Encoding.UTF8.GetString(span));
+            }
+            MutableString value = MutableString.CreateBinary(length, RubyEncoding.UTF8).Append(bytes, start, length);
+            value.Freeze();
+            return value;
+        }
+
         private object/*!*/ ParseName() {
             byte[] bytes;
             int start, length;
@@ -1571,8 +1596,14 @@ namespace IronRuby.StandardLibrary.Json {
             }
         }
 
-        // json_parse_any
+        // json_parse_any: a value, and what on_load makes of it
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal object ParseAny() {
+            object value = ParseValue();
+            return OnLoad != null ? OnLoad.Call(null, value) : value;
+        }
+
+        private object ParseValue() {
             EatWhitespace();
 
             switch (Peek()) {
@@ -1632,7 +1663,7 @@ namespace IronRuby.StandardLibrary.Json {
                         byte[] bytes;
                         int start, length;
                         ParseString(out bytes, out start, out length);
-                        return MakeString(bytes, start, length);
+                        return Freeze ? FrozenString(bytes, start, length) : MakeString(bytes, start, length);
                     }
 
                 case (byte)'[': {
@@ -1642,7 +1673,7 @@ namespace IronRuby.StandardLibrary.Json {
 
                         if (Peek() == ']') {
                             _cursor++;
-                            return array;
+                            return FreezeContainer(array);
                         }
                         EnterLevel();
                         array.Add(ParseAny());
@@ -1666,7 +1697,7 @@ namespace IronRuby.StandardLibrary.Json {
                             if (next == ']') {
                                 _cursor++;
                                 _currentNesting--;
-                                return array;
+                                return FreezeContainer(array);
                             }
 
                             throw Error("expected ',' or ']' after array value");
@@ -1682,14 +1713,14 @@ namespace IronRuby.StandardLibrary.Json {
 
                         if (Peek() == '}') {
                             _cursor++;
-                            return hash;
+                            return FreezeContainer(hash);
                         }
                         EnterLevel();
 
                         if (Peek() != '"') {
                             throw Error("expected object key, got %s");
                         }
-                        object key = ParseName();
+                        object key = Push(ParseName());
 
                         EatWhitespace();
                         if (Peek() != ':') {
@@ -1713,7 +1744,7 @@ namespace IronRuby.StandardLibrary.Json {
                                         DuplicateKeyWarning(duplicate, objectStart);
                                     }
                                 }
-                                return hash;
+                                return FreezeContainer(hash);
                             }
 
                             if (next == ',') {
@@ -1727,7 +1758,7 @@ namespace IronRuby.StandardLibrary.Json {
                                 if (Peek() != '"') {
                                     throw Error("expected object key, got: %s");
                                 }
-                                key = ParseName();
+                                key = Push(ParseName());
 
                                 EatWhitespace();
                                 if (Peek() != ':') {
