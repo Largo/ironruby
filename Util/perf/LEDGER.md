@@ -2851,6 +2851,42 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     whose `new` passes a block (OptionParser::Switch, `(S,0&)`), more than five arguments (`(S,8)`) or a splat, and an
     exception subclass with a library initialize. `String.new` and `Hash.new` are the prelude's.
 
+- **Round twenty-four: define_method and the Proc's flags (2026-12-07, on claude/perf-singleton f988f0e4)** - not gated.
+  Measured first (callgrind, main thread, 3,000 after 3,000 warm-up, gen0 large enough that no collection falls in the
+  window): `Object.new` 4,640 instructions, with `define_singleton_method(:x, &pr)` 17,444; `C.define_method` of a new
+  name each time 18,637, of the same name 8,939. Of a define_singleton_method on a new object: the singleton class
+  ~3,900, ModuleOps.DefineMethod 7,700 - RubyModule.AddMethod 6,200 (SetMethodNoEvent 3,400, of it
+  InitializeMethodsNoLock 1,500 with GetUninitializedAncestors' list 1,100; MethodAdded 2,400, the hook resolved through
+  the new singleton class's lookup 2,100), Proc.ToLambdaMethodInfo 900. A new name on a class pays InternHookName
+  (~3,900: a MutableString and a symbol lookup for a name that came in as a Symbol).
+  - Rejected: **the singleton class of an object answers a hook from its superclass** (`IR_HOOK_FROM_SUPERCLASS`):
+    with no entry of the hook's name and no modules of its own, RubyClass.ResolveHook took the superclass's answer
+    instead of filling its own lookup. define_singleton_method 17,434 -> 16,281 instructions and 606 -> 533 ns, but
+    OpenStruct.new 148,914 -> 149,583 and 8,712 -> 8,871 ns: OpenStruct's other lookups fill the same singleton class's
+    cache anyway, and the shortcut only adds a lock there. OpenStruct.new is the target; not taken.
+  - **perf/initmethods (ff9044c3) - a module whose ancestors' tables are made makes its own without a list.**
+    InitializeMethodsNoLock collected the ancestors whose method tables were still to be made into a new list, most often
+    the module alone. define_singleton_method 17,434 -> 16,338, OpenStruct.new 148,914 -> 147,069. No switch (it does what
+    the list did).
+  - **perf/procstate - a Proc keeps its frozen and shareable flags.** A Proc is not an IRubyObject: Kernel#freeze put its
+    flag in RubyContext's instance data table and Ractor.make_shareable/shareable_proc its mark in Shareability's, both
+    weak tables keyed by the object, a dependent GC handle each - twelve for an OpenStruct of three members, whose
+    readers and writers are shareable procs. Proc now implements IRubyObjectState as String and Array do (a flags field),
+    and Shareability asks a Proc for its mark; a Ruby subclass's instances keep their frozen flag in their own instance
+    data as before (the Subclasses template's `new` for Proc, the generator run). OpenStruct.new 147,069 -> 133,891
+    instructions (-9.0%), os_app 263,201 -> 244,979 (with perf/initmethods); time, ostr36-shapes N=3000, median of 6
+    alternating processes: os_new 8,755 -> 6,061 ns (CRuby 8,135), os_app 25,328 -> 14,222, os_read3 10,198 -> 9,697 -
+    the time falls more than the instructions: the handles cost at every collection. Test `Proc_StateFlags1`, new
+    Util/proc-state-matrix.rb (17 rows). Checks: gate-matrices on proc-state, method-proc, nested-proc, symbol-proc,
+    light-lambda, sdef, extend, prepend, dmeth, iter-singleton, respond-to, clr-class, refinement, hot-shapes and
+    value-object in the six modes: 89 same, 1 flaky (below); IronRuby.Tests' Ractor, Frozen, Proc, Lambda, Singleton and
+    Dispatch tests (64); ruby/spec core/proc, Kernel#freeze, #frozen?, #clone, #dup: as master (314 examples).
+  - **Queue#pop on the main thread lost a wakeup (3a0e0d1a).** The flaky row was respond-to-matrix's threads section under
+    -X:NoJITCalls, hung and killed out of memory: the main thread waits in Queue#pop in 50 ms slices (for trap handlers),
+    a slice that timed out had to take the lock back, a push that took it first pulsed no one, and the next slice began
+    without looking at the queue. A watchdog run caught it: queriers asleep, one ack in the queue, the main thread in
+    ack.pop. Fixed (WaitOnQueue returns after each slice); 48 runs, eight at a time: no hang (before: 3 in 90).
+
 - **Round twenty-three: gaps 19 and 32 again (2026-12-06, on claude/perf-singleton 5f1671fe, round 18's gate merged)** -
   not gated. Measured first, 50,000 in a loop (CRuby in brackets): `Class.new { def x = 1 }` 2.99 us (1.10), with
   `.new.x` 12.20 (1.66); `o = Object.new; def o.x = 1` 1.59 (0.88), with `o.x` 8.97 (0.88); -X:NoJIT the first call

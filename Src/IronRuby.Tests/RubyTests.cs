@@ -984,6 +984,7 @@ namespace IronRuby.Tests {
                 Eval_DefaultLocation1,
                 Eval_EscapedNames1,
                 Dispatch_SharedMembers1,
+                Proc_StateFlags1,
                 RuntimeClasses_LightSiteNew1,
 
                 Refinements1,

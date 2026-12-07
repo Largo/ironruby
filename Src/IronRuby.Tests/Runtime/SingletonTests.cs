@@ -901,6 +901,46 @@ false
         }
 
         /// <summary>
+        /// A Proc keeps its frozen and shareable flags itself (Proc._stateFlags), not in weak tables: freeze, dup and clone,
+        /// instance variables of a frozen proc, lambdas, Ractor.shareable_proc and make_shareable with outer variables that are
+        /// shareable or not, a subclass of Proc (whose instances keep the frozen flag in their instance data), and threads.
+        /// </summary>
+        public void Proc_StateFlags1() {
+            TestOutput(@"
+require 'ruby4'
+pr = proc { 1 }
+r = [pr.frozen?]
+pr.instance_variable_set(:@a, 1)
+pr.freeze
+r << pr.frozen? << pr.dup.frozen? << pr.clone.frozen? << pr.instance_variable_get(:@a)
+r << (begin; pr.instance_variable_set(:@b, 2); rescue => e; e.class; end)
+r << pr.clone.instance_variable_get(:@a)
+lm = lambda { 2 }.freeze
+r << lm.frozen? << lm.lambda? << lm.call
+sp = Ractor.shareable_proc { 3 }
+r << sp.frozen? << Ractor.shareable?(sp) << sp.call << Ractor.shareable?(proc { 4 })
+name = :x
+sp2 = Ractor.shareable_proc { name }
+r << Ractor.shareable?(sp2) << sp2.call
+x = ""str""
+r << (begin; Ractor.shareable_proc { x }; rescue => e; e.class; end)
+pp2 = nil.instance_eval { proc { 5 } }
+Ractor.make_shareable(pp2)
+r << Ractor.shareable?(pp2) << pp2.frozen?
+class MyProc < Proc; end
+mp = MyProc.new { 6 }
+r << mp.frozen? << mp.freeze.frozen? << mp.class << mp.dup.frozen? << mp.clone.frozen?
+r << (begin; Ractor.make_shareable(proc { x }); rescue => e; e.class; end)
+r << proc { 7 }.frozen? << method(:p).to_proc.frozen?
+p r
+p (1..4).map { Thread.new { 300.times.count { q = proc { 1 }; q.freeze; q.frozen? && Ractor.shareable?(Ractor.shareable_proc { 2 }) } } }.map(&:value)
+", @"
+[false, true, false, true, 1, FrozenError, 1, true, true, 2, true, true, 3, false, true, :x, Ractor::IsolationError, true, true, false, true, MyProc, false, true, Ractor::IsolationError, false, false]
+[300, 300, 300, 300]
+");
+        }
+
+        /// <summary>
         /// One site over many objects whose methods define_singleton_method made of blocks: their dispatchers (LibraryDispatcher)
         /// go into the site's megamorphic table (LibraryDispatcher.IsKeyedByReceiverVersion); the objects called again, some of
         /// the methods redefined, and one with an optional parameter.
