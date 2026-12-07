@@ -610,6 +610,27 @@ end
         }
 
         /// <summary>
+        /// -W:name for a category Ruby does not have warns, under the $VERBOSE of the switches before it, as MRI's rb_warn in
+        /// ruby.c does (CRuby's TestRubyOptions#test_warning and #test_rubyopt); -W:no-name names the category without "no-".
+        /// </summary>
+        public void HostingUnknownWarningCategory1() {
+            var saved = Console.Error;
+            foreach (var args in new[] { new[] { "-W:qux", "-e", "1" }, new[] { "-W:no-qux", "-e", "1" }, new[] { "-W0", "-W:qux", "-e", "1" },
+                new[] { "-W:qux", "-W0", "-e", "1" }, new[] { "-W:qux,deprecated", "-e", "1" }, new[] { "-W:deprecated", "-e", "1" } }) {
+                var error = new System.IO.StringWriter();
+                Console.SetError(error);
+                try {
+                    ParseRubyOptions(args);
+                } finally {
+                    Console.SetError(saved);
+                }
+                string expected = (args[0] == "-W0" || args[0] == "-W:deprecated") ? "" :
+                    "ruby: warning: unknown warning category: '" + (args[0] == "-W:qux,deprecated" ? "qux,deprecated" : "qux") + "'\n";
+                Assert(error.ToString() == expected, String.Join(" ", args) + ": " + error.ToString());
+            }
+        }
+
+        /// <summary>
         /// A switch that needs an argument and ends the command line is reported in MRI's words ("ruby: missing argument
         /// for --enable (RuntimeError)", "no code specified for -e", "Can't chdir"), and -I, -r and -S with nothing after
         /// them are ignored, as MRI ignores them (CRuby's TestRubyOptions#test_option_missing_argument, #test_enable,

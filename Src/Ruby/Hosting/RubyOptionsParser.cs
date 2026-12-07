@@ -830,6 +830,15 @@ namespace IronRuby.Hosting {
                     if (optionValue == null) {
                         goto case "-W2";
                     }
+                    string category = optionValue.StartsWith("no-", StringComparison.Ordinal) ? optionValue.Substring(3) : optionValue;
+                    if (Array.IndexOf(RubyContext.WarningCategories, category) < 0) {
+                        // MRI's rb_warn, under the $VERBOSE the switches before it set (-W0 -W:qux says nothing)
+                        object verbosity;
+                        if (!LanguageSetup.Options.TryGetValue("Verbosity", out verbosity) || !(verbosity is int) || (int)verbosity != 0) {
+                            Console.Error.Write("ruby: warning: unknown warning category: '{0}'\n", category);
+                        }
+                        break;
+                    }
                     _warningCategoryFlags.Add(optionValue);
                     break;
 
