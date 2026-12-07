@@ -12846,5 +12846,41 @@ end
 [""####"", ""###""]
 ");
         }
+
+        /// <summary>
+        /// Warning[:performance]: MRI warns when one of the core methods its instructions inline loses its original entry - by
+        /// undef, remove_method, define_method, def or a new visibility - once, before 'method redefined' (rb_vm_check_redefinition_opt_method):
+        /// the definition after an undef replaces nothing original and says nothing. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Kernel_OptimizedMethodRedefinition1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(""#{category}: #{message.sub(/\A.*?warning: /, """")}"")
+Warning[:performance] = true
+class Integer
+  undef +
+  def +(x) = 1
+end
+class Float
+  remove_method :-
+end
+class String
+  define_method(:size) { 1 }
+end
+class NilClass
+  private :nil?
+end
+class Array
+  def max = 1
+end
+", @"
+performance: Redefining 'Integer#+' disables interpreter and JIT optimizations
+performance: Redefining 'Float#-' disables interpreter and JIT optimizations
+performance: Redefining 'String#size' disables interpreter and JIT optimizations
+: method redefined; discarding old size
+performance: Redefining 'NilClass#nil?' disables interpreter and JIT optimizations
+performance: Redefining 'Array#max' disables interpreter and JIT optimizations
+: method redefined; discarding old max
+", 0, 1);
+        }
     }
 }

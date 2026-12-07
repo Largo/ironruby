@@ -4283,6 +4283,16 @@ namespace IronRuby.Runtime {
         /// </summary>
         private readonly Dictionary<string, bool>/*!*/ _warningCategories = new Dictionary<string, bool>();
 
+        // The core methods whose original definition has been replaced ("Integer#+"): MRI's ruby_vm_redefined_flag, for the
+        // performance warning that replacing one gives once (RubyModule.WarnIfDisplacingOptimizedMethod).
+        private readonly HashSet<string>/*!*/ _redefinedOptimizedMethods = new HashSet<string>();
+
+        internal bool MarkOptimizedMethodRedefined(string/*!*/ qualifiedName) {
+            lock (_redefinedOptimizedMethods) {
+                return _redefinedOptimizedMethods.Add(qualifiedName);
+            }
+        }
+
         public bool IsWarningEnabled(string/*!*/ category) {
             bool enabled;
             lock (_warningCategories) {

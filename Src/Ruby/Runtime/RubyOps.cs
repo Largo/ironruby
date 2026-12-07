@@ -1773,10 +1773,6 @@ namespace IronRuby.Runtime {
                 );
             }
 
-            if (instanceOwner != null && scope.RubyContext.IsWarningEnabled("performance")) {
-                WarnOptimizedMethodRedefinition(scope.RubyContext, instanceOwner, body.Name);
-            }
-
             // the method's scope saves the result => singleton module-function uses instance-method
             var method = instanceMethod ?? singletonMethod;
 
@@ -1805,34 +1801,6 @@ namespace IronRuby.Runtime {
             return result;
         }
 
-        // MRI's vm_init_redefined_flag: the core methods its instructions inline, by class.
-        private static readonly Dictionary<string, string[]>/*!*/ _optimizedMethods = new Dictionary<string, string[]> {
-            { "Integer", new[] { "+", "-", "*", "/", "%", "==", "===", "<", "<=", ">", ">=", "[]", "succ", "&", "|" } },
-            { "Float", new[] { "+", "-", "*", "/", "%", "==", "===", "<", "<=", ">", ">=" } },
-            { "String", new[] { "+", "==", "===", "<<", "length", "size", "empty?", "succ", "=~", "freeze", "-@" } },
-            { "Array", new[] { "+", "<<", "[]", "[]=", "length", "size", "empty?", "max", "min", "hash", "pack", "include?" } },
-            { "Hash", new[] { "[]", "[]=", "length", "size", "empty?" } },
-            { "Symbol", new[] { "==", "===" } },
-            { "NilClass", new[] { "===", "nil?" } },
-            { "TrueClass", new[] { "===" } },
-            { "FalseClass", new[] { "===" } },
-            { "Regexp", new[] { "=~" } },
-            { "Proc", new[] { "call" } },
-            { "BasicObject", new[] { "!", "!=" } },
-        };
-
-        /// <summary>
-        /// Warning[:performance]: redefining a core method MRI's interpreter optimises is reported.
-        /// </summary>
-        private static void WarnOptimizedMethodRedefinition(RubyContext/*!*/ context, RubyModule/*!*/ owner, string/*!*/ name) {
-            string[] names;
-            if (owner.IsClass && owner.Name != null && _optimizedMethods.TryGetValue(owner.Name, out names)
-                && Array.IndexOf(names, name) >= 0) {
-                context.ReportCategoryWarning("performance",
-                    String.Format("Redefining '{0}#{1}' disables interpreter and JIT optimizations", owner.Name, name));
-            }
-        }
-
         /// <summary>
         /// The scope a method body is compiled against. Normally the one the `def' was written
         /// in; for a method of a refinement, one that also has the refinement's holder in use, so
@@ -1855,6 +1823,9 @@ namespace IronRuby.Runtime {
 
             // Do not trigger the add-method event just yet, we need to assign the result into closure before executing any user code.
             // If the method being defined is "method_added" itself, we would call that method before the info gets assigned to the closure.
+            // MRI warns about replacing a method its instructions inline before it says the method is redefined (which
+            // WarnMethodRedefinition does too, but not when warnRedefinition is false)
+            owner.WarnIfDisplacingOptimizedMethod(method.DefinitionName, method);
             if (warnRedefinition) {
                 owner.WarnMethodRedefinition(method.DefinitionName, method.Document.FileName, method.SourceSpan.Start.Line);
             }
