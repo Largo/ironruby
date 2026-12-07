@@ -14461,7 +14461,7 @@ class Enumerator
     # included (rb_proc_call_kw), and what it answers is the answer - without a block given to
     # #each too, when it is only the yielder that cannot be yielded to.
     ruby2_keywords def each(*args, &block)
-      block ||= ::Kernel.proc { |*| ::Kernel.raise(::LocalJumpError, "no block given") }
+      block ||= ::Kernel.proc { |*| ::Kernel.raise(::LocalJumpError.__no_block__) }
       @__block__.call(::Enumerator::Yielder.new(&block), *args)
     end
   end unless const_defined?(:Generator, false)
