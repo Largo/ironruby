@@ -259,29 +259,10 @@ namespace IronRuby.Compiler.Ast {
         }
 
         public MSA.Expression/*!*/ MakeLocalsStorage() {
-            return MakeLocalsStorage(null);
-        }
-
-        // The tuple of a parked scope the call took (RubyOps.TakeParkedLocals of <paramref name="parked"/>), if it is one of
-        // this body's type, every slot nil; a new one otherwise. A flat tuple only: a nested one is made anew.
-        private MSA.Expression/*!*/ ReusedOrNewTuple(MSA.Expression parked) {
-            if (parked == null || !RubyOps.ParkedTupleEnabled || Array.Exists(_localsTuple.Type.GetGenericArguments(), t => t != typeof(object))) {
-                return NewTuple(_localsTuple.Type);
-            }
-            return Ast.Coalesce(Ast.Call(_TakeParkedLocals.MakeGenericMethod(_localsTuple.Type), parked), NewTuple(_localsTuple.Type));
-        }
-
-        private static readonly MethodInfo/*!*/ _TakeParkedLocals = typeof(RubyOps).GetMethod("TakeParkedLocals");
-
-        /// <summary>
-        /// The locals storage of a call: a new tuple with the parameters in it - or, given the ParkedProcs the call took
-        /// (<paramref name="parked"/>, not null there), the tuple that came with the parked scope (IR_PARKED_TUPLE).
-        /// </summary>
-        public MSA.Expression/*!*/ MakeLocalsStorage(MSA.Expression parked) {
             // TODO: use a factory instead of Ast.New to improve interpreter perf:
             MSA.Expression result = Ast.Assign(
                 _localsTuple, 
-                LiftedVisibleVariableCount == 0 ? (MSA.Expression)Ast.Constant(null, _localsTuple.Type) : ReusedOrNewTuple(parked)
+                LiftedVisibleVariableCount == 0 ? (MSA.Expression)Ast.Constant(null, _localsTuple.Type) : NewTuple(_localsTuple.Type)
             );
             
             if (_parameters != null) {
@@ -453,15 +434,9 @@ namespace IronRuby.Compiler.Ast {
         /// The locals tuple of a body that uses register locals, made from the variables the first time it is asked for.
         /// </summary>
         internal MSA.Expression/*!*/ MaterializeLocals() {
-            return MaterializeLocals(null);
-        }
-
-        // MaterializeLocals for the scope a light frame makes from the parked scope it took (<paramref name="parked"/>): the
-        // tuple that came with it, filled from the registers - every slot, so it holds what a new one would.
-        internal MSA.Expression/*!*/ MaterializeLocals(MSA.Expression parked) {
             Debug.Assert(_registers != null);
             var result = new AstExpressions();
-            result.Add(Ast.Assign(_localsTuple, ReusedOrNewTuple(parked)));
+            result.Add(Ast.Assign(_localsTuple, NewTuple(_localsTuple.Type)));
             for (int i = 0; i < _registers.Length; i++) {
                 result.Add(Ast.Assign(GetVariableAccessor(_localsTuple, i), _registers[i]));
             }
@@ -602,10 +577,8 @@ namespace IronRuby.Compiler.Ast {
             protected override MSA.Expression/*!*/ VisitMethodCall(MSA.MethodCallExpression/*!*/ node) {
                 if (IsScopeMaking(node)) {
                     var arguments = new MSA.Expression[node.Arguments.Count];
-                    // ReuseParkedScopeLazy's first argument is the ParkedProcs taken, whose tuple the scope's is filled into
-                    var parked = (node.Method == Methods.ReuseParkedScopeLazy) ? node.Arguments[0] : null;
                     for (int i = 0; i < arguments.Length; i++) {
-                        arguments[i] = (node.Arguments[i] == _tuple) ? _scope.MaterializeLocals(parked) : Visit(node.Arguments[i]);
+                        arguments[i] = (node.Arguments[i] == _tuple) ? _scope.MaterializeLocals() : Visit(node.Arguments[i]);
                     }
                     return Ast.Call(node.Method, arguments);
                 }

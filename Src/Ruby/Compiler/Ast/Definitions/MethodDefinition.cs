@@ -433,25 +433,7 @@ namespace IronRuby.Compiler.Ast {
                 // #parked = TakeParkedScope(...); #parked != null ? ReuseParkedScope(#parked, ...) : CreateMethodScope(...)
                 var locals = scope.LocalsTupleVariable;
                 var parked = currentMethod.ParkedVariable;
-                // (IR_PARKED_TUPLE: the scope taken first, so that its arm fills the tuple that came with it)
-                enter = RubyOps.ParkedTupleEnabled ? Ast.Block(
-                    Ast.Assign(parked, Methods.TakeParkedScope.OpCall(Ast.Constant(parkSlot), declaringScope, declaringModule)),
-                    Ast.Condition(Ast.NotEqual(parked, AstUtils.Constant(null, typeof(ParkedProcs))),
-                        Ast.Block(scope.MakeLocalsStorage(parked),
-                            Methods.ReuseParkedScope.OpCall(parked, locals, selfParameter, blockParameter, EnterInterpretedFrameExpression.Instance)),
-                        Ast.Block(scope.MakeLocalsStorage(),
-                            Methods.CreateMethodScope.OpCall(new AstExpressions {
-                                locals,
-                                variableNames,
-                                Ast.Constant(visiblePrameterCountAndSignatureFlags),
-                                declaringScope,
-                                declaringModule,
-                                Ast.Constant(_name),
-                                selfParameter, blockParameter,
-                                EnterInterpretedFrameExpression.Instance
-                            }))
-                    )
-                ) : Ast.Block(
+                enter = Ast.Block(
                     scope.MakeLocalsStorage(),
                     Ast.Assign(parked, Methods.TakeParkedScope.OpCall(Ast.Constant(parkSlot), declaringScope, declaringModule)),
                     Ast.Condition(Ast.NotEqual(parked, AstUtils.Constant(null, typeof(ParkedProcs))),

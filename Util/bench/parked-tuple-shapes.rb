@@ -1,5 +1,6 @@
 # Methods that park their scope (their block literals' Procs are given to core iterators that do not keep them), for
-# the locals tuple a parked scope keeps for the call that takes it (IR_PARKED_TUPLE: RubyOps.EndPark, TakeParkedLocals).
+# the locals tuple a parked scope keeps for the call that takes it (IR_PARKED_TUPLE: RubyOps.EndPark, TakeParkedLocals;
+# 0f527559, reverted - see Util/perf/LEDGER.md, Rejected).
 # Light frames that keep their locals in CLR variables and make the tuple with the scope (sum_with, has_some, advance),
 # and bodies with more locals (locals4, locals8). Format of Util/perf/ab.rb: `<shape> <ns> ns <checksum>` per shape;
 # shape names as arguments, N from the environment; INSTR=1 counts instructions (ab.rb -i, or callgrind's count.sh).

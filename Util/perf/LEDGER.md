@@ -11309,6 +11309,25 @@ after master (#228 to #233) had been merged into both trees.
 
 ## Rejected
 
+- **perf/nbody round 17+2 (0f527559, reverted in the next commit, 2026-12-07) - a parked scope brings its locals tuple
+  to the call that takes it** (gap 2; the design perf/parkedtuple's rejection named). EndPark cleared the scope's
+  tuple (flat, 1, 2, 4 or 8 objects, exact types) and kept it on the ParkedProcs; the call that took the scope
+  (TakeParkedScope's one exchange) took the tuple with a plain read, RubyOps.TakeParkedLocals<T> - the full prologue
+  taking the scope first, a light frame with register locals when it made the scope. Switch IR_PARKED_TUPLE.
+  Correct:  (round forty's rows plus re-entry from the method's own block, throw
+  through it, Fiber.yield inside it) printed CRuby 4.0.10's output as built, with the switch off, IR_PARKED_SCOPES=0,
+  IR_LIGHT_FRAMES=0, -X:NoJIT -X:NoOSR and -X:NoJITCalls, and three rows went wrong with the clear left out.
+  Bytes: NBody 24.15 -> 0.15 per  (6.04 MB -> about 40 KB per iteration). Callgrind instructions per call,
+  switch off -> on (, one shape per process, 20,000 calls): sum_with 2730.0 ->
+  2730.1, has_some 2300.7 -> 2300.7, advance 26784.9 -> 26786.9, locals4 2803.7 -> 2803.7, locals8 3058.7 -> 3058.7;
+  with collections in the section (sum_with 400,000 calls, advance 40,000): 2770.4 -> 2770.4, 26778.4 -> 26780.4 -
+  the take and the clear cost what the allocation does, and a gen0 collection of tuples nothing keeps costs next to
+  nothing per call. AWFY 12 s, thirteen benchmarks (--quick), on/off in both orders: geomean 0.979 and 1.009; none
+  more than 5% slower in both (Queens 1.070 and 1.042, CD 1.044 and 1.008); NBody 0.945 and 0.937 - faster in both
+  orders, the one benchmark the bytes are most of. Rejected by the round's rule - kept only if callgrind on parked
+  light frames is lower than without, not equal - though, unlike round forty's form (+2-3%), it was not dearer
+  either. If it is taken up again, the case for it is NBody's time in both orders and the bytes, not instructions.
+
 - **perf/nbody round 17+1, second (2026-12-07) - JitRuntime.ClassOf tests Integer and Float first** (rejected).
   ClassOf casts to IRubyObject first, the slowest test for a boxed Int32 or Double (generic math's interfaces);
   RubyContext.GetImmediateClassOf tests int and double first. Two forms, switch IR_JIT_CLASSOF_IMMEDIATE, callgrind

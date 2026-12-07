@@ -3,6 +3,8 @@
 # when the scope is parked and comes back with the scope: the call that takes the parked scope - at its entry, or as a
 # light frame that keeps its locals in CLR variables, when it makes its scope - takes its tuple too, with no second
 # exchange. Round forty's perf/parkedtuple wrote the first rows; round 17+2 added re-entry, throw and Fiber.yield.
+# Both rounds' changes were reverted (Util/perf/LEDGER.md, Rejected; round 17+2's is 0f527559): IR_PARKED_TUPLE does nothing
+# now, and the rows remain a probe of parked scopes.
 # Run it under CRuby and under ./ir.sh with the switch on and off and with parked scopes and the tiers off, and diff:
 #
 #   ruby Util/parked-tuple-matrix.rb > /tmp/mri.txt

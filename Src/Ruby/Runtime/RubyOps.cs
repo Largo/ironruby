@@ -415,46 +415,6 @@ namespace IronRuby.Runtime {
         // IR_PARK_WRITE=0: EndPark publishes with a compare-exchange, as before round thirty-seven's perf/endpark.
         internal static readonly bool ParkByWrite = Environment.GetEnvironmentVariable("IR_PARK_WRITE") != "0";
 
-        /// <summary>
-        /// IR_PARKED_TUPLE=0: a call that takes a parked scope makes a new locals tuple, as before round 17+2.
-        /// </summary>
-        internal static readonly bool ParkedTupleEnabled = Environment.GetEnvironmentVariable("IR_PARKED_TUPLE") != "0";
-
-        // The tuple of a scope being parked, every slot nil, if it is a flat tuple of objects a call can fill again (the
-        // sizes a method's locals come in, up to 8); null for any other, which the next call makes anew.
-        private static MutableTuple ClearParkedLocals(MutableTuple locals) {
-            // exact types: each size derives from the one half its size
-            var type = locals?.GetType();
-            if (type == typeof(MutableTuple<object>)) {
-                Unsafe.As<MutableTuple<object>>(locals).Item000 = null;
-            } else if (type == typeof(MutableTuple<object, object>)) {
-                var t2 = Unsafe.As<MutableTuple<object, object>>(locals);
-                t2.Item000 = t2.Item001 = null;
-            } else if (type == typeof(MutableTuple<object, object, object, object>)) {
-                var t4 = Unsafe.As<MutableTuple<object, object, object, object>>(locals);
-                t4.Item000 = t4.Item001 = t4.Item002 = t4.Item003 = null;
-            } else if (type == typeof(MutableTuple<object, object, object, object, object, object, object, object>)) {
-                var t8 = Unsafe.As<MutableTuple<object, object, object, object, object, object, object, object>>(locals);
-                t8.Item000 = t8.Item001 = t8.Item002 = t8.Item003 = t8.Item004 = t8.Item005 = t8.Item006 = t8.Item007 = null;
-            } else {
-                return null;
-            }
-            return locals;
-        }
-
-        /// <summary>
-        /// The locals tuple that came with the parked scope this call took (<paramref name="parked"/> is this call's alone:
-        /// TakeParkedScope's exchange made it so), every slot nil, if it is exactly the body's type; null otherwise (a
-        /// larger tuple is a subclass of a smaller one). MethodDefinition's prologue and ScopeBuilder.MaterializeLocals call
-        /// it in place of making a tuple.
-        /// </summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static T TakeParkedLocals<T>(ParkedProcs/*!*/ parked) where T : MutableTuple {
-            var locals = parked.Locals;
-            parked.Locals = null;
-            return (locals != null && locals.GetType() == typeof(T)) ? Unsafe.As<T>(locals) : null;
-        }
-
         [Emitted]
         public static void EndPark(ParkedScopeSlot/*!*/ slot, ParkedProcs/*!*/ parked, RubyScope/*!*/ scope, bool procsParkable) {
             if (procsParkable) {
@@ -467,8 +427,6 @@ namespace IronRuby.Runtime {
                 var methodScope = (RubyMethodScope)scope;
                 // nothing kept the scope (BeginPark) nor a Proc of it (StageParkedProc): nor the block it held (Proc.HeldFlag)
                 methodScope.BlockParameter?.ReleaseHold(methodScope);
-                // nor its locals tuple, which only the scope reaches: cleared, it goes with the scope to the call that takes it
-                parked.Locals = ParkedTupleEnabled ? ClearParkedLocals(methodScope._locals) : null;
                 methodScope.ClearCallState();
                 parked.Scope = methodScope;
                 parked.ThreadId = Environment.CurrentManagedThreadId;
