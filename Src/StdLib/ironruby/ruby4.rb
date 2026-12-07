@@ -12991,23 +12991,26 @@ class Struct
   # member list and the slots, not a subclass's own #members or #[].
   alias :__struct_members__ :members
   alias :__struct_values__ :values
-  private :__struct_members__, :__struct_values__
+  alias :__struct_aref__ :[]
+  private :__struct_members__, :__struct_values__, :__struct_aref__
 
   # Without a block an index loop over the two, where a block per member through #each_with_index
   # and #[] made Struct.new(:x, :y).new(1, 2).to_h 549 ns against CRuby's 133 (perf/structtoh).
   def to_h(&block)
     result = {}
     names = __struct_members__
-    values = __struct_values__
     i = 0
     if block
-      # each member and its value yielded from this loop, as rb_struct_to_h does, not through #each_pair
+      # each member and its value yielded from this loop, as rb_struct_to_h does, not through #each_pair;
+      # the value is read from its slot as the loop comes to it, so a block that sets a later member
+      # yields the new value
       while i < names.size
-        pair = __to_h_pair__(yield(names[i], values[i]))
+        pair = __to_h_pair__(yield(names[i], __struct_aref__(i)))
         result[pair[0]] = pair[1]
         i = i.succ
       end
     else
+      values = __struct_values__
       while i < names.size
         result[names[i]] = values[i]
         i = i.succ
