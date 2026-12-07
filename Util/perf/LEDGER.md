@@ -2313,6 +2313,14 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   threads on their own and on one array): CRuby 4.0.10's output as built, with the switch off, IR_PARKED_SCOPES=0,
   IR_LIGHT_FRAMES=0, -X:NoJIT -X:NoOSR and -X:NoJITCalls; storing at `index` instead of `_start + index` breaks the
   shift row. JitCore_ArrayStore1. No JitCompiler.cs or JitStub.cs line.
+  Gate (2026-12-07, base d993aa58 - the branch just before - against 296d78cc, Release net10.0): gate-matrices.rb on
+  jit-array-store, array-class, array-step, array-sum, array-take, array2, osr-array, jit, jit-interp, iter-inline,
+  string-race and resume, in the six default modes and with IR_JIT_ARRAY_STORE=0: 55 same, 22 baseline, and
+  string-race DIFF in all seven modes - -X:NoJIT and the switch off included, which never reach the store. That
+  matrix's rows are races and differ from run to run on both trees: alone, with -X:NoJIT -X:NoOSR, three runs each
+  printed 81, 78, 83 rows that are not "ok" on the base and 81, 81, 83 on the branch (its header asks for many runs);
+  the gate's line-by-line comparison with one base run cannot pass it. ruby/spec core/array (132 files, 2,898
+  examples) on both trees: 0 failures, and the same one error, Array.try_convert's `into`/`to` wording (CLAUDE.md).
 
 - **perf/nbody round 17+1, first (2026-12-07) - a type-tested Integer is boxed where the .NET JIT sees it made**
   (the audit round 19's gate asked for: f9fd23af, Coerce's Int -> Obj through Int32ToObject, made `v.nil?` of an
