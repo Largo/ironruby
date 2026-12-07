@@ -1266,6 +1266,182 @@ p labels { """".len(1) }
         }
 
         /// <summary>
+        /// Method#call, #[] and #=== have the frame MRI shows between the caller and the method (MethodCallFrames for the rule,
+        /// LibraryDispatcher.TryInvokeInMethodCall for the dispatcher), which also keeps a String#<< called through it; a proc of a
+        /// method (to_proc, curry) and UnboundMethod#bind_call have none, as in MRI. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Backtrace_MethodCallFrames1() {
+            TestOutput(@"
+require 'ruby4'
+def labels
+  yield
+rescue => e
+  e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" }
+end
+def boom(*) = raise(""x"")
+m = method(:boom)
+p labels { m.call }
+p labels { m.(1) }
+p labels { m[1] }
+p labels { m === 1 }
+p labels { m.to_proc.call }
+p labels { [1].each(&m) }
+p labels { [1].map(&method(:boom)) }
+p labels { ""s"".freeze.method(:<<).call(""x"") }
+p labels { String.instance_method(:<<).bind_call(""s"".freeze, ""x"") }
+p labels { Object.instance_method(:boom).bind(self).call }
+p labels { m.unbind.bind_call(self) }
+p labels { m.curry[1] }
+def boom1(a) = raise(""x"")
+s = ""s"".freeze
+p labels { m.call(1) }
+p labels { m.(1) }
+p labels { m.() }
+p labels { method(:boom1).call(1) }
+p labels { s.method(:<<).call(""x"") }
+p labels { s.method(:concat).call(""x"") }
+s2 = ""s"".freeze
+op = s2.method(:<<)
+seen = []
+2000.times { v = labels { op.call(""x"") }; seen << v unless seen.include?(v) }
+p seen
+seen = []
+2000.times { v = labels { m.call(1) }; seen << v unless seen.include?(v) }
+p seen
+", @"
+[""Object#boom"", ""Method#call"", ""block in <main>""]
+[""Object#boom"", ""Method#call"", ""block in <main>""]
+[""Object#boom"", ""Method#[]"", ""block in <main>""]
+[""Object#boom"", ""Method#==="", ""block in <main>""]
+[""Object#boom"", ""block in <main>""]
+[""Object#boom"", ""Array#each"", ""block in <main>""]
+[""Object#boom"", ""Array#map"", ""block in <main>""]
+[""String#<<"", ""Method#call"", ""block in <main>""]
+[""String#<<"", ""UnboundMethod#bind_call"", ""block in <main>""]
+[""Object#boom"", ""Method#call"", ""block in <main>""]
+[""Object#boom"", ""UnboundMethod#bind_call"", ""block in <main>""]
+[""Object#boom"", ""block in <main>""]
+[""Object#boom"", ""Method#call"", ""block in <main>""]
+[""Object#boom"", ""Method#call"", ""block in <main>""]
+[""Object#boom"", ""Method#call"", ""block in <main>""]
+[""Object#boom1"", ""Method#call"", ""block in <main>""]
+[""String#<<"", ""Method#call"", ""block in <main>""]
+[""String#concat"", ""Method#call"", ""block in <main>""]
+[[""String#<<"", ""Method#call"", ""block (2 levels) in <main>""]]
+[[""Object#boom"", ""Method#call"", ""block (2 levels) in <main>""]]
+");
+        }
+
+        // A proc of a method (Method#to_proc, &method(:x)) has no Method#call frame in MRI, whichever way it is called: with one
+        // to three arguments BlockDispatcherMethod calls `call' on its own sites, which leave the frame out as the generic
+        // dispatcher's splatted site does (an interop call).
+        public void Backtrace_MethodProcFrames1() {
+            TestOutput(@"
+require 'ruby4'
+def labels
+  yield
+rescue => e
+  e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" }
+end
+def boom(*) = raise(""x"")
+pr = method(:boom).to_proc
+p labels { pr.call(1) }
+p labels { pr.call(1, 2) }
+p labels { pr.call(1, 2, 3) }
+p labels { pr.(1, 2, 3, 4) }
+p labels { pr.yield(1, 2) }
+p labels { pr[1, 2, 3] }
+p labels { [[1, 2]].each(&pr) }
+p labels { {a: 1}.each(&pr) }
+p labels { [1].each_with_index(&pr) }
+seen = []
+3000.times { v = labels { pr.call(1, 2, 3) }; seen << v unless seen.include?(v) }
+p seen
+", @"
+[""Object#boom"", ""block in <main>""]
+[""Object#boom"", ""block in <main>""]
+[""Object#boom"", ""block in <main>""]
+[""Object#boom"", ""block in <main>""]
+[""Object#boom"", ""block in <main>""]
+[""Object#boom"", ""block in <main>""]
+[""Object#boom"", ""Array#each"", ""block in <main>""]
+[""Object#boom"", ""Hash#each"", ""block in <main>""]
+[""Object#boom"", ""Array#each"", ""Enumerable#each_with_index"", ""block in <main>""]
+[[""Object#boom"", ""block (2 levels) in <main>""]]
+");
+        }
+
+        /// <summary>
+        /// Library methods backtrace-frames-scan.rb found losing their frame in optimized code - a last call made a tail call, or a small
+        /// method inlined into a compiled rule - keep it, cold and after 300 calls; Backtrace_OptimizedLibraryFrames1 runs them with
+        /// tiering off too. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Backtrace_TailCalledLibraryFrames3() {
+            TestOutput(@"
+require 'ruby4'
+class Odd; end
+ODD = Odd.new
+def labels
+  yield
+  nil
+rescue Exception => e
+  ""#{e.class}: "" + e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" && l !~ /\Ablock in Object#probe/ }.join("" < "")
+end
+# each cold, then after 300 calls: optimized code may have made the library method's last call a tail call, or inlined it
+def probe(name, &body)
+  seen = [labels(&body)]
+  300.times { labels(&body) }
+  v = labels(&body)
+  seen << v unless seen.include?(v)
+  puts ""#{name}: #{seen.join('  |  ')}""
+end
+probe(""Array#max {raise}"") { [3, 1, 2].public_send(:max) { raise ""x"" } }
+probe(""Array#min(odd)"") { [3, 1, 2].public_send(:min, ODD) }
+probe(""Array#grep_v(odd) {raise}"") { [3, 1, 2].public_send(:grep_v, ODD) { raise ""x"" } }
+probe(""Hash#merge(odd)"") { {a: 1}.public_send(:merge, ODD) }
+probe(""String#capitalize(odd)"") { ""abc"".public_send(:capitalize, ODD) }
+probe(""String#encode(odd)"") { ""abc"".public_send(:encode, ODD) }
+probe(""String#gsub(odd) {raise}"") { ""abc"".public_send(:gsub, ODD) { raise ""x"" } }
+probe(""String#partition(odd)"") { ""abc"".public_send(:partition, ODD) }
+probe(""String#split {raise}"") { ""abc"".public_send(:split) { raise ""x"" } }
+probe(""String#upcase(odd)"") { ""abc"".public_send(:upcase, ODD) }
+probe(""Symbol#[](odd)"") { :abc.public_send(:[], ODD) }
+probe(""Symbol#downcase(odd)"") { :abc.public_send(:downcase, ODD) }
+probe(""Symbol#singleton_class"") { :abc.public_send(:singleton_class) }
+probe(""Integer#&(odd)"") { 7.public_send(:&, ODD) }
+probe(""Integer#**(odd)"") { 7.public_send(:**, ODD) }
+probe(""Integer#pow(odd)"") { 7.public_send(:pow, ODD) }
+probe(""Float#floor(odd)"") { 2.5.public_send(:floor, ODD) }
+probe(""Range#first(odd)"") { (1..3).public_send(:first, ODD) }
+probe(""Range#last(odd)"") { (1..3).public_send(:last, ODD) }
+probe(""Rational#*(odd)"") { 3r.public_send(:*, ODD) }
+probe(""Time#round(odd)"") { Time.at(0).utc.public_send(:round, ODD) }
+", @"
+Array#max {raise}: RuntimeError: block (2 levels) in <main> < Array#max < Kernel#public_send < block in <main>
+Array#min(odd): TypeError: Array#min < Kernel#public_send < block in <main>
+Array#grep_v(odd) {raise}: RuntimeError: block (2 levels) in <main> < Array#each < Enumerable#grep_v < Kernel#public_send < block in <main>
+Hash#merge(odd): TypeError: Hash#merge < Kernel#public_send < block in <main>
+String#capitalize(odd): ArgumentError: String#capitalize < Kernel#public_send < block in <main>
+String#encode(odd): TypeError: String#encode < Kernel#public_send < block in <main>
+String#gsub(odd) {raise}: TypeError: String#gsub < Kernel#public_send < block in <main>
+String#partition(odd): TypeError: String#partition < Kernel#public_send < block in <main>
+String#split {raise}: RuntimeError: block (2 levels) in <main> < String#split < Kernel#public_send < block in <main>
+String#upcase(odd): ArgumentError: String#upcase < Kernel#public_send < block in <main>
+Symbol#[](odd): TypeError: Symbol#[] < Kernel#public_send < block in <main>
+Symbol#downcase(odd): ArgumentError: Symbol#downcase < Kernel#public_send < block in <main>
+Symbol#singleton_class: TypeError: Kernel#singleton_class < Kernel#public_send < block in <main>
+Integer#&(odd): TypeError: Integer#& < Kernel#public_send < block in <main>
+Integer#**(odd): TypeError: Integer#** < Kernel#public_send < block in <main>
+Integer#pow(odd): TypeError: Integer#pow < Kernel#public_send < block in <main>
+Float#floor(odd): TypeError: Float#floor < Kernel#public_send < block in <main>
+Range#first(odd): TypeError: Range#first < Kernel#public_send < block in <main>
+Range#last(odd): TypeError: Range#last < Kernel#public_send < block in <main>
+Rational#*(odd): TypeError: Rational#* < Kernel#public_send < block in <main>
+Time#round(odd): TypeError: Time#round < Kernel#public_send < block in <main>
+");
+        }
+
+        /// <summary>
         /// The library frames of the backtrace tests above, in optimized code: a whole run of this suite in one process tiers the
         /// library methods up (.NET's tiered compilation), and their optimized code made the call each ends in a tail call, which
         /// took the frame with it - Kernel#public_send's, Kernel#Integer's, Enumerator#next's, and Kernel#send's, without which a
@@ -1275,7 +1451,8 @@ p labels { """".len(1) }
         /// </summary>
         public void Backtrace_OptimizedLibraryFrames1() {
             string[] names = { "Backtrace_LibraryFrames1", "Backtrace_OperatorFrames1", "Backtrace_TailCalledLibraryFrames1",
-                "Backtrace_TailCalledLibraryFrames2", "Backtrace_SentOperatorFrames1" };
+                "Backtrace_TailCalledLibraryFrames2", "Backtrace_SentOperatorFrames1",
+                "Backtrace_TailCalledLibraryFrames3", "Backtrace_MethodCallFrames1" };
             string host = Environment.ProcessPath;
             var info = new System.Diagnostics.ProcessStartInfo(host) {
                 UseShellExecute = false,

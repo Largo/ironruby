@@ -545,6 +545,116 @@ p [o.from([1, 2, 3], 1), o.below([1, 2, 3], 9), o.from(""abcd"", 1.0)]
         }
 
         /// <summary>
+        /// `a, b = *v' in a typed body (JitCompiler.EmitDestructuringAssignment of a splat): an Array's elements, nil and
+        /// an Integer splatted by the generic body, the value a new Array. The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_SplatDestructure1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class D
+  def sub(s)
+    _, sub = *s.split(""/"")
+    sub
+  end
+  def value(v) = (_a, _b = *v)
+end
+d = D.new
+200.times { |i| d.sub(""text/#{i}""); d.value([i, i]) }
+v = [1, 2]
+r = d.value(v)
+p [d.sub(""text/html""), d.sub(""text""), r, r.equal?(v), d.value(nil), d.value(3)]
+", @"
+[""html"", nil, [1, 2], false, [], [3]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected at least 1)", specializedHere));
+        }
+
+        /// <summary>
+        /// `first, *rest = v' in a typed body (JitCompiler.HasNamedRest, JitRuntime.RestFrom): the rest a new Array of
+        /// the elements past the named targets, [] past the end; nil and an Integer through the generic body. The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_NamedRest1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class N
+  def split(v)
+    first, *rest = v
+    [first, rest]
+  end
+end
+n = N.new
+200.times { |i| n.split([i, i, i]) }
+v = [1, 2, 3]
+r = n.split(v)
+r[1] << 4
+p [r, v, n.split([1]), n.split([]), n.split(nil), n.split(5)]
+", @"
+[[1, [2, 3, 4]], [1, 2, 3], [1, []], [nil, []], [nil, []], [5, []]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected at least 1)", specializedHere));
+        }
+
+        /// <summary>
+        /// :"get_#{k}" in a light frame (MethodDefinition.LightSymbolEnabled, RubyOps.CreateSymbolOf): one part, five (the N
+        /// helper), a part that reads the frame (its scope made on demand), the same Symbol as String#to_sym's, an invalid
+        /// byte. Not a JIT test, but its neighbours make the same methods hot. The output is CRuby 4.0's.
+        /// </summary>
+        public void LightFrame_InterpolatedSymbol1() {
+            TestOutput(@"
+class D
+  def initialize = (@a = 1)
+  def name(k) = :""get_#{k}""
+  def many(a, b, c, d, e) = :""#{a}#{b}#{c}#{d}#{e}-#{a}""
+  def ivar(m) = instance_variable_get(:""@#{m}"")
+  def frame(x) = :""#{x}_#{local_variables.join}_#{block_given?}""
+end
+d = D.new
+r = nil
+200.times { |i| r = [d.name(i % 2), d.many(1, 2, 3, 4, i % 2), d.ivar(""a""), d.frame(i % 2)] }
+p r
+p [d.name(""x"").equal?(""get_x"".to_sym), d.frame(2), d.name(nil)]
+p((d.name(""\xff"".dup.force_encoding(""UTF-8"")) rescue $!.class))
+", @"
+[:get_1, :""12341-1"", 1, :""1_x_false""]
+[true, :""2_x_false"", :get_]
+EncodingError
+");
+        }
+
+        /// <summary>
+        /// A `for' reached on some calls only, in a light frame (MethodDefinition.LightForEnabled): the scope made at the loop,
+        /// the loop's variable and a local first assigned in it the method's afterwards, nil when it did not run; yield and
+        /// break in its body. The output is CRuby 4.0's.
+        /// </summary>
+        public void LightFrame_ForLoop1() {
+            TestOutput(@"
+class F
+  def sum(go, list)
+    s = 0
+    if go
+      for e in list
+        s += e
+        last = yield(e)
+        break if e > 5
+      end
+    end
+    [s, e, last]
+  end
+end
+f = F.new
+r = []
+300.times { |i| r = [f.sum(i.odd?, [1, 2, i % 3]) { |x| x * 2 }, f.sum(false, [1]) { }] }
+p r
+p f.sum(true, [3, 9, 1]) { |x| -x }
+", @"
+[[5, 2, 4], [0, nil, nil]]
+[12, 9, -9]
+");
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>

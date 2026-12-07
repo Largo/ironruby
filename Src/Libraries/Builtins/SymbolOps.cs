@@ -255,34 +255,54 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("match")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Match(BinaryOpStorageWithScope/*!*/ storage, RubyScope/*!*/ scope, [Optional]BlockParam block,
             RubySymbol/*!*/ self, [NotNull]RubyRegex/*!*/ regex) {
-            return MutableStringOps.Match(storage, scope, block, self.String.Clone(), regex);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = MutableStringOps.Match(storage, scope, block, self.String.Clone(), regex);
+            GC.KeepAlive(storage);
+            return kept;
         }
 
         [RubyMethod("match")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Match(BinaryOpStorageWithScope/*!*/ storage, RubyScope/*!*/ scope, [Optional]BlockParam block,
             RubySymbol/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ pattern) {
-            return MutableStringOps.Match(storage, scope, block, self.String.Clone(), pattern);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = MutableStringOps.Match(storage, scope, block, self.String.Clone(), pattern);
+            GC.KeepAlive(storage);
+            return kept;
         }
 
         [RubyMethod("match")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Match(RubyScope/*!*/ scope, [Optional]BlockParam block, RubySymbol/*!*/ self,
             [NotNull]RubyRegex/*!*/ regex, [DefaultProtocol]int start) {
-            return MutableStringOps.Match(scope, block, self.String.Clone(), regex, start);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = MutableStringOps.Match(scope, block, self.String.Clone(), regex, start);
+            GC.KeepAlive(scope);
+            return kept;
         }
 
         [RubyMethod("match")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Match(RubyScope/*!*/ scope, [Optional]BlockParam block, RubySymbol/*!*/ self,
             [DefaultProtocol, NotNull]MutableString/*!*/ pattern, [DefaultProtocol]int start) {
-            return MutableStringOps.Match(scope, block, self.String.Clone(), pattern, start);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = MutableStringOps.Match(scope, block, self.String.Clone(), pattern, start);
+            GC.KeepAlive(scope);
+            return kept;
         }
 
         [RubyMethod("match")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Match(CallSiteStorage<Func<CallSite, object, RubyArray, object>>/*!*/ storage,
             ConversionStorage<MutableString>/*!*/ stringTryCast, RubyScope/*!*/ scope, [Optional]BlockParam block,
             RubySymbol/*!*/ self, object pattern, object arg1, object arg2, [NotNull]params object[]/*!*/ rest) {
-            return MutableStringOps.Match(storage, stringTryCast, scope, block, self.String.Clone(), pattern, arg1, arg2, rest);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = MutableStringOps.Match(storage, stringTryCast, scope, block, self.String.Clone(), pattern, arg1, arg2, rest);
+            GC.KeepAlive(storage);
+            return kept;
         }
 
         // Delegating from Ruby would put an extra frame between the =~ a Regexp prefix performs
@@ -311,39 +331,63 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("[]")]
         [RubyMethod("slice")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static MutableString GetChar(ConversionStorage<int>/*!*/ fixnumCast, RangeValuesStorage/*!*/ rangeValues,
             RubySymbol/*!*/ self, object index) {
-            return MutableStringOps.GetChar(fixnumCast, rangeValues, self.String, index);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            MutableString kept = MutableStringOps.GetChar(fixnumCast, rangeValues, self.String, index);
+            GC.KeepAlive(fixnumCast);
+            return kept;
         }
 
         [RubyMethod("[]")]
         [RubyMethod("slice")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static MutableString GetSubstring(RubySymbol/*!*/ self, [DefaultProtocol]int start, [DefaultProtocol]int count) {
-            return MutableStringOps.GetSubstring(self.String, start, count);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            MutableString kept = MutableStringOps.GetSubstring(self.String, start, count);
+            GC.KeepAlive(self);
+            return kept;
         }
 
         [RubyMethod("[]")]
         [RubyMethod("slice")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static MutableString GetSubstring(ConversionStorage<int>/*!*/ fixnumCast, RubySymbol/*!*/ self, [NotNull]Range/*!*/ range) {
-            return MutableStringOps.GetSubstring(fixnumCast, self.String, range);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            MutableString kept = MutableStringOps.GetSubstring(fixnumCast, self.String, range);
+            GC.KeepAlive(fixnumCast);
+            return kept;
         }
 
         [RubyMethod("[]")]
         [RubyMethod("slice")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static MutableString GetSubstring(RubySymbol/*!*/ self, [NotNull]MutableString/*!*/ searchStr) {
-            return MutableStringOps.GetSubstring(self.String, searchStr);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            MutableString kept = MutableStringOps.GetSubstring(self.String, searchStr);
+            GC.KeepAlive(self);
+            return kept;
         }
 
         [RubyMethod("[]")]
         [RubyMethod("slice")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static MutableString GetSubstring(RubyScope/*!*/ scope, RubySymbol/*!*/ self, [NotNull]RubyRegex/*!*/ regex) {
-            return MutableStringOps.GetSubstring(scope, self.String, regex);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            MutableString kept = MutableStringOps.GetSubstring(scope, self.String, regex);
+            GC.KeepAlive(scope);
+            return kept;
         }
 
         [RubyMethod("[]")]
         [RubyMethod("slice")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static MutableString GetSubstring(RubyScope/*!*/ scope, RubySymbol/*!*/ self, [NotNull]RubyRegex/*!*/ regex, [DefaultProtocol]int occurrance) {
-            return MutableStringOps.GetSubstring(scope, self.String, regex, occurrance);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            MutableString kept = MutableStringOps.GetSubstring(scope, self.String, regex, occurrance);
+            GC.KeepAlive(scope);
+            return kept;
         }
 
         #endregion
@@ -375,23 +419,39 @@ namespace IronRuby.Builtins {
 
         // Symbol's case methods take the same options String's do.
         [RubyMethod("downcase")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubySymbol/*!*/ DownCase(RubyContext/*!*/ context, RubySymbol/*!*/ self, params object[]/*!*/ options) {
-            return context.CreateSymbol(MutableStringOps.DownCase(self.String, options));
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubySymbol kept = context.CreateSymbol(MutableStringOps.DownCase(self.String, options));
+            GC.KeepAlive(context);
+            return kept;
         }
 
         [RubyMethod("upcase")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubySymbol/*!*/ UpCase(RubyContext/*!*/ context, RubySymbol/*!*/ self, params object[]/*!*/ options) {
-            return context.CreateSymbol(MutableStringOps.UpCase(self.String, options));
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubySymbol kept = context.CreateSymbol(MutableStringOps.UpCase(self.String, options));
+            GC.KeepAlive(context);
+            return kept;
         }
 
         [RubyMethod("swapcase")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubySymbol/*!*/ SwapCase(RubyContext/*!*/ context, RubySymbol/*!*/ self, params object[]/*!*/ options) {
-            return context.CreateSymbol(MutableStringOps.SwapCase(self.String, options));
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubySymbol kept = context.CreateSymbol(MutableStringOps.SwapCase(self.String, options));
+            GC.KeepAlive(context);
+            return kept;
         }
 
         [RubyMethod("capitalize")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubySymbol/*!*/ Capitalize(RubyContext/*!*/ context, RubySymbol/*!*/ self, params object[]/*!*/ options) {
-            return context.CreateSymbol(MutableStringOps.Capitalize(self.String, options));
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubySymbol kept = context.CreateSymbol(MutableStringOps.Capitalize(self.String, options));
+            GC.KeepAlive(context);
+            return kept;
         }
 
         [RubyMethod("next")]
