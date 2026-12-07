@@ -12757,5 +12757,127 @@ trap
 true
 ");
         }
+
+        /// <summary>
+        /// A symbol proc passes a ruby2_keywords hash given to it positionally on as that hash, still marked, and positional;
+        /// a method that then splats its rest list makes it keywords, as MRI does. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void SymbolProc_Ruby2KeywordsSameHash1() {
+            TestOutput(@"
+require 'ruby4'
+class C
+  def g(*a, **k) = [a, k]
+  def m(*a) = [a, g(*a)]
+  def n(*a, **k) = [a, k]
+end
+o = C.new
+h = Hash.ruby2_keywords_hash({k: 1})
+r = :m.to_proc.call(o, 1, h)
+p r, r[0][1].equal?(h)
+r = :n.to_proc.call(o, 1, h)
+p r, r[0][1].equal?(h), Hash.ruby2_keywords_hash?(r[0][1])
+p :n.to_proc.call(o, *[1, h], **{})
+p :n.to_proc.call(o, 1, k: 2)
+p [[o, 1, h]].map { |x, *y| :n.to_proc.call(x, *y) }
+p [o].map(&:n)
+", @"
+[[1, {k: 1}], [[1], {k: 1}]]
+true
+[[1, {k: 1}], {}]
+true
+true
+[[1, {k: 1}], {}]
+[[1], {k: 2}]
+[[[1], {k: 1}]]
+[[[], {}]]
+");
+        }
+
+        /// <summary>
+        /// ARGF in place mode warns that standard input cannot be edited in place, and passes over a "-" among the files
+        /// ("; skipping") rather than reading it, as MRI's argf_next_argv. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void ARGF_InplaceStdin1() {
+            TestOutput(@"
+require 'ruby4'
+require 'stringio'
+def warnings
+  err = $stderr
+  $stderr = StringIO.new
+  r = yield
+  [r, $stderr.string.sub(/\A.*?warning: /, """")]
+ensure
+  $stderr = err
+end
+$stdin = StringIO.new(""foo\n"")
+a = ARGF.class.new
+a.inplace_mode = "".bak""
+p warnings { a.gets }
+$stdin = StringIO.new(""bar\n"")
+b = ARGF.class.new(""-"")
+b.inplace_mode = "".bak""
+p warnings { b.gets }
+", @"
+[""foo\n"", ""Can't do inplace edit for stdio\n""]
+[nil, ""Can't do inplace edit for stdio; skipping\n""]
+");
+        }
+
+        /// <summary>
+        /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
+        /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
+        /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.
+        /// </summary>
+        public void Encode_UndefinedInCodePage1() {
+            TestOutput(@"
+def t
+  p yield
+rescue Encoding::UndefinedConversionError => e
+  p [e.class, e.error_char.bytes.map { |b| b.to_s(16) }, e.source_encoding_name.upcase, e.destination_encoding_name.upcase]
+end
+[[""IBM720"", ""\x80""], [""macTurkish"", ""\xF5""], [""Shift_JIS"", ""\xF0\x40""], [""GB2312"", ""\xA2\xB0""], [""GBK"", ""\xA2\xA0""], [""EUC-JP"", ""\xA2\xAF""]].each do |name, raw|
+  s = raw.b.force_encoding(name)
+  t { s.valid_encoding? }
+  t { s.encode(""UTF-8"") }
+  t { s.encode(""UTF-8"", undef: :replace, replace: ""?"") }
+  t { Encoding::Converter.new(name, ""UTF-8"").convert(""A"" + s) }
+end
+t { ""\u0080"".encode(""IBM720"") }
+t { """".encode(""macTurkish"", undef: :replace, replace: ""?"") }
+t { ""ا"".encode(""IBM720"").bytes.map { |b| b.to_s(16) } }
+t { """".encode(""Shift_JIS"") }
+t { """".encode(""Windows-31J"").bytes.map { |b| b.to_s(16) } }
+", @"
+true
+[Encoding::UndefinedConversionError, [""80""], ""IBM720"", ""UTF-8""]
+""?""
+[Encoding::UndefinedConversionError, [""80""], ""IBM720"", ""UTF-8""]
+true
+[Encoding::UndefinedConversionError, [""f5""], ""MACTURKISH"", ""UTF-8""]
+""?""
+[Encoding::UndefinedConversionError, [""f5""], ""MACTURKISH"", ""UTF-8""]
+true
+[Encoding::UndefinedConversionError, [""f0"", ""40""], ""SHIFT_JIS"", ""UTF-8""]
+""?""
+[Encoding::UndefinedConversionError, [""f0"", ""40""], ""SHIFT_JIS"", ""UTF-8""]
+true
+[Encoding::UndefinedConversionError, [""a2"", ""b0""], ""GB2312"", ""UTF-8""]
+""?""
+[Encoding::UndefinedConversionError, [""a2"", ""b0""], ""GB2312"", ""UTF-8""]
+true
+[Encoding::UndefinedConversionError, [""a2"", ""a0""], ""GBK"", ""UTF-8""]
+""?""
+[Encoding::UndefinedConversionError, [""a2"", ""a0""], ""GBK"", ""UTF-8""]
+true
+[Encoding::UndefinedConversionError, [""a2"", ""af""], ""EUC-JP"", ""UTF-8""]
+""?""
+[Encoding::UndefinedConversionError, [""a2"", ""af""], ""EUC-JP"", ""UTF-8""]
+[Encoding::UndefinedConversionError, [""c2"", ""80""], ""UTF-8"", ""IBM720""]
+""?""
+[""9f""]
+[Encoding::UndefinedConversionError, [""ee"", ""80"", ""80""], ""UTF-8"", ""SHIFT_JIS""]
+[""f0"", ""40""]
+");
+        }
     }
 }

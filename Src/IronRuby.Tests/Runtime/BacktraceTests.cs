@@ -1332,6 +1332,45 @@ p seen
 ");
         }
 
+        // A proc of a method (Method#to_proc, &method(:x)) has no Method#call frame in MRI, whichever way it is called: with one
+        // to three arguments BlockDispatcherMethod calls `call' on its own sites, which leave the frame out as the generic
+        // dispatcher's splatted site does (an interop call).
+        public void Backtrace_MethodProcFrames1() {
+            TestOutput(@"
+require 'ruby4'
+def labels
+  yield
+rescue => e
+  e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" }
+end
+def boom(*) = raise(""x"")
+pr = method(:boom).to_proc
+p labels { pr.call(1) }
+p labels { pr.call(1, 2) }
+p labels { pr.call(1, 2, 3) }
+p labels { pr.(1, 2, 3, 4) }
+p labels { pr.yield(1, 2) }
+p labels { pr[1, 2, 3] }
+p labels { [[1, 2]].each(&pr) }
+p labels { {a: 1}.each(&pr) }
+p labels { [1].each_with_index(&pr) }
+seen = []
+3000.times { v = labels { pr.call(1, 2, 3) }; seen << v unless seen.include?(v) }
+p seen
+", @"
+[""Object#boom"", ""block in <main>""]
+[""Object#boom"", ""block in <main>""]
+[""Object#boom"", ""block in <main>""]
+[""Object#boom"", ""block in <main>""]
+[""Object#boom"", ""block in <main>""]
+[""Object#boom"", ""block in <main>""]
+[""Object#boom"", ""Array#each"", ""block in <main>""]
+[""Object#boom"", ""Hash#each"", ""block in <main>""]
+[""Object#boom"", ""Array#each"", ""Enumerable#each_with_index"", ""block in <main>""]
+[[""Object#boom"", ""block (2 levels) in <main>""]]
+");
+        }
+
         /// <summary>
         /// Library methods backtrace-frames-scan.rb found losing their frame in optimized code - a last call made a tail call, or a small
         /// method inlined into a compiled rule - keep it, cold and after 300 calls; Backtrace_OptimizedLibraryFrames1 runs them with

@@ -16,6 +16,9 @@
 # The destructuring section (`a, b = v', JitCompiler.EmitDestructuringAssignment): an Array of any class is taken as it
 # is, its own to_ary (an Array subclass's, a singleton one) never called; anything else, nil included, is the generic
 # body's, which calls to_ary; nil past the end; the value is v.
+# `a, b = *v' (IR_JIT_DESTRUCTURE_SPLAT): an Array's elements, to_a (not to_ary) for anything else, nil splatting to [];
+# the value a new plain Array. `a, *r = v' (IR_JIT_DESTRUCTURE_NAMED_REST): the rest a new Array of the elements past the
+# named targets, [] past the end, a plain Array of an Array subclass's, written after them.
 
 def t(label)
   print label.ljust(52), ' => '
@@ -243,4 +246,88 @@ t("a, b, * = v")           { warm { |i| mdr.two([i, i, i]) }; [mdr.two([1, 2, 3,
 t("@x, = v")               { warm { |i| mdr.ivar([i]) }; [mdr.ivar([:a, :b]), mdr.x, mdr.ivar(3)] }
 t("value of a, = v")       { warm { |i| mdr.value([i]) }; v = [1, 2]; r = mdr.value(v); [r, r.equal?(v), mdr.value(4)] }
 t("a, *, b = v (not taken)") { warm { |i| mdr.post([i, 0, i]) }; [mdr.post([1, 2, 3, 4]), mdr.post([1])] }
-t("a, *r = v (not taken)") { warm { |i| mdr.named([i, 0]) }; [mdr.named([1, 2, 3]), mdr.named(5)] }
+t("a, *r = v")            { warm { |i| mdr.named([i, 0]) }; [mdr.named([1, 2, 3]), mdr.named(5)] }
+
+# `a, b = *v' (JitCompiler.EmitDestructuringAssignment of a splat, IR_JIT_DESTRUCTURE_SPLAT)
+class ToAOnly
+  def to_a = [:a1, :a2]
+  def to_ary = [:y1, :y2]
+end
+class MDSub < Array; end
+class MDS
+  attr_reader :p, :q
+  def two(v)
+    a, b = *v
+    [a, b]
+  end
+  def first(v)
+    _, sub = *v.split("/")
+    sub
+  end
+  def ivars(v)
+    @p, @q = *v
+    [@p, @q]
+  end
+  def value(v) = (a, b = *v)
+  def frozen_ivar(v)
+    @p, @q = *v
+  end
+end
+mds = MDS.new
+t("a, b = *v")             { warm { |i| mds.two([i, i + 1]) }; [mds.two([1, 2, 3]), mds.two([1]), mds.two([])] }
+t("a, b = *v, not Arrays") { warm { |i| mds.two([i]) }; [mds.two(nil), mds.two(5), mds.two("s"), mds.two({k: 1}), mds.two(1..3), mds.two(ToAOnly.new)] }
+t("_, sub = *s.split")     { warm { |i| mds.first("text/#{i}") }; [mds.first("text/html"), mds.first("text"), mds.first("")] }
+t("@p, @q = *v")           { warm { |i| mds.ivars([i, i]) }; [mds.ivars([:a]), mds.p, mds.q] }
+t("value of a, b = *v")    { warm { |i| mds.value([i, i]) }; v = [1, 2]; r = mds.value(v); [r, r.equal?(v), r.frozen?, mds.value(nil), mds.value(7)] }
+t("value, a subclass")     { s = MDSub[1, 2]; r = mds.value(s); [r, r.class, r.equal?(s), mds.two(s)] }
+t("value, frozen Array")   { f = [1, 2].freeze; r = mds.value(f); [r.frozen?, r << 3] }
+t("frozen self")           { q = MDS.new; warm { |i| q.frozen_ivar([i, i]) }; q.freeze; [(q.frozen_ivar([5, 6]) rescue $!.class), q.p] }
+
+# `a, *r = v' (JitCompiler.HasNamedRest, IR_JIT_DESTRUCTURE_NAMED_REST)
+class MDN
+  attr_reader :h, :t
+  def split(v)
+    first, *rest = v
+    [first, rest]
+  end
+  def three(v)
+    a, b, *r = v
+    [a, b, r]
+  end
+  def ivars(v)
+    @h, *@t = v
+    [@h, @t]
+  end
+  def own(v)
+    _, *r = v
+    r << :added
+    r
+  end
+  def value(v) = (a, *r = v)
+  def retype(v)
+    r = 1
+    a, *r = v
+    [a, r, r.class]
+  end
+  def splat_rest(v)
+    a, *r = *v
+    [a, r]
+  end
+  def size(v)
+    _, *r = v
+    r.size
+  end
+end
+mdn = MDN.new
+t("first, *rest = v")      { warm { |i| mdn.split([i, i, i]) }; [mdn.split([1, 2, 3]), mdn.split([1]), mdn.split([]), mdn.split([nil, nil])] }
+t("*rest, not Arrays")     { warm { |i| mdn.split([i]) }; [mdn.split(nil), mdn.split(5), mdn.split("s"), mdn.split(Pairish.new), mdn.split(ToAOnly.new)] }
+t("a, b, *r = v")          { warm { |i| mdn.three([i, i, i, i]) }; [mdn.three([1, 2, 3, 4, 5]), mdn.three([1, 2]), mdn.three([1])] }
+t("@h, *@t = v")           { warm { |i| mdn.ivars([i, i]) }; [mdn.ivars([:a, :b, :c]), mdn.h, mdn.t, mdn.ivars([])] }
+t("the rest is its own")   { v = [1, 2, 3]; warm { mdn.own(v) }; [mdn.own(v), v, mdn.own(v).equal?(mdn.own(v))] }
+t("rest of a subclass")    { s = MDSub[1, 2, 3]; warm { mdn.split(s) }; r = mdn.split(s); [r, r[1].class] }
+t("value of a, *r = v")    { warm { |i| mdn.value([i, i]) }; v = [1, 2]; r = mdn.value(v); [r, r.equal?(v), mdn.value(nil)] }
+t("rest retypes a local")  { warm { |i| mdn.retype([i, i]) }; [mdn.retype([1, 2, 3]), mdn.retype([1])] }
+t("a, *r = *v")            { warm { |i| mdn.splat_rest([i, i]) }; [mdn.splat_rest([1, 2, 3]), mdn.splat_rest(nil), mdn.splat_rest(4)] }
+t("rest size")             { warm { |i| mdn.size([i] * (i % 5)) }; [mdn.size([1, 2, 3]), mdn.size([]), mdn.size([1])] }
+t("frozen self, *@t")      { q = MDN.new; warm { |i| q.ivars([i, i]) }; q.freeze; [(q.ivars([5, 6]) rescue $!.class), q.h, q.t] }
+puts "end"

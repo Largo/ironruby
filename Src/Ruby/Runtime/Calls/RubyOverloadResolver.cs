@@ -449,7 +449,8 @@ namespace IronRuby.Runtime.Calls {
                 keywords = (list.Count > 0) ? list[list.Count - 1] as Hash : null;
                 // a hash a ruby2_keywords method carries is turned back into keywords when splatted:
                 // (at a splat written in Ruby without a `**' only: RubyCallFlags.HasRuby2KeywordsSplat)
-                if (keywords == null || !keywords.IsKeywordArguments && !(keywords.IsRuby2KeywordsHash && args.Signature.HasRuby2KeywordsSplat)) {
+                if (keywords == null || !keywords.IsKeywordArguments && !(keywords.IsRuby2KeywordsHash && args.Signature.HasRuby2KeywordsSplat &&
+                    !(list is RubyArray array && array.IsLastItemPositional))) {
                     return null;
                 }
             } else {
