@@ -526,5 +526,34 @@ RiProbe
 RiProbe
 ");
         }
+        /// <summary>
+        /// A typed body's call through its site with a scope of its locals (JitSelfCallSite.InvokeFull: the body's value, here
+        /// instance_eval through an alias): an eval's "(eval at file:line)" names the line of the call, as CRuby does, not the
+        /// line of the typed body's own caller, which the frame records alone named.
+        /// </summary>
+        public void JitCore_SiteCallEvalLabel1() {
+            TestOutput(@"
+class ElC
+  def m(a) = (@k = a; a + 1)
+end
+class ElIE; alias m instance_eval; end
+class ElP
+  def go(o, a)
+    x = 10
+    x += 1
+    o.m(a)
+  end
+end
+pr = ElP.new
+c = ElC.new
+k = 0
+300.times { k += 1; pr.go(c, k.odd? ? 3 : 's') rescue nil }
+p pr.go(ElIE.new, ""__FILE__.sub(/^.*:/, '')""), pr.go(ElIE.new, '[x, a.size]'), pr.go(c, 1)
+", @"
+""10)""
+[11, 11]
+2
+");
+        }
     }
 }

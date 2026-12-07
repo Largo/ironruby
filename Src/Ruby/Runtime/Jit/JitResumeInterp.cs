@@ -656,13 +656,28 @@ namespace IronRuby.Runtime.Jit {
             if (JitRuntime.Verbose) { FullCalls++; }
             var rfc = RubyOps.EnterLightMethod(null);
             var own = site.MakeScope(site._scope, self, live, rfc);
+            _madeScopeCalls++;
             try {
                 return site.Call(site._full, own, receiver, args);
             } catch (MethodUnwinder unwinder) when (RubyOps.IsMethodUnwinderTargetFrame(own, unwinder)) {
                 return unwinder.ReturnValue;
             } finally {
+                _madeScopeCalls--;
                 RubyOps.LeaveLightMethodFrame(rfc, own);
             }
+        }
+
+        // InvokeFull calls with a scope that no interpreted frame or frame record stands for: the typed body's frame is on
+        // the CLR stack alone (JitFrames). How many such calls the thread is in, for MadeScopeCall.
+        [ThreadStatic] private static int _madeScopeCalls;
+
+        /// <summary>
+        /// Whether the thread is in a call InvokeFull made with a scope of a typed body's locals: what reads the place of its
+        /// caller from the frame records (RubyUtils.DefaultEvalFileName, an eval's "(eval at file:line)") would pass the typed
+        /// body over and name the line of the body's own caller.
+        /// </summary>
+        internal static bool MadeScopeCall {
+            get { return _madeScopeCalls > 0; }
         }
 
         // the calls that answered RubyOps.LightScopeRequired where the typed body gave way (ScopeRequired): not bound again

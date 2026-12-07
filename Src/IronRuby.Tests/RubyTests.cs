@@ -449,6 +449,7 @@ namespace IronRuby.Tests {
                 JitCore_RaiseDeopt1,
                 JitCore_ReceiverSiteReview1,
                 JitCore_RactorIVarStore1,
+                JitCore_SiteCallEvalLabel1,
                 FloatObjectId1,
                 JitCensus1,
                 BlockLoopEachIndex1,
