@@ -1685,6 +1685,7 @@ namespace IronRuby.Tests {
                 SymbolProc_Ruby2KeywordsSameHash1,
                 ARGF_InplaceStdin1,
                 Encode_UndefinedInCodePage1,
+                Encode_OneWayToCodePage1,
                 Hash_TransformValuesMutatedKey1,
                 Hash_FetchKeptKeyError1,
                 Enumerable_TallyBasicObject1,
