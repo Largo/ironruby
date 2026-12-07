@@ -250,6 +250,15 @@ namespace IronRuby.Runtime.Calls {
             }
         }
 
+        // super into a library method is a call of a C function in MRI too: :c_call and :c_return, as for a call
+        internal override void BuildSuperCallNoFlow(MetaObjectBuilder/*!*/ metaBuilder, CallArguments/*!*/ args, string/*!*/ name, RubyModule/*!*/ declaringModule) {
+            base.BuildSuperCallNoFlow(metaBuilder, args, name, declaringModule);
+
+            if (TracePoint.CCallTracing && !metaBuilder.Error && metaBuilder.Result != null) {
+                metaBuilder.Result = AddCallTracing(this, metaBuilder.Result, args, name);
+            }
+        }
+
         /// <summary>
         /// :c_call before and :c_return after <paramref name="call"/>, the body of a rule for <paramref name="info"/>, a
         /// method CRuby implements in C (a library method, an attr_reader or attr_writer). Only for a rule bound while

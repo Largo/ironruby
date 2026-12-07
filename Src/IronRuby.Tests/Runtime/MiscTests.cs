@@ -13435,5 +13435,32 @@ ev.each { |e| p e }
 [:c_return, :fetch]
 ");
         }
+
+        /// <summary>
+        /// super into a library method reports :c_call and :c_return, as a call of it does: Array#size from a subclass's size,
+        /// and BasicObject#method_missing from an override's super.
+        /// </summary>
+        public void TracePoint_SuperIntoLibrary1() {
+            TestOutput(@"
+class C
+  def method_missing(name, *a) = super(name, *a)
+end
+class D < Array
+  def size = super
+end
+ev = []
+tp = TracePoint.new(:c_call, :c_return) { |t| ev << [t.event, t.method_id, t.defined_class] if [:method_missing, :size].include?(t.method_id) }
+tp.enable do
+  (C.new.other rescue nil)
+  D.new.size
+end
+ev.each { |e| p e }
+", @"
+[:c_call, :method_missing, BasicObject]
+[:c_return, :method_missing, BasicObject]
+[:c_call, :size, Array]
+[:c_return, :size, Array]
+");
+        }
     }
 }
