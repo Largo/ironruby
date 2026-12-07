@@ -323,10 +323,15 @@ namespace IronRuby.Runtime.Jit {
             // frame's filter makes it.
             var unwinder = Ast.Variable(typeof(MethodUnwinder), "#unwinder");
             var result = Ast.Variable(typeof(object), "#framed");
+            // EnterLightMethod makes a safe point, after the entry's guards: a signal handler waiting there runs Ruby code, which
+            // may redefine an operator the body has inlined before its first statement. As after a yield (CallReturnCheck): if
+            // what the body was compiled under moved, a deopt, which the entry takes, before any statement, to the generic body.
             return Ast.Block(typeof(object), new[] { _yieldRfc, _yieldBfcVar, result },
                 Ast.Assign(_yieldRfc, Ast.Call(typeof(RubyOps).GetMethod("EnterLightMethod"), BlockParameter)),
                 Ast.TryCatchFinally(
-                    Ast.Assign(result, body),
+                    Ast.Block(
+                        Ast.IfThen(WorldMoved(), Ast.Call(JitRuntime.M("CallReturnDeopt"))),
+                        Ast.Assign(result, body)),
                     Ast.Call(typeof(RubyOps).GetMethod("LeaveLightMethodFrame"), _yieldRfc, Ast.Constant(null, typeof(RubyScope))),
                     Ast.Catch(unwinder, Ast.Assign(result, Ast.Field(unwinder, "ReturnValue")),
                         Ast.ReferenceEqual(Ast.Field(unwinder, "TargetFrame"), _yieldRfc))

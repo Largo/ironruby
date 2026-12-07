@@ -448,6 +448,7 @@ namespace IronRuby.Tests {
                 JitCore_FloatIVars1,
                 JitCore_RaiseDeopt1,
                 JitYield_NoBlockBacktrace1,
+                JitYield_SignalAtEntry1,
                 FloatObjectId1,
                 JitCensus1,
                 BlockLoopEachIndex1,
