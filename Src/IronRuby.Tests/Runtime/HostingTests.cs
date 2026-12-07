@@ -1429,8 +1429,10 @@ end
                 (int)switches["Verbosity"] == 2);
             Assert(IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!/bin/sh -e").Count == 0);
             Assert(IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches(null).Count == 0);
+            // -K takes the letter after it, and the cluster goes on: -Kun is -Ku -n
             switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -Kun -s -w");
-            Assert(switches.Count == 1 && (int)switches["Verbosity"] == 2);
+            Assert(switches.Count == 3 && (int)switches["Verbosity"] == 2 && (bool)switches["LoopOverInput"] &&
+                switches["DefaultEncoding"] == IronRuby.Builtins.RubyEncoding.UTF8);
             // -W:category is no level, and the next word is read as usual
             Assert(IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!/usr/bin/env ruby -W:no-deprecated").Count == 0);
             switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!/usr/bin/env ruby -W:performance -l");
@@ -1441,6 +1443,46 @@ end
             });
             Assert(Context.RubyOptions.ChopLines && Context.RubyOptions.AutoSplit && !Context.RubyOptions.LoopOverInput);
             TestOutput(@"p [$-l, $-a, $-p, $DEBUG, $-d]", @"[true, true, false, true, true]");
+        }
+
+        /// <summary>
+        /// A #! line's -v sets $VERBOSE (the version is not printed then), and its -K the encoding the script is read in
+        /// and, when the command line named none, Encoding.default_external; the letter after -K is taken whatever it is
+        /// (-Kxw is -w). The script is read in the external encoding's name, the command line's -E when it had one, as
+        /// MRI's prism_script_shebang_callback does, and a -K on the command line wins. Results are CRuby 4.0.10's.
+        /// </summary>
+        public void ScriptLineSwitches2() {
+            var switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -v");
+            Assert(switches.Count == 1 && (int)switches["Verbosity"] == 2);
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -W0 -vw");
+            Assert(switches.Count == 1 && (int)switches["Verbosity"] == 2);
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -Kxw");
+            Assert(switches.Count == 1 && (int)switches["Verbosity"] == 2);
+            Assert(IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -K").Count == 0);
+            foreach (var pair in new[] { Tuple.Create("e", IronRuby.Builtins.RubyEncoding.EUCJP), Tuple.Create("S", IronRuby.Builtins.RubyEncoding.SJIS),
+                Tuple.Create("n", IronRuby.Builtins.RubyEncoding.Binary), Tuple.Create("A", IronRuby.Builtins.RubyEncoding.Binary) }) {
+                switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -K" + pair.Item1);
+                Assert(switches.Count == 1 && switches["DefaultEncoding"] == pair.Item2);
+            }
+
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -Ke");
+            IronRuby.Hosting.RubyCommandLine.ApplyScriptLineKCode(Context, Context.RubyOptions, switches);
+            Assert(switches["DefaultEncoding"] == IronRuby.Builtins.RubyEncoding.EUCJP &&
+                Context.DefaultExternalEncoding == IronRuby.Builtins.RubyEncoding.EUCJP);
+
+            // -E on the command line: the script is read as its encoding, which stays the default external
+            var options = new IronRuby.Runtime.RubyOptions(new System.Collections.Generic.Dictionary<string, object> { { "ExternalEncoding", "ISO-8859-1" } });
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -Ks");
+            Context.DefaultExternalEncoding = IronRuby.Builtins.RubyEncoding.UTF8;
+            IronRuby.Hosting.RubyCommandLine.ApplyScriptLineKCode(Context, options, switches);
+            Assert(((IronRuby.Builtins.RubyEncoding)switches["DefaultEncoding"]).Name == "ISO-8859-1" &&
+                Context.DefaultExternalEncoding == IronRuby.Builtins.RubyEncoding.UTF8);
+
+            // -K on the command line: the #! line's is passed over
+            options = new IronRuby.Runtime.RubyOptions(new System.Collections.Generic.Dictionary<string, object> { { "DefaultEncoding", IronRuby.Builtins.RubyEncoding.UTF8 } });
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -Ke");
+            IronRuby.Hosting.RubyCommandLine.ApplyScriptLineKCode(Context, options, switches);
+            Assert(switches.Count == 0 && Context.DefaultExternalEncoding == IronRuby.Builtins.RubyEncoding.UTF8);
         }
     }
 }
