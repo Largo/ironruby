@@ -332,8 +332,8 @@ namespace IronRuby.Builtins {
             return true;
         }
 
-        [RubyMethod("to_s")]
         [RubyMethod("inspect")]
+        [RubyMethod("to_s")]
         public static MutableString/*!*/ Inspect(RubyStruct/*!*/ self) {
             RubyContext context = self.ImmediateClass.Context;
 

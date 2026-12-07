@@ -1416,6 +1416,7 @@ probe(""Range#first(odd)"") { (1..3).public_send(:first, ODD) }
 probe(""Range#last(odd)"") { (1..3).public_send(:last, ODD) }
 probe(""Rational#*(odd)"") { 3r.public_send(:*, ODD) }
 probe(""Time#round(odd)"") { Time.at(0).utc.public_send(:round, ODD) }
+probe(""File.join(odd)"") { File.join(ODD) }
 ", @"
 Array#max {raise}: RuntimeError: block (2 levels) in <main> < Array#max < Kernel#public_send < block in <main>
 Array#min(odd): TypeError: Array#min < Kernel#public_send < block in <main>
@@ -1438,6 +1439,254 @@ Range#first(odd): TypeError: Range#first < Kernel#public_send < block in <main>
 Range#last(odd): TypeError: Range#last < Kernel#public_send < block in <main>
 Rational#*(odd): TypeError: Rational#* < Kernel#public_send < block in <main>
 Time#round(odd): TypeError: Time#round < Kernel#public_send < block in <main>
+File.join(odd): TypeError: File.join < block in <main>
+");
+        }
+
+        /// <summary>
+        /// An argument a library method's binder cannot convert raises in that method's frame, as MRI's C method raises it: the
+        /// backtrace starts with `Array#first', whether the call is the rule's, a send's (LibraryCallPlan), a Method#call's or a
+        /// super's, cold or optimized; the prelude's set operations raise in their own frame.
+        /// </summary>
+        public void Backtrace_ConversionErrorFrames1() {
+            TestOutput(@"
+require 'ruby4'
+class Odd; end
+ODD = Odd.new
+def labels
+  yield
+  nil
+rescue Exception => e
+  ""#{e.class}: "" + e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" && l !~ /\Ablock in Object#probe/ }.join("" < "")
+end
+# each cold, then after 300 calls
+def probe(name, &body)
+  seen = [labels(&body)]
+  300.times { labels(&body) }
+  v = labels(&body)
+  seen << v unless seen.include?(v)
+  puts ""#{name}: #{seen.join('  |  ')}""
+end
+probe(""Array#first(odd)"") { [3, 1, 2].first(ODD) }
+probe(""send Array#first(odd)"") { [3, 1, 2].public_send(:first, ODD) }
+probe(""Array#&(odd)"") { [3, 1, 2] & ODD }
+probe(""Array#*(odd)"") { [3, 1, 2].public_send(:*, ODD) }
+probe(""Array#drop(odd)"") { [3, 1, 2].method(:drop).call(ODD) }
+probe(""Array#difference(odd)"") { [3, 1, 2].difference([1], ODD) }
+probe(""Array#intersect?(odd)"") { [3, 1, 2].intersect?(ODD) }
+probe(""String#center(odd)"") { ""abc"".center(ODD) }
+probe(""String#[](odd)"") { ""abc"".public_send(:[], ODD) }
+probe(""String#*(odd)"") { ""abc"" * ODD }
+probe(""Integer#+(odd)"") { 7 + ODD }
+probe(""Array#pack(odd)"") { [1].pack(ODD) }
+probe(""File.join(odd)"") { File.join(ODD) }
+probe(""Kernel#respond_to?(odd)"") { Object.new.respond_to?(ODD) }
+class A2 < Array; def first(n) = super; end
+probe(""super Array#first(odd)"") { A2.new.first(ODD) }
+", @"
+Array#first(odd): TypeError: Array#first < block in <main>
+send Array#first(odd): TypeError: Array#first < Kernel#public_send < block in <main>
+Array#&(odd): TypeError: Array#& < block in <main>
+Array#*(odd): TypeError: Array#* < Kernel#public_send < block in <main>
+Array#drop(odd): TypeError: Array#drop < Method#call < block in <main>
+Array#difference(odd): TypeError: Array#difference < block in <main>
+Array#intersect?(odd): TypeError: Array#intersect? < block in <main>
+String#center(odd): TypeError: String#center < block in <main>
+String#[](odd): TypeError: String#[] < Kernel#public_send < block in <main>
+String#*(odd): TypeError: String#* < block in <main>
+Integer#+(odd): TypeError: Integer#+ < block in <main>
+Array#pack(odd): TypeError: Array#pack < block in <main>
+File.join(odd): TypeError: File.join < block in <main>
+Kernel#respond_to?(odd): TypeError: Kernel#respond_to? < block in <main>
+super Array#first(odd): TypeError: Array#first < A2#first < block in <main>
+");
+        }
+
+        /// <summary>
+        /// MRI defines is_a? and kind_of? (merge! and update, / and quo, to_a and entries) with one C function, and a backtrace names
+        /// its frame by the name called: Kernel#kind_of? raises `class or module required' as Kernel#kind_of?. Each name has a method
+        /// of its own (SameRubyMethodAttribute), the same method to UnboundMethod#==.
+        /// </summary>
+        public void Backtrace_CalledNameLabels2() {
+            TestOutput(@"
+require 'ruby4'
+class Odd; end
+ODD = Odd.new
+def labels
+  yield
+  nil
+rescue Exception => e
+  ""#{e.class}: "" + e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" && l !~ /\Ablock in Object#probe/ }.join("" < "")
+end
+def probe(name, &body)
+  seen = [labels(&body)]
+  300.times { labels(&body) }
+  v = labels(&body)
+  seen << v unless seen.include?(v)
+  puts ""#{name}: #{seen.join('  |  ')}""
+end
+class E; include Enumerable; def each = raise(""x""); end
+probe(""Kernel#kind_of?(odd)"") { Object.new.kind_of?(ODD) }
+probe(""Kernel#is_a?(odd)"") { Object.new.is_a?(ODD) }
+probe(""send Kernel#kind_of?(odd)"") { Object.new.public_send(:kind_of?, ODD) }
+probe(""Hash#update(odd)"") { {a: 1}.update(ODD) }
+probe(""Hash#merge!(odd)"") { {a: 1}.merge!(ODD) }
+probe(""Rational#quo(odd)"") { 3r.quo(ODD) }
+probe(""Rational#/(odd)"") { 3r.public_send(:/, ODD) }
+probe(""Enumerable#entries"") { E.new.entries }
+probe(""Enumerable#to_a"") { E.new.to_a }
+p Kernel.instance_method(:kind_of?) == Kernel.instance_method(:is_a?), Hash.instance_method(:update) == Hash.instance_method(:merge!)
+p Enumerable.instance_method(:entries) == Enumerable.instance_method(:to_a), Rational.instance_method(:quo) == Rational.instance_method(:/)
+p 1.kind_of?(Integer), {a: 1}.update({b: 2}) { |*| 0 }, 3r.quo(2), (1..3).each_slice(2).entries, Hash.instance_method(:update).arity
+", @"
+Kernel#kind_of?(odd): TypeError: Kernel#kind_of? < block in <main>
+Kernel#is_a?(odd): TypeError: Kernel#is_a? < block in <main>
+send Kernel#kind_of?(odd): TypeError: Kernel#kind_of? < Kernel#public_send < block in <main>
+Hash#update(odd): TypeError: Hash#update < block in <main>
+Hash#merge!(odd): TypeError: Hash#merge! < block in <main>
+Rational#quo(odd): TypeError: Rational#quo < block in <main>
+Rational#/(odd): TypeError: Rational#/ < Kernel#public_send < block in <main>
+Enumerable#entries: RuntimeError: E#each < Enumerable#entries < block in <main>
+Enumerable#to_a: RuntimeError: E#each < Enumerable#to_a < block in <main>
+true
+true
+true
+true
+true
+{a: 1, b: 2}
+(3/2)
+[[1, 2], [3]]
+-1
+");
+        }
+
+        /// <summary>
+        /// A name MRI defines as an alias of another (Array#to_s of #inspect, Integer#magnitude of #abs, Time.gm of Time.utc) is one
+        /// here too: UnboundMethod#inspect and #original_name show it, and a frame - an error the method raises, a wrong number of
+        /// arguments - is the original's, `Array#inspect'. Data#inspect is the method and #to_s its alias, as in MRI.
+        /// </summary>
+        public void Backtrace_AliasLabels1() {
+            TestOutput(@"
+require 'ruby4'
+class Odd; end
+ODD = Odd.new
+def labels
+  yield
+  nil
+rescue Exception => e
+  ""#{e.class}: "" + e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" && l !~ /\Ablock in Object#probe/ }.join("" < "")
+end
+def probe(name, &body)
+  seen = [labels(&body)]
+  300.times { labels(&body) }
+  v = labels(&body)
+  seen << v unless seen.include?(v)
+  puts ""#{name}: #{seen.join('  |  ')}""
+end
+class Bad; def inspect = raise(""x""); end
+probe(""Array#to_s(odd)"") { [1].to_s(ODD) }
+probe(""Array#to_s bad"") { [Bad.new].to_s }
+probe(""Struct#to_s(odd)"") { Struct.new(:a).new(1).to_s(ODD) }
+probe(""Integer#magnitude(odd)"") { 1.magnitude(ODD) }
+probe(""Float#inspect(odd)"") { 1.5.inspect(ODD) }
+probe(""Symbol#intern(odd)"") { :a.intern(ODD) }
+probe(""Proc#inspect(odd)"") { proc {}.inspect(ODD) }
+probe(""Data#to_s bad"") { Data.define(:a).new(a: Bad.new).to_s }
+p Array.instance_method(:to_s), Hash.instance_method(:to_s), Data.instance_method(:to_s), Module.instance_method(:inspect)
+p [[Struct, :to_s], [Symbol, :id2name], [Symbol, :intern], [Integer, :inspect], [Integer, :magnitude], [Float, :inspect],
+   [Float, :magnitude], [Proc, :inspect], [Time, :iso8601], [TrueClass, :inspect], [FalseClass, :inspect], [Thread, :inspect],
+   [IO, :to_i], [Encoding, :to_s]].map { |m, n| m.instance_method(n).original_name }
+p Time.method(:gm).original_name, Time.method(:mktime).original_name
+p [1].to_s, {a: 1}.to_s, Struct.new(:a).new(1).to_s, :a.id2name, :a.intern, 12.inspect, -1.magnitude, 1.5.inspect, -1.5.magnitude
+p true.inspect, false.inspect, Encoding::UTF_8.to_s, $stdin.to_i, Time.gm(2000).iso8601, Data.define(:a).new(a: 1).to_s
+", @"
+Array#to_s(odd): ArgumentError: Array#inspect < block in <main>
+Array#to_s bad: RuntimeError: Bad#inspect < Array#inspect < block in <main>
+Struct#to_s(odd): ArgumentError: Struct#inspect < block in <main>
+Integer#magnitude(odd): ArgumentError: Integer#abs < block in <main>
+Float#inspect(odd): ArgumentError: Float#to_s < block in <main>
+Symbol#intern(odd): ArgumentError: Symbol#to_sym < block in <main>
+Proc#inspect(odd): ArgumentError: Proc#to_s < block in <main>
+Data#to_s bad: RuntimeError: Bad#inspect < Data#inspect < block in <main>
+#<UnboundMethod: Array#to_s(inspect)()>
+#<UnboundMethod: Hash#to_s(inspect)()>
+#<UnboundMethod: Data#to_s(inspect)()>
+#<UnboundMethod: Module#inspect(to_s)()>
+[:inspect, :to_s, :to_sym, :to_s, :abs, :to_s, :abs, :to_s, :xmlschema, :to_s, :to_s, :to_s, :fileno, :name]
+:utc
+:local
+""[1]""
+""{a: 1}""
+""#<struct a=1>""
+""a""
+:a
+""12""
+1
+""1.5""
+1.5
+""true""
+""false""
+""UTF-8""
+0
+""2000-01-01T00:00:00Z""
+""#<data a=1>""
+");
+        }
+
+        /// <summary>
+        /// A wrong number of arguments of Class#new raises in the frame of the initialize the class has, as MRI's does:
+        /// `Exception#initialize' for RuntimeError.new(1, 2), `Thread::Mutex#initialize' for Mutex.new(1), whose library defines no
+        /// initialize of its own, `A#initialize' for a Ruby one; a CLR constructor's argument conversions raise in that frame too.
+        /// </summary>
+        public void Backtrace_ConstructorArityFrames1() {
+            TestOutput(@"
+require 'ruby4'
+class Odd; end
+ODD = Odd.new
+def labels
+  yield
+  nil
+rescue Exception => e
+  ""#{e.class}: "" + e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" && l !~ /\Ablock in Object#probe/ }.join("" < "")
+end
+def probe(name, &body)
+  seen = [labels(&body)]
+  300.times { labels(&body) }
+  v = labels(&body)
+  seen << v unless seen.include?(v)
+  puts ""#{name}: #{seen.join('  |  ')}""
+end
+class A; def initialize(a); end; end
+class B < Exception; end
+probe(""Exception.new(1, 2)"") { Exception.new(1, 2) }
+probe(""RuntimeError.new(1, 2)"") { RuntimeError.new(1, 2) }
+probe(""B.new(1, 2)"") { B.new(1, 2) }
+probe(""KeyError.new(1, 2)"") { KeyError.new(1, 2) }
+probe(""Mutex.new(1)"") { Mutex.new(1) }
+probe(""Object.new(1)"") { Object.new(1) }
+probe(""Hash.new(1, 2)"") { Hash.new(1, 2) }
+probe(""Range.new(1)"") { Range.new(1) }
+probe(""Thread::Queue.new(1, 2)"") { Thread::Queue.new(1, 2) }
+probe(""Class.new(1, 2)"") { Class.new(1, 2) }
+probe(""Module.new(1)"") { Module.new(1) }
+probe(""Set.new(1, 2)"") { Set.new(1, 2) }
+probe(""A.new"") { A.new }
+probe(""Range.new(odd)"") { Range.new(1, 2, 3, 4) }
+", @"
+Exception.new(1, 2): ArgumentError: Exception#initialize < block in <main>
+RuntimeError.new(1, 2): ArgumentError: Exception#initialize < block in <main>
+B.new(1, 2): ArgumentError: Exception#initialize < block in <main>
+KeyError.new(1, 2): ArgumentError: KeyError#initialize < block in <main>
+Mutex.new(1): ArgumentError: Thread::Mutex#initialize < block in <main>
+Object.new(1): ArgumentError: BasicObject#initialize < block in <main>
+Hash.new(1, 2): ArgumentError: Hash#initialize < block in <main>
+Range.new(1): ArgumentError: Range#initialize < block in <main>
+Thread::Queue.new(1, 2): ArgumentError: Thread::Queue#initialize < block in <main>
+Class.new(1, 2): ArgumentError: Class#initialize < block in <main>
+Module.new(1): ArgumentError: Module#initialize < block in <main>
+Set.new(1, 2): ArgumentError: Set#initialize < block in <main>
+A.new: ArgumentError: A#initialize < block in <main>
+Range.new(odd): ArgumentError: Range#initialize < block in <main>
 ");
         }
 

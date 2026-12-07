@@ -1581,6 +1581,10 @@ namespace IronRuby.Tests {
                 Backtrace_MethodCallFrames1,
                 Backtrace_MethodProcFrames1,
                 Backtrace_TailCalledLibraryFrames3,
+                Backtrace_ConversionErrorFrames1,
+                Backtrace_CalledNameLabels2,
+                Backtrace_AliasLabels1,
+                Backtrace_ConstructorArityFrames1,
                 Backtrace_OptimizedLibraryFrames1,
                 Backtrace_FileInitializeFrames1,
 
