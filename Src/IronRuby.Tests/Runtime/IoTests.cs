@@ -1626,7 +1626,8 @@ end
         public void IO_ReadAfterConversionError1() {
             TestOutput(@"
 require 'ruby4'
-path = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_invalid_read_#{$$}.txt"")
+require 'tmpdir'
+path = File.join(Dir.tmpdir, ""ir_invalid_read_#{$$}.txt"")
 begin
   File.binwrite(path, ""あい\x80うえ\n2\n"")
   open(path, ""r:utf-8:euc-jp"") { |f| (f.read rescue p [$!.class, $!.error_bytes]); p f.read }
