@@ -901,6 +901,46 @@ false
         }
 
         /// <summary>
+        /// A Proc keeps its frozen and shareable flags itself (Proc._stateFlags), not in weak tables: freeze, dup and clone,
+        /// instance variables of a frozen proc, lambdas, Ractor.shareable_proc and make_shareable with outer variables that are
+        /// shareable or not, a subclass of Proc (whose instances keep the frozen flag in their instance data), and threads.
+        /// </summary>
+        public void Proc_StateFlags1() {
+            TestOutput(@"
+require 'ruby4'
+pr = proc { 1 }
+r = [pr.frozen?]
+pr.instance_variable_set(:@a, 1)
+pr.freeze
+r << pr.frozen? << pr.dup.frozen? << pr.clone.frozen? << pr.instance_variable_get(:@a)
+r << (begin; pr.instance_variable_set(:@b, 2); rescue => e; e.class; end)
+r << pr.clone.instance_variable_get(:@a)
+lm = lambda { 2 }.freeze
+r << lm.frozen? << lm.lambda? << lm.call
+sp = Ractor.shareable_proc { 3 }
+r << sp.frozen? << Ractor.shareable?(sp) << sp.call << Ractor.shareable?(proc { 4 })
+name = :x
+sp2 = Ractor.shareable_proc { name }
+r << Ractor.shareable?(sp2) << sp2.call
+x = ""str""
+r << (begin; Ractor.shareable_proc { x }; rescue => e; e.class; end)
+pp2 = nil.instance_eval { proc { 5 } }
+Ractor.make_shareable(pp2)
+r << Ractor.shareable?(pp2) << pp2.frozen?
+class MyProc < Proc; end
+mp = MyProc.new { 6 }
+r << mp.frozen? << mp.freeze.frozen? << mp.class << mp.dup.frozen? << mp.clone.frozen?
+r << (begin; Ractor.make_shareable(proc { x }); rescue => e; e.class; end)
+r << proc { 7 }.frozen? << method(:p).to_proc.frozen?
+p r
+p (1..4).map { Thread.new { 300.times.count { q = proc { 1 }; q.freeze; q.frozen? && Ractor.shareable?(Ractor.shareable_proc { 2 }) } } }.map(&:value)
+", @"
+[false, true, false, true, 1, FrozenError, 1, true, true, 2, true, true, 3, false, true, :x, Ractor::IsolationError, true, true, false, true, MyProc, false, true, Ractor::IsolationError, false, false]
+[300, 300, 300, 300]
+");
+        }
+
+        /// <summary>
         /// One site over many objects whose methods define_singleton_method made of blocks: their dispatchers (LibraryDispatcher)
         /// go into the site's megamorphic table (LibraryDispatcher.IsKeyedByReceiverVersion); the objects called again, some of
         /// the methods redefined, and one with an optional parameter.
@@ -939,6 +979,90 @@ r << make(o)
 p r.uniq
 ", @"
 [12, 3, :custom]
+");
+        }
+
+        /// <summary>
+        /// The name method_added and singleton_method_added receive is the interned Symbol, frozen and the same object every
+        /// time, whether the method was named with a Symbol (a dynamic one included), a String or a non-ASCII name - the
+        /// library method that takes the name files a Symbol's CLR string as the symbol's (IR_HOOK_NAME_FROM_SYMBOL), and
+        /// the hook, called or left out, finds it there.
+        /// </summary>
+        public void Hooks_NameFromSymbol1() {
+            TestOutput(@"
+$got = []
+class C
+  def self.method_added(n) = $got << [n, n.frozen?, n.encoding, n.equal?(n.to_s.to_sym)]
+  def self.singleton_method_added(n) = $got << [n, n.frozen?, n.encoding, n.equal?(n.to_s.to_sym)]
+end
+s = :""dyn#{1 + 1}""
+C.define_method(s) {}
+C.define_method(""str#{3}"") {}
+C.define_method(:""é#{4}"") {}
+C.attr_accessor :""acc#{5}""
+C.define_singleton_method(:""cs#{6}"") {}
+C.alias_method :""al#{8}"", :dyn2
+$got.each { |x| p x }
+p $got[1][0].equal?(s), Symbol.all_symbols.include?(:al8)
+p C.define_method(:""ret#{9}"") {}.equal?(:ret9)
+p C.instance_method(:""é4"").name.equal?($got[3][0])
+", @"
+[:singleton_method_added, true, #<Encoding:US-ASCII>, true]
+[:dyn2, true, #<Encoding:US-ASCII>, true]
+[:str3, true, #<Encoding:US-ASCII>, true]
+[:é4, true, #<Encoding:UTF-8>, true]
+[:acc5, true, #<Encoding:US-ASCII>, true]
+[:acc5=, true, #<Encoding:US-ASCII>, true]
+[:cs6, true, #<Encoding:US-ASCII>, true]
+[:al8, true, #<Encoding:US-ASCII>, true]
+true
+true
+true
+true
+");
+        }
+
+        /// <summary>
+        /// The singleton class of an object with no modules and no entry of a hook's name answers the hook from the object's
+        /// class (IR_HOOK_FROM_CLASS): singleton_method_added on fresh objects before and after a warm-up, defined on the class
+        /// later and removed, in a module the object is extended with, on the singleton class of an object that is then
+        /// cloned (whose singleton class is copied) or dup'ed (whose is not), on Object, and undefined on the class.
+        /// </summary>
+        public void Hooks_SingletonFromClass1() {
+            TestOutput(@"
+$log = []
+PR = proc { 1 }
+def dsm(o, n) = (o.define_singleton_method(n, &PR); r = $log.dup; $log.clear; r)
+K = Class.new
+r = [dsm(K.new, :a)]
+20.times { |i| dsm(K.new, :""w#{i}"") }
+r << dsm(K.new, :b)
+K.class_eval { def singleton_method_added(n) = $log << [:k, n] }
+r << dsm(K.new, :c)
+K.send(:remove_method, :singleton_method_added)
+r << dsm(K.new, :d)
+M = Module.new { def singleton_method_added(n) = $log << [:m, n] }
+o = K.new; o.extend(M); r << dsm(o, :e)
+o = K.new; def o.singleton_method_added(n) = $log << [:own, n]
+$log.clear; r << dsm(o.clone, :f) << dsm(o.dup, :g)
+class Object; def singleton_method_added(n) = $log << [:object, n]; end
+r << dsm(K.new, :h)
+class Object; remove_method :singleton_method_added; end
+r << dsm(K.new, :i)
+K.send(:undef_method, :singleton_method_added)
+r << (dsm(K.new, :j) rescue $!.class)
+r.each { |x| p x }
+", @"
+[]
+[]
+[[:k, :c]]
+[]
+[[:m, :e]]
+[[:own, :f]]
+[]
+[[:object, :h]]
+[]
+NoMethodError
 ");
         }
     }
