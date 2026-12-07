@@ -1641,6 +1641,7 @@ namespace IronRuby.Tests {
                 Dir_ExistParentComponents1,
                 File_RealpathParentComponents1,
                 File_RealpathPipeDescriptor1,
+                IO_ReadAfterConversionError1,
                 File_OpenDirectoryParentComponents1,
                 File_OpenErrorMessages1,
                 Array_Cycle1,
