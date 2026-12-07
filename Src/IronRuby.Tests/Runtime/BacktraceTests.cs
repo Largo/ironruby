@@ -1718,6 +1718,37 @@ TypeError: no implicit conversion of Integer into String | 'String#center' < 'bl
         }
 
         /// <summary>
+        /// Enumerable#zip and Integer#remainder raise in their own frame, as MRI's C functions do: the prelude's used to call
+        /// Array#map and Numeric#remainder (an alias of it) on the way, whose frames showed.
+        /// </summary>
+        public void Backtrace_PreludeHelperFrames1() {
+            TestOutput(@"
+require 'ruby4'
+class Odd; end
+def l(s); yield; rescue Exception => e; puts ""#{s}: #{e.class}: #{e.message[0,60]} | #{e.backtrace_locations.map(&:label).first(3).join(' < ')}""; else puts ""#{s}: ok""; end
+l(""Hash#zip"") { {a: 1}.zip(Odd.new) }
+l(""Range#zip"") { (1..2).zip(Odd.new) }
+l(""Struct#zip"") { Struct.new(:a).new(1).zip([1], Odd.new) }
+l(""Integer#remainder"") { 7.remainder(Odd.new) }
+l(""Rational#remainder"") { 3r.remainder(Odd.new) }
+p({a: 1, b: 2}.reverse_each.to_a, {a: 1, b: 2}.reverse_each { |k, v| print k, v }, (1..3).zip([4, 5], 6..7), 7.remainder(-2), 3r.remainder(2), 7.remainder(2.5), -7.remainder(Float::INFINITY))
+", @"
+Hash#zip: TypeError: wrong argument type Odd (must respond to :each) | Enumerable#zip < block in <main> < Object#l
+Range#zip: TypeError: wrong argument type Odd (must respond to :each) | Enumerable#zip < block in <main> < Object#l
+Struct#zip: TypeError: wrong argument type Odd (must respond to :each) | Enumerable#zip < block in <main> < Object#l
+Integer#remainder: TypeError: Odd can't be coerced into Integer | Integer#remainder < block in <main> < Object#l
+Rational#remainder: TypeError: Odd can't be coerced into Rational | Numeric#remainder < block in <main> < Object#l
+b2a1[[:b, 2], [:a, 1]]
+{a: 1, b: 2}
+[[1, 4, 6], [2, 5, 7], [3, nil, nil]]
+1
+(1/1)
+2.0
+-7
+");
+        }
+
+        /// <summary>
         /// The library frames of the backtrace tests above, in optimized code: a whole run of this suite in one process tiers the
         /// library methods up (.NET's tiered compilation), and their optimized code made the call each ends in a tail call, which
         /// took the frame with it - Kernel#public_send's, Kernel#Integer's, Enumerator#next's, and Kernel#send's, without which a

@@ -860,7 +860,8 @@ module Enumerable
     end
   end unless method_defined?(:slice_after)
 
-  # the arguments go to #each, as Enumerable#to_a's do
+  # the arguments go to #each, as Enumerable#to_a's do. (MRI's enum_reverse_each walks its Array in C, with no
+  # Array#reverse_each frame under the block's; a loop here, to leave that frame out, cost Hash#reverse_each 12-17%.)
   def reverse_each(*args, &block)
     return to_enum(:reverse_each, *args) { size if respond_to?(:size) } unless block
     to_a(*args).reverse_each(&block)
@@ -1077,7 +1078,13 @@ module Enumerable
     private :__zip_in_turn__
 
     def zip(*others, &block)
-      sources = others.map { |other| __zip_source__(other) }
+      # (a loop, not #map: an argument that converts to nothing raises in Enumerable#zip's frame alone, as MRI's enum_zip)
+      sources = []
+      i = 0
+      while i < others.size
+        sources << __zip_source__(others[i])
+        i += 1
+      end
       enumerated = sources.reject { |source| source.is_a?(Array) || ZipIntegerRange__ === source }
       if !block && !enumerated.empty? && __zip_quiet_each__(self) &&
          enumerated.all? { |source| __zip_quiet_each__(source) }
@@ -3541,7 +3548,10 @@ class Numeric
   # (num_remainder.) The signs are asked with < and > (rb_num_negative_int_p and
   # rb_num_positive_int_p), and a value that has neither cannot be compared with 0.
   # A Float divisor that is infinite leaves the dividend as it is.
-  def remainder(other)
+  #
+  # The body is the helper Integer#remainder hands other divisors to, as MRI's int_remainder calls num_remainder: its frame
+  # does not show, as a C function's would not - `7.remainder(o)' raises in Integer#remainder's frame alone.
+  def __ir_num_remainder__(other)
     x = self
     unless other.is_a?(::Numeric)
       x, other = __ir_do_coerce__(other, true)
@@ -3556,7 +3566,10 @@ class Numeric
       z
     end
   end
-  alias __ir_num_remainder__ remainder
+
+  def remainder(other)
+    __ir_num_remainder__(other)
+  end
 
   def __ir_sign_p__(v, op)
     unless __ir_responds_to__(v, op)
