@@ -1603,8 +1603,9 @@ namespace IronRuby.Runtime {
             string path;
             int line;
             // The frame of the eval has a scope, so it is an interpreted frame or a compiled one with a record: the record
-            // walk finds it without the CLR stack walk, which cost 30-90 us of the ~250 of such an eval (gap 31).
-            if (!context.TryGetCurrentSourceLocation(true, out path, out line) || path == null) {
+            // walk finds it without the CLR stack walk, which cost 30-90 us of the ~250 of such an eval (gap 31). Not so a call
+            // a typed body made with a scope of its own locals (JitSelfCallSite.MadeScopeCall), whose frame only the CLR walk sees.
+            if (Jit.JitSelfCallSite.MadeScopeCall || !context.TryGetCurrentSourceLocation(true, out path, out line) || path == null) {
                 if (!context.TryGetCurrentSourceLocation(out path, out line) || path == null) {
                     return "(eval)";
                 }
