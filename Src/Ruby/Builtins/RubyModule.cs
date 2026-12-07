@@ -767,6 +767,15 @@ namespace IronRuby.Builtins {
 
         internal void InitializeMethodsNoLock() {
             if (MethodInitializationNeeded) {
+                // Most often this module alone - the singleton class of a new object, which define_singleton_method or `def o.x'
+                // gives its first method - and then the list of the ancestors to initialize (GetUninitializedAncestors) is just it.
+                if (_prepends.Length == 0 && _mixins.Length == 0) {
+                    var super = GetSuperClass();
+                    if (super == null || !super.MethodInitializationNeeded) {
+                        InitializeMethodTableNoLock();
+                        return;
+                    }
+                }
                 InitializeMethodsNoLock(GetUninitializedAncestors(true));
             }
         }
