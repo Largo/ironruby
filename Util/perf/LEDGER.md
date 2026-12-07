@@ -6932,6 +6932,25 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   rule's own arity error (the throw lifted under the frame, Call0). backtrace-frames-matrix gains 17 rows, all CRuby's in
   jit, nojit and tiering off. ab.rb on Range/Time/RuntimeError/Regexp/StringIO.new, m.call, public_send(:call), bind_call,
   a Method's Proc, map(&m): 0.51-1.04, within the spread or faster.
+  Round 24 (2026-12-07): the command-line and prelude differences left from PR 319's review, each reproduced on CRuby
+  4.0.10 first, one commit and one registered test each. b087577b: `-i` with ARGF.read lost the data (the last file's
+  in-place output ended at close and $stdout went back to STDOUT; MRI keeps it until the next file opens, and at exit).
+  6bb80943: -S takes an empty PATH element as the current directory and searches after -C (and -x dir). 30eaaf6a: warm
+  start served no -C request at all (ChangeDirectorySteps was not per-request), and its -C code entered the joined path
+  and threw on a missing directory; both starts now share RubyConsoleOptions.EnterDirectories, and check.py gains three
+  -C cases (all warm and cold alike). dc297d76: --enable/--disable/--debug/--dump read names as ruby.c's name_match_p
+  (prefixes, case, '-'/'_'), words split on commas and white space, --dump's +modifiers warned about as MRI does, the
+  missing-argument and invalid spellings. 3aa88e8c: --copyright, and usage > version > copyright as process_options
+  prints them. 4bcc66a5: an invalid switch's character escaped as proc_options does ([[:graph:]], \c?, lowercase
+  "\x%.2x" of the code point, an invalid byte read back from /proc/self/cmdline). 84b94946: the #! line's -v and -K
+  (the script read in the external encoding's name, prism_script_shebang_callback). 7929d001: Data and Struct
+  #deconstruct_keys(nil) answer the members, not a redefined #to_h. Timing: ab.rb on deconstruct_keys(nil) and
+  pattern matches of a Data and a Struct, 0.85-1.05, all within the spread; round 23's NoInlining constructors timed on
+  a raise-heavy loop and nine constructors, 0.95-1.02, all within the spread; the frame matrices with
+  DOTNET_TieredCompilation=0 as a mode: only the known Array.new block line.
+  Checked: IronRuby.Tests parallel (1,698) and one whole one-process run, both PASSED; ruby/spec command_line 0 failures,
+  language only the known into/to error; gate-matrices (hash-struct, value-object, struct, stdre, stdout-buffer; jit, nojit)
+  all same. Merged master 5aa1ad54 (008468a4).
 - **perf/json (2026-11-27) - `case` over String literals looks its subject up once while String#===
   is the library's (gap 7)** - gated 2026-11-28 (round 6's gate entry). Commit 0a78877 on `claude/perf-strsearch`, based on
   claude/happy-gauss-95wm2j 15285eb with 0518f08 merged in. Measured first: a perf profile of AWFY
