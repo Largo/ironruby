@@ -996,6 +996,18 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
    (`GetType() == typeof(RubyArray)` and Unsafe.As, as perf/jit-guards did for RubyObject) in ExactArray, IndexInt
    and IndexStoreInt; a store into RubyArray's own object[] without the covariance check (it never holds a covariant
    array); and the GetIVar -> TryReadCached -> AsRubyObject chain inlined for a site's cached shape. Not tried yet.
+   Round 17+3 took the three (see Landed, perf/nbody round 17+3): the second landed (Permute 0.81-0.90 of its time);
+   the first and the third were moot, and the profile above misled on both. The RubyArray tests were exact already,
+   with no type-test helper on the fast paths (DOTNET_JitDisasm of IndexInt and IndexStoreInt). And the ivar chain
+   is inlined: DOTNET_JitDisasm of IR|Permute#permute and jitentry$permute, with DOTNET_TieredCompilation=0 and the
+   rest of count.sh's environment (gcConcurrent=0, EnableWriteXorExecute=0, PerfMapEnabled=1), shows the cached read
+   inline and only GetIVarUncached called, nine sites - yet in the callgrind run that body called GetIVar 489,730
+   times, and GetIVar called TryReadCached and AsRubyObject. Under valgrind the .NET JIT made other inlining
+   decisions (cause not found; the body's id differed too, 685 against 507, so more had been compiled before it).
+   A callgrind profile of JIT-compiled code can therefore charge to helpers what a real run inlines: check a
+   profile's helper rows against DOTNET_JitDisasm of a run outside valgrind before acting on them. Instruction
+   counts of one shape under count.sh are still comparable between two builds (both run under valgrind), which is
+   how they are used; the second candidate's gain was confirmed by time.
 5. **Rules bake the interpreted LightLambda of a method the JIT never wraps**
    (`LightLambda::Run*`, ~1% of Richards' `schedule`): a rule-level read of the body's
    current delegate, as b78ec3f5 did for stubs, would remove the hop once the body is
