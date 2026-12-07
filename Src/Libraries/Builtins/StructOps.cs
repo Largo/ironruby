@@ -297,6 +297,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("to_a")]
         [RubyMethod("values")]
+        [RubyMethod("deconstruct")]
         public static RubyArray/*!*/ Values(RubyStruct/*!*/ self) {
             return new RubyArray(self.Values);
         }

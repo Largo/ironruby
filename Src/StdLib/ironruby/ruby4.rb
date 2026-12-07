@@ -3529,10 +3529,16 @@ class Numeric
     (self / other).floor
   end
 
+  # MRI defines modulo and % with one C function (the same method to UnboundMethod#==) and names a frame by the name
+  # called: a def of each, made the same method.
   def modulo(other)
     self - other * div(other)
   end
-  alias :% :modulo
+
+  def %(other)
+    self - other * div(other)
+  end
+  __ir_same_method__(:%, :modulo)
 
   # MRI's num_divmod is rb_assoc_new(num_div(x, y), num_modulo(x, y)), whose arguments gcc evaluates right
   # to left: the modulo first, which is what a coerce or an error in between shows.
@@ -4666,6 +4672,7 @@ class Float
   # on the pair of operands) turns `alias / quo` - #/ calling itself - into a NameError
   # ("1.0/2.0"). The guard is per thread and only for that pair, so a SystemStackError
   # that a program's own #/ raises goes on as it is.
+  # (fdiv and quo: a def of each, the same method, as Numeric's modulo and %)
   def fdiv(other)
     stack = (::Thread.current[:__ir_float_quo__] ||= [])
     float = ::Float === other
@@ -4679,7 +4686,21 @@ class Float
       stack.pop
     end
   end
-  alias :quo :fdiv
+
+  def quo(other)
+    stack = (::Thread.current[:__ir_float_quo__] ||= [])
+    float = ::Float === other
+    if stack.any? { |x, y| eql?(x) && (float ? other.eql?(y) : other.equal?(y)) }
+      ::Kernel.raise(::NameError.new("#{inspect}/#{other.inspect}", :/))
+    end
+    stack.push([self, other])
+    begin
+      self / other
+    ensure
+      stack.pop
+    end
+  end
+  __ir_same_method__(:quo, :fdiv)
 
   def positive?
     self > 0
@@ -13192,7 +13213,7 @@ class Struct
     self
   end
 
-  alias :deconstruct :to_a
+  # (#deconstruct is the C# #to_a's under a third name, StructOps.Values: MRI's one function, named in a frame as called)
 end
 
 # Struct.new(..., keyword_init: true) (2.5) and StructClass#keyword_init? (3.1).
@@ -14070,11 +14091,17 @@ class Range
     super
   end
 
+  # (to_a and entries: a def of each, the same method, as Numeric's modulo and %)
   def to_a
     raise RangeError, "cannot convert endless range to an array" if self.end.nil?
     super
   end
-  alias :entries :to_a
+
+  def entries
+    raise RangeError, "cannot convert endless range to an array" if self.end.nil?
+    super
+  end
+  __ir_same_method__(:entries, :to_a)
 end
 
 class Fiber

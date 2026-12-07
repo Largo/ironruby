@@ -1749,6 +1749,114 @@ b2a1[[:b, 2], [:a, 1]]
         }
 
         /// <summary>
+        /// MRI defines arg, angle and phase (rect and rectangular, % and modulo, fdiv and quo, to_a and entries and
+        /// deconstruct, abs and magnitude) with one C function: the same method to UnboundMethod#==, and a frame named as called -
+        /// Numeric#rect(1) raises in Numeric#rect. Prelude aliases named the original; each name is now a method of its own, made
+        /// the same method.
+        /// </summary>
+        public void Backtrace_SameMethodNames1() {
+            TestOutput(@"
+require 'ruby4'
+class Odd; end
+O = Odd.new
+def l(s); r = yield; puts ""#{s}: #{r.inspect}""; rescue Exception => e; puts ""#{s}: #{e.class}: #{e.message} | #{e.backtrace_locations.map(&:label).first(1).join}""; end
+[1, 2.5, 3r, -1, Complex(1, 2)].each do |x|
+  %i[arg angle phase rect rectangular].each { |m| l(""#{x.class}##{m}"") { x.public_send(m) }; l(""#{x.class}##{m}(1)"") { x.public_send(m, 1) } }
+end
+l(""Integer#modulo"") { 7.modulo(O) }; l(""Integer#%"") { 7 % O }; l(""big modulo"") { (2**70).modulo(O) }
+l(""Float#modulo"") { 2.5.modulo(O) }; l(""Float#%"") { 2.5 % O }
+l(""Float#quo()"") { 2.5.quo }; l(""Float#fdiv()"") { 2.5.fdiv }
+l(""Range#entries(1)"") { (1..2).entries(1) }; l(""Range#entries endless"") { (1..).entries }
+l(""Struct#deconstruct(1)"") { Struct.new(:a).new(1).deconstruct(1) }
+l(""Rational#magnitude(1)"") { 3r.magnitude(1) }
+l(""Numeric#%()"") { Class.new(Numeric).new.public_send(:%) }
+p 7.modulo(3), 2.5.modulo(2), 2.5.quo(2), (1..3).entries, Struct.new(:a).new(1).deconstruct, (-3r).magnitude, (-0.0).angle
+p Integer.instance_method(:modulo) == Integer.instance_method(:%), Float.instance_method(:modulo) == Float.instance_method(:%), Float.instance_method(:quo) == Float.instance_method(:fdiv)
+p Range.instance_method(:entries) == Range.instance_method(:to_a), Struct.instance_method(:deconstruct) == Struct.instance_method(:to_a), Rational.instance_method(:magnitude) == Rational.instance_method(:abs)
+p Numeric.instance_method(:%) == Numeric.instance_method(:modulo), Numeric.instance_method(:angle) == Numeric.instance_method(:arg), Complex.instance_method(:rect) == Complex.instance_method(:rectangular)
+", @"
+Integer#arg: 0
+Integer#arg(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#arg
+Integer#angle: 0
+Integer#angle(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#angle
+Integer#phase: 0
+Integer#phase(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#phase
+Integer#rect: [1, 0]
+Integer#rect(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#rect
+Integer#rectangular: [1, 0]
+Integer#rectangular(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#rectangular
+Float#arg: 0
+Float#arg(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Float#arg
+Float#angle: 0
+Float#angle(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Float#angle
+Float#phase: 0
+Float#phase(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Float#phase
+Float#rect: [2.5, 0]
+Float#rect(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#rect
+Float#rectangular: [2.5, 0]
+Float#rectangular(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#rectangular
+Rational#arg: 0
+Rational#arg(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#arg
+Rational#angle: 0
+Rational#angle(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#angle
+Rational#phase: 0
+Rational#phase(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#phase
+Rational#rect: [(3/1), 0]
+Rational#rect(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#rect
+Rational#rectangular: [(3/1), 0]
+Rational#rectangular(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#rectangular
+Integer#arg: 3.141592653589793
+Integer#arg(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#arg
+Integer#angle: 3.141592653589793
+Integer#angle(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#angle
+Integer#phase: 3.141592653589793
+Integer#phase(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#phase
+Integer#rect: [-1, 0]
+Integer#rect(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#rect
+Integer#rectangular: [-1, 0]
+Integer#rectangular(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Numeric#rectangular
+Complex#arg: 1.1071487177940904
+Complex#arg(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Complex#arg
+Complex#angle: 1.1071487177940904
+Complex#angle(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Complex#angle
+Complex#phase: 1.1071487177940904
+Complex#phase(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Complex#phase
+Complex#rect: [1, 2]
+Complex#rect(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Complex#rect
+Complex#rectangular: [1, 2]
+Complex#rectangular(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Complex#rectangular
+Integer#modulo: TypeError: Odd can't be coerced into Integer | Integer#modulo
+Integer#%: TypeError: Odd can't be coerced into Integer | Integer#%
+big modulo: TypeError: Odd can't be coerced into Integer | Integer#modulo
+Float#modulo: TypeError: Odd can't be coerced into Float | Float#modulo
+Float#%: TypeError: Odd can't be coerced into Float | Float#%
+Float#quo(): ArgumentError: wrong number of arguments (given 0, expected 1) | Float#quo
+Float#fdiv(): ArgumentError: wrong number of arguments (given 0, expected 1) | Float#fdiv
+Range#entries(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Range#entries
+Range#entries endless: RangeError: cannot convert endless range to an array | Range#entries
+Struct#deconstruct(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Struct#deconstruct
+Rational#magnitude(1): ArgumentError: wrong number of arguments (given 1, expected 0) | Rational#magnitude
+Numeric#%(): ArgumentError: wrong number of arguments (given 0, expected 1) | Numeric#%
+1
+0.5
+1.25
+[1, 2, 3]
+[1]
+(3/1)
+3.141592653589793
+true
+true
+true
+true
+true
+true
+true
+true
+true
+");
+        }
+
+        /// <summary>
         /// The library frames of the backtrace tests above, in optimized code: a whole run of this suite in one process tiers the
         /// library methods up (.NET's tiered compilation), and their optimized code made the call each ends in a tail call, which
         /// took the frame with it - Kernel#public_send's, Kernel#Integer's, Enumerator#next's, and Kernel#send's, without which a
