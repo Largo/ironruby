@@ -790,5 +790,39 @@ constant
 ");
             }
         }
+
+        /// <summary>
+        /// A module with no constants of its own mixed in (extend, include) leaves the constant version where it was
+        /// (RubyModule.HasConstantFreeMixinsNoLock); one with the constant, or one that gains it later, must be seen by the
+        /// cached sites that read it before.
+        /// </summary>
+        public void ConstantCaching_ConstantFreeMixins1() {
+            TestOutput(@"
+X = :top
+plain = Module.new { def foo = 1 }
+withc = Module.new { const_set(:X, :mixed) }
+def read(o) = (class << o; X; end)
+o = Object.new
+r = [read(o)]
+o.extend(plain)
+r << read(o)
+o.extend(withc)
+r << read(o)
+later = Module.new { def bar = 2 }
+q = Object.new.extend(later)
+r << read(q)
+later.const_set(:X, :late)
+r << read(q)
+module Q; end
+r << (Q::X rescue NameError)
+Q.include(Module.new { def baz = 3 })
+r << (Q::X rescue NameError)
+Q.include(Module.new { const_set(:X, :inc) })
+r << Q::X
+p r
+", @"
+[:top, :top, :mixed, :top, :late, NameError, NameError, :inc]
+");
+        }
     }
 }

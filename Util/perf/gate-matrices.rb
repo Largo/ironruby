@@ -36,7 +36,8 @@
 #   cruby!     CRuby itself did not exit 0: the matrix dies before its last rows, and the rows
 #              after the failure are compared by no one (round seventeen); fix the matrix
 # Exit status 1 when any run is DIFF, else 2 when any is died or any matrix is cruby! (the
-# comparison is incomplete, as parallel-tests.sh's 2 is), else 0. OUT/report.txt has the table, OUT/<matrix>/ every output,
+# comparison is incomplete, as parallel-tests.sh's 2 is; also, before anything runs, when one tree's ReadyToRun host
+# loads its startup library and the other's does not), else 0. OUT/report.txt has the table, OUT/<matrix>/ every output,
 # OUT/<matrix>/<mode>.diff the lines a DIFF is about, and OUT/times.tsv each run's seconds (also
 # kept in $TMPDIR/gate-matrices-times.tsv, or $GATE_MATRICES_TIMES, to start the slow ones first).
 require 'optparse'
@@ -106,6 +107,27 @@ if opts[:modes].any? { |_, spec| spec.include?('IR_CONFIG=R2R') }
     opts[:modes].reject! { |n, spec| spec.include?('IR_CONFIG=R2R') && skipped << n }
     warn "skipping #{skipped.join(', ')}: no ReadyToRun host as new as the Release build in #{stale.values.join(' and ')}"
   end
+  # The host as a release ships it runs the start-up files from its startup library (IronRuby.Startup.dll,
+  # Util/aot/build-startup.sh), and a Release build that fails to make the library still publishes the host:
+  # it then compiles those files from source, prints what a host with the library prints, and the comparison is
+  # of two different things. Round 19 found the candidate's library had not built since round 17 (a numeric
+  # literal's box the AOT compiler could not emit) while master's had, and no mode said so. Both hosts must
+  # load a library none of whose files is stale, or neither (a machine without the .NET 9 SDK makes none).
+  if opts[:modes].any? { |_, spec| spec.include?('IR_CONFIG=R2R') }
+    uses = TREES.to_h do |who, t|
+      out, = Open3.capture2e({ 'DOTNET_ROOT' => DOTNET, 'IR_CONFIG' => 'R2R', 'IR_STARTUP_DLL_TRACE' => '1' },
+                             File.join(t, 'ir.sh'), '-e', '1')
+      [who, out =~ /^IronRuby\.Startup: loaded / && out =~ /^IronRuby\.Startup: 0 of \d+ files stale/ ? true : false]
+    end
+    if uses.values.uniq.size > 1
+      warn "the ReadyToRun host of #{uses.reject { |_, u| u }.keys.map { |w| TREES[w] }.join(' and ')} runs without " \
+            "its startup library, or with files of it stale, and the other's does not: rebuild it (a Release build " \
+            "on Linux, or Util/aot/build-startup.sh, whose failure says why), or leave the r2r mode out with --modes"
+      exit 2
+    elsif !uses.values.first
+      warn 'note: neither ReadyToRun host loads a startup library; the r2r mode compares hosts without one'
+    end
+  end
 end
 MODES = opts[:modes]
 
@@ -115,7 +137,7 @@ LAUNCHERS = {}
 TREES.each do |who, tree|
   MODES.each do |mode, spec|
     words = spec.split
-    env = words.take_while { |w| w =~ /\A[A-Z_][A-Z0-9_]*=/ }
+    env = words.take_while { |w| w =~ /\A[A-Za-z_][A-Za-z0-9_]*=/ }
     args = words.drop(env.size)
     env.unshift('IR_CONFIG=Release') unless env.any? { |e| e.start_with?('IR_CONFIG=') }
     path = File.join(OUT, '.launchers', "#{who}-#{mode}")

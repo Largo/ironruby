@@ -958,6 +958,20 @@ namespace IronRuby.Runtime.Calls {
         private VersionHandle _classVersion;
         private RubyCallAction.ClrReceiverTest _clrTest;
 
+        // IR_MEGA_LIBRARY=0: a library method's dispatcher stays out of a megamorphic site's table (MegamorphicSite), as before.
+        private static readonly bool _KeyedByReceiver = Environment.GetEnvironmentVariable("IR_MEGA_LIBRARY") != "0";
+
+        /// <summary>
+        /// The dispatcher tests a Ruby object receiver by its class's method version alone (IsCurrent), so a megamorphic site's table
+        /// can find it by that version (MemberDispatcher.IsKeyedByClassVersion). Not a call of Method#call, whose receiver test is
+        /// the Method object's. Without it a site whose chain was full kept binding: the first call of a method define_method made
+        /// of a block on each object's singleton class (OpenStruct's readers, `o.define_singleton_method(:x) { }; o.x') tried the
+        /// site's rules and the binder's cache of dead dispatchers one by one before binding another.
+        /// </summary>
+        internal bool IsKeyedByReceiverVersion {
+            get { return _KeyedByReceiver && _isRubyObject && _methodObject == null; }
+        }
+
         /// <summary>
         /// Whether the dispatcher may make the call on <paramref name="self"/>: it is not spent and its receiver test holds - before the
         /// site's arguments are packed for <see cref="TryInvoke"/>. A spent dispatcher stays in the binder's cache, where every site that
@@ -1035,12 +1049,44 @@ namespace IronRuby.Runtime.Calls {
         }
 
         internal bool TryInvoke(RubyScope/*!*/ scope, object self, object blockArg, object[]/*!*/ args, out object result) {
-            // Method#call: the method is called on the Method's receiver
-            if (_methodObject != null && !_methodObject.TryGetReceiver(self, out self)) {
-                result = null;
-                return false;
+            // Method#call: the method is called on the Method's receiver, in the frame of Method#call (#[], #===) that MRI's
+            // backtrace shows (MethodCallFrames, for the rule)
+            if (_methodObject != null) {
+                if (!_methodObject.TryGetReceiver(self, out self)) {
+                    result = null;
+                    return false;
+                }
+                switch (_methodObject.Frame) {
+                    case MethodObjectCall.CallFrame: return TryInvokeInMethodCall(scope, self, blockArg, args, out result);
+                    case MethodObjectCall.ArefFrame: return TryInvokeInMethodAref(scope, self, blockArg, args, out result);
+                    case MethodObjectCall.EqqFrame: return TryInvokeInMethodEqq(scope, self, blockArg, args, out result);
+                }
             }
+            return TryInvokeCall(scope, self, blockArg, args, out result);
+        }
 
+        [RubyStackTraceLabel("Method#call"), System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining), RubyStackTraceDispatch]
+        private bool TryInvokeInMethodCall(RubyScope/*!*/ scope, object self, object blockArg, object[]/*!*/ args, out object result) {
+            bool invoked = TryInvokeCall(scope, self, blockArg, args, out result);
+            GC.KeepAlive(args);
+            return invoked;
+        }
+
+        [RubyStackTraceLabel("Method#[]"), System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining), RubyStackTraceDispatch]
+        private bool TryInvokeInMethodAref(RubyScope/*!*/ scope, object self, object blockArg, object[]/*!*/ args, out object result) {
+            bool invoked = TryInvokeCall(scope, self, blockArg, args, out result);
+            GC.KeepAlive(args);
+            return invoked;
+        }
+
+        [RubyStackTraceLabel("Method#==="), System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining), RubyStackTraceDispatch]
+        private bool TryInvokeInMethodEqq(RubyScope/*!*/ scope, object self, object blockArg, object[]/*!*/ args, out object result) {
+            bool invoked = TryInvokeCall(scope, self, blockArg, args, out result);
+            GC.KeepAlive(args);
+            return invoked;
+        }
+
+        private bool TryInvokeCall(RubyScope/*!*/ scope, object self, object blockArg, object[]/*!*/ args, out object result) {
             if (_rubyCall != null) {
                 // the rule passes the block and the arguments as they are (RubyMethodInfo.BuildCallNoFlow):
                 Proc rubyBlock = blockArg as Proc;
@@ -1144,7 +1190,9 @@ namespace IronRuby.Runtime.Calls {
                 return null;
             }
 
-            var methodObject = new MethodObjectCall(method, methodClass, clrTest, version);
+            var methodObject = new MethodObjectCall(method, methodClass, clrTest, version,
+                // the frame of the method the call is of (MethodCallFrames); none for UnboundMethod#bind_call's, an interop call
+                signature.IsInteropCall ? 0 : MethodObjectCall.FrameOf(binder.MethodName));
             object receiver = method.Target;
             RubyClass receiverClass = methodClass.Context.GetImmediateClassOf(receiver);
 
@@ -1653,8 +1701,16 @@ namespace IronRuby.Runtime.Calls {
         internal readonly RubyClass/*!*/ MethodClass;
         internal readonly RubyCallAction.ClrReceiverTest ClrTest;
         internal readonly int Version;
+        // the frame the call is made in: Method#call, #[], #=== (MethodCallFrames), or none
+        internal readonly int Frame;
+        internal const int CallFrame = 1, ArefFrame = 2, EqqFrame = 3;
 
-        internal MethodObjectCall(RubyMethod/*!*/ method, RubyClass/*!*/ methodClass, RubyCallAction.ClrReceiverTest clrTest, int version) {
+        internal static int FrameOf(string/*!*/ name) {
+            return name == "call" ? CallFrame : name == "[]" ? ArefFrame : name == "===" ? EqqFrame : 0;
+        }
+
+        internal MethodObjectCall(RubyMethod/*!*/ method, RubyClass/*!*/ methodClass, RubyCallAction.ClrReceiverTest clrTest, int version, int frame) {
+            Frame = frame;
             _info = method.Info;
             _name = method.Name;
             _receiverType = (method.Target != null) ? method.Target.GetType() : null;
@@ -1732,28 +1788,33 @@ namespace IronRuby.Runtime.Calls {
         /// <param name="args">The send's arguments: the name, then the arguments it passes.</param>
         // Not inlined: a backtrace walk takes this frame for Kernel#send's (RubyStackTraceBuilder), which keeps the frame of a method
         // sent that has none when called as an operator (RubyStackTraceOperatorAttribute: "s".freeze.send(:<<, "x")). The ReadyToRun
-        // image folded it into TryInvoke.
+        // image folded it into TryInvoke. Nor does it end in the site's call: optimized code (a tiered-up method, as a long run's are)
+        // made that a tail call, and the frame went all the same (the GC.KeepAlive after it generates no code).
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         internal object Invoke(RubyScope/*!*/ scope, object self, Proc block, object[]/*!*/ args) {
             var site = _site;
+            object result;
             if (_hasBlock) {
                 switch (args.Length) {
-                    case 1: return ((CallSite<Func<CallSite, RubyScope, object, Proc, object>>)site).Target(site, scope, self, block);
-                    case 2: return ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object>>)site).Target(site, scope, self, block, args[1]);
-                    case 3: return ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object, object>>)site).Target(site, scope, self, block, args[1], args[2]);
-                    case 4: return ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object, object, object>>)site).Target(site, scope, self, block, args[1], args[2], args[3]);
-                    case 5: return ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object, object, object, object>>)site).Target(site, scope, self, block, args[1], args[2], args[3], args[4]);
+                    case 1: result = ((CallSite<Func<CallSite, RubyScope, object, Proc, object>>)site).Target(site, scope, self, block); break;
+                    case 2: result = ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object>>)site).Target(site, scope, self, block, args[1]); break;
+                    case 3: result = ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object, object>>)site).Target(site, scope, self, block, args[1], args[2]); break;
+                    case 4: result = ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object, object, object>>)site).Target(site, scope, self, block, args[1], args[2], args[3]); break;
+                    case 5: result = ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object, object, object, object>>)site).Target(site, scope, self, block, args[1], args[2], args[3], args[4]); break;
+                    default: throw Assert.Unreachable;
                 }
             } else {
                 switch (args.Length) {
-                    case 1: return ((CallSite<Func<CallSite, RubyScope, object, object>>)site).Target(site, scope, self);
-                    case 2: return ((CallSite<Func<CallSite, RubyScope, object, object, object>>)site).Target(site, scope, self, args[1]);
-                    case 3: return ((CallSite<Func<CallSite, RubyScope, object, object, object, object>>)site).Target(site, scope, self, args[1], args[2]);
-                    case 4: return ((CallSite<Func<CallSite, RubyScope, object, object, object, object, object>>)site).Target(site, scope, self, args[1], args[2], args[3]);
-                    case 5: return ((CallSite<Func<CallSite, RubyScope, object, object, object, object, object, object>>)site).Target(site, scope, self, args[1], args[2], args[3], args[4]);
+                    case 1: result = ((CallSite<Func<CallSite, RubyScope, object, object>>)site).Target(site, scope, self); break;
+                    case 2: result = ((CallSite<Func<CallSite, RubyScope, object, object, object>>)site).Target(site, scope, self, args[1]); break;
+                    case 3: result = ((CallSite<Func<CallSite, RubyScope, object, object, object, object>>)site).Target(site, scope, self, args[1], args[2]); break;
+                    case 4: result = ((CallSite<Func<CallSite, RubyScope, object, object, object, object, object>>)site).Target(site, scope, self, args[1], args[2], args[3]); break;
+                    case 5: result = ((CallSite<Func<CallSite, RubyScope, object, object, object, object, object, object>>)site).Target(site, scope, self, args[1], args[2], args[3], args[4]); break;
+                    default: throw Assert.Unreachable;
                 }
             }
-            throw Assert.Unreachable;
+            GC.KeepAlive(site);
+            return result;
         }
     }
 

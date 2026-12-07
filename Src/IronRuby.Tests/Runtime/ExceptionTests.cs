@@ -1736,6 +1736,45 @@ r.uniq.inspect";
         }
 
         /// <summary>
+        /// LocalJumpError#reason: nil for one LocalJumpError.new made (MRI leaves its @reason unset), :noreason for the runtime's
+        /// 'no block given' (rb_vm_localjump_error), the C# library's and the prelude's alike, and the jump for break and next.
+        /// </summary>
+        public void LocalJumpError_Reason1() {
+            TestOutput(@"
+require 'ruby4'
+require ""continuation""
+def r
+  p yield
+rescue LocalJumpError => e
+  p [e.message, e.reason, e.exit_value]
+end
+r { LocalJumpError.new.reason }
+r { LocalJumpError.new(""no block given"").reason }
+r { 1.instance_exec }
+r { Module.new.module_exec }
+r { Thread.each_caller_location }
+r { def yy = yield; yy }
+r { Enumerator::Yielder.new }
+r { callcc }
+r { [1].each { break 5 } }
+r { proc { next 3 }.call }
+p LocalJumpError.singleton_methods.include?(:__no_block__)
+", @"
+nil
+nil
+[""no block given"", :noreason, nil]
+[""no block given"", :noreason, nil]
+[""no block given"", :noreason, nil]
+[""no block given (yield)"", :noreason, nil]
+[""no block given"", :noreason, nil]
+[""no block given"", :noreason, nil]
+5
+3
+false
+");
+        }
+
+        /// <summary>
         /// A refinement of `===' active where a rescue clause is written is what the clause calls (MRI's check_match), whether
         /// the rescue filter takes the exception or not; a clause written before the `using' does not see it.
         /// </summary>

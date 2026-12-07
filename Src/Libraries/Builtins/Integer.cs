@@ -141,28 +141,40 @@ namespace IronRuby.Builtins {
             if (self is int && NumericRounding.TryRoundFixnum((int)self, nd, NumericRounding.IntegerRounding.Round, half, out fixnumResult)) {
                 return fixnumResult;
             }
-            return NumericRounding.RoundInteger(ToBigInteger(self), nd, half);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = NumericRounding.RoundInteger(ToBigInteger(self), nd, half);
+            GC.KeepAlive(integerCast);
+            return kept;
         }
 
         /// <summary>Rounds self down to a multiple of 10**(-ndigits).</summary>
         [RubyMethod("floor")]
         public static object Floor(ConversionStorage<IntegerValue>/*!*/ integerCast, object/*!*/ self, object ndigits) {
             int nd = NumericRounding.GetNDigits(integerCast, ndigits);
-            return (nd >= 0) ? self : NumericRounding.FloorInteger(ToBigInteger(self), nd);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = (nd >= 0) ? self : NumericRounding.FloorInteger(ToBigInteger(self), nd);
+            GC.KeepAlive(integerCast);
+            return kept;
         }
 
         /// <summary>Rounds self up to a multiple of 10**(-ndigits).</summary>
         [RubyMethod("ceil")]
         public static object Ceil(ConversionStorage<IntegerValue>/*!*/ integerCast, object/*!*/ self, object ndigits) {
             int nd = NumericRounding.GetNDigits(integerCast, ndigits);
-            return (nd >= 0) ? self : NumericRounding.CeilInteger(ToBigInteger(self), nd);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = (nd >= 0) ? self : NumericRounding.CeilInteger(ToBigInteger(self), nd);
+            GC.KeepAlive(integerCast);
+            return kept;
         }
 
         /// <summary>Truncates self towards zero to a multiple of 10**(-ndigits).</summary>
         [RubyMethod("truncate")]
         public static object Truncate(ConversionStorage<IntegerValue>/*!*/ integerCast, object/*!*/ self, object ndigits) {
             int nd = NumericRounding.GetNDigits(integerCast, ndigits);
-            return (nd >= 0) ? self : NumericRounding.TruncateInteger(ToBigInteger(self), nd);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = (nd >= 0) ? self : NumericRounding.TruncateInteger(ToBigInteger(self), nd);
+            GC.KeepAlive(integerCast);
+            return kept;
         }
 
         private static BigInteger ToBigInteger(object/*!*/ self) {
@@ -999,13 +1011,15 @@ namespace IronRuby.Builtins {
             // this and the block make together (BlockLoopSite); one too short to be outlined never asks
             var loop = BlockLoopSite.For(block, BlockLoopKind.Times, self);
             long countdown = (loop != null) ? loop.Countdown : Int64.MaxValue;
+            // a block that never sees the counter is given nothing, not a box (BlockParam.IgnoresArguments)
+            bool unseen = block.IgnoresArguments;
             while (i < self) {
                 if (--countdown <= 0 && self - i >= loop.Floor) {
                     i = loop.Run(block, i, self, ref countdown);
                     if (i >= self) { break; }
                 }
                 object result;
-                if (block.Yield(i, out result)) {
+                if (block.Yield(unseen ? null : ScriptingRuntimeHelpers.Int32ToObject(i), out result)) {
                     return result;
                 }
                 i++;
@@ -1026,8 +1040,13 @@ namespace IronRuby.Builtins {
         [MethodImpl(MethodImplOptions.NoInlining)]
         [BlockNotKept]
         public static object Times(BinaryOpStorage/*!*/ lessThanStorage, UnaryOpStorage/*!*/ succStorage, BlockParam block, object/*!*/ self) {
-            return (block != null) ? TimesImpl(lessThanStorage, succStorage, block, self) : 
-                new Enumerator(self, "times");
+            if (block == null) {
+                return new Enumerator(self, "times");
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = TimesImpl(lessThanStorage, succStorage, block, self);
+            GC.KeepAlive(block);
+            return result;
         }
 
         public static object TimesImpl(BinaryOpStorage/*!*/ lessThanStorage, UnaryOpStorage/*!*/ succStorage, BlockParam/*!*/ block, object/*!*/ self) {
@@ -1063,7 +1082,13 @@ namespace IronRuby.Builtins {
         /// </remarks>
         [RubyMethod("upto")]
         public static object UpTo(BlockParam block, int self, int other) {
-            return (block != null) ? UpToImpl(block, self, other) : new Enumerator(self, "upto", other);
+            if (block == null) {
+                return new Enumerator(self, "upto", other);
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = UpToImpl(block, self, other);
+            GC.KeepAlive(block);
+            return result;
         }
 
         private static object UpToImpl(BlockParam block, int self, int other) {
@@ -1099,8 +1124,13 @@ namespace IronRuby.Builtins {
         [RubyMethod("upto")]
         public static object UpTo(BinaryOpStorage/*!*/ greaterThanStorage, BinaryOpStorage/*!*/ addStorage, 
             BlockParam block, object/*!*/ self, object other) {
-            return (block != null) ? UpToImpl(greaterThanStorage, addStorage, block, self, other) :
-                new Enumerator(self, "upto", other);
+            if (block == null) {
+                return new Enumerator(self, "upto", other);
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = UpToImpl(greaterThanStorage, addStorage, block, self, other);
+            GC.KeepAlive(block);
+            return result;
         }
 
         private static object UpToImpl(BinaryOpStorage/*!*/ greaterThanStorage, BinaryOpStorage/*!*/ addStorage,
@@ -1154,7 +1184,13 @@ namespace IronRuby.Builtins {
         [RubyMethod("downto")]
         [BlockNotKept]
         public static object DownTo(BlockParam block, int self, int other) {
-            return (block != null) ? DownToImpl(block, self, other) : new Enumerator(self, "downto", other);
+            if (block == null) {
+                return new Enumerator(self, "downto", other);
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = DownToImpl(block, self, other);
+            GC.KeepAlive(block);
+            return result;
         }
 
         private static object DownToImpl(BlockParam/*!*/ block, int self, int other) {
@@ -1192,8 +1228,13 @@ namespace IronRuby.Builtins {
         public static object DownTo(BinaryOpStorage/*!*/ lessThanStorage, BinaryOpStorage/*!*/ subtractStorage,
             BlockParam block, object/*!*/ self, object other) {
 
-            return (block != null) ? DownToImpl(lessThanStorage, subtractStorage, block, self, other) :
-                new Enumerator(self, "downto", other);
+            if (block == null) {
+                return new Enumerator(self, "downto", other);
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = DownToImpl(lessThanStorage, subtractStorage, block, self, other);
+            GC.KeepAlive(block);
+            return result;
         }
 
         private static object DownToImpl(BinaryOpStorage/*!*/ lessThanStorage, BinaryOpStorage/*!*/ subtractStorage,
@@ -1479,14 +1520,20 @@ namespace IronRuby.Builtins {
                 return ClrInteger.PowerNonNegativeFixnum(self, other);
             }
             var site = powStorage.GetCallSite("**");
-            return site.Target(site, self, other);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = site.Target(site, self, other);
+            GC.KeepAlive(powStorage);
+            return kept;
         }
 
 
         [RubyMethod("pow")]
         public static object Pow(BinaryOpStorage/*!*/ powStorage, object/*!*/ self, object other) {
             var site = powStorage.GetCallSite("**");
-            return site.Target(site, self, other);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = site.Target(site, self, other);
+            GC.KeepAlive(powStorage);
+            return kept;
         }
 
         // Fixnums all: the square-and-multiply in a long, as |modulus| <= 2**31 keeps every product below 2**62. Through

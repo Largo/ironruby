@@ -333,9 +333,478 @@ p seen.uniq
         }
 
         /// <summary>
+        /// `defined?(C)' in a typed body (JitCompiler.EmitDefinedConstantTest): a lexical constant as a condition, one defined
+        /// after the method is hot, the value (the frozen "constant"), a qualified one removed after hot, a private one through
+        /// its qualifier. The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_DefinedConstant1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+module Outer
+  LEX = 1
+  class K
+    OWN = 2
+    def cond = defined?(LEX) ? 1 : 0
+    def later = defined?(LATER) ? 1 : 0
+    def value = defined?(OWN)
+    def qualified = defined?(Outer::GONE)
+    def private_one = defined?(Hide::SECRET)
+  end
+  GONE = 3
+end
+module Hide
+  SECRET = 1
+  private_constant :SECRET
+end
+k = Outer::K.new
+200.times { k.cond; k.later; k.value; k.qualified; k.private_one }
+p [k.cond, k.later, k.value, k.qualified, k.private_one, k.value.frozen?]
+Outer::K.const_set(:LATER, 1)
+Outer.send(:remove_const, :GONE)
+p [k.later, k.qualified]
+", @"
+[1, 0, ""constant"", ""constant"", nil, true]
+[1, nil]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 3, System.String.Format("methods specialized: {0} (expected at least 3)", specializedHere));
+        }
+
+        /// <summary>
+        /// `x != false', `x == nil', `x == true' in a typed body (JitCompiler.LiteralComparisons): identity, as with a Symbol
+        /// literal, the receiver's == checked (an object with an == of its own, a String, an Integer are the generic call's),
+        /// and a site that meets true and false in turn. The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_LiteralComparison1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class L
+  def wrap(o) = o[:wrap] != false
+  def none(h) = h[:k] == nil
+  def yes(h) = h[:k] == true
+end
+class Own
+  def ==(o) = :own
+end
+l = L.new
+200.times { |i| l.wrap(i.odd? ? { wrap: true } : { wrap: false }); l.none({}); l.yes({ k: true }) }
+p [l.wrap({ wrap: false }), l.wrap({}), l.none({}), l.none({ k: 0 }), l.yes({ k: true }), l.yes({ k: ""true"" })]
+p [l.wrap({ wrap: Own.new }), l.none({ k: Own.new })]
+", @"
+[false, true, true, false, true, false]
+[false, :own]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 3, System.String.Format("methods specialized: {0} (expected at least 3)", specializedHere));
+        }
+
+        /// <summary>
+        /// Per-count bodies (JitStub.TrySpecializePerCount) where one count's body does not compile (`b = a.inspect' calls a
+        /// method the typed body cannot): the counts that did compile are kept, the others run the generic body. A null body
+        /// once threw while the entry was registered (JitFrames), which threw the whole specialization away. The output is
+        /// CRuby 4.0's.
+        /// </summary>
+        public void JitCore_PerCountPartial1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class PC
+  def m(a, b = a.inspect, c = 0) = [a, b, c]
+end
+o = PC.new
+300.times { |i| o.m(i, i); o.m(i) }
+p [o.m(1), o.m(1, 2), o.m(1, 2, 3)]
+", @"
+[[1, ""1"", 0], [1, 2, 0], [1, 2, 3]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected at least 1)", specializedHere));
+        }
+
+        /// <summary>
+        /// Integer#anybits?, #allbits?, #nobits? in a typed body (JitCompiler.EmitBitsQuery), through a protected attr_reader
+        /// as prism's node predicates do: a negative receiver, a Bignum receiver (speculated, so the generic call), a mask of
+        /// the wrong type. The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_BitsQuery1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+module F
+  NL = 1
+  ST = 2
+end
+class N
+  def initialize(f) = (@flags = f)
+  attr_reader :flags
+  protected :flags
+  attr_writer :flags
+  def nl? = flags.anybits?(F::NL)
+  def both? = flags.allbits?(F::NL | F::ST)
+  def plain?(m) = @flags.nobits?(m)
+end
+n = N.new(3)
+200.times { |i| n.flags = i; n.nl?; n.both?; n.plain?(2) }
+n.flags = 3
+p [n.nl?, n.both?, n.plain?(2), n.plain?(4)]
+n.flags = -2
+p [n.nl?, n.both?, n.plain?(-1)]
+n.flags = 2**70 + 3
+p [n.nl?, n.both?]
+p (n.plain?(""x"") rescue $!.class)
+", @"
+[true, true, false, true]
+[false, false, false]
+[true, true]
+TypeError
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 3, System.String.Format("methods specialized: {0} (expected at least 3)", specializedHere));
+        }
+
+        /// <summary>
+        /// `return a, b' in a typed body (JitCompiler.IsReturnOfValues): the new Array of the values, one per call, as a
+        /// conditional return beside the method's own value, and through an overflow that deopts while the Array is made.
+        /// The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_ReturnValues1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class U
+  def initialize = (@user = ""u""; @host = nil; @port = 80)
+  def authority
+    return @user, @host, @port if @user || @host || @port
+  end
+  def pair(a) = (return a, a * 2)
+end
+u = U.new
+200.times { |i| u.authority; u.pair(i) }
+a = u.pair(3)
+a << 0
+p [u.authority, a, u.pair(3), u.pair(2**62)]
+", @"
+[[""u"", nil, 80], [3, 6, 0], [3, 6], [4611686018427387904, 9223372036854775808]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected at least 2)", specializedHere));
+        }
+
+        /// <summary>
+        /// `a, = v', `a, b, * = v' in a typed body (JitCompiler.HasDiscardedRest): the elements the targets take, nil past the
+        /// end, and the generic body's conversions for a value that is not an Array (nil, an Integer, an object with to_ary).
+        /// The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_DiscardedRest1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class P
+  def to_ary = [:p1, :p2]
+end
+class M
+  def first(v)
+    a, = v
+    a
+  end
+  def two(v)
+    a, b, * = v
+    [a, b]
+  end
+end
+m = M.new
+200.times { |i| m.first([i, 1]); m.two([i, i, i]) }
+p [m.first([7, 8]), m.first([]), m.first(nil), m.first(5), m.first(P.new)]
+p [m.two([1, 2, 3]), m.two([1]), m.two(P.new)]
+", @"
+[7, nil, nil, 5, :p1]
+[[1, 2], [1, nil], [:p1, :p2]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected at least 2)", specializedHere));
+        }
+
+        /// <summary>
+        /// `s[a..]', `s[...b]' in a typed body (JitCompiler.IsOpenEnd): String#[] and Array#[] of a range with one end open,
+        /// a start past the end giving "" or nil as CRuby's rb_range_component_beg_len does, and a Float end left to the
+        /// generic call. The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_OpenRangeSlice1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class O
+  def from(s, a) = s[a..]
+  def below(s, b) = s[...b]
+end
+o = O.new
+200.times { |i| o.from(""abcdef"", i % 7); o.below(""abcdef"", i % 7) }
+p [o.from(""abcd"", 1), o.from(""abcd"", 4), o.from(""abcd"", 5), o.from(""abcd"", -5), o.below(""abcd"", 2), o.below(""abcd"", -1)]
+p [o.from([1, 2, 3], 1), o.below([1, 2, 3], 9), o.from(""abcd"", 1.0)]
+", @"
+[""bcd"", """", nil, nil, ""ab"", ""abc""]
+[[2, 3], [1, 2, 3], ""bcd""]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected at least 2)", specializedHere));
+        }
+
+        /// <summary>
+        /// `a, b = *v' in a typed body (JitCompiler.EmitDestructuringAssignment of a splat): an Array's elements, nil and
+        /// an Integer splatted by the generic body, the value a new Array. The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_SplatDestructure1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class D
+  def sub(s)
+    _, sub = *s.split(""/"")
+    sub
+  end
+  def value(v) = (_a, _b = *v)
+end
+d = D.new
+200.times { |i| d.sub(""text/#{i}""); d.value([i, i]) }
+v = [1, 2]
+r = d.value(v)
+p [d.sub(""text/html""), d.sub(""text""), r, r.equal?(v), d.value(nil), d.value(3)]
+", @"
+[""html"", nil, [1, 2], false, [], [3]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected at least 1)", specializedHere));
+        }
+
+        /// <summary>
+        /// `first, *rest = v' in a typed body (JitCompiler.HasNamedRest, JitRuntime.RestFrom): the rest a new Array of
+        /// the elements past the named targets, [] past the end; nil and an Integer through the generic body. The output is CRuby 4.0's.
+        /// </summary>
+        public void JitCore_NamedRest1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class N
+  def split(v)
+    first, *rest = v
+    [first, rest]
+  end
+end
+n = N.new
+200.times { |i| n.split([i, i, i]) }
+v = [1, 2, 3]
+r = n.split(v)
+r[1] << 4
+p [r, v, n.split([1]), n.split([]), n.split(nil), n.split(5)]
+", @"
+[[1, [2, 3, 4]], [1, 2, 3], [1, []], [nil, []], [nil, []], [5, []]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected at least 1)", specializedHere));
+        }
+
+        /// <summary>
+        /// :"get_#{k}" in a light frame (MethodDefinition.LightSymbolEnabled, RubyOps.CreateSymbolOf): one part, five (the N
+        /// helper), a part that reads the frame (its scope made on demand), the same Symbol as String#to_sym's, an invalid
+        /// byte. Not a JIT test, but its neighbours make the same methods hot. The output is CRuby 4.0's.
+        /// </summary>
+        public void LightFrame_InterpolatedSymbol1() {
+            TestOutput(@"
+class D
+  def initialize = (@a = 1)
+  def name(k) = :""get_#{k}""
+  def many(a, b, c, d, e) = :""#{a}#{b}#{c}#{d}#{e}-#{a}""
+  def ivar(m) = instance_variable_get(:""@#{m}"")
+  def frame(x) = :""#{x}_#{local_variables.join}_#{block_given?}""
+end
+d = D.new
+r = nil
+200.times { |i| r = [d.name(i % 2), d.many(1, 2, 3, 4, i % 2), d.ivar(""a""), d.frame(i % 2)] }
+p r
+p [d.name(""x"").equal?(""get_x"".to_sym), d.frame(2), d.name(nil)]
+p((d.name(""\xff"".dup.force_encoding(""UTF-8"")) rescue $!.class))
+", @"
+[:get_1, :""12341-1"", 1, :""1_x_false""]
+[true, :""2_x_false"", :get_]
+EncodingError
+");
+        }
+
+        /// <summary>
+        /// A `for' reached on some calls only, in a light frame (MethodDefinition.LightForEnabled): the scope made at the loop,
+        /// the loop's variable and a local first assigned in it the method's afterwards, nil when it did not run; yield and
+        /// break in its body. The output is CRuby 4.0's.
+        /// </summary>
+        public void LightFrame_ForLoop1() {
+            TestOutput(@"
+class F
+  def sum(go, list)
+    s = 0
+    if go
+      for e in list
+        s += e
+        last = yield(e)
+        break if e > 5
+      end
+    end
+    [s, e, last]
+  end
+end
+f = F.new
+r = []
+300.times { |i| r = [f.sum(i.odd?, [1, 2, i % 3]) { |x| x * 2 }, f.sum(false, [1]) { }] }
+p r
+p f.sum(true, [3, 9, 1]) { |x| -x }
+", @"
+[[5, 2, 4], [0, nil, nil]]
+[12, 9, -9]
+");
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>
+        // An Integer arm of an `if' whose other arm is not an Integer becomes an object where the two meet (Coerce): from
+        // -100 to 999 the cached box (IR_JIT_CACHED_INTS), as the generic code gives it; its values, small or not, and
+        // their identity are what CRuby's are, in method bodies and in an outlined loop.
+        public void JitCore_IntArms1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def ci_arm(i) = ((i & 1) == 1 ? i * 3 - 200 : nil)
+def ci_last(i)
+  r = if i > 5 then i - 2000 end
+  r
+end
+def ci_loop(n)
+  s = 0
+  x = 0
+  last = nil
+  while x < n
+    last = (x % 3 == 0 ? x - 150 : nil)
+    s += 1 if last
+    x += 1
+  end
+  [s, last]
+end
+r = []
+300.times { |i| r << ci_arm(i) << ci_last(i) }
+p r.compact.size, r.last(6), ci_arm(-35), ci_arm(1001), ci_last(3)
+p ci_loop(5000), ci_loop(2001), ci_loop(10)
+p [ci_arm(7).equal?(ci_arm(7)), ci_arm(77).object_id == 31.object_id, ci_arm(999_999) + 1]
+", @"
+444
+[691, -1703, nil, -1702, 697, -1701]
+-305
+2803
+nil
+[1667, nil]
+[667, nil]
+[4, -141]
+[true, true, 2999798]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected at least 2)", specializedHere));
+        }
+
+        // An `if', `unless', `case' or `c ? a : b' whose value nothing reads - a statement before the last, the last of a `while'
+        // body or of an arm of one such - makes its arms for their effects only (IR_JIT_DISCARDED_ARMS): `s += 0.5 if c'
+        // boxed the Float on every pass. Where the value is read - a method's last statement, an assignment, an argument,
+        // a `break' value - it is the one CRuby gives.
+        public void JitCore_DiscardedArms1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def da_last(i) = (i > 3 ? i * 1.5 : nil)
+def da_last2(i)
+  if i > 3 then i * 1.5 elsif i > 1 then i else nil end
+end
+def da_mid(i)
+  s = 0.0
+  s += 0.5 if i > 2
+  t = 0
+  t += 1 unless i > 5
+  if i > 4 then s += 1.0 elsif i > 3 then t += 2 else nil end
+  i > 1 ? s += 2.5 : t -= 1
+  unless i > 6 then t += 10 else s -= 0.25 end
+  x = (s += 1.0 if i > 0)
+  y = if i > 7 then i * 2.0 end
+  [s, t, x, y]
+end
+def da_nested(i)
+  r = 0.0
+  if i > 2
+    r += 1.5 if i > 4
+    if i > 6 then r += 0.125 end
+  end
+  r
+end
+def da_loop(n)
+  s = 0.0
+  c = 0
+  i = 0
+  while i < n
+    s += 0.5 if (i & 3) == 0
+    c += 1 unless (i & 1) == 0
+    i += 1
+    s -= 0.25 if i > n - 3
+  end
+  [s, c, i]
+end
+def da_break(n)
+  i = 0
+  r = while i < n
+    i += 1
+    break i * 0.5 if i > 7
+  end
+  [i, r]
+end
+def da_tail(i)
+  j = i + 1
+  if j > 3 then j * 0.5 else nil end
+end
+def da_tail2(i)
+  j = i * 2
+  j > 4 ? j * 0.25 : :small
+end
+def da_case(i)
+  s = 0.0
+  t = 0
+  case i % 4
+  when 0 then s += 0.5
+  when 1 then t += 1
+  when 2 then nil
+  end
+  case i when 5, 6 then s += 2.0 else t -= 1 end
+  r = case i when 3 then 1.5 when 4 then 7 end
+  [s, t, r]
+end
+def da_case_tail(i)
+  j = i
+  case j when 1 then 0.25 when 2 then :two end
+end
+def da_value_arg(i) = [(1.5 if i > 2), (2 unless i > 2), (i > 3 ? 0.25 : :sym)]
+r = []
+300.times { |i| r << da_last(i % 9) << da_last2(i % 9) << da_mid(i % 10) << da_nested(i % 8) << da_value_arg(i % 5) << da_tail(i % 6) << da_tail2(i % 4) << da_case(i % 8) << da_case_tail(i % 3) }
+p r.last(16)
+p (0..8).map { |i| da_case(i) }, (0..3).map { |i| da_case_tail(i) }
+p (0..6).map { |i| [da_tail(i), da_tail2(i)] }, [1, 5].map { |v| w = v; w > 2 ? 1.5 : nil }
+p (0..10).map { |i| da_mid(i) }
+p (0..8).map { |i| da_nested(i) }
+p da_loop(50000), da_loop(3), da_break(20), da_break(4)
+q = []
+200.times { |i| x = 0.0; x += 0.5 if i.even?; q << x if i > 196 }
+p q
+", @"
+[[4.75, 0, 4.75, 16.0], 0.0, [1.5, nil, :sym], 2.5, :small, [0.0, -1, nil], 0.25, nil, 2, [4.75, 0, 4.75, 18.0], 0.0, [1.5, nil, 0.25], 3.0, 1.5, [0.0, -1, 1.5], :two]
+[[0.5, -1, nil], [0.0, 0, nil], [0.0, -1, nil], [0.0, -1, 1.5], [0.5, -1, 7], [2.0, 1, nil], [2.0, 0, nil], [0.0, -1, nil], [0.5, -1, nil]]
+[nil, 0.25, :two, nil]
+[[nil, :small], [nil, :small], [nil, :small], [2.0, 1.5], [2.5, 2.0], [3.0, 2.5], [3.5, 3.0]]
+[nil, 1.5]
+[[0.0, 10, nil, nil], [1.0, 10, 1.0, nil], [3.5, 11, 3.5, nil], [4.0, 11, 4.0, nil], [4.0, 13, 4.0, nil], [5.0, 11, 5.0, nil], [5.0, 10, 5.0, nil], [4.75, 0, 4.75, nil], [4.75, 0, 4.75, 16.0], [4.75, 0, 4.75, 18.0], [4.75, 0, 4.75, 20.0]]
+[0.0, 0.0, 0.0, 0.0, 0.0, 1.5, 1.5, 1.625, 1.625]
+[6249.25, 25000, 50000]
+[-0.25, 1, 3]
+[8, 4.0]
+[4, nil]
+[0.0, 0.5, 0.0]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 8, System.String.Format("methods specialized: {0} (expected at least 8)", specializedHere));
+        }
+
         public void JitCore_FloatIVars1() {
             int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
             TestOutput(@"
@@ -446,6 +915,73 @@ p (1..100).map { |i| own.find(i % 50 == 0 ? 2 : 1) }.uniq
 ");
             int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
             Assert(specializedHere >= 3, System.String.Format("methods specialized: {0} (expected at least 3)", specializedHere));
+        }
+
+        /// <summary>
+        /// `when b..' and `when ..e' / `when ...e' with Integer bounds in a typed body: an endless range asks only
+        /// `b &lt;=&gt; v', a beginless one only the subject's own `v &lt;=&gt; e' - so it is answered for Integers and Floats, and
+        /// any other subject, or a redefined Integer#&lt;=&gt;, goes back to the generic code.
+        /// </summary>
+        public void JitCore_CaseOpenRange1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class OrGrade
+  LIMIT = 1000
+  def any(v)
+    case v
+    when ...0 then :negative
+    when 0..9 then :digit
+    when LIMIT.. then :big
+    else :other
+    end
+  end
+  def int(v)
+    case v
+    when ..-1 then :negative
+    when 500.. then :big
+    else :small
+    end
+  end
+  def flt(x)
+    case x
+    when ...0 then :negative
+    when 1000.. then :big
+    else :middle
+    end
+  end
+  def endless(v)
+    case v
+    when 5.. then :five_up
+    when String then :str
+    else :other
+    end
+  end
+end
+g = OrGrade.new
+mix = [3, 50, 2000, 'x', :s, nil, [1], { a: 1 }, true, 2.5, -7.5]
+300.times { |i| g.any(mix[i % mix.size]); g.endless(mix[i % mix.size]); g.int(i - 100); g.flt(i * 7.5 - 100.0) }
+edges = [-2**70, -1, 0, 9, 10, 999, 1000, 2**31, 2**70, -0.5, -0.0, 9.5, 1e30, -1e30, 0.0 / 0.0, 3r]
+p edges.map { |v| g.any(v) }
+p edges.map { |v| g.int(v) }
+p edges.map { |v| g.flt(v) }
+p (mix + edges).map { |v| g.endless(v) }
+p mix.map { |v| [g.any(v), g.int(v), g.flt(v)] }
+seen = []
+200.times do |i|
+  class Integer; alias_method :or_cmp, :<=>; def <=>(o) = (o == 77 ? -1 : or_cmp(o)); end if i == 100
+  seen << [g.any(77), g.int(77), g.endless(3)]
+end
+p seen.uniq
+", @"
+[:negative, :negative, :digit, :digit, :other, :other, :big, :big, :big, :negative, :digit, :other, :big, :negative, :other, :digit]
+[:negative, :negative, :small, :small, :small, :big, :big, :big, :big, :small, :small, :small, :big, :negative, :small, :small]
+[:negative, :negative, :middle, :middle, :middle, :middle, :big, :big, :big, :negative, :middle, :middle, :big, :negative, :middle, :middle]
+[:other, :five_up, :five_up, :str, :other, :other, :other, :other, :other, :other, :other, :other, :other, :other, :five_up, :five_up, :five_up, :five_up, :five_up, :five_up, :other, :other, :five_up, :five_up, :other, :other, :other]
+[[:digit, :small, :middle], [:other, :small, :middle], [:big, :big, :big], [:other, :small, :middle], [:other, :small, :middle], [:other, :small, :middle], [:other, :small, :middle], [:other, :small, :middle], [:other, :small, :middle], [:digit, :small, :middle], [:negative, :negative, :negative]]
+[[:other, :small, :other], [:big, :big, :other]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 4, System.String.Format("methods specialized: {0} (expected at least 4)", specializedHere));
         }
     }
 }
