@@ -459,7 +459,13 @@ t('new: initialize that overflows') {
   MK.mid(3)
 }
 DcmPoint.class_eval { def initialize(x, y) = (@x = x; @y = y) }
-t('new: allocate overridden') { hot { MK.mid(1) }; DcmPoint.singleton_class.class_eval { def allocate = super.tap { |o| o.instance_variable_set(:@y, 50) } }; MK.mid(1) }
+# (initialize replaces @y, so the count of calls of the override says whether new called it)
+t('new: allocate overridden') {
+  hot { MK.mid(1) }
+  $dcm_allocs = 0
+  DcmPoint.singleton_class.class_eval { def allocate = ($dcm_allocs += 1; super.tap { |o| o.instance_variable_set(:@y, 50) }) }
+  [MK.mid(1), $dcm_allocs]
+}
 DcmPoint.singleton_class.class_eval { remove_method :allocate }
 t('new: new overridden on the class') { hot { MK.mid(1) }; DcmPoint.singleton_class.class_eval { def new(*a) = super(a[0] + 100, a[1]) }; MK.mid(1) }
 DcmPoint.singleton_class.class_eval { remove_method :new }
@@ -869,8 +875,20 @@ t('site: binding in the callee is its own') { [SI.go(DcmBindM.new, 1), SI.ev(Dcm
 SSZ = DcmStrSize.new
 t('site: the eval caller, hot with Strings') { hot { SI.evs(SSZ, 'abc') } }
 typed('site: the eval caller', DcmSite, :evs)
-t('site: instance_eval reads and writes the caller') { [SI.evs(DcmEvalM.new, 'y = 42; y + 1'), SI.evs(DcmEvalM.new, 'x.size'), SI.evs(SSZ, 'abcde')] }
-t('site: instance_eval returns from the caller') { SI.evs(DcmEvalM.new, 'return :out') rescue $!.class }
+t('site: the eval caller, a String control') { SI.evs(SSZ, 'abcde') }
+# Each eval probe has a caller of its own, a copy of evs warmed alike: the first miss that asks for the scope has its
+# caller profiled again (ScopeRequired), so a second probe of the same caller would meet the generic body.
+$dcm_ev_k = 0
+def dcm_ev_row(label, code)
+  name = :"evs#{$dcm_ev_k += 1}"
+  DcmSite.class_eval("def #{name}(o, x)\n y = 10\n r = o.m(x)\n [r, y]\nend", __FILE__, __LINE__)
+  hot { SI.send(name, SSZ, 'abc') }
+  typed(label, DcmSite, name)
+  t(label) { SI.send(name, DcmEvalM.new, code) rescue $!.class }
+end
+dcm_ev_row('site: instance_eval writes the caller', 'y = 42; y + 1')
+dcm_ev_row('site: instance_eval reads the caller', 'x.size')
+dcm_ev_row('site: instance_eval returns from the caller', 'return :out')
 t('site: hot after eval') { hot { [SI.ev(SA1, 1), SI.evs(SSZ, 'a')] } }
 t('site: a callee that raises') { begin; SI.go(DcmRaiseM.new, 7); rescue ArgumentError => e; [e.message, bt(e, 3)]; end }
 t('site: a callee that raises, dropped') { begin; SI.drop(DcmRaiseM.new, 7); rescue ArgumentError => e; [e.message, bt(e, 3)]; end }

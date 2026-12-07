@@ -63,6 +63,9 @@ if RUBY_ENGINE == 'ironruby'
   # a deopt of a body that resumes in the interpreter (on by default) is counted as a resume, not as a deopt
   JIT_RESUMES = System::Type.get_type('IronRuby.Runtime.Jit.JitResumeInterp, IronRuby').get_field('Resumes', JIT_STATIC)
   JIT_RESUME_ON = System::Type.get_type('IronRuby.Runtime.Jit.JitResumeInterp, IronRuby').get_field('Enabled', JIT_STATIC).get_value(nil)
+  # whether the JIT is on, from the launcher's options (-X:NoJIT turns it off): not from what it has compiled, which a
+  # screen that turned every method down would make look like a run without the JIT
+  JIT_ON = !System::Environment.get_command_line_args.map(&:to_s).include?('-X:NoJIT')
   UNBOUND_METHOD_TYPE = System::Type.get_type('IronRuby.Builtins.UnboundMethod, IronRuby.Libraries')
 
   def jit_member(o, name)
@@ -115,9 +118,8 @@ end
 # probe does not deopt.
 def after(mod, name, label, generic: false, &probe)
   stats = jit_stats
-  # (the JIT is on if a method has specialized, or if this one is wrapped in a stub: with -X:NoJIT none is, and nothing
-  # specializes, so that run is semantics only; a JIT that compiles nothing at all still fails the checks below)
-  on = stats && (stats[0] > 0 || !jit_stub(mod, name).nil?)
+  # (with -X:NoJIT the run is semantics only)
+  on = stats && JIT_ON
   compiled, dropped = jit_method_state(mod, name) if on
   t(label, &probe)
   return unless on
