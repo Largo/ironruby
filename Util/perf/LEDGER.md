@@ -2246,6 +2246,38 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/iexec (2026-12-07, measured, not built) - where gap 23's instance_exec (2.1x) and instance_eval (1.8-2.0x) go**
+  (`Util/bench/iexec-shapes.rb`, new: each beside the plainer calls it is made of). For a fresh session to build on.
+  - **Time** (Release, JIT on, N=300000, one CPU, best of two; CRuby 4.0 one run), ns:
+
+    | shape | IronRuby | CRuby | x |
+    |---|---|---|---|
+    | `pr.call(i)` (proccall) | 120 | 40 | 3.0 |
+    | `y0 { 1 }` (yield0) | 106 | 40 | 2.7 |
+    | `y1(i) { \|x\| x + 1 }` (yield1) | 173 | 40 | 4.3 |
+    | `o.instance_exec(i) { \|x\| @a + x }` (iexec) | 222 | 109 | 2.1 |
+    | the same, body `x + 1` (iexec_x) | 213 | 103 | 2.1 |
+    | the same on self (iexec_selfo) | 213 | 103 | 2.1 |
+    | `o.instance_exec { 1 }` (iexec0) | 186 | 98 | 1.9 |
+    | `o.instance_exec(i, &pr)` (iexec_proc) | 186 | 113 | 1.7 |
+    | `o.instance_exec(i, &lam)` (iexec_lambda) | 212 | 112 | 1.9 |
+    | `o.instance_eval { @a }` / `{ 1 }` | 195 | 107 | 1.8 |
+    | `B.new.instance_eval { 1 }` (ieval_fresh) | 410 | 204 | 2.0 (B.new alone 225 / 101) |
+    | `K.class_exec(i) { \|x\| x + 1 }` / `K.class_eval { 1 }` | 186 / 173 | 104 / 110 | 1.8 / 1.6 |
+
+  - **Instructions a call** (Util/perf/callgrind/count.sh, one shape a process, the driver's loop included): proccall 2316,
+    ieval_one 2683, yield1 2830, iexec_proc 2870, cexec 3069, iexec 3077.
+  - **What it says.** Switching self costs nothing measurable (iexec on another object = on self = a lambda's), nor does
+    the singleton class (instance_eval on an object that has none makes none: BlockParam.SetLazySingletonMethodLookup).
+    instance_exec's own part is ~550 instructions over a proc call (iexec_proc - proccall: the library call with its
+    `params object[]` and BlockParam, MethodLookupModule, RubyOps.Yield's dispatch on the count) and the block literal's
+    Proc ~210 (iexec - iexec_proc; CRuby pays none). The rest - most of it - is the cost of calling a block at all, which
+    is 2.7-4.3x CRuby in yield0/yield1/proccall: #317's subject (yield), not instance_exec's. Removing all of
+    instance_exec's own part would bring iexec from ~2.1x to ~1.6x CRuby; the block call itself is the larger piece.
+  - **Not done:** no fix, no matrix (the semantic checks - constants, def and the definee, class variables,
+    return/break/next, lambdas, frozen and BasicObject receivers, class_exec - are for the session that builds the fix).
+    A control shape for the driver's own instructions is missing from the counts.
+
 - **perf/rtchurn (2026-12-07, timed, not gated) - a respond_to? of a name just defined or removed: 5.2-5.3 -> 2.1-2.3 us**
   (three switches: `IR_TYPED_DISPATCHER_CACHE`, `IR_MEGA_COPY`, `IR_LOOKUP_CARRY`). Follows perf/rtleak.
   - **Where the 5.6 us went.** In a thread, a respond_to? of a name other than the changed one cost 0.1 us: its site holds
