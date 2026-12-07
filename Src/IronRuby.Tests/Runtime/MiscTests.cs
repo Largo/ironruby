@@ -2913,6 +2913,40 @@ true
         }
 
         /// <summary>
+        /// A parse's frame is labelled JSON::Ext::Parser.parse, as the json gem's C singleton method's is, for
+        /// JSON.parse, JSON.load and a direct call ([RubyFrameLabel]); it was JSON.parse and
+        /// JSON::Ext::ParserMethods::Parser#parse.
+        /// </summary>
+        public void Json_ParseFrameLabel1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# the frame of the parse is JSON::Ext::Parser.parse, as the gem's C singleton method's is, cold and warm
+def labels
+  seen = nil
+  on_load = ->(v) { seen ||= caller_locations(1, 4).map(&:label); v }
+  yield on_load
+  seen.take_while { |l| l.start_with?('JSON') }
+end
+2.times do
+  p labels { |on_load| JSON.parse('[1]', on_load: on_load) }
+  p labels { |on_load| JSON.load('[1]', on_load, create_additions: false) }
+  p labels { |on_load| JSON::Ext::Parser.parse('[1]', on_load: on_load) }
+  p labels { |on_load| JSON::Parser.new('[1]', on_load: on_load).parse }
+end
+", @"
+[""JSON::Ext::Parser.parse"", ""JSON.parse""]
+[""JSON::Ext::Parser.parse"", ""JSON.parse"", ""JSON.load""]
+[""JSON::Ext::Parser.parse""]
+[""JSON::Ext::ParserConfig#parse"", ""JSON::Ext::Parser#parse""]
+[""JSON::Ext::Parser.parse"", ""JSON.parse""]
+[""JSON::Ext::Parser.parse"", ""JSON.parse"", ""JSON.load""]
+[""JSON::Ext::Parser.parse""]
+[""JSON::Ext::ParserConfig#parse"", ""JSON::Ext::Parser#parse""]
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

@@ -684,6 +684,7 @@ namespace IronRuby.StandardLibrary.Json {
                 [RubyModule("Parser")]
                 public static class ParserOps {
                     [RubyMethod("parse")]
+                    [RubyFrameLabel("JSON::Ext::Parser.parse")]
                     public static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
                         BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<IntegerValue>/*!*/ integerCast,
                         object self, [DefaultProtocol, NotNull]MutableString/*!*/ source, object options) {
@@ -769,6 +770,7 @@ namespace IronRuby.StandardLibrary.Json {
         [RubyMethod("parse", RubyMethodAttributes.PublicSingleton)]
         [RubyMethod("load", RubyMethodAttributes.PublicSingleton)]
         [RubyMethod("__ir_parse__", RubyMethodAttributes.PrivateSingleton)]
+        [RubyFrameLabel("JSON::Ext::Parser.parse")]
         public static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
             BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<IntegerValue>/*!*/ integerCast,
             UnaryOpStorage/*!*/ newStorage, IndexSetStorage/*!*/ indexSet, BinaryOpStorage/*!*/ appendStorage,

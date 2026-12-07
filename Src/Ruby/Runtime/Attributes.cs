@@ -235,6 +235,26 @@ namespace IronRuby.Runtime {
         }
     }
 
+    /// <summary>
+    /// The label a backtrace and caller_locations give a library method's frame, in place of the one made from its
+    /// [RubyMethod] and its type's module ("Owner#name", "Owner.name"). For a C# entry whose CRuby counterpart lives on a
+    /// class the library cannot own - one a Ruby file defines, as json.rb defines JSON::Ext::Parser, whose singleton
+    /// parse is C in the gem - so that its frame reads as CRuby's does ("JSON::Ext::Parser.parse").
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
+    public sealed class RubyFrameLabelAttribute : Attribute {
+        private readonly string/*!*/ _label;
+
+        public string/*!*/ Label {
+            get { return _label; }
+        }
+
+        public RubyFrameLabelAttribute(string/*!*/ label) {
+            ContractUtils.RequiresNotEmpty(label, "label");
+            _label = label;
+        }
+    }
+
     [AttributeUsage(AttributeTargets.Class, AllowMultiple = false)]
     public sealed class RubySingletonAttribute : RubyModuleAttribute {
         public RubySingletonAttribute() : base() {
