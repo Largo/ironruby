@@ -281,7 +281,7 @@ module JSON
     end
 
     def parse!(source, opts = nil)
-      parse(source, { max_nesting: false, allow_nan: true }.merge(__ir_parse_options__(opts) || {}))
+      parse(source, PARSE_L_OPTIONS.merge(__ir_parse_options__(opts) || {}))
     end
 
     def load_file(filespec, opts = nil)
@@ -431,6 +431,118 @@ module JSON
     end
   end
   self.parser = Ext::Parser
+
+  # json/common.rb's constants and classes, as the gem defines them (none of them existed):
+  # JSON::NaN, Infinity and MinusInfinity, which the parser makes for NaN, Infinity and -Infinity under
+  # allow_nan; JSON_LOADED, which json/ext.rb sets; GenericObject, autoloaded from
+  # json/generic_object (which needs ostruct).
+  NaN           = Float::NAN
+  Infinity      = Float::INFINITY
+  MinusInfinity = -Infinity
+  JSON_LOADED = true unless defined?(::JSON::JSON_LOADED)
+  autoload :GenericObject, 'json/generic_object'
+
+  # json/common.rb: JSON.parse!'s defaults
+  PARSE_L_OPTIONS = {
+    max_nesting: false,
+    allow_nan: true,
+  }.freeze
+  private_constant :PARSE_L_OPTIONS
+
+  # json/common.rb's ParserOptions: object_class, array_class and create_additions as on_load procs.
+  module ParserOptions # :nodoc:
+    class << self
+      def prepare(opts)
+        if opts[:object_class] || opts[:array_class]
+          opts = opts.dup
+          on_load = opts[:on_load]
+
+          on_load = object_class_proc(opts[:object_class], on_load) if opts[:object_class]
+          on_load = array_class_proc(opts[:array_class], on_load) if opts[:array_class]
+          opts[:on_load] = on_load
+        end
+
+        if opts.fetch(:create_additions, false) != false
+          opts = create_additions_proc(opts)
+        end
+
+        opts
+      end
+
+      private
+
+      def object_class_proc(object_class, on_load)
+        ->(obj) do
+          if Hash === obj
+            object = object_class.new
+            obj.each { |k, v| object[k] = v }
+            obj = object
+          end
+          on_load.nil? ? obj : on_load.call(obj)
+        end
+      end
+
+      def array_class_proc(array_class, on_load)
+        ->(obj) do
+          if Array === obj
+            array = array_class.new
+            obj.each { |v| array << v }
+            obj = array
+          end
+          on_load.nil? ? obj : on_load.call(obj)
+        end
+      end
+
+      def create_additions_proc(opts)
+        if opts[:symbolize_names]
+          raise ArgumentError, "options :symbolize_names and :create_additions cannot be  used in conjunction"
+        end
+
+        opts = opts.dup
+        create_additions = opts.fetch(:create_additions, false)
+        on_load = opts[:on_load]
+        object_class = opts[:object_class] || Hash
+
+        opts[:on_load] = ->(object) do
+          case object
+          when String
+            opts[:match_string]&.each do |pattern, klass|
+              if match = pattern.match(object)
+                create_additions_warning if create_additions.nil?
+                object = klass.json_create(object)
+                break
+              end
+            end
+          when object_class
+            if opts[:create_additions] != false
+              if class_path = object[JSON.create_id]
+                klass = begin
+                  Object.const_get(class_path)
+                rescue NameError => e
+                  raise ArgumentError, "can't get const #{class_path}: #{e}"
+                end
+
+                if klass.respond_to?(:json_creatable?) ? klass.json_creatable? : klass.respond_to?(:json_create)
+                  create_additions_warning if create_additions.nil?
+                  object = klass.json_create(object)
+                end
+              end
+            end
+          end
+
+          on_load.nil? ? object : on_load.call(object)
+        end
+
+        opts
+      end
+
+      def create_additions_warning
+        JSON.deprecation_warning "JSON.load implicit support for `create_additions: true` is deprecated " \
+          "and will be removed in 3.0, use JSON.unsafe_load or explicitly " \
+          "pass `create_additions: true`"
+      end
+    end
+  end
 
   # json/common.rb: the class a create_additions name refers to
   def self.deep_const_get(path)

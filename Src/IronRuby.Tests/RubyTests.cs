@@ -1126,6 +1126,7 @@ namespace IronRuby.Tests {
                 Json_Parser1,
                 Json_Version1,
                 Json_MaxNesting1,
+                Json_Constants1,
                 NetHttp_Tls1,
                 NetHttp_TlsVerifyCallback1,
                 NetHttp_PlainNoOpenSsl1,

@@ -2507,6 +2507,47 @@ load: TypeError: no implicit conversion of Symbol into Integer
         }
 
         /// <summary>
+        /// json/common.rb's constants, defined on require 'json' as the gem defines them: JSON::NaN, Infinity,
+        /// MinusInfinity, JSON_LOADED, the private PARSE_L_OPTIONS, ParserOptions (object_class, array_class
+        /// and create_additions as on_load procs), and GenericObject autoloaded from json/generic_object.
+        /// </summary>
+        public void Json_Constants1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# json/common.rb's constants, as the gem defines them on require 'json'
+p JSON::NaN.nan?, JSON::Infinity, JSON::MinusInfinity, JSON::JSON_LOADED
+p [JSON::NaN, JSON::Infinity, JSON::JSON_LOADED].map(&:frozen?)
+p JSON::ParserOptions.class, JSON::ParserOptions.singleton_methods.sort
+p((JSON::PARSE_L_OPTIONS rescue $!.class))
+p JSON.parse!('[NaN, [[1]]]', max_nesting: 1)[0].nan? rescue p $!.message
+# ParserOptions.prepare makes object_class and array_class on_load procs
+prepared = JSON::ParserOptions.prepare(object_class: Struct, array_class: Array, x: 1)
+p prepared.keys, prepared[:on_load].lambda?
+p JSON::ParserOptions.prepare(symbolize_names: true).keys
+p((JSON::ParserOptions.prepare(create_additions: true, symbolize_names: true) rescue $!.message))
+# JSON::GenericObject is autoloaded from json/generic_object
+p JSON.autoload?(:GenericObject), JSON.const_defined?(:GenericObject, false)
+", @"
+true
+Infinity
+-Infinity
+true
+[true, true, true]
+Module
+[:prepare]
+NameError
+""nesting of 2 is too deep""
+[:object_class, :array_class, :x, :on_load]
+true
+[:symbolize_names]
+""options :symbolize_names and :create_additions cannot be  used in conjunction""
+""json/generic_object""
+true
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a
