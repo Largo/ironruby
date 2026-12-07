@@ -1021,5 +1021,49 @@ true
 true
 ");
         }
+
+        /// <summary>
+        /// The singleton class of an object with no modules and no entry of a hook's name answers the hook from the object's
+        /// class (IR_HOOK_FROM_CLASS): singleton_method_added on fresh objects before and after a warm-up, defined on the class
+        /// later and removed, in a module the object is extended with, on the singleton class of an object that is then
+        /// cloned (whose singleton class is copied) or dup'ed (whose is not), on Object, and undefined on the class.
+        /// </summary>
+        public void Hooks_SingletonFromClass1() {
+            TestOutput(@"
+$log = []
+PR = proc { 1 }
+def dsm(o, n) = (o.define_singleton_method(n, &PR); r = $log.dup; $log.clear; r)
+K = Class.new
+r = [dsm(K.new, :a)]
+20.times { |i| dsm(K.new, :""w#{i}"") }
+r << dsm(K.new, :b)
+K.class_eval { def singleton_method_added(n) = $log << [:k, n] }
+r << dsm(K.new, :c)
+K.send(:remove_method, :singleton_method_added)
+r << dsm(K.new, :d)
+M = Module.new { def singleton_method_added(n) = $log << [:m, n] }
+o = K.new; o.extend(M); r << dsm(o, :e)
+o = K.new; def o.singleton_method_added(n) = $log << [:own, n]
+$log.clear; r << dsm(o.clone, :f) << dsm(o.dup, :g)
+class Object; def singleton_method_added(n) = $log << [:object, n]; end
+r << dsm(K.new, :h)
+class Object; remove_method :singleton_method_added; end
+r << dsm(K.new, :i)
+K.send(:undef_method, :singleton_method_added)
+r << (dsm(K.new, :j) rescue $!.class)
+r.each { |x| p x }
+", @"
+[]
+[]
+[[:k, :c]]
+[]
+[[:m, :e]]
+[[:own, :f]]
+[]
+[[:object, :h]]
+[]
+NoMethodError
+");
+        }
     }
 }

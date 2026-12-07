@@ -245,11 +245,39 @@ namespace IronRuby.Builtins {
         /// method that takes one argument. See <see cref="RubyContext.IsDefaultHook"/>.
         /// </summary>
         internal bool IsDefaultHook(Hook hook) {
+            // The singleton class of an object, with no modules of its own and no entry of the hook's name ever, finds the
+            // hook where its superclass - the object's class - does, and that class keeps its answer: a new object's
+            // singleton class (define_singleton_method, OpenStruct.new) asks no lookup of its own.
+            if (_HookFromClass && _isSingletonClass && !(_singletonClassOf is RubyModule) && !MayHaveOwnHook(1 << (int)hook)
+                && !HasMixinsOrPrepends) {
+                return SuperClass.IsDefaultHook(hook);
+            }
+
             long answers = Volatile.Read(ref _hookAnswers);
             if ((int)(answers >> 32) == Version.Method && (answers & (1L << (int)hook)) != 0) {
                 return (answers & (1L << (16 + (int)hook))) != 0;
             }
             return ResolveHook(hook);
+        }
+
+        // IR_HOOK_FROM_CLASS=0: the singleton class of an object resolves a hook through its own lookup cache.
+        private static readonly bool _HookFromClass = Environment.GetEnvironmentVariable("IR_HOOK_FROM_CLASS") != "0";
+
+        /// <summary>The bit of the hook <paramref name="name"/> names (1 &lt;&lt; Hook), 0 if it names none. The names' lengths differ.</summary>
+        internal static int GetHookBit(string/*!*/ name) {
+            Hook hook;
+            switch (name.Length) {
+                case 12: hook = Hook.MethodAdded; break;
+                case 14: hook = Hook.MethodRemoved; break;
+                case 16: hook = Hook.MethodUndefined; break;
+                case 22: hook = Hook.SingletonMethodAdded; break;
+                case 24: hook = Hook.SingletonMethodRemoved; break;
+                case 26: hook = Hook.SingletonMethodUndefined; break;
+                case 11: hook = Hook.ConstantAdded; break;
+                case 9: hook = Hook.Inherited; break;
+                default: return 0;
+            }
+            return (name == HookNames[(int)hook]) ? 1 << (int)hook : 0;
         }
 
         private bool ResolveHook(Hook hook) {

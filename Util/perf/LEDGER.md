@@ -2954,6 +2954,20 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     aliased back; cold and warm; threads). Gate-matrices on hook, dmeth, dmeth-jit, respond-to, sdef, struct,
     symbol-proc, public-send, ivar, refinement, extend, value-object, hash-struct, hot-shapes in the six modes and with
     the switch off: 98 same.
+  - **perf/hookfromclass - the singleton class of an object answers a hook from the object's class
+    (`IR_HOOK_FROM_CLASS`).** A new object's singleton class (define_singleton_method, OpenStruct.new) resolved
+    singleton_method_added through a lookup of its own, ~2,000 instructions, while the class's answer sat cached per method
+    version. A runtime-wide "never redefined" bit, as asked, does not work: the prelude's Numeric#singleton_method_added
+    (num_sadded) and set.rb's Set.inherited define two of the hooks at start-up. Instead every module keeps a bit per hook
+    name (RubyModule._ownHookNames), set before any entry of that name is written to its method table - definition, alias,
+    undef, a hidden marker, a copy (clone copies the bits), a CLR member found - and never cleared; an object's singleton
+    class with no bit of the hook and no modules of its own (extend, prepend) asks its superclass, whose own cache answers.
+    No lock is taken, which is what made round twenty-four's IR_HOOK_FROM_SUPERCLASS (which looked in the table under the
+    class-hierarchy lock) slower on OpenStruct.new. Callgrind: define_singleton_method on a new object 16,381 -> 14,426,
+    of a new name 22,398 -> 20,442, OpenStruct.new 135,223 -> 133,711, os_app 245,713 -> 242,833. Test
+    `Hooks_SingletonFromClass1`; hook-matrix gains clone and dup rows (51). Gate-matrices on hook, dmeth, dmeth-jit,
+    respond-to, sdef, struct, extend, prepend, prepend2, iter-singleton, refinement, value-object, clr-class,
+    megamorphic, dup, hot-shapes in the six modes and with the switch off: 112 same.
 - **Round twenty-four: define_method and the Proc's flags (2026-12-07, on claude/perf-singleton f988f0e4)** - not gated.
   Measured first (callgrind, main thread, 3,000 after 3,000 warm-up, gen0 large enough that no collection falls in the
   window): `Object.new` 4,640 instructions, with `define_singleton_method(:x, &pr)` 17,444; `C.define_method` of a new

@@ -77,6 +77,8 @@ M6 = Module.new { def singleton_method_added(n) = $log << [:m6, n] }
 t('hook in a module extended into the object') { o = K6.new; o.extend(M6); dsm(o, :a) }
 t('object not extended') { dsm(K6.new, :b) }
 t('hook on the singleton class itself') { o = K6.new; def o.singleton_method_added(n) = $log << [:own, n]; dsm(o, :c) }
+t('clone of an object whose singleton has the hook') { o = K6.new; def o.singleton_method_added(n) = $log << [:own, n]; c = o.clone; $log.clear; dsm(c, :e) }
+t('dup of it (no singleton copied)') { o = K6.new; def o.singleton_method_added(n) = $log << [:own, n]; d = o.dup; $log.clear; dsm(d, :f) }
 t('hook on the singleton, then removed') { o = K6.new; def o.singleton_method_added(n) = $log << [:own, n]; o.singleton_class.send(:remove_method, :singleton_method_added); dsm(o, :d) }
 
 K7 = Class.new; warm(K7)

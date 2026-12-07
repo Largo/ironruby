@@ -354,6 +354,27 @@ namespace IronRuby.Builtins {
         //
         private RubyModule[]/*!*/ _prepends;
 
+        // Bit h is set once the method table has had an entry named RubyClass.HookNames[h] - a definition, an alias, an
+        // undef, a copy, a CLR member found - and is never cleared. Set before the entry is written, read without the
+        // class-hierarchy lock: a singleton class of an object with no bit of a hook answers that hook from its
+        // superclass (RubyClass.IsDefaultHook).
+        private int _ownHookNames;
+
+        internal bool MayHaveOwnHook(int hookBit) {
+            return (Volatile.Read(ref _ownHookNames) & hookBit) != 0;
+        }
+
+        internal bool HasMixinsOrPrepends {
+            get { return _mixins.Length != 0 || _prepends.Length != 0; }
+        }
+
+        private void NoteMethodName(string/*!*/ name) {
+            int bit = RubyClass.GetHookBit(name);
+            if (bit != 0 && (Volatile.Read(ref _ownHookNames) & bit) == 0) {
+                Interlocked.Or(ref _ownHookNames, bit);
+            }
+        }
+
         // A list of extension methods included into this type or null if none were included.
         // { method-name -> methods }
         internal Dictionary<string, List<ExtensionMethodInfo>> _extensionMethods;
@@ -948,6 +969,7 @@ namespace IronRuby.Builtins {
             } else {
                 _methods = null;
             }
+            _ownHookNames = module._ownHookNames;
 
             var sourceClassVariables = module._classVariables;
             if (sourceClassVariables != null) {
@@ -2647,6 +2669,7 @@ namespace IronRuby.Builtins {
             }
 
             InitializeMethodsNoLock();
+            NoteMethodName(name);
             _methods[name] = method;
             _inheritedLookups = null;
 
@@ -2753,6 +2776,7 @@ namespace IronRuby.Builtins {
         internal void AddMethodNoCacheInvalidation(string/*!*/ name, RubyMemberInfo/*!*/ method) {
             Context.RequiresClassHierarchyLock();
             Debug.Assert(_methods != null);
+            NoteMethodName(name);
             _methods.Add(name, method);
             _inheritedLookups = null;
         }
@@ -3549,6 +3573,7 @@ namespace IronRuby.Builtins {
                 if (IsModuleType(_typeTracker.Type) ?
                     TryGetDefaultInterfaceMember(name, unmangleNames, out method) :
                     TryGetClrMember(_typeTracker.Type, name, mapNames, unmangleNames, out method)) {
+                    NoteMethodName(name);
                     _methods.Add(name, method);
                     _inheritedLookups = null;
                     return true;
