@@ -2340,6 +2340,87 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     -5.3%, irb to its prompt even over 20 alternating runs twice (best 710/704, 733/739 ms).
   Checked on the final commit: Util/parallel-tests.sh and a whole IronRuby.Tests run in one process, Release build.
 
+- **perf/iexec (2026-12-07, measured, not built) - where gap 23's instance_exec (2.1x) and instance_eval (1.8-2.0x) go**
+  (`Util/bench/iexec-shapes.rb`, new: each beside the plainer calls it is made of). For a fresh session to build on.
+  - **Time** (Release, JIT on, N=300000, one CPU, best of two; CRuby 4.0 one run), ns:
+
+    | shape | IronRuby | CRuby | x |
+    |---|---|---|---|
+    | `pr.call(i)` (proccall) | 120 | 40 | 3.0 |
+    | `y0 { 1 }` (yield0) | 106 | 40 | 2.7 |
+    | `y1(i) { \|x\| x + 1 }` (yield1) | 173 | 40 | 4.3 |
+    | `o.instance_exec(i) { \|x\| @a + x }` (iexec) | 222 | 109 | 2.1 |
+    | the same, body `x + 1` (iexec_x) | 213 | 103 | 2.1 |
+    | the same on self (iexec_selfo) | 213 | 103 | 2.1 |
+    | `o.instance_exec { 1 }` (iexec0) | 186 | 98 | 1.9 |
+    | `o.instance_exec(i, &pr)` (iexec_proc) | 186 | 113 | 1.7 |
+    | `o.instance_exec(i, &lam)` (iexec_lambda) | 212 | 112 | 1.9 |
+    | `o.instance_eval { @a }` / `{ 1 }` | 195 | 107 | 1.8 |
+    | `B.new.instance_eval { 1 }` (ieval_fresh) | 410 | 204 | 2.0 (B.new alone 225 / 101) |
+    | `K.class_exec(i) { \|x\| x + 1 }` / `K.class_eval { 1 }` | 186 / 173 | 104 / 110 | 1.8 / 1.6 |
+
+  - **Instructions a call** (Util/perf/callgrind/count.sh, one shape a process, the driver's loop included): proccall 2316,
+    ieval_one 2683, yield1 2830, iexec_proc 2870, cexec 3069, iexec 3077.
+  - **What it says.** Switching self costs nothing measurable (iexec on another object = on self = a lambda's), nor does
+    the singleton class (instance_eval on an object that has none makes none: BlockParam.SetLazySingletonMethodLookup).
+    instance_exec's own part is ~550 instructions over a proc call (iexec_proc - proccall: the library call with its
+    `params object[]` and BlockParam, MethodLookupModule, RubyOps.Yield's dispatch on the count) and the block literal's
+    Proc ~210 (iexec - iexec_proc; CRuby pays none). The rest - most of it - is the cost of calling a block at all, which
+    is 2.7-4.3x CRuby in yield0/yield1/proccall: #317's subject (yield), not instance_exec's. Removing all of
+    instance_exec's own part would bring iexec from ~2.1x to ~1.6x CRuby; the block call itself is the larger piece.
+  - **Not done:** no fix, no matrix (the semantic checks - constants, def and the definee, class variables,
+    return/break/next, lambdas, frozen and BasicObject receivers, class_exec - are for the session that builds the fix).
+    A control shape for the driver's own instructions is missing from the counts.
+
+- **perf/rtchurn (2026-12-07, timed, not gated) - a respond_to? of a name just defined or removed: 5.2-5.3 -> 2.1-2.3 us**
+  (three switches: `IR_TYPED_DISPATCHER_CACHE`, `IR_MEGA_COPY`, `IR_LOOKUP_CARRY`). Follows perf/rtleak.
+  - **Where the 5.6 us went.** In a thread, a respond_to? of a name other than the changed one cost 0.1 us: its site holds
+    a shared rule whose version set takes each new version in. The name changed went to a site of dispatchers, one per
+    class version; past eight it is a MegamorphicSite, which learned every new version by a bind of its own
+    (BindPrecompiled under the class hierarchy lock, TryCreateTypedDispatcher's two MakeGenericType calls), and every
+    change emptied the class's lookup cache, so the lookups of respond_to? and of the name were resolved and filed again
+    (each ~1.3 us: the walk, the failed CLR-member lookup on Object, a table copy).
+  - **What.** (1) The typed dispatcher's class per delegate type, count and scope in a static cache (CLR types only).
+    (2) MegamorphicSite.TryCopyLearned: a new version of the class the site last learned, where the class's lookup cache
+    answers the same method and visibility, gets a copy of the dispatcher with the version and a fresh budget
+    (LibraryDispatcher.CopyForVersion; not send's, Class#new's or Method#call's, not with refinements or c-call tracing,
+    not once the call is hot). (3) RubyModule.NamedChange: a version bump by a definition or removal of one name records
+    the name (a chain of up to four); the lookup cache's lock-free read takes an entry of an older table when no change
+    since touched its name, and a refill carries the other entries over.
+  - **Clock** (Release, -X:NoJIT, pinned to one CPU, best of three; the build server was busy at times): 5.2-5.3 us all
+    off, 4.0 with (1), 2.7-2.8 with (1)+(2), 2.1-2.3 with all three. CRuby 4.0: 0.1 us net. Left: the copy (~0.7 us:
+    clone, delegate, table insert) and the name's own refill (~0.8 us) at each version, and the answer cache's per-version key.
+  - **Checks.** `Util/respond-to-matrix.rb` +1 section (row 280: a name changed through the class, superclass, an included
+    and a prepended module, alias, undef, visibility, with changes of other names around each, more than the chain holds):
+    CRuby's 310 lines on, -X:NoJIT -X:NoOSR, each new switch off, IR_TYPED_SCOPE_DISPATCH=0 with IR_COMPILE_BACKLOG=0,
+    IR_LIGHT_FRAMES=0. The 18 matrices of perf/rtleak the same with the three switches on and off. IronRuby.Tests
+    MethodLookupCarry1 (also with each switch off).
+  - **Left** (not taken, on purpose): the dispatcher taking the new version in place, as RuleVersionSet does for shared
+    rules, would bring this under 1 us; it changes a dispatcher that threads share, for a niche shape.
+  - **The other shapes under the same churn** (round 20's item 2): IR_BIND_TRACE over 2,000 define/remove changes of the
+    receiver's class binds no rule per version for any of: a plain call, zsuper, super(a), method_missing, send and
+    public_send with a dynamic name, send with a literal, Method#call, `o.method(:x).call`, keywords, a block, a splat,
+    respond_to? of a method_missing name, is_a?, to_s, instance_variable_get. Per call, us (Release, -X:NoJIT, one CPU,
+    best of three; with the churn / without; CRuby 4.0 the same):
+
+    | shape | IronRuby churn | quiet | CRuby churn | quiet |
+    |---|---|---|---|---|
+    | plain | 0.34 | 0.28 | 0.13 | 0.11 |
+    | zsuper | 0.35 | 0.33 | 0.17 | 0.13 |
+    | super(a) | 0.35 | 0.33 | 0.17 | 0.13 |
+    | method_missing | 0.40 | 0.48 | 0.25 | 0.23 |
+    | send(dyn) | 0.36 | 0.31 | 0.22 | 0.17 |
+    | public_send(dyn) | 0.42 | 0.35 | 0.26 | 0.19 |
+    | Method#call | 0.28 | 0.23 | 0.20 | 0.16 |
+    | kw | 0.54 | 0.49 | 0.18 | 0.13 |
+    | blk | 0.43 | 0.46 | 0.16 | 0.12 |
+    | splat | 0.47 | 0.42 | 0.21 | 0.21 |
+    | respond_to?(mm) | 0.53 | 0.45 | 0.21 | 0.18 |
+    | method(:x).call | 0.69 | 0.62 | 0.26 | 0.26 |
+    | is_a? | 0.42 | 0.27 | 0.13 | 0.10 |
+
+    The churn adds at most ~0.15 us a call (is_a?), CRuby 0.02-0.07: what is left is each shape's general cost.
+
 - **perf/rtleak (2026-12-06, timed, not gated) - a respond_to? after each change of a class's methods: 158.5 -> 5.6 us a
   call, and the heap that grew some 4 KB a change stays flat** (LibraryDispatcher.TypedScopeLibraryDispatcher, switch
   `IR_TYPED_SCOPE_DISPATCH`; DLR patch 0115 and RubyContext.MaxPendingCompilations, switch `IR_COMPILE_BACKLOG`).

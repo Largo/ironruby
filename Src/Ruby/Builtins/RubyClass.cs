@@ -706,12 +706,12 @@ namespace IronRuby.Builtins {
                 if (!superClassUpdated) {
                     var missingMethods = Context.MissingMethodsCachedInSites;
                     if (missingMethods != null && missingMethods.Contains(methodName)) {
-                        MethodsUpdated("SetMethod: " + methodName);
+                        MethodsUpdated("SetMethod", methodName);
                     }
                 }
             } else {
                 if (overriddenMethod.InvalidateSitesOnOverride && !superClassUpdated) {
-                    MethodsUpdated("SetMethod: " + methodName);
+                    MethodsUpdated("SetMethod", methodName);
                 }
 
                 // If the overridden method is not a group the groups below don't need to be updated since they don't include any overloads

@@ -978,6 +978,21 @@ namespace IronRuby.Runtime.Calls {
             get { return _KeyedByReceiver && _isRubyObject && _methodObject == null; }
         }
 
+        // A library method's or a Ruby method's call (_rubyCall) on a Ruby object holds nothing of the class's version but its receiver
+        // test: a copy with the new version and a budget of its own is what the bind makes. Not send's call, which resolved the sent
+        // name too, nor Class#new's, which looked up the initializer.
+        internal override MemberDispatcher CopyForVersion(int version) {
+            if (!IsKeyedByReceiverVersion || _send != null || _construction != null) {
+                return null;
+            }
+            var copy = (LibraryDispatcher)MemberwiseClone();
+            copy.Version = version;
+            copy.Next = null;
+            copy.ChainDepth = 0;
+            copy._remaining = GetInitialBudget(_context);
+            return copy._remaining > 0 ? copy : null;
+        }
+
         /// <summary>
         /// Whether the dispatcher may make the call on <paramref name="self"/>: it is not spent and its receiver test holds - before the
         /// site's arguments are packed for <see cref="TryInvoke"/>. A spent dispatcher stays in the binder's cache, where every site that
@@ -1040,13 +1055,36 @@ namespace IronRuby.Runtime.Calls {
         /// </summary>
         internal static readonly bool TypedScopeDispatchEnabled = Environment.GetEnvironmentVariable("IR_TYPED_SCOPE_DISPATCH") != "0";
 
+        // The typed dispatcher's class for a delegate type, an argument count and whether the site passes the scope, or null for none
+        // (GetTypedDispatcherType). CLR types only, the same for every runtime. A megamorphic site learns a dispatcher at each new
+        // version of its receivers' class (MegamorphicSite.Learn), and the two MakeGenericType calls that found the class each time
+        // were most of what a respond_to? cost after a method of the receiver's class was defined or removed.
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Type, int, bool), Type>/*!*/ _typedDispatcherTypes =
+            new System.Collections.Concurrent.ConcurrentDictionary<(Type, int, bool), Type>();
+
+        // IR_TYPED_DISPATCHER_CACHE=0: the class is worked out again for every dispatcher made.
+        private static readonly bool _TypedDispatcherCache = Environment.GetEnvironmentVariable("IR_TYPED_DISPATCHER_CACHE") != "0";
+
         // Func<CallSite, [RubyScope,] TSelf, T0, ..., object> with reference types and no block:
         private static LibraryDispatcher TryCreateTypedDispatcher(Type/*!*/ delegateType, int count, RubyCallSignature signature) {
             if (signature.HasBlock || count > 2 || !delegateType.IsGenericType || signature.HasScope && !TypedScopeDispatchEnabled) {
                 return null;
             }
+            Type type;
+            if (!_TypedDispatcherCache) {
+                type = GetTypedDispatcherType(delegateType, count, signature.HasScope);
+            } else {
+                var key = (delegateType, count, signature.HasScope);
+                if (!_typedDispatcherTypes.TryGetValue(key, out type)) {
+                    type = _typedDispatcherTypes.GetOrAdd(key, GetTypedDispatcherType(delegateType, count, signature.HasScope));
+                }
+            }
+            return type != null ? (LibraryDispatcher)Activator.CreateInstance(type) : null;
+        }
+
+        private static Type GetTypedDispatcherType(Type/*!*/ delegateType, int count, bool hasScope) {
             // Func<CallSite, [RubyScope,] self, arguments..., object>
-            int lead = signature.HasScope ? 1 : 0;
+            int lead = hasScope ? 1 : 0;
             var args = GetDelegateTypeArguments(delegateType);
             if (args.Length != count + 3 + lead || args[0] != typeof(CallSite) || lead == 1 && args[1] != typeof(RubyScope) ||
                 args[args.Length - 1] != typeof(object) || delegateType != GetFuncType(args.Length).MakeGenericType(args)) {
@@ -1062,7 +1100,7 @@ namespace IronRuby.Runtime.Calls {
             var generic = (lead == 0)
                 ? ((count == 0) ? typeof(TypedLibraryDispatcher<>) : (count == 1) ? typeof(TypedLibraryDispatcher<,>) : typeof(TypedLibraryDispatcher<,,>))
                 : ((count == 0) ? typeof(TypedScopeLibraryDispatcher<>) : (count == 1) ? typeof(TypedScopeLibraryDispatcher<,>) : typeof(TypedScopeLibraryDispatcher<,,>));
-            return (LibraryDispatcher)Activator.CreateInstance(generic.MakeGenericType(types));
+            return generic.MakeGenericType(types);
         }
 
         // Func<...> of that many type arguments, the result's included

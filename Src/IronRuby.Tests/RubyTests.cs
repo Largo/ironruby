@@ -1484,6 +1484,7 @@ namespace IronRuby.Tests {
                 Protocol_OneParameterRespondToDefinedHere1,
                 RespondToChurnBoundedMemory1,
                 CompileBacklogBounded1,
+                MethodLookupCarry1,
                 ProtocolCaching2,
                 ProtocolCaching3,
                 ProtocolCaching4,
