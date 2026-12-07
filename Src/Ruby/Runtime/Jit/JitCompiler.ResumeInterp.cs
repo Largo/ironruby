@@ -95,6 +95,7 @@ namespace IronRuby.Runtime.Jit {
             bool enteringPure = _pure, enteringLocal = _stmtLocalWrite;
             bool listImpure = false, listLocal = false;
             int outer = _currentPoint;
+            bool outerDropped = _stmtValueDropped;
             var parts = new List<MSA.Expression>(statements.Count);
             type = JT.Obj;
             for (int i = 0; i < statements.Count; i++) {
@@ -114,8 +115,17 @@ namespace IronRuby.Runtime.Jit {
                 _pure = true;
                 _stmtLocalWrite = false;
                 _currentPoint = point;
+                _stmtValueDropped = i < statements.Count - 1;
                 // after a call that may have run Ruby code: nothing of this statement is done yet, so a resume here is exact
                 var check = _worldCheck ? CallReturnCheck() : null;
+                // A body that takes its block enters its light frame (WrapYieldFrame) with a safe point, after the entry's guards:
+                // a signal handler waiting there runs Ruby code, which may redefine an operator the body has inlined. So its first
+                // statement checks too, and resumes there, in the frame it is in - not a deopt out of the frame to the entry, which
+                // a body that resumes lets none of out to its callers (JitCode.Deopts), and which would leave the frame first.
+                if (check == null && i == 0 && _takesBlock && statements == MethodStatements) {
+                    check = CallReturnCheck();
+                    _entryWorldCheck = true;
+                }
                 JT t;
                 var e = Emit(statement, out t);
                 if (!_pure) { listImpure = true; _effectSeen = true; }
@@ -126,6 +136,7 @@ namespace IronRuby.Runtime.Jit {
                 type = t;
             }
             _currentPoint = outer;
+            _stmtValueDropped = outerDropped;
             _pure = enteringPure && !listImpure;
             _stmtLocalWrite = enteringLocal || listLocal;
             var result = (parts.Count == 1) ? parts[0] : Ast.Block(ClrType(type), parts);
@@ -215,8 +226,10 @@ namespace IronRuby.Runtime.Jit {
             var deopt = Ast.Variable(typeof(JitDeoptException), "#deopt");
             var end = Ast.Label("#end");
 
+            // a body that takes its block hands it to the generic body (JitCompiler.Yield.cs)
             MSA.Expression resumed = Ast.Call(typeof(JitResumeInterp).GetMethod("ResumeTyped"), Ast.Constant(info), _stmtVar, _self,
-                Ast.NewArrayInit(typeof(object), values), (MSA.Expression)_madeScope ?? Ast.Constant(null, typeof(JitCallScope)));
+                Ast.NewArrayInit(typeof(object), values), (MSA.Expression)_madeScope ?? Ast.Constant(null, typeof(JitCallScope)),
+                _takesBlock ? (MSA.Expression)BlockParameter : Ast.Constant(null, typeof(IronRuby.Builtins.Proc)));
             var fit = JitResumeInterp.FitMethod(resultType);
             var resume = (fit != null) ? Ast.Call(fit, resumed) : (MSA.Expression)Ast.Convert(resumed, resultType);
 
@@ -428,11 +441,18 @@ namespace IronRuby.Runtime.Jit {
         private int _rubyCalls;
         // one has been emitted: every resume point from here on starts with CallReturnCheck
         private bool _worldCheck;
+        // the first statement of a body that takes its block checks the world (EmitResumeList)
+        private bool _entryWorldCheck;
         // the calls that end a statement of a resume list (RubyCall)
         private HashSet<Node> _statementEnds;
 
         /// <summary>A call of a body that may run Ruby code (see above) at <paramref name="node"/>: bails out where it may not be made.</summary>
         private void RubyCall(MethodCall/*!*/ node) {
+            RubyCall(node, node.MethodName);
+        }
+
+        // (a yield is such a call too: JitCompiler.Yield.cs)
+        private void RubyCall(RExpr/*!*/ node, string/*!*/ name) {
             _runsRuby = true;
             _rubyCalls++;
             // an argument of a direct call that ends its statement (EmitDirectCall, FallbackAfterRubyArgument)
@@ -448,7 +468,7 @@ namespace IronRuby.Runtime.Jit {
                 return;
             }
             if (ends) { _bailWouldResume = true; }
-            throw Bail("a call of " + node.MethodName + ", which may run Ruby code, " +
+            throw Bail("a call of " + name + ", which may run Ruby code, " +
                 (ends ? "followed by more of a body that does not resume" : "with more of its statement after it"));
         }
 
@@ -489,21 +509,22 @@ namespace IronRuby.Runtime.Jit {
         internal static void AddStatementEnds(HashSet<Statements>/*!*/ lists, HashSet<Node>/*!*/ ends, HashSet<Node>/*!*/ conditionEnds) {
             foreach (var list in lists) {
                 foreach (var statement in list) {
-                    if (statement is MethodCall) { ends.Add(statement); }
+                    // (a yield runs Ruby code too: JitCompiler.Yield.cs)
+                    if (statement is MethodCall || statement is YieldCall) { ends.Add(statement); }
                     // `return x if m(...)': the call ends what is evaluated before a branch's first statement, a point
                     // of its own, or the next statement - each starting with the check
                     var ifs = statement as IfExpression;
-                    if (ifs != null && ifs.Condition is MethodCall && (ifs.ElseIfClauses == null || ifs.ElseIfClauses.Count == 0)) {
+                    if (ifs != null && (ifs.Condition is MethodCall || ifs.Condition is YieldCall) && (ifs.ElseIfClauses == null || ifs.ElseIfClauses.Count == 0)) {
                         ends.Add(ifs.Condition);
                         conditionEnds.Add(ifs.Condition);
                     }
                     var unless = statement as UnlessExpression;
-                    if (unless != null && unless.Condition is MethodCall) {
+                    if (unless != null && (unless.Condition is MethodCall || unless.Condition is YieldCall)) {
                         ends.Add(unless.Condition);
                         conditionEnds.Add(unless.Condition);
                     }
                     var assign = statement as SimpleAssignmentExpression;
-                    if (assign != null && assign.Operation == null && assign.Left is LocalVariable && assign.Right is MethodCall) {
+                    if (assign != null && assign.Operation == null && assign.Left is LocalVariable && (assign.Right is MethodCall || assign.Right is YieldCall)) {
                         ends.Add(assign.Right);
                     }
                     // `@x = m(...)': the store after the call does not deopt (JitRuntime.SetIVarAfterCall)
