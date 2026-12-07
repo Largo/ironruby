@@ -1129,6 +1129,7 @@ namespace IronRuby.Builtins {
         /// each name gets one of its own.
         /// </remarks>
         [RubyMethod("module_eval")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static object ModuleEval(ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<int>/*!*/ toInt,
             RubyScope/*!*/ scope, BlockParam block, RubyModule/*!*/ self, params object[]/*!*/ args) {
@@ -1136,6 +1137,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("class_eval")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
         [SameRubyMethod("ModuleEval")]
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static object ClassEval(ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<int>/*!*/ toInt,
@@ -1169,6 +1171,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("module_exec")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
         [MethodImpl(MethodImplOptions.NoInlining)]
         [ReceivesKeywords]
         public static object ModuleExec(BlockParam block, RubyModule/*!*/ self, params object[]/*!*/ args) {
@@ -1176,6 +1179,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("class_exec")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
         [SameRubyMethod("ModuleExec")]
         [MethodImpl(MethodImplOptions.NoInlining)]
         [ReceivesKeywords]

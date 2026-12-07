@@ -992,6 +992,7 @@ namespace IronRuby.Tests {
                 Proc_StateFlags1,
                 Hooks_NameFromSymbol1,
                 Hooks_SingletonFromClass1,
+                Exec_BlockReuse1,
                 RuntimeClasses_LightSiteNew1,
 
                 Refinements1,

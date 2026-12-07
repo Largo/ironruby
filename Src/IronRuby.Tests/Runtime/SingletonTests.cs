@@ -1065,5 +1065,40 @@ r.each { |x| p x }
 NoMethodError
 ");
         }
+
+        /// <summary>
+        /// instance_exec, instance_eval, class_exec and module_exec are [BlockNotKept] (IR_EXEC_BLOCK_REUSE): a literal block
+        /// given to them is made again for the next call, BlockParam and all. The module the last call evaluated the block in
+        /// must not stay on it: one literal goes to instance_exec and to Array#each in turns, and `alias' in it (which, unlike
+        /// `def', captures no scope) defines into the receiver's singleton class for the one and into Object for the other.
+        /// </summary>
+        public void Exec_BlockReuse1() {
+            TestOutput(@"
+class IE; def initialize(v) = (@v = v); alias run instance_exec; def mark = :m; end
+class EA < Array; alias run each; end
+class Object; def mark = :om; end
+r = []
+xs = [IE.new(1), EA[5], IE.new(2), EA[6], Class.new(IE).new(3)]
+4.times do
+  xs.each do |x|
+    x.run { |*a| alias alias_mark mark; r << [self.class.superclass == IE ? :sub : self.class, a] }
+  end
+end
+p r.first(5), r.size
+p xs.map { |x| x.singleton_methods.sort }
+p Object.private_method_defined?(:alias_mark) || Object.method_defined?(:alias_mark)
+t = (1..3).map { |i| o = IE.new(i); o.instance_exec(i) { |k| @v + k } }
+p t
+k = Class.new
+p 3.times.map { |i| k.class_exec(i) { |j| alias_method :""a#{j}"", :to_s; instance_methods(false).sort } }.last
+", @"
+[[IE, []], [Object, [5]], [IE, []], [Object, [6]], [:sub, []]]
+20
+[[:alias_mark], [], [:alias_mark], [], [:alias_mark]]
+true
+[2, 4, 6]
+[:a0, :a1, :a2]
+");
+        }
     }
 }

@@ -2936,6 +2936,31 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     whose `new` passes a block (OptionParser::Switch, `(S,0&)`), more than five arguments (`(S,8)`) or a splat, and an
     exception subclass with a library initialize. `String.new` and `Hash.new` are the prelude's.
 
+- **Round twenty-six: instance_exec's own cost (2026-12-07, on claude/perf-singleton 4d7740f2)** - not gated. Starts
+  from perf/iexec's measurement (claude/perf-dmethjit 9de78cc9, its bench Util/bench/iexec-shapes.rb taken over): over a
+  `pr.call(i)` (2,316 instructions with the driver), instance_exec's own part ~550 and the literal block's Proc ~210.
+  New Util/iexec-matrix.rb first (61 rows, cold and warm; as CRuby 4.0.10). The NoMethodError of a `super` in an
+  instance_exec block names the block's self in CRuby, the method's (main) in IronRuby: not fixed, the row checks the
+  class and name only.
+  - **perf/execreuse - instance_exec, instance_eval, class_exec, module_exec, module_eval and class_eval are
+    [BlockNotKept] (`IR_EXEC_BLOCK_REUSE`).** They only yield to the block (RubyUtils.EvaluateBlock); a `def', binding or
+    Proc in the block captures its scope, which already keeps the literal from being made again. So the literal's Proc
+    and BlockParam are made once per frame, as for Array#each. What the BlockParam carries beyond a yield - the module
+    the block was evaluated in (MethodLookupModule, the lazy-singleton flag) - is cleared when the next [BlockNotKept]
+    call takes it over (BlockParam.ResetForNextCall): one literal at a call site whose receivers differ may go to
+    instance_exec and then to Array#each, where an `alias' in it (which captures nothing) must go to the lexical module
+    (test `Exec_BlockReuse1`). The attribute takes a switch name (BlockNotKeptAttribute.Switch). Callgrind (count.sh,
+    one shape a process, N=20000): iexec 3,086 -> 2,858, iexec0 2,511 -> 2,281, ieval_one 2,692 -> 2,464, cexec 3,095 ->
+    2,917; proccall 2,316 both; iexec_proc (a Proc variable, not a literal) 2,870 -> 2,902-2,949 in this driver across
+    three processes (+7 in a method-based driver; not explained - the arm with the switch off is steady at 2,870).
+    Time (N=2,000,000, best of five, median of five alternating processes): iexec 96.9 -> 69.4 ns, iexec0 79.9 -> 56.0,
+    ieval_one 87.3 -> 63.8, cexec 90.0 -> 70.0, iexec_proc 80.0 -> 81.4 (spreads overlap), proccall 53.2 both - the time
+    falls more than the instructions: the Proc and BlockParam no longer allocated are collections saved. Gate-matrices
+    on iexec, hook, dmeth, dmeth-jit, sdef, extend, iter-singleton, refinement, refinement-binding, passed-block,
+    block-pass, held-block, block-scope-reuse, block-nest-reuse, parked-scope, parked-iterator, light-lambda,
+    method-proc, nested-proc, eval, value-object, respond-to, hot-shapes in the six modes and with the switch off: 161
+    same, 7 baseline (eval-matrix, as the base build); passed-block-matrix-refined is not a matrix of its own (it needs
+    passed-block-matrix's `t'), CRuby stops at its first row.
 - **Round twenty-five: the hooks of a new method name (2026-12-07, on claude/perf-singleton a380429c)** - not gated.
   - **perf/hookname - a Symbol taken as a name keeps its CLR string and files it (`IR_HOOK_NAME_FROM_SYMBOL`).** A
     library method that takes a name ([DefaultProtocol] string: define_method, attr_accessor, define_singleton_method,

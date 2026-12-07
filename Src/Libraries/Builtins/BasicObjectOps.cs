@@ -288,6 +288,7 @@ namespace IronRuby.Builtins {
         /// good file name.
         /// </summary>
         [RubyMethod("instance_eval")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
         public static object Evaluate(ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<int>/*!*/ toInt,
             RubyScope/*!*/ scope, BlockParam block, object self, [NotNull]params object[]/*!*/ args) {
 
@@ -323,11 +324,15 @@ namespace IronRuby.Builtins {
             return result;
         }
 
+        // [BlockNotKept]: instance_eval and instance_exec only yield to the block, in the receiver's singleton class
+        // (BlockParam.MethodLookupModule, which the next call that takes the BlockParam over resets: ResetForNextCall); a
+        // `def', binding or Proc in the block captures its scope, and the literal is then not made again.
         // Not [NotNull] params: a lone nil argument binds as the params array itself, and
         // [NotNull] made instance_exec(nil) { } a TypeError - which is every ActiveRecord
         // association scope, `relation.instance_exec(owner, &scope)` with no owner.
         [RubyMethod("instance_exec")]
         [ReceivesKeywords]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
         public static object InstanceExec(BlockParam block, object self, params object[] args) {
             args = args ?? new object[] { null };
             if (block == null) {

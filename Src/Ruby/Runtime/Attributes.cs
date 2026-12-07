@@ -460,8 +460,18 @@ namespace IronRuby.Runtime {
     /// </summary>
     [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
     public sealed class BlockNotKeptAttribute : Attribute {
+        /// <summary>
+        /// An environment variable that, set to 0, makes the attribute count for nothing: the switch of the change that
+        /// marked the method.
+        /// </summary>
+        public string Switch { get; set; }
+
         internal static bool IsDefinedOn(MethodBase method) {
-            return method != null && method.IsDefined(typeof(BlockNotKeptAttribute), false);
+            if (method == null) {
+                return false;
+            }
+            var attribute = (BlockNotKeptAttribute)method.GetCustomAttribute(typeof(BlockNotKeptAttribute), false);
+            return attribute != null && (attribute.Switch == null || Environment.GetEnvironmentVariable(attribute.Switch) != "0");
         }
     }
 
