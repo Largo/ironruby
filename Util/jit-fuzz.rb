@@ -184,6 +184,12 @@ module JitFuzz
       l << "def h3(a)"
       l << "  #{pick(['yield(a) + 1', 'yield(a, a + 1)', 'v = yield(a); v.nil? ? 0 : v', 'yield(yield(a))'])}"
       l << "end"
+      # Redefines h1 from inside the method under test, in the middle of a loop.
+      l << "def chg"
+      l << "  W.class_eval do"
+      l << "    def h1(a, b) = #{pick(['a.to_f + b', 'nil', 'a + 9223372036854775807', 'b'])}"
+      l << "  end"
+      l << "end"
       l << "def ea(n)"
       l << "  i = 0"
       l << "  while i < n"
@@ -218,6 +224,9 @@ module JitFuzz
       @retry = false
       j = fresh('j')
       kind = pick(%i[times times upto downto each range while ea])
+      # A loop long enough for OSR (2000 back edges) whose values or world change half way.
+      long = kind != :each && chance(0.3)
+      lim = 900 + int(300)
       head, pre, params = case kind
                           when :times then ["#{pick([2, 3, 'n'])}.times do |#{j}|", [], [j]]
                           when :upto then ["#{pick([0, 1])}.upto(#{pick([2, 3, 'n'])}) do |#{j}|", [], [j]]
@@ -236,6 +245,12 @@ module JitFuzz
         -> { "@k = #{j}" }, -> { "t *= 2" },
       ]
       body = (0...(1 + int(3))).map { pick(stm).() }
+      if long
+        body.unshift(pick(["chg if #{j} == #{lim}", "t += #{j} > #{lim} ? 0.5 : 1", "t += 4611686018427387903 if #{j} == #{lim}",
+                           "u = #{j} > #{lim} ? nil : #{j}", "@k = 1.5 if #{j} == #{lim}", "t = t.to_f if #{j} == #{lim}"]))
+        # the bound is the head's first 2, 3 or n (0.upto(3), 3.downto(0), (0..n), `<= 2')
+        head = head.sub(/\b(?:2|3|n)\b/, (2100 + int(200)).to_s)
+      end
       body.insert(int(body.size + 1), "#{tgt} = #{call.()}") unless body.any? { |l| l.start_with?("#{tgt} = ") }
       init = ["t = #{pick(['0', '0', 'n', '0.0'])}", "u = #{pick(['0', 'n', 'nil'])}"]
       ["def run(o, n)", *indent(init + pre, 1), "  " + head, *indent(body, 2), "  end", "  #{pick(['t', '[t, u]', 't'])}", "end"]
@@ -544,11 +559,12 @@ module JitFuzz
     t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     Open3.popen3(cmd_env, *argv, file, pgroup: true) do |stdin, o, e, wait|
       stdin.close
-      ro = Thread.new { o.read }
-      re = Thread.new { e.read }
+      ro = Thread.new { o.read rescue '' }
+      re = Thread.new { e.read rescue '' }
       unless wait.join(timeout)
         begin; Process.kill('KILL', -wait.pid); rescue SystemCallError; end
         wait.join
+        re.join(5)
         return Result.new(ro.value.to_s + "\n<timeout>", :timeout, timeout)
       end
       re.join
@@ -854,8 +870,10 @@ module JitFuzz
         @found << { seed: seed, kind: kind, modes: differing, file: file, first: first }
       end
       log "* seed #{seed} [#{kind}] differs in #{differing.join(',')}: #{first}"
-      if @shrink && (kind == 'jit' || !@shrunk_all_seen&.include?(first[:cruby]))
-        (@shrunk_all_seen ||= []) << first[:cruby] if kind == 'all'
+      # An `all' difference (outside the JIT) is shrunk once per message, its numbers left out.
+      key = first[:cruby].sub(/\AU\d+_\d+ \w+ /, '').gsub(/-?\d+(\.\d+)?|NaN|nil|Infinity/, 'N')
+      if @shrink && (kind == 'jit' || !@shrunk_all_seen&.include?(key))
+        (@shrunk_all_seen ||= []) << key if kind == 'all'
         mode = differing.include?('jit') ? 'jit' : differing[0]
         sdir = File.join(dir, "shrink#{seed}")
         FileUtils.mkdir_p(sdir)
