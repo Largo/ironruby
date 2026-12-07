@@ -1008,6 +1008,20 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
    profile's helper rows against DOTNET_JitDisasm of a run outside valgrind before acting on them. Instruction
    counts of one shape under count.sh are still comparable between two builds (both run under valgrind), which is
    how they are used; the second candidate's gain was confirmed by time.
+   Why (round 17+4, 2026-12-07): under valgrind the .NET JIT compiles most methods with MinOpts - no inlining - even
+   with DOTNET_TieredCompilation=0, which `Util/perf/callgrind/count.sh` sets so as to count "fully optimized code from
+   the first call". DOTNET_JitDisasmSummary=1 of the Permute driver with count.sh's environment: under callgrind
+   8,874 methods compiled, 3,723 FullOpts and 5,151 MinOpts (3,999 of the MinOpts ones IronRuby's - IndexStoreInt,
+   GetIVar, Host:Main among them; JitDisasm of IndexStoreInt and GetIVar shows a FullOpts listing left empty and then
+   a MinOpts one, so the FullOpts compile was abandoned); without valgrind, the same environment, 5,559 methods, all
+   FullOpts (so under valgrind ReadyToRun code of the framework is not used either: 3,300 more methods are compiled).
+   DOTNET_EnableAVX512F=0 or DOTNET_EnableAVX2=0 under valgrind changes nothing (5,151 and 5,160 MinOpts): not the
+   instruction set valgrind reports. Cause not found. What it means: count.sh's counts are of MinOpts code for more
+   than half of the methods, the runtime's helpers included, so a change that works through inlining or the
+   optimizer (barriers, casts, a helper made inlinable) can count the same, more or less under count.sh than it runs.
+   Round 17+3's array store counted 0.953 there and ran 0.70 (ab.rb) and 0.81-0.90 (AWFY): its time was the measure.
+   Until this is understood, a change's verdict should rest on time (ab.rb, AWFY in both orders) and on
+   DOTNET_JitDisasm outside valgrind, with count.sh as a hint.
 5. **Rules bake the interpreted LightLambda of a method the JIT never wraps**
    (`LightLambda::Run*`, ~1% of Richards' `schedule`): a rule-level read of the body's
    current delegate, as b78ec3f5 did for stubs, would remove the hop once the body is
