@@ -990,6 +990,7 @@ namespace IronRuby.Tests {
                 Eval_EscapedNames1,
                 Dispatch_SharedMembers1,
                 Proc_StateFlags1,
+                Hooks_NameFromSymbol1,
                 RuntimeClasses_LightSiteNew1,
 
                 Refinements1,

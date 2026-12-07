@@ -981,5 +981,45 @@ p r.uniq
 [12, 3, :custom]
 ");
         }
+
+        /// <summary>
+        /// The name method_added and singleton_method_added receive is the interned Symbol, frozen and the same object every
+        /// time, whether the method was named with a Symbol (a dynamic one included), a String or a non-ASCII name - the
+        /// library method that takes the name files a Symbol's CLR string as the symbol's (IR_HOOK_NAME_FROM_SYMBOL), and
+        /// the hook, called or left out, finds it there.
+        /// </summary>
+        public void Hooks_NameFromSymbol1() {
+            TestOutput(@"
+$got = []
+class C
+  def self.method_added(n) = $got << [n, n.frozen?, n.encoding, n.equal?(n.to_s.to_sym)]
+  def self.singleton_method_added(n) = $got << [n, n.frozen?, n.encoding, n.equal?(n.to_s.to_sym)]
+end
+s = :""dyn#{1 + 1}""
+C.define_method(s) {}
+C.define_method(""str#{3}"") {}
+C.define_method(:""é#{4}"") {}
+C.attr_accessor :""acc#{5}""
+C.define_singleton_method(:""cs#{6}"") {}
+C.alias_method :""al#{8}"", :dyn2
+$got.each { |x| p x }
+p $got[1][0].equal?(s), Symbol.all_symbols.include?(:al8)
+p C.define_method(:""ret#{9}"") {}.equal?(:ret9)
+p C.instance_method(:""é4"").name.equal?($got[3][0])
+", @"
+[:singleton_method_added, true, #<Encoding:US-ASCII>, true]
+[:dyn2, true, #<Encoding:US-ASCII>, true]
+[:str3, true, #<Encoding:US-ASCII>, true]
+[:é4, true, #<Encoding:UTF-8>, true]
+[:acc5, true, #<Encoding:US-ASCII>, true]
+[:acc5=, true, #<Encoding:US-ASCII>, true]
+[:cs6, true, #<Encoding:US-ASCII>, true]
+[:al8, true, #<Encoding:US-ASCII>, true]
+true
+true
+true
+true
+");
+        }
     }
 }

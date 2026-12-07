@@ -3898,6 +3898,20 @@ namespace IronRuby.Runtime {
         private readonly ConcurrentDictionary<string, RubySymbol>/*!*/ _clrStringSymbols =
             new ConcurrentDictionary<string, RubySymbol>(StringComparer.Ordinal);
 
+        /// <summary>
+        /// Files <paramref name="name"/> - the CLR string <paramref name="symbol"/> converted to, where a library
+        /// method took the symbol as a name - as the CLR name of that symbol. The method is about to use the name
+        /// (define a method, an accessor, an alias...), and the hook it calls, or leaves out and interns the name
+        /// for (<see cref="CallHook"/>), then finds the symbol with a lookup. Only a name <see cref="CreateSymbol(string, RubyEncoding)"/>
+        /// would turn back into this symbol is filed: a US-ASCII one, or valid UTF-8.
+        /// </summary>
+        internal void FileSymbolClrName(string/*!*/ name, RubySymbol/*!*/ symbol) {
+            var str = symbol.String;
+            if (str.Encoding == RubyEncoding.Ascii || (str.Encoding == RubyEncoding.UTF8 && !str.ContainsInvalidCharacters())) {
+                _clrStringSymbols.TryAdd(name, symbol);
+            }
+        }
+
         public RubySymbol/*!*/ CreateSymbol(byte[]/*!*/ bytes, RubyEncoding/*!*/ encoding) {
             var mstr = MutableString.CreateBinary(bytes, encoding);
             // TODO: do not allocate the MutableString if not needed?
@@ -3942,7 +3956,7 @@ namespace IronRuby.Runtime {
             lock (SymbolsLock) {
                 created = !_symbols.TryGetValue(str, out result);
                 if (created) {
-                    result = new RubySymbol((clone ? str.Clone() : str).Freeze(), _symbols.Count + RubySymbol.MinId, _runtimeId);
+                    result = new RubySymbol((clone ? str.Clone() : str).Freeze(), _symbols.Count + RubySymbol.MinId, _runtimeId, this);
                     _symbols.Add(str, result);
                 }
             }

@@ -5198,7 +5198,7 @@ namespace IronRuby.Runtime {
 
         [Emitted] // ProtocolConversionAction
         public static string/*!*/ ConvertSymbolToClrString(RubySymbol/*!*/ value) {
-            return value.ToString();
+            return RubySymbol._NameFromSymbol ? value.ToClrName() : value.ToString();
         }
 
         [Emitted] // ProtocolConversionAction

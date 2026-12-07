@@ -2936,6 +2936,24 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     whose `new` passes a block (OptionParser::Switch, `(S,0&)`), more than five arguments (`(S,8)`) or a splat, and an
     exception subclass with a library initialize. `String.new` and `Hash.new` are the prelude's.
 
+- **Round twenty-five: the hooks of a new method name (2026-12-07, on claude/perf-singleton a380429c)** - not gated.
+  - **perf/hookname - a Symbol taken as a name keeps its CLR string and files it (`IR_HOOK_NAME_FROM_SYMBOL`).** A
+    library method that takes a name ([DefaultProtocol] string: define_method, attr_accessor, define_singleton_method,
+    alias_method...) got a Symbol's CLR string anew each call, and the method_added the runtime then left out interned
+    that string again (RubyContext.InternHookName: a MutableString and the symbol table's lock) to find the symbol the
+    caller had passed. RubySymbol.ToClrName makes the string once and, the first time, files it under the runtime's
+    interned CLR names (only a US-ASCII or valid UTF-8 symbol, the ones CreateSymbol(string) turns back into the same
+    symbol); the hook's interning is then a lookup. Callgrind, 3,000 after 3,000 warm-up: `C.define_method(:"m#{i}")`
+    18,782 -> 15,893 instructions, `C.attr_accessor(:"a#{i}")` 32,514 -> 29,640, define_singleton_method of a new name
+    on a new object 25,239 -> 22,351; a name used before (`:x`, `:same`) as it was. The hook still receives the interned
+    Symbol, frozen, the same object CRuby gives (probe of define_method with a dynamic Symbol, a String, a non-ASCII
+    name, attr_accessor, define_singleton_method, alias_method: as CRuby 4.0.10; a binary non-ASCII name was already
+    different - IronRuby passes it as UTF-8 - and is not filed). Test `Hooks_NameFromSymbol1`, new Util/hook-matrix.rb
+    (49 rows: hooks defined later on the class, Object, BasicObject, Module, Class, in modules included, prepended and
+    extended later, on the singleton itself, by alias_method and define_method, in a refinement, undefined, removed and
+    aliased back; cold and warm; threads). Gate-matrices on hook, dmeth, dmeth-jit, respond-to, sdef, struct,
+    symbol-proc, public-send, ivar, refinement, extend, value-object, hash-struct, hot-shapes in the six modes and with
+    the switch off: 98 same.
 - **Round twenty-four: define_method and the Proc's flags (2026-12-07, on claude/perf-singleton f988f0e4)** - not gated.
   Measured first (callgrind, main thread, 3,000 after 3,000 warm-up, gen0 large enough that no collection falls in the
   window): `Object.new` 4,640 instructions, with `define_singleton_method(:x, &pr)` 17,444; `C.define_method` of a new
