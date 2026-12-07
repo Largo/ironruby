@@ -192,6 +192,14 @@ end
   show("#{label}") { text.encode(name) }
   show("#{label} repl") { text.encode(name, undef: :replace) }
 end
+# CRuby's converters from UTF-8 write a few characters as bytes its converters to UTF-8 leave undefined: Big5-HKSCS writes
+# U+20AC as A3E1, U+2550 as F9F9 and U+FF0F as A1FE, which read back are undefined.
+[["Big5-HKSCS", "€"], ["Big5-HKSCS", "price: 5€"], ["Big5-HKSCS", "\u2550\uff0f"]].each do |name, text|
+  label = "ONE-WAY to #{name.ljust(10)} #{text.dump}"
+  show("#{label}") { text.encode(name) }
+  show("#{label} repl") { text.encode(name, undef: :replace) }
+  show("#{label} back") { text.encode(name).encode("UTF-8") }
+end
 show("UNDEF io IBM720 read") do
   r, w = IO.pipe
   w.binmode; w.write(b(0x41, 0x80, 0x42)); w.close

@@ -1316,7 +1316,8 @@ module Kernel
   # has no #nil? or #respond_to?, nothing it cannot answer.
   def __dig_step__(value, rest)
     return value if rest.empty? || nil.equal?(value)
-    return __dig_missing__(value, rest) unless __ir_responds_to__(value, :dig)
+    missing = __ir_check_funcall__(value, :dig)
+    return __dig_missing__(value, rest, missing) unless missing < 0
     value.__send__(:dig, *rest)
   end
 
@@ -1324,8 +1325,8 @@ module Kernel
   # method_missing of its own (check_funcall_missing), the keys as they are - keywords given
   # to #dig are the last of them, a Hash - and a NoMethodError from it means that there is no
   # #dig after all, unless a respond_to_missing? of its own said there was (check_funcall_failed).
-  def __dig_missing__(value, rest)
-    missing = __ir_check_funcall_missing__(value, :dig)
+  # missing is what __ir_check_funcall__ answered.
+  def __dig_missing__(value, rest, missing)
     if missing != 0
       begin
         return value.__send__(:dig, *rest)
@@ -1412,7 +1413,8 @@ class Array
   def dig(key, *rest)
     value = __ary_at__(::Integer === key ? key : __array_to_int__(key))
     return value if rest.empty? || nil.equal?(value)
-    return __dig_missing__(value, rest) unless __ir_responds_to__(value, :dig)
+    missing = __ir_check_funcall__(value, :dig)
+    return __dig_missing__(value, rest, missing) unless missing < 0
     return value.__send__(:dig, rest[0]) if rest.size == 1
     __dig_step__(value, rest)
   end unless method_defined?(:dig)

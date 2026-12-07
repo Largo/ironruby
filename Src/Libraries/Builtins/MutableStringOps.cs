@@ -3934,8 +3934,8 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
-        /// Whether .NET's table writes the character as one CRuby's converter leaves undefined in <paramref name="to"/>
-        /// (UndefinedConversions): no character is converted to it there.
+        /// Whether .NET's table writes the character as one CRuby's converter leaves undefined in <paramref name="to"/>,
+        /// and CRuby's converter from UTF-8 does not write this character so (UndefinedConversions.IsUndefinedTarget).
         /// </summary>
         private static bool EncodesToUndefined(RubyEncoding/*!*/ to, Encoding/*!*/ encoder, char[]/*!*/ buffer, int charCount) {
             if (!UndefinedConversions.HasAny(to)) {
@@ -3947,7 +3947,8 @@ namespace IronRuby.Builtins {
             } catch (EncoderFallbackException) {
                 return false;
             }
-            return UndefinedConversions.IsUndefined(to, bytes, 0, bytes.Length);
+            int codepoint = (charCount == 2 && Char.IsSurrogatePair(buffer[0], buffer[1])) ? Char.ConvertToUtf32(buffer[0], buffer[1]) : buffer[0];
+            return UndefinedConversions.IsUndefinedTarget(to, bytes, 0, bytes.Length, codepoint);
         }
 
         private static bool CanEncode(Encoding/*!*/ encoder, char[]/*!*/ buffer, int charCount) {
