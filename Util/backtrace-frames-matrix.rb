@@ -163,3 +163,28 @@ t("Object#method missing")     { method(:no_such_xyz) }
 t("define_method body")        { User.define_method(:dm) { raise "x" }; U.dm }
 t("method_missing")            { U.no_such_xyz }
 t("Comparable on Integer")     { 1.clamp(2, 1) }
+# constructors whose frame (X#initialize) optimized code inlined or tail-called away, and Method#call's frame at the calls
+# that send #call, with more than eight values, and around the rule's own arity error
+t("Range.new")                 { Range.new(1, "a") }
+t("Time.new")                  { Time.new(2000, 13) }
+t("Thread::Queue.new")         { Thread::Queue.new(1) }
+t("Dir.new")                   { Dir.new("/no_such_dir_xyz") }
+t("Regexp.new")                { Regexp.new("(") }
+t("Encoding::Converter.new")   { Encoding::Converter.new("x", "y") }
+class User
+  def boom(*) = raise("x")
+  def boom1(a) = raise("x")
+end
+BM = U.method(:boom)
+BM1 = U.method(:boom1)
+t("Method public_send(:call)") { BM.public_send(:call, 1) }
+t("Method send(:call)")        { BM.send(:call, 1) }
+t("Method __send__(:call)")    { BM.__send__(:call, 1) }
+t("Method method(:call).call") { BM.method(:call).call(1) }
+t("Method public_send(:[])")   { BM.public_send(:[], 1) }
+t("bind_call public_send")     { User.instance_method(:boom).public_send(:bind_call, U, 1) }
+t("Method#to_proc public_send"){ BM.to_proc.public_send(:call, 1) }
+t("Method#call 9 arguments")   { BM.call(1, 2, 3, 4, 5, 6, 7, 8, 9) }
+t("Method#call arity")         { BM1.call }
+t("Method#[] arity")           { BM1[] }
+t("Method#=== arity")          { BM1 === nil rescue raise "x" }
