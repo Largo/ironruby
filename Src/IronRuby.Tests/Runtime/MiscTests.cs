@@ -13437,6 +13437,37 @@ ev.each { |e| p e }
         }
 
         /// <summary>
+        /// A call no method answers reports :c_call and :c_return of BasicObject#method_missing, a C function in MRI, for a
+        /// variable-like call, a call with a receiver, and super from a method_missing of its own; the override itself is a Ruby
+        /// method and reports nothing of the kind.
+        /// </summary>
+        public void TracePoint_DefaultMethodMissing1() {
+            TestOutput(@"
+class C
+  def method_missing(name, *) = name == :mine ? :handled : super
+  def respond_to_missing?(*) = true
+end
+ev = []
+tp = TracePoint.new(:c_call, :c_return) { |t| ev << [t.event, t.method_id, t.defined_class] if t.method_id == :method_missing }
+o = C.new
+tp.enable do
+  (missing_one rescue nil)
+  (Object.new.foo rescue nil)
+  o.mine
+  (o.other rescue nil)
+end
+ev.each { |e| p e }
+", @"
+[:c_call, :method_missing, BasicObject]
+[:c_return, :method_missing, BasicObject]
+[:c_call, :method_missing, BasicObject]
+[:c_return, :method_missing, BasicObject]
+[:c_call, :method_missing, BasicObject]
+[:c_return, :method_missing, BasicObject]
+");
+        }
+
+        /// <summary>
         /// super into a library method reports :c_call and :c_return, as a call of it does: Array#size from a subclass's size,
         /// and BasicObject#method_missing from an override's super.
         /// </summary>

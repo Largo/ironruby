@@ -1242,25 +1242,49 @@ namespace IronRuby.Runtime.Calls {
 
                     // method_missing is defined in Kernel:
                     if (defaultFallback && args.Signature.IsVariableCall) {
-                        metaBuilder.SetError(Methods.MakeUndefinedLocalOrMethodError.OpCall(
+                        metaBuilder.SetError(TraceDefaultMethodMissing(args, Methods.MakeUndefinedLocalOrMethodError.OpCall(
                             args.MetaContext.Expression,
                             AstUtils.Convert(args.MetaScope.Expression, typeof(RubyScope)),
                             AstUtils.Convert(args.TargetExpression, typeof(object)),
                             Ast.Constant(methodName)
-                        ));
+                        )));
                         return true;
                     }
                     if (defaultFallback) {
-                        metaBuilder.SetError(WithCallArguments(Methods.MakeMissingMethodError.OpCall(
+                        metaBuilder.SetError(TraceDefaultMethodMissing(args, WithCallArguments(Methods.MakeMissingMethodError.OpCall(
                             args.MetaContext.Expression,
                             AstUtils.Convert(args.TargetExpression, typeof(object)),
                             Ast.Constant(methodName)
-                        ), args));
+                        ), args)));
                         return true;
                     }
                     return false;
             }
             throw Assert.Unreachable;
+        }
+
+        /// <summary>
+        /// The error of a call no method answers, made where MRI calls BasicObject#method_missing, a C function: while c_call is
+        /// traced (rules are rebound when that changes, see RubyLibraryMethodInfo.AddCallTracing) its :c_call comes before the
+        /// error is made and its :c_return, with nil, after, as MRI reports them around raising the error.
+        /// </summary>
+        private static Expression/*!*/ TraceDefaultMethodMissing(CallArguments/*!*/ args, Expression/*!*/ error) {
+            RubyMemberInfo methodMissing;
+            if (!TracePoint.CCallTracing || (methodMissing = args.RubyContext.BasicObjectClass.GetMethod(Symbols.MethodMissing)) == null) {
+                return error;
+            }
+
+            Expression scope = AstUtils.Convert(args.MetaScope.Expression, typeof(RubyScope));
+            Expression target = AstUtils.Convert(args.TargetExpression, typeof(object));
+            Expression method = AstUtils.Constant(methodMissing, typeof(RubyMemberInfo));
+            Expression methodName = AstUtils.Constant(Symbols.MethodMissing);
+            var result = Ast.Variable(error.Type, "#error");
+            return Ast.Block(new[] { result },
+                Methods.TraceLibraryCall.OpCall(scope, target, method, methodName),
+                Ast.Assign(result, error),
+                Methods.TraceLibraryReturn.OpCall(scope, target, method, methodName, AstUtils.Constant(null)),
+                result
+            );
         }
 
         // Returns true if the call was bound (with success or failure), false if fallback should be performed.
