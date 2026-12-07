@@ -216,7 +216,14 @@ namespace IronRuby.Runtime.Calls {
                     line = rubyMethod.SourceSpan.Start.Line;
                 }
             } else if (method is RubyMethodGroupBase || method is RubyLibraryMethodInfo) {
-                label = IronRuby.Compiler.Ast.MethodDefinition.QualifyFrameLabel(name, method.DeclaringModule);
+                // the method's own name, as MRI's C method frame has it, not an alias's: 'String#length' for `alias len length'
+                string original = method.OriginalName ?? name;
+                if (RubyModule.IsHelperName(original) || RubyModule.IsHelperName(name)) {
+                    // an alias the Ruby half of the library calls (File#__ir_initialize__, from the prelude's File#initialize):
+                    // that method's own frame stands for it, as MRI's C function is
+                    return;
+                }
+                label = IronRuby.Compiler.Ast.MethodDefinition.QualifyFrameLabel(original, method.DeclaringModule);
             } else {
                 return;
             }

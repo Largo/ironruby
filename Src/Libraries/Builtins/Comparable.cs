@@ -67,11 +67,13 @@ namespace IronRuby.Builtins {
         // overload is what gives the group that arity; it only takes the argument counts the
         // others do not, and raises MRI's error for them.
         [RubyMethod("clamp")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Clamp(object self, params object[]/*!*/ args) {
             throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 1..2)", args.Length));
         }
 
         [RubyMethod("clamp")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Clamp(ComparisonStorage/*!*/ comparisonStorage, object self, object min, object max) {
             if (min != null && max != null && CompareOrRaise(comparisonStorage, min, max) > 0) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("min argument must be less than or equal to max argument"));
@@ -94,12 +96,14 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("clamp")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Clamp(ComparisonStorage/*!*/ comparisonStorage, object self, [NotNull]Range/*!*/ range) {
             return ClampToRange(comparisonStorage, self, range.Begin, range.End, range.ExcludeEnd);
         }
 
         // rb_range_values: anything with #begin, #end and #exclude_end? passes for a Range.
         [RubyMethod("clamp")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Clamp(ComparisonStorage/*!*/ comparisonStorage, RespondToStorage/*!*/ respondToStorage,
             CallSiteStorage<Func<CallSite, object, object>>/*!*/ beginStorage,
             CallSiteStorage<Func<CallSite, object, object>>/*!*/ endStorage,
@@ -146,6 +150,7 @@ namespace IronRuby.Builtins {
         #endregion
 
         [RubyMethod("between?")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static bool Between(ComparisonStorage/*!*/ comparisonStorage, object self, object min, object max) {
             return !Less(comparisonStorage, self, min) && !Greater(comparisonStorage, self, max);
         }

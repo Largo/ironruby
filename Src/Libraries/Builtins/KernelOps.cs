@@ -208,9 +208,13 @@ namespace IronRuby.Builtins {
 
         // Integer(string), Integer(fixnum) and Integer(float), the common calls, without the storages and the keyword parameter of the
         // general overload below: the binder's dispatch to that one cost more than the conversion (~100 ns for a Fixnum).
+        // (not `return ParseInteger(...)', which optimized code - a tiered-up method, as a long run's are - made a tail call: the frame
+        // of Kernel#Integer went, and Integer("zz") had none; the GC.KeepAlive after the call generates no code)
         [RubyMethod("Integer", RubyMethodAttributes.PrivateInstance)]
         public static object ToInteger(RubyContext/*!*/ context, object self, [NotNull]MutableString/*!*/ value) {
-            return ParseInteger(value, 0, true, context);
+            object result = ParseInteger(value, 0, true, context);
+            GC.KeepAlive(value);
+            return result;
         }
 
         [RubyMethod("Integer", RubyMethodAttributes.PrivateInstance)]
@@ -240,7 +244,10 @@ namespace IronRuby.Builtins {
             // the common cases, without the keyword and protocol machinery
             if (radixOrOptions == Missing.Value) {
                 if (value is MutableString str) {
-                    return ParseInteger(str, 0, true, fixnumCast.Context);
+                    // (not a tail call: see the overload above)
+                    object parsed = ParseInteger(str, 0, true, fixnumCast.Context);
+                    GC.KeepAlive(str);
+                    return parsed;
                 }
                 if (value is int || value is long || value is BigInteger) {
                     return value;
@@ -1922,6 +1929,62 @@ namespace IronRuby.Builtins {
             return methodMissing.Found && !(methodMissing.Info.DeclaringModule == context.BasicObjectClass && methodMissing.Info is RubyLibraryMethodInfo);
         }
 
+        /// <summary>
+        /// MRI's rb_check_funcall, as rb_obj_dig asks it of an element for #dig: -1 if the call can be made (the object has the
+        /// method, in any visibility); otherwise what <see cref="CheckFuncallMissing"/> answers. A respond_to? of the object's
+        /// own is asked first, (name, true), and its no is the answer (check_funcall_respond_to); the built-in one is not asked.
+        /// </summary>
+        public static int CheckFuncall(CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToStorage,
+            CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToMissingStorage, object obj, string/*!*/ name) {
+
+            var context = respondToStorage.Context;
+            RubyClass cls = context.GetImmediateClassOf(obj);
+            var respondTo = cls.GetMethodLookup("respond_to?");
+            if (respondTo.Found && !(respondTo.Info is RubyLibraryMethodInfo && ReferenceEquals(respondTo.Info.DeclaringModule, context.KernelModule))) {
+                var site = respondToStorage.GetCallSite("respond_to?", 2);
+                if (!Protocols.IsTrue(site.Target(site, obj, context.CreateSymbol(name, RubyEncoding.Binary), ScriptingRuntimeHelpers.True))) {
+                    return 0;
+                }
+            }
+            if (GetDefinedVisibility(cls, name) != RubyMethodVisibility.None) {
+                return -1;
+            }
+            return CheckFuncallMissing(respondToMissingStorage, obj, name);
+        }
+
+        /// <summary>
+        /// MRI's check_funcall_missing, for a method <paramref name="obj"/> does not have: whether the call goes to its
+        /// method_missing all the same. Not to BasicObject's, which could only raise; and, when the object has a
+        /// respond_to_missing? of its own, only if that says yes, asked once with include_all true, as MRI asks it. 0 is no;
+        /// 1 is yes; 2 is yes because respond_to_missing? said so, in which case a NoMethodError from method_missing is raised
+        /// rather than taken for "no such method" (check_funcall_failed).
+        /// </summary>
+        public static int CheckFuncallMissing(CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToMissingStorage,
+            object obj, string/*!*/ name) {
+
+            var context = respondToMissingStorage.Context;
+            RubyClass cls = context.GetImmediateClassOf(obj);
+            var methodMissing = cls.GetMethodLookup(Symbols.MethodMissing);
+            if (!methodMissing.Found || methodMissing.Info.DeclaringModule == context.BasicObjectClass && methodMissing.Info is RubyLibraryMethodInfo) {
+                return 0;
+            }
+            var missing = cls.GetMethodLookup(Symbols.RespondToMissing);
+            if (!missing.Found || IsKernelRespondToMissing(missing.Info)) {
+                return 1;
+            }
+            var site = respondToMissingStorage.GetCallSite(Symbols.RespondToMissing, 2);
+            return Protocols.IsTrue(site.Target(site, obj, context.CreateSymbol(name, RubyEncoding.Binary), ScriptingRuntimeHelpers.True)) ? 2 : 0;
+        }
+
+        /// <summary>The prelude's <see cref="CheckFuncall"/> (Array#dig and Struct#dig, ruby4.rb).</summary>
+        [RubyMethod("__ir_check_funcall__", RubyMethodAttributes.PrivateInstance)]
+        public static int CheckFuncall(ConversionStorage<string>/*!*/ stringCast,
+            CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToStorage,
+            CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToMissingStorage,
+            object self, object obj, object methodName) {
+            return CheckFuncall(respondToStorage, respondToMissingStorage, obj, Protocols.CastToSymbol(stringCast, methodName));
+        }
+
         [RubyMethod("__ir_clone_with_freeze__", RubyMethodAttributes.PrivateInstance)]
         public static object/*!*/ CloneWithFreeze(
             CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ initializeCopyStorage,
@@ -2248,6 +2311,76 @@ namespace IronRuby.Builtins {
                 }
             }
             return found == kwargs.Count ? NewData(context, cls, layout, values) : null;
+        }
+
+        /// <summary>
+        /// The member values of a Data instance <paramref name="obj"/>, in member order, read from the hidden
+        /// variables its class's layout names (as Data#deconstruct reads them, not through the readers); nil when its
+        /// class has no layout (a plain subclass of Data) or obj is not a RubyObject. With <paramref name="leafOnly"/>,
+        /// nil too unless every value is an Integer, a Float, a Symbol, a plain String, nil, true or false: values whose #hash,
+        /// #== and #eql? cannot come back to a Data, so that Data#hash, #== and #eql? need no recursion guard for them
+        /// (perf/data).
+        /// </summary>
+        [RubyMethod("__ir_data_values__", RubyMethodAttributes.PrivateInstance)]
+        public static RubyArray DataValues(RubyContext/*!*/ context, object self, object obj, [NotNull]RubyClass/*!*/ dataClass, bool leafOnly) {
+            var layout = GetDataLayoutOf(context, obj, dataClass);
+            if (layout == null) {
+                return null;
+            }
+            var variables = layout.Variables;
+            var result = new RubyArray(variables.Length);
+            for (int i = 0; i < variables.Length; i++) {
+                object value;
+                context.TryGetInstanceVariable(obj, variables[i], out value);
+                if (leafOnly && !IsDataLeaf(context, value)) {
+                    return null;
+                }
+                result.Add(value);
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Data#to_h without a block (ruby4.rb): the members to their values, as stored, in member order; nil when
+        /// obj's class has no layout.
+        /// </summary>
+        [RubyMethod("__ir_data_to_h__", RubyMethodAttributes.PrivateInstance)]
+        public static Hash DataToHash(RubyContext/*!*/ context, object self, object obj, [NotNull]RubyClass/*!*/ dataClass) {
+            var layout = GetDataLayoutOf(context, obj, dataClass);
+            if (layout == null) {
+                return null;
+            }
+            var result = new Hash(context);
+            for (int i = 0; i < layout.Variables.Length; i++) {
+                object value;
+                context.TryGetInstanceVariable(obj, layout.Variables[i], out value);
+                result[layout.Members[i]] = value;
+            }
+            return result;
+        }
+
+        // A String is a leaf only when it is a plain one: the #==, #eql? or #hash of a subclass (a MutableString.Subclass), or
+        // a string's own (def s.==, a singleton class), can come back to the Data, where MRI's rb_exec_recursive_paired stops
+        // the recursion.
+        private static bool IsDataLeaf(RubyContext/*!*/ context, object value) {
+            return value == null || value is int || value is bool || value is double || value is RubySymbol
+                || value is BigInteger || value is long
+                || value.GetType() == typeof(MutableString) && !context.GetImmediateClassOf(value).IsSingletonClass;
+        }
+
+        // The layout of obj's class (or a class above it, up to dataClass), whatever its initialize is: what Data.define
+        // stored, which only describes where the values are.
+        private static DataLayout GetDataLayoutOf(RubyContext/*!*/ context, object obj, RubyClass/*!*/ dataClass) {
+            if (!(obj is RubyObject)) {
+                return null;
+            }
+            for (var c = context.GetClassOf(obj).GetNonSingletonClass(); c != null && c != dataClass; c = c.SuperClass) {
+                object layout;
+                if (context.TryGetInstanceVariable(c, DataLayoutName, out layout)) {
+                    return layout as DataLayout;
+                }
+            }
+            return null;
         }
 
         /// <summary>
@@ -2616,6 +2749,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("send")]
         [RubyStackTraceHidden]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(RubyScope/*!*/ scope, object self) {
             throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no method name given"));
         }
@@ -2624,6 +2758,8 @@ namespace IronRuby.Builtins {
         // backtrace is called public_send: the stack trace takes the first [RubyMethod] name a
         // method carries, and ruby/spec looks for that name.
         [RubyMethod("public_send")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [RubyStackTraceDispatch]
         public static object PublicSendMessage(RubyScope/*!*/ scope, object self) {
             throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no method name given"));
         }
@@ -2637,6 +2773,8 @@ namespace IronRuby.Builtins {
         // from inside public_send, as MRI's backtrace has it.
         // obj.public_send(:name): no argument list to make and splat again
         [RubyMethod("public_send")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [RubyStackTraceDispatch]
         public static object PublicSendMessage(ConversionStorage<string>/*!*/ stringCast,
             SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object>>/*!*/ sendStorage,
             RubyScope/*!*/ scope, BlockParam block, object self, object name) {
@@ -2645,11 +2783,15 @@ namespace IronRuby.Builtins {
             var site = GetSendSite(sendStorage, scope, methodName, new RubyCallSignature(0,
                 RubyCallFlags.HasScope | RubyCallFlags.HasBlock | RubyCallFlags.IsInteropCall)
             );
-            return site.Target(site, scope, self, block != null ? block.Proc : null);
+            object result = site.Target(site, scope, self, block != null ? block.Proc : null);
+            GC.KeepAlive(site);
+            return result;
         }
 
         [RubyMethod("public_send")]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [RubyStackTraceDispatch]
         public static object PublicSendMessage(ConversionStorage<string>/*!*/ stringCast,
             SendSiteStorage<Func<CallSite, RubyScope, object, Proc, RubyArray, object>>/*!*/ sendStorage,
             RubyScope/*!*/ scope, BlockParam block, object self, object name, params object[]/*!*/ args) {
@@ -2658,37 +2800,104 @@ namespace IronRuby.Builtins {
             var site = GetSendSite(sendStorage, scope, methodName, new RubyCallSignature(1,
                 RubyCallFlags.HasScope | RubyCallFlags.HasSplattedArgument | RubyCallFlags.HasBlock | RubyCallFlags.IsInteropCall)
             );
-            return site.Target(site, scope, self, block != null ? block.Proc : null, RubyOps.MakeArrayN(args));
+            object result = site.Target(site, scope, self, block != null ? block.Proc : null, RubyOps.MakeArrayN(args));
+            GC.KeepAlive(site);
+            return result;
         }
+
+        // obj.public_send(:name, a), (:name, a, b), (:name, a, b, c): a site of as many arguments, as send's have, with no
+        // argument array to make and splat again (the array overload took 88 ns a call against send's 32)
+        [RubyMethod("public_send")]
+        [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [RubyStackTraceDispatch]
+        public static object PublicSendMessage(ConversionStorage<string>/*!*/ stringCast,
+            SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object>>/*!*/ sendStorage,
+            RubyScope/*!*/ scope, BlockParam block, object self, object name, object arg1) {
+
+            string methodName = ToVariableName(stringCast, name);
+            var site = GetSendSite(sendStorage, scope, methodName, new RubyCallSignature(1,
+                RubyCallFlags.HasScope | RubyCallFlags.HasBlock | RubyCallFlags.IsInteropCall)
+            );
+            object result = site.Target(site, scope, self, block != null ? block.Proc : null, arg1);
+            GC.KeepAlive(site);
+            return result;
+        }
+
+        [RubyMethod("public_send")]
+        [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [RubyStackTraceDispatch]
+        public static object PublicSendMessage(ConversionStorage<string>/*!*/ stringCast,
+            SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object, object>>/*!*/ sendStorage,
+            RubyScope/*!*/ scope, BlockParam block, object self, object name, object arg1, object arg2) {
+
+            string methodName = ToVariableName(stringCast, name);
+            var site = GetSendSite(sendStorage, scope, methodName, new RubyCallSignature(2,
+                RubyCallFlags.HasScope | RubyCallFlags.HasBlock | RubyCallFlags.IsInteropCall)
+            );
+            object result = site.Target(site, scope, self, block != null ? block.Proc : null, arg1, arg2);
+            GC.KeepAlive(site);
+            return result;
+        }
+
+        [RubyMethod("public_send")]
+        [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [RubyStackTraceDispatch]
+        public static object PublicSendMessage(ConversionStorage<string>/*!*/ stringCast,
+            SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object, object, object>>/*!*/ sendStorage,
+            RubyScope/*!*/ scope, BlockParam block, object self, object name, object arg1, object arg2, object arg3) {
+
+            string methodName = ToVariableName(stringCast, name);
+            var site = GetSendSite(sendStorage, scope, methodName, new RubyCallSignature(3,
+                RubyCallFlags.HasScope | RubyCallFlags.HasBlock | RubyCallFlags.IsInteropCall)
+            );
+            object result = site.Target(site, scope, self, block != null ? block.Proc : null, arg1, arg2, arg3);
+            GC.KeepAlive(site);
+            return result;
+        }
+
+        // Every send and public_send ends in the site's call, then a GC.KeepAlive, which generates no code: optimized code (a tiered-up
+        // method, as a long run's are) made the call a tail call, and the frame went - public_send's, which a backtrace shows, and
+        // send's, which it hides but which keeps the frame of a method sent that has none as an operator ("s".freeze.send(:<<, "x"),
+        // RubyStackTraceOperatorAttribute).
 
         // ARGS: 0
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName) {
             var site = GetSendSite(storage, scope, methodName,
                 new RubyCallSignature(0, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf)
             );
-            return site.Target(site, scope, self);
+            object result = site.Target(site, scope, self);
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: 0&
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName) {
             var site = GetSendSite(storage, scope, methodName,
                 new RubyCallSignature(0, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock)
             );
-            return site.Target(site, scope, self, block != null ? block.Proc : null);
+            object result = site.Target(site, scope, self, block != null ? block.Proc : null);
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: 1
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1) {
@@ -2697,13 +2906,16 @@ namespace IronRuby.Builtins {
                 new RubyCallSignature(1, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf)
             );
 
-            return site.Target(site, scope, self, arg1);
+            object result = site.Target(site, scope, self, arg1);
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: 1&
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1) {
@@ -2711,13 +2923,16 @@ namespace IronRuby.Builtins {
             var site = GetSendSite(storage, scope, methodName,
                 new RubyCallSignature(1, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock)
             );
-            return site.Target(site, scope, self, block != null ? block.Proc : null, arg1);
+            object result = site.Target(site, scope, self, block != null ? block.Proc : null, arg1);
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: 2
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1, object arg2) {
@@ -2726,13 +2941,16 @@ namespace IronRuby.Builtins {
                 new RubyCallSignature(2, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf)
             );
 
-            return site.Target(site, scope, self, arg1, arg2);
+            object result = site.Target(site, scope, self, arg1, arg2);
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: 2&
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1, object arg2) {
@@ -2740,13 +2958,16 @@ namespace IronRuby.Builtins {
             var site = GetSendSite(storage, scope, methodName,
                 new RubyCallSignature(2, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock)
             );
-            return site.Target(site, scope, self, block != null ? block.Proc : null, arg1, arg2);
+            object result = site.Target(site, scope, self, block != null ? block.Proc : null, arg1, arg2);
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: 3
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1, object arg2, object arg3) {
@@ -2755,13 +2976,16 @@ namespace IronRuby.Builtins {
                 new RubyCallSignature(3, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf)
             );
 
-            return site.Target(site, scope, self, arg1, arg2, arg3);
+            object result = site.Target(site, scope, self, arg1, arg2, arg3);
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: 3&
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1, object arg2, object arg3) {
@@ -2769,13 +2993,16 @@ namespace IronRuby.Builtins {
             var site = GetSendSite(storage, scope, methodName,
                 new RubyCallSignature(3, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock)
             );
-            return site.Target(site, scope, self, block != null ? block.Proc : null, arg1, arg2, arg3);
+            object result = site.Target(site, scope, self, block != null ? block.Proc : null, arg1, arg2, arg3);
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: N
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, RubyArray, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             params object[]/*!*/ args) {
@@ -2784,13 +3011,16 @@ namespace IronRuby.Builtins {
                 new RubyCallSignature(1, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasSplattedArgument)
             );
 
-            return site.Target(site, scope, self, RubyOps.MakeArrayN(args));
+            object result = site.Target(site, scope, self, RubyOps.MakeArrayN(args));
+            GC.KeepAlive(site);
+            return result;
         }
 
         // ARGS: N&
         [RubyMethod("send")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, RubyArray, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             params object[]/*!*/ args) {
@@ -2799,7 +3029,9 @@ namespace IronRuby.Builtins {
                 new RubyCallSignature(1, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasSplattedArgument |
                     RubyCallFlags.HasBlock)
             );
-            return site.Target(site, scope, self, block != null ? block.Proc : null, RubyOps.MakeArrayN(args));
+            object result = site.Target(site, scope, self, block != null ? block.Proc : null, RubyOps.MakeArrayN(args));
+            GC.KeepAlive(site);
+            return result;
         }
 
         // The site a send dispatches through: the send site's own (its storage), or - for a send made
@@ -2888,7 +3120,7 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(context.GetClassOf(self), name));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(RubyExceptions.GetMethodErrorClass(context, self), name));
         }
 
         /// <summary>
@@ -2910,7 +3142,7 @@ namespace IronRuby.Builtins {
                     return new RubyMethod(self, info, name);
                 }
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateNameError("method '{0}' for class '{1}' is {2}",
-                    name, context.GetClassDisplayName(self),
+                    name, RubyExceptions.GetModuleErrorName(RubyExceptions.GetMethodErrorClass(context, self)),
                     info.Visibility == RubyMethodVisibility.Private ? "private" : "protected"));
             }
 
@@ -2926,7 +3158,7 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(context.GetClassOf(self), name));
+            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(RubyExceptions.GetMethodErrorClass(context, self), name));
         }
 
         /// <summary>
@@ -2935,8 +3167,12 @@ namespace IronRuby.Builtins {
         /// one - names the caller's line and not the prelude's.
         /// </summary>
         [RubyMethod("singleton_class")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyClass/*!*/ GetSingletonClass(RubyScope/*!*/ scope, object self) {
-            return RubyOps.DefineSingletonClass(scope, self);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyClass kept = RubyOps.DefineSingletonClass(scope, self);
+            GC.KeepAlive(scope);
+            return kept;
         }
 
         // 1.9: public: public_method
@@ -4020,9 +4256,13 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("set_trace_func", RubyMethodAttributes.PrivateInstance)]
         [RubyMethod("set_trace_func", RubyMethodAttributes.PublicSingleton)]
-        public static Proc SetTraceFunc(RubyContext/*!*/ context, object self, object traceFunc) {
+        public static Proc SetTraceFunc(RubyScope/*!*/ scope, object self, object traceFunc) {
             Proc proc = CastTraceFunc(traceFunc);
-            TracePoint.SetTraceFunc(context, proc, null);
+            bool ruleReports = TracePoint.CCallTracing;
+            TracePoint.SetTraceFunc(scope.RubyContext, proc, null);
+            if (proc != null) {
+                TracePoint.OnTraceFuncInstalled(ruleReports, scope, self, scope.RubyContext.KernelModule, "set_trace_func", proc);
+            }
             return proc;
         }
 

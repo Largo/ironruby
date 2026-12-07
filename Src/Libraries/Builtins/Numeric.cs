@@ -131,7 +131,10 @@ namespace IronRuby.Builtins {
 
             var site1 = tof1.GetSite(ConvertToFAction.Make(context));
             var site2 = tof2.GetSite(ConvertToFAction.Make(context));
-            return RubyOps.MakeArray2(site1.Target(site1, other), site2.Target(site2, self));
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyArray kept = RubyOps.MakeArray2(site1.Target(site1, other), site2.Target(site2, self));
+            GC.KeepAlive(tof1);
+            return kept;
         }
 
         #endregion

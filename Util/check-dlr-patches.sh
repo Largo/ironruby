@@ -5,13 +5,21 @@
 #
 # CI applies them to a fresh checkout every time; a local one is patched once and then
 # falls behind when a new patch lands, and builds against it without a word. Exits 1 and
-# names the newest patch missing; exits 0 when all are there, or when the directory is not
-# in a git checkout, where there is no tree to check.
+# names the newest patch missing; exits 0 when all are there, or when the directory is neither
+# in a git checkout nor the src/core of a copy of one, where there is no tree to check.
 #
 # A later patch can change the lines next to an earlier one, so a patch is not checked on
 # its own: the series is taken back off, newest first, from a copy of the files it touches.
 IR_ROOT="$(dirname "$(dirname "$(readlink -f "$0")")")"
-dlr_root=$(git -C "${1:?usage: Util/check-dlr-patches.sh DLR_DIR}" rev-parse --show-toplevel 2>/dev/null) || exit 0
+dlr_root=$(git -C "${1:?usage: Util/check-dlr-patches.sh DLR_DIR}" rev-parse --show-toplevel 2>/dev/null) || {
+  # a copy of a checkout without its .git (Util/perf/worktree.sh makes one per worktree) is checked as well:
+  # it is made once and falls behind as a checkout does, and four builds of one round ran against such a copy
+  # that lacked the newest patch. Its top is two above the src/core the build is given.
+  case "$(readlink -f "$1")" in
+    */src/core) dlr_root=$(dirname "$(dirname "$(readlink -f "$1")")") ;;
+    *) exit 0 ;;
+  esac
+}
 # a DLR copied into some other repository (Util/aot/NativeAot/make-dlr-copy.sh's) is not a DLR checkout,
 # nor is a src/core that is not the checkout's own (such a copy made inside a DLR checkout)
 [ -d "$dlr_root/src/core/Microsoft.Dynamic" ] || exit 0
