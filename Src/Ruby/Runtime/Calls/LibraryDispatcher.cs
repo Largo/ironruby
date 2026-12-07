@@ -853,6 +853,23 @@ namespace IronRuby.Runtime.Calls {
         // A spent dispatcher is kept by its binder (see IsHot) - with the latest others whose class has not changed since (a dispatcher
         // of a class that changed takes no calls ever again, see IsCurrent).
         private void OnSpent() {
+            if (_awaitingRule) {
+                if (_compileRule != null && _binder.Context.Loader.HoldsBackCompilation) {
+                    // as the interpreted rule does (CachedBindingInfo.CheckCompiled): count again, compile once the hold is released
+                    Interlocked.Exchange(ref _remaining, MinAsyncCompilationThreshold + 2);
+                } else {
+                    Interlocked.Exchange(ref _remaining, GetInitialBudget(_binder.Context));
+                    Interlocked.Exchange(ref _compileRule, null)?.Invoke();
+                }
+                // The compile may have landed since _awaitingRule was read above, on the pool thread, which spends the dispatcher
+                // (AnswerUntilCompiled): the budget renewed after that would have the dispatcher answer another budget's calls, kept
+                // by the binder as spent all the while. The exchanges are full fences, and the pool thread clears _awaitingRule before
+                // it spends the budget, so either it spends it after the renewal or this sees the flag cleared and spends it again.
+                if (!_awaitingRule) {
+                    Volatile.Write(ref _remaining, 0);
+                }
+                return;
+            }
             while (true) {
                 var spent = Volatile.Read(ref _binder.SpentDispatchers);
                 var kept = new List<LibraryDispatcher>(MaxSpentDispatchers) { this };
@@ -866,6 +883,43 @@ namespace IronRuby.Runtime.Calls {
                 if (Interlocked.CompareExchange(ref _binder.SpentDispatchers, kept.ToArray(), spent) == spent) {
                     return;
                 }
+            }
+        }
+
+        // IR_SPENT_DISPATCHER=hold: the rule is built but never compiled, so the dispatcher answers the hot call for good - for tests
+        // of the dispatcher's own guards over many calls (Util/perf/gate-matrices.rb --mode). Settable for tests.
+        internal static bool HoldCompiledRules = Environment.GetEnvironmentVariable("IR_SPENT_DISPATCHER") == "hold";
+
+        // Runs the compile of a hot call's rule (see AnswerUntilCompiled): on the thread pool. Settable for tests, which run it when they choose.
+        internal static Action<Action>/*!*/ ScheduleCompile = action => System.Threading.Tasks.Task.Run(action);
+
+        // Set while the dispatcher answers a hot call whose rule is compiled in the background (see AnswerUntilCompiled):
+        private volatile bool _awaitingRule;
+
+        // Starts the compile of the rule, until it is started:
+        private Action _compileRule;
+
+        /// <summary>
+        /// Has the dispatcher answer its calls until the rule is compiled (see RubyCallAction.BindWhileCompiling). The compile starts
+        /// at the call the interpreted rule would have started it at - the fourth: a rule of threshold N counts N + 1 calls down before
+        /// it compiles (ScriptingRuntimeHelpers.InterpretedCallSiteTest) - so a rule that is called less often is not compiled, as it
+        /// was not, nor while the loading of the core prelude holds compilations back. The budget is renewed while the compile runs. The compiled rule goes to the
+        /// binder's cache before the dispatcher is spent, so a site that misses the dispatcher then finds it there. A thread spending
+        /// the budget
+        /// at the same time does not renew it past the switch (see OnSpent); a call already counting it down may still make a few more. If the compile fails the dispatcher
+        /// keeps answering, as an interpreted rule does then.
+        /// </summary>
+        internal void AnswerUntilCompiled<T>(RubyCallAction/*!*/ binder, System.Linq.Expressions.Expression<T>/*!*/ rule) where T : class {
+            Debug.Assert(binder == _binder);
+            _awaitingRule = true;
+            _remaining = MinAsyncCompilationThreshold + 2;
+            if (!HoldCompiledRules) {
+                _compileRule = () => ScheduleCompile(() => {
+                    binder.CacheCompiledRule(rule.Compile());
+                    _awaitingRule = false;
+                    Interlocked.Exchange(ref _remaining, 0);
+                    OnSpent();
+                });
             }
         }
 

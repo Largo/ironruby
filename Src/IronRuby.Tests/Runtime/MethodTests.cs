@@ -476,7 +476,9 @@ obj.f");
         /// </summary>
         public void LibraryDispatcherBudget1() {
             int saved = LibraryDispatcher.BudgetOverride;
+            bool savedBridge = RubyCallAction.DispatchWhileCompiling;
             LibraryDispatcher.BudgetOverride = 3;
+            RubyCallAction.DispatchWhileCompiling = false;   // the rule, not a dispatcher, answers a hot call (see LibraryDispatcherSpent1)
             try {
                 var binder = new RubyCallAction(Context, "swapcase", RubyCallSignature.Simple(0));
                 var sites = new CallSite<Func<CallSite, object, object>>[6];
@@ -504,6 +506,7 @@ obj.f");
                 Assert(CallsThroughDispatcher(sites[3], sym, "Ab"));
             } finally {
                 LibraryDispatcher.BudgetOverride = saved;
+                RubyCallAction.DispatchWhileCompiling = savedBridge;
             }
         }
 
@@ -513,7 +516,9 @@ obj.f");
         /// </summary>
         public void LibraryDispatcherBudget2() {
             int saved = LibraryDispatcher.BudgetOverride;
+            bool savedBridge = RubyCallAction.DispatchWhileCompiling;
             LibraryDispatcher.BudgetOverride = 3;
+            RubyCallAction.DispatchWhileCompiling = false;
             try {
                 var binder = new RubyCallAction(Context, "swapcase", RubyCallSignature.Simple(0));
                 var site = CallSite<Func<CallSite, object, object>>.Create(binder);
@@ -530,6 +535,134 @@ obj.f");
                 }
             } finally {
                 LibraryDispatcher.BudgetOverride = saved;
+                RubyCallAction.DispatchWhileCompiling = savedBridge;
+            }
+        }
+
+        /// <summary>
+        /// A hot call (its dispatcher spent) is answered by a new dispatcher while its rule is compiled in the background; once the
+        /// compiled rule is in the binder's cache the dispatcher is spent, and the site and the binder's other sites call the rule. Held
+        /// (the compile never starts), the dispatcher answers for good and still misses a receiver of another class.
+        /// </summary>
+        public void LibraryDispatcherSpent1() {
+            int saved = LibraryDispatcher.BudgetOverride;
+            bool savedBridge = RubyCallAction.DispatchWhileCompiling, savedHold = LibraryDispatcher.HoldCompiledRules;
+            var savedSchedule = LibraryDispatcher.ScheduleCompile;
+            LibraryDispatcher.BudgetOverride = 3;
+            RubyCallAction.DispatchWhileCompiling = true;
+            try {
+                foreach (bool hold in new[] { true, false }) {
+                    LibraryDispatcher.HoldCompiledRules = hold;
+                    // the compile runs when the test runs it, not on the thread pool, which could finish it in the middle of the loops below
+                    var scheduled = new System.Collections.Generic.List<Action>();
+                    LibraryDispatcher.ScheduleCompile = action => scheduled.Add(action);
+                    var binder = new RubyCallAction(Context, "swapcase", RubyCallSignature.Simple(0));
+                    var site = CallSite<Func<CallSite, object, object>>.Create(binder);
+                    var str = MutableString.CreateAscii("aB");
+                    var sym = Context.CreateAsciiSymbol("aB");
+                    for (int i = 0; i < 3; i++) {
+                        Assert(CallsThroughDispatcher(site, str, "Ab"));
+                    }
+                    var spent = site.Target.Target;
+
+                    // hot: a new dispatcher, which starts the compile at the fourth call (as the interpreted rule would) and answers
+                    // the calls after it until the compile lands
+                    for (int i = 0; i < 10; i++) {
+                        Assert(CallsThroughDispatcher(site, str, "Ab"));
+                        Assert(site.Target.Target != spent);
+                        Assert(scheduled.Count == (hold || i < 3 ? 0 : 1));
+                    }
+
+                    if (hold) {
+                        for (int i = 0; i < 1000; i++) {
+                            Assert(CallsThroughDispatcher(site, str, "Ab"));
+                        }
+                        Assert(scheduled.Count == 0);
+                        Assert(CallsThroughDispatcher(site, sym, "Ab"));
+                        continue;
+                    }
+
+                    // the compile lands: the rule goes to the binder's cache, the dispatcher is spent
+                    scheduled[0]();
+                    Assert(!CallsThroughDispatcher(site, str, "Ab"));
+                    Assert(!CallsThroughDispatcher(site, str, "Ab"));
+                    var other = CallSite<Func<CallSite, object, object>>.Create(binder);
+                    Assert(!CallsThroughDispatcher(other, str, "Ab"));
+                    Assert(scheduled.Count == 1);
+                }
+            } finally {
+                LibraryDispatcher.BudgetOverride = saved;
+                RubyCallAction.DispatchWhileCompiling = savedBridge;
+                LibraryDispatcher.HoldCompiledRules = savedHold;
+                LibraryDispatcher.ScheduleCompile = savedSchedule;
+            }
+        }
+
+        /// <summary>
+        /// The dispatcher of a hot call is called from several threads while its rule's compile lands on the thread pool, and while the
+        /// method is redefined and restored: there is no GVL, so the pool thread spends the dispatcher while other threads count its budget
+        /// down and renew it (LibraryDispatcher.OnSpent). Every call answers what the method it was made under computes, a call made
+        /// after the redefinition calls the new method, and the compiled rule takes the calls over.
+        /// </summary>
+        public void LibraryDispatcherSpent2() {
+            int saved = LibraryDispatcher.BudgetOverride;
+            bool savedBridge = RubyCallAction.DispatchWhileCompiling, savedHold = LibraryDispatcher.HoldCompiledRules;
+            LibraryDispatcher.BudgetOverride = 3;
+            RubyCallAction.DispatchWhileCompiling = true;
+            LibraryDispatcher.HoldCompiledRules = false;
+            try {
+                Engine.Execute("class String; alias_method :__saved_swapcase, :swapcase; def __x_swapcase; 'X'; end; end");
+                for (int round = 0; round < 20; round++) {
+                    var binder = new RubyCallAction(Context, "swapcase", RubyCallSignature.Simple(0));
+                    var shared = CallSite<Func<CallSite, object, object>>.Create(binder);
+                    var str = MutableString.CreateAscii("aB");
+                    // 0: the library method; 1: being redefined; 2: redefined; 3: being restored; 4: restored
+                    int phase = 0;
+                    string failure = null;
+                    var threads = new System.Threading.Thread[6];
+                    var start = new System.Threading.Barrier(threads.Length + 1);
+                    for (int t = 0; t < threads.Length; t++) {
+                        // half of the threads share a site, the others have one each: all of them share the binder's dispatchers
+                        var site = (t % 2 == 0) ? shared : CallSite<Func<CallSite, object, object>>.Create(binder);
+                        threads[t] = new System.Threading.Thread(() => {
+                            start.SignalAndWait();
+                            for (int i = 0; i < 3000; i++) {
+                                int before = System.Threading.Volatile.Read(ref phase);
+                                string result = site.Target(site, str).ToString();
+                                int after = System.Threading.Volatile.Read(ref phase);
+                                string expected = (before == after) ? (before == 2 ? "X" : before % 4 == 0 ? "Ab" : null) : null;
+                                if (expected != null && result != expected || result != "X" && result != "Ab") {
+                                    failure = String.Format("phase {0}..{1}: {2}", before, after, result);
+                                }
+                            }
+                        });
+                        threads[t].Start();
+                    }
+                    start.SignalAndWait();
+                    System.Threading.Thread.Sleep(round % 4);
+                    System.Threading.Volatile.Write(ref phase, 1);
+                    Engine.Execute("v, $VERBOSE = $VERBOSE, nil; class String; alias_method :swapcase, :__x_swapcase; end; $VERBOSE = v");
+                    System.Threading.Volatile.Write(ref phase, 2);
+                    System.Threading.Thread.Sleep(1);
+                    System.Threading.Volatile.Write(ref phase, 3);
+                    Engine.Execute("v, $VERBOSE = $VERBOSE, nil; class String; alias_method :swapcase, :__saved_swapcase; end; $VERBOSE = v");
+                    System.Threading.Volatile.Write(ref phase, 4);
+                    foreach (var thread in threads) {
+                        thread.Join();
+                    }
+                    Assert(failure == null, failure);
+
+                    // the compile lands (if it started) and the calls go to a rule: a dispatcher has a budget of 3 here
+                    var watch = System.Diagnostics.Stopwatch.StartNew();
+                    while (CallsThroughDispatcher(shared, str, "Ab")) {
+                        Assert(watch.ElapsedMilliseconds < 30000);
+                        System.Threading.Thread.Sleep(1);
+                    }
+                }
+            } finally {
+                LibraryDispatcher.BudgetOverride = saved;
+                RubyCallAction.DispatchWhileCompiling = savedBridge;
+                LibraryDispatcher.HoldCompiledRules = savedHold;
             }
         }
 
