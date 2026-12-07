@@ -741,7 +741,8 @@ class DcmEvalM
   public :m
 end
 class DcmStrSize
-  def m(x) = x.size
+  # (the store keeps it from being inlined: the eval rows' misses are to go through evs's site, not an inlined call's guard)
+  def m(x) = (@x = x; x.size)
 end
 class DcmRaiseM
   def m(x) = raise(ArgumentError, "no #{x}")
