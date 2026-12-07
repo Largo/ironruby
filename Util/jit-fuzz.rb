@@ -191,6 +191,7 @@ module JitFuzz
       l << "  end"
       l << "end"
       l << "def ea(n)"
+      l << "  return n * 2 unless block_given?" if chance(0.3)
       l << "  i = 0"
       l << "  while i < n"
       l << "    #{pick(['yield i', 'yield i, i * 2', 'yield i + 1'])}"
@@ -223,9 +224,9 @@ module JitFuzz
       @long = false
       @retry = false
       j = fresh('j')
-      kind = pick(%i[times times upto downto each range while ea])
+      kind = pick(%i[times times upto downto each range while ea ea h3])
       # A loop long enough for OSR (2000 back edges) whose values or world change half way.
-      long = kind != :each && chance(0.3)
+      long = kind != :each && kind != :h3 && chance(0.3)
       lim = 900 + int(300)
       head, pre, params = case kind
                           when :times then ["#{pick([2, 3, 'n'])}.times do |#{j}|", [], [j]]
@@ -234,6 +235,7 @@ module JitFuzz
                           when :each then ["a.each do |#{j}|", ["a = [#{(0...(1 + int(3))).map { pick(SMALL) }.join(', ')}]"], [j]]
                           when :range then ["(0..#{pick([2, 'n'])}).each do |#{j}|", [], [j]]
                           when :ea then ["ea(#{pick([2, 3, 'n'])}) do |#{j}|", [], [j]]
+                          when :h3 then ["t = h3(#{pick(['n', 't', '1'])}) do |#{j}|", [], [j]]
                           when :while then ["while (#{j} += 1) <= #{pick([2, 3, 'n'])}", ["#{j} = 0"], []]
                           end
       ctx = { loop: true, block: kind != :while, value: false, depth: 1, params: params, counters: kind == :while ? [j] : [] }
@@ -245,6 +247,7 @@ module JitFuzz
         -> { "@k = #{j}" }, -> { "t *= 2" },
       ]
       body = (0...(1 + int(3))).map { pick(stm).() }
+      body << pick([j, 't', "#{j} + 1", "o.m(#{j})"]) if kind == :h3 # the block's value
       if long
         body.unshift(pick(["chg if #{j} == #{lim}", "t += #{j} > #{lim} ? 0.5 : 1", "t += 4611686018427387903 if #{j} == #{lim}",
                            "u = #{j} > #{lim} ? nil : #{j}", "@k = 1.5 if #{j} == #{lim}", "t = t.to_f if #{j} == #{lim}"]))
@@ -253,7 +256,8 @@ module JitFuzz
       end
       body.insert(int(body.size + 1), "#{tgt} = #{call.()}") unless body.any? { |l| l.start_with?("#{tgt} = ") }
       init = ["t = #{pick(['0', '0', 'n', '0.0'])}", "u = #{pick(['0', 'n', 'nil'])}"]
-      ["def run(o, n)", *indent(init + pre, 1), "  " + head, *indent(body, 2), "  end", "  #{pick(['t', '[t, u]', 't'])}", "end"]
+      tail = chance(0.15) ? ["  u = ea(#{pick([1, 2])})"] : [] # without a block: LocalJumpError, or block_given?
+      ["def run(o, n)", *indent(init + pre, 1), "  " + head, *indent(body, 2), "  end", *tail, "  #{pick(['t', '[t, u]', 't'])}", "end"]
     end
 
     def fresh(prefix)
