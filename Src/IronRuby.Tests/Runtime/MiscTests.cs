@@ -12882,5 +12882,28 @@ performance: Redefining 'Array#max' disables interpreter and JIT optimizations
 : method redefined; discarding old max
 ", 0, 1);
         }
+
+        /// <summary>
+        /// The methods whose loss CRuby's Warning[:performance] reports, by class, as CRuby 4.0 has them: more than its instructions
+        /// inline (String#%, Array#-, Integer#size), some defined in IronRuby's prelude (String#-@, Hash#<), and not Proc#>> or
+        /// String#include?. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Kernel_OptimizedMethodTable1() {
+            TestOutput(@"
+require 'ruby4'
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+Warning[:performance] = true
+[[String, :%], [Array, :-], [String, :-@], [Hash, :<], [NilClass, :=~], [Proc, :>>], [String, :include?], [Integer, :size]].each do |k, m|
+  k.send(:remove_method, m)
+end
+", @"
+Redefining 'String#%' disables interpreter and JIT optimizations
+Redefining 'Array#-' disables interpreter and JIT optimizations
+Redefining 'String#-@' disables interpreter and JIT optimizations
+Redefining 'Hash#<' disables interpreter and JIT optimizations
+Redefining 'NilClass#=~' disables interpreter and JIT optimizations
+Redefining 'Integer#size' disables interpreter and JIT optimizations
+");
+        }
     }
 }

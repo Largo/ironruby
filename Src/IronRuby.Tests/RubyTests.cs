@@ -249,6 +249,7 @@ namespace IronRuby.Tests {
                 Regex_PosixBracketOpen1,
                 Regex_LookBehindPattern1,
                 Kernel_OptimizedMethodRedefinition1,
+                Kernel_OptimizedMethodTable1,
                 Regex_Latin1Ctype1,
                 StringScanner_InsideCharacter1,
                 StringScanner_ShorterSubject1,
