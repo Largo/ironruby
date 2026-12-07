@@ -512,6 +512,7 @@ class String
   def ri_stash(log) = @x = RiProbe.new(log)
 end
 300.times { RiHolder.store; RiHolder.store_inlined; (+'a').ri_stash([]) }
+RiHolder.instance_variable_set(:@x, :sentinel)
 p Ractor.new {
   r = [:store, :store_inlined].map { |m| begin; RiHolder.send(m); :stored; rescue Ractor::IsolationError => e; e.message; end }
   log = []
@@ -519,9 +520,11 @@ p Ractor.new {
   s.ri_stash(log)
   r << log << s.instance_variable_get(:@x).class
 }.value
+p RiHolder.instance_variable_get(:@x)
 p RiHolder.store.class, RiHolder.instance_variable_get(:@x).class
 ", @"
 [""can not set instance variables of classes/modules by non-main Ractors"", ""can not set instance variables of classes/modules by non-main Ractors"", [1], RiProbe]
+:sentinel
 RiProbe
 RiProbe
 ");
