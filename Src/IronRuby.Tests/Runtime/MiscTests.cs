@@ -12905,5 +12905,53 @@ Redefining 'NilClass#=~' disables interpreter and JIT optimizations
 Redefining 'Integer#size' disables interpreter and JIT optimizations
 ");
         }
+
+        /// <summary>
+        /// rb_obj_dig asks an element without #dig as rb_check_funcall does: a respond_to? of its own with (name, true), else the
+        /// method in any visibility (a private #dig is called), else respond_to_missing?(name, true) once (check_funcall_missing).
+        /// Array#dig, Hash#dig and Struct#dig alike. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Dig_RespondToMissingAsked1() {
+            TestOutput(@"
+require 'ruby4'
+class P
+  def method_missing(n, *a) = [:mm, n, a]
+  def respond_to_missing?(n, all) = (puts ""rtm(#{n.inspect}, #{all})""; all)
+end
+p [P.new].dig(0, :k)
+p({a: P.new}.dig(:a, :k))
+S = Struct.new(:x)
+p S.new(P.new).dig(:x, :k)
+class Q
+  def method_missing(n, *a) = [:mm, n]
+  def respond_to_missing?(n, all) = (puts ""rtm(#{n.inspect}, #{all})""; false)
+end
+p(([Q.new].dig(0, :k) rescue $!))
+class R
+  def respond_to?(n, all = false) = (puts ""rt(#{n.inspect}, #{all})""; false)
+  def dig(*a) = :dig
+end
+p(([R.new].dig(0, :k) rescue $!))
+class T
+  private def dig(*a) = [:private_dig, a]
+end
+p [T.new].dig(0, :k), {a: T.new}.dig(:a, 1, 2)
+p(([Object.new].dig(0, :k) rescue $!))
+", @"
+rtm(:dig, true)
+[:mm, :dig, [:k]]
+rtm(:dig, true)
+[:mm, :dig, [:k]]
+rtm(:dig, true)
+[:mm, :dig, [:k]]
+rtm(:dig, true)
+#<TypeError: Q does not have #dig method>
+rt(:dig, true)
+#<TypeError: R does not have #dig method>
+[:private_dig, [:k]]
+[:private_dig, [1, 2]]
+#<TypeError: Object does not have #dig method>
+");
+        }
     }
 }

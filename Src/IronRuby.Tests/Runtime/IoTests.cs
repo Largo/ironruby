@@ -1648,5 +1648,31 @@ Encoding::UndefinedConversionError
 ""a?b""
 ");
         }
+
+        /// <summary>
+        /// IO#read of a length past an Int32 that the host's memory could hold reads, as CRuby's does once io_setstrbuf has
+        /// made room for it; only a stream with more left than a string holds is the NoMemoryError. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReadLongLength1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+r, w = IO.pipe
+w.write ""foo\nbar""
+w.close
+p r.read(2**31)
+path = File.join(Dir.tmpdir, ""ir_bigread_#{$$}.txt"")
+File.write(path, ""abc"")
+p File.open(path) { |f| f.read(2**32 + 5) }
+p File.open(path) { |f| f.read(2**31 - 1) }
+p File.open(path) { |f| f.read(2**32, +"""") }
+File.delete(path)
+", @"
+""foo\nbar""
+""abc""
+""abc""
+""abc""
+");
+        }
     }
 }
