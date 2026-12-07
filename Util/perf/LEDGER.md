@@ -1889,6 +1889,18 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     `super` (~6 ms of `gem list`), and calls of more than five arguments in vendored files (~5 ms);
     the method JIT's typed-body compiles (~10 ms of `gem list`'s main thread is the IL compile and .NET
     JIT). See Rejected for what did not hold up.
+    2026-12-07, round 19 (claude/perf-startup on happy-gauss bde41408, R2R host with the startup library):
+    the library did not build on happy-gauss since a53b05b8 (numeric literals as one shared box); fixed
+    (5298477e). Then the two levers of the release configuration. JIT at start-up despite R2R (runtime
+    JIT events): `gem list` 339 methods, 91 ms on the main thread and 75 ms in the background; on the main
+    thread 57 ms of it dynamic methods (typed bodies 15, the generated subclasses' factory lambdas 12,
+    instantiating stubs 10, megamorphic tables 4), the rest generic instantiations over value types and
+    methods R2R leaves out (AggressiveOptimization, Vector128 paths). Taken: the factories create their
+    sites from the binder by reflection (15158435, IR_BINDER_SITES=0 for the old way) and the startup
+    profile is made from `gem` and irb too (cf49297): `gem list` -0.7..-1.3% and -2.9% main-thread
+    instructions, irb -0.7% and -1.8%. Binding: `gem list` 2,763 binds, 208 rules; the rules' families
+    are all small now (`new` 34 rules 12 ms, conversions 34 8 ms, the process's first rule 6-8 ms,
+    `super` 17 6.5 ms). See Rejected for the ones measured and left.
 27. **Closed (perf/crubydiff, third round): `send` frames are hidden.** Was: **`send` with a String name leaves a `Kernel#send` frame in backtraces** that CRuby
     does not show (`[1].send("sum") { raise }`: IronRuby "Array#sum < Kernel#send", CRuby
     "Array#sum < <caller>"); with a Symbol it is right. Found by /perf-core's probes, not a
@@ -2245,6 +2257,31 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     fixed order. Undecided: a matter of what IronRuby promises under threads, as gap 20 is.
 
 ## Landed
+
+- **round 19 (2026-12-07), claude/perf-startup - start-up on the release configuration (gap 26)** - not gated.
+  Base happy-gauss bde41408. R2R host (composite, with the startup library), runtime JIT events
+  (Microsoft-Windows-DotNETRuntime:0x10, a TraceEvent reader for each method's thread and time), callgrind, wall.
+  - 5298477e: the startup library builds again. Since a53b05b8 a Float literal or an Integer one that fits in 64
+    bits is Constant(box, typeof(object)); IronRuby.Aot took it for an IL literal (Census.IsLiteral looked at the
+    value's type, not the constant's) and died on ruby4.rb, so build-startup.sh made no library and the R2R host
+    and the release packages compiled every start-up file from source (package-release.sh only notes it). A
+    primitive, string or enum is an IL literal only as a constant of its own type; one typed as object is a field
+    the library's load fills, boxed once. Same output with the library and with IR_STARTUP_DLL=none.
+  - 15158435 (+ 4cdd2e99, IR_BINDER_SITES=0): an emitted subclass (a Ruby class including Comparable or Enumerable,
+    an exception class) made its conversion sites in its static constructor by compiling a factory lambda (IL, then
+    the .NET JIT at full optimization): 4 of `gem list`'s main-thread JIT compiles, 12.4 ms. Every factory was
+    `site = CallSite<T>.Create(shared binder)`, so the emitter keeps the binder and the constructor makes the sites
+    with CallSite.Create by reflection. Main-thread JIT of `gem list` 91 -> 71 ms (one run each), instructions
+    `ir -e 1` -1.3%, `gem list` -0.7% / -1.3%, irb -0.7%; wall best of 10, two batches: `gem list` -9.0% / -6.7%,
+    irb -3.1% / -2.6%, `ir -e 1` -3.6% / -2.3%. ClrComparableSubclassSites1 (List.Sort, Array.Sort and ToString of a
+    Comparable Ruby class); ClrSubclassingTests, ClrProtocolTests pass with and without the switch.
+  - cf492974: Build/startup.mibc made from `gem --version`, `gem list`, `require "irb"` and irb to its prompt besides
+    the `-e` script (Util/make-startup-mibc.sh, which traces each with DOTNET_EnableEventPipe and merges the
+    profiles). Methods JIT-compiled at start-up: `gem list` 327 -> 262 (Tier0 outside dynamic methods 114 -> 53),
+    irb 275 -> 232 (84 -> 45); irb's main thread 220 -> 181 methods, 78-84 -> 70 ms. Instructions `gem list` -2.9%,
+    irb -1.8%, `require "irb"` -1.3%, `ir -e 1` -0.1%. Wall: `gem list` -1.3% / -3.0%, `require "irb"` -4.5% /
+    -5.3%, irb to its prompt even over 20 alternating runs twice (best 710/704, 733/739 ms).
+  Checked on the final commit: Util/parallel-tests.sh and a whole IronRuby.Tests run in one process, Release build.
 
 - **Round 17 of /perf-core (2026-12-05, on 98266398, not gated): seven prelude entries, survey of Ruby-defined core
   methods ordinary programs call** (probes per method, ab.rb 4 rounds of 300k against the unchanged build,
@@ -11277,6 +11314,23 @@ after master (#228 to #233) had been merged into both trees.
   See "Caught by the review and by the measurement (round twenty-one)".
 
 ## Rejected
+
+- **round 19 (2026-12-07) - start-up candidates measured and left** (gap 26). Base happy-gauss bde41408, R2R host.
+  - Instantiating stubs: `gem list` JITs 48 (6.6 ms on the main thread), from System.Linq.Expressions'
+    UpdateDelegates (16), the DLR interpreter's LightLambda.Run<N> (12) and IronRuby's dispatchers (~20, ~2.7 ms):
+    LibraryDispatcher*/RubyObjectMethodDispatcher* have generic Invoke<TScope, TProc> methods, and a delegate to a
+    shared generic method needs a stub. Non-generic Invoke methods would end ours, but the dispatchers are
+    *.Generated.cs files with no generator in the tree (and MaxLibraryArity's six-to-eight-argument calls wait on
+    the same generator). Not done for ~0.5%.
+  - Methods with AggressiveOptimization, which R2R never precompiles: Hash.JitFind / JitProbe, JitRuntime.IndexObj /
+    IndexInt, ~2 ms of `gem list`'s main thread, called from typed bodies. Left: what the attribute is for is their
+    first compile being optimized.
+  - Binding: `new` of library classes (Thread::Mutex, Queue, ConditionVariable, Monitor, ObjectSpace::WeakMap; ~12 of
+    `gem list`'s and irb's 62 `new` rules) builds a rule because Class#new's dispatcher (TryCreateConstruction) only
+    allocates plain Ruby objects; a dispatcher for a library class's constructor overloads, conversions and
+    exception marking is a method group dispatcher of its own, for well under 1%. `super` has no precompiled
+    dispatcher (17 rules, 6.5 ms in `gem list`), conversion actions none either (34 rules, 8 ms): each is a binder
+    kind's worth of new dispatching for 1-1.5%.
 
 - **Round 17 of /perf-core (2026-12-05, on 98266398) - tried and not kept:**
   - **Array#dig** (still 5.7-10x CRuby in the survey): `[[1, 2]].dig(0, 1)` 222 ns, its floor `@n[0][1]` 49. Without the

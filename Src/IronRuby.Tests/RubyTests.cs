@@ -680,6 +680,7 @@ namespace IronRuby.Tests {
                 ClrOverloadSelection3,
                 ClrOverloadSelection4,
                 ClrNewSlot1,
+                ClrComparableSubclassSites1,
                 ClrInterfaces1,
                 ClrExplicitInterfaces1,
                 ClrInclude1,
