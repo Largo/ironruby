@@ -1067,5 +1067,68 @@ end
             }
             Assert(message == "ruby: --dump=parsetree is not supported (RuntimeError)");
         }
+
+        /// <summary>
+        /// -S is a switch of the cluster, as in MRI's proc_options (-Sw is -S -w): the script, the first argument that is no
+        /// switch, is looked for in RUBYPATH and PATH, a leading ~ in them being $HOME. CRuby's TestRequire#test_require_path_home_1
+        /// and _2 run it with a $HOME too long for a path, which is passed over with a warning.
+        /// </summary>
+        public void HostingSearchSwitch1() {
+            var options = ParseRubyOptions("-Sw", "-e", "1").Options;
+            Assert((int)options["Verbosity"] == 2 && (string)options["MainFile"] == "-e");
+
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ir-search-" + Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(dir);
+            string name = "script.rb";
+            System.IO.File.WriteAllText(System.IO.Path.Combine(dir, name), "");
+            string rubyPath = Environment.GetEnvironmentVariable("RUBYPATH"), home = Environment.GetEnvironmentVariable("HOME");
+            try {
+                Environment.SetEnvironmentVariable("RUBYPATH", dir);
+                options = ParseRubyOptions("-S", "-w", name, "arg").Options;
+                // the search joins the directory and the name with a '/' (RubyUtils.CombinePaths), on Windows too
+                string found = System.IO.Path.GetFileName(dir) + "/" + name;
+                Assert(((string)options["MainFile"]).EndsWith(found) && (int)options["Verbosity"] == 2);
+                Assert(((string[])options["Arguments"]).Length == 1);
+
+                // ~ is $HOME
+                Environment.SetEnvironmentVariable("HOME", dir);
+                Environment.SetEnvironmentVariable("RUBYPATH", "~");
+                options = ParseRubyOptions("-S", name).Options;
+                Assert(((string)options["MainFile"]).EndsWith(found));
+
+                // a directory that does not fit a path is passed over: the name is left as it is
+                Environment.SetEnvironmentVariable("HOME", String.Concat(System.Linq.Enumerable.Repeat("/foo", 1024)));
+                options = ParseRubyOptions("-S", name).Options;
+                Assert(((string)options["MainFile"]).EndsWith(name) && !((string)options["MainFile"]).Contains(System.IO.Path.GetFileName(dir)));
+            } finally {
+                Environment.SetEnvironmentVariable("RUBYPATH", rubyPath);
+                Environment.SetEnvironmentVariable("HOME", home);
+                System.IO.Directory.Delete(dir, true);
+            }
+        }
+
+        /// <summary>
+        /// The switches on the main script's #!...ruby line count as if given on the command line (MRI's moreswitches): -n,
+        /// -p, -l, -a, -w, -W with its level and -d remake the options before the script is parsed, and a word that is no
+        /// switch is passed over. CRuby's TestRubyOptions#test_flag_in_shebang runs `#!ruby -p`.
+        /// </summary>
+        public void ScriptLineSwitches1() {
+            var switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!/usr/bin/env ruby -anl -W0");
+            Assert((bool)switches["AutoSplit"] && (bool)switches["LoopOverInput"] && (bool)switches["ChopLines"] &&
+                (int)switches["Verbosity"] == 0 && !switches.ContainsKey("PrintEachLine"));
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -p -d");
+            Assert((bool)switches["PrintEachLine"] && (bool)switches["LoopOverInput"] && (bool)switches["DebugVariable"] &&
+                (int)switches["Verbosity"] == 2);
+            Assert(IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!/bin/sh -e").Count == 0);
+            Assert(IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches(null).Count == 0);
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -Kun -s -w");
+            Assert(switches.Count == 1 && (int)switches["Verbosity"] == 2);
+
+            Context.ApplyScriptLineSwitches(new System.Collections.Generic.Dictionary<string, object> {
+                { "ChopLines", true }, { "AutoSplit", true }, { "DebugVariable", true }
+            });
+            Assert(Context.RubyOptions.ChopLines && Context.RubyOptions.AutoSplit && !Context.RubyOptions.LoopOverInput);
+            TestOutput(@"p [$-l, $-a, $-p, $DEBUG, $-d]", @"[true, true, false, true, true]");
+        }
     }
 }

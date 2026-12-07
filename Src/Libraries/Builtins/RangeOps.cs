@@ -131,7 +131,10 @@ namespace IronRuby.Builtins {
                 }
             }
             var site = firstN.GetCallSite("__first_n__", 1);
-            return site.Target(site, self, count);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = site.Target(site, self, count);
+            GC.KeepAlive(firstN);
+            return kept;
         }
 
         [RubyMethod("last")]
@@ -157,7 +160,10 @@ namespace IronRuby.Builtins {
                 }
             }
             var site = lastN.GetCallSite("__last_n__", 1);
-            return site.Target(site, self, count);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = site.Target(site, self, count);
+            GC.KeepAlive(lastN);
+            return kept;
         }
 
         // rb_int_range_last counts back only while Range#each is the core one
@@ -446,13 +452,19 @@ namespace IronRuby.Builtins {
                 return ScriptingRuntimeHelpers.Int32ToObject(self.ExcludeEnd ? e - 1 : e);
             }
             var site = slow.GetCallSite("__max__", new RubyCallSignature(0, RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock));
-            return site.Target(site, self, (block != null) ? block.Proc : null);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = site.Target(site, self, (block != null) ? block.Proc : null);
+            GC.KeepAlive(slow);
+            return kept;
         }
 
         [RubyMethod("max")]
         public static object Max(CallSiteStorage<Func<CallSite, object, Proc, object, object>>/*!*/ slow, BlockParam block, [NotNull]Range/*!*/ self, object count) {
             var site = slow.GetCallSite("__max__", new RubyCallSignature(1, RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock));
-            return site.Target(site, self, (block != null) ? block.Proc : null, count);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = site.Target(site, self, (block != null) ? block.Proc : null, count);
+            GC.KeepAlive(slow);
+            return kept;
         }
 
         [RubyMethod("min")]
@@ -465,13 +477,19 @@ namespace IronRuby.Builtins {
                 return self.Begin;
             }
             var site = slow.GetCallSite("__min__", new RubyCallSignature(0, RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock));
-            return site.Target(site, self, (block != null) ? block.Proc : null);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = site.Target(site, self, (block != null) ? block.Proc : null);
+            GC.KeepAlive(slow);
+            return kept;
         }
 
         [RubyMethod("min")]
         public static object Min(CallSiteStorage<Func<CallSite, object, Proc, object, object>>/*!*/ slow, BlockParam block, [NotNull]Range/*!*/ self, object count) {
             var site = slow.GetCallSite("__min__", new RubyCallSignature(1, RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasBlock));
-            return site.Target(site, self, (block != null) ? block.Proc : null, count);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = site.Target(site, self, (block != null) ? block.Proc : null, count);
+            GC.KeepAlive(slow);
+            return kept;
         }
 
         /// <summary>
