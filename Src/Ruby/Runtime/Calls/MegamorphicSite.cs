@@ -33,6 +33,9 @@ namespace IronRuby.Runtime.Calls {
         internal static readonly bool Enabled = Environment.GetEnvironmentVariable("IR_MEGAMORPHIC") != "0" &&
             System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported;
 
+        // The name of the entry methods: a backtrace leaves their frames out (RubyStackTraceBuilder.IsVisibleClrFrame).
+        internal const string EntryMethodName = "megamorphic";
+
         // The table is cleared when full: what a site's receivers are now matters more than what they were.
         internal const int MaxEntries = 256;
 
@@ -78,7 +81,7 @@ namespace IronRuby.Runtime.Calls {
                 types[i + 1] = parameters[i].ParameterType;
             }
 
-            var method = new DynamicMethod("megamorphic", invoke.ReturnType, types, typeof(MegamorphicSite), true);
+            var method = new DynamicMethod(EntryMethodName, invoke.ReturnType, types, typeof(MegamorphicSite), true);
             ILGenerator il = method.GetILGenerator();
             Label call = il.DefineLabel();
             Label fallback = il.DefineLabel();
