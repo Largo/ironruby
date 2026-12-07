@@ -595,6 +595,9 @@ namespace IronRuby.Runtime.Jit {
         /// (<paramref name="liveValues"/>), for the scope a call that asks for it is made with (JitSelfCallSite.MakeScope).
         /// </summary>
         private JitSelfCallSite/*!*/ NewCallSite(MethodCall/*!*/ node, int argc, bool explicitReceiver, out MSA.Expression[]/*!*/ liveValues) {
+            // the scope the site may call with has no block (JitSelfCallSite.MakeScope): a string eval in it (`yield',
+            // block_given?) would not see the caller's, so the body is entered only for calls without one (JitCode.AssumesNoBlock)
+            _siteScopeWithoutBlock = true;
             var slotNames = (_interpTable != null) ? _interpTable.SlotNames : null;
             var liveNames = new List<string>();
             for (int v = 0; v < _vars.Count; v++) {

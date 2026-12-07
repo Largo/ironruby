@@ -155,6 +155,8 @@ namespace IronRuby.Runtime.Jit {
         private readonly LocalVariable _passedBlock;
         // The body answered `block_given?' with false, for a call without a block (EmitBlockGiven).
         private bool _blockGivenFalse;
+        // The body makes a call through a site that may make a scope of its locals, which has no block (NewCallSite).
+        private bool _siteScopeWithoutBlock;
         private readonly int _scopeDepth;
 
         // The refinements active where the code being compiled was written: the calls it binds itself
@@ -1030,7 +1032,7 @@ namespace IronRuby.Runtime.Jit {
                     Resume = (c._fallbackSites > 0) ? c._resume : null,
                     FallbackSites = c._fallbackSites,
                     // (a body that resumes hands the generic body no block: it runs for calls without one)
-                    AssumesNoBlock = c._passedBlock != null || c._blockGivenFalse || c._interpWrapped,
+                    AssumesNoBlock = c._passedBlock != null || c._blockGivenFalse || c._interpWrapped || c._siteScopeWithoutBlock,
                     InterpResumes = c._interpWrapped,
                     RunsRuby = c._interpWrapped || c._runsRuby,
                     PassesResumeResult = c._passesResumeResult,

@@ -555,5 +555,38 @@ p pr.go(ElIE.new, ""__FILE__.sub(/^.*:/, '')""), pr.go(ElIE.new, '[x, a.size]'),
 2
 ");
         }
+        /// <summary>
+        /// A typed body that cannot resume (an optional parameter) whose value is a call through its site that asks for the
+        /// caller's scope (instance_eval of a string, through an alias): the scope the site makes has no block, so the body is
+        /// entered only for calls without one; a call with a block, which `yield' and block_given? in the string see, runs the
+        /// generic body. The typed body raised LocalJumpError and answered false.
+        /// </summary>
+        public void JitCore_SiteCallBlock1() {
+            TestOutput(@"
+class SbC
+  def m(a) = (@k = a; a)
+end
+class SbIE; alias m instance_eval; end
+class SbP
+  attr_writer :o
+  def go(c, d = 0) = @o.m(c)
+end
+pr = SbP.new
+pr.o = SbC.new
+300.times { |i| pr.go(i.to_s, 0) }
+pr.o = SbIE.new
+# (the warning that go may ignore its block, which the string reads)
+verbose, $VERBOSE = $VERBOSE, nil
+p((pr.go('yield + 1', 0) { 41 } rescue $!.class))
+p((pr.go('block_given?', 0) { 41 } rescue $!.class))
+$VERBOSE = verbose
+p pr.go('block_given?', 0), pr.go('self.class', 0)
+", @"
+42
+true
+false
+SbIE
+");
+        }
     }
 }
