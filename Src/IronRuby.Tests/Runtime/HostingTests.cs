@@ -1050,7 +1050,8 @@ end
                 new[] { "-\x01", "-\\x01" }, new[] { "-\rx", "-\\r" }, new[] { "--debug-", "--debug-" }, new[] { "--debugx", "--debugx" },
                 new[] { "--versionx", "--versionx" }, new[] { "-wZ", "-Z" },
                 new[] { "--jit=1", "--jit=1" }, new[] { "--jitx", "--jitx" }, new[] { "--yjitx", "--yjitx" }, new[] { "--yjit-", "--yjit-" },
-                new[] { "--crash-reportx", "--crash-reportx" },
+                new[] { "--crash-reportx", "--crash-reportx" }, new[] { "--enable-", "--enable-" }, new[] { "--enablex", "--enablex" },
+                new[] { "--disable-", "--disable-" },
             }) {
                 string message = null;
                 try {
@@ -1187,6 +1188,83 @@ end
                 message = e.Message;
             }
             Assert(message == "ruby: --dump=parsetree is not supported (RuntimeError)");
+        }
+
+        private static string/*!*/ OptionWarnings(params string[]/*!*/ args) {
+            var saved = Console.Error;
+            var error = new System.IO.StringWriter();
+            Console.SetError(error);
+            try {
+                ParseRubyOptions(args);
+            } finally {
+                Console.SetError(saved);
+            }
+            return error.ToString();
+        }
+
+        private static string OptionError(params string[]/*!*/ args) {
+            try {
+                ParseRubyOptions(args);
+            } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                return e.Message;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// --enable, --disable, --debug and --dump read their names as MRI's NAME_MATCH_P (ruby.c's name_match_p) does: a
+        /// word names the first name of the list it begins, its case aside, and a '-' or '_' in it goes on from the name's
+        /// next '-' or '_' (--dump's names are matched with a '-' after them, so the rest of the word after one matches
+        /// anything). Words are separated by commas and white space; an empty --enable= or --dump= is a missing argument.
+        /// --dump's +modifiers, with-x and without-x among them, are warned about when MRI knows none of their names.
+        /// Outputs are CRuby 4.0.10's.
+        /// </summary>
+        public void HostingOptionNameMatch1() {
+            foreach (var word in new[] { "fro", "Frozen", "FROZEN", "frozen-s-l", "f_s", "frozen_", "frozen-string-literal" }) {
+                Assert(IronRuby.Hosting.RubyOptionsParser.NameMatches("frozen_string_literal", word));
+            }
+            foreach (var word in new[] { "fs", "frozen-literal", "frozen--string", "frozen_string_literalx", "", "-frozen" }) {
+                Assert(!IronRuby.Hosting.RubyOptionsParser.NameMatches("frozen_string_literal", word));
+            }
+            foreach (var word in new[] { "par-se", "pars-etree", "parsetree-", "parse_tree", "PARSE", "p-t" }) {
+                Assert(IronRuby.Hosting.RubyOptionsParser.NameMatches("parsetree-", word));
+            }
+            Assert(!IronRuby.Hosting.RubyOptionsParser.NameMatches("version-", "versionx"));
+
+            Assert((int)ParseRubyOptions("--enable=fro", "-e", "1").Options["FrozenStringLiteral"] == 1);
+            Assert((int)ParseRubyOptions("--disable=f-s-l", "-e", "1").Options["FrozenStringLiteral"] == -1);
+            Assert((int)ParseRubyOptions("--enable", "gems Frozen", "-e", "1").Options["FrozenStringLiteral"] == 1);
+            Assert((int)ParseRubyOptions("--enable-frozen", "-e", "1").Options["FrozenStringLiteral"] == 1);
+            Assert((int)ParseRubyOptions("--enable=,frozen,", "-e", "1").Options["FrozenStringLiteral"] == 1);
+            Assert((bool)ParseRubyOptions("--debug=FROZEN", "-e", "1").Options["DebugFrozenStringLiteral"]);
+            Assert((bool)ParseRubyOptions("--debug=f-s-l", "-e", "1").Options["DebugFrozenStringLiteral"]);
+            Assert(OptionWarnings("--debug=f-s-l x", "-e", "1") ==
+                "ruby: warning: unknown argument for --debug: 'x'\nruby: warning: debug features are [frozen_string_literal].\n");
+            Assert((bool)ParseRubyOptions("--dump=s", "-e", "1").Options["CheckSyntaxOnly"]);
+            Assert((bool)ParseRubyOptions("--dump=Syn-x", "-e", "1").Options["CheckSyntaxOnly"]);
+            Assert((bool)ParseRubyOptions("--dump", "y", "-e", "1").Options["SyntaxCheckQuiet"]);
+            Assert(OptionError("--dump=par-se", "-e", "1") == "ruby: --dump=parsetree is not supported (RuntimeError)");
+            Assert(OptionError("--dump=i", "-e", "1") == "ruby: --dump=insns is not supported (RuntimeError)");
+            Assert(OptionError("--dump=", "-e", "1") == "ruby: missing argument for --dump (RuntimeError)");
+            Assert(OptionError("--enable=", "-e", "1") == "ruby: missing argument for --enable (RuntimeError)");
+            Assert(OptionError("--disable=", "-e", "1") == "ruby: missing argument for --disable (RuntimeError)");
+            Assert(OptionWarnings("--dump=,", "-e", "1") == "");
+
+            Assert(OptionWarnings("--enable=frozen,e,d,s,r,y,z,j,all", "-e", "1") == "");
+            Assert(OptionWarnings("--disable=x", "-e", "1") ==
+                "ruby: warning: unknown argument for --disable: 'x'\n" +
+                "ruby: warning: features are [gems, error_highlight, did_you_mean, syntax_suggest, rubyopt, frozen_string_literal, yjit, zjit].\n");
+            Assert(OptionWarnings("--debug=fs", "-e", "1") ==
+                "ruby: warning: unknown argument for --debug: 'fs'\nruby: warning: debug features are [frozen_string_literal].\n");
+            Assert(OptionWarnings("--dump=versionx", "-e", "1") == "ruby: warning: don't know how to dump 'versionx',\n" +
+                "ruby: warning: but only [version, copyright, usage, help, yydebug, syntax, parsetree, insns].\n");
+            Assert(OptionWarnings("--dump=s+x,-y,+comment,s+-optimize+e", "-e", "1") ==
+                "ruby: warning: don't know how to dump with 'x'\nruby: warning: don't know how to dump without 'y'\n");
+            Assert(OptionWarnings("--dump=s+without-x+with-y+w-e+wi-x", "-e", "1") ==
+                "ruby: warning: don't know how to dump without '-x'\nruby: warning: don't know how to dump with '-y'\n" +
+                "ruby: warning: don't know how to dump with '-e'\nruby: warning: don't know how to dump with '-x'\n");
+            Assert(OptionWarnings("--dump=s++", "-e", "1") ==
+                "ruby: warning: don't know how to dump with ''\nruby: warning: don't know how to dump with ''\n");
         }
 
         /// <summary>
