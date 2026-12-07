@@ -1850,7 +1850,19 @@ namespace IronRuby.Runtime {
             return result;
         }
 
+        // IR_EXEC_SINGLETON_FAST=0: a Ruby object's evaluation module is found as any object's is (HasSingletonClass, then
+        // GetImmediateClassOf's tests for the values and the CLR types).
+        private static readonly bool _FastEvaluationSingleton = Environment.GetEnvironmentVariable("IR_EXEC_SINGLETON_FAST") != "0";
+
         private static RubyModule GetEvaluationSingleton(object self, BlockParam/*!*/ block) {
+            // A Ruby object other than a module - the receiver of nearly every instance_exec - has a singleton class to make,
+            // and its immediate class is the one it holds: the general path's tests (HasSingletonClass, IsImmediateValue,
+            // GetImmediateClassOf's) all answer what this one cast does.
+            if (_FastEvaluationSingleton && !(self is RubyModule) && self is IRubyObject rubyObject) {
+                RubyClass immediateClass = rubyObject.ImmediateClass;
+                return immediateClass.IsSingletonClass ? immediateClass : null;
+            }
+
             // MRI runs the block against anything and only refuses a `def' inside it, so the
             // question here is what the runtime can make a singleton of at all - not what user
             // code is allowed to hang methods on. A Float, a Bignum and a frozen String are all

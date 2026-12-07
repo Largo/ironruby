@@ -2948,6 +2948,34 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     refinement, refinement-binding, prepend, prepend2, extend, sdef, eval, light-lambda, method-proc, nested-proc,
     block-pass, passed-block, forward-rest, kwsplat-forward, anon-forward, value-object, respond-to, clr-class,
     megamorphic, hot-shapes in the six modes: 138 same, 6 baseline (eval-matrix).
+  - **Exec_BlockReuse1 checked by mutation.** With ResetForNextCall's two clearing lines removed (a scratch build) the
+    round-twenty-six test still passed: its literal ran at the top level, whose frame does not make a literal again.
+    It now runs the shape in methods, and fails with the lines removed (`alias' in the block given to Array#each lands
+    in the receiver's singleton class instead of Object), passes with them (62d1345b).
+  - **ruby/spec for the exec family**, this branch and the base a380429c alike: basicobject/instance_eval (41 examples, 3
+    errors), instance_exec (17, 0), module/class_eval, class_exec, module_eval (20, 2 errors), module_exec,
+    kernel/instance_variable_defined, _get, _set, instance_variables, language/super (61, 0): the five errors are the
+    `into'/`to' conversion wording listed in Util/spec-known-failures.txt.
+  - **iexec_proc's rise with IR_EXEC_BLOCK_REUSE on: not explained.** It is steady with the typed entries on: 2,704
+    instructions with the switch off, 2,736 on (three processes each); 2,870 / 2,902-2,949 with them off. A profile of
+    the two arms could not be lined up: count.sh's window is spread over several dumps and threads, and none of the
+    per-thread files holds InstanceExec's frames. Not found by reading either: for a Proc that is not a literal,
+    CreateBfcForBlockNotKept does what CreateBfcForLibraryMethod does plus ConfirmPass, and the rules are the same.
+    Also learned: a cgrun2 driver must leave the DLR time to compile a rule's light lambda in the background - without
+    a pause after the warm-up a method-based iexec driver read 29,586 instructions a call (the rule interpreted) where
+    it reads 5,707 after one.
+  - **perf/execsingleton - a Ruby object answers instance_exec's evaluation module from its immediate class
+    (`IR_EXEC_SINGLETON_FAST`).** RubyUtils.GetEvaluationSingleton asked HasSingletonClass, then GetImmediateClassOf with
+    its value and CLR-type tests (~93 instructions with IsImmediateValue). A receiver that is an IRubyObject and not a
+    module now takes its ImmediateClass: the singleton class if it is one, else null (made by a `def'). Callgrind
+    (count.sh, on over off): iexec 2,697 -> 2,601, iexec0 2,161 -> 2,065, ieval_one 2,488 -> 2,392, iexec_proc 2,740 ->
+    2,644, proccall 2,316 (the off arm read 2,346 for proccall, which the change does not reach). Time, ab.rb -r 6
+    pinned, off / on / CRuby: iexec 87.9 / 81.8 / 110.3 ns, iexec0 71.0 / 66.9 / 98.8, ieval_one 92.1 / 88.9 / 106.2,
+    iexec_proc 105.3 / 99.7 / 113.9, cexec 87.8 / 85.6 / 105.9, proccall 75.5 / 73.5 / 40.0 - all but iexec_proc
+    overlap (spreads of 4-17%), so the time is not shown, the instructions are. Test `Exec_EvaluationSingleton1` (17
+    kinds of receiver). Gate-matrices on iexec, hook, dmeth, sdef, extend, iter-singleton, refinement,
+    refinement-binding, light-lambda, method-proc, nested-proc, eval, value-object, respond-to, clr-class, struct, dup,
+    ivar, super-light, hot-shapes in the six modes and with the switch off: 133 same, 7 baseline (eval-matrix).
 - **Round twenty-six: instance_exec's own cost (2026-12-07, on claude/perf-singleton 4d7740f2)** - not gated. Starts
   from perf/iexec's measurement (claude/perf-dmethjit 9de78cc9, its bench Util/bench/iexec-shapes.rb taken over): over a
   `pr.call(i)` (2,316 instructions with the driver), instance_exec's own part ~550 and the literal block's Proc ~210.

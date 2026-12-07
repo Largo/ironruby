@@ -1152,5 +1152,54 @@ LocalJumpError
 LocalJumpError
 ");
         }
+
+        /// <summary>
+        /// The module instance_exec evaluates its block in - where a `def' in it goes - for every kind of receiver: a Ruby
+        /// object with a singleton class or without (whose class is made by the `def', IR_EXEC_SINGLETON_FAST answering from
+        /// the object's immediate class alone), a BasicObject, a Struct, a String and its subclass, an Array, a Hash, nil,
+        /// a class, a module, the values that take no singleton (TypeError) and frozen objects (FrozenError).
+        /// </summary>
+        public void Exec_EvaluationSingleton1() {
+            TestOutput(@"
+class Plain; end
+class Str < String; end
+Pt = Struct.new(:x)
+with_sc = Plain.new; def with_sc.own = :own
+rs = [Plain.new, with_sc, BasicObject.new, Pt.new(1), Str.new(""s""), String.new(""str""), [1], { a: 1 }, 1, :sym, nil, 2.5, 2**70, Plain, Module.new, Plain.new.freeze, 1..2]
+rs.each_with_index do |r, i|
+  res = begin
+    r.instance_exec(i) { |k| def defined_here = :d; k }
+    sc = (class << r; self; end) rescue nil
+    [:ok, sc ? sc.instance_methods(false).include?(:defined_here) : :no_sc]
+  rescue TypeError, FrozenError => e
+    [e.class]
+  end
+  printf ""%2d %-12s %p\n"", i, (Kernel.instance_method(:class).bind_call(r) rescue ""BasicObject""), res
+end
+p with_sc.singleton_methods.sort, Plain.new.singleton_methods
+p Plain.new.instance_exec { singleton_class? rescue self.class }
+", @"
+ 0 Plain        [:ok, true]
+ 1 Plain        [:ok, true]
+ 2 BasicObject  [:ok, true]
+ 3 Pt           [:ok, true]
+ 4 Str          [:ok, true]
+ 5 String       [:ok, true]
+ 6 Array        [:ok, true]
+ 7 Hash         [:ok, true]
+ 8 Integer      [TypeError]
+ 9 Symbol       [TypeError]
+10 NilClass     [:ok, true]
+11 Float        [TypeError]
+12 Integer      [TypeError]
+13 Class        [:ok, true]
+14 Module       [:ok, true]
+15 Plain        [FrozenError]
+16 Range        [FrozenError]
+[:defined_here, :own]
+[]
+Plain
+");
+        }
     }
 }
