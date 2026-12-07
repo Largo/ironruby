@@ -6921,6 +6921,17 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     restructuring of fast paths, not taken;
   - labels, 8: String#slice and Symbol#slice (a wrapper for each of ~18 overloads), Enumerator#each_with_object (its
     cursors key on the prelude's #with_object).
+  Round 23 (2026-12-07): three frame gaps a review of PR 319 found. d721c5a6: library constructors kept X#initialize's frame
+  only until optimized (Range.new(1, "a") after 3000 calls; Time.new and Date.new from the first call with tiering off) -
+  every [RubyConstructor] is NoInlining and keeps a last call off a tail call, except the generated Integer ones, the CLR
+  value types' and Array's, Hash's and String's (hot, and structurally different anyway); Thread::SizedQueue.new(-1) has no
+  frame at all (a CLR constructor of a DefineIn class the backtrace does not label) and is left. 3312dbe9: Method#call sent
+  (public_send/send/__send__/method(:call).call) keeps its frame - IsInteropCall had stood for "no Method#call frame",
+  which public_send's sites are too; RubyCallFlags.HidesMethodCallFrame (bit 14, FlagsCount 15) now marks bind_call's and a
+  Method's Proc's sites. 93979768: the frame with more than eight values (CallN/ArefN/EqqN over an object[]) and around the
+  rule's own arity error (the throw lifted under the frame, Call0). backtrace-frames-matrix gains 17 rows, all CRuby's in
+  jit, nojit and tiering off. ab.rb on Range/Time/RuntimeError/Regexp/StringIO.new, m.call, public_send(:call), bind_call,
+  a Method's Proc, map(&m): 0.51-1.04, within the spread or faster.
 - **perf/json (2026-11-27) - `case` over String literals looks its subject up once while String#===
   is the library's (gap 7)** - gated 2026-11-28 (round 6's gate entry). Commit 0a78877 on `claude/perf-strsearch`, based on
   claude/happy-gauss-95wm2j 15285eb with 0518f08 merged in. Measured first: a perf profile of AWFY
