@@ -2019,6 +2019,287 @@ true
         }
 
         /// <summary>
+        /// JSON.parse read a BINARY String's bytes as Latin-1, so the UTF-8 body Net::HTTP hands over
+        /// for an API response came out double-encoded. The json gem reads BINARY as UTF-8.
+        /// </summary>
+        public void Json_ParseBinaryAsUtf8_1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+# '[""Z\u00fc""]' as a socket hands it over: UTF-8 bytes in a BINARY String
+doc = [91, 34, 90, 195, 188, 34, 93].pack('C*')
+s = JSON.parse(doc)[0]
+p s.encoding == Encoding::UTF_8, s.unpack('C*'), s.length
+# the argument is left as it was
+p doc.encoding == Encoding::BINARY, doc.unpack('C*').length
+# a key, and JSON.load
+p JSON.parse([123, 34, 195, 188, 34, 58, 49, 125].pack('C*')).keys[0].unpack('C*')
+p JSON.load(doc)[0].unpack('C*')
+# bytes that are not UTF-8 come through as they are
+p JSON.parse([91, 34, 97, 255, 98, 34, 93].pack('C*'))[0].unpack('C*')
+", @"
+true
+[90, 195, 188]
+2
+true
+7
+[195, 188]
+[90, 195, 188]
+[97, 255, 98]
+");
+        }
+
+        /// <summary>
+        /// What JSON.parse rejects and how it says so are the json gem's (2.18.3, the one CRuby 4.0
+        /// ships): the message, the line and the column of each ParserError, counted the gem's way.
+        /// The parser had messages of its own ("unexpected token at 'x'"), no line or column, read
+        /// "01", "1.", ".5" and "+1" as numbers and half a surrogate pair as a character, and parsed
+        /// a US-ASCII source with a byte that is not ASCII where String#encode raises.
+        /// </summary>
+        public void Json_ParserErrors1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+def err(doc, opts = nil)
+  p JSON.parse(doc, opts)
+rescue JSON::ParserError => e
+  p [e.class, e.message, e.line, e.column]
+end
+
+# what is expected, what was found, and where
+['', '[', '[1', '[1,]', '[1 2]', '{', '{""a"" 1}', '{""a"":1', '{""a"":1,}', '{""a"":1 ""b"":2}', '{a:1}',
+ 'nul', 'null x', '[tru]', 'NaN', '-Infinity', ""'a'"", '[1]]'].each { |doc| err(doc) }
+
+# numbers are JSON's: no leading zero or plus sign, a digit on each side of the point and in the exponent
+['01', '-01', '1.', '.5', '+1', '-', '1e', '1e+', '[1.e5]', '0x10', '-0', '0.5e1', '1E-2'].each { |doc| err(doc) }
+
+# strings
+['""abc', '""a\qb""', '""\u12""', '""abc\uzzzz""', '""\uD800""', '""\uD800\u0041""', '""\uD800x""', '""\uDC00""', '""\uD83D\uDE00""', '""a\u00e9\n\/""'].each do |doc|
+  r = begin; JSON.parse(doc); rescue JSON::ParserError => e; e; end
+  p r.is_a?(String) ? r.unpack('C*') : [r.message, r.line, r.column]
+end
+err('[""a' + 9.chr + 'b""]')
+err('[""a\\' + 9.chr + 'b""]', :allow_control_characters => true)
+
+# the line is counted from 1 but not past the first newline; the column is in bytes
+err(""[\n  1,\n  x\n]"")
+err(""[1,\n\n   @]"")
+err(""[1,\n"")
+# a multibyte character at the end of what is quoted is dropped: '[' + u-umlaut, '[x' + u-umlaut
+err([91, 195, 188].pack('C*'))
+err([91, 120, 195, 188].pack('C*'))
+err('[' + 'x' * 40)
+
+# comments are whitespace
+err(""/* a */ [1, // b\n 2] // c"")
+err('[1, /* c')
+err('[1] /')
+
+# a NUL ends the document
+err('[1' + 0.chr + ']')
+
+# options
+err('[NaN, -Infinity]', :allow_nan => true)
+err('[1,]', :allow_trailing_comma => true)
+err('{""a"":1,}', :allow_trailing_comma => true)
+err('[[[1]]]', :max_nesting => 2)
+p JSON::ParserError.new('x').line
+
+# a source that is neither UTF-8 nor BINARY is converted, and must be valid
+p JSON.parse('[""a"", 1]'.encode('UTF-16LE'))
+p JSON.parse([91, 34, 252, 34, 93].pack('C*').force_encoding('ISO-8859-1'))[0].unpack('C*')
+begin
+  JSON.parse([91, 34, 255, 34, 93].pack('C*').force_encoding('US-ASCII'))
+rescue EncodingError => e
+  p e.class, e.message
+end
+", @"
+[JSON::ParserError, ""unexpected end of input at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected end of input at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""expected ',' or ']' after array value at line 1 column 3"", 1, 3]
+[JSON::ParserError, ""unexpected character: ']' at line 1 column 4"", 1, 4]
+[JSON::ParserError, ""expected ',' or ']' after array value at line 1 column 4"", 1, 4]
+[JSON::ParserError, ""expected object key, got EOF at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""expected ':' after object key at line 1 column 6"", 1, 6]
+[JSON::ParserError, ""expected ',' or '}' after object value, got: EOF at line 1 column 7"", 1, 7]
+[JSON::ParserError, ""expected object key, got: '}' at line 1 column 8"", 1, 8]
+[JSON::ParserError, ""expected ',' or '}' after object value, got: '\""b\"":2}' at line 1 column 8"", 1, 8]
+[JSON::ParserError, ""expected object key, got 'a:1}' at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""unexpected token 'nul' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected token at end of stream 'x' at line 1 column 6"", 1, 6]
+[JSON::ParserError, ""unexpected token 'tru]' at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""unexpected token 'NaN' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected token '-Infinity' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected character: ''a'' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected token at end of stream ']' at line 1 column 4"", 1, 4]
+[JSON::ParserError, ""invalid number: '01' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '-01' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '1.' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected character: '.5' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected character: '+1' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '-' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '1e' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '1e+' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '1.e5]' at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""unexpected token at end of stream 'x10' at line 1 column 2"", 1, 2]
+0
+5.0
+0.01
+[""unexpected end of input, expected closing \"" at line 1 column 5"", 1, 5]
+[""invalid escape character in string: '\\qb\""' at line 1 column 3"", 1, 3]
+[""incomplete unicode character escape sequence at '\\u12\""' at line 1 column 2"", 1, 2]
+[""incomplete unicode character escape sequence at '\\uzzzz\""' at line 1 column 5"", 1, 5]
+[""incomplete surrogate pair at '\\uD800\""' at line 1 column 2"", 1, 2]
+[""invalid surrogate pair at '\\uD800\\u0041\""' at line 1 column 2"", 1, 2]
+[""incomplete surrogate pair at '\\uD800x\""' at line 1 column 2"", 1, 2]
+[237, 176, 128]
+[240, 159, 152, 128]
+[97, 195, 169, 10, 47]
+[JSON::ParserError, ""invalid ASCII control character in string: \tb\""] at line 1 column 4"", 1, 4]
+[JSON::ParserError, ""invalid escape character in string: '\\' at line 1 column 4"", 1, 4]
+[JSON::ParserError, ""unexpected character: 'x' at line 2 column 3"", 2, 3]
+[JSON::ParserError, ""unexpected character: '@]' at line 2 column 4"", 2, 4]
+[JSON::ParserError, ""unexpected end of input at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected character: '' at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""unexpected character: 'x' at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""unexpected character: 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' at line 1 column 2"", 1, 2]
+[1, 2]
+[JSON::ParserError, ""unterminated comment, expected closing '*/' at line 1 column 5"", 1, 5]
+[JSON::ParserError, ""unexpected token '/' at line 1 column 5"", 1, 5]
+[JSON::ParserError, ""expected ',' or ']' after array value at line 1 column 3"", 1, 3]
+[NaN, -Infinity]
+[1]
+{""a"" => 1}
+[JSON::NestingError, ""nesting of 3 is too deep"", nil, nil]
+nil
+[""a"", 1]
+[195, 188]
+Encoding::InvalidByteSequenceError
+""\""\\xFF\"" on US-ASCII""
+");
+        }
+
+        /// <summary>
+        /// JSON.parse converts a source that is neither UTF-8 nor BINARY with String#encode and makes
+        /// what that answers a String with to_str, as the json gem's StringValue does. It cast the answer to
+        /// a String in C#, so an encode answering an object with to_str was an InvalidCastException.
+        /// The gem converts twice, so a String that encode answers in another encoding is converted again.
+        /// </summary>
+        public void Json_ParseEncodeResult1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+# what String#encode answers is made a String with to_str
+s = '[1]'.encode('UTF-16LE')
+def s.encode(*) = Class.new { def to_str = '[2]' }.new
+p JSON.parse(s)
+s = '[1]'.encode('UTF-16LE')
+def s.encode(*) = 5
+begin
+  JSON.parse(s)
+rescue TypeError => e
+  p e.class, e.message
+end
+# the gem converts twice, so what an encode of the source's own answers is converted again
+s = '[0]'.encode('UTF-16LE')
+def s.encode(*) = '[1]'.encode('UTF-16LE')
+p JSON.parse(s)
+s = '[0]'.encode('UTF-16LE')
+def s.encode(*) = '[1]'.b
+p JSON.parse(s)
+s = '[0]'.encode('UTF-16LE')
+o = Class.new { def to_str = '[2]'.encode('UTF-16LE') }.new
+s.define_singleton_method(:encode) { |*| o }
+p JSON.parse(s)
+", @"
+[2]
+TypeError
+""no implicit conversion of Integer into String""
+[1]
+[1]
+[2]
+");
+        }
+
+        /// <summary>
+        /// JSON::ParserError#line and #column are the @line and @column the parser sets, as the json
+        /// gem's parse_error_new sets them, so a dup or clone of the error has them too. They were CLR
+        /// properties, which a copy of the exception lost.
+        /// </summary>
+        public void Json_ParserErrorCopy1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+begin
+  JSON.parse(""[1,\n  x]"")
+rescue JSON::ParserError => e
+end
+p [e.line, e.column]
+p [e.dup.line, e.dup.column], [e.clone.line, e.clone.column]
+p e.instance_variables
+e2 = JSON::ParserError.new('x')
+p e2.instance_variables, e2.dup.line
+begin
+  JSON.parse('[[[1]]]', :max_nesting => 2)
+rescue JSON::NestingError => n
+  p n.message, n.line, n.column
+end
+", @"
+[1, 3]
+[1, 3]
+[1, 3]
+[:@line, :@column]
+[]
+nil
+""nesting of 3 is too deep""
+nil
+nil
+");
+        }
+
+        /// <summary>
+        /// JSON.parse(source, allow_duplicate_key: false) raises for an object that names a key twice,
+        /// as the json gem's json_decode_object does: when the object closes, at its opening brace, with the
+        /// first repeated key as decoded. The option was ignored and the last value won.
+        /// </summary>
+        public void Json_DuplicateKey1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+def err(doc, opts = nil)
+  p JSON.parse(doc, opts)
+rescue JSON::ParserError => e
+  p [e.message, e.line, e.column]
+end
+
+# allow_duplicate_key: false raises at the object's opening brace once it closes; keys are compared decoded
+err('{""a"":1,""a"":2}', :allow_duplicate_key => false)
+err(%Q([1,\n {""x"":1, ""a"":1, ""b"":2, ""a"":3, ""b"":4}]), :allow_duplicate_key => false)
+err('{""%s"":1,""%s"":2}', :allow_duplicate_key => false)
+err('{""a"":1,""a"":2}', :allow_duplicate_key => false, :symbolize_names => true)
+err('{""x"":{""b"":1,""b"":2},""x"":3}', :allow_duplicate_key => false)
+err('{""a"":1,""a"":2,}', :allow_duplicate_key => false, :allow_trailing_comma => true)
+err('{""a"":1,""a"":2}', :allow_duplicate_key => nil)
+# an error in a later member comes first
+err('{""a"":1,""a"":2,""b"":}', :allow_duplicate_key => false)
+# allowed, or not said: the last value wins
+err('{""a"":1,""a"":2}', :allow_duplicate_key => true)
+err('{""a"":1,""b"":2}', :allow_duplicate_key => false)
+", @"
+[""duplicate key \""a\"" at line 1 column 1"", 1, 1]
+[""duplicate key \""a\"" at line 1 column 2"", 1, 2]
+[""duplicate key \""%s\"" at line 1 column 1"", 1, 1]
+[""duplicate key \""a\"" at line 1 column 1"", 1, 1]
+[""duplicate key \""b\"" at line 1 column 6"", 1, 6]
+[""duplicate key \""a\"" at line 1 column 1"", 1, 1]
+[""duplicate key \""a\"" at line 1 column 1"", 1, 1]
+[""unexpected character: '}' at line 1 column 18"", 1, 18]
+{""a"" => 2}
+{""a"" => 1, ""b"" => 2}
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a
@@ -6559,7 +6840,8 @@ true
 
         /// <summary>
         /// Data#hash, #==, #eql?, #deconstruct and #to_h read the members' values from the stored layout (perf/data): the
-        /// recursion guard only for values that can lead back to a Data, the same hash, and a NaN member equal to itself,
+        /// recursion guard only for values that can lead back to a Data (a String subclass's #== and a string's own can), the
+        /// same hash, and a NaN member equal to itself,
         /// as CRuby's rb_equal answers for the same object.
         /// </summary>
         public void Data_LayoutValues1() {
@@ -6582,6 +6864,19 @@ p [D.new(x: n, y: 1) == D.new(x: n, y: 1), D.new(x: n, y: 1).eql?(D.new(x: n, y:
 p [d.to_h, d.to_h { |key, v| [key.to_s, v * 2] }, d.to_h.equal?(d.to_h), d.deconstruct]
 p({ D.new(x: 1, y: 2) => :v }[D.new(x: 1, y: 2)])
 p Class.new(D).new(x: 1, y: 2).to_h
+class Evil < String
+  def ==(_) = $d1 == $d2
+  def eql?(_) = $d1.eql?($d2)
+  def hash = $d1.hash
+end
+$d1 = D.new(x: Evil.new(""a""), y: 1)
+$d2 = D.new(x: Evil.new(""a""), y: 1)
+p [$d1 == $d2, $d1.eql?($d2), $d1.hash.class]
+s = +""a""
+def s.==(_) = $e1 == $e2
+$e1 = D.new(x: s, y: 1)
+$e2 = D.new(x: +""a"", y: 1)
+p $e1 == $e2
 ", @"
 [true, false, false]
 [Integer, true]
@@ -6591,12 +6886,15 @@ p Class.new(D).new(x: 1, y: 2).to_h
 [{x: 1, y: 2}, {""x"" => 2, ""y"" => 4}, false, [1, 2]]
 :v
 {x: 1, y: 2}
+[true, true, Integer]
+true
 ");
         }
 
         /// <summary>
         /// Struct#to_h reads the member list and the slots, with a block yielding each member and value from its own
-        /// loop, as rb_struct_to_h does (perf/structtoh): not a subclass's own #[], #members or #each_pair.
+        /// loop, as rb_struct_to_h does (perf/structtoh): not a subclass's own #[], #members or #each_pair, and each value
+        /// as the loop comes to its slot, so a block that sets a later member yields the new value.
         /// </summary>
         public void Struct_ToHashSlots1() {
             TestOutput(@"
@@ -6608,12 +6906,15 @@ p [Class.new(S) { def [](_) = 99 }.new(1, 2).to_h, Class.new(S) { def members = 
 p Class.new(S) { def each_pair = yield(:z, 0) }.new(1, 2).to_h { |a, b| [a, b] }
 p [(s.to_h { |k, _| k } rescue $!.class), (s.to_h { |k, _| [k] } rescue $!.message), s.to_h { break 42 }]
 p [Struct.new(:a, :b, keyword_init: true).new(a: 1, b: 2).to_h, s.to_h.equal?(s.to_h)]
+t = S.new(1, 2)
+p [t.to_h { |k, v| t.y = 99 if k == :x; [k, v] }, Class.new(S) { def [](_) = 99 }.new(1, 2).to_h { |k, v| [k, v] }]
 ", @"
 [{x: 1, y: 2}, {""x"" => 1, ""y"" => 2}, {1 => :x, 2 => :y}]
 [{x: 1, y: 2}, {x: 1, y: 2}]
 {x: 1, y: 2}
 [TypeError, ""element has wrong array length (expected 2, was 1)"", 42]
 [{a: 1, b: 2}, false]
+[{x: 1, y: 99}, {x: 1, y: 2}]
 ");
         }
 
@@ -6653,7 +6954,8 @@ p r
 
         /// <summary>
         /// Hash#compact copies and deletes with the core's own #dup and #delete_if and tests for nil itself, as
-        /// rb_hash_compact does (perf/hcompact): a subclass's #dup or #delete_if and a value's #nil? are not called.
+        /// rb_hash_compact does (perf/hcompact): a subclass's #dup or #delete_if and a value's #nil? are not called. The
+        /// test's Proc is a hidden constant that no constant reflection sees and a program's own IR_NIL_VALUE is not hidden by.
         /// </summary>
         public void Hash_CompactCore1() {
             TestOutput(@"
@@ -6673,6 +6975,10 @@ sub2 = Class.new(Hash) { def delete_if = :mine }
 p sub2.new.merge!(a: nil, b: 1).compact
 c = {a: nil, b: 1}.freeze.compact
 p [c, c.frozen?]
+IR_NIL_VALUE = :mine
+class MyHash < Hash; p IR_NIL_VALUE; end
+p [Hash.constants, Hash.const_defined?(:NIL_VALUE__), (Hash::NIL_VALUE__ rescue $!.message)]
+p MyHash.new.merge!(a: nil, b: 1).compact
 ", @"
 [{a: 1, c: false, d: 2}, {}]
 [{b: 1}, 5, 5]
@@ -6680,6 +6986,9 @@ p [c, c.frozen?]
 {b: 1}
 {b: 1}
 [{b: 1}, false]
+:mine
+[[], false, ""uninitialized constant Hash::NIL_VALUE__""]
+{b: 1}
 ");
         }
 
@@ -9357,6 +9666,37 @@ p c
 ""NoMethodError: private method 'priv' called for an instance of S""
 ""ArgumentError: unknown keyword: :j""
 90000
+");
+        }
+
+        /// <summary>
+        /// A Symbol#to_proc Proc called or yielded to with keywords alone takes the call's keyword hash for its receiver, which
+        /// the method and whatever it hands self on to see as a plain Hash: the next method taking keywords binds it as an
+        /// argument, not as its keywords, cold and warm, and so does a splat of it.
+        /// </summary>
+        public void Symbol_ToProcKeywordReceiver1() {
+            TestOutput(@"
+require 'ruby4'
+def m(a = nil, **kw) = [a, kw]
+p m(:itself.to_proc.call(k: 1))
+def y = yield(a: 1)
+p m(y(&:itself))
+module Log; def self.info(msg = nil, **opts) = [msg, opts]; end
+class Hash; def log = Log.info(self); end
+p :log.to_proc.call(user: 1)
+h = :itself.to_proc.call(k: 2)
+p m(*[h]), m(h), h.frozen?
+r = nil
+300.times { |i| r = m(:itself.to_proc.call(k: i)) }
+p r
+", @"
+[{k: 1}, {}]
+[{a: 1}, {}]
+[{user: 1}, {}]
+[{k: 2}, {}]
+[{k: 2}, {}]
+false
+[{k: 299}, {}]
 ");
         }
 
@@ -12296,7 +12636,8 @@ false
 
         /// <summary>
         /// Enumerator::Generator#each calls its block with a yielder and the arguments, keywords included, with or without a
-        /// block (generator_each); the yielder of a call without one raises LocalJumpError when yielded to. Expected output is CRuby 4.0's.
+        /// block (generator_each); the yielder of a call without one raises LocalJumpError, reason :noreason, when yielded to.
+        /// Expected output is CRuby 4.0's.
         /// </summary>
         public void Generator_EachWithoutBlock1() {
             TestOutput(@"
@@ -12304,7 +12645,7 @@ require 'ruby4'
 g = Enumerator::Generator.new { |y, *a| y << 1; y.yield 2, 3; [:done, a] }
 p g.each { |*x| p x }
 p g.each(4, 5) { |*x| p x }
-begin; g.each; rescue LocalJumpError => e; p e.message; end
+begin; g.each; rescue LocalJumpError => e; p [e.message, e.reason]; end
 p Enumerator::Generator.new { |_| 7 }.each
 f = ->(_) { true }
 p Enumerator::Generator.new(&f).each(**{})
@@ -12317,7 +12658,7 @@ p Enumerator::Generator.new { |_, **kw| kw }.each(a: 1)
 [1]
 [2, 3]
 [:done, [4, 5]]
-""no block given""
+[""no block given"", :noreason]
 7
 true
 ""wrong number of arguments (given 2, expected 1)""
@@ -12877,6 +13218,54 @@ true
 [""9f""]
 [Encoding::UndefinedConversionError, [""ee"", ""80"", ""80""], ""UTF-8"", ""SHIFT_JIS""]
 [""f0"", ""40""]
+");
+        }
+
+        /// <summary>
+        /// rb_obj_dig asks an element without #dig as rb_check_funcall does: a respond_to? of its own with (name, true), else the
+        /// method in any visibility (a private #dig is called), else respond_to_missing?(name, true) once (check_funcall_missing).
+        /// Array#dig, Hash#dig and Struct#dig alike. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Dig_RespondToMissingAsked1() {
+            TestOutput(@"
+require 'ruby4'
+class P
+  def method_missing(n, *a) = [:mm, n, a]
+  def respond_to_missing?(n, all) = (puts ""rtm(#{n.inspect}, #{all})""; all)
+end
+p [P.new].dig(0, :k)
+p({a: P.new}.dig(:a, :k))
+S = Struct.new(:x)
+p S.new(P.new).dig(:x, :k)
+class Q
+  def method_missing(n, *a) = [:mm, n]
+  def respond_to_missing?(n, all) = (puts ""rtm(#{n.inspect}, #{all})""; false)
+end
+p(([Q.new].dig(0, :k) rescue $!))
+class R
+  def respond_to?(n, all = false) = (puts ""rt(#{n.inspect}, #{all})""; false)
+  def dig(*a) = :dig
+end
+p(([R.new].dig(0, :k) rescue $!))
+class T
+  private def dig(*a) = [:private_dig, a]
+end
+p [T.new].dig(0, :k), {a: T.new}.dig(:a, 1, 2)
+p(([Object.new].dig(0, :k) rescue $!))
+", @"
+rtm(:dig, true)
+[:mm, :dig, [:k]]
+rtm(:dig, true)
+[:mm, :dig, [:k]]
+rtm(:dig, true)
+[:mm, :dig, [:k]]
+rtm(:dig, true)
+#<TypeError: Q does not have #dig method>
+rt(:dig, true)
+#<TypeError: R does not have #dig method>
+[:private_dig, [:k]]
+[:private_dig, [1, 2]]
+#<TypeError: Object does not have #dig method>
 ");
         }
     }

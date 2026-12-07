@@ -938,9 +938,9 @@ namespace IronRuby.Builtins {
                     byte[] bytes;
                     try {
                         bytes = EncodeCodepoint(chars, i, size);
-                        // the bytes of a character CRuby's converter leaves undefined in the destination: no character
-                        // of UTF-8 is converted to them (UndefinedConversions)
-                        if (_destinationHasUndefined && UndefinedConversions.IsUndefined(EncodeStageDestination, bytes, 0, bytes.Length)) {
+                        // the bytes of a character CRuby's converter leaves undefined in the destination, which it writes
+                        // only for a few characters (UndefinedConversions)
+                        if (_destinationHasUndefined && UndefinedConversions.IsUndefinedTarget(EncodeStageDestination, bytes, 0, bytes.Length, codepoint)) {
                             throw new EncoderFallbackException();
                         }
                     } catch (EncoderFallbackException) {

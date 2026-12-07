@@ -317,7 +317,8 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("dig")]
-        public static object Dig(BinaryOpStorage/*!*/ defaultStorage, RespondToStorage/*!*/ respondTo,
+        public static object Dig(BinaryOpStorage/*!*/ defaultStorage,
+            CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondTo,
             CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToMissingStorage,
             CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ digStorage,
             Hash/*!*/ self, object key, object key2) {
@@ -335,7 +336,8 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("dig")]
-        public static object Dig(BinaryOpStorage/*!*/ defaultStorage, RespondToStorage/*!*/ respondTo,
+        public static object Dig(BinaryOpStorage/*!*/ defaultStorage,
+            CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondTo,
             CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToMissingStorage,
             CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ digStorage,
             Hash/*!*/ self, object key, object key2, object key3) {
@@ -353,7 +355,8 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("dig")]
-        public static object Dig(BinaryOpStorage/*!*/ defaultStorage, RespondToStorage/*!*/ respondTo,
+        public static object Dig(BinaryOpStorage/*!*/ defaultStorage,
+            CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondTo,
             CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToMissingStorage,
             CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ digStorage,
             Hash/*!*/ self, object key, params object[]/*!*/ rest) {
@@ -377,15 +380,19 @@ namespace IronRuby.Builtins {
         // 0 when the value has #dig. An element without one still goes to a method_missing of its own (rb_obj_dig calls
         // it with rb_check_funcall): 1 when it does, and a NoMethodError from it then means "no #dig" after all; 2 when a
         // respond_to_missing? of its own said it has one, and a NoMethodError is raised as it is (check_funcall_failed).
-        private static int RequireDig(RespondToStorage/*!*/ respondTo,
+        private static int RequireDig(CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondTo,
             CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToMissingStorage, object value) {
-            // A Hash or an Array whose #dig is the built-in one is known to have it. Anything else is asked, as
-            // respond_to? may be overridden - a Hash or an Array included, when its class, a module in it or the
-            // object itself redefines #dig: rb_obj_dig takes its short cut only while rb_method_basic_definition_p.
-            if (HasBuiltinDig(respondTo.Context, value) || Protocols.RespondTo(respondTo, value, "dig")) {
+            // A Hash or an Array whose #dig is the built-in one is known to have it. Anything else is asked as rb_obj_dig
+            // asks it (rb_check_funcall), as respond_to? may be overridden - a Hash or an Array included, when its class, a
+            // module in it or the object itself redefines #dig: rb_obj_dig takes its short cut only while
+            // rb_method_basic_definition_p.
+            if (HasBuiltinDig(respondTo.Context, value)) {
                 return 0;
             }
-            int missing = KernelOps.CheckFuncallMissing(respondToMissingStorage, value, "dig");
+            int missing = KernelOps.CheckFuncall(respondTo, respondToMissingStorage, value, "dig");
+            if (missing < 0) {
+                return 0;
+            }
             if (missing == 0) {
                 throw NoDigMethod(respondTo.Context, value);
             }

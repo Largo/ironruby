@@ -21,7 +21,8 @@ namespace IronRuby.Builtins {
     /// The characters of each code page that CRuby's converter to UTF-8 leaves undefined
     /// (UndefinedConversions.Generated.cs, written by Util/gen-undefined-conversions.rb with CRuby): .NET's tables
     /// give many of them a character of their own, a C1 control or one of the private use area. Encoding::Converter
-    /// and String#encode refuse them, read or written, as CRuby does.
+    /// and String#encode refuse them, read or written, as CRuby does - written, but for the characters CRuby's converter
+    /// from UTF-8 does write as such bytes (IsUndefinedTarget).
     /// </summary>
     public static partial class UndefinedConversions {
         private static readonly int[] _none = new int[0];
@@ -29,6 +30,46 @@ namespace IronRuby.Builtins {
         internal static int[]/*!*/ GetRanges(string/*!*/ encodingName) {
             int[] ranges;
             return _ranges.TryGetValue(encodingName, out ranges) ? ranges : _none;
+        }
+
+        internal static int[]/*!*/ GetEncodeExceptions(string/*!*/ encodingName) {
+            int[] pairs;
+            return _encodeExceptions.TryGetValue(encodingName, out pairs) ? pairs : _none;
+        }
+
+        /// <summary>
+        /// Whether writing <paramref name="codepoint"/> as the character <paramref name="count"/> bytes of
+        /// <paramref name="bytes"/> from <paramref name="index"/> make is something CRuby's converter from UTF-8 to
+        /// <paramref name="encoding"/> does not do: the bytes are a character its converter to UTF-8 leaves undefined, and
+        /// it does not write this code point as them (Big5-HKSCS writes U+20AC as A3E1, which it reads as nothing).
+        /// </summary>
+        public static bool IsUndefinedTarget(RubyEncoding/*!*/ encoding, IList<byte>/*!*/ bytes, int index, int count, int codepoint) {
+            if (!IsUndefined(encoding, bytes, index, count)) {
+                return false;
+            }
+            int[] pairs = encoding.UndefinedConversionExceptions;
+            if (pairs.Length == 0) {
+                return true;
+            }
+            int code = 0;
+            for (int i = 0; i < count; i++) {
+                code = (code << 8) | bytes[index + i];
+            }
+            // the pairs are sorted by bytes, then code point
+            int lo = 0, hi = pairs.Length / 2 - 1;
+            while (lo <= hi) {
+                int mid = (lo + hi) >> 1;
+                int c = pairs[2 * mid], p = pairs[2 * mid + 1];
+                if (c == code && p == codepoint) {
+                    return false;
+                }
+                if (c < code || c == code && p < codepoint) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            return true;
         }
 
         /// <summary>Whether the encoding has characters CRuby leaves undefined.</summary>

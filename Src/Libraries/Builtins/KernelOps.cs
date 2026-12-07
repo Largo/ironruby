@@ -1939,23 +1939,40 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
-        /// MRI's check_funcall_missing, for a method <paramref name="obj"/> does not have (rb_check_funcall found none, and no
-        /// respond_to? of its own said it has one): whether the call goes to its method_missing all the same. Not to
-        /// BasicObject's, which could only raise; and, when the object has a respond_to_missing? of its own, only if that says
-        /// yes, asked with include_all false as MRI asks it. 0 is no; 1 is yes; 2 is yes because respond_to_missing? said so,
-        /// in which case a NoMethodError from method_missing is raised rather than taken for "no such method"
-        /// (check_funcall_failed). Array#dig, Hash#dig and Struct#dig ask it of an element without #dig (rb_obj_dig).
+        /// MRI's rb_check_funcall, as rb_obj_dig asks it of an element for #dig: -1 if the call can be made (the object has the
+        /// method, in any visibility); otherwise what <see cref="CheckFuncallMissing"/> answers. A respond_to? of the object's
+        /// own is asked first, (name, true), and its no is the answer (check_funcall_respond_to); the built-in one is not asked.
+        /// </summary>
+        public static int CheckFuncall(CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToStorage,
+            CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToMissingStorage, object obj, string/*!*/ name) {
+
+            var context = respondToStorage.Context;
+            RubyClass cls = context.GetImmediateClassOf(obj);
+            var respondTo = cls.GetMethodLookup("respond_to?");
+            if (respondTo.Found && !(respondTo.Info is RubyLibraryMethodInfo && ReferenceEquals(respondTo.Info.DeclaringModule, context.KernelModule))) {
+                var site = respondToStorage.GetCallSite("respond_to?", 2);
+                if (!Protocols.IsTrue(site.Target(site, obj, context.CreateSymbol(name, RubyEncoding.Binary), ScriptingRuntimeHelpers.True))) {
+                    return 0;
+                }
+            }
+            if (GetDefinedVisibility(cls, name) != RubyMethodVisibility.None) {
+                return -1;
+            }
+            return CheckFuncallMissing(respondToMissingStorage, obj, name);
+        }
+
+        /// <summary>
+        /// MRI's check_funcall_missing, for a method <paramref name="obj"/> does not have: whether the call goes to its
+        /// method_missing all the same. Not to BasicObject's, which could only raise; and, when the object has a
+        /// respond_to_missing? of its own, only if that says yes, asked once with include_all true, as MRI asks it. 0 is no;
+        /// 1 is yes; 2 is yes because respond_to_missing? said so, in which case a NoMethodError from method_missing is raised
+        /// rather than taken for "no such method" (check_funcall_failed).
         /// </summary>
         public static int CheckFuncallMissing(CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToMissingStorage,
             object obj, string/*!*/ name) {
 
             var context = respondToMissingStorage.Context;
             RubyClass cls = context.GetImmediateClassOf(obj);
-            var respondTo = cls.GetMethodLookup("respond_to?");
-            if (respondTo.Found && !(respondTo.Info is RubyLibraryMethodInfo && ReferenceEquals(respondTo.Info.DeclaringModule, context.KernelModule))) {
-                // check_funcall_respond_to: a respond_to? of the object's own has been asked, and said no
-                return 0;
-            }
             var methodMissing = cls.GetMethodLookup(Symbols.MethodMissing);
             if (!methodMissing.Found || methodMissing.Info.DeclaringModule == context.BasicObjectClass && methodMissing.Info is RubyLibraryMethodInfo) {
                 return 0;
@@ -1965,14 +1982,16 @@ namespace IronRuby.Builtins {
                 return 1;
             }
             var site = respondToMissingStorage.GetCallSite(Symbols.RespondToMissing, 2);
-            return Protocols.IsTrue(site.Target(site, obj, context.CreateSymbol(name, RubyEncoding.Binary), ScriptingRuntimeHelpers.False)) ? 2 : 0;
+            return Protocols.IsTrue(site.Target(site, obj, context.CreateSymbol(name, RubyEncoding.Binary), ScriptingRuntimeHelpers.True)) ? 2 : 0;
         }
 
-        [RubyMethod("__ir_check_funcall_missing__", RubyMethodAttributes.PrivateInstance)]
-        public static int CheckFuncallMissing(ConversionStorage<string>/*!*/ stringCast,
+        /// <summary>The prelude's <see cref="CheckFuncall"/> (Array#dig and Struct#dig, ruby4.rb).</summary>
+        [RubyMethod("__ir_check_funcall__", RubyMethodAttributes.PrivateInstance)]
+        public static int CheckFuncall(ConversionStorage<string>/*!*/ stringCast,
+            CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToStorage,
             CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToMissingStorage,
             object self, object obj, object methodName) {
-            return CheckFuncallMissing(respondToMissingStorage, obj, Protocols.CastToSymbol(stringCast, methodName));
+            return CheckFuncall(respondToStorage, respondToMissingStorage, obj, Protocols.CastToSymbol(stringCast, methodName));
         }
 
         [RubyMethod("__ir_clone_with_freeze__", RubyMethodAttributes.PrivateInstance)]
@@ -2319,7 +2338,7 @@ namespace IronRuby.Builtins {
         /// The member values of a Data instance <paramref name="obj"/>, in member order, read from the hidden
         /// variables its class's layout names (as Data#deconstruct reads them, not through the readers); nil when its
         /// class has no layout (a plain subclass of Data) or obj is not a RubyObject. With <paramref name="leafOnly"/>,
-        /// nil too unless every value is an Integer, a Float, a Symbol, a String, nil, true or false: values whose #hash,
+        /// nil too unless every value is an Integer, a Float, a Symbol, a plain String, nil, true or false: values whose #hash,
         /// #== and #eql? cannot come back to a Data, so that Data#hash, #== and #eql? need no recursion guard for them
         /// (perf/data).
         /// </summary>
@@ -2334,7 +2353,7 @@ namespace IronRuby.Builtins {
             for (int i = 0; i < variables.Length; i++) {
                 object value;
                 context.TryGetInstanceVariable(obj, variables[i], out value);
-                if (leafOnly && !IsDataLeaf(value)) {
+                if (leafOnly && !IsDataLeaf(context, value)) {
                     return null;
                 }
                 result.Add(value);
@@ -2361,9 +2380,13 @@ namespace IronRuby.Builtins {
             return result;
         }
 
-        private static bool IsDataLeaf(object value) {
+        // A String is a leaf only when it is a plain one: the #==, #eql? or #hash of a subclass (a MutableString.Subclass), or
+        // a string's own (def s.==, a singleton class), can come back to the Data, where MRI's rb_exec_recursive_paired stops
+        // the recursion.
+        private static bool IsDataLeaf(RubyContext/*!*/ context, object value) {
             return value == null || value is int || value is bool || value is double || value is RubySymbol
-                || value is BigInteger || value is long || value is MutableString;
+                || value is BigInteger || value is long
+                || value.GetType() == typeof(MutableString) && !context.GetImmediateClassOf(value).IsSingletonClass;
         }
 
         // The layout of obj's class (or a class above it, up to dataClass), whatever its initialize is: what Data.define

@@ -133,10 +133,16 @@ namespace IronRuby.StandardLibrary.Threading {
                 }
                 if (IronRuby.Builtins.PosixSignals.HasPending) {
                     Monitor.Exit(_queue);
+                    bool nudged;
                     try {
                         RubyUtils.CheckAsyncException();
                     } finally {
-                        Monitor.Enter(_queue);
+                        nudged = EnterQueueUninterrupted();
+                    }
+                    if (nudged) {
+                        // The Thread#raise whose nudge came while the lock was being taken back, raised with the lock held as
+                        // WaitOnQueueOnce's catch raises one. An exception of the handler's own goes first; the raise stays parked.
+                        RubyUtils.TranslateThreadInterrupt();
                     }
                     return true;
                 }
@@ -148,6 +154,24 @@ namespace IronRuby.StandardLibrary.Threading {
                 // push came (respond-to-matrix's threads section hung about once in twenty runs under load).
                 return true;
             }
+        }
+
+        /// <summary>
+        /// Takes the queue's lock back after a trap handler ran without it. Not Monitor.Enter alone: Thread.Interrupt breaks a contended
+        /// Monitor.Enter off (see RubyUtils.UninterruptedLock), and Dequeue's `lock` then released a monitor the thread no longer held -
+        /// a SynchronizationLockException in place of the Thread#raise or of the handler's own exception. True when a nudge came while
+        /// the lock was being taken.
+        /// </summary>
+        private bool EnterQueueUninterrupted() {
+            bool taken = false, nudged = false;
+            while (!taken) {
+                try {
+                    Monitor.Enter(_queue, ref taken);
+                } catch (ThreadInterruptedException) {
+                    nudged = true;
+                }
+            }
+            return nudged;
         }
 
         private bool WaitOnQueueOnce(int milliseconds) {
