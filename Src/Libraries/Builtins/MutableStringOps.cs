@@ -2090,8 +2090,12 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("capitalize")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static MutableString/*!*/ Capitalize(MutableString/*!*/ self, params object[]/*!*/ options) {
-            return CaseMap(self, CaseMappingKind.Capitalize, options, false);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            MutableString kept = CaseMap(self, CaseMappingKind.Capitalize, options, false);
+            GC.KeepAlive(self);
+            return kept;
         }
 
         [RubyMethod("capitalize!")]
@@ -2100,8 +2104,12 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("downcase")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static MutableString/*!*/ DownCase(MutableString/*!*/ self, params object[]/*!*/ options) {
-            return CaseMap(self, CaseMappingKind.DownCase, options, true);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            MutableString kept = CaseMap(self, CaseMappingKind.DownCase, options, true);
+            GC.KeepAlive(self);
+            return kept;
         }
 
         [RubyMethod("downcase!")]
@@ -2110,8 +2118,12 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("swapcase")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static MutableString/*!*/ SwapCase(MutableString/*!*/ self, params object[]/*!*/ options) {
-            return CaseMap(self, CaseMappingKind.SwapCase, options, false);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            MutableString kept = CaseMap(self, CaseMappingKind.SwapCase, options, false);
+            GC.KeepAlive(self);
+            return kept;
         }
 
         [RubyMethod("swapcase!")]
@@ -2120,8 +2132,12 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("upcase")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static MutableString/*!*/ UpCase(MutableString/*!*/ self, params object[]/*!*/ options) {
-            return CaseMap(self, CaseMappingKind.UpCase, options, false);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            MutableString kept = CaseMap(self, CaseMappingKind.UpCase, options, false);
+            GC.KeepAlive(self);
+            return kept;
         }
 
         [RubyMethod("upcase!")]
@@ -3214,6 +3230,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("encode")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static MutableString/*!*/ Encode(
             CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ fallbackStorage,
             ConversionStorage<IDictionary<object, object>>/*!*/ toHash,
@@ -3224,7 +3241,10 @@ namespace IronRuby.Builtins {
             [Keywords, DefaultParameterValue(null), DefaultProtocol]IDictionary<object, object> options) {
 
             // TODO: optimize
-            return EncodeInPlace(fallbackStorage, toHash, toStr, self.Clone(), toEncoding, fromEncoding, options);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            MutableString kept = EncodeInPlace(fallbackStorage, toHash, toStr, self.Clone(), toEncoding, fromEncoding, options);
+            GC.KeepAlive(fallbackStorage);
+            return kept;
         }
 
         [RubyMethod("encode!")]
@@ -3593,7 +3613,7 @@ namespace IronRuby.Builtins {
                 }
 
                 bool oversized = (binarySource || binaryTarget) && buffer[0] > 0x7f;
-                if (!oversized && CanEncode(encoder, buffer, charCount)) {
+                if (!oversized && CanEncode(encoder, buffer, charCount) && !EncodesToUndefined(to, encoder, buffer, charCount)) {
                     result.Append(piece);
                     continue;
                 }
@@ -3724,10 +3744,15 @@ namespace IronRuby.Builtins {
 
             // Most strings are valid, and a strict decoder reads those in one go; only one that is
             // not needs the byte by byte walk below, which finds out where and how it went wrong.
-            try {
-                return strict.GetString(bytes);
-            } catch (DecoderFallbackException) {
-                // fall through
+            // An encoding with characters .NET's table has and CRuby leaves undefined is walked
+            // always (UndefinedConversions).
+            bool checkUndefined = UndefinedConversions.HasAny(from);
+            if (!checkUndefined) {
+                try {
+                    return strict.GetString(bytes);
+                } catch (DecoderFallbackException) {
+                    // fall through
+                }
             }
 
             if (from.MinBytesPerChar > 1) {
@@ -3790,7 +3815,20 @@ namespace IronRuby.Builtins {
                     pending++;
                     continue;
                 }
+                int length = pending + 1;
                 pending = 0;
+                if (checkUndefined && UndefinedConversions.IsUndefined(from, bytes, i - length, length)) {
+                    // as a character the table lacks, above
+                    var character = new byte[length];
+                    Array.Copy(bytes, i - length, character, 0, length);
+                    decoder = strict.GetDecoder();
+                    if (!settings.ReplaceUndefined) {
+                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedConversionError(
+                            RubyExceptions.InspectTranscodingBytes(character), character, RubyExceptions.ConversionPath(from, to), 0));
+                    }
+                    result.Append(settings.GetReplacement(from, to).ConvertToString());
+                    continue;
+                }
                 result.Append(chars, 0, produced);
             }
 
@@ -3893,6 +3931,23 @@ namespace IronRuby.Builtins {
 
         private static bool CanEncode(RubyEncoding/*!*/ encoding, string/*!*/ str) {
             return CanEncode(encoding.StrictEncoding, str.ToCharArray(), str.Length);
+        }
+
+        /// <summary>
+        /// Whether .NET's table writes the character as one CRuby's converter leaves undefined in <paramref name="to"/>
+        /// (UndefinedConversions): no character is converted to it there.
+        /// </summary>
+        private static bool EncodesToUndefined(RubyEncoding/*!*/ to, Encoding/*!*/ encoder, char[]/*!*/ buffer, int charCount) {
+            if (!UndefinedConversions.HasAny(to)) {
+                return false;
+            }
+            byte[] bytes;
+            try {
+                bytes = encoder.GetBytes(buffer, 0, charCount);
+            } catch (EncoderFallbackException) {
+                return false;
+            }
+            return UndefinedConversions.IsUndefined(to, bytes, 0, bytes.Length);
         }
 
         private static bool CanEncode(Encoding/*!*/ encoder, char[]/*!*/ buffer, int charCount) {
@@ -4342,6 +4397,7 @@ namespace IronRuby.Builtins {
         }
         
         [RubyMethod("gsub")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object BlockReplaceAll(ConversionStorage<MutableString>/*!*/ tosConversion, 
             RubyScope/*!*/ scope, [NotNull]BlockParam/*!*/ block, MutableString/*!*/ self, 
             [NotNull]RubyRegex pattern) {
@@ -4369,6 +4425,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("gsub")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object BlockReplaceAll(ConversionStorage<MutableString>/*!*/ tosConversion, 
             RubyScope/*!*/ scope, [NotNull]BlockParam/*!*/ block, MutableString/*!*/ self, 
             [NotNull]MutableString matchString) {
@@ -4393,11 +4450,15 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("gsub")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static MutableString/*!*/ ReplaceAll(ConversionStorage<MutableString>/*!*/ toS, BinaryOpStorage/*!*/ hashDefault,
             ConversionStorage<MutableString>/*!*/ toStr, RubyScope/*!*/ scope, MutableString/*!*/ self,
             [DefaultProtocol, NotNull]RubyRegex/*!*/ pattern, [NotNull]object/*!*/ replacement) {
 
-            return ReplaceAll(toS, hashDefault, scope, self, ToReplacement(toStr, replacement), pattern) ?? self.CloneDerived();
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            MutableString kept = ReplaceAll(toS, hashDefault, scope, self, ToReplacement(toStr, replacement), pattern) ?? self.CloneDerived();
+            GC.KeepAlive(toS);
+            return kept;
         }
 
         #endregion
@@ -4546,6 +4607,7 @@ namespace IronRuby.Builtins {
         //
         // The binder may pick these for a call with a block too (an object parameter needs no
         // conversion), so they do the work at once when there is one, as MRI does.
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object ReplaceAll(ConversionStorage<MutableString>/*!*/ tosConversion, ConversionStorage<MutableString>/*!*/ stringTryCast,
             RubyScope/*!*/ scope, BlockParam block, MutableString/*!*/ self, object pattern) {
             if (block != null) {
@@ -4875,13 +4937,19 @@ namespace IronRuby.Builtins {
         [RubyMethod("partition")]
         public static object Partition(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, MutableString/*!*/ self, object pattern) {
-            return CallMatchingHelper(storage, scope, self, "__ir_partition__", pattern, pattern);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = CallMatchingHelper(storage, scope, self, "__ir_partition__", pattern, pattern);
+            GC.KeepAlive(storage);
+            return kept;
         }
 
         [RubyMethod("rpartition")]
         public static object LastPartition(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, MutableString/*!*/ self, object pattern) {
-            return CallMatchingHelper(storage, scope, self, "__ir_rpartition__", pattern, pattern);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = CallMatchingHelper(storage, scope, self, "__ir_rpartition__", pattern, pattern);
+            GC.KeepAlive(storage);
+            return kept;
         }
 
         // The usual call, a String separator, done here: rb_str_partition's rb_str_index and three
@@ -5395,30 +5463,47 @@ namespace IronRuby.Builtins {
         // implementation, which already knows about offsets. The pattern must be a Regexp or
         // a String - unlike most String arguments a Symbol is not accepted.
         [RubyMethod("match")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Match(BinaryOpStorageWithScope/*!*/ storage, RubyScope/*!*/ scope, [Optional]BlockParam block,
             MutableString/*!*/ self, [NotNull]RubyRegex/*!*/ regex) {
-            return YieldMatch(block, Match(storage, scope, self, regex));
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = YieldMatch(block, Match(storage, scope, self, regex));
+            GC.KeepAlive(storage);
+            return kept;
         }
 
         [RubyMethod("match")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Match(BinaryOpStorageWithScope/*!*/ storage, RubyScope/*!*/ scope, [Optional]BlockParam block,
             MutableString/*!*/ self, [NotNull]MutableString/*!*/ pattern) {
-            return YieldMatch(block, Match(storage, scope, self, pattern));
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = YieldMatch(block, Match(storage, scope, self, pattern));
+            GC.KeepAlive(storage);
+            return kept;
         }
 
         [RubyMethod("match")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Match(RubyScope/*!*/ scope, [Optional]BlockParam block, MutableString/*!*/ self,
             [NotNull]RubyRegex/*!*/ regex, [DefaultProtocol]int start) {
-            return RegexpOps.Match(scope, block, regex, self, start);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = RegexpOps.Match(scope, block, regex, self, start);
+            GC.KeepAlive(scope);
+            return kept;
         }
 
         [RubyMethod("match")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Match(RubyScope/*!*/ scope, [Optional]BlockParam block, MutableString/*!*/ self,
             [NotNull]MutableString/*!*/ pattern, [DefaultProtocol]int start) {
-            return RegexpOps.Match(scope, block, new RubyRegex(pattern, RubyRegexOptions.NONE), self, start);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = RegexpOps.Match(scope, block, new RubyRegex(pattern, RubyRegexOptions.NONE), self, start);
+            GC.KeepAlive(scope);
+            return kept;
         }
 
         [RubyMethod("match")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Match(ConversionStorage<MutableString>/*!*/ stringTryCast, RubyScope/*!*/ scope,
             [Optional]BlockParam block, MutableString/*!*/ self, object pattern, [DefaultProtocol, Optional]int start) {
             // A Symbol converts to a String elsewhere in IronRuby, but MRI's #match takes only
@@ -5433,6 +5518,7 @@ namespace IronRuby.Builtins {
         // rb_str_match_m hands any further arguments on to the pattern's own #match, so a Regexp
         // whose #match takes more than (str, pos) gets them; a plain Regexp raises ArgumentError.
         [RubyMethod("match")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Match(CallSiteStorage<Func<CallSite, object, RubyArray, object>>/*!*/ storage,
             ConversionStorage<MutableString>/*!*/ stringTryCast, RubyScope/*!*/ scope, [Optional]BlockParam block,
             MutableString/*!*/ self, object pattern, object arg1, object arg2, [NotNull]params object[]/*!*/ rest) {
@@ -6245,11 +6331,16 @@ namespace IronRuby.Builtins {
         // building the array. The three splitting overloads above stay the plain
         // array-producing versions and are what the CLR String extension calls.
         [RubyMethod("split")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Split(ConversionStorage<MutableString>/*!*/ stringCast, BlockParam block, MutableString/*!*/ self) {
-            return YieldSplit(block, self, Split(stringCast, self));
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = YieldSplit(block, self, Split(stringCast, self));
+            GC.KeepAlive(stringCast);
+            return kept;
         }
 
         [RubyMethod("split")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Split(ConversionStorage<MutableString>/*!*/ stringCast, ConversionStorage<MutableString>/*!*/ stringTryCast,
             BlockParam block, MutableString/*!*/ self, object separator, [DefaultProtocol, Optional]int limit) {
             // MRI's get_pat_quoted: a String, something with #to_str, or nil for $; - anything else
@@ -6263,6 +6354,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("split")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Split(RubyScope/*!*/ scope, BlockParam block, MutableString/*!*/ self,
             [NotNull]RubyRegex/*!*/ regexp, [DefaultProtocol, Optional]int limit) {
             bool searched;
@@ -6272,7 +6364,10 @@ namespace IronRuby.Builtins {
                 // as MRI's rb_reg_search leaves it: nil after the search that found no more
                 scope.GetInnerMostClosureScope().CurrentMatch = lastMatch;
             }
-            return YieldSplit(block, self, fields);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = YieldSplit(block, self, fields);
+            GC.KeepAlive(scope);
+            return kept;
         }
 
         private static object YieldSplit(BlockParam block, MutableString/*!*/ self, RubyArray/*!*/ fields) {

@@ -743,13 +743,17 @@ namespace IronRuby.Builtins {
         /// updated with each of the others in turn.
         /// </summary>
         [RubyMethod("merge")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Merge(
             ConversionStorage<IDictionary<object, object>>/*!*/ toHash,
             CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ initializeCopyStorage,
             CallSiteStorage<Func<CallSite, RubyClass, object>>/*!*/ allocateStorage,
             BlockParam block, IDictionary<object, object>/*!*/ self, params object[]/*!*/ others) {
 
-            return Update(toHash, block, Duplicate(initializeCopyStorage, allocateStorage, self), others);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = Update(toHash, block, Duplicate(initializeCopyStorage, allocateStorage, self), others);
+            GC.KeepAlive(toHash);
+            return kept;
         }
 
         /// <summary>
@@ -835,7 +839,10 @@ namespace IronRuby.Builtins {
             if (block == null) {
                 return new Enumerator(self, "reject");
             }
-            return Filter(context, block, self, false);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = Filter(context, block, self, false);
+            GC.KeepAlive(context);
+            return kept;
         }
 
         [RubyMethod("replace")]
@@ -924,8 +931,12 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("sort")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Sort(ComparisonStorage/*!*/ comparisonStorage, BlockParam block, IDictionary<object, object>/*!*/ self) {
-            return ArrayOps.SortInPlace(comparisonStorage, block, ToArray(self));
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = ArrayOps.SortInPlace(comparisonStorage, block, ToArray(self));
+            GC.KeepAlive(comparisonStorage);
+            return kept;
         }
 
         [RubyMethod("to_a")]

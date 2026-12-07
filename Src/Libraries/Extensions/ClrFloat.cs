@@ -251,7 +251,10 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("**")]
         public static double Power(RubyContext/*!*/ context, double self, [NotNull]BigInteger/*!*/ other) {
-            return Math.Pow(self, Protocols.ConvertToDouble(context, other));
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            double kept = Math.Pow(self, Protocols.ConvertToDouble(context, other));
+            GC.KeepAlive(context);
+            return kept;
         }
 
         /// <summary>
@@ -265,7 +268,10 @@ namespace IronRuby.Builtins {
                 var site = complexPower.GetCallSite("__ir_pow_complex__", new RubyCallSignature(1, RubyCallFlags.HasImplicitSelf));
                 return site.Target(site, self, other);
             }
-            return Math.Pow(self, other);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = Math.Pow(self, other);
+            GC.KeepAlive(complexPower);
+            return kept;
         }
 
         /// <summary>
@@ -275,7 +281,10 @@ namespace IronRuby.Builtins {
         [RubyMethod("**")]
         public static object Power(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ coercePower, double self, object other) {
             var site = coercePower.GetCallSite("__ir_pow_coerce__", new RubyCallSignature(1, RubyCallFlags.HasImplicitSelf));
-            return site.Target(site, self, other);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = site.Target(site, self, other);
+            GC.KeepAlive(coercePower);
+            return kept;
         }
 
         #endregion
@@ -403,7 +412,10 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("ceil")]
         public static object Ceil(ConversionStorage<IntegerValue>/*!*/ integerCast, double self, object ndigits) {
-            return Scale(integerCast, self, ndigits, RoundDirection.Ceiling);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = Scale(integerCast, self, ndigits, RoundDirection.Ceiling);
+            GC.KeepAlive(integerCast);
+            return kept;
         }
 
         #endregion
@@ -431,7 +443,10 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("floor")]
         public static object Floor(ConversionStorage<IntegerValue>/*!*/ integerCast, double self, object ndigits) {
-            return Scale(integerCast, self, ndigits, RoundDirection.Flooring);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = Scale(integerCast, self, ndigits, RoundDirection.Flooring);
+            GC.KeepAlive(integerCast);
+            return kept;
         }
 
         #endregion
@@ -456,7 +471,10 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("truncate")]
         public static object Truncate(ConversionStorage<IntegerValue>/*!*/ integerCast, double self, object ndigits) {
-            return Scale(integerCast, self, ndigits, RoundDirection.Truncating);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = Scale(integerCast, self, ndigits, RoundDirection.Truncating);
+            GC.KeepAlive(integerCast);
+            return kept;
         }
 
         #endregion

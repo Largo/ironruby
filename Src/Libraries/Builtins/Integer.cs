@@ -141,28 +141,40 @@ namespace IronRuby.Builtins {
             if (self is int && NumericRounding.TryRoundFixnum((int)self, nd, NumericRounding.IntegerRounding.Round, half, out fixnumResult)) {
                 return fixnumResult;
             }
-            return NumericRounding.RoundInteger(ToBigInteger(self), nd, half);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = NumericRounding.RoundInteger(ToBigInteger(self), nd, half);
+            GC.KeepAlive(integerCast);
+            return kept;
         }
 
         /// <summary>Rounds self down to a multiple of 10**(-ndigits).</summary>
         [RubyMethod("floor")]
         public static object Floor(ConversionStorage<IntegerValue>/*!*/ integerCast, object/*!*/ self, object ndigits) {
             int nd = NumericRounding.GetNDigits(integerCast, ndigits);
-            return (nd >= 0) ? self : NumericRounding.FloorInteger(ToBigInteger(self), nd);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = (nd >= 0) ? self : NumericRounding.FloorInteger(ToBigInteger(self), nd);
+            GC.KeepAlive(integerCast);
+            return kept;
         }
 
         /// <summary>Rounds self up to a multiple of 10**(-ndigits).</summary>
         [RubyMethod("ceil")]
         public static object Ceil(ConversionStorage<IntegerValue>/*!*/ integerCast, object/*!*/ self, object ndigits) {
             int nd = NumericRounding.GetNDigits(integerCast, ndigits);
-            return (nd >= 0) ? self : NumericRounding.CeilInteger(ToBigInteger(self), nd);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = (nd >= 0) ? self : NumericRounding.CeilInteger(ToBigInteger(self), nd);
+            GC.KeepAlive(integerCast);
+            return kept;
         }
 
         /// <summary>Truncates self towards zero to a multiple of 10**(-ndigits).</summary>
         [RubyMethod("truncate")]
         public static object Truncate(ConversionStorage<IntegerValue>/*!*/ integerCast, object/*!*/ self, object ndigits) {
             int nd = NumericRounding.GetNDigits(integerCast, ndigits);
-            return (nd >= 0) ? self : NumericRounding.TruncateInteger(ToBigInteger(self), nd);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = (nd >= 0) ? self : NumericRounding.TruncateInteger(ToBigInteger(self), nd);
+            GC.KeepAlive(integerCast);
+            return kept;
         }
 
         private static BigInteger ToBigInteger(object/*!*/ self) {
@@ -1508,14 +1520,20 @@ namespace IronRuby.Builtins {
                 return ClrInteger.PowerNonNegativeFixnum(self, other);
             }
             var site = powStorage.GetCallSite("**");
-            return site.Target(site, self, other);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = site.Target(site, self, other);
+            GC.KeepAlive(powStorage);
+            return kept;
         }
 
 
         [RubyMethod("pow")]
         public static object Pow(BinaryOpStorage/*!*/ powStorage, object/*!*/ self, object other) {
             var site = powStorage.GetCallSite("**");
-            return site.Target(site, self, other);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = site.Target(site, self, other);
+            GC.KeepAlive(powStorage);
+            return kept;
         }
 
         // Fixnums all: the square-and-multiply in a long, as |modulus| <= 2**31 keeps every product below 2**62. Through

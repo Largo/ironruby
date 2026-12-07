@@ -865,6 +865,13 @@ namespace IronRuby.Builtins {
 
         private Encoding _transcodingEncoding;
 
+        private int[] _undefinedConversionRanges;
+
+        /// <summary>The characters CRuby's converter to UTF-8 leaves undefined (UndefinedConversions).</summary>
+        internal int[]/*!*/ UndefinedConversionRanges {
+            get { return _undefinedConversionRanges ?? (_undefinedConversionRanges = UndefinedConversions.GetRanges(Name)); }
+        }
+
         /// <summary>
         /// The encoding String#encode and Encoding::Converter read and write this one's bytes with:
         /// StrictEncoding, but for stateless-ISO-2022-JP and its KDDI variant, whose strings are held
