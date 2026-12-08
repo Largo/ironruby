@@ -380,19 +380,42 @@ namespace IronRuby.StandardLibrary.Mysql2 {
                     fields = _fields;
                 }
                 bool cursorOpen = false;
-                if (!wire.DeprecateEof || streaming) {
-                    // Without CLIENT_DEPRECATE_EOF the metadata ends with an EOF packet; with a
-                    // cursor the server sends one either way, carrying SERVER_STATUS_CURSOR_EXISTS.
-                    byte[] eof = wire.Receive();
-                    client.ApplyEndOfRows(eof);
+                byte[] firstRow = null;
+                if (!wire.DeprecateEof) {
+                    // the metadata ends with an EOF packet
+                    client.ApplyEndOfRows(wire.Receive());
                     cursorOpen = (client._serverStatus & StatusFlags.CursorExists) != 0;
+                } else if (streaming) {
+                    // With a cursor the server ends the metadata with an OK packet carrying
+                    // SERVER_STATUS_CURSOR_EXISTS even under CLIENT_DEPRECATE_EOF.  A statement it
+                    // cannot open one for (a CALL) sends its rows straight away instead.
+                    byte[] next = wire.Receive();
+                    if (client.IsEndOfRows(next)) {
+                        client.ApplyEndOfRows(next);
+                        cursorOpen = (client._serverStatus & StatusFlags.CursorExists) != 0;
+                    } else {
+                        firstRow = next;
+                    }
                 }
                 client._affectedRows = ulong.MaxValue;
 
                 if (streaming) {
-                    client._status = Client.Status.Ready;
                     var result = new Result(context, client, this, fields, null, options, true, true);
-                    result.CursorDone = !cursorOpen;
+                    if (cursorOpen) {
+                        client._status = Client.Status.Ready;
+                        result.CursorDone = false;
+                    } else {
+                        // no cursor: the rows came with the response and are read now
+                        client._status = Client.Status.GetResult;
+                        if (firstRow != null) {
+                            result.CursorRows.Enqueue(firstRow);
+                        }
+                        byte[] row;
+                        while ((row = client.ReadRow()) != null) {
+                            result.CursorRows.Enqueue(row);
+                        }
+                        result.CursorDone = true;
+                    }
                     _cursorResult = result;
                     _affectedRows = ulong.MaxValue; // mysql_stmt_affected_rows knows nothing of a cursor's rows
                     client.SetServerFlags(context, result);

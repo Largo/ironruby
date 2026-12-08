@@ -719,7 +719,10 @@ namespace IronRuby.StandardLibrary.Mysql2 {
                 bool useUnixSocket = !IsWindows && (_unixSocket != null || host == null || host == "localhost");
                 string socketPath = null;
                 if (useUnixSocket) {
-                    socketPath = _unixSocket ?? Environment.GetEnvironmentVariable("MYSQL_UNIX_PORT") ?? "/var/run/mysqld/mysqld.sock";
+                    // libmysqlclient's rule: no host, or "localhost", means the Unix socket - the
+                    // one given, else $MYSQL_UNIX_PORT, else the client library's default, which
+                    // for Connector/C (and Debian's MySQL) is /run/mysqld/mysqld.sock.
+                    socketPath = _unixSocket ?? Environment.GetEnvironmentVariable("MYSQL_UNIX_PORT") ?? "/run/mysqld/mysqld.sock";
                     builder.Server = socketPath;
                     builder.ConnectionProtocol = MySqlConnectionProtocol.UnixSocket;
                 } else {
