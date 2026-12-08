@@ -1,0 +1,40 @@
+name: automerge
+
+# Merges a pull request once it is accepted - either way is enough:
+# - CodeRabbit approves it: with reviews.request_changes_workflow in
+#   .coderabbit.yaml it approves once all its comments are resolved;
+# - someone with write access sets the label "automerge".
+# Only the reviewed (or labelled) head commit is merged: a push after the
+# approval makes the merge fail instead of merging unreviewed code.
+# Pull requests from forks get a read-only token on review events, so this
+# merges branches of this repository only.
+
+on:
+  pull_request_review:
+    types: [submitted]
+  pull_request_target:   # labels; the code of the pull request is never checked out
+    types: [labeled]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  merge:
+    if: >-
+      (github.event_name == 'pull_request_review' &&
+       github.event.review.state == 'approved' &&
+       github.event.review.user.login == 'coderabbitai[bot]') ||
+      (github.event_name == 'pull_request_target' &&
+       github.event.label.name == 'automerge')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.review.commit_id || github.event.pull_request.head.sha }}
+          WHY: ${{ github.event_name == 'pull_request_review' && 'approved by CodeRabbit' || 'label automerge' }}
+        run: |
+          echo "Merging #$PR at $HEAD_SHA ($WHY)"
+          gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --merge --match-head-commit "$HEAD_SHA"
