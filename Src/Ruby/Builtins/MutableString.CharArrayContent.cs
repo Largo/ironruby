@@ -96,7 +96,8 @@ namespace IronRuby.Builtins {
             }
 
             public override int CalculateHashCode() {
-                return ConvertToString().GetHashCode();
+                // The same hash as the string ConvertToString would make, without making it.
+                return String.GetHashCode(GetDataSpan());
             }
 
             public override int Count {
@@ -141,6 +142,18 @@ namespace IronRuby.Builtins {
 
             public override Content/*!*/ Clone() {
                 return new CharArrayContent(_data.GetSlice(0, _count), _owner);
+            }
+
+            public override Content/*!*/ Share() {
+                return new CharArrayContent(_data, _count, null);
+            }
+
+            public override Content/*!*/ Detach() {
+                // The spare room is kept for the append that is usually what asked for the copy -
+                // unless it is most of the buffer, which the copy should not inherit.
+                var data = new char[_data.Length - _count > _count + 16 ? _count : _data.Length];
+                Array.Copy(_data, 0, data, 0, _count);
+                return new CharArrayContent(data, _count, _owner);
             }
 
             public override void TrimExcess() {

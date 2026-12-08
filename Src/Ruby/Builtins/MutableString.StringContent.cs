@@ -132,6 +132,10 @@ namespace IronRuby.Builtins {
                 return new StringContent(_data, _owner);
             }
 
+            public override Content/*!*/ Share() {
+                return new StringContent(_data, null);
+            }
+
             public override void TrimExcess() {
                 // nop
             }

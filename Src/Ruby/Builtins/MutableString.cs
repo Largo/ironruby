@@ -86,8 +86,17 @@ namespace IronRuby.Builtins {
         // so nothing beyond the bit has to be remembered.
         private const uint IsChilledSymbolStringFlag = 1 << 13;
 
+        // Set while _hashCode holds the hash of the current content and encoding. Hashing a long
+        // string is O(n), and the same string is often hashed again and again (a Hash key looked
+        // up in a loop). The bit is one of the mutation guards, so the first change to the string
+        // takes the slow path (FrozenOrCopyOnWrite), which clears it; SetEncoding clears it too.
+        private const uint HashCodeKnownFlag = 1 << 15;
+
         private const uint MutationGuardFlags =
-            IsFrozenFlag | CopyOnWriteFlag | IsChilledFlag | IsTemporarilyLockedFlag;
+            IsFrozenFlag | CopyOnWriteFlag | IsChilledFlag | IsTemporarilyLockedFlag | HashCodeKnownFlag;
+
+        // valid while HashCodeKnownFlag is set (the field fits in the padding of the object)
+        private int _hashCode;
 
         /// <summary>
         /// Called the first time a chilled string is mutated. Set by RubyContext, because the
@@ -134,7 +143,7 @@ namespace IronRuby.Builtins {
                 flags |= SurrogatesUnknownFlag;
             }
 
-            _flags = flags | HasChangedFlag | CharIndexChangedFlags;
+            _flags = (flags | HasChangedFlag | CharIndexChangedFlags) & ~HashCodeKnownFlag;
             _encoding = encoding;
         }
 
@@ -148,13 +157,75 @@ namespace IronRuby.Builtins {
             }
         }
 
-        // creates a copy:
-        protected MutableString(MutableString/*!*/ str) 
-            : this(str._content.Clone(), str._encoding) {
+        // creates a copy, which shares the buffer of str until either of them is written to:
+        protected MutableString(MutableString/*!*/ str)
+            : this(str.ShareContent(out uint copyOnWrite), str._encoding) {
             // The same characters in the same encoding: what is known about them still holds, so
             // a copy - the frozen one each MatchData keeps, say - need not scan them again.
-            const uint CharacterFlags = IsAsciiFlag | AsciiUnknownFlag | NoSurrogatesFlag | SurrogatesUnknownFlag;
-            _flags = (_flags & ~CharacterFlags) | (str._flags & CharacterFlags);
+            _flags = (_flags & ~CharacterFlags) | (str._flags & CharacterFlags) | copyOnWrite;
+        }
+
+        private const uint CharacterFlags = IsAsciiFlag | AsciiUnknownFlag | NoSurrogatesFlag | SurrogatesUnknownFlag;
+
+        /// <summary>
+        /// The content for another string to hold - the copy that String#dup, #clone, #replace,
+        /// String.new(str) and the like make - without copying the buffer, which CRuby does not
+        /// copy either. A .NET string is immutable and is simply shared. A mutable buffer is lent:
+        /// this string is marked copy-on-write, and so must be the one that takes the content (the
+        /// flag comes back in <paramref name="copyOnWrite"/>), so that whichever of them is written to first gets a
+        /// buffer of its own (<see cref="FrozenOrCopyOnWrite(uint, bool)"/>). Every write to a
+        /// content goes through one of the Mutate methods first, which is what makes this safe;
+        /// code that writes into the buffer directly must take it from
+        /// <see cref="GetByteArrayForWrite"/>.
+        /// </summary>
+        private Content/*!*/ ShareContent(out uint copyOnWrite) {
+            var content = _content;
+            if (content is StringContent) {
+                copyOnWrite = 0;
+                return content.Share();
+            }
+
+            // A buffer that is mostly spare capacity (one IO reads into, say) is not lent: the copy
+            // would keep all of it alive for the sake of a few bytes, so it gets just those.
+            int count = content.Count;
+            if (content.GetCapacity() - count > count + 64) {
+                copyOnWrite = 0;
+                return content.Clone();
+            }
+
+            _flags |= CopyOnWriteFlag;
+            copyOnWrite = CopyOnWriteFlag;
+            return content.Share();
+        }
+
+        // A string literal: the flags are what SetEncoding and SetContent would arrive at for a
+        // new string, worked out without them (see CreateLiteral).
+        private MutableString(StringContent/*!*/ content, RubyEncoding/*!*/ encoding, uint flags) {
+            content.SetOwner(this);
+            _content = content;
+            _encoding = encoding;
+            _flags = flags;
+            if (ObjectTracking.Enabled) {
+                ObjectTracking.Track(this);
+            }
+        }
+
+        /// <summary>
+        /// The string a literal evaluates to: what <see cref="Create(string, RubyEncoding)"/> makes
+        /// (and <see cref="Chill"/> when <paramref name="chilled"/>), for the compiled code that
+        /// makes one every time the literal is evaluated. Skipping the general constructor's checks
+        /// and its two flag updates is a measurable part of the cost of a short literal.
+        /// </summary>
+        internal static MutableString/*!*/ CreateLiteral(string/*!*/ str, RubyEncoding/*!*/ encoding, bool chilled) {
+            uint flags = HasChangedFlag | CharIndexChangedFlags;
+            if (encoding.IsAsciiIdentity) {
+                flags |= AsciiUnknownFlag;
+            }
+            flags |= encoding.InUnicodeBasicPlane ? NoSurrogatesFlag : SurrogatesUnknownFlag;
+            if (chilled) {
+                flags |= IsChilledFlag;
+            }
+            return new MutableString(new StringContent(str, null), encoding, flags);
         }
 
         // mutable (doesn't make a copy of the array):
@@ -365,8 +436,8 @@ namespace IronRuby.Builtins {
         /// A char-based string keeps an immutable .NET string of its characters for the regex
         /// to run on (ConvertToString), and the copy wraps that very string rather than copying
         /// the characters a second time - matching a long subject used to spend most of its time
-        /// copying it. Other content is cloned as before: a clone of a StringContent shares its
-        /// string anyway, and binary content has no such string to share.
+        /// copying it. Other content is shared: a StringContent's string is immutable, and a binary
+        /// buffer is copied on write (see ShareContent).
         /// </summary>
         public MutableString/*!*/ CreateFrozenSnapshot() {
             // Like MRI's rb_str_new_frozen: a frozen string cannot change, so it is its own
@@ -374,12 +445,13 @@ namespace IronRuby.Builtins {
             if (IsFrozen) {
                 return this;
             }
+            // Binary content is shared (see ShareContent): a frozen string never writes to it.
+            uint copyOnWrite = 0;
             Content content = (_content is CharArrayContent)
                 ? new StringContent(_content.ConvertToString(), null)
-                : _content.Clone();
+                : ShareContent(out copyOnWrite);
             var result = CreateInstance(content, _encoding);
-            const uint CharacterFlags = IsAsciiFlag | AsciiUnknownFlag | NoSurrogatesFlag | SurrogatesUnknownFlag;
-            result._flags = (result._flags & ~CharacterFlags) | (_flags & CharacterFlags);
+            result._flags = (result._flags & ~CharacterFlags) | (_flags & CharacterFlags) | copyOnWrite;
             return result.Freeze();
         }
 
@@ -450,6 +522,15 @@ namespace IronRuby.Builtins {
         /// the ones it read, or it would put the copy-on-write and chilled bits straight back.
         /// </summary>
         private uint FrozenOrCopyOnWrite(uint flags) {
+            return FrozenOrCopyOnWrite(flags, true);
+        }
+
+        /// <param name="flags">The flags the caller read.</param>
+        /// <param name="keepContent">
+        /// False when the caller is about to replace the whole content without reading it: a shared
+        /// buffer is then simply let go of, rather than copied for the caller to throw away.
+        /// </param>
+        private uint FrozenOrCopyOnWrite(uint flags, bool keepContent) {
             if ((flags & IsFrozenFlag) != 0) {
                 throw RubyExceptions.CreateStringFrozenError(this);
             }
@@ -458,9 +539,14 @@ namespace IronRuby.Builtins {
                 throw RubyExceptions.CreateTemporarilyLockedError();
             }
 
+            // the content is about to change:
+            flags &= ~HashCodeKnownFlag;
+
             if ((flags & CopyOnWriteFlag) != 0) {
                 // TODO: we can do better if the representation is being changed: we don't need to copy the data twice
-                _content = _content.Clone();
+                if (keepContent) {
+                    _content = _content.Detach();
+                }
                 flags &= ~CopyOnWriteFlag;
             }
 
@@ -578,6 +664,42 @@ namespace IronRuby.Builtins {
                 flags = FrozenOrCopyOnWrite(flags);
             }
             _flags = flags | setFlags;
+        }
+
+        /// <summary>
+        /// A mutation that replaces the whole content: the caller sets a new content right after
+        /// this without writing to the old one. Unlike <see cref="Mutate()"/> it does not copy a
+        /// shared buffer only for the copy to be dropped.
+        /// </summary>
+        private void MutateAll() {
+            uint flags = _flags;
+            if ((flags & MutationGuardFlags) != 0) {
+                flags = FrozenOrCopyOnWrite(flags, false);
+            }
+            _flags = flags | HasChangedFlags | AsciiUnknownFlag | SurrogatesUnknownFlag;
+        }
+
+        /// <summary>
+        /// Makes this string a copy of <paramref name="other"/>, characters and encoding, as
+        /// String#replace and #initialize_copy do: what clearing it, appending other and forcing
+        /// other's encoding did, but the buffer is shared rather than copied (see ShareContent).
+        /// The checks are those of any mutation: frozen, temporarily locked, chilled.
+        /// </summary>
+        public MutableString/*!*/ Assign(MutableString/*!*/ other) {
+            ContractUtils.RequiresNotNull(other, "other");
+            if (ReferenceEquals(this, other)) {
+                MutatePreserveAsciiness();
+                return this;
+            }
+
+            MutateAll();
+            Content content = other.ShareContent(out uint copyOnWrite);
+            if (_encoding != other._encoding) {
+                SetEncoding(other._encoding);
+            }
+            SetContent(content);
+            _flags = (_flags & ~CharacterFlags) | (other._flags & CharacterFlags) | copyOnWrite;
+            return this;
         }
 
         /// <summary>
@@ -884,10 +1006,17 @@ namespace IronRuby.Builtins {
         /// <summary>
         /// Returns hash code of the string. The hash code is the same regardless of the internal string representation 
         /// and also equal to <see cref="System.String.GetHashCode"/> if the string only contains ASCII characters, is binary-encoded,
-        /// or UTF8 encoded. The hash code is not cached.
+        /// or UTF8 encoded. The hash code is cached until the string or its encoding changes
+        /// (see HashCodeKnownFlag).
         /// </summary>
         public override int GetHashCode() {
-            return _content.CalculateHashCode();
+            if ((_flags & HashCodeKnownFlag) != 0) {
+                return _hashCode;
+            }
+            int result = _content.CalculateHashCode();
+            _hashCode = result;
+            _flags |= HashCodeKnownFlag;
+            return result;
         }
 
         /// <summary>
@@ -1748,6 +1877,10 @@ namespace IronRuby.Builtins {
         public MutableString/*!*/ GetSlice(int start, int count) {
             ContractUtils.Requires(start >= 0, "start");
             ContractUtils.Requires(count >= 0, "count");
+            if (start == 0 && count >= _content.Count) {
+                // All of it (#strip with nothing to strip, say): a copy that shares the buffer.
+                return CloneDerived();
+            }
             return CreateDerived(_content.GetSlice(start, count), _encoding);
         }
 
@@ -2521,13 +2654,20 @@ namespace IronRuby.Builtins {
         public MutableString/*!*/ Trim(int start, int count) {
             ContractUtils.Requires(start >= 0, "start");
             ContractUtils.Requires(count >= 0, "count");
-            MutateRemove();
+            // GetSlice copies what is kept, so a shared buffer need not be copied first:
+            uint flags = _flags;
+            if ((flags & MutationGuardFlags) != 0) {
+                flags = FrozenOrCopyOnWrite(flags, false);
+            }
+            _flags = flags | HasChangedFlags |
+                ((flags & IsAsciiFlag) != 0 ? 0 : AsciiUnknownFlag) |
+                ((flags & NoSurrogatesFlag) != 0 ? 0 : SurrogatesUnknownFlag);
             _content = _content.GetSlice(start, count);
             return this;
         }
 
         public MutableString/*!*/ Clear() {
-            Mutate();
+            MutateAll();
             _content = _content.GetSlice(0, 0);
             return this;
         }
@@ -3046,6 +3186,21 @@ namespace IronRuby.Builtins {
         #region Internal Helpers
 
         internal byte[]/*!*/ GetByteArray(out int count) {
+            return _content.GetByteArray(out count);
+        }
+
+        /// <summary>
+        /// The byte buffer of the string, for code that writes into it directly rather than through
+        /// a Mutate method. A buffer shared with another string (see ShareContent) is copied first,
+        /// so that the write cannot show through the other string. Nothing else is checked:
+        /// whether the string may be written to at all is the caller's business.
+        /// </summary>
+        internal byte[]/*!*/ GetByteArrayForWrite(out int count) {
+            _content.GetByteArray(out count);
+            if ((_flags & CopyOnWriteFlag) != 0) {
+                _content = _content.Detach();
+            }
+            _flags &= ~(CopyOnWriteFlag | HashCodeKnownFlag);
             return _content.GetByteArray(out count);
         }
 

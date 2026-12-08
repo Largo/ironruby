@@ -51,6 +51,8 @@ namespace IronRuby.Tests {
                 MutableString_Bytes1,
                 MutableString_ChangeEncoding1,
                 MutableString_ValidEncoding1,
+                MutableString_CopyOnWrite1,
+                MutableString_HashCode1,
                 RubyArray_Ctors,
                 RubyArray_Basic,
                 RubyArray_Add,

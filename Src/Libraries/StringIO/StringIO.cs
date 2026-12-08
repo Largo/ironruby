@@ -640,6 +640,14 @@ namespace IronRuby.StandardLibrary.StringIO {
             int start = self._position;
             int length = content.GetByteCount();
 
+            if (start == 0 && length > 0) {
+                // All of it: a copy that shares the buffer until one of the two is written to,
+                // as CRuby's does, rather than a copy of every byte. (Read into the StringIO's own
+                // string, it is left as it is, as in CRuby; clearing it first lost the content.)
+                self._position = length;
+                return (buffer != null) ? buffer.Assign(content) : content.CloneDerived();
+            }
+
             if (buffer != null) {
                 buffer.Clear();
             } else {

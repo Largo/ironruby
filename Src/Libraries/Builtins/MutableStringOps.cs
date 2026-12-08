@@ -694,11 +694,9 @@ namespace IronRuby.Builtins {
                 return self;
             }
 
-            self.Clear();
-            self.Append(other);
             // The encoding comes across too: "".send(:initialize, utf16) is a UTF-16 string.
-            self.ForceEncoding(other.Encoding);
-            return self;
+            // The buffer is shared until one of the two is written to (MutableString.Assign).
+            return self.Assign(other);
         }
 
         [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
@@ -5230,10 +5228,7 @@ namespace IronRuby.Builtins {
                 return self;
             }
 
-            self.Clear();
-            self.Append(other);
-            self.ForceEncoding(other.Encoding);
-            return self;
+            return self.Assign(other);
         }
 
         [RubyMethod("reverse")]

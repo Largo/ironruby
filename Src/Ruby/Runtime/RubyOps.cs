@@ -2960,7 +2960,7 @@ namespace IronRuby.Runtime {
 
         [Emitted]
         public static MutableString/*!*/ CreateMutableStringL(string/*!*/ str1, RubyEncoding/*!*/ encoding) {
-            return MutableString.Create(str1, encoding);
+            return MutableString.CreateLiteral(str1, encoding, false);
         }
 
         [Emitted]
@@ -3044,7 +3044,7 @@ namespace IronRuby.Runtime {
         /// </summary>
         [Emitted]
         public static MutableString/*!*/ CreateChilledMutableStringL(string/*!*/ str1, RubyEncoding/*!*/ encoding) {
-            return MutableString.Create(str1, encoding).Chill();
+            return MutableString.CreateLiteral(str1, encoding, true);
         }
 
         [Emitted]
@@ -3181,8 +3181,10 @@ namespace IronRuby.Runtime {
         [Emitted, Obsolete("Internal only")]
         public static byte[]/*!*/ GetMutableStringBytes(MutableString/*!*/ str) {
 
+            // Win32API hands this buffer to native code, which may write into it (an out buffer):
+            // it must not be one the string shares with another.
             int byteCount;
-            var result = str.GetByteArray(out byteCount);
+            var result = str.GetByteArrayForWrite(out byteCount);
             return result;
         }
 

@@ -1344,5 +1344,108 @@ namespace IronRuby.Tests {
             str = MutableString.CreateMutable("ﾎｱ", RubyEncoding.SJIS);
             Assert(!str.ContainsInvalidCharacters());
         }
+
+        /// <summary>
+        /// A copy shares the buffer of its source (copy-on-write): a write to either one must not
+        /// show through the other, whichever is written first and however the content is held.
+        /// </summary>
+        [Options(NoRuntime = true)]
+        public void MutableString_CopyOnWrite1() {
+            Func<MutableString>[] sources = {
+                () => MutableString.CreateBinary(Encoding.UTF8.GetBytes("héllo"), RubyEncoding.UTF8),
+                () => MutableString.CreateBinary(new byte[] { 0x61, 0xff, 0x62 }, RubyEncoding.Binary),
+                () => MutableString.CreateMutable(RubyEncoding.UTF8).Append("héllo"),
+                () => MutableString.Create("hello", RubyEncoding.UTF8),
+            };
+
+            Func<MutableString, MutableString>[] copies = {
+                s => s.Clone(),
+                s => MutableString.Create(s),
+                s => s.CloneDerived(),
+                s => s.GetSlice(0),
+                s => s.CreateFrozenSnapshot(),
+                s => MutableString.CreateEmpty().Assign(s),
+            };
+
+            Action<MutableString>[] writes = {
+                s => s.Append((char)0x21),
+                s => s.Append((byte)0x21),
+                s => s.Insert(0, "<"),
+                s => s.SetByte(0, (byte)0x58),
+                s => s.SetChar(0, (char)0x59),
+                s => s.Remove(0, 1),
+                s => s.Write(0, new byte[] { 0x5A }, 0, 1),
+                s => s.Reverse(),
+                s => s.SetLength(1),
+                s => s.Clear(),
+                s => s.Trim(1, 1),
+                s => s.ForceEncoding(RubyEncoding.Binary),
+                s => s.Assign(MutableString.Create("other", RubyEncoding.UTF8)),
+                s => { int count; s.GetByteArrayForWrite(out count)[0] = (byte)0x57; },
+            };
+
+            foreach (var source in sources) {
+                foreach (var copy in copies) {
+                    foreach (var write in writes) {
+                        for (int which = 0; which < 2; which++) {
+                            var a = source();
+                            var expected = a.ToByteArray();
+                            var b = copy(a);
+                            Assert(b.ToByteArray().ValueEquals(expected));
+
+                            // a frozen snapshot is never written to:
+                            if (b.IsFrozen && which == 1) {
+                                continue;
+                            }
+                            var w = (which == 0) ? a : b;
+                            var other = (which == 0) ? b : a;
+
+                            int hash = other.GetHashCode();
+                            write(w);
+                            Assert(other.ToByteArray().ValueEquals(expected));
+                            Assert(other.GetHashCode() == hash);
+
+                            // and the other way round afterwards:
+                            if (!other.IsFrozen) {
+                                var written = w.ToByteArray();
+                                other.Append((char)0x3F);
+                                Assert(w.ToByteArray().ValueEquals(written));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// The hash is cached until the string or its encoding changes, and it does not depend on
+        /// how the content is held.
+        /// </summary>
+        [Options(NoRuntime = true)]
+        public void MutableString_HashCode1() {
+            var a = MutableString.CreateMutable(RubyEncoding.UTF8).Append("héllo");
+            var b = MutableString.CreateBinary(Encoding.UTF8.GetBytes("héllo"), RubyEncoding.UTF8);
+            var c = MutableString.Create("héllo", RubyEncoding.UTF8);
+            Assert(a.GetHashCode() == b.GetHashCode() && b.GetHashCode() == c.GetHashCode());
+            Assert(c.GetHashCode() == "héllo".GetHashCode());
+
+            var ascii = MutableString.CreateBinary(Encoding.ASCII.GetBytes("hello"), RubyEncoding.Binary);
+            Assert(ascii.GetHashCode() == "hello".GetHashCode());
+
+            a.GetHashCode();
+            a.Append((char)0x78);
+            Assert(a.GetHashCode() == "héllox".GetHashCode());
+
+            b.GetHashCode();
+            b.SetByte(0, (byte)0x6A);
+            Assert(b.GetHashCode() == "jéllo".GetHashCode());
+
+            // a change of encoding changes the characters the bytes stand for:
+            var d = MutableString.CreateBinary(Encoding.UTF8.GetBytes("é"), RubyEncoding.UTF8);
+            Assert(d.GetHashCode() == "é".GetHashCode());
+            d.ForceEncoding(RubyEncoding.Binary);
+            Assert(d.GetHashCode() == MutableString.CreateBinary(Encoding.UTF8.GetBytes("é"), RubyEncoding.Binary).GetHashCode());
+            Assert(d.GetHashCode() != "é".GetHashCode());
+        }
     }
 }

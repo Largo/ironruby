@@ -117,6 +117,25 @@ namespace IronRuby.Builtins {
             public abstract Content/*!*/ Clone();
 
             /// <summary>
+            /// A content with no owner yet over the same buffer as this one: no characters or bytes
+            /// are copied. The buffer may then only be read until it is detached, so every string
+            /// that holds a shared mutable buffer must carry CopyOnWriteFlag - it is that flag
+            /// that makes the next write <see cref="Clone"/> the buffer first. See
+            /// MutableString.ShareContent, the only caller.
+            /// </summary>
+            public abstract Content/*!*/ Share();
+
+            /// <summary>
+            /// A private copy of this content for its owner to write to, taken when the owner has
+            /// CopyOnWriteFlag. Unlike <see cref="Clone"/> it keeps the capacity of the buffer: the
+            /// write that asked for the copy is often an append, which would otherwise copy it again
+            /// to grow it.
+            /// </summary>
+            public virtual Content/*!*/ Detach() {
+                return Clone();
+            }
+
+            /// <summary>
             /// Gets index'th character of the string.
             /// Throws if the string includes invalid characters.
             /// </summary>

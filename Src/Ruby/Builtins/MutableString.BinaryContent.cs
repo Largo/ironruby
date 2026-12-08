@@ -112,7 +112,34 @@ namespace IronRuby.Builtins {
                 // The same string can be held as bytes or as characters and the hash has to come
                 // out the same either way, so this has to be the character representation the
                 // escaping decoder produces - the same one CharArrayContent would hash.
-                return DataToString().GetHashCode();
+                // The characters are decoded into a pooled buffer rather than a new string: on a
+                // long string the allocation (on the large object heap, past 85 KB) cost more than
+                // the hashing. ASCII decodes to itself in an ASCII-compatible encoding, and valid
+                // UTF-8 to what the vectorized decoder gives; only the rest needs the escaping one.
+                var bytes = new ReadOnlySpan<byte>(_data, 0, _count);
+                var encoding = _owner._encoding;
+                char[] buffer = System.Buffers.ArrayPool<char>.Shared.Rent(_count);
+                try {
+                    int charCount;
+                    if (encoding.IsAsciiIdentity && System.Text.Ascii.ToUtf16(bytes, buffer, out charCount) == System.Buffers.OperationStatus.Done) {
+                        // all ASCII
+                    } else if (encoding == RubyEncoding.UTF8 && System.Text.Unicode.Utf8.IsValid(bytes)) {
+                        charCount = System.Text.Encoding.UTF8.GetChars(bytes, buffer);
+                    } else {
+                        int needed = encoding.EscapingEncoding.GetCharCount(_data, 0, _count);
+                        if (needed > buffer.Length) {
+                            System.Buffers.ArrayPool<char>.Shared.Return(buffer);
+                            buffer = null;
+                            buffer = System.Buffers.ArrayPool<char>.Shared.Rent(needed);
+                        }
+                        charCount = encoding.EscapingEncoding.GetChars(_data, 0, _count, buffer, 0);
+                    }
+                    return String.GetHashCode(new ReadOnlySpan<char>(buffer, 0, charCount));
+                } finally {
+                    if (buffer != null) {
+                        System.Buffers.ArrayPool<char>.Shared.Return(buffer);
+                    }
+                }
             }
 
             public override int Count {
@@ -217,6 +244,18 @@ namespace IronRuby.Builtins {
 
             public override Content/*!*/ Clone() {
                 return Create(ToByteArray(), _owner);
+            }
+
+            public override Content/*!*/ Share() {
+                return new BinaryContent(_data, _count, null);
+            }
+
+            public override Content/*!*/ Detach() {
+                // The spare room is kept for the append that is usually what asked for the copy -
+                // unless it is most of the buffer, which the copy should not inherit.
+                var data = new byte[_data.Length - _count > _count + 16 ? _count : _data.Length];
+                Buffer.BlockCopy(_data, 0, data, 0, _count);
+                return new BinaryContent(data, _count, _owner);
             }
 
             public override void TrimExcess() {

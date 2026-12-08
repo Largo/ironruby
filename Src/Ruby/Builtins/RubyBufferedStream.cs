@@ -363,7 +363,7 @@ namespace IronRuby.Builtins {
 
                     buffer.EnsureCapacity(end + 3);
                     int byteCount;
-                    bytes = buffer.GetByteArray(out byteCount);
+                    bytes = buffer.GetByteArrayForWrite(out byteCount);
 
                     if (bytes[end - 1] == CR && PeekByte(0) == LF) {
                         ReadByte();
