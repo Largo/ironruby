@@ -58,6 +58,8 @@ namespace IronRuby.Runtime.Jit {
         private static ResumeState _current;
 
         internal static int Resumes;
+        static readonly int Repeat = Int32.Parse(Environment.GetEnvironmentVariable("IR_REPEAT") ?? "0");
+        static readonly bool NoRetire = Environment.GetEnvironmentVariable("IR_JIT_RESUME_NORETIRE") == "1";
 
         internal static bool Take(InterpretedFrame/*!*/ frame, ResumeDispatchExpression/*!*/ dispatch) {
             var state = frame.ResumeState as ResumeState;
@@ -66,7 +68,7 @@ namespace IronRuby.Runtime.Jit {
             if (state.Target.Owner != dispatch.Token) {
                 throw new InvalidOperationException("resume: the statement's marker is not of this generic body");
             }
-            state.DispatchStackDepth = dispatch.StackDepth;
+            state.DispatchStackDepth = dispatch.StackDepth; state.Dispatch = dispatch;
             _current = state;
             return true;
         }
@@ -88,7 +90,7 @@ namespace IronRuby.Runtime.Jit {
                 Console.Error.WriteLine("[resume] {0} point {5} at instruction {1} (line {2}), stack {3}, from {4}", state.Info.Name, target.InstructionIndex,
                     target.Line, target.StackDepth, frame.InstructionIndex, Array.IndexOf(state.Info.Points, state.Info.Points[state.Point]) >= 0 ? state.Point : -1);
             }
-            return frame.GotoResume(target.InstructionIndex, target.StackDepth);
+            return frame.GotoResume(state.Dispatch.Source, target.Target, null);
         }
 
         /// <summary>
@@ -98,12 +100,20 @@ namespace IronRuby.Runtime.Jit {
         public static object Resume(JitInterpResumeInfo/*!*/ info, int point, object self, object[]/*!*/ values, Exception deopt) {
             Interlocked.Increment(ref Resumes);
             if (++info.Resumes == 1 && Verbose) {
-                Console.Error.WriteLine("[resume] first deopt of {0} at point {1}:{2}{3}", info.Name, point, Environment.NewLine, deopt.StackTrace);
+                Console.Error.WriteLine("[resume] first deopt of {0} at point {1}:{2}{3}", info.Name, point, Environment.NewLine, deopt?.StackTrace);
             }
-            if (info.Specialization != null) { JitRuntime.EntryDeopted(info.Specialization); }
+            if (info.Specialization != null && !NoRetire) { JitRuntime.EntryDeopted(info.Specialization); }
             var light = (LightLambda)info.Generic.Target;
             if (!light.CanInterpret) { throw new InvalidOperationException("resume: the generic body has no interpreted form"); }
             var marker = Find(info.Points[point]);
+            if (info.Resumes == 1 && Environment.GetEnvironmentVariable("IR_RESUME_DUMP") == "1") {
+                var bf = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public;
+                var interp = typeof(LightLambda).GetField("_interpreter", bf).GetValue(light);
+                var ia = interp.GetType().GetProperty("Instructions", bf).GetValue(interp);
+                var arr = (System.Array)ia.GetType().GetField("Instructions", bf).GetValue(ia);
+                for (int q = 0; q < arr.Length; q++) Console.Error.WriteLine("  {0,4} {1}", q, arr.GetValue(q));
+                Console.Error.WriteLine("target {0}", marker.InstructionIndex);
+            }
             if (marker == null || marker.InstructionIndex < 0) { throw new InvalidOperationException("resume: no marker for the statement"); }
 
             var live = info.Live[point];
@@ -121,6 +131,7 @@ namespace IronRuby.Runtime.Jit {
                 int j = Array.IndexOf(info.Names, info.ParameterNames[i]);
                 args[2 + i] = (j >= 0) ? values[j] : null;
             }
+            for (int r = 0; r < Repeat; r++) light.Interpret(new ResumeState { Info = info, Point = point, Target = marker, Names = names, Values = liveValues }, args);
             return light.Interpret(new ResumeState { Info = info, Point = point, Target = marker, Names = names, Values = liveValues }, args);
         }
     }
@@ -131,6 +142,7 @@ namespace IronRuby.Runtime.Jit {
         internal string[] Names;
         internal object[] Values;
         internal int DispatchStackDepth;
+        internal ResumeDispatchExpression Dispatch;
         internal int Point;
     }
 
@@ -171,7 +183,9 @@ namespace IronRuby.Runtime.Jit {
         public override MSA.Expression/*!*/ Reduce() { return Ast.Empty(); }
         protected override MSA.Expression VisitChildren(MSA.ExpressionVisitor visitor) { return this; }
 
+        internal ResumeTarget Target;
         public void AddInstructions(LightCompiler/*!*/ compiler) {
+            Target = compiler.MarkResumeTarget();
             InstructionIndex = compiler.Instructions.Count;
             StackDepth = compiler.Instructions.CurrentStackDepth;
             ContinuationDepth = compiler.Instructions.CurrentContinuationsDepth;
@@ -186,6 +200,7 @@ namespace IronRuby.Runtime.Jit {
         internal MSA.Expression AssignLocals;
         // the evaluation stack's depth where the dispatch jumps from (recorded when light-compiled)
         internal int StackDepth;
+        internal ResumeTarget Source;
 
         internal ResumeDispatchExpression(object/*!*/ token) {
             Token = token;
@@ -207,7 +222,8 @@ namespace IronRuby.Runtime.Jit {
             var skip = compiler.Instructions.MakeLabel();
             compiler.Instructions.Emit(new TakeInstruction(this));
             compiler.Instructions.EmitBranchFalse(skip);
-            if (AssignLocals != null) { compiler.Compile(AssignLocals); }
+            if (AssignLocals != null && Environment.GetEnvironmentVariable("IR_NOASSIGN") != "1") { compiler.Compile(AssignLocals); }
+            Source = compiler.MarkResumeTarget();
             compiler.Instructions.Emit(JumpInstruction.Instance);
             compiler.Instructions.MarkLabel(skip);
         }

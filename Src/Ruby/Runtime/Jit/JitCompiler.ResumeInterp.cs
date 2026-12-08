@@ -165,6 +165,24 @@ namespace IronRuby.Runtime.Jit {
             bool first = _interpPoints.Count > 0 && ast.Body.Statements != null && ast.Body.Statements.Count > 0 &&
                 _interpPoints[0] == ast.Body.Statements[0];
             if (!first) { _interpRestarts = true; }
+            if (Environment.GetEnvironmentVariable("IR_RIG_BRANCH") == "1" && _interpRestarts == false) {
+                // RIG: SpeculateLong inline, its failure a branch to the resume (no exception)
+                var deoptLabel = Ast.Label("#deopt");
+                var endLabel = Ast.Label("#end");
+                var result = Ast.Variable(body.Type, "#result");
+                var inlined = new InlineSpeculate(deoptLabel).Visit(body);
+                return Ast.Block(body.Type, new[] { result },
+                    Ast.Assign(_stmtVar, Ast.Constant(first ? 0 : -1)),
+                    Ast.TryCatch(Ast.Block(Ast.Assign(result, inlined), Ast.Goto(endLabel), Ast.Empty()),
+                        Ast.Catch(deopt, Ast.Block(
+                            Ast.Assign(result, Ast.Convert(Ast.Call(typeof(JitResumeInterp).GetMethod("Resume"), Ast.Constant(info), _stmtVar, _self,
+                                Ast.NewArrayInit(typeof(object), values), deopt), body.Type)), Ast.Goto(endLabel), Ast.Empty()))),
+                    Ast.Label(deoptLabel),
+                    Ast.Assign(result, Ast.Convert(Ast.Call(typeof(JitResumeInterp).GetMethod("Resume"), Ast.Constant(info), _stmtVar, _self,
+                        Ast.NewArrayInit(typeof(object), values), Ast.Constant(null, typeof(Exception))), body.Type)),
+                    Ast.Label(endLabel),
+                    result);
+            }
             return Ast.Block(body.Type,
                 Ast.Assign(_stmtVar, Ast.Constant(first ? 0 : -1)),
                 Ast.TryCatch(body,
@@ -178,6 +196,21 @@ namespace IronRuby.Runtime.Jit {
                     )
                 )
             );
+        }
+
+        private sealed class InlineSpeculate : MSA.ExpressionVisitor {
+            private readonly MSA.LabelTarget _deopt;
+            internal InlineSpeculate(MSA.LabelTarget deopt) { _deopt = deopt; }
+            protected override MSA.Expression VisitMethodCall(MSA.MethodCallExpression node) {
+                if (node.Method.Name == "SpeculateLong" && node.Method.DeclaringType == typeof(JitRuntime)) {
+                    var v = Ast.Variable(typeof(object), "#v");
+                    return Ast.Block(typeof(long), new[] { v }, Ast.Assign(v, Visit(node.Arguments[0])),
+                        Ast.Condition(Ast.TypeIs(v, typeof(int)), Ast.Convert(Ast.Unbox(v, typeof(int)), typeof(long)),
+                            Ast.Condition(Ast.TypeIs(v, typeof(long)), Ast.Unbox(v, typeof(long)),
+                                Ast.Block(Ast.Goto(_deopt), Ast.Default(typeof(long))))));
+                }
+                return base.VisitMethodCall(node);
+            }
         }
 
         private sealed class ReplaceVariable : MSA.ExpressionVisitor {
