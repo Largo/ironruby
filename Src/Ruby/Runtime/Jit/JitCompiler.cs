@@ -363,7 +363,7 @@ namespace IronRuby.Runtime.Jit {
                 // recursed too deep would otherwise overflow the CLR stack - killing the process -
                 // instead of raising SystemStackError. A body without a self-call pays nothing.
                 if (c._selfCall) {
-                    body = Ast.Block(Ast.Call(StackGuard.CheckMethod), body);
+                    body = Ast.Block(Ast.Call(StackGuard.CheckSampledMethod), body);
                 }
                 if (functionScope.Count > 0) {
                     body = Ast.Block(functionScope, body);

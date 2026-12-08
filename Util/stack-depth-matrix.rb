@@ -8,20 +8,23 @@
 #
 # stdout has, for each shape, the class and message of what was raised and whether the
 # statement after it ran. How deep each one got differs between implementations (and between
-# a thread and the main thread), so that goes to stderr: compare it by eye, don't diff it.
+# a thread and the main thread), so that goes to stderr, with how long the shape took from its
+# start to the rescue: compare it by eye, don't diff it.
 #
-# A shape that crashes the process ends the output early: the diff shows where.
+# A shape that crashes the process ends the output early: the diff shows where. The one line
+# that differs otherwise is marked KNOWN DIFFERENCE below.
 
 $stdout.sync = true
 $depth = 0
 
-def depth_report(label)
-  $stderr.puts "#{label.ljust(40)} depth #{$depth}"
+def depth_report(label, seconds = nil)
+  $stderr.puts "#{label.ljust(40)} depth #{$depth.to_s.ljust(7)}#{seconds ? format(' %.2fs', seconds) : ''}"
 end
 
 # Runs the block, which is expected to recurse until the stack runs out.
 def shape(label)
   $depth = 0
+  started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
   result = begin
     v = yield
     "no error: #{v.inspect[0, 60]}"
@@ -32,7 +35,7 @@ def shape(label)
   end
   next_ran = true
   puts "#{label.ljust(40)} => #{result}; next statement ran: #{next_ran}"
-  depth_report(label)
+  depth_report(label, Process.clock_gettime(Process::CLOCK_MONOTONIC) - started)
 end
 
 # ---- methods ---------------------------------------------------------------
@@ -183,6 +186,10 @@ class Cmp
 end
 shape("Comparable#== calling <=> calling ==") { Cmp.new == Cmp.new }
 
+# KNOWN DIFFERENCE: MRI answers an Integer here - its Array#hash notices that the element it
+# is hashing is already being hashed further out, and stops (SelfHash#hash runs twice). IronRuby's
+# Array#hash (ruby4.rb) only notices an Array or Hash met again, so this recurses until
+# SystemStackError: a hash-recursion difference, not a stack one.
 class SelfHash
   def hash = [self].hash
 end

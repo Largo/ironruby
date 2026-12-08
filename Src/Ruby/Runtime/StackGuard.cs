@@ -11,7 +11,7 @@
  * inspect, ==, eql?, hash and <=> (RubyUtils.RecursionTracker.TrackObject), Array#join and
  * Marshal - and raises SystemStackError while there is still room to unwind.
  *
- * The check is one [ThreadStatic] load, one compare against the address of a local and a
+ * The check is a [ThreadStatic] read, one compare against the address of a local and a
  * branch not taken. The limit is the thread's real stack bound (pthread_getattr_np, or
  * GetCurrentThreadStackLimits on Windows) plus a margin: 1/8 of the stack, at least 256K and
  * at most 1M. The margin is what the exception needs to be raised and handled at the bottom
@@ -25,9 +25,14 @@
  * call Ruby methods without instantly hitting the same limit again. Deeper than that raises
  * again - it never crashes.
  *
- * The other half of the work is getting the error back up through thousands of frames:
- * each Ruby frame lets it go on from outside its catch, not with a rethrow inside it - see
- * AstFactory.FilterRethrowingOutside.
+ * The other half of the work is getting the error back up through thousands of frames. A
+ * rethrow inside a catch nests a second exception dispatch in the first, and the CLR releases
+ * none of the stack until the exception reaches a handler that completes: when every frame
+ * rethrew, .NET 8 took O(n^2) time and .NET 10 O(n) stack - which overflowed after all. So a
+ * Ruby frame lets an exception go on from outside its catch (AstFactory.FilterRethrowingOutside),
+ * and an interpreted frame with nothing to do with it does not catch it at all (DLR patch
+ * Build/dlr-patches/0004, for the recursions through builtins, whose call-site rules can run
+ * interpreted).
  *
  * ***************************************************************************/
 
@@ -74,8 +79,8 @@ namespace IronRuby.Runtime {
         private const int MinMargin = 256 * 1024;
         private const int MaxMargin = 1024 * 1024;
 
-        /// <summary><see cref="Check"/>, for code that emits a call to it.</summary>
-        public static readonly MethodInfo/*!*/ CheckMethod = typeof(StackGuard).GetMethod("Check");
+        /// <summary><see cref="CheckSampled"/>, for code that emits a call to it.</summary>
+        public static readonly MethodInfo/*!*/ CheckSampledMethod = typeof(StackGuard).GetMethod("CheckSampled");
 
         /// <summary>
         /// Raises SystemStackError if the current thread's stack is nearly exhausted. Cheap
@@ -85,6 +90,34 @@ namespace IronRuby.Runtime {
         public static void Check() {
             byte probe = 0;
             nuint sp = (nuint)Unsafe.ByteOffset(ref Unsafe.NullRef<byte>(), ref probe);
+            if (sp < ~_limitComplement) {
+                CheckSlow(sp);
+            }
+        }
+
+        /// <summary>
+        /// <see cref="Check"/> for a recursion of small frames whose calls cost too little to
+        /// pay for a [ThreadStatic] read each - on Linux that read is a call into the TLS resolver,
+        /// a large share of a JIT-specialized fib's call. It looks at the stack only
+        /// while the stack pointer is in the lowest 2K of each 64K: frames smaller than 2K cannot
+        /// get through 64K of stack without one of them landing there, so the recursion is checked
+        /// at least every 64K, well within the margin, and a call otherwise pays a mask and a
+        /// branch not taken.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void CheckSampled() {
+            byte probe = 0;
+            nuint sp = (nuint)Unsafe.ByteOffset(ref Unsafe.NullRef<byte>(), ref probe);
+            if ((sp & SampleMask) == 0) {
+                CheckAt(sp);
+            }
+        }
+
+        // The stack pointer's bits 11..15: zero in the lowest 2K of each 64K.
+        private const uint SampleMask = 0xF800;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void CheckAt(nuint sp) {
             if (sp < ~_limitComplement) {
                 CheckSlow(sp);
             }

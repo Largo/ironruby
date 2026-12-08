@@ -1,0 +1,80 @@
+From 26e48fbce54acc03488569bdcd0c9af06fcced9e Mon Sep 17 00:00:00 2001
+From: Largo <Largo@users.noreply.github.com>
+Date: Sun, 27 Sep 2026 21:58:17 +0200
+Subject: Interpreted frames let an exception pass unless they handle it
+
+Interpreter.Run caught every exception only to rethrow it, even in a frame
+with neither a handler for it nor a finally block to run. A rethrow inside a
+catch is a dispatch nested in the one being handled, and the CLR keeps both
+until the inner one is over: through n interpreted frames an exception took
+O(n^2) time on .NET 8, and on .NET 10 O(n) stack - a deep recursion that
+ends in an exception overflowed it and killed the process.
+
+A frame now intercepts an exception only when it has a handler for it or a
+pending finally/fault block. The interpreted stack trace is still saved by
+the first interpreted frame the exception reaches.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../Interpreter/InterpretedFrame.cs           |  3 +++
+ .../Interpreter/Interpreter.cs                | 23 ++++++++++++++++++-
+ 2 files changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs b/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs
+index 1a32e58..871b47e 100644
+--- a/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs
++++ b/src/core/Microsoft.Dynamic/Interpreter/InterpretedFrame.cs
+@@ -183,6 +183,9 @@ namespace Microsoft.Scripting.Interpreter {
+ 
+         #region Continuations
+ 
++        /// <summary>Whether a finally or fault block of this frame is pending: its try has been entered.</summary>
++        internal bool HasPendingContinuation => _continuationIndex > 0;
++
+         public void RemoveContinuation() {
+             _continuationIndex--;
+         }
+diff --git a/src/core/Microsoft.Dynamic/Interpreter/Interpreter.cs b/src/core/Microsoft.Dynamic/Interpreter/Interpreter.cs
+index 9c4fb4a..eb1f173 100644
+--- a/src/core/Microsoft.Dynamic/Interpreter/Interpreter.cs
++++ b/src/core/Microsoft.Dynamic/Interpreter/Interpreter.cs
+@@ -92,7 +92,7 @@ namespace Microsoft.Scripting.Interpreter {
+                         frame.InstructionIndex = index;
+                     }
+                     return;
+-                } catch (Exception exception) {
++                } catch (Exception exception) when (Intercepts(frame, exception)) {
+                     switch (HandleException(frame, exception)) {
+                         case ExceptionHandlingResult.Rethrow: throw;
+                         case ExceptionHandlingResult.Continue: continue;
+@@ -102,6 +102,27 @@ namespace Microsoft.Scripting.Interpreter {
+             }
+         }
+ 
++        /// <summary>
++        /// Whether the frame has anything to do with an exception passing through it: a handler
++        /// for it, or a finally or fault block to run. A frame that has not lets the exception
++        /// pass instead of catching it only to rethrow it.
++        /// </summary>
++        /// <remarks>
++        /// A rethrow inside a catch starts a dispatch nested in the one being handled, and the CLR
++        /// keeps the first dispatch's frames - and the catch handler running on top of them -
++        /// until the nested one is over. When every interpreted frame of a deep stack caught and
++        /// rethrew, nothing was released until the exception reached a frame that handled it:
++        /// through n such frames an exception took O(n^2) time on .NET 8, and on .NET 10 O(n)
++        /// stack, whose overflow killed the process. A language that turns deep recursion into an
++        /// exception (Ruby's SystemStackError) meets exactly that.
++        /// </remarks>
++        private bool Intercepts(InterpretedFrame frame, Exception exception) {
++            // The interpreted stack trace is recorded by the first interpreted frame an exception
++            // reaches, whether that one catches it or not.
++            frame.SaveTraceToException(exception);
++            return frame.HasPendingContinuation || GetBestHandler(frame.InstructionIndex, exception.GetType()) is not null;
++        }
++
+         private ExceptionHandlingResult HandleException(InterpretedFrame frame, Exception exception) {
+             frame.SaveTraceToException(exception);
+             frame.InstructionIndex += GotoHandler(frame, exception, out ExceptionHandler handler);
+-- 
+2.47.3
+
