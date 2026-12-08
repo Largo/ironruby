@@ -8,6 +8,14 @@
  * is allocated, a call to the method itself becomes a direct call to the specialized
  * entry, and there are no dynamic call sites at all.
  *
+ * What it compiles: literals, locals (a boxed local is moved around, stored and tested for
+ * truth), Integer/Float arithmetic, comparisons, bit operations, shifts and unary minus on
+ * the library's own methods, if/unless/ternary/&&/||/!, while/until, return, multiple
+ * assignment of locals, self's instance variables and attr_reader/attr_writer calls on
+ * self, and Array#[], #[]=, #size. A boxed value that has to be a number - an ivar, an
+ * element - is typed by a sample (what self held, what the array held, when the code was
+ * compiled) and guarded.
+ *
  * Everything the compiler cannot prove makes it bail out (JitBailout), in which case
  * the method keeps running on the generic body.
  *

@@ -11,9 +11,11 @@
  * collect.
  *
  * So when a loop turns hot, this asks JitCompiler for a typed body, with the scope's locals
- * bound to CLR int/long/double/bool locals loaded from the tuple on entry and stored back on
- * the way out. Inside, an Integer add is an add. A long goes back into the tuple through the
- * representation funnel, so a value that fits in an Int32 arrives as one.
+ * bound to CLR int/long/double locals (anything else carried boxed) loaded from the tuple on
+ * entry, and the ones the loop assigns stored back on the way out. Inside, an Integer add is
+ * an add. A long goes back into the tuple through the representation funnel, so a value that
+ * fits in an Int32 arrives as one. The loop's self comes in with the tuples, for its instance
+ * variables and attributes.
  *
  * Deoptimization is what keeps that honest. The body signals one (JitDeoptException) when an
  * Integer overflows out of Int64, when one that grew past Int32 has to go back into an int
@@ -24,8 +26,9 @@
  * The loop keeps a copy of its locals as they were at the top of the current
  * iteration; a deopt restores those and returns the Retry sentinel, so the loop is handed
  * back at an iteration boundary and the generic copy carries on from there. JitCompiler only
- * produces a body whose iterations are unobservable part way through, which is what makes
- * re-running the interrupted one invisible.
+ * produces a body in which nothing observable (an ivar or an Array store) comes before an
+ * operation that can deopt within one iteration, which is what makes re-running the
+ * interrupted one invisible.
  *
  * ***************************************************************************/
 

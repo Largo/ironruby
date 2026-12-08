@@ -18,8 +18,8 @@ namespace IronRuby.Runtime.Jit {
     /// Thrown by specialized code when an assumption it was compiled under no longer holds
     /// (Fixnum arithmetic overflowing into Bignum, a division by zero that has to raise).
     ///
-    /// A specialized body is only ever produced for a *pure* method - one that cannot be
-    /// observed part way through - so the entry stub answers a deopt by re-running the generic
+    /// A specialized body never does anything observable before an operation that can deopt
+    /// (JitCompiler.NoteDeopt) - so the entry stub answers a deopt by re-running the generic
     /// body from the top. That is why there is no mid-body state materialization here: the
     /// compiler refuses to specialize any body for which restarting would be visible.
     /// </summary>

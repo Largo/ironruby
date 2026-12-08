@@ -18,12 +18,19 @@
  *     comparison covers method redefinition and overriding in a subclass.
  *   - JitRuntime.Disabled is set when refinements appear.
  *   - The receiver's immediate class is pinned whenever the specialized body contains a
- *     direct self-call, so that call cannot be a call to an override.
+ *     direct self-call or an inlined attribute accessor, so neither can be an override.
+ *   - A body that writes self's instance variables is only entered while self is not
+ *     frozen; the generic body raises the FrozenError, with the right backtrace.
  *   - Argument types are re-checked on entry; a miss falls through to the generic body.
- *   - Integer overflow out of Int64, a narrowing back to Int32 that does not fit, and
- *     division by zero raise JitDeoptException, caught at the entry,
- *     which re-runs the generic body from the top. JitCompiler only produces code that
- *     can deopt for a body with no observable effect, so the restart is invisible.
+ *   - Integer overflow out of Int64, a narrowing back to Int32 that does not fit, division
+ *     by zero, and a boxed value (an ivar, an Array element) that is not of the class the
+ *     body was compiled for raise JitDeoptException, caught at the entry, which re-runs the
+ *     generic body from the top. JitCompiler makes sure nothing observable - an ivar or an
+ *     Array store - precedes an operation that can deopt, so the restart is invisible. An
+ *     entry that deopts too often switches itself off (OnDeopt).
+ *
+ * Once the stub has settled - specialized or declined - call sites stop going through the
+ * trampoline at all (GetCallTarget).
  *
  * ***************************************************************************/
 
