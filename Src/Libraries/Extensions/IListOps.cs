@@ -1237,6 +1237,24 @@ namespace IronRuby.Builtins {
             return self;
         }
 
+        /// <summary>
+        /// With a block, fill takes a start and a length and nothing else - the value comes from
+        /// the block, so a third argument has nothing to be. Without this the call falls through
+        /// to the blockless fill, where the three arguments are read as value, start and length,
+        /// and the complaint is about converting the third one rather than about how many there
+        /// are.
+        /// </summary>
+        [RubyMethod("fill")]
+        public static object Fill(ConversionStorage<int>/*!*/ fixnumCast, [NotNull]BlockParam/*!*/ block, IList/*!*/ self,
+            object start, object length, [NotNull]params object[]/*!*/ extra) {
+
+            if (extra.Length > 0) {
+                throw RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..2)",
+                    2 + extra.Length);
+            }
+            return Fill(block, self, Protocols.CastToFixnum(fixnumCast, start), Protocols.CastToFixnum(fixnumCast, length));
+        }
+
         [RubyMethod("fill")]
         public static object Fill([NotNull]BlockParam/*!*/ block, IList/*!*/ self, int start, int length) {
             RequireNotFrozen(self);
