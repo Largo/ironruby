@@ -244,9 +244,10 @@ Where the line is:
 - **RubyGems** stays off, as CRuby's embedders expect; `setup.Options["RequiredPaths"] =
   new List<string> { "gem_prelude.rb" }` boots it (from a standard library).
 - **The builtins alone**: `setup.Options["NoPrelude"] = true` (the unit-test driver does this).
-- **Cost**: the core library is 14k lines of Ruby. Loading it takes about 1.9 s of CPU in a
+- **Cost**: the core library is 14k lines of Ruby. Loading it takes about 2 s of CPU in a
   Release build — what `ir --disable-gems -e 1` spends on it too — on the engine's first
-  `Execute`, and about 1.5 s for each further engine in the same process.
+  `Execute`, and about 1.5 s for each further engine in the same process. `NoPrelude` hosts
+  start in about 0.35 s.
 
 The embedded files show up under the DLL's own path used as a directory
 (`.../IronRuby.Libraries.dll/ironruby/ruby4.rb`), a path no file on disk can have.
