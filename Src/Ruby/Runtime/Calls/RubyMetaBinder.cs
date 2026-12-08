@@ -63,7 +63,20 @@ namespace IronRuby.Runtime.Calls {
         public abstract Expression CreateExpression();
 
         public sealed override T BindDelegate<T>(CallSite<T> site, object[] args) {
+            if (BindDbg.Level == 0) return BindDelegate0(site, args);
+            if (BindDbg.Level > 2) Console.Error.WriteLine("BINDDBG " + this.ToString());
+            long t0 = Stopwatch.GetTimestamp();
+            BindDbg.Depth++;
+            try { return BindDelegate0(site, args); } finally {
+                BindDbg.Depth--;
+                if (BindDbg.Depth == 0) { BindDbg.TAll += Stopwatch.GetTimestamp() - t0; if (BindDbg.Level == 5) Console.Error.WriteLine("BINDT " + ((Stopwatch.GetTimestamp() - t0) * 1000000 / Stopwatch.Frequency) + " " + this.ToString()); }
+                BindDbg.NAll++;
+            }
+        }
+
+        private T BindDelegate0<T>(CallSite<T> site, object[] args) where T : class {
             object firstArg = args[0];
+            long tq = Stopwatch.GetTimestamp();
             ArgumentArray argArray = firstArg as ArgumentArray;
             Type delegateType = typeof(T);
             T result;
@@ -72,6 +85,8 @@ namespace IronRuby.Runtime.Calls {
                 firstArg = argArray.GetArgument(0);
             } else {
                 object precompiled = BindPrecompiled(delegateType, args);
+                if (BindDbg.Level > 0 && BindDbg.Depth == 1) { if (precompiled != null) { BindDbg.TPre += Stopwatch.GetTimestamp() - tq; BindDbg.NPre++; } else BindDbg.TPreMiss += Stopwatch.GetTimestamp() - tq; }
+                tq = Stopwatch.GetTimestamp();
                 if (precompiled != null) {
                     result = (T)precompiled;
                     CacheTarget(result);
@@ -102,14 +117,22 @@ namespace IronRuby.Runtime.Calls {
                 ), "BIND");
             }
 #endif
+            tq = Stopwatch.GetTimestamp();
             if (argArray == null && (result = BindShared<T>(args)) != null) {
+                if (BindDbg.Level > 0 && BindDbg.Depth == 1) { BindDbg.TShared += Stopwatch.GetTimestamp() - tq; BindDbg.NShared++; }
                 return result;
             }
-
+            if (BindDbg.Level > 0 && BindDbg.Depth == 1) { BindDbg.TSharedMiss += Stopwatch.GetTimestamp() - tq; }
+            tq = Stopwatch.GetTimestamp();
+            if (BindDbg.Level > 1) BindDbg.Rule(GetType().Name + " " + this.ToString() + " :: " + (args.Length > 1 && argArray == null ? Describe(args[1]) : "argarray"));
+            try {
             result = this.LightBind<T>(args, context.CompilationThreshold);
+            } finally { if (BindDbg.Level > 0 && BindDbg.Depth == 1) { BindDbg.TLight += Stopwatch.GetTimestamp() - tq; BindDbg.NLight++; } }
             CacheTarget(result);
             return result;
         }
+
+        private static string Describe(object o) { return o == null ? "nil" : o.GetType().Name; }
 
         /// <summary>
         /// Returns a precompiled rule delegate or null, if not available for the given delegate type and arguments.
