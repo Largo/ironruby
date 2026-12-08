@@ -40,8 +40,13 @@ namespace IronRuby.Builtins {
             // PairFrom[i] and the code points PairCodes[PairStart[i] .. PairStart[i + 1]).
             public int[] PairFrom, PairStart, PairCodes;
 
-            // Every code point that takes part in some fold, as ranges.
-            public int[] Cased;
+            // The pairs sorted by their "from" (then by their order): SortedFrom[k] is the "from"
+            // of pair SortedPair[k].
+            public int[] SortedFrom, SortedPair;
+
+            // The code points a two- or three-character fold starts with (a CaseUnfold_12 or
+            // _13 key's first).
+            public HashSet<int> MultiFirst;
         }
 
         private static Tables _tables;
@@ -55,20 +60,6 @@ namespace IronRuby.Builtins {
                 }
                 return tables;
             }
-        }
-
-        /// <summary>
-        /// Whether <paramref name="codepoint"/> takes part in any case fold.
-        /// </summary>
-        internal static bool IsCased(int codepoint) {
-            return CodePointRanges.Contains(Data.Cased, codepoint, codepoint);
-        }
-
-        /// <summary>
-        /// Whether any member of <paramref name="ranges"/> takes part in a case fold.
-        /// </summary>
-        internal static bool HasCased(int[]/*!*/ ranges) {
-            return CodePointRanges.Intersect(ranges, Data.Cased).Length != 0;
         }
 
         /// <summary>
@@ -253,6 +244,32 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// Whether the literal <paramref name="text"/>[<paramref name="position"/>] takes part in a
+        /// fold to several characters - it folds to several itself, or it and what follows it are
+        /// what one character folds to - so that GetCaseFoldItems gives it alternatives of other
+        /// lengths. When no character of a literal does, Onigmo compares it folded as it is.
+        /// </summary>
+        internal static bool IsMultiCharFoldAt(int[]/*!*/ text, int position, int end) {
+            var t = Data;
+            int code = text[position];
+            int i = Array.BinarySearch(t.FoldKeys, code);
+            if (i >= 0) {
+                if (t.FoldStart[i + 1] - t.FoldStart[i] > 1) {
+                    return true;
+                }
+                code = t.FoldCodes[t.FoldStart[i]];
+            }
+            if (position + 1 >= end || !t.MultiFirst.Contains(code)) {
+                return false;
+            }
+            int second = FoldSingle(text[position + 1]);
+            if (t.Unfold2.ContainsKey(Key(code, second))) {
+                return true;
+            }
+            return position + 2 < end && t.Unfold3.ContainsKey(Key(Key(code, second), FoldSingle(text[position + 2])));
+        }
+
+        /// <summary>
         /// The (from, to) pairs onigenc_unicode_apply_all_case_fold hands its callback, in its
         /// order: pair i is from[i] and the code points codes[start[i] .. start[i + 1]) - one, or
         /// the two or three that from[i] folds to.
@@ -262,6 +279,16 @@ namespace IronRuby.Builtins {
             from = t.PairFrom;
             start = t.PairStart;
             codes = t.PairCodes;
+        }
+
+        /// <summary>
+        /// The pairs by their "from": sortedFrom[k] is the "from" of pair sortedPair[k], sorted by
+        /// it and then by the pair's place in Onigmo's order.
+        /// </summary>
+        internal static void GetPairIndex(out int[] sortedFrom, out int[] sortedPair) {
+            var t = Data;
+            sortedFrom = t.SortedFrom;
+            sortedPair = t.SortedPair;
         }
 
         #region Decoding
@@ -328,20 +355,24 @@ namespace IronRuby.Builtins {
             t.PairStart = pairStart.ToArray();
             t.PairCodes = pairCodes.ToArray();
 
-            // everything that folds or is folded to
-            var cased = new List<int>(t.FoldKeys);
-            cased.AddRange(t.FoldCodes);
-            cased.Sort();
-            var ranges = new List<int>();
-            foreach (int c in cased) {
-                if (ranges.Count > 0 && c <= ranges[ranges.Count - 1] + 1) {
-                    ranges[ranges.Count - 1] = Math.Max(ranges[ranges.Count - 1], c);
-                } else {
-                    ranges.Add(c);
-                    ranges.Add(c);
-                }
+            t.SortedPair = new int[t.PairFrom.Length];
+            t.SortedFrom = new int[t.PairFrom.Length];
+            for (int i = 0; i < t.SortedPair.Length; i++) {
+                t.SortedPair[i] = i;
             }
-            t.Cased = ranges.ToArray();
+            int[] froms = t.PairFrom;
+            Array.Sort(t.SortedPair, (x, y) => froms[x] != froms[y] ? froms[x].CompareTo(froms[y]) : x.CompareTo(y));
+            for (int i = 0; i < t.SortedPair.Length; i++) {
+                t.SortedFrom[i] = froms[t.SortedPair[i]];
+            }
+
+            t.MultiFirst = new HashSet<int>();
+            foreach (long key in t.Unfold2.Keys) {
+                t.MultiFirst.Add((int)(key >> 21));
+            }
+            foreach (long key in t.Unfold3.Keys) {
+                t.MultiFirst.Add((int)(key >> 42));
+            }
             return t;
         }
 

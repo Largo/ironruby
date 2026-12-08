@@ -3585,6 +3585,10 @@ namespace IronRuby.Builtins {
         /// end of the operand, or a range it started); <paramref name="set"/> is the next term.
         /// </summary>
         private void TrackClassMember(ClassTracker/*!*/ tracker, CharacterSet set, ClassTerm kind) {
+            if (_duplicatedRangeWarned) {
+                // given once per pattern: nothing left to follow
+                return;
+            }
             if (set != null && kind != ClassTerm.Value) {
                 // a type is added before the pending character, a nested class leaves it pending
                 int[] members = set.GetMembers();
@@ -3612,6 +3616,9 @@ namespace IronRuby.Builtins {
         }
 
         private void TrackRange(ClassTracker/*!*/ tracker, CharacterSet/*!*/ range) {
+            if (_duplicatedRangeWarned) {
+                return;
+            }
             // the range's start was the pending character, now part of the range
             int[] members = range.GetMembers();
             CheckDuplicate(tracker, members);
@@ -4293,6 +4300,10 @@ namespace IronRuby.Builtins {
         private const int MaxCaseFoldAlternatives = 8;
 
         private void EmitFoldedString(int[]/*!*/ text, int start, int end, bool atomic) {
+            if (IsPlainFoldedString(text, start, end)) {
+                EmitPlainFoldedString(text, start, end, atomic);
+                return;
+            }
             var node = ExpandCaseFoldString(text, start, end);
             var sb = new StringBuilder();
             if (!AppendFoldNode(sb, node) && atomic) {
@@ -4300,6 +4311,116 @@ namespace IronRuby.Builtins {
             } else {
                 _sb.Append(sb);
             }
+        }
+
+        /// <summary>
+        /// Whether no character of the string takes part in a fold to several: Onigmo then
+        /// compares the whole of it folded, a character per character - what ExpandCaseFoldString
+        /// comes to, without the work. (In a lookbehind it never expands.)
+        /// </summary>
+        private bool IsPlainFoldedString(int[]/*!*/ text, int start, int end) {
+            if (_state.AsciiOnlyFold || _lookbehindDepth > 0) {
+                return true;
+            }
+            for (int p = start; p < end; p++) {
+                if (UnicodeCaseFolding.IsMultiCharFoldAt(text, p, end)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// A string compared folded that has no multi-char folds: each folded code point as the
+        /// class of the characters that fold to it. A run of ASCII is handed to .NET's own
+        /// (?i:...) instead, which for these - but s, whose class also holds U+017F - makes the
+        /// very classes Onigmo's folding does (k with KELVIN SIGN too), and is cheaper to build.
+        /// </summary>
+        private void EmitPlainFoldedString(int[]/*!*/ text, int start, int end, bool atomic) {
+            var folded = FoldCodes(text, start, end);
+            int pieces = 0;
+            bool lastAtomic = false;
+            var sb = new StringBuilder();
+            AppendPlainFoldedCodes(sb, folded, 0, folded.Count, ref pieces, ref lastAtomic);
+            if (atomic && !(pieces == 1 && lastAtomic)) {
+                _sb.Append("(?:").Append(sb).Append(')');
+            } else {
+                _sb.Append(sb);
+            }
+        }
+
+        /// <summary>
+        /// folded[from..to), each code point matched by a character folding to it alone. Counts
+        /// the atoms appended into <paramref name="pieces"/>, and whether the last is one a
+        /// quantifier could follow as it is.
+        /// </summary>
+        private void AppendPlainFoldedCodes(StringBuilder/*!*/ sb, List<int>/*!*/ folded, int from, int to, ref int pieces, ref bool lastAtomic) {
+            // not in the absent operator's body, whose length GetLiteralLength reads off the text
+            bool inline = to - from > 1 && _absentDepth == 0;
+            for (int i = from; i < to; ) {
+                // the longest run from here that .NET's (?i:...) folds the same, with a letter in it
+                int j = i;
+                bool letter = false;
+                while (inline && j < to && IsInlineFoldable(folded[j])) {
+                    letter |= folded[j] >= 'a' && folded[j] <= 'z';
+                    j++;
+                }
+                pieces++;
+                if (letter && j - i > 1) {
+                    sb.Append("(?i:");
+                    for (int k = i; k < j; k++) {
+                        AppendEscaped(sb, folded[k]);
+                    }
+                    sb.Append(')');
+                    lastAtomic = true;
+                    i = j;
+                } else {
+                    string rendering = GetFoldClassRendering(folded[i]);
+                    sb.Append(rendering);
+                    lastAtomic = folded[i] < 0x10000 || rendering[0] == '(';
+                    i++;
+                }
+            }
+        }
+
+        // ASCII that .NET's (?i:...) folds just as Onigmo does: all of it but s, whose Onigmo
+        // class also has U+017F - and k in a binary pattern, which .NET gives KELVIN SIGN.
+        private bool IsInlineFoldable(int folded) {
+            return folded < 0x80 && folded != 's' && (folded != 'k' || !_state.AsciiOnlyFold);
+        }
+
+        // The class of the characters that fold to a code point, as .NET pattern text; per mode.
+        private static readonly Dictionary<int, string> _foldClassRenderings = new Dictionary<int, string>();
+        private static readonly Dictionary<int, string> _asciiFoldClassRenderings = new Dictionary<int, string>();
+
+        private string/*!*/ GetFoldClassRendering(int folded) {
+            var cache = _state.AsciiOnlyFold ? _asciiFoldClassRenderings : _foldClassRenderings;
+            string result;
+            lock (cache) {
+                if (cache.TryGetValue(folded, out result)) {
+                    return result;
+                }
+            }
+            var sb = new StringBuilder();
+            AppendCodePointClass(sb, GetFoldClass(folded));
+            result = sb.ToString();
+            lock (cache) {
+                cache[folded] = result;
+            }
+            return result;
+        }
+
+        private List<int>/*!*/ FoldCodes(int[]/*!*/ text, int start, int end) {
+            var result = new List<int>(end - start);
+            for (int i = start; i < end; i++) {
+                int c = text[i];
+                if (_state.AsciiOnlyFold) {
+                    result.Add(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c);
+                } else {
+                    UnicodeCaseFolding.AppendFold(result, c);
+                }
+            }
+            return result;
         }
 
         private void GetFoldItems(int[]/*!*/ text, int position, int end, List<UnicodeCaseFolding.FoldItem>/*!*/ items) {
@@ -4602,15 +4723,18 @@ namespace IronRuby.Builtins {
                     }
                 }
 
-                pieces++;
                 if (last == i) {
-                    var codes = GetFoldClass(folded[i]);
-                    AppendCodePointClass(sb, codes);
-                    atomic = codes.Count > 1 || folded[i] < 0x10000;
-                    i++;
+                    // up to the next such position, one code point per character
+                    int stop = i + 1;
+                    while (stop < n && two[stop] == null && three[stop] == null) {
+                        stop++;
+                    }
+                    AppendPlainFoldedCodes(sb, folded, i, stop, ref pieces, ref atomic);
+                    i = stop;
                     continue;
                 }
 
+                pieces++;
                 long tilings = CountFoldTilings(two, three, i, last);
                 if (tilings <= MaxExpandedFoldTilings) {
                     AppendFoldTilings(sb, folded, two, three, i, last);
@@ -4622,7 +4746,7 @@ namespace IronRuby.Builtins {
                 } else {
                     // .NET would run a chain backwards: one-to-one matches only, as in a lookbehind
                     for (int j = i; j <= last; j++) {
-                        AppendCodePointClass(sb, GetFoldClass(folded[j]));
+                        sb.Append(GetFoldClassRendering(folded[j]));
                     }
                     pieces++;
                 }
@@ -4660,12 +4784,12 @@ namespace IronRuby.Builtins {
             bool hasTwo = two[i] != null && i + 1 <= last;
             bool hasThree = three[i] != null && i + 2 <= last;
             if (!hasTwo && !hasThree) {
-                AppendCodePointClass(sb, GetFoldClass(folded[i]));
+                sb.Append(GetFoldClassRendering(folded[i]));
                 AppendFoldTilings(sb, folded, two, three, i + 1, last);
                 return;
             }
             sb.Append("(?:");
-            AppendCodePointClass(sb, GetFoldClass(folded[i]));
+            sb.Append(GetFoldClassRendering(folded[i]));
             AppendFoldTilings(sb, folded, two, three, i + 1, last);
             if (hasTwo) {
                 sb.Append('|');
@@ -4697,7 +4821,7 @@ namespace IronRuby.Builtins {
             for (int i = first; i <= last; i++) {
                 var consume = new StringBuilder();
                 consume.Append("(?:");
-                AppendCodePointClass(consume, GetFoldClass(folded[i]));
+                consume.Append(GetFoldClassRendering(folded[i]));
                 if (twoGroup[i] >= 0) {
                     consume.Append("|(?<").Append(twoGroup[i]).Append('>');
                     AppendCodePointClass(consume, new List<int>(two[i]));
@@ -4745,10 +4869,55 @@ namespace IronRuby.Builtins {
                 return;
             }
 
-            var multi = new List<int[]>();
-            int[] folded = FoldClassMembers(members, asc.GetMembers(), negated, multi);
+            int[] ascMembers = asc.GetMembers();
+            List<int[]> multi;
+            int[] folded = FoldClassMembersCached(members, ascMembers, negated, out multi);
             var set = ReferenceEquals(folded, members) ? body : CharacterSet.MakeSet(folded, null);
             AppendFoldedSet(negated ? set.Complement() : set, multi);
+        }
+
+        // Classes folded so far - the same few ([a-z], [\w-]...) come again and again - keyed by
+        // their members, companion and negation. Bounded: cleared when full.
+        private static readonly Dictionary<string, KeyValuePair<int[], List<int[]>>> _foldedClasses =
+            new Dictionary<string, KeyValuePair<int[], List<int[]>>>();
+        private const int FoldedClassCacheSize = 512;
+        private const int FoldedClassCacheMaxKey = 256;
+
+        private int[]/*!*/ FoldClassMembersCached(int[]/*!*/ members, int[]/*!*/ asc, bool negated, out List<int[]> multi) {
+            if (members.Length + asc.Length > FoldedClassCacheMaxKey) {
+                multi = new List<int[]>();
+                return FoldClassMembers(members, asc, negated, multi);
+            }
+
+            var key = new StringBuilder();
+            key.Append(negated ? '^' : '+').Append(_state.AsciiOnlyFold ? 'a' : 'u');
+            foreach (int c in members) {
+                key.Append(c).Append(',');
+            }
+            key.Append('/');
+            foreach (int c in asc) {
+                key.Append(c).Append(',');
+            }
+            string text = key.ToString();
+
+            KeyValuePair<int[], List<int[]>> cached;
+            lock (_foldedClasses) {
+                if (_foldedClasses.TryGetValue(text, out cached)) {
+                    multi = cached.Value;
+                    // the cached members are equal to these when nothing was added
+                    return CodePointRanges.Equals(cached.Key, members) ? members : cached.Key;
+                }
+            }
+
+            multi = new List<int[]>();
+            int[] result = FoldClassMembers(members, asc, negated, multi);
+            lock (_foldedClasses) {
+                if (_foldedClasses.Count >= FoldedClassCacheSize) {
+                    _foldedClasses.Clear();
+                }
+                _foldedClasses[text] = new KeyValuePair<int[], List<int[]>>(result, multi);
+            }
+            return result;
         }
 
         // \p{...} under /i, folded once per property: the set, and the strings its members fold to
@@ -4816,31 +4985,47 @@ namespace IronRuby.Builtins {
                     }
                 }
             } else {
-                if (!UnicodeCaseFolding.HasCased(members)) {
+                int[] pairFrom, pairStart, pairCodes, sortedFrom, sortedPair;
+                UnicodeCaseFolding.GetPairs(out pairFrom, out pairStart, out pairCodes);
+                UnicodeCaseFolding.GetPairIndex(out sortedFrom, out sortedPair);
+
+                // Only the pairs whose 'from' is a member do anything; they are visited in
+                // Onigmo's order, and a code point added on the way brings in its own pairs that
+                // come later in it (the earlier ones Onigmo has gone past).
+                bool[] active = null;
+                int first = pairFrom.Length;
+                for (int r = 0; r < members.Length; r += 2) {
+                    for (int k = LowerBound(sortedFrom, members[r]); k < sortedFrom.Length && sortedFrom[k] <= members[r + 1]; k++) {
+                        (active ?? (active = new bool[pairFrom.Length]))[sortedPair[k]] = true;
+                        first = Math.Min(first, sortedPair[k]);
+                    }
+                }
+                if (active == null) {
                     return members;
                 }
 
-                int[] pairFrom, pairStart, pairCodes;
-                UnicodeCaseFolding.GetPairs(out pairFrom, out pairStart, out pairCodes);
-                var seen = new HashSet<string>();
-                for (int pair = 0; pair < pairFrom.Length; pair++) {
-                    int from = pairFrom[pair];
-                    if (!CodePointRanges.Contains(members, from, from) && (added == null || !added.Contains(from))) {
+                HashSet<string> seen = null;
+                for (int pair = first; pair < pairFrom.Length; pair++) {
+                    if (!active[pair]) {
                         continue;
                     }
-
+                    int from = pairFrom[pair];
                     int start = pairStart[pair], length = pairStart[pair + 1] - start;
                     if (length == 1) {
                         int to = pairCodes[start];
-                        if (asc == null || (from < 0x80) == (to < 0x80) || CodePointRanges.Contains(asc, from, from)) {
-                            if (!CodePointRanges.Contains(members, to, to)) {
-                                (added ?? (added = new HashSet<int>())).Add(to);
+                        if ((asc == null || (from < 0x80) == (to < 0x80) || CodePointRanges.Contains(asc, from, from)) &&
+                            !CodePointRanges.Contains(members, to, to) && (added == null || !added.Contains(to))) {
+                            (added ?? (added = new HashSet<int>())).Add(to);
+                            for (int k = LowerBound(sortedFrom, to); k < sortedFrom.Length && sortedFrom[k] == to; k++) {
+                                if (sortedPair[k] > pair) {
+                                    active[sortedPair[k]] = true;
+                                }
                             }
                         }
                     } else if (!negated) {
                         var codes = new int[length];
                         Array.Copy(pairCodes, start, codes, 0, length);
-                        if (seen.Add(String.Join(",", codes))) {
+                        if ((seen ?? (seen = new HashSet<string>())).Add(String.Join(",", codes))) {
                             multi.Add(codes);
                         }
                     }
@@ -4850,6 +5035,24 @@ namespace IronRuby.Builtins {
             if (added == null) {
                 return members;
             }
+            return AddCodePoints(members, added);
+        }
+
+        /// <summary>The first index of a sorted array whose element is not below <paramref name="value"/>.</summary>
+        private static int LowerBound(int[]/*!*/ sorted, int value) {
+            int lo = 0, hi = sorted.Length;
+            while (lo < hi) {
+                int mid = (lo + hi) >> 1;
+                if (sorted[mid] < value) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            return lo;
+        }
+
+        private static int[]/*!*/ AddCodePoints(int[]/*!*/ members, HashSet<int>/*!*/ added) {
             var list = new List<int>(added);
             list.Sort();
             var ranges = new List<int>();
