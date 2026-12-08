@@ -68,7 +68,7 @@ namespace IronRuby.StandardLibrary.Sockets {
             SocketFlags sFlags = ConvertToSocketFlag(conversionStorage, flags);
             byte[] buffer = ReceiveBuffer(self.Socket, length);
             EndPoint fromEP = AnyEndPoint(self.Socket.AddressFamily);
-            int received = Blocking(self.Socket, SelectMode.SelectRead, () => self.Socket.ReceiveFrom(buffer, sFlags, ref fromEP));
+            int received = Blocking(self.Socket, SelectMode.SelectRead, () => ReceiveFrom(self.Socket, buffer, sFlags, ref fromEP));
             received = System.Math.Min(received, length);
             MutableString str = MutableString.CreateBinary();
             str.Append(buffer, 0, received);

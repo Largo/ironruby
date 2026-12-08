@@ -350,6 +350,35 @@ namespace IronRuby.StandardLibrary.Sockets {
         /// read into a buffer that holds any datagram, and the caller keeps the first
         /// <paramref name="length"/> bytes.
         /// </summary>
+        [DllImport("ws2_32.dll", EntryPoint = "recvfrom", SetLastError = true)]
+        private static extern int WinsockReceiveFrom(IntPtr socket, byte[] buffer, int length, int flags,
+            byte[] address, ref int addressLength);
+
+        /// <summary>
+        /// Socket.ReceiveFrom, except that on Windows a MSG_PEEK really only peeks: .NET 8's
+        /// ReceiveFrom takes the datagram off the queue there even with SocketFlags.Peek (checked on
+        /// a runner - afterwards Available is 0 and Poll says nothing is readable - while Receive
+        /// with Peek leaves it), so recvfrom(n, MSG_PEEK) followed by recvfrom(n) waited for ever.
+        /// winsock's own recvfrom does what it is asked.
+        /// </summary>
+        internal static int ReceiveFrom(Socket/*!*/ socket, byte[]/*!*/ buffer, SocketFlags flags, ref EndPoint remote) {
+            if (!IsWindows || (flags & SocketFlags.Peek) == 0) {
+                return socket.ReceiveFrom(buffer, flags, ref remote);
+            }
+            byte[] address = new byte[128];
+            int addressLength = address.Length;
+            int received = WinsockReceiveFrom(socket.Handle, buffer, buffer.Length, (int)flags, address, ref addressLength);
+            if (received < 0) {
+                throw new SocketException(Marshal.GetLastWin32Error());
+            }
+            var sender = new SocketAddress(remote.AddressFamily, addressLength);
+            for (int i = 0; i < addressLength; i++) {
+                sender[i] = address[i];
+            }
+            remote = remote.Create(sender);
+            return received;
+        }
+
         internal static byte[]/*!*/ ReceiveBuffer(Socket/*!*/ socket, int length) {
             const int MaxDatagram = 65536;
             if (IsWindows && length < MaxDatagram && socket.SocketType != SocketType.Stream) {
@@ -938,7 +967,7 @@ namespace IronRuby.StandardLibrary.Sockets {
             int received;
             try {
                 Func<int> receive = () => datagram
-                    ? socket.ReceiveFrom(buffer, 0, buffer.Length, (SocketFlags)flags, ref from)
+                    ? ReceiveFrom(socket, buffer, (SocketFlags)flags, ref from)
                     : socket.Receive(buffer, 0, buffer.Length, (SocketFlags)flags);
                 received = nonBlocking ? WithoutBlocking(socket, receive) : Blocking(socket, SelectMode.SelectRead, receive);
             } catch (SocketException e) {
