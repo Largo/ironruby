@@ -4,10 +4,12 @@ name: automerge
 # - CodeRabbit approves it: with reviews.request_changes_workflow in
 #   .coderabbit.yaml it approves once all its comments are resolved;
 # - someone with write access sets the label "automerge".
+# Public repository: only pull requests of known, authorized contributors
+# merge this way - a branch of this repository (no fork) whose author has
+# write access here (checked with the API at run time, not taken from the
+# event). Anyone else's pull request waits for a person, approved or not.
 # Only the reviewed (or labelled) head commit is merged: a push after the
 # approval makes the merge fail instead of merging unreviewed code.
-# Pull requests from forks get a read-only token on review events, so this
-# merges branches of this repository only.
 
 on:
   pull_request_review:
@@ -22,13 +24,27 @@ permissions:
 jobs:
   merge:
     if: >-
-      (github.event_name == 'pull_request_review' &&
-       github.event.review.state == 'approved' &&
-       github.event.review.user.login == 'coderabbitai[bot]') ||
-      (github.event_name == 'pull_request_target' &&
-       github.event.label.name == 'automerge')
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association) &&
+      ((github.event_name == 'pull_request_review' &&
+        github.event.review.state == 'approved' &&
+        github.event.review.user.login == 'coderabbitai[bot]') ||
+       (github.event_name == 'pull_request_target' &&
+        github.event.label.name == 'automerge'))
     runs-on: ubuntu-latest
     steps:
+      - name: Check who wrote it (and who labelled it)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          LABELLER: ${{ github.event_name == 'pull_request_target' && github.event.sender.login || '' }}
+        run: |
+          allowed() {
+            p=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$1/permission" --jq .permission 2>/dev/null) || p=none
+            case "$p" in admin|maintain|write) return 0 ;; *) echo "::error::$1 has '$p' access here, not write"; return 1 ;; esac
+          }
+          allowed "$AUTHOR"
+          if [ -n "$LABELLER" ]; then allowed "$LABELLER"; fi
       - name: Merge
         env:
           GH_TOKEN: ${{ github.token }}
