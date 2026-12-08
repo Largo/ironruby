@@ -314,7 +314,8 @@ module FFI
         when AbstractMemory then value
         when nil then raise ArgumentError, "nil cannot be passed as a #{type.struct_class} by value"
         else
-          ptr = value.respond_to?(:to_ptr) ? value.to_ptr : nil
+          raise ArgumentError, ':pointer argument is not a valid pointer' unless value.respond_to?(:to_ptr)
+          ptr = value.to_ptr
           raise ArgumentError, 'to_ptr returned an invalid pointer' unless ptr.is_a?(AbstractMemory)
           ptr
       end

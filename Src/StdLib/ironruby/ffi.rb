@@ -66,7 +66,6 @@ end
 # What the ffi gem calls a thread that runs callbacks C makes on its own.
 Fiddle::Closure.__async_thread_name__ = 'FFI Callback Runner'
 
-
 require 'ffi/ironruby/last_error'
 require 'ffi/ironruby/type'
 require 'ffi/ironruby/memory'
