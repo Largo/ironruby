@@ -62,7 +62,56 @@ namespace IronRuby.Runtime.Calls {
         protected abstract bool Build(MetaObjectBuilder/*!*/ metaBuilder, CallArguments/*!*/ args, bool defaultFallback);
         public abstract Expression CreateExpression();
 
+        // TEMP-BINDSTATS
+        internal static readonly bool BindStatsEnabled = Environment.GetEnvironmentVariable("IRONRUBY_BINDSTATS") != null;
+        private static readonly Dictionary<string, Dictionary<string, int>> _bindStats = new Dictionary<string, Dictionary<string, int>>();
+        private static bool _bindStatsHooked, _bindStatsReset;
+        private void RecordBind(object[] args) {
+            int ti = (Signature.HasScope || _context == null) ? 1 : 0;
+            object target = ti < args.Length ? args[ti] : null;
+            if (target is ArgumentArray) target = null;
+            string cls;
+            try { cls = target == null ? "nil" : (target is IronRuby.Builtins.RubyModule m ? "module:" + m.Name : target.GetType().Name + (target is IRubyObject ro ? ":" + ro.ImmediateClass.Name : "")); } catch { cls = "?"; }
+            string key = GetType().Name + " " + ToString();
+            if (!_bindStatsReset && System.IO.File.Exists(Environment.GetEnvironmentVariable("IRONRUBY_BINDSTATS") + ".reset")) {
+                _bindStatsReset = true;
+                ResetBindStats();
+            }
+            lock (_bindStats) {
+                if (!_bindStatsHooked) {
+                    _bindStatsHooked = true;
+                    AppDomain.CurrentDomain.ProcessExit += (s, e) => DumpBindStats();
+                }
+                Dictionary<string, int> d;
+                if (!_bindStats.TryGetValue(key, out d)) _bindStats[key] = d = new Dictionary<string, int>();
+                d.TryGetValue(cls, out int n);
+                d[cls] = n + 1;
+            }
+        }
+        public static void ResetBindStats() { lock (_bindStats) { _bindStats.Clear(); } }
+        private static void DumpBindStats() {
+            var path = Environment.GetEnvironmentVariable("IRONRUBY_BINDSTATS");
+            List<KeyValuePair<string, Dictionary<string, int>>> list;
+            lock (_bindStats) { list = new List<KeyValuePair<string, Dictionary<string, int>>>(_bindStats); }
+            list.Sort((a, b) => Sum(b.Value).CompareTo(Sum(a.Value)));
+            var sb = new StringBuilder();
+            int total = 0; foreach (var e in list) total += Sum(e.Value);
+            sb.AppendLine("total binds: " + total + " binders: " + list.Count);
+            for (int i = 0; i < Math.Min(120, list.Count); i++) {
+                var e = list[i];
+                var cl = new List<KeyValuePair<string, int>>(e.Value);
+                cl.Sort((a, b) => b.Value.CompareTo(a.Value));
+                var cs = new StringBuilder();
+                for (int j = 0; j < Math.Min(6, cl.Count); j++) cs.Append(cl[j].Key).Append('=').Append(cl[j].Value).Append(' ');
+                sb.AppendLine(Sum(e.Value) + "\t" + e.Value.Count + "cls\t" + e.Key + "\t" + cs);
+            }
+            System.IO.File.WriteAllText(path, sb.ToString());
+        }
+        private static int Sum(Dictionary<string, int> d) { int n = 0; foreach (var v in d.Values) n += v; return n; }
+        // /TEMP-BINDSTATS
+
         public sealed override T BindDelegate<T>(CallSite<T> site, object[] args) {
+            if (BindStatsEnabled) RecordBind(args);
             object firstArg = args[0];
             ArgumentArray argArray = firstArg as ArgumentArray;
             Type delegateType = typeof(T);

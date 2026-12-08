@@ -398,12 +398,24 @@ namespace IronRuby.Builtins {
                 )
             );
 
+            // The usual call - `map(&:name)' yields just the receiver - goes through a site with no
+            // splatted list to check the length of and unpack.
+            var site0 = CallSite<Func<CallSite, object, object, Proc, object>>.Create(
+                RubyCallAction.Make(
+                    scope.RubyContext, methodName,
+                    new RubyCallSignature(0, RubyCallFlags.HasScope | RubyCallFlags.HasBlock)
+                )
+            );
+
             var block = new BlockCallTargetUnsplatProcN((blockParam, self, args, unsplat, procArg) => {
                 Debug.Assert(args.Length == 0);
                 if (unsplat.Count == 0) {
                     throw RubyExceptions.CreateArgumentError("no receiver given");
                 }
                 object target = unsplat[0];
+                if (unsplat.Count == 1) {
+                    return site0.Target(site0, scope, target, procArg);
+                }
                 unsplat.RemoveAt(0);
                 return site.Target(site, scope, target, procArg, unsplat);
             });
