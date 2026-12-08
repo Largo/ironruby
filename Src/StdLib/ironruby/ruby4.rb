@@ -6702,11 +6702,12 @@ class Enumerator
   def __iter_advance__
     return if @__peeked__
     __iter_stop__ if @__iter_done__
-    # The built-in Array#each over an Array needs no fiber: a cursor walks it by
-    # index the way #each would (Enumerator#__ir_array_cursor__ says when).
+    # The built-in Array#each over an Array, or Range#each over an Integer Range,
+    # needs no fiber: a cursor walks it the way #each would
+    # (Enumerator#__ir_iter_cursor__ says when).
     cursor = @__iter_cursor__
     if cursor.nil? && @__fiber__.nil?
-      cursor = @__iter_cursor__ = __ir_array_cursor__
+      cursor = @__iter_cursor__ = __ir_iter_cursor__
       @__iter_started__ = false
     end
     return __iter_cursor_advance__(cursor) if cursor
@@ -6740,7 +6741,7 @@ class Enumerator
   private :__iter_advance__
 
   def __iter_cursor_advance__(cursor)
-    values = __ir_array_cursor_next__(cursor)
+    values = __ir_iter_cursor_next__(cursor)
     # false: the iteration belongs to another thread, as a fiber would
     ::Kernel.raise(::FiberError, "fiber called across threads") if values.equal?(false)
     if @__iter_started__
@@ -6753,7 +6754,7 @@ class Enumerator
       @__peeked__ = true
     else
       @__iter_done__ = true
-      @__iter_result__ = __ir_array_cursor_source__(cursor)
+      @__iter_result__ = __ir_iter_cursor_source__(cursor)
       @__iter_cursor__ = nil
       __iter_stop__
     end

@@ -201,38 +201,52 @@ namespace IronRuby.Builtins {
             return result;
         }
 
-        #region external iteration over an Array
+        #region external iteration over an Array or an Integer Range
 
         /// <summary>
-        /// Where Enumerator#next is in an Array it walks without a fiber (see GetArrayCursor).
-        /// Held in an instance variable, so that a #dup shares it the way it would share the fiber.
+        /// Where Enumerator#next is in an Array or an Integer Range it walks without a fiber (see
+        /// GetIterationCursor). Held in an instance variable, so that a #dup shares it the way it
+        /// would share the fiber.
         /// </summary>
-        public sealed class ArrayCursor {
-            internal readonly RubyArray/*!*/ Array;
+        public sealed class IterationCursor {
+            internal readonly object/*!*/ Source;
             internal readonly System.Threading.Thread/*!*/ Thread;
+            // Array: the index of the next element
             internal int Index;
+            // Integer Range: the next value, and whether the last one has been handed out
+            internal long Item;
+            internal bool Done;
 
-            internal ArrayCursor(RubyArray/*!*/ array, System.Threading.Thread/*!*/ thread) {
-                Array = array;
+            internal IterationCursor(object/*!*/ source, System.Threading.Thread/*!*/ thread) {
+                Source = source;
                 Thread = thread;
             }
         }
 
         /// <summary>
         /// A cursor for an enumerator whose iteration is nothing but the built-in Array#each over an
-        /// Array (`ary.each`, `ary.to_enum`), or nil. Enumerator#next then steps through the Array by
-        /// index instead of suspending #each in a fiber - a thread of its own here. The two cannot be
-        /// told apart: Array#each runs no Ruby code between elements and re-reads the length before
-        /// each one, which is exactly what the cursor does, so an Array that grows or shrinks half
-        /// way through behaves the same, and #each's result (the Array) is StopIteration#result.
+        /// Array (`ary.each`, `ary.to_enum`) or the built-in Range#each over a Range that begins at an
+        /// Integer and ends at one or nowhere (`(1..n).each`, the `to_enum(:each)` Enumerable#zip
+        /// makes of one), or nil. Enumerator#next then steps through it instead of suspending #each
+        /// in a fiber - a thread of its own here. The two cannot be told apart: neither #each runs
+        /// Ruby code between elements, Array#each re-reads the length before each element as the
+        /// cursor does (so an Array that grows or shrinks half way through behaves the same), a
+        /// Range is immutable, and #each's result (the receiver) is StopIteration#result.
         /// </summary>
-        [RubyMethod("__ir_array_cursor__", RubyMethodAttributes.PrivateInstance)]
-        public static ArrayCursor GetArrayCursor(RubyContext/*!*/ context, Enumerator/*!*/ self) {
+        [RubyMethod("__ir_iter_cursor__", RubyMethodAttributes.PrivateInstance)]
+        public static IterationCursor GetIterationCursor(RubyContext/*!*/ context, Enumerator/*!*/ self) {
             var wrapper = self._impl as Wrapper;
-            RubyArray array;
-            if (wrapper == null || wrapper.TargetName != "each" || wrapper.TargetArguments.Length != 0 ||
-                (array = wrapper.TargetObject as RubyArray) == null) {
+            if (wrapper == null || wrapper.TargetName != "each" || wrapper.TargetArguments.Length != 0) {
                 return null;
+            }
+
+            object source = wrapper.TargetObject;
+            Range range = null;
+            if (!(source is RubyArray)) {
+                range = source as Range;
+                if (range == null || !(range.Begin is int) || !(range.End == null || range.End is int)) {
+                    return null;
+                }
             }
 
             object generator;
@@ -240,17 +254,23 @@ namespace IronRuby.Builtins {
                 return null;
             }
 
-            // Neither the enumerator's #each nor the Array's may have been replaced (redefined,
+            // Neither the enumerator's #each nor the receiver's may have been replaced (redefined,
             // aliased, overridden in a subclass or a singleton, prepended to, or removed).
-            if (!IsBuiltinMethod(context, self, "each", typeof(Enumerator), "EachFromCaller") ||
-                !IsBuiltinMethod(context, array, "each", typeof(IListOps), "Each")) {
+            if (!IsBuiltinMethod(context, self, "each", typeof(Enumerator), "EachFromCaller", null) ||
+                (range == null ? !IsBuiltinMethod(context, source, "each", typeof(IListOps), "Each", null)
+                               : !IsBuiltinMethod(context, source, "each", typeof(RangeOps), "Each", "GetEachEnumerator"))) {
                 return null;
             }
 
-            return new ArrayCursor(array, RubyUtils.CurrentRubyThread);
+            var cursor = new IterationCursor(source, RubyUtils.CurrentRubyThread);
+            if (range != null) {
+                cursor.Item = (int)range.Begin;
+            }
+            return cursor;
         }
 
-        private static bool IsBuiltinMethod(RubyContext/*!*/ context, object target, string/*!*/ name, Type/*!*/ declaringType, string/*!*/ clrName) {
+        private static bool IsBuiltinMethod(RubyContext/*!*/ context, object target, string/*!*/ name, Type/*!*/ declaringType,
+            string/*!*/ clrName, string otherClrName) {
             var method = context.ResolveMethod(target, name, VisibilityContext.AllVisible);
             if (!method.Found || !(method.Info is RubyLibraryMethodInfo)) {
                 return false;
@@ -260,7 +280,7 @@ namespace IronRuby.Builtins {
                 return false;
             }
             foreach (var member in members) {
-                if (member.DeclaringType != declaringType || member.Name != clrName) {
+                if (member.DeclaringType != declaringType || (member.Name != clrName && member.Name != otherClrName)) {
                     return false;
                 }
             }
@@ -272,25 +292,54 @@ namespace IronRuby.Builtins {
         /// end, false when called from a thread other than the one that started the iteration -
         /// where the fiber would raise FiberError.
         /// </summary>
-        [RubyMethod("__ir_array_cursor_next__", RubyMethodAttributes.PrivateInstance)]
-        public static object ArrayCursorNext(Enumerator/*!*/ self, [NotNull]ArrayCursor/*!*/ cursor) {
+        [RubyMethod("__ir_iter_cursor_next__", RubyMethodAttributes.PrivateInstance)]
+        public static object IterationCursorNext(Enumerator/*!*/ self, [NotNull]IterationCursor/*!*/ cursor) {
             if (cursor.Thread != RubyUtils.CurrentRubyThread) {
                 return ScriptingRuntimeHelpers.False;
             }
-            RubyArray array = cursor.Array;
-            int index = cursor.Index;
-            if (index < array.Count) {
+
+            object value;
+            RubyArray array = cursor.Source as RubyArray;
+            if (array != null) {
+                // IListOps.Each
+                int index = cursor.Index;
+                if (index >= array.Count) {
+                    return null;
+                }
                 cursor.Index = index + 1;
-                RubyArray values = new RubyArray(1);
-                values.Add(array[index]);
-                return values;
+                value = array[index];
+            } else {
+                // RangeOps.StepFixnum and, for an endless Range, StepEndless
+                Range range = (Range)cursor.Source;
+                if (cursor.Done) {
+                    return null;
+                }
+                long item = cursor.Item;
+                if (range.End == null) {
+                    cursor.Item = item + 1;
+                    value = Protocols.Normalize(item);
+                } else {
+                    int last = (int)range.End;
+                    if (item < last) {
+                        cursor.Item = item + 1;
+                    } else if (item == last && !range.ExcludeEnd) {
+                        cursor.Done = true;
+                    } else {
+                        cursor.Done = true;
+                        return null;
+                    }
+                    value = ScriptingRuntimeHelpers.Int32ToObject((int)item);
+                }
             }
-            return null;
+
+            RubyArray values = new RubyArray(1);
+            values.Add(value);
+            return values;
         }
 
-        [RubyMethod("__ir_array_cursor_source__", RubyMethodAttributes.PrivateInstance)]
-        public static RubyArray/*!*/ ArrayCursorSource(Enumerator/*!*/ self, [NotNull]ArrayCursor/*!*/ cursor) {
-            return cursor.Array;
+        [RubyMethod("__ir_iter_cursor_source__", RubyMethodAttributes.PrivateInstance)]
+        public static object IterationCursorSource(Enumerator/*!*/ self, [NotNull]IterationCursor/*!*/ cursor) {
+            return cursor.Source;
         }
 
         #endregion

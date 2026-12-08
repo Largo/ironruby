@@ -1503,19 +1503,19 @@ namespace IronRuby.Builtins {
                 new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.Enumerator, System.Object>(IronRuby.Builtins.Enumerator.GetTarget)
             );
             
-            DefineLibraryMethod(module, "__ir_array_cursor__", 0x52, 
+            DefineLibraryMethod(module, "__ir_iter_cursor__", 0x52, 
                 0x00000000U, 
-                new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.Enumerator, IronRuby.Builtins.Enumerator.ArrayCursor>(IronRuby.Builtins.Enumerator.GetArrayCursor)
+                new Func<IronRuby.Runtime.RubyContext, IronRuby.Builtins.Enumerator, IronRuby.Builtins.Enumerator.IterationCursor>(IronRuby.Builtins.Enumerator.GetIterationCursor)
             );
             
-            DefineLibraryMethod(module, "__ir_array_cursor_next__", 0x52, 
+            DefineLibraryMethod(module, "__ir_iter_cursor_next__", 0x52, 
                 0x00000002U, 
-                new Func<IronRuby.Builtins.Enumerator, IronRuby.Builtins.Enumerator.ArrayCursor, System.Object>(IronRuby.Builtins.Enumerator.ArrayCursorNext)
+                new Func<IronRuby.Builtins.Enumerator, IronRuby.Builtins.Enumerator.IterationCursor, System.Object>(IronRuby.Builtins.Enumerator.IterationCursorNext)
             );
             
-            DefineLibraryMethod(module, "__ir_array_cursor_source__", 0x52, 
+            DefineLibraryMethod(module, "__ir_iter_cursor_source__", 0x52, 
                 0x00000002U, 
-                new Func<IronRuby.Builtins.Enumerator, IronRuby.Builtins.Enumerator.ArrayCursor, IronRuby.Builtins.RubyArray>(IronRuby.Builtins.Enumerator.ArrayCursorSource)
+                new Func<IronRuby.Builtins.Enumerator, IronRuby.Builtins.Enumerator.IterationCursor, System.Object>(IronRuby.Builtins.Enumerator.IterationCursorSource)
             );
             
             DefineLibraryMethod(module, "each", 0x51, 
