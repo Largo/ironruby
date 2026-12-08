@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 # Ripper's parser events, out of prism's tree.
 #
 # MRI's Ripper is its LALR parser with each grammar action calling a method:
@@ -266,7 +268,7 @@ class Ripper
         scan_to(@toks.size)
         last = @toks.rindex(&:significant)
         @ppos = last ? position_after(last) : [@map.start_line, 0]
-        @st.token = ''
+        @st.token = String.new
       else
         index = last_index_before(start + [length, 1].max) || @toks.size
         scan_to(index)
@@ -290,6 +292,8 @@ class Ripper
       if at_end && !message.include?('end-of-input') && !message.include?('end of file')
         message = "unexpected end-of-input; #{message}"
       end
+      # the way bison words it
+      message = "syntax error, #{message}" if message.start_with?('unexpected')
       [message, start, length, at_end]
     end
 

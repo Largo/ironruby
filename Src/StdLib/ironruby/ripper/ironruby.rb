@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 # What ripper.so is to CRuby: the Ripper class itself, a parser that reports
 # what it parses by calling on_* methods on itself - one per scanner event (a
 # token) and one per parser event (a grammar rule's action) - in the order

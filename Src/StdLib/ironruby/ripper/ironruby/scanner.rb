@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 # Ripper's scanner events, out of prism's token stream.
 #
 # The prism token type -> Ripper event table below is taken from ruby/prism's

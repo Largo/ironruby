@@ -66,6 +66,128 @@ namespace IronRuby.StandardLibrary.Ripper {
         }
 
         /// <summary>
+        /// One scanner event, as RipperScanner worked it out: Ripper::Token to Ruby.
+        /// </summary>
+        [RubyClass("Token")]
+        public sealed class RipperToken {
+            internal RubySymbol/*!*/ _event;
+            internal MutableString/*!*/ _value;
+            internal int _start, _length, _line, _column, _state;
+            internal bool _significant, _terminator;
+            internal RubyArray/*!*/ _after;
+
+            [RubyMethod("event")]
+            public static RubySymbol/*!*/ Event(RipperToken/*!*/ self) { return self._event; }
+
+            [RubyMethod("value")]
+            public static MutableString/*!*/ Value(RipperToken/*!*/ self) { return self._value; }
+
+            [RubyMethod("start")]
+            public static int Start(RipperToken/*!*/ self) { return self._start; }
+
+            [RubyMethod("length")]
+            public static int Length(RipperToken/*!*/ self) { return self._length; }
+
+            [RubyMethod("end_offset")]
+            public static int EndOffset(RipperToken/*!*/ self) { return self._start + self._length; }
+
+            [RubyMethod("line")]
+            public static int Line(RipperToken/*!*/ self) { return self._line; }
+
+            [RubyMethod("column")]
+            public static int Column(RipperToken/*!*/ self) { return self._column; }
+
+            /// <summary>The lexer state Ripper reports with the token.</summary>
+            [RubyMethod("state")]
+            public static int State(RipperToken/*!*/ self) { return self._state; }
+
+            /// <summary>A grammar action can set the state the whitespace after it is reported with.</summary>
+            [RubyMethod("state=")]
+            public static int SetState(RipperToken/*!*/ self, int value) { return self._state = value; }
+
+            /// <summary>Whether MRI's parser sees the token at all (whitespace and comments it does not).</summary>
+            [RubyMethod("significant")]
+            public static bool Significant(RipperToken/*!*/ self) { return self._significant; }
+
+            /// <summary>A newline or semicolon (or a comment standing for one) that ends a statement.</summary>
+            [RubyMethod("terminator")]
+            public static bool Terminator(RipperToken/*!*/ self) { return self._terminator; }
+
+            /// <summary>[line, column] of where the lexer is once it has read the token.</summary>
+            [RubyMethod("after")]
+            public static RubyArray/*!*/ After(RipperToken/*!*/ self) { return self._after; }
+        }
+
+        /// <summary>
+        /// Ripper's scanner events for a source, in the order MRI's lexer reads them, and
+        /// what the parser-event dispatcher needs to find its way among them:
+        /// [tokens, next_significant, first_significant, heredoc_end, start_index,
+        ///  end_index, end_seen] - see RipperScanner.
+        /// </summary>
+        [RubyMethod("__scan__", RubyMethodAttributes.PublicSingleton)]
+        public static RubyArray/*!*/ Scan(RubyClass/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ source, int startLine) {
+            RubyContext context = self.Context;
+            byte[] bytes = source.ToByteArray();
+            var scanner = new RipperScanner(bytes, startLine);
+            RubyEncoding encoding = source.Encoding;
+
+            var symbols = new Dictionary<string, RubySymbol>();
+            var tokens = new RubyArray(scanner.Tokens.Count);
+            var startIndex = new Hash(context);
+            var endIndex = new Hash(context);
+            for (int i = 0; i < scanner.Tokens.Count; i++) {
+                RipperScanner.Token token = scanner.Tokens[i];
+                RubySymbol evnt;
+                if (!symbols.TryGetValue(token.Event, out evnt)) {
+                    symbols[token.Event] = evnt = context.CreateAsciiSymbol(token.Event);
+                }
+                byte[] value = new byte[token.Length];
+                Buffer.BlockCopy(bytes, token.Start, value, 0, token.Length);
+                var after = new RubyArray(2);
+                after.Add(token.AfterLine);
+                after.Add(token.AfterColumn);
+                tokens.Add(new RipperToken {
+                    _event = evnt,
+                    _value = MutableString.CreateBinary(value, encoding),
+                    _start = token.Start,
+                    _length = token.Length,
+                    _line = token.Line,
+                    _column = token.Column,
+                    _state = token.State,
+                    _significant = token.Significant,
+                    _terminator = token.Terminator,
+                    _after = after,
+                });
+                if (!startIndex.ContainsKey(token.Start)) {
+                    startIndex[token.Start] = i;
+                }
+                if (token.Length > 0) {
+                    // the last token ending there, in the order they are read
+                    endIndex[token.Start + token.Length] = i;
+                }
+            }
+
+            var nextSignificant = new RubyArray(scanner.NextSignificant.Length);
+            foreach (int next in scanner.NextSignificant) {
+                nextSignificant.Add(next);
+            }
+            var heredocEnd = new Hash(context);
+            foreach (var pair in scanner.HeredocEnd) {
+                heredocEnd[pair.Key] = pair.Value;
+            }
+
+            var result = new RubyArray(7);
+            result.Add(tokens);
+            result.Add(nextSignificant);
+            result.Add(scanner.FirstSignificant);
+            result.Add(heredocEnd);
+            result.Add(startIndex);
+            result.Add(endIndex);
+            result.Add(scanner.EndSeen);
+            return result;
+        }
+
+        /// <summary>
         /// prism's tree and its syntax errors, as [tree, [[message, start, length], ...]].
         /// Each node is a Hash with "type", "start", "length", "flags" and one entry per
         /// prism field. prism recovers from errors, so there is a tree either way; Ripper
