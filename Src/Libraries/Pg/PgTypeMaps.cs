@@ -28,8 +28,17 @@ namespace IronRuby.StandardLibrary.Pg {
     public static partial class PgModule {
 
         [RubyClass("TypeMap")]
-        public class PgTypeMap : RubyObject {
+        public class PgTypeMap : RubyObject, IMemorySized {
             internal PgTypeMap DefaultTypeMap;
+
+            long IMemorySized.ExtraMemorySize {
+                get { return MemorySize; }
+            }
+
+            /// <summary>The size of the C extension's struct for this type map (its dsize).</summary>
+            internal virtual long MemorySize {
+                get { return 32; }
+            }
 
             public PgTypeMap(RubyClass/*!*/ rubyClass)
                 : base(rubyClass) {
@@ -160,6 +169,10 @@ namespace IronRuby.StandardLibrary.Pg {
         [RubyClass("TypeMapByColumn"), Includes(typeof(PgTypeMap.DefaultTypeMappable))]
         public class PgTypeMapByColumn : PgTypeMap {
             internal PgCoder[] Convs;   // null until #initialize
+
+            internal override long MemorySize {
+                get { return 40 + 16 * (Convs != null ? Convs.Length : 0); }
+            }
 
             public PgTypeMapByColumn(RubyClass/*!*/ rubyClass)
                 : base(rubyClass) {
@@ -310,6 +323,10 @@ namespace IronRuby.StandardLibrary.Pg {
             private readonly Dictionary<uint, PgCoder>[] _lookup = { new Dictionary<uint, PgCoder>(), new Dictionary<uint, PgCoder>() };
             internal int MaxRowsForOnlineLookup = 10;
 
+            internal override long MemorySize {
+                get { return 48 + 2 * 256 * 16; }   // two formats' 256-entry oid caches
+            }
+
             public PgTypeMapByOid(RubyClass/*!*/ rubyClass)
                 : base(rubyClass) {
                 DefaultTypeMap = PgTypeMapAllStrings.Instance(rubyClass.Context);
@@ -447,6 +464,10 @@ namespace IronRuby.StandardLibrary.Pg {
             internal Hash KlassToCoder;
             private readonly Dictionary<RubyModule, PgCoder> _cache = new Dictionary<RubyModule, PgCoder>();
 
+            internal override long MemorySize {
+                get { return 48 + 256 * 16; }   // the 256-entry class cache
+            }
+
             public PgTypeMapByClass(RubyClass/*!*/ rubyClass)
                 : base(rubyClass) {
                 DefaultTypeMap = PgTypeMapAllStrings.Instance(rubyClass.Context);
@@ -486,19 +507,21 @@ namespace IronRuby.StandardLibrary.Pg {
                 object obj;
                 if (!KlassToCoder.TryGetValue(klass, out obj)) {
                     obj = null;
-                    bool first = true;
-                    klass.ForEachAncestor(true, module => {
-                        if (first) {
-                            first = false;
+                    // klass.ancestors, skipping klass itself; looked up outside the hierarchy lock
+                    var ancestors = new List<RubyModule>();
+                    using (context.ClassHierarchyLocker()) {
+                        klass.ForEachAncestor(true, module => {
+                            ancestors.Add(module);
                             return false;
-                        }
+                        });
+                    }
+                    for (int i = 1; i < ancestors.Count; i++) {
                         object found;
-                        if (KlassToCoder.TryGetValue(module, out found) && found != null) {
+                        if (KlassToCoder.TryGetValue(ancestors[i], out found) && found != null) {
                             obj = found;
-                            return true;
+                            break;
                         }
-                        return false;
-                    });
+                    }
                 }
                 PgCoder coder;
                 if (obj == null) {
@@ -547,6 +570,10 @@ namespace IronRuby.StandardLibrary.Pg {
             };
 
             private readonly PgCoder[] _coders = new PgCoder[MriTypes.Length];
+
+            internal override long MemorySize {
+                get { return 32 + 24 * MriTypes.Length; }
+            }
             private readonly object[] _ask = new object[MriTypes.Length];
             private readonly object[] _coderObjs = new object[MriTypes.Length];
 

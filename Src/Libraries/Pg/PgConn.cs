@@ -5,11 +5,11 @@
  * PgConn is shaped like libpq's PGconn so that Src/Libraries/Pg/PgConnection.cs can
  * follow pg_connection.c function by function.  How the libpq model maps onto Npgsql:
  *
- *  - Commands run to completion when they are sent.  PQsendQuery and friends execute
- *    the command and queue its PGresults; PQgetResult hands them out and PQisBusy is
- *    never true.  The server-side effects, the results, their order and the errors are
- *    libpq's; what is lost is overlap - nothing else happens on the connection while
- *    a command runs.
+ *  - A command runs as a whole on a thread of its own: PQsendQuery and friends start it and
+ *    return, as libpq's do, and it reads all of its PGresults into a queue; PQisBusy is
+ *    true until it is done, and PQgetResult waits for it, then hands the results out.
+ *    The server-side effects, the results, their order and the errors are libpq's; what
+ *    is lost is streaming - the first row of a big result is there only once the last is.
  *
  *  - A query string is split into statements the way the server splits a simple Query
  *    (PgSqlLexer) and sent as one Npgsql batch: Parse/Bind/Execute per statement and a
@@ -17,11 +17,21 @@
  *    back in text format, as the simple protocol returns them.
  *
  *  - Named prepared statements are server-side SQL prepared statements: PQprepare(name)
- *    runs PREPARE name AS ..., PQexecPrepared runs EXECUTE name($1, ...), and
- *    DEALLOCATE, EXECUTE and pg_prepared_statements see them as they would see libpq's.
+ *    runs PREPARE name AS ..., PQexecPrepared runs EXECUTE name(...), and DEALLOCATE,
+ *    EXECUTE and pg_prepared_statements see them as they would see libpq's.  Text
+ *    parameters go into the EXECUTE as literals of type unknown, which the server feeds
+ *    to the parameter types' input functions as Bind would; binary ones are sent typed,
+ *    with the statement's parameter types from pg_prepared_statements.
  *
  *  - COPY runs on Npgsql's raw copy streams; CopyData messages are split apart again
  *    so PQgetCopyData returns one row per call.
+ *
+ *  - The Ruby thread waits for a command in a managed wait, which Thread#raise and
+ *    Thread#kill can interrupt (IronRuby nudges a waiting thread with Thread.Interrupt;
+ *    one inside Npgsql's I/O would break the connection).  An interrupted command goes
+ *    on running and the connection stays busy - PQTRANS_ACTIVE, is_busy - until its
+ *    results are fetched, just as a libpq command goes on when the Ruby thread waiting
+ *    on its socket is interrupted; #cancel stops it.
  *
  *  - The wire client_encoding is always UTF8.  A different PQsetClientEncoding is
  *    emulated here: text is transcoded between UTF-8 and the client encoding at the
@@ -40,7 +50,10 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Runtime.ExceptionServices;
 using System.Threading;
+using System.Threading.Tasks;
+using IronRuby.Runtime;
 using Npgsql;
 
 namespace IronRuby.StandardLibrary.Pg {
@@ -631,6 +644,7 @@ namespace IronRuby.StandardLibrary.Pg {
         }
 
         internal void Finish() {
+            AbandonInflight();
             if (_copy != null) {
                 try {
                     if (_copy.Owner != null) _copy.Owner.Dispose(); else _copy.Stream.Dispose();
@@ -647,6 +661,7 @@ namespace IronRuby.StandardLibrary.Pg {
             ClosePollSocket();
             Status = ConnectionBad;
             _attempted = false;
+            _preparedTypes.Clear();
             _pending.Clear();
             _busy = false;
         }
@@ -704,6 +719,7 @@ namespace IronRuby.StandardLibrary.Pg {
         }
 
         internal string ParameterStatus(string name) {
+            Join();
             if (_npg == null) {
                 return null;
             }
@@ -765,7 +781,7 @@ namespace IronRuby.StandardLibrary.Pg {
         }
 
         internal bool IsBusy {
-            get { return false; }
+            get { return InflightRunning; }
         }
 
         #endregion
@@ -810,6 +826,7 @@ namespace IronRuby.StandardLibrary.Pg {
         /// requested one emulated.  Returns an error message, or null.
         /// </summary>
         internal string SetClientEncoding(string name) {
+            Join();
             if (!IsOpen) {
                 return "connection pointer is NULL\n";
             }
@@ -855,12 +872,18 @@ namespace IronRuby.StandardLibrary.Pg {
 
         #region notices and notifications
 
+        // Npgsql raises these on the thread that reads: the command thread, see StartCommand.
         private void OnNotice(object sender, NpgsqlNoticeEventArgs e) {
-            _deferredNotices.Add(MakeNoticeResult(e.Notice));
+            var notice = MakeNoticeResult(e.Notice);
+            lock (_deferredNotices) {
+                _deferredNotices.Add(notice);
+            }
         }
 
         private void OnNotification(object sender, NpgsqlNotificationEventArgs e) {
-            _notifies.Enqueue(new PgNotify { RelName = e.Channel, BePid = e.PID, Extra = e.Payload });
+            lock (_notifies) {
+                _notifies.Enqueue(new PgNotify { RelName = e.Channel, BePid = e.PID, Extra = e.Payload });
+            }
         }
 
         /// <summary>
@@ -869,12 +892,14 @@ namespace IronRuby.StandardLibrary.Pg {
         /// connection and an exception it raises cannot unwind through Npgsql's protocol state.
         /// </summary>
         internal PgResultData NextNotice() {
-            if (_deferredNotices.Count == 0) {
-                return null;
+            lock (_deferredNotices) {
+                if (_deferredNotices.Count == 0) {
+                    return null;
+                }
+                var res = _deferredNotices[0];
+                _deferredNotices.RemoveAt(0);
+                return res;
             }
-            var res = _deferredNotices[0];
-            _deferredNotices.RemoveAt(0);
-            return res;
         }
 
         private PgResultData MakeNoticeResult(PostgresNotice notice) {
@@ -916,11 +941,17 @@ namespace IronRuby.StandardLibrary.Pg {
         }
 
         internal PgNotify Notifies() {
-            return _notifies.Count > 0 ? _notifies.Dequeue() : null;
+            lock (_notifies) {
+                return _notifies.Count > 0 ? _notifies.Dequeue() : null;
+            }
         }
 
         internal bool HasNotifies {
-            get { return _notifies.Count > 0; }
+            get {
+                lock (_notifies) {
+                    return _notifies.Count > 0;
+                }
+            }
         }
 
         /// <summary>
@@ -934,7 +965,7 @@ namespace IronRuby.StandardLibrary.Pg {
                 SetError("connection pointer is NULL\n");
                 return false;
             }
-            if (_copy != null || _busy) {
+            if (_copy != null || _busy || InflightRunning) {
                 return true;
             }
             try {
@@ -971,6 +1002,7 @@ namespace IronRuby.StandardLibrary.Pg {
         /// Ruby Thread#raise or #kill is not held off indefinitely.
         /// </summary>
         internal bool WaitForAsyncMessage(long timeoutMs, Action checkInterrupts) {
+            Join();
             if (!IsOpen) {
                 SetError("connection pointer is NULL\n");
                 throw new InvalidOperationException("closed");
@@ -1017,10 +1049,11 @@ namespace IronRuby.StandardLibrary.Pg {
             if (!CheckSend("PQsendQuery")) {
                 return false;
             }
+            ForgetPreparedTypes(query);
             _busy = true;
             _freshResults = true;
             var statements = PgSqlLexer.Split(query, StdStrings);
-            RunStatements(statements, query);
+            StartCommand(() => RunStatements(statements, query));
             return true;
         }
 
@@ -1084,9 +1117,14 @@ namespace IronRuby.StandardLibrary.Pg {
             }
             _busy = true;
             _freshResults = true;
+            StartCommand(() => Run(item));
+            return true;
+        }
+
+        private void Run(PipelineItem item) {
             if (item.Special != null) {
                 _pending.Enqueue(item.Special());
-                return true;
+                return;
             }
             var statement = new List<PgStatement> { new PgStatement { Start = item.ErrorOffset, Text = item.Sql.Length == 0 ? " " : item.Sql } };
             foreach (var r in ExecuteBatch(statement, item.ErrorQuery, item.Params, item.TextResults, false)) {
@@ -1095,8 +1133,156 @@ namespace IronRuby.StandardLibrary.Pg {
                 }
                 _pending.Enqueue(r);
             }
+        }
+
+        #region interruptible execution
+
+        private sealed class Inflight {
+            internal readonly ManualResetEventSlim Done = new ManualResetEventSlim(false, 0);
+            internal Exception Error;
+        }
+
+        private Inflight _inflight;   // the command running on the command thread, until its caller has seen it end
+
+        [ThreadStatic]
+        private static PgConn t_running;   // on a command thread: the connection whose command it runs
+
+        /// <summary>
+        /// Starts <paramref name="work"/> - Npgsql I/O and nothing that calls Ruby - on the
+        /// command thread.  Whatever touches the connection next waits for it first (Join), in a wait
+        /// that Thread#raise or Thread#kill ends with their exception while the work goes on.
+        /// </summary>
+        private void StartCommand(Action work) {
+            Join();
+            var inflight = new Inflight();
+            _inflight = inflight;
+            _worker.Run(() => {
+                t_running = this;
+                try {
+                    work();
+                } catch (Exception e) {
+                    inflight.Error = e;
+                } finally {
+                    t_running = null;
+                    inflight.Done.Set();
+                }
+            });
+        }
+
+        private readonly CommandThread _worker = new CommandThread();
+
+        /// <summary>
+        /// The connection's own thread for commands: handing a command to a waiting thread costs
+        /// less than the thread pool's dispatch, and nothing spins.  It holds on to nothing of the
+        /// connection between commands and ends after a while without one.
+        /// </summary>
+        private sealed class CommandThread {
+            private readonly object _lock = new object();
+            private Action _work;
+            private bool _running;
+
+            internal void Run(Action work) {
+                lock (_lock) {
+                    _work = work;
+                    if (_running) {
+                        Monitor.Pulse(_lock);
+                        return;
+                    }
+                    _running = true;
+                }
+                var thread = new Thread(Loop) { IsBackground = true, Name = "pg command" };
+                thread.Start();
+            }
+
+            private void Loop() {
+                while (true) {
+                    Action work;
+                    lock (_lock) {
+                        while (_work == null) {
+                            if (!Monitor.Wait(_lock, 30000) && _work == null) {
+                                _running = false;
+                                return;
+                            }
+                        }
+                        work = _work;
+                        _work = null;
+                    }
+                    work();
+                }
+            }
+        }
+
+        internal bool InflightRunning {
+            get {
+                var inflight = _inflight;
+                return inflight != null && !inflight.Done.IsSet;
+            }
+        }
+
+        /// <summary>Waits (interruptibly) for the command in flight, if any, to end.</summary>
+        private void Join() {
+            if (_inflight != null) {
+                WaitInflight(-1);
+            }
+        }
+
+        /// <summary>
+        /// Waits up to <paramref name="timeoutMs"/> (negative: forever) for the command in
+        /// flight; false if it is still running.  A Ruby Thread#raise or #kill ends the wait
+        /// with its exception.
+        /// </summary>
+        internal bool WaitInflight(long timeoutMs) {
+            var inflight = _inflight;
+            if (inflight == null || t_running == this) {
+                // (the command itself calls methods that join when called from Ruby)
+                return true;
+            }
+            long deadline = timeoutMs < 0 ? Int64.MaxValue : Environment.TickCount64 + timeoutMs;
+            while (true) {
+                try {
+                    long remaining = deadline - Environment.TickCount64;
+                    if (!inflight.Done.Wait(timeoutMs < 0 ? -1 : (int)Math.Max(0, Math.Min(remaining, Int32.MaxValue)))) {
+                        return false;
+                    }
+                    break;
+                } catch (ThreadInterruptedException) {
+                    // Thread#raise / #kill: their exception is thrown; any other interrupt resumes the wait
+                    RubyUtils.TranslateThreadInterrupt();
+                }
+            }
+            if (_inflight == inflight) {
+                _inflight = null;
+            }
+            inflight.Done.Dispose();
+            if (inflight.Error != null) {
+                ExceptionDispatchInfo.Capture(inflight.Error).Throw();
+            }
             return true;
         }
+
+        /// <summary>
+        /// PQfinish with a command still running: the socket is shut down under it, so Npgsql
+        /// gives up at once, and the command thread is given a moment to finish.
+        /// </summary>
+        private void AbandonInflight() {
+            var inflight = _inflight;
+            if (inflight == null) {
+                return;
+            }
+            if (!inflight.Done.IsSet) {
+                try {
+                    var socket = PgReflect.GetSocket(_npg);
+                    if (socket != null) {
+                        socket.Shutdown(SocketShutdown.Both);
+                    }
+                } catch (Exception) {
+                }
+                inflight.Done.Wait(5000);
+            }
+            _inflight = null;
+        }
+
+        #endregion
 
         private bool CheckSendParams(string function) {
             if (Status != ConnectionOk || !IsOpen) {
@@ -1115,7 +1301,68 @@ namespace IronRuby.StandardLibrary.Pg {
             if (!CheckSendParams("PQsendQueryParams")) {
                 return false;
             }
+            ForgetPreparedTypes(command);
             return Dispatch(new PipelineItem { Sql = command, Params = parameters, TextResults = resultFormat == 0, ErrorQuery = command });
+        }
+
+        // Parameter types of named prepared statements, for EXECUTE with binary parameters.
+        private readonly Dictionary<string, uint[]> _preparedTypes = new Dictionary<string, uint[]>(StringComparer.Ordinal);
+
+        /// <summary>SQL that may drop or redefine prepared statements invalidates what is known of them.</summary>
+        private void ForgetPreparedTypes(string sql) {
+            if (_preparedTypes.Count > 0 && sql != null &&
+                (sql.IndexOf("DEALLOCATE", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 sql.IndexOf("DISCARD", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 sql.IndexOf("PREPARE", StringComparison.OrdinalIgnoreCase) >= 0)) {
+                _preparedTypes.Clear();
+            }
+        }
+
+        /// <summary>The parameter types of prepared statement <paramref name="name"/>, null if unknown.</summary>
+        private uint[] PreparedTypes(string name) {
+            uint[] types;
+            if (_preparedTypes.TryGetValue(name, out types)) {
+                return types;
+            }
+            try {
+                using (var cmd = new NpgsqlCommand("SELECT parameter_types::pg_catalog.oid[] FROM pg_catalog.pg_prepared_statements WHERE name = $1", _npg)) {
+                    cmd.AllResultTypesAreUnknown = true;
+                    cmd.Parameters.Add(new NpgsqlParameter { Value = new PgRawParam(0, 0, Encoding.UTF8.GetBytes(name)) });
+                    using (var reader = cmd.ExecuteReader()) {
+                        if (reader.Read()) {
+                            types = ParseOidArray(reader.GetString(0));
+                        }
+                    }
+                }
+            } catch (Exception) {
+                // an aborted transaction, say: the EXECUTE reports it
+                return null;
+            }
+            if (types != null) {
+                _preparedTypes[name] = types;
+            }
+            return types;
+        }
+
+        private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
+
+        /// <summary>A text parameter as an E'' literal; false if it is not valid UTF-8.</summary>
+        private static bool AppendLiteral(StringBuilder sql, byte[] data) {
+            string text;
+            try {
+                text = StrictUtf8.GetString(data);
+            } catch (DecoderFallbackException) {
+                return false;
+            }
+            sql.Append("E'");
+            foreach (char c in text) {
+                if (c == '\\' || c == '\'') {
+                    sql.Append(c);
+                }
+                sql.Append(c);
+            }
+            sql.Append('\'');
+            return true;
         }
 
         private static string QuoteIdentifier(string name) {
@@ -1142,6 +1389,7 @@ namespace IronRuby.StandardLibrary.Pg {
                 });
             }
 
+            _preparedTypes.Remove(name);
             var sql = new StringBuilder("PREPARE ");
             sql.Append(QuoteIdentifier(name));
             if (types != null && types.Length > 0) {
@@ -1219,17 +1467,54 @@ namespace IronRuby.StandardLibrary.Pg {
                     },
                 });
             }
+            // EXECUTE name('text', NULL, ...): the literals are of type unknown, so each goes
+            // through its parameter type's input function, as a text parameter of Bind does.
+            // The server's error positions point into this EXECUTE, which libpq never shows:
+            // the offset drops them.
             var sql = new StringBuilder("EXECUTE ");
             sql.Append(QuoteIdentifier(name));
+            bool typed = false;
             if (parameters.Length > 0) {
                 sql.Append('(');
-                for (int i = 0; i < parameters.Length; i++) {
+                for (int i = 0; i < parameters.Length && !typed; i++) {
                     if (i > 0) sql.Append(", ");
-                    sql.Append('$').Append((i + 1).ToString(CultureInfo.InvariantCulture));
+                    var p = parameters[i];
+                    if (p.Data == null) {
+                        sql.Append("NULL");
+                    } else if (p.Format != 0 || !AppendLiteral(sql, p.Data)) {
+                        typed = true;
+                    }
                 }
                 sql.Append(')');
             }
-            return Dispatch(new PipelineItem { Sql = sql.ToString(), Params = parameters, TextResults = resultFormat == 0 });
+            if (!typed) {
+                string text = sql.ToString();
+                return Dispatch(new PipelineItem { Sql = text, TextResults = resultFormat == 0, ErrorOffset = -text.Length - 1 });
+            }
+
+            // Binary (or not UTF-8) parameters: EXECUTE name($1, ...) with the statement's
+            // parameter types, looked up when the command runs.
+            sql.Length = 0;
+            sql.Append("EXECUTE ").Append(QuoteIdentifier(name)).Append('(');
+            for (int i = 0; i < parameters.Length; i++) {
+                if (i > 0) sql.Append(", ");
+                sql.Append('$').Append((i + 1).ToString(CultureInfo.InvariantCulture));
+            }
+            sql.Append(')');
+            string command = sql.ToString();
+            return Dispatch(new PipelineItem {
+                Special = () => {
+                    uint[] types = PreparedTypes(name);
+                    var withTypes = new PgRawParam[parameters.Length];
+                    for (int i = 0; i < parameters.Length; i++) {
+                        uint oid = types != null && i < types.Length ? types[i] : parameters[i].Oid;
+                        withTypes[i] = new PgRawParam(oid, parameters[i].Format, parameters[i].Data);
+                    }
+                    var statement = new List<PgStatement> { new PgStatement { Start = -command.Length - 1, Text = command } };
+                    var results = ExecuteBatch(statement, null, withTypes, resultFormat == 0, false);
+                    return results[results.Count - 1];
+                },
+            });
         }
 
         /// <summary>PQsendDescribePrepared.</summary>
@@ -1511,7 +1796,11 @@ namespace IronRuby.StandardLibrary.Pg {
         }
 
         internal bool HasDeferredNotices {
-            get { return _deferredNotices.Count > 0; }
+            get {
+                lock (_deferredNotices) {
+                    return _deferredNotices.Count > 0;
+                }
+            }
         }
 
         private static int FailedIndex(NpgsqlBatch batch, PostgresException e, PgResultData[] slots) {
@@ -1634,6 +1923,7 @@ namespace IronRuby.StandardLibrary.Pg {
 
         /// <summary>PQgetResult.</summary>
         internal PgResultData GetResult() {
+            Join();
             if (_pipelineMode != PipelineOff) {
                 return GetPipelineResult();
             }
@@ -1658,6 +1948,7 @@ namespace IronRuby.StandardLibrary.Pg {
         /// a PGRES_TUPLES_OK with none.
         /// </summary>
         internal bool SetRowsMode(int chunk) {
+            Join();
             if (!_busy || !_freshResults || chunk < 1) {
                 return false;
             }
@@ -1724,6 +2015,7 @@ namespace IronRuby.StandardLibrary.Pg {
 
         /// <summary>PQputCopyData: 1 on success, -1 on failure (error message set).</summary>
         internal int PutCopyData(byte[] data) {
+            Join();
             if (_copy == null || !_copy.In) {
                 SetError("no COPY in progress\n");
                 return -1;
@@ -1740,6 +2032,7 @@ namespace IronRuby.StandardLibrary.Pg {
 
         /// <summary>PQputCopyEnd: 1 on success, -1 on failure.</summary>
         internal int PutCopyEnd(string errorMessage) {
+            Join();
             if (_copy == null || !_copy.In) {
                 SetError("no COPY in progress\n");
                 return -1;
@@ -1810,6 +2103,7 @@ namespace IronRuby.StandardLibrary.Pg {
         /// null with <paramref name="failed"/> set (-2).
         /// </summary>
         internal byte[] GetCopyData(out bool failed) {
+            Join();
             failed = false;
             if (_copy == null || _copy.In) {
                 SetError("no COPY in progress\n");
@@ -2062,6 +2356,7 @@ namespace IronRuby.StandardLibrary.Pg {
 
         /// <summary>Runs one statement with parameters and returns its single result.</summary>
         internal PgResultData ExecDirect(string sql, PgRawParam[] parameters, int resultFormat) {
+            Join();
             var results = ExecuteBatch(new List<PgStatement> { new PgStatement { Start = 0, Text = sql } }, sql, parameters, resultFormat == 0, false);
             return results[results.Count - 1];
         }
@@ -2255,6 +2550,7 @@ namespace IronRuby.StandardLibrary.Pg {
         }
 
         internal bool EnterPipelineMode() {
+            Join();
             if (_pipelineMode != PipelineOff) {
                 return true;
             }
@@ -2267,6 +2563,7 @@ namespace IronRuby.StandardLibrary.Pg {
         }
 
         internal bool ExitPipelineMode() {
+            Join();
             if (_pipelineMode == PipelineOff) {
                 return true;
             }
@@ -2285,7 +2582,7 @@ namespace IronRuby.StandardLibrary.Pg {
                 return false;
             }
             _pipelineQueue.Add(new PipelineItem { Sync = true });
-            RunPipeline();
+            StartCommand(RunPipeline);
             return true;
         }
 
@@ -2301,7 +2598,7 @@ namespace IronRuby.StandardLibrary.Pg {
                 }
                 return true;
             }
-            RunPipeline();
+            StartCommand(RunPipeline);
             return true;
         }
 

@@ -32,7 +32,11 @@ namespace IronRuby.StandardLibrary.Pg {
     public static partial class PgModule {
 
         [RubyClass("Connection")]
-        public class PgConnection : RubyObject {
+        public class PgConnection : RubyObject, IMemorySized {
+            long IMemorySized.ExtraMemorySize {
+                get { return 152; }   // sizeof(t_pg_connection), as pgconn_memsize reports it
+            }
+
             internal PgConn Conn;
             internal RubyIO SocketIO;
             internal Proc NoticeReceiver;
@@ -1089,12 +1093,16 @@ namespace IronRuby.StandardLibrary.Pg {
 
             [RubyMethod("block")]
             public static object Block(RubyContext/*!*/ context, PgConnection/*!*/ self, [Optional]object timeout) {
-                // Results are ready as soon as a command has been sent.
-                GetConn(self);
+                // Waits for the command in flight (PgConn.StartCommand); true once it is done.
+                var conn = GetConn(self);
+                long timeoutMs = -1;
                 if (timeout != Missing.Value && timeout != null) {
-                    PgRuby.ToDouble(context, timeout);
+                    timeoutMs = (long)(PgRuby.ToDouble(context, timeout) * 1000);
+                    if (timeoutMs < 0) {
+                        timeoutMs = 0;
+                    }
                 }
-                return ScriptingRuntimeHelpers.True;
+                return conn.WaitInflight(timeoutMs) ? ScriptingRuntimeHelpers.True : ScriptingRuntimeHelpers.False;
             }
 
             #endregion

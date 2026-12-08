@@ -803,7 +803,7 @@ namespace IronRuby.StandardLibrary.Pg {
         }
 
         [RubyClass("Tuple")]
-        public sealed class PgTuple : RubyObject {
+        public sealed class PgTuple : RubyObject, IMemorySized {
             private static readonly object Undef = new object();
 
             internal PgResult Result;
@@ -820,6 +820,11 @@ namespace IronRuby.StandardLibrary.Pg {
 
             protected override RubyObject/*!*/ CreateInstance() {
                 return new PgTuple(ImmediateClass.NominalClass);
+            }
+
+            /// <summary>pg_tuple_memsize: the struct and its value slots.</summary>
+            long IMemorySized.ExtraMemorySize {
+                get { return 40 + 8 * (NumFields + 1); }
             }
 
             internal static PgTuple/*!*/ Create(RubyContext/*!*/ context, PgResult/*!*/ result, int rowNum) {
@@ -1011,7 +1016,17 @@ namespace IronRuby.StandardLibrary.Pg {
                 var a = new RubyArray(2);
                 a.Add(fieldNames);
                 a.Add(values);
+                CopyInstanceVariables(context, self, a);   // rb_copy_generic_ivar: Marshal carries them on the array
                 return a;
+            }
+
+            private static void CopyInstanceVariables(RubyContext/*!*/ context, object from, object to) {
+                foreach (string name in context.GetInstanceVariableNames(from)) {
+                    object value;
+                    if (context.TryGetInstanceVariable(from, name, out value)) {
+                        context.SetInstanceVariable(to, name, value);
+                    }
+                }
             }
 
             [RubyMethod("marshal_load", RubyMethodAttributes.PrivateInstance)]
@@ -1057,6 +1072,7 @@ namespace IronRuby.StandardLibrary.Pg {
                 if (numFields != fieldMap.Count) {
                     self.FieldNames = fieldNames;
                 }
+                CopyInstanceVariables(context, array, self);
                 return self;
             }
         }

@@ -62,7 +62,12 @@ namespace IronRuby.StandardLibrary.Pg {
         #region the coder classes
 
         [RubyClass("Coder")]
-        public class PgCoder : RubyObject {
+        public class PgCoder : RubyObject, IMemorySized {
+            /// <summary>What the C extension's dsize reports: its t_pg_coder or larger struct.</summary>
+            long IMemorySized.ExtraMemorySize {
+                get { return this is PgCompositeCoder || this is PgCopyCoder || this is PgRecordCoder ? 56 : 40; }
+            }
+
             internal PgEncFunc EncFunc;
             internal PgDecFunc DecFunc;
             internal uint Oid;

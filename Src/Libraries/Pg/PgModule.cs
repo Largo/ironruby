@@ -69,7 +69,8 @@ namespace IronRuby.StandardLibrary.Pg {
         public sealed class PgCancelConnection : RubyObject {
             private PgConn _conn;          // the connection whose command is to be cancelled
             private bool _open;
-            private int _status = PgConn.ConnectionBad;
+            private const int ConnectionAllocated = 14;   // CONNECTION_ALLOCATED: PQcancelCreate's status before PQcancelStart
+            private int _status = ConnectionAllocated;
             private string _error = "";
             private Socket _socket;
             private RubyIO _socketIO;
@@ -147,7 +148,7 @@ namespace IronRuby.StandardLibrary.Pg {
                 }
                 self._conn = PgConnection.GetConn(conn);
                 self._open = true;
-                self._status = PgConn.ConnectionBad;
+                self._status = ConnectionAllocated;
                 return self;
             }
 
@@ -205,7 +206,7 @@ namespace IronRuby.StandardLibrary.Pg {
             public static object Reset(RubyContext/*!*/ context, PgCancelConnection/*!*/ self) {
                 self.Check(context);
                 self.CloseSocket();
-                self._status = PgConn.ConnectionBad;
+                self._status = ConnectionAllocated;
                 self._error = "";
                 return null;
             }
