@@ -946,8 +946,22 @@ namespace IronRuby.Runtime {
             internal readonly int FrameId;
             internal readonly string File;
             private List<KeyValuePair<int, string>> _entries;
-            // the scope that filled the line in, once one has
-            internal RubyScope CompletedBy;
+            // the scope that filled the line in, once one has - held weakly: an exception can be
+            // kept around long after, and must not keep the scope's locals alive with it
+            private WeakReference<RubyScope> _completedBy;
+
+            internal bool IsCompleted {
+                get { return _completedBy != null; }
+            }
+
+            internal bool IsCompletedBy(RubyScope/*!*/ scope) {
+                RubyScope completedBy;
+                return _completedBy != null && _completedBy.TryGetTarget(out completedBy) && completedBy == scope;
+            }
+
+            internal void Complete(RubyScope/*!*/ scope) {
+                _completedBy = new WeakReference<RubyScope>(scope);
+            }
 
             internal Frame(int frameId, string file) {
                 FrameId = frameId;
@@ -1005,16 +1019,16 @@ namespace IronRuby.Runtime {
 
             Frame match = null;
             foreach (var frame in _frames) {
-                if (frame.CompletedBy == scope) {
+                if (frame.IsCompletedBy(scope)) {
                     return;
                 }
-                if (match == null && frame.CompletedBy == null && frame.FrameId == frameId) {
+                if (match == null && !frame.IsCompleted && frame.FrameId == frameId) {
                     match = frame;
                 }
             }
 
             if (match != null) {
-                match.CompletedBy = scope;
+                match.Complete(scope);
                 foreach (var entry in match.Entries) {
                     if (entry.Key < _trace.Count) {
                         _trace[entry.Key] = MutableString.Create(RubyStackTraceBuilder.FormatFrameEntry(match.File, line, entry.Value), _encoding);
