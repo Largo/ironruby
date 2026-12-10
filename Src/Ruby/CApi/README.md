@@ -112,6 +112,6 @@ extensions calling each other cannot deadlock. `IRONRUBY_CEXT_LOCK=0` turns the 
   current call. Native storage inside `MutableString` would remove it.
 - One runtime per process can use the C API (the shim's `rb_cObject` & co are process-wide).
 - A `T_DATA` object's `dfree` never runs (its handle keeps it alive).
-- Not yet: threads created by C calling Ruby, keyword arguments (`rb_keyword_given_p` is always
-  false), `rb_io_t` and the IO wait functions, `$_`/`$~` from C (`rb_lastline_*`,
-  `rb_backref_set`), st tables, macOS, an MSVC-built extension.
+- Not yet: threads created by C calling Ruby, macOS, an MSVC-built extension. Keyword
+  arguments (#244), `rb_io_t` and the IO wait functions (#243), `$_`/`$~` from C (#242) and
+  st tables (#248), which this list named before, now work.
