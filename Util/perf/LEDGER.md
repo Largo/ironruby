@@ -2348,7 +2348,12 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   downto, a loop sum and a recursion crossing Int32 - and Int64 - after running hot, identities and classes after
   the boundary): CRuby 4.0.10's output as built, with the switch off, IR_PARKED_SCOPES=0, IR_LIGHT_FRAMES=0, -X:NoJIT
   -X:NoOSR and -X:NoJITCalls; DemoteToInt without its lower bound breaks its first row. JitCore_InlineNarrow1.
-  The casts of candidate (a) are code JitCompiler emits and wait for #317.
+  The casts of candidate (a), looked at after #317 merged (master 4fdb7018, 2026-12-11): nothing to take. DOTNET_JitDisasm
+  of IR|Permute#permute, jitentry$permute and jitentry$swap shows every cast on the hot path already expanded inline
+  - a compare of the object's method table with the class's and a branch past the helper - so CORINFO_HELP_CHKCASTCLASS,
+  _SPECIAL, CHKCASTANY and ISINSTANCEOFCLASS are only reached on a mismatch (the CHKCASTCLASS calls listed at the end
+  of each body are those fallbacks' cold blocks); the ISINSTANCEOFCLASS of RubyObject is AsRubyObject's `as` after its
+  exact-type test. Round 17+2's count of them as calls was the MinOpts code callgrind runs. No change.
 
 - **perf/nbody round 17+3, first (2026-12-07) - a typed body's element store skips the covariance check and the
   byref barriers** (gap 4, Permute). Candidate 1 of the round, exact-type tests of RubyArray in ExactArray, IndexInt
