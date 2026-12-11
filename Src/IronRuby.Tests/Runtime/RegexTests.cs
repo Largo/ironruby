@@ -1551,6 +1551,23 @@ character class has duplicated range: /[aa]/
         }
 
         /// <summary>
+        /// A \u{...} list in a group's body is as many atoms as the characters it names: (?:\u{61 62}*)+ is (?:ab*)+ and has no
+        /// redundant nested repeat, while (?:\u{61}*)+ still does. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_UnicodeListAtoms1() {
+            TestOutput(@"
+def Warning.warn(message, **) = puts(message[/redundant nested repeat operator '.'/])
+r = Regexp.new('(?:\u{61 62}*)+')
+p r =~ ""abbab"", $~[0]
+Regexp.new('(?:\u{61}*)+')
+", @"
+0
+""abbab""
+redundant nested repeat operator '*'
+", 0, 1);
+        }
+
+        /// <summary>
         /// A \p or \P with no braces is a literal p (P) in Onigmo, with a verbose warning, even in an encoding without Unicode's
         /// property tables: it names no property, so it is not refused as an unknown one ({}). MRI's unescape_nonascii still counts it as
         /// a property, so the regexp keeps its source's encoding (fixed_encoding?). Expected output is CRuby 4.0's.
