@@ -6951,6 +6951,12 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   Checked: IronRuby.Tests parallel (1,698) and one whole one-process run, both PASSED; ruby/spec command_line 0 failures,
   language only the known into/to error; gate-matrices (hash-struct, value-object, struct, stdre, stdout-buffer; jit, nojit)
   all same. Merged master 5aa1ad54 (008468a4).
+  Round 25 (2026-12-11): master 4fdb7018 merged (b433eba9). 58bece57: $-i is ARGF.inplace_mode (a special global over
+  argf.rb's private aliases; ARGF#inplace_mode= takes StringValue and both read and keep copies, as MRI). c19ff89f:
+  Kernel#inspect of library objects (RubyObjects and library-initialized classes) is rb_obj_inspect, not #to_s; only
+  OpenSSL::Digest, OpenSSL::SSL::Transport__ and Puma::MiniSSL::Engine/SSLContext change without ivars. Checked:
+  parallel IronRuby.Tests (1,702) PASSED; command_line, core/argf, core/kernel/inspect 0 failures; error-message,
+  full-message, inspect-own-encoding, regexp-inspect, stdout-buffer, hash-struct, value-object matrices all same.
 - **perf/json (2026-11-27) - `case` over String literals looks its subject up once while String#===
   is the library's (gap 7)** - gated 2026-11-28 (round 6's gate entry). Commit 0a78877 on `claude/perf-strsearch`, based on
   claude/happy-gauss-95wm2j 15285eb with 0518f08 merged in. Measured first: a perf profile of AWFY
