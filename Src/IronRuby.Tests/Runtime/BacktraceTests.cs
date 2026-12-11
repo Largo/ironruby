@@ -1857,6 +1857,148 @@ true
         }
 
         /// <summary>
+        /// A library constructor raises in X#initialize's frame once the call is optimized too (Range.new(1, "a") after 3000
+        /// calls): a [RubyConstructor] method is not inlined into the rule that calls it, and its last call is not a tail call.
+        /// </summary>
+        public void Backtrace_ConstructorFrames2() {
+            TestOutput(@"
+require 'ruby4'
+def labels
+  yield
+  :none
+rescue Exception => e
+  e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" && l !~ /\Ablock in Object#probe/ }.join("" < "")
+end
+# each cold, then after 3000 calls: optimized code may inline a constructor or leave a tail call
+def probe(name, &body)
+  seen = [labels(&body)]
+  3000.times { labels(&body) }
+  v = labels(&body)
+  seen << v unless seen.include?(v)
+  puts ""#{name}: #{seen.join(""  |  "")}""
+end
+require ""zlib""; require ""date""
+probe(""Range.new"") { Range.new(1, ""a"") }
+probe(""Time.new"") { Time.new(2000, 13) }
+probe(""Time.new str"") { Time.new(""x"") }
+probe(""Thread::Queue.new"") { Thread::Queue.new(1) }
+probe(""Dir.new"") { Dir.new(""/no_such_dir_xyz"") }
+probe(""Zlib::Inflate.new"") { Zlib::Inflate.new(""x"") }
+probe(""Date.new"") { Date.new(2000, 13) }
+probe(""Regexp.new"") { Regexp.new(""("") }
+", @"
+Range.new: Range#initialize < block in <main>
+Time.new: Time#initialize < block in <main>
+Time.new str: Time#initialize < block in <main>
+Thread::Queue.new: Thread::Queue#initialize < block in <main>
+Dir.new: Dir#initialize < block in <main>
+Zlib::Inflate.new: Zlib::Inflate#initialize < block in <main>
+Date.new: Date#initialize < block in <main>
+Regexp.new: Regexp#initialize < block in <main>
+");
+        }
+
+        /// <summary>
+        /// Method#call sent - public_send(:call), send(:call), method(:call).call - has its frame, as in MRI: public_send's
+        /// sites are interop calls, which the Method#call rule took for UnboundMethod#bind_call's and a Method's Proc's, the calls
+        /// that have none. Those now say so themselves (RubyCallFlags.HidesMethodCallFrame).
+        /// </summary>
+        public void Backtrace_MethodCallSendFrames1() {
+            TestOutput(@"
+require 'ruby4'
+def labels
+  yield
+  :none
+rescue Exception => e
+  e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" && l !~ /\Ablock in Object#probe/ }.join("" < "")
+end
+# each cold, then after 3000 calls: optimized code may inline a constructor or leave a tail call
+def probe(name, &body)
+  seen = [labels(&body)]
+  3000.times { labels(&body) }
+  v = labels(&body)
+  seen << v unless seen.include?(v)
+  puts ""#{name}: #{seen.join(""  |  "")}""
+end
+class C; def boom(*) = raise(""x""); end
+o = C.new
+m = o.method(:boom)
+um = C.instance_method(:boom)
+probe(""public_send(:call)"") { m.public_send(:call, 1) }
+probe(""send(:call)"") { m.send(:call, 1) }
+probe(""__send__(:call)"") { m.__send__(:call, 1) }
+probe(""method(:call).call"") { m.method(:call).call(1) }
+probe(""public_send(:[])"") { m.public_send(:[], 1) }
+probe(""public_send(:===)"") { m.public_send(:===, 1) }
+probe(""bind_call"") { um.bind_call(o, 1) }
+probe(""public_send(:bind_call)"") { um.public_send(:bind_call, o, 1) }
+probe(""to_proc.call"") { m.to_proc.call(1) }
+probe(""to_proc public_send(:call)"") { m.to_proc.public_send(:call, 1) }
+probe(""each(&m)"") { [1].each(&m) }
+", @"
+public_send(:call): C#boom < Method#call < Kernel#public_send < block in <main>
+send(:call): C#boom < Method#call < block in <main>
+__send__(:call): C#boom < Method#call < block in <main>
+method(:call).call: C#boom < Method#call < Method#call < block in <main>
+public_send(:[]): C#boom < Method#[] < Kernel#public_send < block in <main>
+public_send(:===): C#boom < Method#=== < Kernel#public_send < block in <main>
+bind_call: C#boom < UnboundMethod#bind_call < block in <main>
+public_send(:bind_call): C#boom < UnboundMethod#bind_call < Kernel#public_send < block in <main>
+to_proc.call: C#boom < block in <main>
+to_proc public_send(:call): C#boom < Kernel#public_send < block in <main>
+each(&m): C#boom < Array#each < block in <main>
+");
+        }
+
+        /// <summary>
+        /// Method#call's frame with more than eight values read by the rule (m.call(1, ..., 9)), and around the rule's own
+        /// wrong number of arguments: C#boom1 < Method#call, as in MRI.
+        /// </summary>
+        public void Backtrace_MethodCallFrames2() {
+            TestOutput(@"
+require 'ruby4'
+def labels
+  yield
+  :none
+rescue Exception => e
+  e.backtrace_locations.map(&:label).take_while { |l| l != ""Object#labels"" && l !~ /\Ablock in Object#probe/ }.join("" < "")
+end
+# each cold, then after 3000 calls: optimized code may inline a constructor or leave a tail call
+def probe(name, &body)
+  seen = [labels(&body)]
+  3000.times { labels(&body) }
+  v = labels(&body)
+  seen << v unless seen.include?(v)
+  puts ""#{name}: #{seen.join(""  |  "")}""
+end
+class C; def boom(*) = raise(""x""); def boom1(a) = raise(""x""); end
+o = C.new
+m = o.method(:boom)
+m1 = o.method(:boom1)
+probe(""call 9"") { m.call(1, 2, 3, 4, 5, 6, 7, 8, 9) }
+probe(""call 12"") { m.call(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) }
+probe(""[] 10"") { m[1, 2, 3, 4, 5, 6, 7, 8, 9, 10] }
+probe(""call arity 0"") { m1.call }
+probe(""call arity 2"") { m1.call(1, 2) }
+probe(""[] arity"") { m1[] }
+probe(""library call arity"") { [].method(:push).call; ""a"".method(:center).call }
+p m.call(1, 2, 3, 4, 5, 6, 7, 8, 9) rescue p $!.message
+p o.method(:inspect).call(*[]).class, [1, 2, 3, 4, 5, 6, 7, 8, 9].method(:push).call(1, 2, 3, 4, 5, 6, 7, 8, 9, 10).size
+", @"
+call 9: C#boom < Method#call < block in <main>
+call 12: C#boom < Method#call < block in <main>
+[] 10: C#boom < Method#[] < block in <main>
+call arity 0: C#boom1 < Method#call < block in <main>
+call arity 2: C#boom1 < Method#call < block in <main>
+[] arity: C#boom1 < Method#[] < block in <main>
+library call arity: String#center < Method#call < block in <main>
+""x""
+String
+19
+");
+        }
+
+        /// <summary>
         /// The library frames of the backtrace tests above, in optimized code: a whole run of this suite in one process tiers the
         /// library methods up (.NET's tiered compilation), and their optimized code made the call each ends in a tail call, which
         /// took the frame with it - Kernel#public_send's, Kernel#Integer's, Enumerator#next's, and Kernel#send's, without which a

@@ -41,6 +41,7 @@ namespace IronRuby.StandardLibrary.Sockets {
         }
 
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static TCPServer/*!*/ CreateTCPServer(ConversionStorage<MutableString>/*!*/ stringCast, ConversionStorage<int>/*!*/ fixnumCast, 
             RubyClass/*!*/ self, [DefaultProtocol]MutableString hostname, [DefaultParameterValue(null)]object port) {
             return new TCPServer(self.Context, CreateSocket(stringCast, fixnumCast, hostname, port));

@@ -59,6 +59,7 @@ namespace IronRuby.StandardLibrary.Puma {
             }
 
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static HttpParser/*!*/ Create(RubyClass/*!*/ self) {
                 return new HttpParser(self);
             }

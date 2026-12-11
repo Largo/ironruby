@@ -1104,6 +1104,9 @@ namespace IronRuby.Runtime {
             return String.Empty;
         }
 
+        // RUBY_COPYRIGHT, which ruby4.rb defines with this text, and what --copyright prints
+        public const string CopyrightString = "ironruby - Apache License, Version 2.0";
+
         // Like MRI's ("ruby 4.0.6 (...) [x86_64-linux]") and JRuby's, the description
         // names the language version and RUBY_PLATFORM.
         public static string/*!*/ MakeDescriptionString() {

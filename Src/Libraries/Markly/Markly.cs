@@ -342,8 +342,12 @@ namespace IronRuby.StandardLibrary.Markly {
             }
 
             [RubyConstructor]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static Parser/*!*/ Create(RubyClass/*!*/ self, object flags) {
-                return Initialize(self.Context, new Parser(self), flags);
+                // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+                Parser kept = Initialize(self.Context, new Parser(self), flags);
+                GC.KeepAlive(self);
+                return kept;
             }
 
             [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]

@@ -541,6 +541,7 @@ namespace IronRuby.StandardLibrary.MessagePack {
             }
 
             [RubyConstructor]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static BufferObject/*!*/ Create(RubyClass/*!*/ self, params object[]/*!*/ args) {
                 var result = new BufferObject(self);
                 Initialize(self.Context, result, args);
@@ -831,6 +832,7 @@ namespace IronRuby.StandardLibrary.MessagePack {
             }
 
             [RubyConstructor]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static PackerObject/*!*/ Create(RubyClass/*!*/ self, params object[]/*!*/ args) {
                 var result = new PackerObject(self);
                 Initialize(self.Context, result, args);
@@ -1543,6 +1545,7 @@ namespace IronRuby.StandardLibrary.MessagePack {
             }
 
             [RubyConstructor]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static UnpackerObject/*!*/ Create(RubyClass/*!*/ self, params object[]/*!*/ args) {
                 var result = new UnpackerObject(self);
                 Initialize(self.Context, result, args);
@@ -2297,6 +2300,7 @@ namespace IronRuby.StandardLibrary.MessagePack {
             }
 
             [RubyConstructor]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static FactoryObject/*!*/ Create(RubyClass/*!*/ self, params object[]/*!*/ args) {
                 var result = new FactoryObject(self);
                 Initialize(result, args);

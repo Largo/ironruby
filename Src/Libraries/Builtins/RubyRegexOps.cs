@@ -68,6 +68,7 @@ namespace IronRuby.Builtins {
         #region constructors, compile
 
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static RubyRegex/*!*/ Create(RubyClass/*!*/ self, 
             [NotNull]RubyRegex/*!*/ other) {
             
@@ -77,12 +78,17 @@ namespace IronRuby.Builtins {
         // Regexp.new(source, options = nil, timeout: nil). Ruby 3.3 dropped the third positional argument (an encoding
         // "n"), so Regexp.new("a", nil, "n") is "given 3, expected 1..2".
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static RubyRegex/*!*/ Create(RubyClass/*!*/ self,
             [NotNull]RubyRegex/*!*/ other, int options, [Keywords, Optional]object keywords) {
-            return Create(self, other, (object)options, keywords);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyRegex kept = Create(self, other, (object)options, keywords);
+            GC.KeepAlive(self);
+            return kept;
         }
 
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static RubyRegex/*!*/ Create(RubyClass/*!*/ self,
             [NotNull]RubyRegex/*!*/ other, [Optional]object options, [Keywords, Optional]object keywords) {
 
@@ -92,6 +98,7 @@ namespace IronRuby.Builtins {
         }
                 
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static RubyRegex/*!*/ Create(RubyClass/*!*/ self,
             [DefaultProtocol, NotNull]MutableString/*!*/ pattern, [Optional]object options, [Keywords, Optional]object keywords) {
 
@@ -110,6 +117,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static RubyRegex/*!*/ Create(RubyClass/*!*/ self, DynamicNull pattern, [Optional]object options, [Keywords, Optional]object keywords) {
             throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "String"));
         }

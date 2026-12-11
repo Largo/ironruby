@@ -7222,6 +7222,49 @@ p r
         }
 
         /// <summary>
+        /// Data#deconstruct_keys(nil) and Struct#deconstruct_keys(nil) answer the members' Hash (rb_struct_to_h), not what a
+        /// redefined #to_h returns, and neither reads a member through a redefined reader. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Data_DeconstructKeysToH1() {
+            TestOutput(@"
+require 'ruby4'
+D = Data.define(:a, :b) do
+  def to_h; {x: 1}; end
+end
+d = D.new(a: 1, b: 2)
+p d.deconstruct_keys(nil)
+p d.deconstruct_keys([:a])
+p d.deconstruct
+case d
+in {a: 1, b:} then p b
+end
+S = Struct.new(:a, :b) do
+  def to_h; {x: 1}; end
+end
+s = S.new(1, 2)
+p s.deconstruct_keys(nil), s.deconstruct_keys([:b])
+case s
+in {a:} then p a
+end
+E = Data.define(:a)
+class E2 < E
+  def a; :redef; end
+  def to_h; {}; end
+end
+p E2.new(a: 1).deconstruct_keys(nil)
+", @"
+{a: 1, b: 2}
+{a: 1}
+[1, 2]
+2
+{a: 1, b: 2}
+{b: 2}
+1
+{a: 1}
+");
+        }
+
+        /// <summary>
         /// The URI parser IronRuby patches (its \g calls written out) has MRI's constants and no others: the
         /// pieces the patch builds its host pattern from were public constants of URI::RFC3986_Parser.
         /// </summary>
@@ -13340,6 +13383,38 @@ p warnings { b.gets }
 ", @"
 [""foo\n"", ""Can't do inplace edit for stdio\n""]
 [nil, ""Can't do inplace edit for stdio; skipping\n""]
+");
+        }
+
+        /// <summary>
+        /// ARGF in place mode keeps $stdout at the last file's output until the next file opens, even once ARGF is closed, and
+        /// ends that output at exit (MRI's argf_next_argv and argf_close): reading every file with ARGF.read wrote nothing to the files.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void ARGF_InplaceRead1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |dir|
+  a, b = File.join(dir, ""a.txt""), File.join(dir, ""b.txt"")
+  File.write(a, ""a1\na2\n"")
+  File.write(b, ""b1\n"")
+  argf = ARGF.class.new(a, b)
+  argf.inplace_mode = """"
+  print argf.read.upcase
+  print ""more""
+  STDOUT.puts $stdout.equal?(STDOUT)
+  argf.close
+  STDOUT.puts $stdout.equal?(STDOUT)
+  $stdout.flush
+  STDOUT.puts File.read(a).inspect, File.read(b).inspect
+  $stdout = STDOUT
+end
+", @"
+false
+false
+""""
+""A1\nA2\nB1\nmore""
 ");
         }
 

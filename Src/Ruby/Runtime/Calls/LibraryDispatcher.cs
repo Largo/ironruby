@@ -1257,8 +1257,8 @@ namespace IronRuby.Runtime.Calls {
             }
 
             var methodObject = new MethodObjectCall(method, methodClass, clrTest, version,
-                // the frame of the method the call is of (MethodCallFrames); none for UnboundMethod#bind_call's, an interop call
-                signature.IsInteropCall ? 0 : MethodObjectCall.FrameOf(binder.MethodName));
+                // the frame of the method the call is of (MethodCallFrames); none for UnboundMethod#bind_call's and a Method's Proc's
+                signature.HidesMethodCallFrame ? 0 : MethodObjectCall.FrameOf(binder.MethodName));
             object receiver = method.Target;
             RubyClass receiverClass = methodClass.Context.GetImmediateClassOf(receiver);
 

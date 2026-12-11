@@ -177,9 +177,47 @@ namespace IronRuby.Runtime {
             GC.KeepAlive(body);
             return result;
         }
+        // A body that reads nothing of the rule (a throw of the rule's own error: a wrong number of arguments) and one that
+        // reads more than MaxArity values, which go in an array and come out in locals of the lambda
+        [RubyStackTraceLabel("Method#call"), MethodImpl(MethodImplOptions.NoInlining), RubyStackTraceDispatch]
+        public static TR Call0<TR>(Func<TR> body) {
+            TR result = body();
+            GC.KeepAlive(body);
+            return result;
+        }
+        [RubyStackTraceLabel("Method#call"), MethodImpl(MethodImplOptions.NoInlining), RubyStackTraceDispatch]
+        public static TR CallN<TR>(Func<object[], TR> body, object[] values) {
+            TR result = body(values);
+            GC.KeepAlive(body);
+            return result;
+        }
+        [RubyStackTraceLabel("Method#[]"), MethodImpl(MethodImplOptions.NoInlining), RubyStackTraceDispatch]
+        public static TR Aref0<TR>(Func<TR> body) {
+            TR result = body();
+            GC.KeepAlive(body);
+            return result;
+        }
+        [RubyStackTraceLabel("Method#[]"), MethodImpl(MethodImplOptions.NoInlining), RubyStackTraceDispatch]
+        public static TR ArefN<TR>(Func<object[], TR> body, object[] values) {
+            TR result = body(values);
+            GC.KeepAlive(body);
+            return result;
+        }
+        [RubyStackTraceLabel("Method#==="), MethodImpl(MethodImplOptions.NoInlining), RubyStackTraceDispatch]
+        public static TR Eqq0<TR>(Func<TR> body) {
+            TR result = body();
+            GC.KeepAlive(body);
+            return result;
+        }
+        [RubyStackTraceLabel("Method#==="), MethodImpl(MethodImplOptions.NoInlining), RubyStackTraceDispatch]
+        public static TR EqqN<TR>(Func<object[], TR> body, object[] values) {
+            TR result = body(values);
+            GC.KeepAlive(body);
+            return result;
+        }
         /// <summary>
         /// The rule's <paramref name="body"/> called through the frame of Method#<paramref name="name"/>; the body itself where
-        /// it cannot be lifted: a jump out of it, no value, or more than <see cref="MaxArity"/> values read from the rule.
+        /// it cannot be lifted: a jump out of it, or no value.
         /// </summary>
         internal static Expression/*!*/ Wrap(Expression/*!*/ body, string/*!*/ name) {
             string prefix = name == "call" ? "Call" : name == "[]" ? "Aref" : name == "===" ? "Eqq" : null;
@@ -195,8 +233,11 @@ namespace IronRuby.Runtime {
             var free = new FreeVariables();
             free.Visit(body);
             free.Finish();
-            if (free.Escapes || free.Variables.Count == 0 || free.Variables.Count > MaxArity) {
+            if (free.Escapes) {
                 return body;
+            }
+            if (free.Variables.Count > MaxArity) {
+                return WrapPacked(body, prefix, free.Variables);
             }
 
             var parameters = new List<ParameterExpression>();
@@ -217,6 +258,31 @@ namespace IronRuby.Runtime {
             var arguments = new List<Expression> { Expression.Constant(compiled, delegateType) };
             arguments.AddRange(free.Variables);
             return Expression.Call(frame, arguments);
+        }
+
+        // More values than the trampolines take: boxed into an array the lambda reads them back from into locals (which the
+        // body may assign, as it may its parameters). Only a call of a Method with many arguments comes here.
+        private static Expression/*!*/ WrapPacked(Expression/*!*/ body, string/*!*/ prefix, List<ParameterExpression>/*!*/ variables) {
+            var values = Expression.Parameter(typeof(object[]), "values");
+            var locals = new List<ParameterExpression>();
+            var map = new Dictionary<ParameterExpression, ParameterExpression>();
+            var statements = new List<Expression>();
+            for (int i = 0; i < variables.Count; i++) {
+                var local = Expression.Variable(variables[i].Type, variables[i].Name);
+                locals.Add(local);
+                map[variables[i]] = local;
+                statements.Add(Expression.Assign(local, Expression.Convert(Expression.ArrayIndex(values, Expression.Constant(i)), local.Type)));
+            }
+            statements.Add(new Substitution(map).Visit(body));
+            Type delegateType = typeof(Func<,>).MakeGenericType(typeof(object[]), body.Type);
+            Delegate compiled = Expression.Lambda(delegateType, Expression.Block(body.Type, locals, statements), "CallSite.Target", new[] { values }).Compile();
+
+            var boxed = new List<Expression>();
+            foreach (var variable in variables) {
+                boxed.Add(Expression.Convert(variable, typeof(object)));
+            }
+            MethodInfo frame = typeof(MethodCallFrames).GetMethod(prefix + "N").MakeGenericMethod(body.Type);
+            return Expression.Call(frame, Expression.Constant(compiled, delegateType), Expression.NewArrayInit(typeof(object), boxed));
         }
 
         // The variables an expression reads that it does not declare, in the order it first reads them; and whether it jumps to
