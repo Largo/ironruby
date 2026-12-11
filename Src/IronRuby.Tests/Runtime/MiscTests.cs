@@ -13291,6 +13291,31 @@ false
         }
 
         /// <summary>
+        /// Kernel#inspect of an object of a library class (here Fiddle::Handle, a RubyObject in C#) is MRI's rb_obj_inspect: its instance
+        /// variables when it has any, else "#<Class:0x...>", and never its #to_s. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Inspect_LibraryObject1() {
+            TestOutput(@"
+require 'ruby4'
+require 'fiddle'
+h = Fiddle::Handle.allocate
+puts h.inspect.sub(/0x\h+/, ""0xX"")
+h.instance_variable_set(:@a, 1)
+h.instance_variable_set(:@b, ""x"")
+puts h.inspect.sub(/0x\h+/, ""0xX"")
+def h.to_s = ""custom""
+puts h.inspect.sub(/0x\h+/, ""0xX""), h.to_s
+p Fiddle::Handle.instance_method(:inspect).owner
+", @"
+#<Fiddle::Handle:0xX>
+#<Fiddle::Handle:0xX @a=1, @b=""x"">
+#<Fiddle::Handle:0xX @a=1, @b=""x"">
+custom
+Kernel
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.
