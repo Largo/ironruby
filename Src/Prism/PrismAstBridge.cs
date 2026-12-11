@@ -126,7 +126,7 @@ namespace IronRuby.Prism {
                     code.Length <= EvalAstCache.MaxCodeLength && sourceUnit.LanguageContext is RubyContext evalContext) {
                     cache = evalContext.EvalAstCache ??= new EvalAstCache();
                     key = EvalAstCache.MakeKey(code, sourceUnit.Path, options.InitialLocation.Line, evalOutsideMethod,
-                        options.EvalSourceEncoding, options.LocalNames);
+                        evalContext.Verbose is bool verbose && verbose, options.EvalSourceEncoding, options.LocalNames);
                     SourceUnitTree cached = cache.Get(key);
                     if (cached != null) {
                         return cached;

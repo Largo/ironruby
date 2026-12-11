@@ -311,25 +311,7 @@ s = 'hello world'.dup; mds = []; s.scan(/o(.)/) { mds << $~ }; s.clear; mds.each
 
             // ^ is expanded: .NET's Multiline ^ also matches the empty line it considers a
             // trailing \n to open, which Ruby has no equivalent of.
-            string e = @"(?:\A|(?<=\n)(?!\z))
-        ([a-zA-Z][\-+.a-zA-Z0-9]*):                     
-        (?:
-           ((?:[\-_.!~*'()a-zA-Z0-9;?:@&=+$,]|%[a-fA-F0-9]{2})(?:[\-_.!~*'()a-zA-Z0-9;/?:@&=+$,\[\]]|%[a-fA-F0-9]{2})*)              
-        |
-           (?:(?:
-             //(?:
-                 (?:(?:((?:[\-_.!~*'()a-zA-Z0-9;:&=+$,]|%[a-fA-F0-9]{2})*)@)?  
-                   (?:((?:(?:(?:[a-zA-Z0-9](?:[\-a-zA-Z0-9]*[a-zA-Z0-9])?)\.)*(?:[a-zA-Z](?:[\-a-zA-Z0-9]*[a-zA-Z0-9])?)\.?|[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|\[(?:(?:[a-fA-F0-9]{1,4}:)*(?:[a-fA-F0-9]{1,4}|[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})|(?:(?:[a-fA-F0-9]{1,4}:)*[a-fA-F0-9]{1,4})?::(?:(?:[a-fA-F0-9]{1,4}:)*(?:[a-fA-F0-9]{1,4}|[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}))?)\]))(?::([0-9]*))?))?
-               |
-                 ((?:[\-_.!~*'()a-zA-Z0-9$,;+@&=+]|%[a-fA-F0-9]{2})+)           
-               )
-             |
-             (?!//))                              
-             (/(?:[\-_.!~*'()a-zA-Z0-9:@&=+$,]|%[a-fA-F0-9]{2})*(?:;(?:[\-_.!~*'()a-zA-Z0-9:@&=+$,]|%[a-fA-F0-9]{2})*)*(?:/(?:[\-_.!~*'()a-zA-Z0-9:@&=+$,]|%[a-fA-F0-9]{2})*(?:;(?:[\-_.!~*'()a-zA-Z0-9:@&=+$,]|%[a-fA-F0-9]{2})*)*)*)?              
-           )(?:\?((?:[\-_.!~*'()a-zA-Z0-9;/?:@&=+$,\[\]]|%[a-fA-F0-9]{2})*))?           
-        )
-        (?:\#((?:[\-_.!~*'()a-zA-Z0-9;/?:@&=+$,\[\]]|%[a-fA-F0-9]{2})*))?            
-      $";
+            string e = @"(?:\A|(?<=\n)(?!\z))([a-zA-Z][\-+.a-zA-Z0-9]*):(?:((?:[\-_.!~*'()a-zA-Z0-9;?:@&=+$,]|%[a-fA-F0-9]{2})(?:[\-_.!~*'()a-zA-Z0-9;/?:@&=+$,\[\]]|%[a-fA-F0-9]{2})*)|(?:(?://(?:(?:(?:((?:[\-_.!~*'()a-zA-Z0-9;:&=+$,]|%[a-fA-F0-9]{2})*)@)?(?:((?:(?:(?:[a-zA-Z0-9](?:[\-a-zA-Z0-9]*[a-zA-Z0-9])?)\.)*(?:[a-zA-Z](?:[\-a-zA-Z0-9]*[a-zA-Z0-9])?)\.?|[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|\[(?:(?:[a-fA-F0-9]{1,4}:)*(?:[a-fA-F0-9]{1,4}|[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})|(?:(?:[a-fA-F0-9]{1,4}:)*[a-fA-F0-9]{1,4})?::(?:(?:[a-fA-F0-9]{1,4}:)*(?:[a-fA-F0-9]{1,4}|[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}))?)\]))(?::([0-9]*))?))?|((?:[\-_.!~*'()a-zA-Z0-9$,;+@&=+]|%[a-fA-F0-9]{2})+))|(?!//))(/(?:[\-_.!~*'()a-zA-Z0-9:@&=+$,]|%[a-fA-F0-9]{2})*(?:;(?:[\-_.!~*'()a-zA-Z0-9:@&=+$,]|%[a-fA-F0-9]{2})*)*(?:/(?:[\-_.!~*'()a-zA-Z0-9:@&=+$,]|%[a-fA-F0-9]{2})*(?:;(?:[\-_.!~*'()a-zA-Z0-9:@&=+$,]|%[a-fA-F0-9]{2})*)*)*)?)(?:\?((?:[\-_.!~*'()a-zA-Z0-9;/?:@&=+$,\[\]]|%[a-fA-F0-9]{2})*))?)(?:\#((?:[\-_.!~*'()a-zA-Z0-9;/?:@&=+$,\[\]]|%[a-fA-F0-9]{2})*))?$";
             
             bool hasGAnchor;
             string t = RegexpTransformer.Transform(p, RubyRegexOptions.Extended | RubyRegexOptions.Multiline, out hasGAnchor);
@@ -1548,6 +1530,160 @@ RegexpError: premature end of char-class: /[[:alpha:/
 character class has duplicated range: /[aa]/
 /[aa]/
 ", 0, 6);
+        }
+
+        /// <summary>
+        /// In extended mode Onigmo skips white space before it reads the next token, so a space is nothing: not an atom of a group's
+        /// body ((?:a* )+ warns of its redundant nested '*' as (?:a*)+ does) and no end of the entity a quantifier after it applies to
+        /// (a* * is a**, which .NET refused as a nested quantifier). Without /x the space is a character. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ExtendedWhitespace1() {
+            TestOutput(@"
+def Warning.warn(message, **) = puts(message.sub(/\A.*?warning: /, """"))
+x = Regexp::EXTENDED
+Regexp.new('(?:a* )+', x)
+Regexp.new('(?:a* )+')
+p ""aaab""[Regexp.new('a *', x)], ""abab""[Regexp.new('(?:ab) {2}', x)], ""aab""[Regexp.new('a * ? b', x)]
+p ""aaa""[Regexp.new('a* *', x)], ""a b""[Regexp.new('a b')], ""ab""[Regexp.new('a\ b', x)]
+", @"
+regular expression has redundant nested repeat operator '*': /(?:a* )+/
+regular expression has redundant nested repeat operator '*': /a * ? b/
+""aaa""
+""abab""
+""aab""
+regular expression has redundant nested repeat operator '*': /a* */
+""aaa""
+""a b""
+nil
+", 0, 3);
+        }
+
+        /// <summary>
+        /// A \u{...} list in a group's body is as many atoms as the characters it names: (?:\u{61 62}*)+ is (?:ab*)+ and has no
+        /// redundant nested repeat, while (?:\u{61}*)+ still does. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_UnicodeListAtoms1() {
+            TestOutput(@"
+def Warning.warn(message, **) = puts(message[/redundant nested repeat operator '.'/])
+r = Regexp.new('(?:\u{61 62}*)+')
+p r =~ ""abbab"", $~[0]
+Regexp.new('(?:\u{61}*)+')
+", @"
+0
+""abbab""
+redundant nested repeat operator '*'
+", 0, 1);
+        }
+
+        /// <summary>
+        /// A \p or \P with no braces is a literal p (P) in Onigmo, with a verbose warning, even in an encoding without Unicode's
+        /// property tables: it names no property, so it is not refused as an unknown one ({}). MRI's unescape_nonascii still counts it as
+        /// a property, so the regexp keeps its source's encoding (fixed_encoding?). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_BracelessProperty1() {
+            TestOutput(@"
+def Warning.warn(message, **) = puts(message.sub(/\A.*?warning: /, """"))
+['\p'.b, '\P'.b, '\p'.encode('US-ASCII'), '[\p]'.b, '\pL'.b, '\p{}'.b, '\p{L}'.b, '\p{Alpha}'.b].each do |s|
+  r = (Regexp.new(s) rescue $!)
+  p r.is_a?(Exception) ? r : [r, r.encoding, r.fixed_encoding?, r =~ ""xp"", r =~ ""xP""]
+end
+", @"
+invalid Unicode Property \p: /\p/
+[/\p/, #<Encoding:BINARY (ASCII-8BIT)>, true, 1, nil]
+invalid Unicode Property \P: /\P/
+[/\P/, #<Encoding:BINARY (ASCII-8BIT)>, true, nil, 1]
+invalid Unicode Property \p: /\p/
+[/\p/, #<Encoding:US-ASCII>, true, 1, nil]
+invalid Unicode Property \p: /[\p]/
+[/[\p]/, #<Encoding:BINARY (ASCII-8BIT)>, true, 1, nil]
+invalid Unicode Property \p: /\pL/
+[/\pL/, #<Encoding:BINARY (ASCII-8BIT)>, true, nil, nil]
+#<RegexpError: invalid character property name {}: /\p{}/>
+#<RegexpError: invalid character property name {L}: /\p{L}/>
+[/\p{Alpha}/, #<Encoding:BINARY (ASCII-8BIT)>, true, 0, 0]
+", 0, 5);
+        }
+
+        /// <summary>
+        /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
+        /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
+        /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_EvalVerboseWarnings1() {
+            TestOutput(@"
+def Warning.warn(m, **) = puts(m.sub(/\A.*?warning: /, """"))
+def ev = eval('/[aa]/')
+[false, true, nil, true, true, false].each { |v| $VERBOSE = v; puts ""verbose=#{v.inspect}""; ev }
+def ev2(code) = eval(code, nil, ""f.rb"", 1)
+[false, true].each { |v| $VERBOSE = v; ev2('/[aa]/'); ev2('x = 1 if true') }
+puts :end
+", @"
+verbose=false
+verbose=true
+character class has duplicated range: /[aa]/
+verbose=nil
+verbose=true
+character class has duplicated range: /[aa]/
+verbose=true
+character class has duplicated range: /[aa]/
+verbose=false
+character class has duplicated range: /[aa]/
+end
+", 0, 4);
+        }
+
+        /// <summary>
+        /// MatchData#match and Enumerable#min_by/max_by take an index or a count from any object, as MRI's C does: the type tests ask
+        /// the classes (a BasicObject has no #is_a? or #nil?, and an object's own ones are not consulted), and an implicit #to_int is
+        /// called whatever its visibility. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void MatchData_MatchIndexAnyObject1() {
+            TestOutput(@"
+require 'ruby4'
+md = /(a)(b)/.match(""ab"")
+class B < BasicObject; def to_int = 1; end
+o = Object.new; def o.to_int = 2; o.singleton_class.send(:private, :to_int)
+n = Object.new; def n.is_a?(*) = raise(""is_a? called""); def n.to_int = 1
+s = Object.new; def s.nil? = true; def s.to_int = 1
+p md.match(B.new), md.match(o), md[o], md.match(n), md.match(s)
+p((md.match(nil) rescue $!), (md.match(:x) rescue $!), (md.match(Object.new) rescue $!))
+p [3, 1, 2].each.min_by(o) { _1 }, [3, 1, 2].each.max_by(o) { _1 }, [3, 1, 2].each.min_by(B.new) { _1 }, [3, 1, 2].each.max_by(s) { _1 }
+p [3, 1, 2].min(o), [3, 1, 2].max(o)
+", @"
+""a""
+""b""
+""b""
+""a""
+""a""
+#<TypeError: no implicit conversion from nil to integer>
+#<IndexError: undefined group name reference: x>
+#<TypeError: no implicit conversion of Object into Integer>
+[1, 2]
+[3, 2]
+[1]
+[3]
+[1, 2]
+[3, 2]
+");
+        }
+
+        /// <summary>
+        /// Enumerable#zip visits each of its arguments whatever Integer#+ does: the prelude's loop counts with Integer#succ, so an
+        /// Integer#+ redefined to skip one still has the argument that does not respond to #each refused. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Enumerable_ZipSuccIndex1() {
+            TestOutput(@"
+require 'ruby4'
+class Integer
+  alias plus_before_test +
+  def +(o) = (self == 0 && o == 1) ? 2 : plus_before_test(o)
+end
+p(({}.zip([], Object.new) rescue $!))
+p [1].zip([2], [3])
+", @"
+#<TypeError: wrong argument type Object (must respond to :each)>
+[[1, 2, 3]]
+");
         }
     }
 }

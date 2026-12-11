@@ -886,8 +886,9 @@ namespace IronRuby.Builtins {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
-                        atoms++;
+                        _escapeAtoms = 1;
                         ParseEscape();
+                        atoms += _escapeAtoms;
                         break;
 
                     case '#':
@@ -1057,6 +1058,15 @@ namespace IronRuby.Builtins {
                         break;
 
                     default:
+                        if (_extended && (c == ' ' || (c >= '\t' && c <= '\r'))) {
+                            // Onigmo skips white space in extended mode before it reads the next token, so the space is
+                            // nothing at all: not an atom of the group's body, and no end of the entity a quantifier after
+                            // it applies to ((?:a* )+ is (?:a*)+, a* * is a**). What the token before it handed on stays
+                            // for the token after.
+                            pendingGroupInner = groupInner;
+                            _loopGuardPending = loopGuard;
+                            break;
+                        }
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
@@ -1851,6 +1861,10 @@ namespace IronRuby.Builtins {
 
         #region Escapes
 
+        // The atoms the escape just parsed outside a class (ParseEscape) put in a group's body: one, or a \u{...}
+        // list's characters.
+        private int _escapeAtoms;
+
         private void ParseEscape() {
             int c = Read();
             if (c == -1) {
@@ -1955,6 +1969,8 @@ namespace IronRuby.Builtins {
                     if (Peek() == '{') {
                         // \u{1234 12345 123}
                         var codepoints = new List<int>(ParseUnicodeEscapeList());
+                        // the list is as many characters as it names: (?:\u{61 62}*)+ is (?:ab*)+, a body of two atoms
+                        _escapeAtoms = codepoints.Count;
                         for (int i = 0; i < codepoints.Count; i++) {
                             // a quantifier after the list applies to its last character, all of it
                             if (i == codepoints.Count - 1 && codepoints[i] >= 0x10000 && IsQuantifierNext()) {
