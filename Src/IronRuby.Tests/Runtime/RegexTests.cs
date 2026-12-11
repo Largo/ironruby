@@ -1649,6 +1649,41 @@ character class has duplicated range: /[aa]/
 end
 ", 0, 4);
         }
+
+        /// <summary>
+        /// MatchData#match and Enumerable#min_by/max_by take an index or a count from any object, as MRI's C does: the type tests ask
+        /// the classes (a BasicObject has no #is_a? or #nil?, and an object's own ones are not consulted), and an implicit #to_int is
+        /// called whatever its visibility. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void MatchData_MatchIndexAnyObject1() {
+            TestOutput(@"
+require 'ruby4'
+md = /(a)(b)/.match(""ab"")
+class B < BasicObject; def to_int = 1; end
+o = Object.new; def o.to_int = 2; o.singleton_class.send(:private, :to_int)
+n = Object.new; def n.is_a?(*) = raise(""is_a? called""); def n.to_int = 1
+s = Object.new; def s.nil? = true; def s.to_int = 1
+p md.match(B.new), md.match(o), md[o], md.match(n), md.match(s)
+p((md.match(nil) rescue $!), (md.match(:x) rescue $!), (md.match(Object.new) rescue $!))
+p [3, 1, 2].each.min_by(o) { _1 }, [3, 1, 2].each.max_by(o) { _1 }, [3, 1, 2].each.min_by(B.new) { _1 }, [3, 1, 2].each.max_by(s) { _1 }
+p [3, 1, 2].min(o), [3, 1, 2].max(o)
+", @"
+""a""
+""b""
+""b""
+""a""
+""a""
+#<TypeError: no implicit conversion from nil to integer>
+#<IndexError: undefined group name reference: x>
+#<TypeError: no implicit conversion of Object into Integer>
+[1, 2]
+[3, 2]
+[1]
+[3]
+[1, 2]
+[3, 2]
+");
+        }
     }
 }
 

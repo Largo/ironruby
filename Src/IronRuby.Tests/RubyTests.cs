@@ -256,6 +256,7 @@ namespace IronRuby.Tests {
                 Kernel_OptimizedMethodRedefinition1,
                 Kernel_OptimizedMethodTable1,
                 MatchData_MatchIndex1,
+                MatchData_MatchIndexAnyObject1,
                 Regex_Latin1Ctype1,
                 StringScanner_InsideCharacter1,
                 StringScanner_ShorterSubject1,
