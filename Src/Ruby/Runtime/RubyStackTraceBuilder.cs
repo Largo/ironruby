@@ -1454,6 +1454,12 @@ namespace IronRuby.Runtime {
             if (dynamicMethod && method.Name.StartsWith(Jit.JitStub.LineTrampolinePrefix, StringComparison.Ordinal)) {
                 return false;
             }
+            // the target of a call site past its chain of dispatchers (MegamorphicSite): dispatch, like the site's rule. Shown, it
+            // came first in the backtrace of a library method called there ("...:0:in 'megamorphic'"), whose frame then had no
+            // location: Kernel#set_trace_func's :c_return lost its caller's, and the event was dropped.
+            if (dynamicMethod && method.Name == Calls.MegamorphicSite.EntryMethodName) {
+                return false;
+            }
             if (type != null) {
                 if (type.Assembly == typeof(RubyOps).Assembly || type.Namespace != null && 
                     (type.Namespace.StartsWith("IronRuby.StandardLibrary", StringComparison.Ordinal) ||

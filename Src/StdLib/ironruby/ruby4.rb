@@ -12070,6 +12070,10 @@ class IO
   # already answers nil unless there is really a conversion to do - the external
   # side binary, or the two the same, both mean no - so its answer is the whole
   # condition here, once the decorators have had their turn.
+  #
+  # What a conversion error leaves of the text goes back to be read again, as MRI's read buffer keeps it: the
+  # bytes after the bad ones (and those the converter reads again), so the next read starts there and what
+  # came before the error is gone - `read' raises, and a second `read' answers the rest.
   def __transcode__(text)
     return text if text.nil?
     return text unless text.respond_to?(:encode)
@@ -12077,7 +12081,19 @@ class IO
     text = __decorate_newlines__(text, options, true) if __decorated__(options, true)
     target = internal_encoding
     return text if target.nil?
-    text.encode(target, **options.reject { |key, _| DECORATOR_OPTIONS__.include?(key) })
+    options = options.reject { |key, _| DECORATOR_OPTIONS__.include?(key) }
+    begin
+      text.encode(target, **options)
+    rescue ::Encoding::InvalidByteSequenceError, ::Encoding::UndefinedConversionError
+      converter = ::Encoding::Converter.new(text.encoding, target, **options) rescue nil
+      if converter
+        source = text.dup
+        converter.primitive_convert(source, ::String.new, nil, nil)
+        rest = converter.putback.b << source.b
+        ungetbyte(rest) unless rest.empty?
+      end
+      ::Kernel.raise
+    end
   end
   private :__transcode__
 

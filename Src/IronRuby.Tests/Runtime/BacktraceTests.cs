@@ -2179,5 +2179,28 @@ build
                 AreEqual(engine.CreateScriptSourceFromString(script, "release1.rb", SourceCodeKind.File).Execute().ToString(), "false");
             }
         }
+
+        /// <summary>
+        /// A library method called at a call site past its chain of dispatchers (MegamorphicSite) has its caller's location in a
+        /// backtrace: the site's entry method is dispatch, not a frame of its own. Shown, it gave the library method's frame no
+        /// file and line (":0:in 'BasicObject#instance_exec'"), and Kernel#set_trace_func's :c_return, which takes its location
+        /// from there, was dropped. Only interpreted code shares such a site between the receivers of many classes. Expected
+        /// output is CRuby 4.0's.
+        /// </summary>
+        public void Backtrace_MegamorphicSite1() {
+            const string script = @"require 'ruby4'; r = 20.times.map do
+  Class.new.new.instance_eval do
+    instance_exec { caller_locations(0, 2) }.map { |l| [l.lineno, l.label] }
+  end
+end
+r.uniq.inspect";
+            const string expected = @"[[[3, ""block (3 levels) in <main>""], [3, ""BasicObject#instance_exec""]]]";
+
+            foreach (int threshold in new[] { Int32.MaxValue, 1 }) {
+                var engine = Ruby.CreateEngine((setup) => { setup.Options["CompilationThreshold"] = threshold; });
+                AreEqual(engine.CreateScriptSourceFromString(script, "t.rb", SourceCodeKind.File).Execute().ToString(), expected);
+            }
+            AreEqual(Engine.CreateScriptSourceFromString(script, "t.rb", SourceCodeKind.File).Execute().ToString(), expected);
+        }
     }
 }

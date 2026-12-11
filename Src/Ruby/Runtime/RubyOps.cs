@@ -1773,10 +1773,6 @@ namespace IronRuby.Runtime {
                 );
             }
 
-            if (instanceOwner != null && scope.RubyContext.IsWarningEnabled("performance")) {
-                WarnOptimizedMethodRedefinition(scope.RubyContext, instanceOwner, body.Name);
-            }
-
             // the method's scope saves the result => singleton module-function uses instance-method
             var method = instanceMethod ?? singletonMethod;
 
@@ -1805,34 +1801,6 @@ namespace IronRuby.Runtime {
             return result;
         }
 
-        // MRI's vm_init_redefined_flag: the core methods its instructions inline, by class.
-        private static readonly Dictionary<string, string[]>/*!*/ _optimizedMethods = new Dictionary<string, string[]> {
-            { "Integer", new[] { "+", "-", "*", "/", "%", "==", "===", "<", "<=", ">", ">=", "[]", "succ", "&", "|" } },
-            { "Float", new[] { "+", "-", "*", "/", "%", "==", "===", "<", "<=", ">", ">=" } },
-            { "String", new[] { "+", "==", "===", "<<", "length", "size", "empty?", "succ", "=~", "freeze", "-@" } },
-            { "Array", new[] { "+", "<<", "[]", "[]=", "length", "size", "empty?", "max", "min", "hash", "pack", "include?" } },
-            { "Hash", new[] { "[]", "[]=", "length", "size", "empty?" } },
-            { "Symbol", new[] { "==", "===" } },
-            { "NilClass", new[] { "===", "nil?" } },
-            { "TrueClass", new[] { "===" } },
-            { "FalseClass", new[] { "===" } },
-            { "Regexp", new[] { "=~" } },
-            { "Proc", new[] { "call" } },
-            { "BasicObject", new[] { "!", "!=" } },
-        };
-
-        /// <summary>
-        /// Warning[:performance]: redefining a core method MRI's interpreter optimises is reported.
-        /// </summary>
-        private static void WarnOptimizedMethodRedefinition(RubyContext/*!*/ context, RubyModule/*!*/ owner, string/*!*/ name) {
-            string[] names;
-            if (owner.IsClass && owner.Name != null && _optimizedMethods.TryGetValue(owner.Name, out names)
-                && Array.IndexOf(names, name) >= 0) {
-                context.ReportCategoryWarning("performance",
-                    String.Format("Redefining '{0}#{1}' disables interpreter and JIT optimizations", owner.Name, name));
-            }
-        }
-
         /// <summary>
         /// The scope a method body is compiled against. Normally the one the `def' was written
         /// in; for a method of a refinement, one that also has the refinement's holder in use, so
@@ -1855,6 +1823,9 @@ namespace IronRuby.Runtime {
 
             // Do not trigger the add-method event just yet, we need to assign the result into closure before executing any user code.
             // If the method being defined is "method_added" itself, we would call that method before the info gets assigned to the closure.
+            // MRI warns about replacing a method its instructions inline before it says the method is redefined (which
+            // WarnMethodRedefinition does too, but not when warnRedefinition is false)
+            owner.WarnIfDisplacingOptimizedMethod(method.DefinitionName, method);
             if (warnRedefinition) {
                 owner.WarnMethodRedefinition(method.DefinitionName, method.Document.FileName, method.SourceSpan.Start.Line);
             }
@@ -3745,26 +3716,41 @@ namespace IronRuby.Runtime {
 
         #region CreateRegex
 
+        // An interpolated regexp (context given) reports Onigmo's warnings about its pattern each time it is made, as MRI's
+        // rb_reg_new_ary does through rb_reg_initialize - once for /o - and those given before what is wrong with it; a
+        // literal's come from the parser.
         private static RubyRegex/*!*/ CreateRegexWorker(
             RubyRegexOptions options, 
             StrongBox<RubyRegex> regexpCache, 
             bool isLiteralWithoutSubstitutions,
-            Func<RubyRegex> createRegex) {
+            Func<RubyRegex> createRegex,
+            RubyContext context = null) {
 
             try {
                 bool once = ((options & RubyRegexOptions.Once) == RubyRegexOptions.Once) || isLiteralWithoutSubstitutions;
                 if (once) {
                     // Note that the user is responsible for thread synchronization
                     if (regexpCache.Value == null) {
-                        regexpCache.Value = CreateFrozen(createRegex, isLiteralWithoutSubstitutions);
+                        var made = CreateFrozen(createRegex, isLiteralWithoutSubstitutions);
+                        if (context != null) {
+                            made.ReportWarnings(context);
+                        }
+                        regexpCache.Value = made;
                     }
                     return regexpCache.Value;
                 } else {
                     // In the future, we can consider caching the last Regexp. For some regexp literals 
                     // with substitution, the substition will be the same most of the time
-                    return CreateFrozen(createRegex, isLiteralWithoutSubstitutions);
+                    var made = CreateFrozen(createRegex, isLiteralWithoutSubstitutions);
+                    if (context != null) {
+                        made.ReportWarnings(context);
+                    }
+                    return made;
                 }
             } catch (RegexpError e) {
+                if (context != null) {
+                    RubyRegex.ReportWarnings(context, e);
+                }
                 if (isLiteralWithoutSubstitutions) {
                     // Ideally, this should be thrown during parsing of the source, even if the 
                     // expression happens to be unreachable at runtime.
@@ -3817,29 +3803,33 @@ namespace IronRuby.Runtime {
         }
         
         [Emitted]
-        public static RubyRegex/*!*/ CreateRegexM(MutableString str1, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache) {
+        public static RubyRegex/*!*/ CreateRegexM(MutableString str1, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache,
+            RubyContext/*!*/ context) {
             Func<RubyRegex> createRegex = delegate { var fixedEncoding = DynamicRegexEncoding(options, str1); return new RubyRegex(InDynamicRegexEncoding(CreateMutableStringM(str1, encoding), options, fixedEncoding, str1), options); };
-            return CreateRegexWorker(options, regexpCache, false, createRegex);
+            return CreateRegexWorker(options, regexpCache, false, createRegex, context);
         }
 
         [Emitted]
-        public static RubyRegex/*!*/ CreateRegexLM(string/*!*/ str1, MutableString str2, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache) {
+        public static RubyRegex/*!*/ CreateRegexLM(string/*!*/ str1, MutableString str2, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache,
+            RubyContext/*!*/ context) {
             Func<RubyRegex> createRegex = delegate { var fixedEncoding = DynamicRegexEncoding(options, MutableString.Create(str1, encoding), str2); return new RubyRegex(InDynamicRegexEncoding(CreateMutableStringLM(str1, str2, encoding), options, fixedEncoding,
                 MutableString.Create(str1, encoding), str2), options); };
-            return CreateRegexWorker(options, regexpCache, false, createRegex);
+            return CreateRegexWorker(options, regexpCache, false, createRegex, context);
         }
 
         [Emitted]
-        public static RubyRegex/*!*/ CreateRegexML(MutableString str1, string/*!*/ str2, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache) {
+        public static RubyRegex/*!*/ CreateRegexML(MutableString str1, string/*!*/ str2, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache,
+            RubyContext/*!*/ context) {
             Func<RubyRegex> createRegex = delegate { var fixedEncoding = DynamicRegexEncoding(options, str1, MutableString.Create(str2, encoding)); return new RubyRegex(InDynamicRegexEncoding(CreateMutableStringML(str1, str2, encoding), options, fixedEncoding,
                 str1, MutableString.Create(str2, encoding)), options); };
-            return CreateRegexWorker(options, regexpCache, false, createRegex);
+            return CreateRegexWorker(options, regexpCache, false, createRegex, context);
         }
 
         [Emitted]
-        public static RubyRegex/*!*/ CreateRegexMM(MutableString str1, MutableString str2, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache) {
+        public static RubyRegex/*!*/ CreateRegexMM(MutableString str1, MutableString str2, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache,
+            RubyContext/*!*/ context) {
             Func<RubyRegex> createRegex = delegate { var fixedEncoding = DynamicRegexEncoding(options, str1, str2); return new RubyRegex(InDynamicRegexEncoding(CreateMutableStringMM(str1, str2, encoding), options, fixedEncoding, str1, str2), options); };
-            return CreateRegexWorker(options, regexpCache, false, createRegex);
+            return CreateRegexWorker(options, regexpCache, false, createRegex, context);
         }
 
         /// <summary>
@@ -3937,9 +3927,10 @@ namespace IronRuby.Runtime {
         }
 
         [Emitted]
-        public static RubyRegex/*!*/ CreateRegexN(MutableString[]/*!*/ strings, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache) {
+        public static RubyRegex/*!*/ CreateRegexN(MutableString[]/*!*/ strings, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache,
+            RubyContext/*!*/ context) {
             Func<RubyRegex> createRegex = delegate { var fixedEncoding = DynamicRegexEncoding(options, strings); return new RubyRegex(InDynamicRegexEncoding(CreateMutableStringN(strings), options, fixedEncoding, strings), options); };
-            return CreateRegexWorker(options, regexpCache, false, createRegex);
+            return CreateRegexWorker(options, regexpCache, false, createRegex, context);
         }
 
         #endregion

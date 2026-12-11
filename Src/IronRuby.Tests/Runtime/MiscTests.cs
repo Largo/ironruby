@@ -13547,5 +13547,263 @@ rt(:dig, true)
 #<TypeError: Object does not have #dig method>
 ");
         }
+
+        /// <summary>
+        /// Warning[:performance]: MRI warns when one of the core methods its instructions inline loses its original entry - by
+        /// undef, remove_method, define_method, def or a new visibility - once, before 'method redefined' (rb_vm_check_redefinition_opt_method):
+        /// the definition after an undef replaces nothing original and says nothing. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Kernel_OptimizedMethodRedefinition1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(""#{category}: #{message.sub(/\A.*?warning: /, """")}"")
+Warning[:performance] = true
+class Integer
+  undef +
+  def +(x) = 1
+end
+class Float
+  remove_method :-
+end
+class String
+  define_method(:size) { 1 }
+end
+class NilClass
+  private :nil?
+end
+class Array
+  def max = 1
+end
+", @"
+performance: Redefining 'Integer#+' disables interpreter and JIT optimizations
+performance: Redefining 'Float#-' disables interpreter and JIT optimizations
+performance: Redefining 'String#size' disables interpreter and JIT optimizations
+: method redefined; discarding old size
+performance: Redefining 'NilClass#nil?' disables interpreter and JIT optimizations
+performance: Redefining 'Array#max' disables interpreter and JIT optimizations
+: method redefined; discarding old max
+", 0, 1);
+        }
+
+        /// <summary>
+        /// The methods whose loss CRuby's Warning[:performance] reports, by class, as CRuby 4.0 has them: more than its instructions
+        /// inline (String#%, Array#-, Integer#size), some defined in IronRuby's prelude (String#-@, Hash#<), and not Proc#>> or
+        /// String#include?. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Kernel_OptimizedMethodTable1() {
+            TestOutput(@"
+require 'ruby4'
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+Warning[:performance] = true
+[[String, :%], [Array, :-], [String, :-@], [Hash, :<], [NilClass, :=~], [Proc, :>>], [String, :include?], [Integer, :size]].each do |k, m|
+  k.send(:remove_method, m)
+end
+", @"
+Redefining 'String#%' disables interpreter and JIT optimizations
+Redefining 'Array#-' disables interpreter and JIT optimizations
+Redefining 'String#-@' disables interpreter and JIT optimizations
+Redefining 'Hash#<' disables interpreter and JIT optimizations
+Redefining 'NilClass#=~' disables interpreter and JIT optimizations
+Redefining 'Integer#size' disables interpreter and JIT optimizations
+");
+        }
+
+        /// <summary>
+        /// A Symbol#to_proc Proc called with a splat whose only element is a ruby2_keywords hash hands that hash
+        /// to the method as a plain Hash (a copy), as MRI's symbol proc does; one passed positionally stays the caller's,
+        /// still marked. The splat goes through the generic dispatcher with IR_SYMBOL_PROC_SITES on or off.
+        /// </summary>
+        public void SymbolProc_SplatKeywordReceiver1() {
+            TestOutput(@"
+require 'ruby4'
+class C; def m(*a, **k) = [a, k]; def r(x) = Hash.ruby2_keywords_hash?(x); end
+o = C.new
+h = Hash.ruby2_keywords_hash({k: 1})
+pr = :itself.to_proc
+q = ->(x) { Hash.ruby2_keywords_hash?(x) }
+r = pr.call(*[h])
+p Hash.ruby2_keywords_hash?(h), q.(r), r.equal?(h)
+h2 = Hash.ruby2_keywords_hash({k: 1})
+r2 = pr.call(h2)
+p Hash.ruby2_keywords_hash?(h2), q.(r2), r2.equal?(h2)
+p q.(pr.call(k: 1)), q.(pr.call(*[], k: 1)), q.(pr.call(**{k: 2})), q.(pr.call(*[], **{k: 2}))
+p q.(pr.(*[h])), q.(pr[*[h]]), q.(pr.yield(*[h]))
+ruby2_keywords def fw(*args) = :itself.to_proc.call(*args)
+p q.(fw(k: 4))
+p :m.to_proc.call(o, *[h]), :m.to_proc.call(o, *[1, h]), :m.to_proc.(o, *[h]), :m.to_proc.call(*[o, h])
+ruby2_keywords def fw3(*args) = :m.to_proc.call(*args)
+p fw3(o, k: 6), fw3(o, 1, k: 7)
+p :r.to_proc.call(o, *[h]), :r.to_proc.call(*[o, h])
+p [[o, h]].map { |a| :m.to_proc.call(*a) }
+", @"
+true
+false
+false
+true
+true
+true
+false
+false
+false
+false
+false
+false
+false
+false
+[[], {k: 1}]
+[[1], {k: 1}]
+[[], {k: 1}]
+[[], {k: 1}]
+[[], {k: 6}]
+[[1], {k: 7}]
+false
+false
+[[[], {k: 1}]]
+");
+        }
+
+        /// <summary>
+        /// TracePoint#enable(target:) with a method made by define_method traces its :call and :return and its block's events. MRI hooks
+        /// :call and :return on the method's definition: an alias of it is traced, another method defined with the same Proc is not.
+        /// A Proc target has block events only, so one wanting :call alone can enable no hook.
+        /// </summary>
+        public void TracePoint_BlockMethodTarget1() {
+            TestOutput(@"
+require 'ruby4'
+ev = []
+obj = Object.new
+obj.define_singleton_method(:foo) { 1 }
+bm = obj.method(:foo)
+tp1 = TracePoint.new(:return) { ev << :tp1 }
+tp2 = TracePoint.new(:return) { ev << :tp2 }
+tp1.enable(target: bm) { tp2.enable(target: bm) { obj.foo } }
+p ev
+ev = []
+rec = ->(tp) { ev << [tp.event, tp.method_id, tp.lineno] }
+a = TracePoint.new(:call, :return, &rec); b = TracePoint.new(:b_call, :b_return, :line, &rec)
+a.enable(target: bm) { b.enable(target: bm) { obj.foo }; obj.foo }
+p ev
+blk = Proc.new {}
+o = Object.new
+o.define_singleton_method(:one, &blk); o.define_singleton_method(:two, &blk)
+ev = []
+t1 = TracePoint.new(:call, :return, &rec); t2 = TracePoint.new(:call, :return, &rec)
+t1.enable(target: o.method(:one)) { o.one; o.two }
+p ev; ev = []
+t1.enable(target: o.method(:one)) { o.one; t2.enable(target: o.method(:two)) { o.two }; o.two; o.one }
+p ev; ev = []
+class << o; alias three one; end
+t1.enable(target: o.method(:one)) { o.three }
+p ev; ev = []
+t1.enable(target: o.method(:three)) { o.one }
+p ev; ev = []
+p (begin; TracePoint.new(:call) {}.enable(target: blk) {}; rescue => e; e; end)
+", @"
+[:tp2, :tp1]
+[[:call, :foo, 5], [:b_call, :foo, 5], [:line, :foo, 5], [:b_return, :foo, 5], [:return, :foo, 5], [:call, :foo, 5], [:return, :foo, 5]]
+[[:call, :one, 16], [:return, :one, 16]]
+[[:call, :one, 16], [:return, :one, 16], [:call, :two, 16], [:return, :two, 16], [:call, :one, 16], [:return, :one, 16]]
+[[:call, :one, 16], [:return, :one, 16]]
+[[:call, :one, 16], [:return, :one, 16]]
+#<ArgumentError: can not enable any hooks>
+");
+        }
+
+        /// <summary>
+        /// A library method left by an exception (a raise in it, a throw through it, a break out of its block) reports :c_return
+        /// with nil, as MRI does when it pops the C frame; a normal return reports its value.
+        /// </summary>
+        public void TracePoint_CReturnOnException1() {
+            TestOutput(@"
+ev = []
+ids = [:each, :throw, :catch, :const_missing, :+, :map, :fetch]
+tp = TracePoint.new(:c_call, :c_return) { |t| ev << [t.event, t.method_id, (t.event == :c_return ? t.return_value : nil)].compact if ids.include?(t.method_id) }
+tp.enable do
+  catch(:t) { [2].each { throw :t } }
+  (C::Nope rescue nil)
+  (""a"" + 1 rescue nil)
+  [1].each { break }
+  [1].map { |x| x + 1 }
+  ({}.fetch(:k) rescue nil)
+end
+ev.each { |e| p e }
+", @"
+[:c_call, :catch]
+[:c_call, :each]
+[:c_call, :throw]
+[:c_return, :throw]
+[:c_return, :each]
+[:c_return, :catch]
+[:c_call, :const_missing]
+[:c_return, :const_missing]
+[:c_call, :+]
+[:c_return, :+]
+[:c_call, :each]
+[:c_return, :each]
+[:c_call, :map]
+[:c_call, :+]
+[:c_return, :+, 2]
+[:c_return, :map, [2]]
+[:c_call, :fetch]
+[:c_return, :fetch]
+");
+        }
+
+        /// <summary>
+        /// A call no method answers reports :c_call and :c_return of BasicObject#method_missing, a C function in MRI, for a
+        /// variable-like call, a call with a receiver, and super from a method_missing of its own; the override itself is a Ruby
+        /// method and reports nothing of the kind.
+        /// </summary>
+        public void TracePoint_DefaultMethodMissing1() {
+            TestOutput(@"
+class C
+  def method_missing(name, *) = name == :mine ? :handled : super
+  def respond_to_missing?(*) = true
+end
+ev = []
+tp = TracePoint.new(:c_call, :c_return) { |t| ev << [t.event, t.method_id, t.defined_class] if t.method_id == :method_missing }
+o = C.new
+tp.enable do
+  (missing_one rescue nil)
+  (Object.new.foo rescue nil)
+  o.mine
+  (o.other rescue nil)
+end
+ev.each { |e| p e }
+", @"
+[:c_call, :method_missing, BasicObject]
+[:c_return, :method_missing, BasicObject]
+[:c_call, :method_missing, BasicObject]
+[:c_return, :method_missing, BasicObject]
+[:c_call, :method_missing, BasicObject]
+[:c_return, :method_missing, BasicObject]
+");
+        }
+
+        /// <summary>
+        /// super into a library method reports :c_call and :c_return, as a call of it does: Array#size from a subclass's size,
+        /// and BasicObject#method_missing from an override's super.
+        /// </summary>
+        public void TracePoint_SuperIntoLibrary1() {
+            TestOutput(@"
+class C
+  def method_missing(name, *a) = super(name, *a)
+end
+class D < Array
+  def size = super
+end
+ev = []
+tp = TracePoint.new(:c_call, :c_return) { |t| ev << [t.event, t.method_id, t.defined_class] if [:method_missing, :size].include?(t.method_id) }
+tp.enable do
+  (C.new.other rescue nil)
+  D.new.size
+end
+ev.each { |e| p e }
+", @"
+[:c_call, :method_missing, BasicObject]
+[:c_return, :method_missing, BasicObject]
+[:c_call, :size, Array]
+[:c_return, :size, Array]
+");
+        }
     }
 }

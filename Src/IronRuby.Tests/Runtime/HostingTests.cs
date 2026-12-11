@@ -1484,5 +1484,66 @@ end
             IronRuby.Hosting.RubyCommandLine.ApplyScriptLineKCode(Context, options, switches);
             Assert(switches.Count == 0 && Context.DefaultExternalEncoding == IronRuby.Builtins.RubyEncoding.UTF8);
         }
+
+        /// <summary>
+        /// -W:name for a category Ruby does not have warns, under the $VERBOSE of the switches before it, as MRI's rb_warn in
+        /// ruby.c does (CRuby's TestRubyOptions#test_warning and #test_rubyopt); -W:no-name names the category without "no-".
+        /// </summary>
+        public void HostingUnknownWarningCategory1() {
+            var saved = Console.Error;
+            foreach (var args in new[] { new[] { "-W:qux", "-e", "1" }, new[] { "-W:no-qux", "-e", "1" }, new[] { "-W0", "-W:qux", "-e", "1" },
+                new[] { "-W:qux", "-W0", "-e", "1" }, new[] { "-W:qux,deprecated", "-e", "1" }, new[] { "-W:deprecated", "-e", "1" } }) {
+                var error = new System.IO.StringWriter();
+                Console.SetError(error);
+                try {
+                    ParseRubyOptions(args);
+                } finally {
+                    Console.SetError(saved);
+                }
+                string expected = (args[0] == "-W0" || args[0] == "-W:deprecated") ? "" :
+                    "ruby: warning: unknown warning category: '" + (args[0] == "-W:qux,deprecated" ? "qux,deprecated" : "qux") + "'\n";
+                Assert(error.ToString() == expected, String.Join(" ", args) + ": " + error.ToString());
+            }
+        }
+
+        /// <summary>
+        /// A program read from stdin (`ruby - args`) has its #!...ruby line's switches taken as a script file's are, -s among
+        /// them (CRuby's TestRubyOptions#test_sflag): the line is the program's first, if it is a #! line that names ruby.
+        /// </summary>
+        public void StdinShebang1() {
+            Func<string, string> shebang = s => {
+                byte[] bytes = System.Text.Encoding.Latin1.GetBytes(s);
+                return IronRuby.Hosting.RubyCommandLine.StdinShebang(bytes, bytes.Length);
+            };
+            Assert(shebang("#!ruby -s\np $abc\n") == "#!ruby -s");
+            Assert(shebang("#!/usr/bin/env ruby -w\r\nx") == "#!/usr/bin/env ruby -w");
+            Assert(shebang("#!ruby -s") == "#!ruby -s");
+            Assert(shebang("#!/bin/sh\np 1\n") == null);
+            Assert(shebang("p 1\n#!ruby -s\n") == null);
+            Assert(shebang("#") == null);
+        }
+
+        /// <summary>
+        /// A feature --enable or --disable sets on the command line keeps that setting over RUBYOPT's (MRI's FEATURE_SET_RESTORE
+        /// in process_options), --enable=all and --disable=all included; one the command line does not name takes RUBYOPT's
+        /// (CRuby's TestRubyOptions#test_frozen_string_literal).
+        /// </summary>
+        public void HostingRubyOptFeatures1() {
+            string rubyopt = Environment.GetEnvironmentVariable("RUBYOPT");
+            Func<string, string[], object> frozen = (env, args) => {
+                Environment.SetEnvironmentVariable("RUBYOPT", env);
+                object value;
+                return ParseRubyOptions(args).Options.TryGetValue("FrozenStringLiteral", out value) ? value : null;
+            };
+            try {
+                Assert((int)frozen("--enable=frozen-string-literal", new[] { "--disable=frozen-string-literal", "-e", "1" }) == -1);
+                Assert((int)frozen("--disable=frozen-string-literal", new[] { "--enable=frozen_string_literal", "-e", "1" }) == 1);
+                Assert((int)frozen("--enable=frozen-string-literal", new[] { "-e", "1" }) == 1);
+                Assert((int)frozen("--enable=all", new[] { "--disable=frozen-string-literal", "-e", "1" }) == -1);
+                Assert((int)frozen("--disable=all", new[] { "--enable=frozen-string-literal", "-e", "1" }) == 1);
+            } finally {
+                Environment.SetEnvironmentVariable("RUBYOPT", rubyopt);
+            }
+        }
     }
 }

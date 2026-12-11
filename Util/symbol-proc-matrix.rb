@@ -60,6 +60,11 @@ row "redefined", begin
   c.class_eval { def m = :new }
   [first, pr.call(x), [x].map(&:m)]
 end
+row "ruby2_keywords splat", begin
+  h = Hash.ruby2_keywords_hash({ k: 1 })
+  q = ->(x) { Hash.ruby2_keywords_hash?(x) }
+  [q.(:itself.to_proc.call(*[h])), q.(:itself.to_proc.call(h)), q.(:itself.to_proc.(*[h])), :kw.to_proc.call(s1, *[h]), :kw.to_proc.call(*[s1, h]), q.(:itself.to_proc.call(*[], k: 1))]
+end
 row "hot", (1..3000).sum { |i| :one.to_proc.call(s1, i)[2] + [i].map(&:succ)[0] + :two.to_proc.call(s2, i, 1)[3] + :kw.to_proc.call(s1, i, k: 2)[2] }
 row "polymorphic", [1, 2.5, "x", [1], { a: 1 }, nil, :s].map(&:to_s)
 row "threads", 4.times.map { |t| Thread.new { (1..2000).all? { |i| [i, t].map(&:succ) == [i + 1, t + 1] && :one.to_proc.call(s1, t) == [:one, 1, t] } } }.map(&:value)

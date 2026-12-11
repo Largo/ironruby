@@ -1432,6 +1432,123 @@ invalid Unicode Property \p: /\p/
 true
 ", 0, 8);
         }
+
+        /// <summary>
+        /// A '[' followed by ':' in a class starts a POSIX bracket only if an unescaped ':]' comes before any unescaped ']'
+        /// (fetch_token_in_cc), else a nested class: [[:alpha\:]], [[:alpha:foo]]. In a bracket a known name that ':]' does not
+        /// follow is an error, as is ':]' after an unknown name of up to 20 characters; a longer one leaves the '[' a member of the
+        /// class, with a warning (parse_posix_bracket). A warning given before the error is still given. Expected output is CRuby
+        /// 4.0's.
+        /// </summary>
+        public void Regex_PosixBracketOpen1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+['[[:alpha\:]]', '[[:alpha:foo]0]', '[[:abcdefghijklmnopqrstu:]]+', '[[:alp:]]', '[[:alphax:]]', '[[:alpha', '[[:^digit:]x]'].each do |s|
+  r = Regexp.new(s)
+  puts ""#{s} #{%w(a : [ ] f 0 1 x).select { r.match?(_1) }.join}""
+rescue RegexpError => e
+  puts e.message
+end
+$VERBOSE = true
+Regexp.new('[[:alpha:') rescue puts $!.message
+", @"
+character class has duplicated range: /[[:alpha\:]]/
+[[:alpha\:]] a:
+character class has duplicated range: /[[:alpha:foo]0]/
+[[:alpha:foo]0] a:f0
+character class has '[' without escape: /[[:abcdefghijklmnopqrstu:]]+/
+character class has duplicated range: /[[:abcdefghijklmnopqrstu:]]+/
+regular expression has ']' without escape: /[[:abcdefghijklmnopqrstu:]]+/
+[[:abcdefghijklmnopqrstu:]]+ 
+invalid POSIX bracket type: /[[:alp:]]/
+invalid POSIX bracket type: /[[:alphax:]]/
+premature end of char-class: /[[:alpha/
+character class has duplicated range: /[[:^digit:]x]/
+[[:^digit:]x] a:[]fx
+character class has duplicated range: /[[:alpha:/
+premature end of char-class: /[[:alpha:/
+", 0, 7);
+        }
+
+        /// <summary>
+        /// A look-behind's body may hold only what Onigmo can match backwards (check_type_tree: no look-ahead, atomic group,
+        /// backreference, \z, \R, possessive quantifier; no capture in a negative one) and must have a fixed length
+        /// (get_char_length_tree: alternatives of different lengths only at its top, a (?:...) group being its body). .NET takes
+        /// any look-behind, so this is checked by itself. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LookBehindPattern1() {
+            TestOutput(@"
+['(?<=.*)', '(?<=a{1,3})', '(?<=a{2})', '(?<=a|bc)', '(?<=(?:a|bc))', '(?<=x(?:a|bc))', '(?<=(a|bc))', '(?<=(?i:a|bc))',
+ '(?<=a(?=b))', '(?<=(?>a))', '(?<=a?+)', '(?<=a{2}?)', '(?<=a\z)', '(?<=\Aa\b)', '(?<=\R)', '(?<=(a)\1)', '(?<=\12)',
+ '(?<!(a))', '(?<!(?:a))', '(?<=(?<n>ab)\g<n>)', '(?<=(?<n>a|bc)\g<n>)', '(?<=a(?<!b)c)', '(?<!a(?<=(b))c)', '(?<=(?#x)a|bc)',
+ '(?<=\u{61 62}|c)'].each do |s|
+  r = begin; Regexp.new(s); ""ok""; rescue RegexpError => e; e.message; end
+  puts ""#{s} #{r}""
+end
+p ""BXC"".match?(/(?<=A|B.)C/), ""BC"" =~ /(?<!A|B.)C/
+", @"
+(?<=.*) invalid pattern in look-behind: /(?<=.*)/
+(?<=a{1,3}) invalid pattern in look-behind: /(?<=a{1,3})/
+(?<=a{2}) ok
+(?<=a|bc) ok
+(?<=(?:a|bc)) ok
+(?<=x(?:a|bc)) invalid pattern in look-behind: /(?<=x(?:a|bc))/
+(?<=(a|bc)) invalid pattern in look-behind: /(?<=(a|bc))/
+(?<=(?i:a|bc)) invalid pattern in look-behind: /(?<=(?i:a|bc))/
+(?<=a(?=b)) invalid pattern in look-behind: /(?<=a(?=b))/
+(?<=(?>a)) invalid pattern in look-behind: /(?<=(?>a))/
+(?<=a?+) invalid pattern in look-behind: /(?<=a?+)/
+(?<=a{2}?) invalid pattern in look-behind: /(?<=a{2}?)/
+(?<=a\z) invalid pattern in look-behind: /(?<=a\z)/
+(?<=\Aa\b) ok
+(?<=\R) invalid pattern in look-behind: /(?<=\R)/
+(?<=(a)\1) invalid pattern in look-behind: /(?<=(a)\1)/
+(?<=\12) ok
+(?<!(a)) invalid pattern in look-behind: /(?<!(a))/
+(?<!(?:a)) ok
+(?<=(?<n>ab)\g<n>) ok
+(?<=(?<n>a|bc)\g<n>) invalid pattern in look-behind: /(?<=(?<n>a|bc)\g<n>)/
+(?<=a(?<!b)c) ok
+(?<!a(?<=(b))c) invalid pattern in look-behind: /(?<!a(?<=(b))c)/
+(?<=(?#x)a|bc) ok
+(?<=\u{61 62}|c) ok
+true
+1
+");
+        }
+
+        /// <summary>
+        /// An interpolated regexp reports Onigmo's warnings about its pattern each time it is made (once with /o), as MRI's
+        /// rb_reg_new_ary does through rb_reg_initialize, and those given before what is wrong with it when it is refused; $VERBOSE
+        /// decides the verbose ones when it is made. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_InterpolatedWarnings1() {
+            TestOutput(@"
+def Warning.warn(m, **) = print(m.sub(/\A.*?warning: /, """"))
+x = ""a""
+r = nil
+2.times { r = /#{x}**/ }
+r = /#{x}**/o
+r = /#{x}*#{x}**/
+$VERBOSE = true
+re = ""[[:alpha:""
+(%r""#{re}"" rescue puts ""#{$!.class}: #{$!.message}"")
+y = ""[aa]""
+r = /#{y}/
+$VERBOSE = false
+r = /#{y}/
+p r
+", @"
+regular expression has redundant nested repeat operator '*': /a**/
+regular expression has redundant nested repeat operator '*': /a**/
+regular expression has redundant nested repeat operator '*': /a**/
+regular expression has redundant nested repeat operator '*': /a*a**/
+character class has duplicated range: /[[:alpha:/
+RegexpError: premature end of char-class: /[[:alpha:/
+character class has duplicated range: /[aa]/
+/[aa]/
+", 0, 6);
+        }
     }
 }
 

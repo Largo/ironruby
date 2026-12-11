@@ -26,3 +26,9 @@ t("File.read opts")   { s = File.read("#{RK}/tr.txt", encoding: "utf-8:iso-8859-
 t("undefined char")   { File.binwrite("#{RK}/tr2.txt", "\xE3\x81\x82"); File.open("#{RK}/tr2.txt", "r:utf-8:iso-8859-1") { |f| f.read } }
 t("same enc")         { File.open("#{RK}/tr.txt", "r:utf-8:utf-8") { |f| f.read.encoding.to_s } }
 t("binary internal")  { File.open("#{RK}/tr.txt", "r:binary:utf-8") { |f| f.read.encoding.to_s } }
+# a conversion error leaves what follows the bad bytes to be read next (MRI's read buffer keeps it)
+File.binwrite("#{RK}/tr3.txt", "\xE3\x81\x82\x80\xE3\x81\x86\n2\n")
+t("read after invalid") { File.open("#{RK}/tr3.txt", "r:utf-8:euc-jp") { |f| e = (f.read rescue $!); [e.class, e.error_bytes, f.read.bytes] } }
+t("gets after invalid") { File.open("#{RK}/tr3.txt", "r:utf-8:euc-jp") { |f| e = (f.gets rescue $!); [e.class, f.gets.bytes, f.gets] } }
+t("readlines after invalid") { File.open("#{RK}/tr3.txt", "r:utf-8:euc-jp") { |f| e = (f.readlines rescue $!); [e.class, f.readlines.map(&:bytes)] } }
+t("read after undefined") { File.binwrite("#{RK}/tr4.txt", "a\xEF\xBF\xBDb"); File.open("#{RK}/tr4.txt", "r:utf-8:euc-jp", invalid: :replace) { |f| e = (f.read rescue $!); [e.class, f.read] } }

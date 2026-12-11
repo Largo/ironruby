@@ -24,7 +24,7 @@ namespace IronRuby.Builtins {
     /// <summary>
     /// Converts a Ruby regexp pattern to a CLR pattern
     /// </summary>
-    internal sealed class RegexpTransformer {
+    internal sealed partial class RegexpTransformer {
         private readonly string/*!*/ _rubyPattern;
         private int _index;
         private StringBuilder/*!*/ _sb;
@@ -232,7 +232,7 @@ namespace IronRuby.Builtins {
 
         /// <summary>
         /// The warnings Onigmo gives while compiling the pattern, without the ": /pattern/" MRI
-        /// appends. Null if there are none or the pattern does not compile.
+        /// appends, up to what is wrong with it if it does not compile. Null if there are none.
         /// </summary>
         internal static List<RegexpWarning> GetWarnings(string/*!*/ rubyPattern, RubyRegexOptions options) {
             var transformer = new RegexpTransformer(rubyPattern);
@@ -240,10 +240,13 @@ namespace IronRuby.Builtins {
             try {
                 transformer.Transform();
             } catch (Exception) {
-                return null;
+                // the warnings given before what is wrong with the pattern
             }
             return transformer._warnings;
         }
+
+        /// <summary>The key of the warnings an exception of Transform carries in its Data, if any were given.</summary>
+        internal const string WarningsKey = "IronRuby.RegexpWarnings";
 
         internal static string Transform(string/*!*/ rubyPattern, RubyRegexOptions options, out bool hasGAnchor) {
             return Transform(rubyPattern, options, out hasGAnchor, false);
@@ -312,7 +315,16 @@ namespace IronRuby.Builtins {
             transformer._state.AstralSafe = astralSafe;
             transformer._state.AsciiCtype = asciiCtype;
             transformer._state.Latin1Ctype = latin1Ctype;
-            var result = transformer.Transform();
+            string result;
+            try {
+                result = transformer.Transform();
+            } catch (Exception e) {
+                // Onigmo gives a warning as it parses, so one before what is wrong with the pattern is given too
+                if (transformer._warnings != null) {
+                    e.Data[WarningsKey] = transformer._warnings;
+                }
+                throw;
+            }
             transformer.CheckForwardBackreferences();
             hasGAnchor = transformer._hasGAnchor;
             asciiCtypeApplied = transformer._state.AsciiCtypeApplied;
@@ -1445,6 +1457,8 @@ namespace IronRuby.Builtins {
             int groupNumber = -1;
             string groupName = null;
             bool plainGroup = false;
+            // 1 for a positive look-behind, 2 for a negative one
+            int lookBehind = 0;
             if (Read('?')) {
                 int c = Read();
                 if (c == '#') {
@@ -1505,6 +1519,7 @@ namespace IronRuby.Builtins {
                             // positive/negative lookbehind assertion
                             Append('<');
                             Append((char)c);
+                            lookBehind = (c == '=') ? 1 : 2;
                         } else {
                             _groupCount++;
                             groupNumber = _groupCount;
@@ -1609,10 +1624,14 @@ namespace IronRuby.Builtins {
                     };
                 }
             }
+            bool extendedInBody = _extended;
             _groupDepth++;
             Parse(true);
             _groupDepth--;
             _plainGroupInner = plainGroup ? _groupBodyQuantifier : null;
+            if (lookBehind != 0) {
+                CheckLookBehind(_rubyPattern.Substring(bodyStart, _index - 1 - bodyStart), lookBehind == 2, extendedInBody);
+            }
             _characterClassMode = savedMode;
             _dotAll = savedDotAll;
             _extended = savedExtended;
@@ -3178,10 +3197,14 @@ namespace IronRuby.Builtins {
             // [:^alnum:]
             // ([^:alnum:] is not one: it is the class of anything but ':', 'a', 'l', 'n', 'u' and 'm')
             if (nested) {
-                var parsed = ParsePosixCharacterClass();
+                bool literalBracket;
+                var parsed = ParsePosixCharacterClass(out literalBracket);
                 if (parsed != null) {
                     posixClass = true;
                     return parsed;
+                }
+                if (literalBracket) {
+                    return null;
                 }
             }
 
@@ -3242,8 +3265,11 @@ namespace IronRuby.Builtins {
         private CharacterSet ParseCharacterGroupUnion(bool afterAnd) {
             CharacterSet result = CharacterSet.Empty;
             bool firstMember = true;
-            // the members as written, before /i folds them, for Onigmo's warning about a duplicated range
+            // the members as written, before /i folds them, for Onigmo's warning about a duplicated range; a member is
+            // checked once the token after it has been read, as Onigmo adds it to the class only then (next_state_val),
+            // so the last one of a class the pattern ends in is not
             CharacterSet written = CharacterSet.Empty;
+            CharacterSet pendingMember = null;
             // Under /i each member takes the characters Onigmo folds into it, as it is added (FoldsCase): an intersection
             // then works on the folded operands, and a member that does not fold - \w, a nested class, which folded its own
             // members, a POSIX class of (?a) - takes nothing ([s\w]/i matches U+017F, which folds to s, but not U+212A).
@@ -3256,6 +3282,10 @@ namespace IronRuby.Builtins {
                 _hyphenState = firstMember ? (afterAnd ? HyphenAfterAnd : HyphenAtStart) : HyphenAfterMember;
                 firstMember = false;
                 var set = ParseCharacter(ref codepoints, out mayStartRange);
+                if (pendingMember != null) {
+                    written = CheckDuplicatedRange(written, pendingMember);
+                    pendingMember = null;
+                }
                 if (set == null) {
                     break;
                 }
@@ -3317,7 +3347,7 @@ namespace IronRuby.Builtins {
                         set.Text + "-" + rangeEnd.Text);
                 }
 
-                written = CheckDuplicatedRange(written, set);
+                pendingMember = set;
                 if (_memberFolds && FoldsCase) {
                     set = set.WithCaseFolds(true);
                 }
@@ -3412,6 +3442,12 @@ namespace IronRuby.Builtins {
                     // mayStartRange tells the two apart for the caller.
                     bool posixClass;
                     var group = ParseCharacterGroup(true, out posixClass);
+                    if (group == null) {
+                        // a '[' that starts neither a POSIX bracket nor a nested class (ParsePosixCharacterClass)
+                        WarnUnescapedInClass('[');
+                        mayStartRange = true;
+                        return CharacterSet.MakeCharacter('[', @"\[");
+                    }
                     mayStartRange = posixClass;
                     // a POSIX class folds as a property does, but in (?a), where it is ASCII; a nested class folded its own
                     _memberFolds = posixClass && _characterClassMode != CharacterClassMode.Ascii;
@@ -3511,14 +3547,25 @@ namespace IronRuby.Builtins {
 
         // [:xxx:] in character class
         // [^:xxx:] in character class
-        private CharacterSet ParsePosixCharacterClass() {
-            int i = 0;
-            if (Peek(i) == ':') {
-                i++;
-            } else {
+        // Onigmo's PBS, in the order it tries the names.
+        private static readonly string[] _posixBracketNames = {
+            "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit", "ascii", "word"
+        };
+
+        /// <summary>
+        /// After a '[' in a class: the POSIX bracket that starts there, or null. A '[' followed by ':' starts one only if an
+        /// unescaped ":]" comes before any unescaped ']' (fetch_token_in_cc's str_exist_check_with_esc), else it opens a nested
+        /// class ([[:alpha\:]], [[:alpha:foo]0]). Then, as parse_posix_bracket reads it: a known name that ":]" does not follow
+        /// is an error, as is ":]" after an unknown one of up to 20 characters ([[:alp:]]); otherwise the '[' is a member of
+        /// the class itself (<paramref name="literalBracket"/>), and what follows it is read as more members.
+        /// </summary>
+        private CharacterSet ParsePosixCharacterClass(out bool literalBracket) {
+            literalBracket = false;
+            if (Peek() != ':' || !HasPosixBracketEnd()) {
                 return null;
             }
 
+            int i = 1;
             bool positive = true;
             if (Peek(i) == '^') {
                 positive = false;
@@ -3526,27 +3573,55 @@ namespace IronRuby.Builtins {
             }
 
             int start = _index + i;
-
-            int c;
-            while ((c = Peek(i)) != ':' && c != -1) {
-                i++;
+            int length = _rubyPattern.Length;
+            const int NameMinLength = 4, CheckLimit = 20;
+            if (length - start >= NameMinLength + 3) {
+                foreach (string name in _posixBracketNames) {
+                    if (String.CompareOrdinal(_rubyPattern, start, name, 0, name.Length) == 0) {
+                        int after = start + name.Length;
+                        if (String.CompareOrdinal(_rubyPattern, after, ":]", 0, 2) != 0) {
+                            throw MakeError("invalid POSIX bracket type");
+                        }
+                        _index = after + 2;
+                        int table = UnicodeProperties.FindPosix(name);
+                        if (_state.Latin1Ctype) {
+                            return MakeLatin1PosixCharacterClass(table, name, positive);
+                        }
+                        return MakePosixCharacterClass(table, positive);
+                    }
+                }
             }
 
-            if (c == -1 || Peek(i + 1) != ']') {
-                return null;
+            int j = start, count = 0, c = 0;
+            while (j < length && (c = _rubyPattern[j]) != ':' && c != ']') {
+                j++;
+                if (++count > CheckLimit) {
+                    break;
+                }
             }
-
-            string name = _rubyPattern.Substring(start, _index + i - start);
-            _index += i + 2;
-
-            int table = UnicodeProperties.FindPosix(name);
-            if (table < 0) {
+            if (c == ':' && j + 1 < length && _rubyPattern[j + 1] == ']') {
                 throw MakeError("invalid POSIX bracket type");
             }
-            if (_state.Latin1Ctype) {
-                return MakeLatin1PosixCharacterClass(table, name, positive);
+            literalBracket = true;
+            return null;
+        }
+
+        // str_exist_check_with_esc(":]", bad: ']') from the ':' after the '['.
+        private bool HasPosixBracketEnd() {
+            bool escaped = false;
+            for (int k = _index; k < _rubyPattern.Length; k++) {
+                char x = _rubyPattern[k];
+                if (escaped) {
+                    escaped = false;
+                } else if (x == ':' && k + 1 < _rubyPattern.Length && _rubyPattern[k + 1] == ']') {
+                    return true;
+                } else if (x == ']') {
+                    return false;
+                } else if (x == '\\') {
+                    escaped = true;
+                }
             }
-            return MakePosixCharacterClass(table, positive);
+            return false;
         }
 
         private static readonly int[] _asciiRange = new int[] { 0, 0x7f };

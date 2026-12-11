@@ -1620,6 +1620,37 @@ end
         }
 
         /// <summary>
+        /// A conversion error in a read leaves what follows the bad bytes to be read next, as MRI's read buffer keeps it: read and
+        /// gets raise, and the next one answers the rest; what came before the error is gone. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReadAfterConversionError1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+path = File.join(Dir.tmpdir, ""ir_invalid_read_#{$$}.txt"")
+begin
+  File.binwrite(path, ""あい\x80うえ\n2\n"")
+  open(path, ""r:utf-8:euc-jp"") { |f| (f.read rescue p [$!.class, $!.error_bytes]); p f.read }
+  open(path, ""r:utf-8:euc-jp"") { |f| (f.gets rescue p [$!.class, $!.error_bytes]); p f.gets, f.gets }
+  File.binwrite(path, ""a�b"")
+  open(path, ""r:utf-8:euc-jp"", invalid: :replace) { |f| (f.read rescue p $!.class); p f.read }
+  open(path, ""r:utf-8:euc-jp"", undef: :replace) { |f| p f.read }
+ensure
+  File.delete(path)
+end
+", @"
+[Encoding::InvalidByteSequenceError, ""\x80""]
+""\x{A4A6}\x{A4A8}\n2\n""
+[Encoding::InvalidByteSequenceError, ""\x80""]
+""\x{A4A6}\x{A4A8}\n""
+""2\n""
+Encoding::UndefinedConversionError
+""b""
+""a?b""
+");
+        }
+
+        /// <summary>
         /// IO#read of a length past an Int32 that the host's memory could hold reads, as CRuby's does once io_setstrbuf has
         /// made room for it; only a stream with more left than a string holds is the NoMemoryError. Expected output is CRuby 4.0's.
         /// </summary>
