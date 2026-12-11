@@ -1285,6 +1285,13 @@ namespace IronRuby.Runtime {
                 return label;
             }
 
+            // a label of the method's own, for an entry whose CRuby counterpart is on a class the library cannot own
+            var frameLabel = (RubyFrameLabelAttribute)Attribute.GetCustomAttribute(method, typeof(RubyFrameLabelAttribute), false);
+            if (frameLabel != null) {
+                _libraryMethodLabels.TryAdd(method, frameLabel.Label);
+                return frameLabel.Label;
+            }
+
             RubyMethodAttribute chosen = null;
             foreach (RubyMethodAttribute attr in attrs) {
                 if ((attr.MethodAttributes & RubyMethodAttributes.Instance) != 0) {

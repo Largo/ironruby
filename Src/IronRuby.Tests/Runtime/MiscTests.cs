@@ -2479,6 +2479,474 @@ nil
         }
 
         /// <summary>
+        /// JSON.parse's max_nesting is read as the json gem's parser_config_init reads it, RTEST(val) ?
+        /// FIX2INT(val) : 0: nil and false for no limit, anything else converted as NUM2INT converts it, with
+        /// its TypeError and RangeError, when a ParserConfig is made. Anything but an Integer was the default 100.
+        /// </summary>
+        public void Json_MaxNesting1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+def t(label)
+  puts ""#{label}: #{yield.inspect}""
+rescue => e
+  puts ""#{label}: #{e.class}: #{e.message}""
+end
+
+# max_nesting is read as the gem's parser_config_init reads it: nil and false for no limit, else NUM2INT
+to_int = Object.new
+def to_int.to_int = 2
+deep = '[[[1]]]'
+['x', true, :a, 1.5, 2.9, Rational(5, 2), to_int, nil, false, 0, -1, 2, 3,
+ 2**31, -2**31 - 1, 2**63, -2**64, 3e9, Float::NAN, Float::INFINITY].each_with_index do |v, i|
+  t(""parse #{i}"") { JSON.parse(deep, max_nesting: v) }
+end
+# a ParserConfig reads it when it is made, and Parser.parse, parse! and load as JSON.parse does
+t('Parser.new') { JSON::Parser.new(deep, max_nesting: 'x') }
+t('Parser.new 1.5') { JSON::Parser.new(deep, max_nesting: 1.5).parse }
+t('ParserConfig.new') { JSON::Ext::ParserConfig.new(max_nesting: true) }
+t('Parser.parse') { JSON::Parser.parse(deep, max_nesting: 2**40) }
+t('parse!') { JSON.parse!(deep, max_nesting: 2.5) }
+t('load') { JSON.load(deep, nil, max_nesting: :a) }
+", @"
+parse 0: TypeError: no implicit conversion of String into Integer
+parse 1: TypeError: no implicit conversion of true into Integer
+parse 2: TypeError: no implicit conversion of Symbol into Integer
+parse 3: JSON::NestingError: nesting of 2 is too deep
+parse 4: JSON::NestingError: nesting of 3 is too deep
+parse 5: JSON::NestingError: nesting of 3 is too deep
+parse 6: JSON::NestingError: nesting of 3 is too deep
+parse 7: [[[1]]]
+parse 8: [[[1]]]
+parse 9: [[[1]]]
+parse 10: JSON::NestingError: nesting of 1 is too deep
+parse 11: JSON::NestingError: nesting of 3 is too deep
+parse 12: [[[1]]]
+parse 13: RangeError: integer 2147483648 too big to convert to 'int'
+parse 14: RangeError: integer -2147483649 too small to convert to 'int'
+parse 15: RangeError: bignum too big to convert into 'long'
+parse 16: RangeError: bignum too big to convert into 'long'
+parse 17: RangeError: integer 3000000000 too big to convert to 'int'
+parse 18: RangeError: float NaN out of range of integer
+parse 19: RangeError: float Inf out of range of integer
+Parser.new: TypeError: no implicit conversion of String into Integer
+Parser.new 1.5: JSON::NestingError: nesting of 2 is too deep
+ParserConfig.new: TypeError: no implicit conversion of true into Integer
+Parser.parse: RangeError: integer 1099511627776 too big to convert to 'int'
+parse!: JSON::NestingError: nesting of 3 is too deep
+load: TypeError: no implicit conversion of Symbol into Integer
+");
+        }
+
+        /// <summary>
+        /// json/common.rb's constants, defined on require 'json' as the gem defines them: JSON::NaN, Infinity,
+        /// MinusInfinity, JSON_LOADED, the private PARSE_L_OPTIONS, ParserOptions (object_class, array_class
+        /// and create_additions as on_load procs), and GenericObject autoloaded from json/generic_object.
+        /// </summary>
+        public void Json_Constants1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# json/common.rb's constants, as the gem defines them on require 'json'
+p JSON::NaN.nan?, JSON::Infinity, JSON::MinusInfinity, JSON::JSON_LOADED
+p [JSON::NaN, JSON::Infinity, JSON::JSON_LOADED].map(&:frozen?)
+p JSON::ParserOptions.class, JSON::ParserOptions.singleton_methods.sort
+p((JSON::PARSE_L_OPTIONS rescue $!.class))
+p JSON.parse!('[NaN, [[1]]]', max_nesting: 1)[0].nan? rescue p $!.message
+# ParserOptions.prepare makes object_class and array_class on_load procs
+prepared = JSON::ParserOptions.prepare(object_class: Struct, array_class: Array, x: 1)
+p prepared.keys, prepared[:on_load].lambda?
+p JSON::ParserOptions.prepare(symbolize_names: true).keys
+p((JSON::ParserOptions.prepare(create_additions: true, symbolize_names: true) rescue $!.message))
+# JSON::GenericObject is autoloaded from json/generic_object
+p JSON.autoload?(:GenericObject), JSON.const_defined?(:GenericObject, false)
+", @"
+true
+Infinity
+-Infinity
+true
+[true, true, true]
+Module
+[:prepare]
+NameError
+""nesting of 2 is too deep""
+[:object_class, :array_class, :x, :on_load]
+true
+[:symbolize_names]
+""options :symbolize_names and :create_additions cannot be  used in conjunction""
+""json/generic_object""
+true
+");
+        }
+
+        /// <summary>
+        /// JSON::Fragment, JSON::Coder and the generator's strict and as_json, as in the json gem: a
+        /// Fragment is written as its json, strict writes only what JSON has a form for and hands anything
+        /// else to as_json (the object and whether it is a key) or raises, State#generate writes to an IO,
+        /// and a Coder is a strict State with its block as as_json and a ParserConfig. None of it existed.
+        /// </summary>
+        public void Json_FragmentCoder1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'; require 'stringio'
+
+def t(label)
+  puts ""#{label}: #{yield.inspect}""
+rescue => e
+  puts ""#{label}: #{e.class}: #{e.message.sub(/0x\h+/, 'X')}""
+end
+
+# JSON::Fragment: a piece of JSON written as it is
+F = JSON::Fragment
+t('fragment') { [F.new('[1, 2]'), F.members, F.new('1').to_json(nil, 1)] }
+t('to_str') { F.new(Class.new { def to_str = '""s""' }.new).json }
+t('not a string') { F.new(1) }
+t('generate') { JSON.generate({ count: 2, items: F.new('[1, 2]') }) }
+t('pretty') { JSON.pretty_generate([F.new('[1,2]'), { 'a' => F.new('x y') }]) }
+t('strict') { JSON.generate([F.new('{ }')], strict: true) }
+t('subclass strict') { JSON.generate([Class.new(F).new('1')], strict: true) }
+t('own to_json') { f = F.new('1'); def f.to_json(*) = '2'; JSON.generate([f]) }
+
+# the generator's strict and as_json: as_json is called with the object and whether it is a key
+t('strict object') { JSON.generate([Object.new], strict: true) }
+t('strict symbol') { JSON.generate([:a, { b: :c }], strict: true) }
+t('strict key') { JSON.generate({ 1 => 1 }, strict: true) }
+t('strict nan') { JSON.generate([0.0 / 0], strict: true) }
+t('strict subclass') { JSON.generate([Class.new(Hash).new], strict: true) }
+t('as_json') { JSON.generate([1r, { 2r => 3r }], strict: true, as_json: ->(o, k) { ""#{o}#{k}"" }) }
+t('as_json one arg') { JSON.generate([1r], strict: true, as_json: ->(o) { o.to_s }) }
+t('as_json not a proc') { JSON.generate([1r], strict: true, as_json: 1) }
+t('as_json same') { JSON.generate([1r], strict: true, as_json: ->(o, k) { o }) }
+t('as_json key') { JSON.generate({ 1r => 1 }, strict: true, as_json: ->(o, k) { 2r }) }
+t('as_json nan') { JSON.generate([0.0 / 0], strict: true, as_json: ->(o, k) { [1] }, indent: ' ', array_nl: ""\n"") }
+t('as_json bad utf8') { JSON.generate([""\xff"".b, { ""\xfe"".b => 1 }], strict: true, as_json: ->(o, k) { 'ok' }) }
+t('as_json bad utf8 key') { JSON.generate({ ""\xff"".b => 1 }, strict: true, as_json: ->(o, k) { 1 }) }
+t('not strict') { JSON.generate([1r], as_json: ->(o, k) { 'x' }) }
+t('to_json state') { [1r].to_json(JSON::State.new(strict: true)) }
+t('state') { s = JSON::State.new(strict: true); [s.strict?, s.as_json, s.generate([1], nil)] }
+t('state io') { io = StringIO.new; [JSON::State.new.generate([1], io).equal?(io), io.string] }
+
+# JSON::Coder: a strict State with the block as its as_json, and a ParserConfig from the same options
+c = JSON::Coder.new { |o| o.to_s }
+t('dump') { c.dump([1, 1r, :s, { 2r => nil }]) }
+t('generate') { c.generate(F.new('{}')) }
+t('load') { [c.load('{""a"":[1,2.5]}'), c.parse('[1]')] }
+t('io') { io = StringIO.new; [c.dump([1], io).equal?(io), io.string] }
+t('no block') { JSON::Coder.new.dump([Object.new]) }
+t('options') { JSON::Coder.new(symbolize_names: true, allow_trailing_comma: true).load('{""a"":1,}') }
+t('generator options') { JSON::Coder.new(indent: '  ', object_nl: ""\n"", allow_nan: true).dump({ 'a' => 0.0 / 0 }) }
+t('strict false') { JSON::Coder.new(strict: false).dump([Object.new]) }
+t('frozen') { [c.instance_variables, c.instance_variable_get(:@state).frozen?, c.instance_variable_get(:@parser_config).frozen?] }
+t('options kept') { h = { strict: false }; JSON::Coder.new(h); h }
+t('nesting') { [JSON::Coder.new(max_nesting: 1).dump([[1]])] }
+t('nesting load') { JSON::Coder.new(max_nesting: 1).load('[[1]]') }
+", @"
+fragment: [#<struct JSON::Fragment json=""[1, 2]"">, [:json], ""1""]
+to_str: ""\""s\""""
+not a string: TypeError:  no implicit conversion of Integer into String
+generate: ""{\""count\"":2,\""items\"":[1, 2]}""
+pretty: ""[\n  [1,2],\n  {\n    \""a\"": x y\n  }\n]""
+strict: ""[{ }]""
+subclass strict: JSON::GeneratorError: #<Class:X> not allowed in JSON
+own to_json: ""[2]""
+strict object: JSON::GeneratorError: Object not allowed in JSON
+strict symbol: ""[\""a\"",{\""b\"":\""c\""}]""
+strict key: JSON::GeneratorError: Integer not allowed as object key in JSON
+strict nan: JSON::GeneratorError: NaN not allowed in JSON
+strict subclass: JSON::GeneratorError: #<Class:X> not allowed in JSON
+as_json: ""[\""1/1false\"",{\""2/1true\"":\""3/1false\""}]""
+as_json one arg: ArgumentError: wrong number of arguments (given 2, expected 1)
+as_json not a proc: TypeError: no implicit conversion of Integer into Proc
+as_json same: JSON::GeneratorError: Rational not allowed in JSON
+as_json key: JSON::GeneratorError: Rational not allowed as object key in JSON
+as_json nan: ""[\n [\n   1\n  ]\n]""
+as_json bad utf8: ""[\""ok\"",{\""ok\"":1}]""
+as_json bad utf8 key: JSON::GeneratorError: Integer not allowed as object key in JSON
+not strict: ""[\""1/1\""]""
+to_json state: JSON::GeneratorError: Rational not allowed in JSON
+state: [true, false, ""[1]""]
+state io: [true, ""[1]""]
+dump: ""[1,\""1/1\"",\""s\"",{\""2/1\"":null}]""
+generate: ""{}""
+load: [{""a"" => [1, 2.5]}, [1]]
+io: [true, ""[1]""]
+no block: JSON::GeneratorError: Object not allowed in JSON
+options: {a: 1}
+generator options: ""{\n  \""a\"":NaN\n}""
+strict false: JSON::GeneratorError: Object not allowed in JSON
+frozen: [[:@state, :@parser_config], true, true]
+options kept: {strict: false}
+nesting: JSON::NestingError: nesting of 1 is too deep. Did you try to serialize objects with circular references?
+nesting load: JSON::NestingError: nesting of 2 is too deep
+");
+        }
+
+        /// <summary>
+        /// on_load and freeze as the json gem's parser has them: on_load is called with every value as it is
+        /// completed (a key before its value, a container after its contents, made of what on_load answered),
+        /// and freeze freezes each String, Array and object as it is made, before on_load sees it. on_load was
+        /// ignored, and freeze was a pass over the result.
+        /// </summary>
+        public void Json_OnLoad1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+$log = []
+def rec = ->(v) { $log << ""#{v.inspect}:#{v.class}#{v.frozen? ? ':F' : ''}""; v }
+def run(label)
+  $log = []
+  r = begin; yield.inspect; rescue => e; ""#{e.class}: #{e.message}""; end
+  puts ""#{label}: #{$log.join(' | ')}"", ""  => #{r}""
+end
+
+# on_load sees every value as it is completed, bottom up: a key before its value, a container after
+# its contents, which are what on_load answered for them
+doc = '{""a"":[1,{""b"":2.5}],""c"":""s"",""d"":null,""e"":true}'
+run('plain') { JSON.parse(doc, on_load: rec) }
+run('scalars') { [JSON.parse('1', on_load: rec), JSON.parse('""s""', on_load: rec), JSON.parse('[]', on_load: rec), JSON.parse('{}', on_load: rec)] }
+run('transform') { JSON.parse(doc, on_load: ->(v) { $log << v.inspect; v.is_a?(Integer) ? v + 1 : v.is_a?(Array) ? v.reverse : v }) }
+run('keys') { JSON.parse('{""a"":{""b"":1}}', on_load: ->(v) { $log << v.inspect; v.is_a?(String) ? v.upcase : v }) }
+run('symbolize') { JSON.parse('{""a"":[1]}', on_load: rec, symbolize_names: true) }
+run('decimal') { JSON.parse('[1.5, 2]', on_load: rec, decimal_class: Rational) }
+run('dup keys') { JSON.parse('{""a"":1,""a"":2}', on_load: rec, allow_duplicate_key: true) }
+run('nan') { JSON.parse('[NaN, 12345678901234567890]', on_load: rec, allow_nan: true) }
+run('nil, false') { [JSON.parse('[1]', on_load: nil), JSON.parse('[1]', on_load: false)] }
+run('raises') { JSON.parse('[1,2]', on_load: ->(v) { $log << v.inspect; raise 'x' if v == 2; v }) }
+run('parse error') { JSON.parse('[1,2,', on_load: rec) }
+run('Parser') { JSON::Parser.new('[1,{""a"":2}]', on_load: rec).parse }
+run('Parser.parse') { JSON::Parser.parse('[1]', on_load: rec) }
+run('ParserConfig') { JSON::Ext::ParserConfig.new(on_load: rec).parse('{""a"":[]}') }
+run('Coder') { JSON::Coder.new(on_load: rec).load('[1]') }
+
+# freeze: Strings, Arrays and objects are frozen as they are made, before on_load sees them;
+# what on_load answers is not frozen, and equal Strings are one String
+run('freeze') { JSON.parse(doc, on_load: rec, freeze: true) }
+run('freeze answer') { r = JSON.parse('{""a"":[1]}', on_load: ->(v) { $log << ""#{v.inspect}#{v.frozen?}""; v.is_a?(Array) ? v + [2] : v }, freeze: true); [r, r.frozen?, r['a'].frozen?] }
+run('freeze shared') { h = JSON.parse('{""a"":""a"",""b"":[""a"",""b""]}', freeze: true); [h.keys[0].equal?(h['a']), h['a'].equal?(h['b'][0]), h.frozen?, h['b'].frozen?] }
+run('no freeze') { a = JSON.parse('[""a"",""a"",[]]'); [a[0].equal?(a[1]), a[0].frozen?, a[2].frozen?, a.frozen?] }
+run('Parser freeze') { r = JSON::Parser.new('{""a"":[""s""]}', freeze: true).parse; [r.frozen?, r['a'].frozen?, r['a'][0].frozen?] }
+", @"
+plain: ""a"":String:F | 1:Integer:F | ""b"":String:F | 2.5:Float:F | {""b"" => 2.5}:Hash | [1, {""b"" => 2.5}]:Array | ""c"":String:F | ""s"":String | ""d"":String:F | nil:NilClass:F | ""e"":String:F | true:TrueClass:F | {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s"", ""d"" => nil, ""e"" => true}:Hash
+  => {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s"", ""d"" => nil, ""e"" => true}
+scalars: 1:Integer:F | ""s"":String | []:Array | {}:Hash
+  => [1, ""s"", [], {}]
+transform: ""a"" | 1 | ""b"" | 2.5 | {""b"" => 2.5} | [2, {""b"" => 2.5}] | ""c"" | ""s"" | ""d"" | nil | ""e"" | true | {""a"" => [{""b"" => 2.5}, 2], ""c"" => ""s"", ""d"" => nil, ""e"" => true}
+  => {""a"" => [{""b"" => 2.5}, 2], ""c"" => ""s"", ""d"" => nil, ""e"" => true}
+keys: ""a"" | ""b"" | 1 | {""B"" => 1} | {""A"" => {""B"" => 1}}
+  => {""A"" => {""B"" => 1}}
+symbolize: :a:Symbol:F | 1:Integer:F | [1]:Array | {a: [1]}:Hash
+  => {a: [1]}
+decimal: (3/2):Rational:F | 2:Integer:F | [(3/2), 2]:Array
+  => [(3/2), 2]
+dup keys: ""a"":String:F | 1:Integer:F | ""a"":String:F | 2:Integer:F | {""a"" => 2}:Hash
+  => {""a"" => 2}
+nan: NaN:Float:F | 12345678901234567890:Integer:F | [NaN, 12345678901234567890]:Array
+  => [NaN, 12345678901234567890]
+nil, false: 
+  => [[1], [1]]
+raises: 1 | 2
+  => RuntimeError: x
+parse error: 1:Integer:F | 2:Integer:F
+  => JSON::ParserError: unexpected end of input at line 1 column 6
+Parser: 1:Integer:F | ""a"":String:F | 2:Integer:F | {""a"" => 2}:Hash | [1, {""a"" => 2}]:Array
+  => [1, {""a"" => 2}]
+Parser.parse: 1:Integer:F | [1]:Array
+  => [1]
+ParserConfig: ""a"":String:F | []:Array | {""a"" => []}:Hash
+  => {""a"" => []}
+Coder: 1:Integer:F | [1]:Array
+  => [1]
+freeze: ""a"":String:F | 1:Integer:F | ""b"":String:F | 2.5:Float:F | {""b"" => 2.5}:Hash:F | [1, {""b"" => 2.5}]:Array:F | ""c"":String:F | ""s"":String:F | ""d"":String:F | nil:NilClass:F | ""e"":String:F | true:TrueClass:F | {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s"", ""d"" => nil, ""e"" => true}:Hash:F
+  => {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s"", ""d"" => nil, ""e"" => true}
+freeze answer: ""a""true | 1true | [1]true | {""a"" => [1, 2]}true
+  => [{""a"" => [1, 2]}, true, false]
+freeze shared: 
+  => [true, true, true, true]
+no freeze: 
+  => [false, false, false, false]
+Parser freeze: 
+  => [true, true, true]
+");
+        }
+
+        /// <summary>
+        /// JSON.parse does object_class, array_class and create_additions as the json gem does, as on_load procs
+        /// (ParserOptions.prepare) that run on each value as the parser completes it, before the program's
+        /// on_load. They were a pass over the result after the parse.
+        /// </summary>
+        public void Json_ParserOptions1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+require 'json/add/core'
+$log = []
+def rec = ->(v) { $log << ""#{v.inspect}:#{v.class}#{v.frozen? ? ':F' : ''}""; v }
+def run(label)
+  $log = []
+  r = begin; yield.inspect; rescue => e; ""#{e.class}: #{e.message}""; end
+  puts ""#{label}: #{$log.join(' | ')}"", ""  => #{r}""
+end
+class UpHash < Hash
+  def []=(k, v)
+    super(k.to_s.upcase, v)
+  end
+end
+class MyArray < Array; end
+
+# JSON.parse makes object_class, array_class and create_additions on_load procs (ParserOptions.prepare),
+# which run before the program's on_load on each value
+doc = '{""a"":[1,{""b"":2.5}],""c"":""s""}'
+run('object_class') { JSON.parse(doc, on_load: rec, object_class: UpHash) }
+run('array_class') { JSON.parse(doc, on_load: rec, array_class: MyArray) }
+run('both') { JSON.parse(doc, object_class: UpHash, array_class: MyArray) }
+run('object_class freeze') { r = JSON.parse('{""a"":[1]}', object_class: UpHash, freeze: true); [r, r.frozen?, r['A'].frozen?] }
+run('create_additions') { JSON.parse('{""x"":{""json_class"":""Range"",""a"":[1,2,false]}}', on_load: rec, create_additions: true) }
+run('create_additions object_class') { JSON.parse('{""x"":{""json_class"":""Range"",""a"":[1,2,false]}}', create_additions: true, object_class: UpHash) }
+run('create_additions false') { JSON.parse('{""json_class"":""Range"",""a"":[1,2,false]}', create_additions: false) }
+run('create_id') { JSON.create_id = 'k'; JSON.parse('{""k"":""Range"",""a"":[1,2,true]}', create_additions: true) }
+JSON.create_id = nil
+run('symbolize_names and create_additions') { JSON.parse('{}', symbolize_names: true, create_additions: true) }
+run('unknown class') { JSON.parse('{""json_class"":""NoSuchClass""}', create_additions: true) }
+run('parse!') { JSON.parse!('[NaN, [[1]]]', object_class: UpHash).size }
+run('options not a Hash') { JSON.parse('{}', [[:symbolize_names, true]]) }
+run('nil options') { JSON.parse('{""a"":1}', nil) }
+run('Parser ignores them') { JSON::Parser.new('{""a"":[1]}', object_class: UpHash, array_class: MyArray).parse.class }
+", @"
+object_class: ""a"":String:F | 1:Integer:F | ""b"":String:F | 2.5:Float:F | {""B"" => 2.5}:UpHash | [1, {""B"" => 2.5}]:Array | ""c"":String:F | ""s"":String | {""A"" => [1, {""B"" => 2.5}], ""C"" => ""s""}:UpHash
+  => {""A"" => [1, {""B"" => 2.5}], ""C"" => ""s""}
+array_class: ""a"":String:F | 1:Integer:F | ""b"":String:F | 2.5:Float:F | {""b"" => 2.5}:Hash | [1, {""b"" => 2.5}]:MyArray | ""c"":String:F | ""s"":String | {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s""}:Hash
+  => {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s""}
+both: 
+  => {""A"" => [1, {""B"" => 2.5}], ""C"" => ""s""}
+object_class freeze: 
+  => [{""A"" => [1]}, false, true]
+create_additions: ""x"":String:F | ""json_class"":String:F | ""Range"":String | ""a"":String:F | 1:Integer:F | 2:Integer:F | false:FalseClass:F | [1, 2, false]:Array | 1..2:Range:F | {""x"" => 1..2}:Hash
+  => {""x"" => 1..2}
+create_additions object_class: 
+  => {""X"" => {""JSON_CLASS"" => ""Range"", ""A"" => [1, 2, false]}}
+create_additions false: 
+  => {""json_class"" => ""Range"", ""a"" => [1, 2, false]}
+create_id: 
+  => 1...2
+symbolize_names and create_additions: 
+  => ArgumentError: options :symbolize_names and :create_additions cannot be  used in conjunction
+unknown class: 
+  => ArgumentError: can't get const NoSuchClass: uninitialized constant NoSuchClass
+parse!: 
+  => 2
+options not a Hash: 
+  => TypeError: no implicit conversion of Symbol into Integer
+nil options: 
+  => {""a"" => 1}
+Parser ignores them: 
+  => Hash
+");
+        }
+
+        /// <summary>
+        /// JSON.load and unsafe_load are the json gem's: the proc is the parser's on_load, and JSON.load's
+        /// create_additions is nil, which makes the objects a document names with a deprecation warning
+        /// attributed to the caller; JSON.restore and the default-option accessors warn as deprecated.
+        /// </summary>
+        public void Json_Load1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'; require 'stringio'
+
+require 'json/add/core'
+def Warning.warn(message, category: nil)
+  puts ""#{category.inspect} #{message.sub(/\A[^:]*:(\d+): /, 'line \1: ')}""
+end
+Warning[:deprecated] = true
+d = '{""a"":{""json_class"":""Range"",""a"":[1,2,false]}}'
+
+# JSON.load's defaults are the gem's: create_additions nil makes the objects with a deprecation
+# warning, once per object, attributed to the caller
+p JSON.load(d)
+def load_it(doc) = JSON.load(doc)
+p load_it(d)
+p JSON.parse(d, create_additions: nil)
+p JSON.restore(d, nil, create_additions: false)
+p JSON.unsafe_load(d), JSON.load(d, nil, create_additions: true)
+p JSON.load_default_options
+JSON.load_default_options = JSON.load_default_options.merge(create_additions: false)
+p JSON.load(d)
+p JSON.unsafe_load_default_options.keys
+Warning[:deprecated] = false
+p JSON.load('{""json_class"":""Range"",""a"":[5,6,false]}', nil, create_additions: nil)
+
+# the proc is on_load; the source may be an IO or have read; blank is null
+p JSON.load('[1,[2]]', ->(v) { v.is_a?(Integer) ? v * 10 : v })
+p JSON.load('[1]', :to_s)
+p JSON.load(nil), JSON.load(''), (JSON.load(nil, nil, allow_blank: false) rescue $!.message)
+p JSON.load(StringIO.new('[1]')), JSON.load(Struct.new(:read).new('[2]'))
+p((JSON.load('[1]', symbolize_names: true) rescue $!.message))
+p JSON.respond_to?(:restore), JSON.private_instance_methods.include?(:restore)
+", @"
+:deprecated line 13: warning: JSON.load implicit support for `create_additions: true` is deprecated and will be removed in 3.0, use JSON.unsafe_load or explicitly pass `create_additions: true`
+{""a"" => 1..2}
+:deprecated line 14: warning: JSON.load implicit support for `create_additions: true` is deprecated and will be removed in 3.0, use JSON.unsafe_load or explicitly pass `create_additions: true`
+{""a"" => 1..2}
+:deprecated line 16: warning: JSON.load implicit support for `create_additions: true` is deprecated and will be removed in 3.0, use JSON.unsafe_load or explicitly pass `create_additions: true`
+{""a"" => 1..2}
+:deprecated line 17: warning: JSON.restore is deprecated and will be removed in json 3.0.0, just use JSON.load
+{""a"" => {""json_class"" => ""Range"", ""a"" => [1, 2, false]}}
+{""a"" => 1..2}
+{""a"" => 1..2}
+:deprecated line 19: warning: JSON.load_default_options is deprecated and will be removed in json 3.0.0
+{allow_nan: true, allow_blank: true, create_additions: nil}
+:deprecated line 20: warning: JSON.load_default_options is deprecated and will be removed in json 3.0.0
+:deprecated line 20: warning: JSON.load_default_options= is deprecated and will be removed in json 3.0.0
+{""a"" => {""json_class"" => ""Range"", ""a"" => [1, 2, false]}}
+:deprecated line 22: warning: JSON.unsafe_load_default_options is deprecated and will be removed in json 3.0.0
+[:max_nesting, :allow_nan, :allow_blank, :create_additions]
+5..6
+[10, [20]]
+""[\""1\""]""
+nil
+nil
+""no implicit conversion of nil into String""
+[1]
+[2]
+[1]
+true
+true
+");
+        }
+
+        /// <summary>
+        /// A parse's frame is labelled JSON::Ext::Parser.parse, as the json gem's C singleton method's is, for
+        /// JSON.parse, JSON.load and a direct call ([RubyFrameLabel]); it was JSON.parse and
+        /// JSON::Ext::ParserMethods::Parser#parse.
+        /// </summary>
+        public void Json_ParseFrameLabel1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# the frame of the parse is JSON::Ext::Parser.parse, as the gem's C singleton method's is, cold and warm
+def labels
+  seen = nil
+  on_load = ->(v) { seen ||= caller_locations(1, 4).map(&:label); v }
+  yield on_load
+  seen.take_while { |l| l.start_with?('JSON') }
+end
+2.times do
+  p labels { |on_load| JSON.parse('[1]', on_load: on_load) }
+  p labels { |on_load| JSON.load('[1]', on_load, create_additions: false) }
+  p labels { |on_load| JSON::Ext::Parser.parse('[1]', on_load: on_load) }
+  p labels { |on_load| JSON::Parser.new('[1]', on_load: on_load).parse }
+end
+", @"
+[""JSON::Ext::Parser.parse"", ""JSON.parse""]
+[""JSON::Ext::Parser.parse"", ""JSON.parse"", ""JSON.load""]
+[""JSON::Ext::Parser.parse""]
+[""JSON::Ext::ParserConfig#parse"", ""JSON::Ext::Parser#parse""]
+[""JSON::Ext::Parser.parse"", ""JSON.parse""]
+[""JSON::Ext::Parser.parse"", ""JSON.parse"", ""JSON.load""]
+[""JSON::Ext::Parser.parse""]
+[""JSON::Ext::ParserConfig#parse"", ""JSON::Ext::Parser#parse""]
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

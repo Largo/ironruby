@@ -22,7 +22,7 @@ module JSON
     if index == 0
       # the parse was the program's own call: past the C# frame, if there is one, and its caller. A
       # library frame's label names its module in full, as CRuby 3.4's labels do.
-      index += 1 if (frame = frames[index]) && frame.label =~ /\AJSON::Ext::(ParserMethods::Parser|ParserConfig)#parse\z/
+      index += 1 if (frame = frames[index]) && frame.label =~ /\AJSON::Ext::(Parser\.parse|ParserConfig#parse)\z/
       index += 1
     end
     frame = frames[index]
@@ -94,7 +94,7 @@ module JSON
   # MRI declares these with module_function, so "include JSON" hands them on as
   # private instance methods - which is how JSON's own test suite calls parse().
   # The C# side can only declare singleton methods, so the instance half is here.
-  %i[parse load generate dump pretty_generate unparse pretty_unparse].each do |name|
+  %i[parse load restore generate dump pretty_generate unparse pretty_unparse].each do |name|
     define_method(name) { |*args, &block| JSON.send(name, *args, &block) }
     private name
   end
@@ -220,8 +220,12 @@ module JSON
       @__options__[name.to_sym] = value
     end
 
-    def generate(obj)
-      JSON.generate(obj, to_h)
+    # cState_generate: to an IO, if one is given, and then the IO is the answer
+    def generate(obj, io = nil)
+      json = JSON.generate(obj, to_h)
+      return json if io.nil?
+      io.write(json)
+      io
     end
   end
 
@@ -265,24 +269,55 @@ module JSON
     map { |klass| klass.instance_method(:to_json) }.freeze
   __hide_constant__ :GENERIC_TO_JSON
 
-  # json/common.rb's parsing API on top of the C# parser. The parser reads the grammar's options
-  # itself (symbolize_names, allow_control_characters, allow_nan, allow_trailing_comma,
-  # max_nesting, decimal_class); what upstream does with the values as each Array or object is
-  # closed - object_class, array_class, create_additions - and freeze are done here, bottom up as
-  # upstream does them. None of these, nor JSON.load's IO and blank handling, load_file, parse!,
-  # unsafe_load or Kernel#JSON, existed before.
+  # json/common.rb's parsing API on top of the C# parser (JSON::Parser.parse). As upstream's, JSON.parse
+  # makes object_class, array_class and create_additions on_load procs (ParserOptions.prepare), which
+  # the parser calls with each value as it is completed - or, without create_additions, does what the
+  # object_class and array_class procs do itself. They were a pass over the result after the
+  # parse, so an on_load saw neither them nor what they made. None of these, nor JSON.load's IO and
+  # blank handling, load_file, parse!, unsafe_load or Kernel#JSON, existed before.
   class << self
-    alias_method :__ir_parse__, :parse
-
     def parse(source, opts = nil)
-      opts = __ir_parse_options__(opts)
-      source = source.to_str if !source.is_a?(::String) && source.respond_to?(:to_str)
-      result = __ir_parse__(source, opts)
-      __ir_after_parse__(result, opts)
+      if opts.is_a?(::Hash) &&
+          (opts.fetch(:create_additions, false) == false || !(opts[:object_class] || opts[:match_string]))
+        # ParserOptions.prepare would make object_class, array_class and create_additions on_load procs;
+        # the parser does what they do itself (JsonModule.Parse), without a call of a lambda for every key
+        # and scalar - create_additions as __ir_create_addition__ for each object, when no object_class or
+        # match_string makes its procs test anything else
+        if opts.fetch(:create_additions, false) != false && opts[:symbolize_names]
+          raise ArgumentError, "options :symbolize_names and :create_additions cannot be  used in conjunction"
+        end
+        __ir_parse__(source, opts)
+      else
+        opts = ParserOptions.prepare(opts) unless opts.nil?
+        Parser.parse(source, opts)
+      end
+    end
+
+    # ParserOptions.create_additions_proc's on_load for an object, without object_class or match_string:
+    # the class it names under JSON.create_id made from it, if that class is json_creatable?, with the
+    # deprecation warning when create_additions is nil (JSON.load's default)
+    def __ir_create_addition__(object, create_additions) # :nodoc:
+      if class_path = object[JSON.create_id]
+        klass = begin
+          Object.const_get(class_path)
+        rescue NameError => e
+          raise ArgumentError, "can't get const #{class_path}: #{e}"
+        end
+
+        if klass.respond_to?(:json_creatable?) ? klass.json_creatable? : klass.respond_to?(:json_create)
+          ParserOptions.send(:create_additions_warning) if create_additions.nil?
+          object = klass.json_create(object)
+        end
+      end
+      object
     end
 
     def parse!(source, opts = nil)
-      parse(source, { max_nesting: false, allow_nan: true }.merge(__ir_parse_options__(opts) || {}))
+      if opts.nil?
+        parse(source, PARSE_L_OPTIONS)
+      else
+        parse(source, PARSE_L_OPTIONS.merge(opts))
+      end
     end
 
     def load_file(filespec, opts = nil)
@@ -293,106 +328,111 @@ module JSON
       parse!(::File.read(filespec, encoding: ::Encoding::UTF_8), opts)
     end
 
-    attr_writer :load_default_options, :unsafe_load_default_options
-
-    def load_default_options
-      @load_default_options ||= { allow_nan: true, allow_blank: true, create_additions: false }
-    end
-
-    def unsafe_load_default_options
-      @unsafe_load_default_options ||= { max_nesting: false, allow_nan: true, allow_blank: true, create_additions: true }
-    end
-
-    def load(source, proc = nil, options = nil)
-      __ir_load__(source, proc, load_default_options.merge(options || {}))
-    end
-
+    # json/common.rb's load and unsafe_load: the proc is the parser's on_load, and the defaults are
+    # upstream's - JSON.load's create_additions is nil, which makes the objects a document names
+    # under JSON.create_id with a deprecation warning, as upstream's does. They were a pass over the
+    # result after the parse, with create_additions false.
     def unsafe_load(source, proc = nil, options = nil)
-      __ir_load__(source, proc, unsafe_load_default_options.merge(options || {}))
-    end
-    alias_method :restore, :load
+      opts = if options.nil?
+        if proc && proc.is_a?(Hash)
+          options, proc = proc, nil
+          options
+        else
+          _unsafe_load_default_options
+        end
+      else
+        _unsafe_load_default_options.merge(options)
+      end
 
-    private
-
-    def __ir_load__(source, proc, opts)
-      unless source.is_a?(::String)
-        if source.respond_to?(:to_str)
+      unless source.is_a?(String)
+        if source.respond_to? :to_str
           source = source.to_str
-        elsif source.respond_to?(:to_io)
+        elsif source.respond_to? :to_io
           source = source.to_io.read
         elsif source.respond_to?(:read)
           source = source.read
         end
       end
-      source = "null" if opts[:allow_blank] && (source.nil? || source.empty?)
-      result = parse(source, opts)
-      proc ? __ir_on_load__(result, proc) : result
-    end
 
-    # The parser's on_load: every value, bottom up and a key before its value, is replaced by what
-    # the proc answers for it - the whole document included.
-    def __ir_on_load__(value, proc)
-      case value
-      when ::Array
-        value.map! { |x| __ir_on_load__(x, proc) }
-      when ::Hash
-        pairs = value.map { |k, v| [__ir_on_load__(k, proc), __ir_on_load__(v, proc)] }
-        value.clear
-        pairs.each { |k, v| value[k] = v }
+      if opts[:allow_blank] && (source.nil? || source.empty?)
+        source = 'null'
       end
-      proc.call(value)
-    end
 
-    def __ir_parse_options__(opts)
-      return nil if opts.nil?
-      opts = opts.to_hash if !opts.is_a?(::Hash) && opts.respond_to?(:to_hash)
-      opts = opts.to_h if !opts.is_a?(::Hash) && opts.respond_to?(:to_h)
-      opts
-    end
-
-    def __ir_after_parse__(result, opts)
-      return result if opts.nil?
-      object_class = opts[:object_class]
-      array_class = opts[:array_class]
-      additions = opts[:create_additions]
-      if object_class || array_class || additions
-        create_id = opts[:create_id] || JSON.create_id
-        result = __ir_rebuild__(result, object_class, array_class, additions, create_id)
+      if proc
+        opts = opts.dup
+        opts[:on_load] = proc.to_proc
       end
-      __ir_deep_freeze__(result) if opts[:freeze]
-      result
+
+      parse(source, opts)
     end
 
-    def __ir_rebuild__(value, object_class, array_class, additions, create_id)
-      case value
-      when ::Array
-        items = value.map { |x| __ir_rebuild__(x, object_class, array_class, additions, create_id) }
-        if array_class
-          rebuilt = array_class.new
-          items.each { |x| rebuilt << x }
-          rebuilt
+    def load(source, proc = nil, options = nil)
+      if proc && options.nil? && proc.is_a?(Hash)
+        options = proc
+        proc = nil
+      end
+
+      opts = if options.nil?
+        if proc && proc.is_a?(Hash)
+          options, proc = proc, nil
+          options
         else
-          items
+          _load_default_options
         end
-      when ::Hash
-        rebuilt = object_class ? object_class.new : {}
-        value.each { |k, v| rebuilt[k] = __ir_rebuild__(v, object_class, array_class, additions, create_id) }
-        if additions && (class_name = rebuilt[create_id])
-          klass = JSON.deep_const_get(class_name)
-          return klass.json_create(rebuilt) if klass.respond_to?(:json_creatable?) ? klass.json_creatable? : klass.respond_to?(:json_create)
-        end
-        rebuilt
       else
-        value
+        _load_default_options.merge(options)
       end
+
+      unless source.is_a?(String)
+        if source.respond_to? :to_str
+          source = source.to_str
+        elsif source.respond_to? :to_io
+          source = source.to_io.read
+        elsif source.respond_to?(:read)
+          source = source.read
+        end
+      end
+
+      if opts[:allow_blank] && (source.nil? || source.empty?)
+        source = 'null'
+      end
+
+      if proc
+        opts = opts.dup
+        opts[:on_load] = proc.to_proc
+      end
+
+      parse(source, opts)
     end
 
-    def __ir_deep_freeze__(value)
-      case value
-      when ::Array then value.each { |x| __ir_deep_freeze__(x) }
-      when ::Hash then value.each { |k, v| __ir_deep_freeze__(k); __ir_deep_freeze__(v) }
+    # json/common.rb: load, with a warning in the deprecated category
+    def restore(...)
+      warn "JSON.restore is deprecated and will be removed in json 3.0.0, just use JSON.load", uplevel: 1, category: :deprecated
+      load(...)
+    end
+
+    private
+
+    # json/common.rb: an accessor that warns, in the deprecated category, and one without the warning
+    # for the library's own use
+    def deprecated_singleton_attr_accessor(*attrs)
+      attrs.each do |attr|
+        singleton_class.class_eval <<~RUBY, __FILE__, __LINE__ + 1
+          def #{attr}
+            warn "JSON.#{attr} is deprecated and will be removed in json 3.0.0", uplevel: 1, category: :deprecated
+            @#{attr}
+          end
+
+          def #{attr}=(val)
+            warn "JSON.#{attr}= is deprecated and will be removed in json 3.0.0", uplevel: 1, category: :deprecated
+            @#{attr} = val
+          end
+
+          def _#{attr}
+            @#{attr}
+          end
+        RUBY
       end
-      value.freeze
     end
   end
 
@@ -433,12 +473,182 @@ module JSON
   end
   self.parser = Ext::Parser
 
-  # json/common.rb: the class a create_additions name refers to
-  def self.deep_const_get(path)
-    ::Object.const_get(path)
-  rescue ::NameError => e
-    ::Kernel.raise ::ArgumentError, "can't get const #{path}: #{e}"
-  end unless respond_to?(:deep_const_get)
+  # json/common.rb's constants and classes, as the gem defines them (none of them existed):
+  # JSON::NaN, Infinity and MinusInfinity, which the parser makes for NaN, Infinity and -Infinity under
+  # allow_nan; JSON_LOADED, which json/ext.rb sets; GenericObject, autoloaded from
+  # json/generic_object (which needs ostruct).
+  NaN           = Float::NAN
+  Infinity      = Float::INFINITY
+  MinusInfinity = -Infinity
+  JSON_LOADED = true unless defined?(::JSON::JSON_LOADED)
+  autoload :GenericObject, 'json/generic_object'
+
+  # json/common.rb: JSON.unsafe_load's and JSON.load's defaults
+  deprecated_singleton_attr_accessor :unsafe_load_default_options
+
+  @unsafe_load_default_options = {
+    :max_nesting      => false,
+    :allow_nan        => true,
+    :allow_blank      => true,
+    :create_additions => true,
+  }
+
+  deprecated_singleton_attr_accessor :load_default_options
+
+  @load_default_options = {
+    :allow_nan        => true,
+    :allow_blank      => true,
+    :create_additions => nil,
+  }
+
+  # json/common.rb: JSON.parse!'s defaults
+  PARSE_L_OPTIONS = {
+    max_nesting: false,
+    allow_nan: true,
+  }.freeze
+  private_constant :PARSE_L_OPTIONS
+
+  # json/common.rb's ParserOptions: object_class, array_class and create_additions as on_load procs.
+  module ParserOptions # :nodoc:
+    class << self
+      def prepare(opts)
+        if opts[:object_class] || opts[:array_class]
+          opts = opts.dup
+          on_load = opts[:on_load]
+
+          on_load = object_class_proc(opts[:object_class], on_load) if opts[:object_class]
+          on_load = array_class_proc(opts[:array_class], on_load) if opts[:array_class]
+          opts[:on_load] = on_load
+        end
+
+        if opts.fetch(:create_additions, false) != false
+          opts = create_additions_proc(opts)
+        end
+
+        opts
+      end
+
+      private
+
+      def object_class_proc(object_class, on_load)
+        ->(obj) do
+          if Hash === obj
+            object = object_class.new
+            obj.each { |k, v| object[k] = v }
+            obj = object
+          end
+          on_load.nil? ? obj : on_load.call(obj)
+        end
+      end
+
+      def array_class_proc(array_class, on_load)
+        ->(obj) do
+          if Array === obj
+            array = array_class.new
+            obj.each { |v| array << v }
+            obj = array
+          end
+          on_load.nil? ? obj : on_load.call(obj)
+        end
+      end
+
+      def create_additions_proc(opts)
+        if opts[:symbolize_names]
+          raise ArgumentError, "options :symbolize_names and :create_additions cannot be  used in conjunction"
+        end
+
+        opts = opts.dup
+        create_additions = opts.fetch(:create_additions, false)
+        on_load = opts[:on_load]
+        object_class = opts[:object_class] || Hash
+
+        opts[:on_load] = ->(object) do
+          case object
+          when String
+            opts[:match_string]&.each do |pattern, klass|
+              if match = pattern.match(object)
+                create_additions_warning if create_additions.nil?
+                object = klass.json_create(object)
+                break
+              end
+            end
+          when object_class
+            if opts[:create_additions] != false
+              if class_path = object[JSON.create_id]
+                klass = begin
+                  Object.const_get(class_path)
+                rescue NameError => e
+                  raise ArgumentError, "can't get const #{class_path}: #{e}"
+                end
+
+                if klass.respond_to?(:json_creatable?) ? klass.json_creatable? : klass.respond_to?(:json_create)
+                  create_additions_warning if create_additions.nil?
+                  object = klass.json_create(object)
+                end
+              end
+            end
+          end
+
+          on_load.nil? ? object : on_load.call(object)
+        end
+
+        opts
+      end
+
+      def create_additions_warning
+        JSON.deprecation_warning "JSON.load implicit support for `create_additions: true` is deprecated " \
+          "and will be removed in 3.0, use JSON.unsafe_load or explicitly " \
+          "pass `create_additions: true`"
+      end
+    end
+  end
+
+  # json/common.rb's Fragment: a piece of JSON written as it is; the generator writes a Fragment's
+  # json, as it writes what any object's to_json answers.
+  Fragment = Struct.new(:json) do
+    def initialize(json)
+      unless string = String.try_convert(json)
+        raise TypeError, " no implicit conversion of #{json.class} into String"
+      end
+
+      super(string)
+    end
+
+    def to_json(state = nil, *)
+      json
+    end
+  end
+
+  # json/common.rb's Coder: a strict generator State, its as_json the block, and a ParserConfig made
+  # from the same options.
+  class Coder
+    def initialize(options = nil, &as_json)
+      if options.nil?
+        options = { strict: true }
+      else
+        options = options.dup
+        options[:strict] = true
+      end
+      options[:as_json] = as_json if as_json
+
+      @state = State.new(options).freeze
+      @parser_config = Ext::Parser::Config.new(ParserOptions.prepare(options)).freeze
+    end
+
+    def dump(object, io = nil)
+      @state.generate(object, io)
+    end
+    alias_method :generate, :dump
+
+    def load(source)
+      @parser_config.parse(source)
+    end
+    alias_method :parse, :load
+
+    def load_file(path)
+      load(File.read(path, encoding: Encoding::UTF_8))
+    end
+  end
 
   # The decimal_class of JSON.parse, given a Float literal's text, as upstream's parser makes it:
   # Kernel#BigDecimal for BigDecimal, else the class's try_convert, its new, or the Kernel method
