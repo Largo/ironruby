@@ -1549,6 +1549,35 @@ character class has duplicated range: /[aa]/
 /[aa]/
 ", 0, 6);
         }
+
+        /// <summary>
+        /// A \p or \P with no braces is a literal p (P) in Onigmo, with a verbose warning, even in an encoding without Unicode's
+        /// property tables: it names no property, so it is not refused as an unknown one ({}). MRI's unescape_nonascii still counts it as
+        /// a property, so the regexp keeps its source's encoding (fixed_encoding?). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_BracelessProperty1() {
+            TestOutput(@"
+def Warning.warn(message, **) = puts(message.sub(/\A.*?warning: /, """"))
+['\p'.b, '\P'.b, '\p'.encode('US-ASCII'), '[\p]'.b, '\pL'.b, '\p{}'.b, '\p{L}'.b, '\p{Alpha}'.b].each do |s|
+  r = (Regexp.new(s) rescue $!)
+  p r.is_a?(Exception) ? r : [r, r.encoding, r.fixed_encoding?, r =~ ""xp"", r =~ ""xP""]
+end
+", @"
+invalid Unicode Property \p: /\p/
+[/\p/, #<Encoding:BINARY (ASCII-8BIT)>, true, 1, nil]
+invalid Unicode Property \P: /\P/
+[/\P/, #<Encoding:BINARY (ASCII-8BIT)>, true, nil, 1]
+invalid Unicode Property \p: /\p/
+[/\p/, #<Encoding:US-ASCII>, true, 1, nil]
+invalid Unicode Property \p: /[\p]/
+[/[\p]/, #<Encoding:BINARY (ASCII-8BIT)>, true, 1, nil]
+invalid Unicode Property \p: /\pL/
+[/\pL/, #<Encoding:BINARY (ASCII-8BIT)>, true, nil, nil]
+#<RegexpError: invalid character property name {}: /\p{}/>
+#<RegexpError: invalid character property name {L}: /\p{L}/>
+[/\p{Alpha}/, #<Encoding:BINARY (ASCII-8BIT)>, true, 0, 0]
+", 0, 5);
+        }
     }
 }
 
