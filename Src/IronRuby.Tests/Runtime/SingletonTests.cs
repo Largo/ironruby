@@ -1065,5 +1065,141 @@ r.each { |x| p x }
 NoMethodError
 ");
         }
+
+        /// <summary>
+        /// instance_exec, instance_eval, class_exec and module_exec are [BlockNotKept] (IR_EXEC_BLOCK_REUSE): a literal block
+        /// given to them is made again for the next call, BlockParam and all. The module the last call evaluated the block in
+        /// must not stay on it: one literal, in a method (whose frame makes it again), goes to instance_exec and to Array#each in turns, and `alias' in it (which, unlike
+        /// `def', captures no scope) defines into the receiver's singleton class for the one and into Object for the other.
+        /// </summary>
+        public void Exec_BlockReuse1() {
+            TestOutput(@"
+class IE; def initialize(v) = (@v = v); alias run instance_exec; def mark = :m; end
+class EA < Array; alias run each; end
+class Object; def mark = :om; end
+def drive(xs, r)
+  i = 0
+  while i < xs.size
+    xs[i].run { |*a| alias alias_mark mark; r << self.class }
+    i += 1
+  end
+end
+r = []
+xs = [IE.new(1), EA[5], IE.new(2), EA[6]]
+4.times { drive(xs, r) }
+p r.first(4)
+p xs.map { |x| x.singleton_methods.sort }
+p Object.private_method_defined?(:alias_mark) || Object.method_defined?(:alias_mark)
+def drive2(x, r) = x.run { |*a| alias alias_two mark; r << self.class }
+r2 = []
+6.times { |i| drive2(i.even? ? IE.new(i) : EA[i], r2) }
+p r2, IE.new(0).singleton_methods, Object.method_defined?(:alias_two) || Object.private_method_defined?(:alias_two)
+", @"
+[IE, Object, IE, Object]
+[[:alias_mark], [], [:alias_mark], []]
+true
+[IE, Object, IE, Object, IE, Object]
+[]
+true
+");
+        }
+
+        /// <summary>
+        /// instance_exec, class_exec and module_exec of no to three arguments take them as parameters of their own
+        /// (IR_EXEC_TYPED): no array and no dispatch on its count. Each count to four, a lone nil, keyword arguments (still
+        /// keywords), a Hash that is not, a lambda's strict arity, a break, no block.
+        /// </summary>
+        public void Exec_TypedEntries1() {
+            TestOutput(@"
+class V; def initialize = (@v = 10); end
+o = V.new
+r = (0..4).map { |n| o.instance_exec(*Array.new(n) { |i| i }) { |*a| [@v, a] } }
+r << o.instance_exec(nil) { |x| x.inspect }
+r << o.instance_exec(1, k: 2) { |x, k:| [x, k] }
+r << o.instance_exec(1, 2, k: 3) { |x, y, k:| [x, y, k] }
+r << o.instance_exec({ k: 2 }) { |h| h }
+r << (o.instance_exec(1, &lambda { |x, y| [x, y] }) rescue $!.message)
+r << o.instance_exec(1, 2, &lambda { |x, y| [x, y, @v] })
+r << o.instance_exec([1, 2]) { |x, y| [x, y] }
+r << o.instance_exec(1, 2, 3) { break :out }
+r << (o.instance_exec(1) rescue $!.class)
+m = Module.new
+r << (0..4).map { |n| m.module_exec(*Array.new(n) { |i| i }) { |*a| [self == m, a] } }
+r << (0..4).map { |n| Class.new.class_exec(*Array.new(n) { |i| i }) { |*a| a.size } }
+r << m.module_exec(k: 1) { |k:| k }
+r << m.module_exec(1, 2, 3) { |a, b, c| def mm = 1; [a, b, c, instance_methods(false)] }
+r << (Class.new.class_exec(1, 2) rescue $!.class)
+r.each { |x| p x }
+", @"
+[10, []]
+[10, [0]]
+[10, [0, 1]]
+[10, [0, 1, 2]]
+[10, [0, 1, 2, 3]]
+""nil""
+[1, 2]
+[1, 2, 3]
+{k: 2}
+""wrong number of arguments (given 1, expected 2)""
+[1, 2, 10]
+[1, 2]
+:out
+LocalJumpError
+[[true, []], [true, [0]], [true, [0, 1]], [true, [0, 1, 2]], [true, [0, 1, 2, 3]]]
+[0, 1, 2, 3, 4]
+1
+[1, 2, 3, [:mm]]
+LocalJumpError
+");
+        }
+
+        /// <summary>
+        /// The module instance_exec evaluates its block in - where a `def' in it goes - for every kind of receiver: a Ruby
+        /// object with a singleton class or without (whose class is made by the `def', IR_EXEC_SINGLETON_FAST answering from
+        /// the object's immediate class alone), a BasicObject, a Struct, a String and its subclass, an Array, a Hash, nil,
+        /// a class, a module, the values that take no singleton (TypeError) and frozen objects (FrozenError).
+        /// </summary>
+        public void Exec_EvaluationSingleton1() {
+            TestOutput(@"
+class Plain; end
+class Str < String; end
+Pt = Struct.new(:x)
+with_sc = Plain.new; def with_sc.own = :own
+rs = [Plain.new, with_sc, BasicObject.new, Pt.new(1), Str.new(""s""), String.new(""str""), [1], { a: 1 }, 1, :sym, nil, 2.5, 2**70, Plain, Module.new, Plain.new.freeze, 1..2]
+rs.each_with_index do |r, i|
+  res = begin
+    r.instance_exec(i) { |k| def defined_here = :d; k }
+    sc = (class << r; self; end) rescue nil
+    [:ok, sc ? sc.instance_methods(false).include?(:defined_here) : :no_sc]
+  rescue TypeError, FrozenError => e
+    [e.class]
+  end
+  printf ""%2d %-12s %p\n"", i, (Kernel.instance_method(:class).bind_call(r) rescue ""BasicObject""), res
+end
+p with_sc.singleton_methods.sort, Plain.new.singleton_methods
+p Plain.new.instance_exec { singleton_class? rescue self.class }
+", @"
+ 0 Plain        [:ok, true]
+ 1 Plain        [:ok, true]
+ 2 BasicObject  [:ok, true]
+ 3 Pt           [:ok, true]
+ 4 Str          [:ok, true]
+ 5 String       [:ok, true]
+ 6 Array        [:ok, true]
+ 7 Hash         [:ok, true]
+ 8 Integer      [TypeError]
+ 9 Symbol       [TypeError]
+10 NilClass     [:ok, true]
+11 Float        [TypeError]
+12 Integer      [TypeError]
+13 Class        [:ok, true]
+14 Module       [:ok, true]
+15 Plain        [FrozenError]
+16 Range        [FrozenError]
+[:defined_here, :own]
+[]
+Plain
+");
+        }
     }
 }

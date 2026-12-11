@@ -1014,6 +1014,9 @@ namespace IronRuby.Tests {
                 Proc_StateFlags1,
                 Hooks_NameFromSymbol1,
                 Hooks_SingletonFromClass1,
+                Exec_BlockReuse1,
+                Exec_TypedEntries1,
+                Exec_EvaluationSingleton1,
                 RuntimeClasses_LightSiteNew1,
 
                 Refinements1,
@@ -1042,6 +1045,7 @@ namespace IronRuby.Tests {
                 SuperParameterlessKeywordRest1,
                 SuperMethodForwarder1,
                 Super_ArgumentsBeforeBlockArgument1,
+                Super_InstanceExecSelf1,
                 SuperKeywordSplat1,
                 SuperKeywordRestPassOn1,
                 SuperParameterlessKeywordRest2,

@@ -5057,6 +5057,9 @@ namespace IronRuby.Runtime {
         // super call condition
         [Emitted]
         public static object GetSuperCallTarget(RubyScope/*!*/ scope, int targetId) {
+            // The super call runs on the current self - a block's under instance_exec or instance_eval, once RequireSuperSelf
+            // has found it an instance of the method's module - as MRI's vm_search_super_method has it: the method's own self
+            // ran the superclass method on another object, and a NoMethodError named it as the receiver.
             object currentSelf = scope.SelfObject;
             while (true) {
                 switch (scope.Kind) {
@@ -5065,7 +5068,7 @@ namespace IronRuby.Runtime {
                             return NeedsUpdate;
                         }
                         RequireSuperSelf(scope, currentSelf, ((RubyMethodScope)scope).DeclaringModule);
-                        return scope.SelfObject;
+                        return currentSelf;
 
                     case ScopeKind.BlockMethod:
                         var method = ((RubyBlockScope)scope).BlockFlowControl.Proc.Method;
@@ -5073,7 +5076,7 @@ namespace IronRuby.Runtime {
                             return NeedsUpdate;
                         }
                         RequireSuperSelf(scope, currentSelf, method.DeclaringModule);
-                        return scope.SelfObject;
+                        return currentSelf;
 
                     case ScopeKind.TopLevel:
                         // This method is only called if there was method or block-method scope in lexical scope chain.

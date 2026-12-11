@@ -3322,6 +3322,92 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     whose `new` passes a block (OptionParser::Switch, `(S,0&)`), more than five arguments (`(S,8)`) or a splat, and an
     exception subclass with a library initialize. `String.new` and `Hash.new` are the prelude's.
 
+- **Round twenty-seven: instance_exec's loose ends (2026-12-07, on claude/perf-singleton 60922d5d)** - not gated.
+  - **A super in an instance_exec'd block runs on the block's self (fix, no switch).** Round twenty-six's matrix found the
+    NoMethodError of `o.instance_exec { super() }` naming main where CRuby 4.0.10 names o; the cause was wider: the super
+    call ran the superclass method on the method's self, not the block's (`a.m(b)` with `def m(o) = o.instance_exec {
+    super() }` ran P#m on a). MRI's vm_search_super_method checks the current self against the method's class (IronRuby
+    did that already, RubyOps.RequireSuperSelf, #136) and then calls with it: RubyOps.GetSuperCallTarget returns the
+    current self, and SuperCallAction binds on it. Test `Super_InstanceExecSelf1`; iexec-matrix's row checks the whole
+    message and the receiver, two rows more (the superclass method's self, a self of another class). ruby/spec
+    language/super_spec 61 examples, 0 failures, as before. Gate-matrices on iexec, super-light, dmeth, dmeth-jit,
+    refinement, refinement-binding, prepend, prepend2, extend, sdef, eval, light-lambda, method-proc, nested-proc,
+    block-pass, passed-block, forward-rest, kwsplat-forward, anon-forward, value-object, respond-to, clr-class,
+    megamorphic, hot-shapes in the six modes: 138 same, 6 baseline (eval-matrix).
+  - **Exec_BlockReuse1 checked by mutation.** With ResetForNextCall's two clearing lines removed (a scratch build) the
+    round-twenty-six test still passed: its literal ran at the top level, whose frame does not make a literal again.
+    It now runs the shape in methods, and fails with the lines removed (`alias' in the block given to Array#each lands
+    in the receiver's singleton class instead of Object), passes with them (62d1345b).
+  - **ruby/spec for the exec family**, this branch and the base a380429c alike: basicobject/instance_eval (41 examples, 3
+    errors), instance_exec (17, 0), module/class_eval, class_exec, module_eval (20, 2 errors), module_exec,
+    kernel/instance_variable_defined, _get, _set, instance_variables, language/super (61, 0): the five errors are the
+    `into'/`to' conversion wording listed in Util/spec-known-failures.txt.
+  - **iexec_proc's rise with IR_EXEC_BLOCK_REUSE on: not explained.** It is steady with the typed entries on: 2,704
+    instructions with the switch off, 2,736 on (three processes each); 2,870 / 2,902-2,949 with them off. A profile of
+    the two arms could not be lined up: count.sh's window is spread over several dumps and threads, and none of the
+    per-thread files holds InstanceExec's frames. Not found by reading either: for a Proc that is not a literal,
+    CreateBfcForBlockNotKept does what CreateBfcForLibraryMethod does plus ConfirmPass, and the rules are the same.
+    Also learned: a cgrun2 driver must leave the DLR time to compile a rule's light lambda in the background - without
+    a pause after the warm-up a method-based iexec driver read 29,586 instructions a call (the rule interpreted) where
+    it reads 5,707 after one.
+  - **perf/execsingleton - a Ruby object answers instance_exec's evaluation module from its immediate class
+    (`IR_EXEC_SINGLETON_FAST`).** RubyUtils.GetEvaluationSingleton asked HasSingletonClass, then GetImmediateClassOf with
+    its value and CLR-type tests (~93 instructions with IsImmediateValue). A receiver that is an IRubyObject and not a
+    module now takes its ImmediateClass: the singleton class if it is one, else null (made by a `def'). Callgrind
+    (count.sh, on over off): iexec 2,697 -> 2,601, iexec0 2,161 -> 2,065, ieval_one 2,488 -> 2,392, iexec_proc 2,740 ->
+    2,644, proccall 2,316 (the off arm read 2,346 for proccall, which the change does not reach). Time, ab.rb -r 6
+    pinned, off / on / CRuby: iexec 87.9 / 81.8 / 110.3 ns, iexec0 71.0 / 66.9 / 98.8, ieval_one 92.1 / 88.9 / 106.2,
+    iexec_proc 105.3 / 99.7 / 113.9, cexec 87.8 / 85.6 / 105.9, proccall 75.5 / 73.5 / 40.0 - all but iexec_proc
+    overlap (spreads of 4-17%), so the time is not shown, the instructions are. Test `Exec_EvaluationSingleton1` (17
+    kinds of receiver). Gate-matrices on iexec, hook, dmeth, sdef, extend, iter-singleton, refinement,
+    refinement-binding, light-lambda, method-proc, nested-proc, eval, value-object, respond-to, clr-class, struct, dup,
+    ivar, super-light, hot-shapes in the six modes and with the switch off: 133 same, 7 baseline (eval-matrix).
+- **Round twenty-six: instance_exec's own cost (2026-12-07, on claude/perf-singleton 4d7740f2)** - not gated. Starts
+  from perf/iexec's measurement (claude/perf-dmethjit 9de78cc9, its bench Util/bench/iexec-shapes.rb taken over): over a
+  `pr.call(i)` (2,316 instructions with the driver), instance_exec's own part ~550 and the literal block's Proc ~210.
+  New Util/iexec-matrix.rb first (61 rows, cold and warm; as CRuby 4.0.10). The NoMethodError of a `super` in an
+  instance_exec block names the block's self in CRuby, the method's (main) in IronRuby: not fixed, the row checks the
+  class and name only.
+  - **perf/execreuse - instance_exec, instance_eval, class_exec, module_exec, module_eval and class_eval are
+    [BlockNotKept] (`IR_EXEC_BLOCK_REUSE`).** They only yield to the block (RubyUtils.EvaluateBlock); a `def', binding or
+    Proc in the block captures its scope, which already keeps the literal from being made again. So the literal's Proc
+    and BlockParam are made once per frame, as for Array#each. What the BlockParam carries beyond a yield - the module
+    the block was evaluated in (MethodLookupModule, the lazy-singleton flag) - is cleared when the next [BlockNotKept]
+    call takes it over (BlockParam.ResetForNextCall): one literal at a call site whose receivers differ may go to
+    instance_exec and then to Array#each, where an `alias' in it (which captures nothing) must go to the lexical module
+    (test `Exec_BlockReuse1`). The attribute takes a switch name (BlockNotKeptAttribute.Switch). Callgrind (count.sh,
+    one shape a process, N=20000): iexec 3,086 -> 2,858, iexec0 2,511 -> 2,281, ieval_one 2,692 -> 2,464, cexec 3,095 ->
+    2,917; proccall 2,316 both; iexec_proc (a Proc variable, not a literal) 2,870 -> 2,902-2,949 in this driver across
+    three processes (+7 in a method-based driver; not explained - the arm with the switch off is steady at 2,870).
+    Time (N=2,000,000, best of five, median of five alternating processes): iexec 96.9 -> 69.4 ns, iexec0 79.9 -> 56.0,
+    ieval_one 87.3 -> 63.8, cexec 90.0 -> 70.0, iexec_proc 80.0 -> 81.4 (spreads overlap), proccall 53.2 both - the time
+    falls more than the instructions: the Proc and BlockParam no longer allocated are collections saved. Gate-matrices
+    on iexec, hook, dmeth, dmeth-jit, sdef, extend, iter-singleton, refinement, refinement-binding, passed-block,
+    block-pass, held-block, block-scope-reuse, block-nest-reuse, parked-scope, parked-iterator, light-lambda,
+    method-proc, nested-proc, eval, value-object, respond-to, hot-shapes in the six modes and with the switch off: 161
+    same, 7 baseline (eval-matrix, as the base build); passed-block-matrix-refined is not a matrix of its own (it needs
+    passed-block-matrix's `t'), CRuby stops at its first row.
+  - **perf/exectyped - instance_exec, class_exec and module_exec of no to three arguments have entries of their own
+    (`IR_EXEC_TYPED`).** Every call went through `params object[]` (a new array, the binder's packing) and
+    RubyOps.Yield's switch on its length. Overloads of 0-3 `object` parameters, [ReceivesKeywords] and [BlockNotKept]
+    like the params one, call RubyOps.Yield0-3 directly (RubyUtils.EvaluateInSingleton/EvaluateInModule of that
+    count); four or more still take the array. A keyword Hash stays marked and reaches the Yield of its count as it
+    reached Yield(object[]); a lone nil is an argument, not the params array; Method#arity and #parameters are -1 and
+    [[:rest]] as before, class_exec == module_exec still. Callgrind (count.sh, on over off): iexec 2,900 -> 2,693,
+    iexec0 2,321 -> 2,158, cexec 2,853 -> 2,762, iexec_proc 2,944 -> 2,736, iexec_lambda 3,028 -> 2,820, proccall
+    2,317 both. Time, median of five alternating processes: iexec 68.9 -> 62.0 ns, iexec0 56.0 -> 50.5, cexec 68.0 ->
+    61.7, iexec_proc 77.4 -> 71.9, iexec_lambda 81.8 -> 73.9, proccall 51.6 / 51.9. Test `Exec_TypedEntries1`.
+    Gate-matrices on iexec, hook, dmeth, dmeth-jit, sdef, extend, iter-singleton, refinement, refinement-binding,
+    passed-block, block-pass, held-block, block-keywords, kwsplat-forward, forward-rest, ivar, light-lambda,
+    method-proc, nested-proc, eval, value-object, respond-to, clr-class, hot-shapes in the six modes and with the switch
+    off: 161 same, 7 baseline (eval-matrix).
+  - **Together**, against perf/iexec's baseline (callgrind, count.sh): iexec 3,086 -> 2,693 instructions (of the ~760
+    over proccall's 2,316, ~390 gone), iexec0 2,511 -> 2,158, cexec 3,095 -> 2,762, iexec_proc 2,870 -> 2,736. Time, the
+    bench at its default N (2,000,000), median of three processes, this machine, base a380429c / now / CRuby 4.0.10:
+    iexec 93.4 / 61.9 / 81.7 ns, iexec0 80.0 / 48.6 / 72.6, ieval_one 85.1 / 62.0 / 78.9, cexec 90.0 / 59.6 / 78.3,
+    iexec_proc 76.0 / 71.9 / 81.8, proccall 51.8 / 52.4 / 31.7 - at this N, faster than CRuby on every exec shape (the
+    2.1x of perf/iexec was at N=300,000 on one CPU). Checks on 74e3a92b: parallel-tests.sh (1,664 tests, Release,
+    net10.0) and one whole run in one process: PASSED.
 - **Round twenty-five: the hooks of a new method name (2026-12-07, on claude/perf-singleton a380429c)** - not gated.
   - **perf/hookname - a Symbol taken as a name keeps its CLR string and files it (`IR_HOOK_NAME_FROM_SYMBOL`).** A
     library method that takes a name ([DefaultProtocol] string: define_method, attr_accessor, define_singleton_method,

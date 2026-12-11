@@ -1840,7 +1840,73 @@ namespace IronRuby.Runtime {
                 : context.GetImmediateClassOf(self).GetDummySingletonClass();
         }
 
+        // IR_EXEC_TYPED=0: instance_exec, class_exec and module_exec of up to three arguments go through an array of them
+        // and RubyOps.Yield's dispatch on its length, as all of them did.
+        public static readonly bool TypedExecEntries = Environment.GetEnvironmentVariable("IR_EXEC_TYPED") != "0";
+
+        // The entries of instance_exec of no to three arguments ([ReceivesKeywords]: a keyword Hash stays marked, and the
+        // Yield of that count passes it on as RubyOps.Yield would): no array, no dispatch on its length.
+        public static object EvaluateInSingleton(object self, BlockParam/*!*/ block) {
+            SetEvaluationModule(block, GetEvaluationSingleton(self, block));
+            object result = RubyOps.Yield0(null, self, block);
+            block.BlockJumped(result);
+            return result;
+        }
+
+        public static object EvaluateInSingleton(object self, BlockParam/*!*/ block, object arg1) {
+            SetEvaluationModule(block, GetEvaluationSingleton(self, block));
+            object result = RubyOps.Yield1(arg1, null, self, block);
+            block.BlockJumped(result);
+            return result;
+        }
+
+        public static object EvaluateInSingleton(object self, BlockParam/*!*/ block, object arg1, object arg2) {
+            SetEvaluationModule(block, GetEvaluationSingleton(self, block));
+            object result = RubyOps.Yield2(arg1, arg2, null, self, block);
+            block.BlockJumped(result);
+            return result;
+        }
+
+        public static object EvaluateInSingleton(object self, BlockParam/*!*/ block, object arg1, object arg2, object arg3) {
+            SetEvaluationModule(block, GetEvaluationSingleton(self, block));
+            object result = RubyOps.Yield3(arg1, arg2, arg3, null, self, block);
+            block.BlockJumped(result);
+            return result;
+        }
+
+        // class_exec and module_exec of no to three arguments, as the instance_exec entries above.
+        public static object EvaluateInModule(RubyModule/*!*/ self, BlockParam/*!*/ block, int argCount, object arg1, object arg2, object arg3) {
+            SetEvaluationModule(block, self);
+            object result;
+            switch (argCount) {
+                case 0: result = RubyOps.Yield0(null, self, block); break;
+                case 1: result = RubyOps.Yield1(arg1, null, self, block); break;
+                case 2: result = RubyOps.Yield2(arg1, arg2, null, self, block); break;
+                default: result = RubyOps.Yield3(arg1, arg2, arg3, null, self, block); break;
+            }
+            block.BlockJumped(result);
+            return result;
+        }
+
         public static object EvaluateInSingleton(object self, BlockParam/*!*/ block, object[] args) {
+            object result;
+            EvaluateBlock(block, GetEvaluationSingleton(self, block), self, args, out result);
+            return result;
+        }
+
+        // IR_EXEC_SINGLETON_FAST=0: a Ruby object's evaluation module is found as any object's is (HasSingletonClass, then
+        // GetImmediateClassOf's tests for the values and the CLR types).
+        private static readonly bool _FastEvaluationSingleton = Environment.GetEnvironmentVariable("IR_EXEC_SINGLETON_FAST") != "0";
+
+        private static RubyModule GetEvaluationSingleton(object self, BlockParam/*!*/ block) {
+            // A Ruby object other than a module - the receiver of nearly every instance_exec - has a singleton class to make,
+            // and its immediate class is the one it holds: the general path's tests (HasSingletonClass, IsImmediateValue,
+            // GetImmediateClassOf's) all answer what this one cast does.
+            if (_FastEvaluationSingleton && !(self is RubyModule) && self is IRubyObject rubyObject) {
+                RubyClass immediateClass = rubyObject.ImmediateClass;
+                return immediateClass.IsSingletonClass ? immediateClass : null;
+            }
+
             // MRI runs the block against anything and only refuses a `def' inside it, so the
             // question here is what the runtime can make a singleton of at all - not what user
             // code is allowed to hang methods on. A Float, a Bignum and a frozen String are all
@@ -1865,20 +1931,21 @@ namespace IronRuby.Runtime {
             } else {
                 lookupModule = block.RubyContext.GetImmediateClassOf(self).GetDummySingletonClass();
             }
-
-            object result;
-            EvaluateBlock(block, lookupModule, self, args, out result);
-            return result;
+            return lookupModule;
         }
 
         // A null module: the singleton class of self, made when a definition needs it.
-        private static bool EvaluateBlock(BlockParam/*!*/ block, RubyModule module, object self, object[] args, out object result) {
+        private static void SetEvaluationModule(BlockParam/*!*/ block, RubyModule module) {
             Assert.NotNull(block);
             if (module != null) {
                 block.MethodLookupModule = module;
             } else {
                 block.SetLazySingletonMethodLookup();
             }
+        }
+
+        private static bool EvaluateBlock(BlockParam/*!*/ block, RubyModule module, object self, object[] args, out object result) {
+            SetEvaluationModule(block, module);
 
             if (args != null) {
                 result = RubyOps.Yield(args, null, self, block);
