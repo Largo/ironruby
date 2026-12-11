@@ -231,6 +231,39 @@ bad value for range
         }
 
         /// <summary>
+        /// Range#% is MRI's range_percent_step: with a block it steps, without one the Enumerator it answers is named
+        /// after it - "1..3:%(odd)" - and runs #% again.
+        /// </summary>
+        public void Range_PercentStep1() {
+            TestOutput(@"
+require 'ruby4'
+class Odd; def inspect = ""odd""; end
+def t(s); r = yield; puts ""#{s}: #{r.inspect}""; rescue Exception => e; puts ""#{s}: #{e.class}: #{e.message}""; end
+t(""% odd"") { (1..3) % Odd.new }
+t(""% odd blk"") { (1..3).%(Odd.new) { } }
+t(""% odd to_a"") { ((1..3) % Odd.new).to_a }
+t(""% 2"") { (1..3) % 2 }
+t(""% 2 blk"") { a = []; r = (1..6).%(2) { a << _1 }; [r, a] }
+t(""% 0.5 blk"") { a = []; (1.0..2.0).%(0.5) { a << _1 }; a }
+t(""% str"") { (""a""..""e"") % 2 }
+t(""% str blk"") { a = []; (""a""..""e"").%(2) { a << _1 }; a }
+t(""% str to_a"") { ((""a""..""e"") % 2).to_a }
+t(""% str size"") { ((""a""..""e"") % 2).size }
+", @"
+% odd: #<Enumerator: 1..3:%(odd)>
+% odd blk: TypeError: Odd can't be coerced into Integer
+% odd to_a: TypeError: Odd can't be coerced into Integer
+% 2: ((1..3).%(2))
+% 2 blk: [1..6, [1, 3, 5]]
+% 0.5 blk: [1.0, 1.5, 2.0]
+% str: #<Enumerator: ""a""..""e"":%(2)>
+% str blk: [""a"", ""c"", ""e""]
+% str to_a: [""a"", ""c"", ""e""]
+% str size: nil
+");
+        }
+
+        /// <summary>
         /// A range that contains itself: inspect writes "(... .. ...)" where it recurs and == and eql? answer
         /// true there, as MRI's rb_exec_recursive does. All three overflowed the stack, which killed CRuby's
         /// test_range.

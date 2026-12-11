@@ -487,25 +487,153 @@ namespace IronRuby.StandardLibrary.Json {
 
         #endregion
 
+        #region JSON::Ext
+
+        // json/ext.rb defines JSON::Ext::Parser in Ruby and json/ext/parser (C) adds its singleton parse
+        // and JSON::Ext::ParserConfig. The C halves are C# rather than Ruby so that a parse they start is
+        // one frame deep, as a C function's is: JSON.deprecation_warning counts frames from its caller,
+        // and a duplicate key's warning names the line the gem's names.
+        [RubyModule("Ext")]
+        public static class JsonExtOps {
+
+            // JSON::Ext::Parser.parse, cParser_m_parse: ParserConfig.new(opts).parse(source), but the source's
+            // encoding is converted twice, as JSON.parse does; the source is made a String before the options
+            // are checked. JSON::Ext::Parser is a Ruby class (json.rb): json.rb makes this its singleton method
+            // and removes the module. A module named Parser, so that a backtrace names the frame Parser#parse.
+            [RubyModule("ParserMethods")]
+            public static class ParserMethodsOps {
+                [RubyModule("Parser")]
+                public static class ParserOps {
+                    [RubyMethod("parse")]
+                    public static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
+                        BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, object self,
+                        [DefaultProtocol, NotNull]MutableString/*!*/ source, object options) {
+
+                        return ParserConfig.Parse(decimalHook, deprecationWarning, encodeStorage, toStr,
+                            source, ParserConfig.CheckOptions(decimalHook.Context, options), 2);
+                    }
+                }
+            }
+
+            /// <summary>
+            /// The options of a parse, read when it is made: a C struct upstream, the options Hash here. As
+            /// upstream's, it takes the grammar's options and not the ones JSON.parse handles itself
+            /// (object_class, array_class, create_additions).
+            /// </summary>
+            [RubyClass("ParserConfig")]
+            public sealed class ParserConfig : RubyObject {
+                private Hash _options;
+
+                public ParserConfig(RubyClass/*!*/ rubyClass) : base(rubyClass) {
+                }
+
+                protected override RubyObject/*!*/ CreateInstance() {
+                    return new ParserConfig(ImmediateClass.NominalClass);
+                }
+
+                // parser_config_init: Check_Type(opts, T_HASH), nil for none
+                internal static Hash CheckOptions(RubyContext/*!*/ context, object options) {
+                    if (options != null && !(options is Hash)) {
+                        throw RubyExceptions.CreateUnexpectedTypeError(context, options, "Hash");
+                    }
+                    return (Hash)options;
+                }
+
+                [RubyConstructor]
+                public static ParserConfig/*!*/ Create(RubyClass/*!*/ self, object options) {
+                    var result = new ParserConfig(self);
+                    Initialize(result, options);
+                    return result;
+                }
+
+                [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
+                public static void Initialize(ParserConfig/*!*/ self, object options) {
+                    var hash = CheckOptions(self.ImmediateClass.Context, options);
+                    self._options = hash != null ? new Hash(hash) : null;
+                }
+
+                // cParserConfig_parse: the source's encoding is converted once
+                [RubyMethod("parse")]
+                public static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
+                    BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, ParserConfig/*!*/ self,
+                    [DefaultProtocol, NotNull]MutableString/*!*/ source) {
+
+                    return Parse(decimalHook, deprecationWarning, encodeStorage, toStr, source, self._options, 1);
+                }
+
+                // The parse, then freeze: every value frozen, as the gem's parser freezes each one it makes.
+                internal static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
+                    BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr,
+                    MutableString/*!*/ source, Hash options, int conversions) {
+
+                    var context = decimalHook.Context;
+                    object json;
+                    context.ObjectClass.TryGetConstant(null, "JSON", out json);
+                    var result = JsonModule.Parse(decimalHook, deprecationWarning, encodeStorage, toStr, json, source, options, conversions);
+                    if (TruthyOption(context, options, "freeze")) {
+                        DeepFreeze(context, result);
+                    }
+                    return result;
+                }
+
+                private static void DeepFreeze(RubyContext/*!*/ context, object value) {
+                    var array = value as RubyArray;
+                    if (array != null) {
+                        foreach (var item in array) {
+                            DeepFreeze(context, item);
+                        }
+                    }
+                    var hash = value as Hash;
+                    if (hash != null) {
+                        foreach (var entry in hash) {
+                            DeepFreeze(context, entry.Key);
+                            DeepFreeze(context, entry.Value);
+                        }
+                    }
+                    if (RubyUtils.HasObjectState(value)) {
+                        context.FreezeObject(value);
+                    }
+                }
+            }
+        }
+
+        #endregion
+
         #region parse
 
         [RubyMethod("parse", RubyMethodAttributes.PublicSingleton)]
         [RubyMethod("load", RubyMethodAttributes.PublicSingleton)]
-        public static object Parse(DecimalHookStorage/*!*/ decimalHook, BinaryOpStorage/*!*/ encodeStorage,
-            ConversionStorage<MutableString>/*!*/ toStr, object self,
+        public static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
+            BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, object self,
             [DefaultProtocol, NotNull]MutableString/*!*/ source, [DefaultParameterValue(null)]Hash options) {
 
+            return Parse(decimalHook, deprecationWarning, encodeStorage, toStr, self, source, options, 2);
+        }
+
+        /// <summary>
+        /// A parse of <paramref name="source"/>, its encoding converted <paramref name="conversions"/>
+        /// times, and JSON.deprecation_warning called on <paramref name="self"/>, the JSON module.
+        /// </summary>
+        internal static object Parse(DecimalHookStorage/*!*/ decimalHook, DeprecationWarningStorage/*!*/ deprecationWarning,
+            BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, object self,
+            MutableString/*!*/ source, Hash options, int conversions) {
+
             var context = decimalHook.Context;
-            var parser = new JsonParser(SourceBytes(encodeStorage, toStr, source), context);
+            var parser = new JsonParser(SourceBytes(encodeStorage, toStr, source, conversions), context);
             parser.SymbolizeNames = TruthyOption(context, options, "symbolize_names");
             parser.AllowControlCharacters = TruthyOption(context, options, "allow_control_characters");
             parser.AllowNan = TruthyOption(context, options, "allow_nan");
             parser.AllowTrailingComma = TruthyOption(context, options, "allow_trailing_comma");
 
-            // allow_duplicate_key: false raises for an object that names a key twice; true, or no option, keeps the last value
+            // allow_duplicate_key: false raises for an object that names a key twice, true keeps the last value,
+            // and without the option the last value is kept with a warning, JSON.deprecation_warning's
             object allowDuplicateKey;
-            parser.RaiseOnDuplicateKey = options != null &&
-                options.TryGetValue(context.CreateAsciiSymbol("allow_duplicate_key"), out allowDuplicateKey) && !RubyOps.IsTrue(allowDuplicateKey);
+            if (options != null && options.TryGetValue(context.CreateAsciiSymbol("allow_duplicate_key"), out allowDuplicateKey)) {
+                parser.OnDuplicateKey = RubyOps.IsTrue(allowDuplicateKey) ? DuplicateKeyAction.Ignore : DuplicateKeyAction.Raise;
+            } else {
+                var site = deprecationWarning.GetCallSite("deprecation_warning", 1);
+                parser.DeprecationWarning = message => site.Target(site, self, MutableString.Create(message, RubyEncoding.UTF8));
+            }
 
             // max_nesting: 100 unless given; false or nil (or 0) for no limit
             object maxNesting;
@@ -536,9 +664,10 @@ namespace IronRuby.StandardLibrary.Json {
         /// after the first, which an encode of the source's own can answer, is converted once more.
         /// </summary>
         private static byte[]/*!*/ SourceBytes(BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr,
-            MutableString/*!*/ source) {
-            source = ConvertEncoding(encodeStorage, toStr, source);
-            source = ConvertEncoding(encodeStorage, toStr, source);
+            MutableString/*!*/ source, int conversions) {
+            for (int i = 0; i < conversions; i++) {
+                source = ConvertEncoding(encodeStorage, toStr, source);
+            }
             return source.ToByteArray();
         }
 
@@ -556,6 +685,11 @@ namespace IronRuby.StandardLibrary.Json {
         /// <summary>The call site of JSON.__ir_decimal__(decimal_class, text), in json.rb.</summary>
         public sealed class DecimalHookStorage : CallSiteStorage<Func<CallSite, object, object, object, object>> {
             public DecimalHookStorage(RubyContext/*!*/ context) : base(context) { }
+        }
+
+        /// <summary>The call site of JSON.deprecation_warning(message), in json.rb.</summary>
+        public sealed class DeprecationWarningStorage : CallSiteStorage<Func<CallSite, object, object, object>> {
+            public DeprecationWarningStorage(RubyContext/*!*/ context) : base(context) { }
         }
 
         /// <summary>
@@ -576,6 +710,13 @@ namespace IronRuby.StandardLibrary.Json {
         }
 
         #endregion
+    }
+
+    /// <summary>enum duplicate_key_action: what JSON.parse does with an object that names a key twice.</summary>
+    internal enum DuplicateKeyAction {
+        Deprecated,
+        Ignore,
+        Raise,
     }
 
     #region exception types
@@ -652,11 +793,14 @@ namespace IronRuby.StandardLibrary.Json {
         /// <summary>
         /// allow_duplicate_key: false - an object that names a key twice is a JSON::ParserError, raised
         /// when the object closes (so an error in a later member's value is reported first) at the
-        /// object's opening brace, as json_decode_object raises it. It was ignored: the last value won.
-        /// (Without the option the gem keeps the last value and warns in the deprecated category; this
-        /// parser keeps the last value without the warning.)
+        /// object's opening brace, as json_decode_object raises it. true keeps the last value. Without
+        /// the option (Deprecated) the last value is kept and <see cref="DeprecationWarning"/> is told,
+        /// with the same position; the warning was missing.
         /// </summary>
-        internal bool RaiseOnDuplicateKey { get; set; }
+        internal DuplicateKeyAction OnDuplicateKey { get; set; }
+
+        /// <summary>JSON.deprecation_warning, for a duplicate key when allow_duplicate_key is not given.</summary>
+        internal Action<string> DeprecationWarning { get; set; }
 
         /// <summary>
         /// max_nesting, counted as the json gem's parser counts it - an Array or object is a level once it
@@ -793,9 +937,29 @@ namespace IronRuby.StandardLibrary.Json {
             _cursor = objectStart;
             int line, column;
             CursorPosition(out line, out column);
+            return NewError("duplicate key " + InspectKey(key), line, column);
+        }
+
+        // emit_duplicate_key_warning: emit_parse_warning's message, the position of the object's opening
+        // brace; the parse then goes on after the object.
+        private void DuplicateKeyWarning(object/*!*/ key, int objectStart) {
+            int end = _cursor;
+            _cursor = objectStart;
+            int line, column;
+            CursorPosition(out line, out column);
+            _cursor = end;
+            DeprecationWarning(
+                "detected duplicate key " + InspectKey(key) +
+                " in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true`" +
+                " at line " + line.ToString(CultureInfo.InvariantCulture) + " column " + column.ToString(CultureInfo.InvariantCulture)
+            );
+        }
+
+        // rb_inspect of json_find_duplicated_key's answer: a Symbol key is its String
+        private string/*!*/ InspectKey(object/*!*/ key) {
             var symbol = key as RubySymbol;
             var name = symbol != null ? symbol.String : (MutableString)key;
-            return NewError("duplicate key " + MutableStringOps.Inspect(_context, name).ToString(), line, column);
+            return MutableStringOps.Inspect(_context, name).ToString();
         }
 
         // hash[key] = value, remembering the first key that was already there
@@ -1345,8 +1509,13 @@ namespace IronRuby.StandardLibrary.Json {
                             if (next == '}') {
                                 _cursor++;
                                 _currentNesting--;
-                                if (duplicate != null && RaiseOnDuplicateKey) {
-                                    throw DuplicateKeyError(duplicate, objectStart);
+                                if (duplicate != null) {
+                                    if (OnDuplicateKey == DuplicateKeyAction.Raise) {
+                                        throw DuplicateKeyError(duplicate, objectStart);
+                                    }
+                                    if (OnDuplicateKey == DuplicateKeyAction.Deprecated && DeprecationWarning != null) {
+                                        DuplicateKeyWarning(duplicate, objectStart);
+                                    }
                                 }
                                 return hash;
                             }

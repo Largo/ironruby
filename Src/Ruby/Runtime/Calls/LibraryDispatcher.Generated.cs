@@ -20,7 +20,9 @@ using Microsoft.Scripting.Utils;
 
 namespace IronRuby.Runtime.Calls {
     // The LibraryDispatcher of each site delegate shape: Func<CallSite, (scope)?, object self, (block)?, object x N, object>,
-    // N = 0..MaxLibraryArity. They differ only in their parameter lists.
+    // N = 0..MaxLibraryArity. They differ only in their parameter lists. One with a scope or a block has an Invoke for the
+    // typed site (RubyScope, Proc) and an InvokeUntyped for the interpreter's (object): a delegate of a generic method
+    // of shared code needs an instantiating stub, which the JIT compiled at start-up (Util/gen-dispatchers.rb).
     public abstract partial class LibraryDispatcher {
         internal const int MaxLibraryArity = 5;
 
@@ -60,48 +62,72 @@ namespace IronRuby.Runtime.Calls {
     public sealed class LibraryDispatcherWithBlock0 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object>(Invoke<object>) :
-                (object)new Func<CallSite, object, Proc, object>(Invoke<Proc>);
+                (object)new Func<CallSite, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, object, Proc, object>(Invoke);
         }
 
-        public object Invoke<TProc>(CallSite/*!*/ callSite, object self, TProc proc) {
+        public object Invoke(CallSite/*!*/ callSite, object self, Proc proc) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(null), self, (object)proc, ArrayUtils.EmptyObjects, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, object, TProc, object>>)callSite).Update(callSite, self, proc);
+            return ((CallSite<Func<CallSite, object, Proc, object>>)callSite).Update(callSite, self, proc);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object self, object proc) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(null), self, (object)proc, ArrayUtils.EmptyObjects, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object>>)callSite).Update(callSite, self, proc);
         }
     }
 
     public sealed class LibraryDispatcherWithScope0 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope scope, object self) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, object self) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(scope), self, null, ArrayUtils.EmptyObjects, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, TScope, object, object>>)callSite).Update(callSite, scope, self);
+            return ((CallSite<Func<CallSite, RubyScope, object, object>>)callSite).Update(callSite, scope, self);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object scope, object self) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, null, ArrayUtils.EmptyObjects, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object>>)callSite).Update(callSite, scope, self);
         }
     }
 
     public sealed class LibraryDispatcherWithScopeAndBlock0 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc, object>(Invoke);
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope scope, object self, TProc proc) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, object self, Proc proc) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(scope), self, (object)proc, ArrayUtils.EmptyObjects, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, TScope, object, TProc, object>>)callSite).Update(callSite, scope, self, proc);
+            return ((CallSite<Func<CallSite, RubyScope, object, Proc, object>>)callSite).Update(callSite, scope, self, proc);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object scope, object self, object proc) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, (object)proc, ArrayUtils.EmptyObjects, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object, object>>)callSite).Update(callSite, scope, self, proc);
         }
     }
 
@@ -122,48 +148,72 @@ namespace IronRuby.Runtime.Calls {
     public sealed class LibraryDispatcherWithBlock1 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object, object>(Invoke<object>) :
-                (object)new Func<CallSite, object, Proc, object, object>(Invoke<Proc>);
+                (object)new Func<CallSite, object, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, object, Proc, object, object>(Invoke);
         }
 
-        public object Invoke<TProc>(CallSite/*!*/ callSite, object self, TProc proc, object arg0) {
+        public object Invoke(CallSite/*!*/ callSite, object self, Proc proc, object arg0) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(null), self, (object)proc, new object[] { arg0 }, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, object, TProc, object, object>>)callSite).Update(callSite, self, proc, arg0);
+            return ((CallSite<Func<CallSite, object, Proc, object, object>>)callSite).Update(callSite, self, proc, arg0);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object self, object proc, object arg0) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(null), self, (object)proc, new object[] { arg0 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object, object>>)callSite).Update(callSite, self, proc, arg0);
         }
     }
 
     public sealed class LibraryDispatcherWithScope1 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object, object, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, object, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope scope, object self, object arg0) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, object self, object arg0) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(scope), self, null, new object[] { arg0 }, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, TScope, object, object, object>>)callSite).Update(callSite, scope, self, arg0);
+            return ((CallSite<Func<CallSite, RubyScope, object, object, object>>)callSite).Update(callSite, scope, self, arg0);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object scope, object self, object arg0) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, null, new object[] { arg0 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object, object>>)callSite).Update(callSite, scope, self, arg0);
         }
     }
 
     public sealed class LibraryDispatcherWithScopeAndBlock1 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object, object, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc, object, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc, object, object>(Invoke);
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope scope, object self, TProc proc, object arg0) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, object self, Proc proc, object arg0) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(scope), self, (object)proc, new object[] { arg0 }, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, TScope, object, TProc, object, object>>)callSite).Update(callSite, scope, self, proc, arg0);
+            return ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object>>)callSite).Update(callSite, scope, self, proc, arg0);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object scope, object self, object proc, object arg0) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, (object)proc, new object[] { arg0 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object, object, object>>)callSite).Update(callSite, scope, self, proc, arg0);
         }
     }
 
@@ -184,48 +234,72 @@ namespace IronRuby.Runtime.Calls {
     public sealed class LibraryDispatcherWithBlock2 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object, object, object>(Invoke<object>) :
-                (object)new Func<CallSite, object, Proc, object, object, object>(Invoke<Proc>);
+                (object)new Func<CallSite, object, object, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, object, Proc, object, object, object>(Invoke);
         }
 
-        public object Invoke<TProc>(CallSite/*!*/ callSite, object self, TProc proc, object arg0, object arg1) {
+        public object Invoke(CallSite/*!*/ callSite, object self, Proc proc, object arg0, object arg1) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(null), self, (object)proc, new object[] { arg0, arg1 }, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, object, TProc, object, object, object>>)callSite).Update(callSite, self, proc, arg0, arg1);
+            return ((CallSite<Func<CallSite, object, Proc, object, object, object>>)callSite).Update(callSite, self, proc, arg0, arg1);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object self, object proc, object arg0, object arg1) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(null), self, (object)proc, new object[] { arg0, arg1 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object, object, object>>)callSite).Update(callSite, self, proc, arg0, arg1);
         }
     }
 
     public sealed class LibraryDispatcherWithScope2 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object, object, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object, object, object, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, object, object, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope scope, object self, object arg0, object arg1) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, object self, object arg0, object arg1) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(scope), self, null, new object[] { arg0, arg1 }, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, TScope, object, object, object, object>>)callSite).Update(callSite, scope, self, arg0, arg1);
+            return ((CallSite<Func<CallSite, RubyScope, object, object, object, object>>)callSite).Update(callSite, scope, self, arg0, arg1);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object scope, object self, object arg0, object arg1) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, null, new object[] { arg0, arg1 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object, object, object>>)callSite).Update(callSite, scope, self, arg0, arg1);
         }
     }
 
     public sealed class LibraryDispatcherWithScopeAndBlock2 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object, object, object, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc, object, object, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc, object, object, object>(Invoke);
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope scope, object self, TProc proc, object arg0, object arg1) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, object self, Proc proc, object arg0, object arg1) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(scope), self, (object)proc, new object[] { arg0, arg1 }, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, TScope, object, TProc, object, object, object>>)callSite).Update(callSite, scope, self, proc, arg0, arg1);
+            return ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object, object>>)callSite).Update(callSite, scope, self, proc, arg0, arg1);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object scope, object self, object proc, object arg0, object arg1) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, (object)proc, new object[] { arg0, arg1 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object, object, object, object>>)callSite).Update(callSite, scope, self, proc, arg0, arg1);
         }
     }
 
@@ -246,48 +320,72 @@ namespace IronRuby.Runtime.Calls {
     public sealed class LibraryDispatcherWithBlock3 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object, object, object, object>(Invoke<object>) :
-                (object)new Func<CallSite, object, Proc, object, object, object, object>(Invoke<Proc>);
+                (object)new Func<CallSite, object, object, object, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, object, Proc, object, object, object, object>(Invoke);
         }
 
-        public object Invoke<TProc>(CallSite/*!*/ callSite, object self, TProc proc, object arg0, object arg1, object arg2) {
+        public object Invoke(CallSite/*!*/ callSite, object self, Proc proc, object arg0, object arg1, object arg2) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(null), self, (object)proc, new object[] { arg0, arg1, arg2 }, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, object, TProc, object, object, object, object>>)callSite).Update(callSite, self, proc, arg0, arg1, arg2);
+            return ((CallSite<Func<CallSite, object, Proc, object, object, object, object>>)callSite).Update(callSite, self, proc, arg0, arg1, arg2);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object self, object proc, object arg0, object arg1, object arg2) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(null), self, (object)proc, new object[] { arg0, arg1, arg2 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object, object, object, object>>)callSite).Update(callSite, self, proc, arg0, arg1, arg2);
         }
     }
 
     public sealed class LibraryDispatcherWithScope3 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object, object, object, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object, object, object, object, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object, object, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, object, object, object, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope scope, object self, object arg0, object arg1, object arg2) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, object self, object arg0, object arg1, object arg2) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(scope), self, null, new object[] { arg0, arg1, arg2 }, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, TScope, object, object, object, object, object>>)callSite).Update(callSite, scope, self, arg0, arg1, arg2);
+            return ((CallSite<Func<CallSite, RubyScope, object, object, object, object, object>>)callSite).Update(callSite, scope, self, arg0, arg1, arg2);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object scope, object self, object arg0, object arg1, object arg2) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, null, new object[] { arg0, arg1, arg2 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object, object, object, object>>)callSite).Update(callSite, scope, self, arg0, arg1, arg2);
         }
     }
 
     public sealed class LibraryDispatcherWithScopeAndBlock3 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object, object, object, object, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc, object, object, object, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object, object, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc, object, object, object, object>(Invoke);
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope scope, object self, TProc proc, object arg0, object arg1, object arg2) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, object self, Proc proc, object arg0, object arg1, object arg2) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(scope), self, (object)proc, new object[] { arg0, arg1, arg2 }, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, TScope, object, TProc, object, object, object, object>>)callSite).Update(callSite, scope, self, proc, arg0, arg1, arg2);
+            return ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object, object, object>>)callSite).Update(callSite, scope, self, proc, arg0, arg1, arg2);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object scope, object self, object proc, object arg0, object arg1, object arg2) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, (object)proc, new object[] { arg0, arg1, arg2 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object, object, object, object, object>>)callSite).Update(callSite, scope, self, proc, arg0, arg1, arg2);
         }
     }
 
@@ -308,48 +406,72 @@ namespace IronRuby.Runtime.Calls {
     public sealed class LibraryDispatcherWithBlock4 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object, object, object, object, object>(Invoke<object>) :
-                (object)new Func<CallSite, object, Proc, object, object, object, object, object>(Invoke<Proc>);
+                (object)new Func<CallSite, object, object, object, object, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, object, Proc, object, object, object, object, object>(Invoke);
         }
 
-        public object Invoke<TProc>(CallSite/*!*/ callSite, object self, TProc proc, object arg0, object arg1, object arg2, object arg3) {
+        public object Invoke(CallSite/*!*/ callSite, object self, Proc proc, object arg0, object arg1, object arg2, object arg3) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(null), self, (object)proc, new object[] { arg0, arg1, arg2, arg3 }, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, object, TProc, object, object, object, object, object>>)callSite).Update(callSite, self, proc, arg0, arg1, arg2, arg3);
+            return ((CallSite<Func<CallSite, object, Proc, object, object, object, object, object>>)callSite).Update(callSite, self, proc, arg0, arg1, arg2, arg3);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object self, object proc, object arg0, object arg1, object arg2, object arg3) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(null), self, (object)proc, new object[] { arg0, arg1, arg2, arg3 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object, object, object, object, object>>)callSite).Update(callSite, self, proc, arg0, arg1, arg2, arg3);
         }
     }
 
     public sealed class LibraryDispatcherWithScope4 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object, object, object, object, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object, object, object, object, object, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object, object, object, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, object, object, object, object, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope scope, object self, object arg0, object arg1, object arg2, object arg3) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, object self, object arg0, object arg1, object arg2, object arg3) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(scope), self, null, new object[] { arg0, arg1, arg2, arg3 }, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, TScope, object, object, object, object, object, object>>)callSite).Update(callSite, scope, self, arg0, arg1, arg2, arg3);
+            return ((CallSite<Func<CallSite, RubyScope, object, object, object, object, object, object>>)callSite).Update(callSite, scope, self, arg0, arg1, arg2, arg3);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object scope, object self, object arg0, object arg1, object arg2, object arg3) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, null, new object[] { arg0, arg1, arg2, arg3 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object, object, object, object, object>>)callSite).Update(callSite, scope, self, arg0, arg1, arg2, arg3);
         }
     }
 
     public sealed class LibraryDispatcherWithScopeAndBlock4 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object, object, object, object, object, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc, object, object, object, object, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object, object, object, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc, object, object, object, object, object>(Invoke);
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope scope, object self, TProc proc, object arg0, object arg1, object arg2, object arg3) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, object self, Proc proc, object arg0, object arg1, object arg2, object arg3) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(scope), self, (object)proc, new object[] { arg0, arg1, arg2, arg3 }, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, TScope, object, TProc, object, object, object, object, object>>)callSite).Update(callSite, scope, self, proc, arg0, arg1, arg2, arg3);
+            return ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object, object, object, object>>)callSite).Update(callSite, scope, self, proc, arg0, arg1, arg2, arg3);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object scope, object self, object proc, object arg0, object arg1, object arg2, object arg3) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, (object)proc, new object[] { arg0, arg1, arg2, arg3 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object, object, object, object, object, object>>)callSite).Update(callSite, scope, self, proc, arg0, arg1, arg2, arg3);
         }
     }
 
@@ -370,48 +492,72 @@ namespace IronRuby.Runtime.Calls {
     public sealed class LibraryDispatcherWithBlock5 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object, object, object, object, object, object>(Invoke<object>) :
-                (object)new Func<CallSite, object, Proc, object, object, object, object, object, object>(Invoke<Proc>);
+                (object)new Func<CallSite, object, object, object, object, object, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, object, Proc, object, object, object, object, object, object>(Invoke);
         }
 
-        public object Invoke<TProc>(CallSite/*!*/ callSite, object self, TProc proc, object arg0, object arg1, object arg2, object arg3, object arg4) {
+        public object Invoke(CallSite/*!*/ callSite, object self, Proc proc, object arg0, object arg1, object arg2, object arg3, object arg4) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(null), self, (object)proc, new object[] { arg0, arg1, arg2, arg3, arg4 }, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, object, TProc, object, object, object, object, object, object>>)callSite).Update(callSite, self, proc, arg0, arg1, arg2, arg3, arg4);
+            return ((CallSite<Func<CallSite, object, Proc, object, object, object, object, object, object>>)callSite).Update(callSite, self, proc, arg0, arg1, arg2, arg3, arg4);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object self, object proc, object arg0, object arg1, object arg2, object arg3, object arg4) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(null), self, (object)proc, new object[] { arg0, arg1, arg2, arg3, arg4 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object, object, object, object, object, object>>)callSite).Update(callSite, self, proc, arg0, arg1, arg2, arg3, arg4);
         }
     }
 
     public sealed class LibraryDispatcherWithScope5 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object, object, object, object, object, object>(Invoke<object>) :
-                (object)new Func<CallSite, RubyScope, object, object, object, object, object, object, object>(Invoke<RubyScope>);
+                (object)new Func<CallSite, object, object, object, object, object, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, object, object, object, object, object, object>(Invoke);
         }
 
-        public object Invoke<TScope>(CallSite/*!*/ callSite, TScope scope, object self, object arg0, object arg1, object arg2, object arg3, object arg4) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, object self, object arg0, object arg1, object arg2, object arg3, object arg4) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(scope), self, null, new object[] { arg0, arg1, arg2, arg3, arg4 }, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, TScope, object, object, object, object, object, object, object>>)callSite).Update(callSite, scope, self, arg0, arg1, arg2, arg3, arg4);
+            return ((CallSite<Func<CallSite, RubyScope, object, object, object, object, object, object, object>>)callSite).Update(callSite, scope, self, arg0, arg1, arg2, arg3, arg4);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object scope, object self, object arg0, object arg1, object arg2, object arg3, object arg4) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, null, new object[] { arg0, arg1, arg2, arg3, arg4 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object, object, object, object, object, object>>)callSite).Update(callSite, scope, self, arg0, arg1, arg2, arg3, arg4);
         }
     }
 
     public sealed class LibraryDispatcherWithScopeAndBlock5 : LibraryDispatcher {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return isUntyped ?
-                (object)new Func<CallSite, object, object, object, object, object, object, object, object, object>(Invoke<object, object>) :
-                (object)new Func<CallSite, RubyScope, object, Proc, object, object, object, object, object, object>(Invoke<RubyScope, Proc>);
+                (object)new Func<CallSite, object, object, object, object, object, object, object, object, object>(InvokeUntyped) :
+                (object)new Func<CallSite, RubyScope, object, Proc, object, object, object, object, object, object>(Invoke);
         }
 
-        public object Invoke<TScope, TProc>(CallSite/*!*/ callSite, TScope scope, object self, TProc proc, object arg0, object arg1, object arg2, object arg3, object arg4) {
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, object self, Proc proc, object arg0, object arg1, object arg2, object arg3, object arg4) {
             object result;
             if (CanCall(self) && TryInvoke(GetScope(scope), self, (object)proc, new object[] { arg0, arg1, arg2, arg3, arg4 }, out result)) {
                 return result;
             }
-            return ((CallSite<Func<CallSite, TScope, object, TProc, object, object, object, object, object, object>>)callSite).Update(callSite, scope, self, proc, arg0, arg1, arg2, arg3, arg4);
+            return ((CallSite<Func<CallSite, RubyScope, object, Proc, object, object, object, object, object, object>>)callSite).Update(callSite, scope, self, proc, arg0, arg1, arg2, arg3, arg4);
+        }
+
+        public object InvokeUntyped(CallSite/*!*/ callSite, object scope, object self, object proc, object arg0, object arg1, object arg2, object arg3, object arg4) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, (object)proc, new object[] { arg0, arg1, arg2, arg3, arg4 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, object, object, object, object, object, object, object, object, object>>)callSite).Update(callSite, scope, self, proc, arg0, arg1, arg2, arg3, arg4);
         }
     }
 

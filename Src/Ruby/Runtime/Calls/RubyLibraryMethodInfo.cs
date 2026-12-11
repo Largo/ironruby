@@ -207,7 +207,9 @@ namespace IronRuby.Runtime.Calls {
         // The overload the resolver picked for calls of the method of several overloads, by the types they were made with.
         private Dictionary<LibraryResolutionKey, int> _resolvedOverloads;
 
-        internal LibraryCallPlan GetCallPlan(int index) {
+        // name: the name the method is called by - one, as each name the library defines has a method of its own and an
+        // alias's copy has its OriginalName - which names the frame its conversions raise their errors in
+        internal LibraryCallPlan GetCallPlan(int index, string/*!*/ name) {
             var states = _callPlanStates;
             if (states == null) {
                 Interlocked.CompareExchange(ref _callPlanStates, new object[MethodBases.Length], null);
@@ -216,7 +218,7 @@ namespace IronRuby.Runtime.Calls {
 
             var state = states[index];
             if (state == null) {
-                state = (object)LibraryCallPlan.TryCreate(Context, MethodBases[index]) ?? NoCallPlan;
+                state = (object)LibraryCallPlan.TryCreate(Context, MethodBases[index], MetaObjectBuilder.GetLibraryFrameLabel(this, name)) ?? NoCallPlan;
                 Interlocked.CompareExchange(ref states[index], state, null);
                 state = states[index];
             }

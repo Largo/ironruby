@@ -706,12 +706,12 @@ namespace IronRuby.Builtins {
                 if (!superClassUpdated) {
                     var missingMethods = Context.MissingMethodsCachedInSites;
                     if (missingMethods != null && missingMethods.Contains(methodName)) {
-                        MethodsUpdated("SetMethod: " + methodName);
+                        MethodsUpdated("SetMethod", methodName);
                     }
                 }
             } else {
                 if (overriddenMethod.InvalidateSitesOnOverride && !superClassUpdated) {
-                    MethodsUpdated("SetMethod: " + methodName);
+                    MethodsUpdated("SetMethod", methodName);
                 }
 
                 // If the overridden method is not a group the groups below don't need to be updated since they don't include any overloads
@@ -2115,7 +2115,14 @@ namespace IronRuby.Builtins {
                     implicitProtocolConversions = true;
                 }
 
+                // MRI raises a wrong number of arguments, and a conversion error of one, in the initialize the class has:
+                // `Exception#initialize' for RuntimeError.new(1, 2), `Thread::Mutex#initialize' for Mutex.new(1), whose
+                // library defines none of its own
+                string label = IronRuby.Compiler.Ast.MethodDefinition.QualifyFrameLabel(Symbols.Initialize,
+                    isLibraryInitializer ? initializer.DeclaringModule : this);
+                metaBuilder.SetCalleeLabel(label);
                 RubyMethodGroupInfo.BuildCallNoFlow(metaBuilder, args, methodName, constructionOverloads, callConvention, implicitProtocolConversions);
+                metaBuilder.AddCalleeFrame(label);
 
                 if (!metaBuilder.Error) {
                     metaBuilder.Result = MarkNewException(metaBuilder.Result);
@@ -2161,6 +2168,8 @@ namespace IronRuby.Builtins {
 
             if (initializer is RubyMethodInfo || initializer is RubyLambdaMethodInfo) {
                 initializer.BuildCallNoFlow(metaBuilder, args, Symbols.Initialize);
+                // a wrong number of arguments is raised in initialize's frame, as a call of it raises it (RubyMemberInfo.BuildCall)
+                metaBuilder.AddCalleeFrame(initializer, Symbols.Initialize);
             } else {
                 // TODO: we need more refactoring of RubyMethodGroupInfo.BuildCall to be able to inline this:
                 // The call is Class#new's, not the caller's: MRI's rb_obj_call_init calls initialize with no refinement active,

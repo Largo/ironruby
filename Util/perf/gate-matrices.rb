@@ -10,6 +10,8 @@
 #     --mode NAME=SPEC   one more mode: the switch of the change, e.g. --mode noregex=IR_LIGHT_REGEX=0
 #     --jobs N           (default: the number of CPUs)    --timeout S   per run (default 900)
 #     --out DIR          (default: a new directory under /tmp)
+#     --reuse            keep the runs whose output is in --out DIR already, and run only the others: a gate
+#                        stopped part-way (round twenty's hit a two-hour limit) picks up where it was
 #
 # A SPEC is environment assignments and then ir arguments: "IR_LIGHT_FRAMES=0", "-X:NoJIT
 # -X:NoOSR". Every mode runs on both trees with IR_CONFIG=Release unless it sets IR_CONFIG
@@ -56,7 +58,7 @@ DEFAULT_MODES = {
   'r2r' => 'IR_CONFIG=R2R',
 }
 
-opts = { jobs: Etc.nprocessors, timeout: 900, modes: DEFAULT_MODES.dup, all: false, out: nil }
+opts = { jobs: Etc.nprocessors, timeout: 900, modes: DEFAULT_MODES.dup, all: false, out: nil, reuse: false }
 OptionParser.new do |o|
   o.banner = 'usage: ruby Util/perf/gate-matrices.rb [options] BASE NEW [MATRIX...]'
   o.on('--all') { opts[:all] = true }
@@ -65,12 +67,14 @@ OptionParser.new do |o|
   o.on('--jobs N', Integer) { |n| opts[:jobs] = n }
   o.on('--timeout S', Integer) { |n| opts[:timeout] = n }
   o.on('--out DIR') { |d| opts[:out] = d }
+  o.on('--reuse') { opts[:reuse] = true }
 end.parse!
 abort 'usage: ruby Util/perf/gate-matrices.rb [options] BASE NEW [MATRIX...]' if ARGV.size < 2
 BASE, NEW = ARGV.shift(2).map { |t| File.realpath(t) }
 TREES = { 'base' => BASE, 'new' => NEW }
 TIMEOUT = opts[:timeout]
-OUT = File.expand_path(opts[:out] || Dir.mktmpdir('gate-matrices-'))
+REUSE = opts[:reuse]
+OUT =File.expand_path(opts[:out] || Dir.mktmpdir('gate-matrices-'))
 FileUtils.mkdir_p(OUT)
 CRUBY = ENV['CRUBY'] || 'ruby'
 # CRuby is the expectation: without a working 4.0 every unit would read `cruby!' and the run
@@ -184,10 +188,13 @@ def normalize(text, dir)
   text.gsub(/0x[0-9a-f]{6,16}/, '0x...')
 end
 
-# Runs one job and returns [normalized stdout + exit line, seconds].
+# Runs one job and returns [normalized stdout + exit line, seconds]; seconds is nil for a run --reuse kept.
 def run(unit, who, mode, tag = nil)
-  dir = Dir.mktmpdir('gm-')
   out = File.join(OUT, unit.name, "#{who}#{mode && "-#{mode}"}#{tag}")
+  # The .txt is written once the run has ended, so one that is there is a whole run. A DIFF's runs alone
+  # (a tag) are made again every time: they are the check on this machine's load now.
+  return [File.binread("#{out}.txt"), nil] if REUSE && tag.nil? && File.exist?("#{out}.txt")
+  dir = Dir.mktmpdir('gm-')
   FileUtils.mkdir_p(File.dirname(out))
   t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
   begin
@@ -235,6 +242,7 @@ jobs.sort_by! { |u, who, mode| -(last[key[u, who, mode]] || (u.name == 'int-matr
 
 results = {}
 times = []
+reused = 0
 lock = Mutex.new
 queue = Queue.new
 jobs.each { |j| queue << j }
@@ -246,7 +254,11 @@ workers = Array.new(opts[:jobs]) do
       text, secs = run(*j)
       lock.synchronize do
         results[j] = text
-        times << [secs.round(1), j[0].name, j[1], j[2]]
+        if secs
+          times << [secs.round(1), j[0].name, j[1], j[2]]
+        else
+          reused += 1
+        end
         done += 1
         $stderr.print "\r#{done}/#{jobs.size} runs" if $stderr.tty?
       end
@@ -331,7 +343,7 @@ end
 wall = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round
 width = units.map { |u| u.name.size }.max
 report = +"#{units.size} matrices, #{MODES.size} modes (#{MODES.map { |n, s| s.empty? ? n : "#{n}: #{s}" }.join('; ')}), " \
-         "#{jobs.size} runs, #{opts[:jobs]} at a time: #{wall}s\n"
+         "#{jobs.size} runs#{" (#{reused} kept from #{OUT})" if reused > 0}, #{opts[:jobs]} at a time: #{wall}s\n"
 report << "skipped: #{skipped.join(', ')} (no current ReadyToRun host)\n" unless skipped.empty?
 report << "base #{BASE}\nnew  #{NEW}\n\n"
 report << "#{''.ljust(width)}  #{MODES.keys.map { |m| m.ljust(12) }.join}\n"

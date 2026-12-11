@@ -99,7 +99,9 @@ namespace IronRuby.Builtins {
             RubyRegexOptions regexOptions = MakeOptions(self.Context, options, null);
             try {
                 RubyRegex.RequireValidPattern(pattern, regexOptions);
-                return new RubyRegex(pattern, regexOptions) { Timeout = timeout };
+                var result = new RubyRegex(pattern, regexOptions) { Timeout = timeout };
+                result.ReportWarnings(self.Context);
+                return result;
             } catch (RegexpError e) {
                 // the message quotes the pattern as the default external encoding has it written
                 RubyRegex.DescribeIn(e, self.Context);
@@ -269,6 +271,7 @@ namespace IronRuby.Builtins {
             double? timeout = TakeTimeout(context, ref options, keywords);
             self.Set(pattern, MakeOptions(context, options, null));
             self.Timeout = timeout;
+            self.ReportWarnings(context);
             return self;
         }
 

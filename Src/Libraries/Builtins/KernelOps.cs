@@ -1577,7 +1577,16 @@ namespace IronRuby.Builtins {
         }
 
         // This method is a binder intrinsic and the behavior of the binder needs to be adjusted appropriately if changed.
+        // An Enumerator is a core class whose instances are not Ruby objects, and whose #to_s is Kernel's in MRI too,
+        // "#<Enumerator:0x...>" (see below); a Ruby subclass's instance is an IRubyObject, which the overload above takes.
         [RubyMethod("to_s")]
+        public static MutableString/*!*/ ToS(RubyContext/*!*/ context, object self) {
+            if (self is Enumerator) {
+                return RubyUtils.ObjectToMutableString(context, self);
+            }
+            return ToS(self);
+        }
+
         public static MutableString/*!*/ ToS(object self) {
             return self == null ? MutableString.CreateEmpty() : MutableString.Create(self.ToString(), RubyEncoding.UTF8);
         }
@@ -2046,10 +2055,22 @@ namespace IronRuby.Builtins {
 
         // thread-safe:
         [RubyMethod("is_a?")]
-        [RubyMethod("kind_of?")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static bool IsKindOf(RubyContext/*!*/ context, object self, object other) {
             var module = RequireModule(context, other);
             return module.Context.IsKindOf(self, module);
+        }
+
+        // MRI defines is_a? and kind_of? with one C function, and names the frame by the name called (`class or module
+        // required' from Kernel#kind_of?): a method of its own for the name (see SameRubyMethodAttribute)
+        [RubyMethod("kind_of?")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("IsKindOf")]
+        public static bool IsKindOfCalledKindOf(RubyContext/*!*/ context, object self, object other) {
+            // not a tail call, which would leave this frame out
+            bool result = IsKindOf(context, self, other);
+            GC.KeepAlive(other);
+            return result;
         }
 
         // thread-safe:

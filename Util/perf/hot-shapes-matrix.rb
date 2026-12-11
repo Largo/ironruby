@@ -979,3 +979,31 @@ fwout = []
   end
 end
 fwout.each { |r| p r }
+
+# A type test of an Integer a typed body holds unboxed (JitCompiler.BoxForTest: the box the .NET JIT sees made), hot,
+# while Integer gains a module, gets an is_a? of its own and loses it, and String gets a === of its own.
+module TbMark; end
+class TbTests
+  def isa(i) = i.is_a?(Integer)
+  def kindof(i) = i.kind_of?(Comparable)
+  def insof(i) = i.instance_of?(Integer)
+  def marked(i) = i.is_a?(TbMark)
+  def caseeq(i) = Integer === i
+  def caseeq_s(i) = String === i
+  def nilq(i) = i.nil?
+end
+tbt = TbTests.new
+tbout = []
+20_000.times do |i|
+  v = i * 1000 - 7000
+  row = [tbt.isa(v), tbt.kindof(v), tbt.insof(v), tbt.marked(v), tbt.caseeq(v), tbt.caseeq_s(v), tbt.nilq(v)]
+  tbout << [i, row] if i % 2000 == 3 || (i > 9_998 && i < 10_003) || (i > 13_998 && i < 14_003) || (i > 16_998 && i < 17_003)
+  case i
+  when 10000 then class Integer; include TbMark; end
+  when 14000 then class Integer; def is_a?(m) = m == String; end
+  when 15000 then class Integer; remove_method :is_a?; end
+  when 17000 then def String.===(o) = o == 3000
+  end
+end
+tbout.each { |r| p r }
+p [tbt.isa(nil), tbt.caseeq(2**70), tbt.insof(1.5), tbt.nilq(nil)]
