@@ -23,6 +23,7 @@ using System.Text;
 using System.Text.Unicode;
 using IronRuby.Builtins;
 using IronRuby.Runtime;
+using IronRuby.Runtime.Calls;
 using Microsoft.Scripting.Runtime;
 
 namespace IronRuby.StandardLibrary.Json {
@@ -689,8 +690,11 @@ namespace IronRuby.StandardLibrary.Json {
                         BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<IntegerValue>/*!*/ integerCast,
                         object self, [DefaultProtocol, NotNull]MutableString/*!*/ source, object options) {
 
+                        // convert_encoding(StringValue(source)) comes before parser_config_init, so an encode that raises is
+                        // the error before options that are not a Hash; cParser_parse converts once more
+                        source = ConvertEncoding(encodeStorage, toStr, source);
                         return ParserConfig.Parse(decimalHook, deprecationWarning, encodeStorage, toStr, integerCast,
-                            source, ParserConfig.CheckOptions(decimalHook.Context, options), 2);
+                            source, ParserConfig.CheckOptions(decimalHook.Context, options), 1);
                     }
                 }
             }
@@ -729,6 +733,10 @@ namespace IronRuby.StandardLibrary.Json {
                 // The options are read when the config is made, so a max_nesting that is no Integer raises here.
                 [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
                 public static void Initialize(ConversionStorage<IntegerValue>/*!*/ integerCast, ParserConfig/*!*/ self, object options) {
+                    // rb_check_frozen first: a frozen config (a Coder's) keeps its options, whatever the new ones are
+                    if (self.IsFrozen) {
+                        throw RubyExceptions.CreateObjectFrozenError(self.ImmediateClass.Context, self);
+                    }
                     var hash = CheckOptions(self.ImmediateClass.Context, options);
                     MaxNestingOption(integerCast, hash);
                     self._options = hash != null ? new Hash(hash) : null;
@@ -874,8 +882,14 @@ namespace IronRuby.StandardLibrary.Json {
             if (options != null && options.TryGetValue(context.CreateAsciiSymbol("allow_duplicate_key"), out allowDuplicateKey)) {
                 parser.OnDuplicateKey = RubyOps.IsTrue(allowDuplicateKey) ? DuplicateKeyAction.Ignore : DuplicateKeyAction.Raise;
             } else {
+                // json.rb defines JSON.deprecation_warning, as the gem's json/common.rb does, which its parser.so always
+                // loads; the library loaded without json.rb (load_assembly) has nothing to warn with, so the parse goes on
                 var site = deprecationWarning.GetCallSite("deprecation_warning", 1);
-                parser.DeprecationWarning = message => site.Target(site, self, MutableString.Create(message, RubyEncoding.UTF8));
+                parser.DeprecationWarning = message => {
+                    if (context.GetImmediateClassOf(self).ResolveMethod("deprecation_warning", VisibilityContext.AllVisible).Found) {
+                        site.Target(site, self, MutableString.Create(message, RubyEncoding.UTF8));
+                    }
+                };
             }
 
             if (maxNesting.HasValue) {

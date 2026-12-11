@@ -2947,6 +2947,108 @@ end
         }
 
         /// <summary>
+        /// After JSON.parser = another, JSON.parse, parse! and load call that parser's parse, as the json gem's
+        /// JSON.parse calls Parser.parse; with options they took the C# parser's fast path regardless.
+        /// </summary>
+        public void Json_ParserReplacement1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# JSON.parser = another: JSON.parse, parse! and load are its parse, with options or without
+replacement = Class.new do
+  def self.parse(source, opts) = [:custom, source, opts && opts.keys]
+end
+JSON.parser = replacement
+p JSON.parse('[1]'), JSON.parse('[1]', symbolize_names: true), JSON.parse!('[1]')
+p JSON.load('[1]'), JSON::Parser.equal?(replacement)
+JSON.parser = JSON::Ext::Parser
+p JSON.parse('[1]', symbolize_names: true), JSON::Parser
+", @"
+[:custom, ""[1]"", nil]
+[:custom, ""[1]"", [:symbolize_names]]
+[:custom, ""[1]"", [:max_nesting, :allow_nan]]
+[:custom, ""[1]"", [:allow_nan, :allow_blank, :create_additions, :on_load]]
+true
+[1]
+JSON::Ext::Parser
+");
+        }
+
+        /// <summary>
+        /// JSON::Ext::Parser.parse converts the source's encoding before it checks the options, as the json
+        /// gem's cParser_m_parse does, and once more after: an encode that raises is the error before options
+        /// that are not a Hash.
+        /// </summary>
+        public void Json_ParserParseEncoding1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# JSON::Ext::Parser.parse converts the source's encoding before it checks the options, and once more after
+s = '[1]'.encode('UTF-16LE')
+def s.encode(*) = raise(ArgumentError, 'from encode')
+p((JSON::Parser.parse(s, 1) rescue [$!.class, $!.message]))
+p((JSON::Parser.parse(1, 1) rescue [$!.class, $!.message]))
+p((JSON::Parser.parse('[1]', 1) rescue [$!.class, $!.message]))
+u = '[0]'.encode('UTF-16LE')
+def u.encode(*) = '[1]'.encode('UTF-16LE')
+p JSON::Parser.parse(u, nil), JSON::Parser.parse('[2]'.encode('UTF-16LE'), {})
+", @"
+[ArgumentError, ""from encode""]
+[TypeError, ""no implicit conversion of Integer into String""]
+[TypeError, ""wrong argument type Integer (expected Hash)""]
+[1]
+[2]
+");
+        }
+
+        /// <summary>
+        /// ParserConfig#initialize on a frozen config (a Coder's is frozen) is a FrozenError before its options
+        /// are looked at, as the json gem's is; it replaced the options.
+        /// </summary>
+        public void Json_ParserConfigFrozen1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# ParserConfig#initialize on a frozen config is a FrozenError, before its options are looked at
+c = JSON::Ext::ParserConfig.new({})
+c.freeze
+p((c.send(:initialize, { allow_nan: true }) rescue [$!.class, $!.message.sub(/0x\h+/, 'X')]))
+p((c.send(:initialize, 1) rescue $!.class), c.frozen?, (c.parse('[NaN]') rescue $!.class))
+d = JSON::Ext::ParserConfig.new({})
+d.send(:initialize, { allow_nan: true })
+p d.parse('[NaN]')[0].nan?
+coder = JSON::Coder.new
+p((coder.instance_variable_get(:@parser_config).send(:initialize, { allow_nan: true }) rescue $!.class))
+", @"
+[FrozenError, ""can't modify frozen JSON::Ext::ParserConfig: #<JSON::Ext::ParserConfig:X>""]
+FrozenError
+true
+JSON::ParserError
+true
+FrozenError
+");
+        }
+
+        /// <summary>
+        /// A duplicate key without allow_duplicate_key, with the library loaded alone (no json.rb, so no
+        /// JSON.deprecation_warning): the parse keeps the last value, as CRuby's does, where it raised
+        /// NoMethodError.
+        /// </summary>
+        public void Json_DuplicateKeyLibraryOnly1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+# a duplicate key, with the library alone: the parse goes on and keeps the last value
+p JSON.parse('{""a"":1,""a"":2}'), JSON.parse('{""a"":{""b"":1,""b"":2}}', symbolize_names: true)
+p((JSON.parse('{""a"":1,""a"":2}', allow_duplicate_key: false) rescue $!.message))
+", @"
+{""a"" => 2}
+{a: {b: 2}}
+""duplicate key \""a\"" at line 1 column 1""
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a
