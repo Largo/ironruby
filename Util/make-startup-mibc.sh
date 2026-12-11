@@ -59,7 +59,8 @@ trace -e 'require "irb"'
 # (irb's input from a file: a pipe would run trace in a subshell, whose count is lost)
 printf 'exit\n' > "$TMP/irb-input"
 trace -S irb < "$TMP/irb-input"
-inputs=""
-for i in $(seq 1 $n); do inputs="$inputs --input $TMP/$i.mibc"; done
-pgo merge $inputs -o "$IR_ROOT/Build/startup.mibc" > /dev/null
+# the profiles as arguments of their own (positional parameters: a TMPDIR with a space split a string of them)
+set --
+for i in $(seq 1 $n); do set -- "$@" --input "$TMP/$i.mibc"; done
+pgo merge "$@" -o "$IR_ROOT/Build/startup.mibc" > /dev/null
 echo "wrote $IR_ROOT/Build/startup.mibc ($n commands)"

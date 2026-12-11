@@ -150,9 +150,14 @@ namespace IronRuby.Runtime {
             long now = Stopwatch.GetTimestamp();
             _ticks[_stack[_depth]] += now - _last;
             _last = now;
-            long bytes = GC.GetAllocatedBytesForCurrentThread();
-            _bytes[_stack[_depth]] += bytes - _lastBytes;
-            _lastBytes = bytes;
+            // ProcessExit runs on a thread of its own, not the timed one, and GetAllocatedBytesForCurrentThread is that thread's
+            // count: subtracting the timed thread's from it gave the last phase -45 MB at every exit. The timed thread's bytes
+            // since its last phase switch cannot be read from here, so they are left out (the allocated total below has them).
+            if (_thread == Environment.CurrentManagedThreadId) {
+                long bytes = GC.GetAllocatedBytesForCurrentThread();
+                _bytes[_stack[_depth]] += bytes - _lastBytes;
+                _lastBytes = bytes;
+            }
             var sb = new StringBuilder();
             sb.AppendFormat("[phase] wall (10 ms resolution): prelude starts at {0:F0} ms, ends at {1:F0} ms, exit at {2:F0} ms after process start\n",
                 _preludeStart, _preludeEnd, SinceProcessStart());

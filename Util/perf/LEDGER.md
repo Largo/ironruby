@@ -3567,7 +3567,7 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     24.03 G -> 23.74-23.76 G (-1.1%). Checked: DeepNesting and the other deep-tree tests (9, the fresh-stack path),
     the IronRuby.Tests suite, gate-matrices on the 37 eval-, jit-, light- and loop/rescue-light matrices and
     hot-shapes in the six modes: 216 same, 6 baseline (the R2R mode ran an R2R build made before the patch). Existing
-    DLR checkouts need it applied by hand (`git -C ../dlr apply Build/dlr-patches/0114-no-closure-per-node.patch`).
+    DLR checkouts need it applied by hand (`git -C ../dlr apply "$PWD/Build/dlr-patches/0114-no-closure-per-node.patch"` from the tree).
 
 - **Round twenty: an eval of a new text (gap 31) (2026-12-06, on claude/perf-singleton 228303ea)** - not gated. Measured
   first: a short new text each time, 2,000 in a loop (time per eval, CRuby in brackets): `C.class_eval "def m#{i};
