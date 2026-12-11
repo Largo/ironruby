@@ -304,6 +304,9 @@ namespace IronRuby.Runtime.Jit {
             internal Delegate Entry;
             internal Func<object, object, object, object, object, object, object> Direct;
             internal int WindowDeopts;
+            // The calls the entry's guards sent to the generic body (BuildEntry; not interlocked, a lost one is a matrix's
+            // concern only): a matrix reads it around a probe to tell that the typed body ran it (Util/yield-matrix.rb).
+            public int GuardMisses;
             // The least a deopt of the open window cost, throw to catch, in Stopwatch ticks; 0 if
             // none was timed (OnDeopt).
             internal long DeoptCost;
@@ -1259,6 +1262,9 @@ namespace IronRuby.Runtime.Jit {
             // (A body that resumes in the interpreter makes its stores in place and resumes its own deopts.)
             // (A construction is a call that may run Ruby code, which the caller checks the world after: JitCode.RunsRuby.)
             if ((code.WritesElements && !code.InterpResumes) || code.Construction && !code.RunsRuby || code.Resume != null) { return null; }
+            // a body that takes its block (JitYields) is called through its entry, which hands it the call's block and makes its light
+            // frame (WrapYieldFrame): a direct call has no block to hand it
+            if (code.TakesBlock) { return null; }
             // The body's own inlined and direct calls were resolved from the class its entry pins.
             if (spec.PinnedClass != null && spec.PinnedClass != receiverClass) { return null; }
 
@@ -1622,9 +1628,9 @@ namespace IronRuby.Runtime.Jit {
             }
 
             // -X:JITResume: a body with fallbacks takes the block last, for the frame it makes (JitFrame)
-            var typedArgs = new MSA.Expression[_typedCount + 1 + ((code.Resume != null) ? 1 : 0)];
+            var typedArgs = new MSA.Expression[_typedCount + 1 + ((code.Resume != null || code.TakesBlock) ? 1 : 0)];
             typedArgs[0] = self;
-            if (code.Resume != null) { typedArgs[_typedCount + 1] = blk; }
+            if (code.Resume != null || code.TakesBlock) { typedArgs[_typedCount + 1] = blk; }
             for (int i = 0; i < _typedCount; i++) {
                 if (PassedBoxed(i)) { typedArgs[i + 1] = values[i]; continue; }
                 switch (code.ParameterTypes[i]) {
@@ -1689,7 +1695,10 @@ namespace IronRuby.Runtime.Jit {
                 );
             }
 
-            MSA.Expression body = (test != null) ? Ast.Condition(test, fast, GenericCall(self, blk, args), typeof(object)) : fast;
+            MSA.Expression body = (test != null) ? Ast.Condition(test, fast, Ast.Block(
+                Ast.PreIncrementAssign(Ast.Field(Ast.Constant(spec), "GuardMisses")),
+                GenericCall(self, blk, args)
+            ), typeof(object)) : fast;
             if (keywordValues != null) {
                 body = Ast.Block(typeof(object), keywordValues, body);
             }
@@ -2020,7 +2029,7 @@ namespace IronRuby.Runtime.Jit {
             if (ps.Unsplat != null && !IsTypedRest(ast)) { return "rest parameter"; }
             if (ps.Block != null) {
                 if (!BlockParameterOnlyPassed(ast)) { return "block parameter"; }
-            } else if (ast.UsesBlock) {
+            } else if (ast.UsesBlock && !JitYields.TakesBlock(ast)) {
                 return "uses its block";
             }
             if (ps.Mandatory.Length + ps.Optional.Length > MaxArity) { return "more than " + MaxArity + " parameters"; }

@@ -1085,6 +1085,72 @@ p (1..100).map { |i| own.find(i % 50 == 0 ? 2 : 1) }.uniq
         }
 
         /// <summary>
+        /// A yield without a block from a typed body (JitCompiler.EmitYield): the LocalJumpError's backtrace has the yielder's
+        /// frame, at the yield's line, as CRuby's does. Its frame is found by the helper the body calls on that line, which the
+        /// ReadyToRun host inlined until JitYields.ReuseBfcForYield kept it out of line.
+        /// </summary>
+        public void JitYield_NoBlockBacktrace1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class JyBt
+  def y1(x)
+    yield x
+  end
+end
+o = JyBt.new
+300.times { o.y1(1) { |v| v } }
+begin
+  o.y1(1)
+rescue LocalJumpError => e
+  p e.message, e.backtrace.first(2).map { |l| l =~ /:(\d+):in '([^']*)'/ && [$1.to_i, $2] }
+end
+", @"
+""no block given (yield)""
+[[4, ""JyBt#y1""], [10, ""<main>""]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected at least 1)", specializedHere));
+        }
+
+        /// <summary>
+        /// A typed body that yields enters its light frame with a safe point (RubyOps.EnterLightMethod), after the entry's guards:
+        /// a signal handler that runs there and redefines Integer#+ must leave the body's first statements using the new one, as
+        /// in CRuby, where a handler that has run (here: $jy_done read true before the addition) is seen by the addition. The
+        /// signal lands at some safe point of the loop, so a body without the check at its first statement failed this about
+        /// one run in four; a correct one never does.
+        /// </summary>
+        public void JitYield_SignalAtEntry1() {
+            if (System.Environment.OSVersion.Platform == System.PlatformID.Win32NT) { return; }
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class JySig
+  def y(x)
+    d = $jy_done
+    n = x + 1
+    yield d, n
+  end
+end
+o = JySig.new
+$jy_done = false
+3000.times { o.y(1) { |d, v| v } }
+trap(:USR1) { w = $VERBOSE; $VERBOSE = nil; class Integer; def +(o) = 99; end; $VERBOSE = w; $jy_done = true }
+bad = nil
+seen = 0
+Thread.new { sleep 0.05; Process.kill(:USR1, Process.pid) }
+while seen < 4
+  o.y(1) { |d, v| bad = [d, v] if d && v != 99; seen += 1 if d }
+end
+p bad, 1 + 1
+", @"
+nil
+99
+");
+            // JySig#y (the warm-up, before the signal) is the only method this test can specialize
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected at least 1)", specializedHere));
+        }
+
+        /// <summary>
         /// A call on another receiver made through its site on a class miss (JitCompiler.EmitReceiverSiteCall): `x = o.m(...)'
         /// that is itself the body's value has no next statement to resume at with a value x cannot hold, so it is not taken as
         /// a site call (it returned 0, x's default, for m's String); and a construction that is not the value of a method with
