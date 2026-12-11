@@ -128,11 +128,29 @@ namespace IronRuby.Runtime.Jit {
         // specialization at all; the deopt is one predictable branch per operation and happens
         // at most once per specialized region.
 
+        /// <summary>
+        /// IR_JIT_INLINE_NARROW=0: AddInt, SubInt, MulInt, DemoteToInt and NarrowLong are calls from a typed body, as
+        /// before. Each holds a `throw Deopt()', which kept RyuJIT from inlining it: `n1 = n - 1' and every Integer a body
+        /// hands on as an object (Permute's typed body: 5 DemoteToInt and 7 NarrowLong call sites) were a call for a
+        /// compare and a cast. AggressiveInlining puts the test in the body and the throw in a cold block.
+        /// </summary>
+        internal static readonly bool InlineNarrowing = Environment.GetEnvironmentVariable("IR_JIT_INLINE_NARROW") != "0";
+
         // The int-in, int-out shapes. `a + b' on two ints is a long, but where it is stored
         // straight back into an int local the whole thing is one operation with one check, and
         // the compiler fuses it back into these rather than widen and narrow around a check.
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int AddInt(int a, int b) {
+            if (!InlineNarrowing) { return AddIntCall(a, b); }
+            long r = (long)a + b;
+            int i = (int)r;
+            if (i != r) { throw Deopt(); }
+            return i;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int AddIntCall(int a, int b) {
             long r = (long)a + b;
             int i = (int)r;
             if (i != r) { throw Deopt(); }
@@ -200,14 +218,34 @@ namespace IronRuby.Runtime.Jit {
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int SubInt(int a, int b) {
+            if (!InlineNarrowing) { return SubIntCall(a, b); }
             long r = (long)a - b;
             int i = (int)r;
             if (i != r) { throw Deopt(); }
             return i;
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int SubIntCall(int a, int b) {
+            long r = (long)a - b;
+            int i = (int)r;
+            if (i != r) { throw Deopt(); }
+            return i;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int MulInt(int a, int b) {
+            if (!InlineNarrowing) { return MulIntCall(a, b); }
+            long r = (long)a * b;
+            int i = (int)r;
+            if (i != r) { throw Deopt(); }
+            return i;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int MulIntCall(int a, int b) {
             long r = (long)a * b;
             int i = (int)r;
             if (i != r) { throw Deopt(); }
@@ -314,7 +352,15 @@ namespace IronRuby.Runtime.Jit {
         /// goes through here, which is what keeps #hash, #eql?, #equal? and Hash keys right for a
         /// value the JIT produced. Mirrors ClrInteger.Narrow, which lives in the other assembly.
         /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static object/*!*/ NarrowLong(long v) {
+            if (!InlineNarrowing) { return NarrowLongCall(v); }
+            return (v >= Int32.MinValue && v <= Int32.MaxValue)
+                ? ScriptingRuntimeHelpers.Int32ToObject((Int32)v) : (object)v;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static object NarrowLongCall(long v) {
             return (v >= Int32.MinValue && v <= Int32.MaxValue)
                 ? ScriptingRuntimeHelpers.Int32ToObject((Int32)v) : (object)v;
         }
@@ -333,7 +379,15 @@ namespace IronRuby.Runtime.Jit {
         /// parameter of a self-call. It only fits when the value fits, and if it does not the
         /// Ruby value has genuinely grown past Int32: deopt and let the generic body carry it.
         /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int DemoteToInt(long v) {
+            if (!InlineNarrowing) { return DemoteToIntCall(v); }
+            if (v < Int32.MinValue || v > Int32.MaxValue) { throw Deopt(); }
+            return (int)v;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int DemoteToIntCall(long v) {
             if (v < Int32.MinValue || v > Int32.MaxValue) { throw Deopt(); }
             return (int)v;
         }

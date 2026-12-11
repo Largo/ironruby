@@ -996,6 +996,60 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
    (`GetType() == typeof(RubyArray)` and Unsafe.As, as perf/jit-guards did for RubyObject) in ExactArray, IndexInt
    and IndexStoreInt; a store into RubyArray's own object[] without the covariance check (it never holds a covariant
    array); and the GetIVar -> TryReadCached -> AsRubyObject chain inlined for a site's cached shape. Not tried yet.
+   Round 17+3 took the three (see Landed, perf/nbody round 17+3): the second landed (Permute 0.81-0.90 of its time);
+   the first and the third were moot, and the profile above misled on both. The RubyArray tests were exact already,
+   with no type-test helper on the fast paths (DOTNET_JitDisasm of IndexInt and IndexStoreInt). And the ivar chain
+   is inlined: DOTNET_JitDisasm of IR|Permute#permute and jitentry$permute, with DOTNET_TieredCompilation=0 and the
+   rest of count.sh's environment (gcConcurrent=0, EnableWriteXorExecute=0, PerfMapEnabled=1), shows the cached read
+   inline and only GetIVarUncached called, nine sites - yet in the callgrind run that body called GetIVar 489,730
+   times, and GetIVar called TryReadCached and AsRubyObject. Under valgrind the .NET JIT made other inlining
+   decisions (cause not found; the body's id differed too, 685 against 507, so more had been compiled before it).
+   A callgrind profile of JIT-compiled code can therefore charge to helpers what a real run inlines: check a
+   profile's helper rows against DOTNET_JitDisasm of a run outside valgrind before acting on them. Instruction
+   counts of one shape under count.sh are still comparable between two builds (both run under valgrind), which is
+   how they are used; the second candidate's gain was confirmed by time.
+   Why (round 17+4, 2026-12-07): under valgrind the .NET JIT compiles most methods with MinOpts - no inlining - even
+   with DOTNET_TieredCompilation=0, which `Util/perf/callgrind/count.sh` sets so as to count "fully optimized code from
+   the first call". DOTNET_JitDisasmSummary=1 of the Permute driver with count.sh's environment: under callgrind
+   8,874 methods compiled, 3,723 FullOpts and 5,151 MinOpts (3,999 of the MinOpts ones IronRuby's - IndexStoreInt,
+   GetIVar, Host:Main among them; JitDisasm of IndexStoreInt and GetIVar shows a FullOpts listing left empty and then
+   a MinOpts one, so the FullOpts compile was abandoned); without valgrind, the same environment, 5,559 methods, all
+   FullOpts (so under valgrind ReadyToRun code of the framework is not used either: 3,300 more methods are compiled).
+   DOTNET_EnableAVX512F=0 or DOTNET_EnableAVX2=0 under valgrind changes nothing (5,151 and 5,160 MinOpts): not the
+   instruction set valgrind reports. Cause not found. What it means: count.sh's counts are of MinOpts code for more
+   than half of the methods, the runtime's helpers included, so a change that works through inlining or the
+   optimizer (barriers, casts, a helper made inlinable) can count the same, more or less under count.sh than it runs.
+   Round 17+3's array store counted 0.953 there and ran 0.70 (ab.rb) and 0.81-0.90 (AWFY): its time was the measure.
+   Until this is understood, a change's verdict should rest on time (ab.rb, AWFY in both orders) and on
+   DOTNET_JitDisasm outside valgrind, with count.sh as a hint.
+   Round 17+5 (2026-12-07) looked for the cause and did not find it (perf/castcheck had found the split first, on
+   2026-11-27, and ruled out DOTNET_JITMinOpts=0 and ZapDisable=1). DOTNET_JitDisasmSummary=1 of `ir -e` under
+   callgrind, FullOpts / MinOpts: as count.sh runs it 3,374 / 4,479 (outside valgrind 5,345 / 0); DOTNET_ReadyToRun=0
+   5,462 / 7,723; TieredPGO=0 3,374 / 4,480; TC_OnStackReplacement=0 3,374 / 4,480; EnableHWIntrinsic=0 5,427 / 7,729;
+   EnableAVX512F=0 and EnableAVX2=0 (Permute driver) 3,723 / 5,151 and 3,721 / 5,160; JitNoInline=1 2,138 / 6,174
+   (more MinOpts, not fewer: not the inliner); --smc-check=all 3,374 / 4,479; --vex-iropt-register-updates=
+   allregs-at-mem-access 3,374 / 4,480; --fair-sched=yes 3,374 / 4,479; valgrind --tool=none 3,358 / 4,432 (so valgrind
+   itself, not callgrind's instrumentation). With tiered compilation on, the methods that skip Tier0 (75 FullOpts
+   outside) are 51 MinOpts and 27 FullOpts under valgrind. No other valgrind than 3.22.0 in apt; no checked JIT at
+   hand to print its reason. A FullOpts compile is abandoned (an empty FullOpts listing, then a MinOpts one, under
+   DOTNET_JitDisasm); the ones that survive are mostly small bodies without calls (median IL 10 bytes against 49).
+   count.sh's header and the perf-ab skill now say what a count can be trusted for: work a change takes off a path
+   whatever the optimizer does (a call, an allocation, a scope, a box not made), not a gain that is the optimizer's.
+   The last rounds' verdicts that rested on count.sh, re-checked where inlining or folding is the point:
+   - round 17+1, first (BoxForTest, kept): its count (-8.5) was backed by DOTNET_JitDisasm outside valgrind
+     (jitentry$isa 1184 -> 1117 bytes, ClassOf folded); stands.
+   - round 17+1, second (ClassOf, rejected on oisa +54 against the numbers' -140 to -150): rebuilt for the re-check.
+     DOTNET_JitDisasm outside valgrind of jitentry$oisa and jitentry$isa: the same code with the switch on and off
+     (1,088 and 1,115 bytes, one call of ClassOf each) - the counts' differences were MinOpts code's. ab.rb, 8 rounds,
+     off / on: oisa 59.8 / 61.2, isa 68.6 / 70.9, nilq 44.2 / 45.7, fisa 70.5 / 66.6 ns, all overlapping. Still
+     rejected - nothing gained - but not for the reason given.
+   - round 17+2 (parked tuple, rejected): rested on counts equal; TakeParkedLocals<T> and the fill are what MinOpts
+     leaves uninlined, so the count can only have overstated its cost. Its AWFY in both orders (NBody 0.945 and
+     0.937, Queens 1.070 and 1.042) is the record that matters; the orchestrating session kept it rejected on that.
+   - round 17+3 (array store, kept): judged by time (ab.rb 0.70, AWFY); its count (0.953) understated it.
+   - round 17, second (unseen counters, kept): bytes and time; the count agreed.
+   Older entries that rest on count.sh name what they count; perf/castcheck already classed perf/lframe's and
+   perf/lconst's as work removed. None of the re-checked verdicts flips.
 5. **Rules bake the interpreted LightLambda of a method the JIT never wraps**
    (`LightLambda::Run*`, ~1% of Richards' `schedule`): a rule-level read of the body's
    current delegate, as b78ec3f5 did for stubs, would remove the hop once the body is
@@ -2297,6 +2351,52 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     fixed order. Undecided: a matter of what IronRuby promises under threads, as gap 20 is.
 
 ## Landed
+
+- **perf/nbody round 17+6 (2026-12-07, on master 5aa1ad54 with #316) - a typed body's Integer narrowing inlined**
+  (gap 4, candidate (a)'s first half; no JitCompiler.cs or JitStub.cs line). DOTNET_JitDisasm outside valgrind of
+  Permute-shaped methods (`n1 = n - 1`, `@count += 1`, `n1.downto(0) { }`, an Int handed on to an Int parameter):
+  JitRuntime.DemoteToInt, NarrowLong, AddInt, SubInt and MulInt stayed calls - each holds a `throw Deopt()`, which
+  keeps RyuJIT from inlining a method - for a compare and a cast (7 call sites in the probe's bodies). Now they are
+  AggressiveInlining, the test in the body and the throw in a cold block; IR_JIT_INLINE_NARROW=0 calls the old
+  bodies (static readonly, folded). Probe: 7 -> 0 narrowing calls, 4,375 -> 4,584 bytes of code. Time on this machine
+  (4 CPUs), nothing else running: ab.rb permute, 8 rounds, 8,974 -> 8,463 ns (0.94, overlapping); AWFY 12 s, on/off,
+  both orders: Permute 0.958 and 0.912, Sieve 0.891 and 0.871, Mandelbrot 0.963 and 1.003, Bounce 1.005 and 0.988,
+  Queens 1.024 and 0.996, Towers 0.997 and 1.018, NBody 0.975 and 1.051 (noise, opposite ways); geomean 0.972 and
+  0.976. `Util/jit-narrow-matrix.rb` (new: decrements, increments, products, sums, an ivar counter, element stores,
+  downto, a loop sum and a recursion crossing Int32 - and Int64 - after running hot, identities and classes after
+  the boundary): CRuby 4.0.10's output as built, with the switch off, IR_PARKED_SCOPES=0, IR_LIGHT_FRAMES=0, -X:NoJIT
+  -X:NoOSR and -X:NoJITCalls; DemoteToInt without its lower bound breaks its first row. JitCore_InlineNarrow1.
+  The casts of candidate (a) are code JitCompiler emits and wait for #317.
+
+- **perf/nbody round 17+3, first (2026-12-07) - a typed body's element store skips the covariance check and the
+  byref barriers** (gap 4, Permute). Candidate 1 of the round, exact-type tests of RubyArray in ExactArray, IndexInt
+  and IndexStoreInt, was moot: DOTNET_JitDisasm shows their fast paths already test `GetType() == typeof(RubyArray)`
+  (perf/jit-guards) and call no type-test helper; the unnamed stubs round 17+2's profile charged to them are not
+  type tests. What the disassembly did show is in RubyArray.JitReplaceElement, called (not inlined, 134 bytes) by
+  IndexStoreInt, IndexStoreIntOrCall and IndexStoreIntBranch: the element store was CORINFO_HELP_ARRADDR_ST (the
+  covariance check of a store into an object[]), and `out position`, `out old` were stores through byrefs, each a
+  CORINFO_HELP_CHECKED_ASSIGN_REF. Now JitReplaceElement is AggressiveInlining (its outs become the caller's locals),
+  reads `_content` once, bounds-checks against that array (another thread may have replaced it: no GVL), and stores
+  through `Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(content), i)` when the storage is exactly an object[] -
+  what every RubyArray allocates; the internal constructor takes any object[], and a covariant one keeps the checked
+  store. IR_JIT_ARRAY_STORE=0 calls the old body. Callgrind (`Util/bench/permute-shapes.rb`, one shape per process,
+  instructions per unit, off -> on): permute 393,254.0 -> 374,655.3 (0.953), permute_while 388,268.3 -> 374,592.3
+  (0.965). Time: ab.rb permute, 8 rounds, 18,589 -> 13,015 ns (0.70); AWFY 12 s, two runs, on/off: Permute 0.898 and
+  0.812, Queens 0.841 and 0.896, Sieve 0.975 and 0.897, Towers 0.988 and 0.969, Bounce 1.019 and 0.998; geomean of
+  the five 0.942 and 0.912. `Util/jit-array-store-matrix.rb` (new: a subclass with []= and [] of its own, a subclass
+  without, a frozen array, negative and past-the-end indices, an array shrunk, grown, emptied and replaced while the
+  store runs, storage not at its start after shift and unshift, elements of every kind, a store raising in a hot loop,
+  threads on their own and on one array): CRuby 4.0.10's output as built, with the switch off, IR_PARKED_SCOPES=0,
+  IR_LIGHT_FRAMES=0, -X:NoJIT -X:NoOSR and -X:NoJITCalls; storing at `index` instead of `_start + index` breaks the
+  shift row. JitCore_ArrayStore1. No JitCompiler.cs or JitStub.cs line.
+  Gate (2026-12-07, base d993aa58 - the branch just before - against 296d78cc, Release net10.0): gate-matrices.rb on
+  jit-array-store, array-class, array-step, array-sum, array-take, array2, osr-array, jit, jit-interp, iter-inline,
+  string-race and resume, in the six default modes and with IR_JIT_ARRAY_STORE=0: 55 same, 22 baseline, and
+  string-race DIFF in all seven modes - -X:NoJIT and the switch off included, which never reach the store. That
+  matrix's rows are races and differ from run to run on both trees: alone, with -X:NoJIT -X:NoOSR, three runs each
+  printed 81, 78, 83 rows that are not "ok" on the base and 81, 81, 83 on the branch (its header asks for many runs);
+  the gate's line-by-line comparison with one base run cannot pass it. ruby/spec core/array (132 files, 2,898
+  examples) on both trees: 0 failures, and the same one error, Array.try_convert's `into`/`to` wording (CLAUDE.md).
 
 - **round 20 (2026-12-07), claude/perf-startup - dispatchers' generator, their instantiating stubs, the method JIT
   during loads (gap 26)** - not gated. Base happy-gauss bde41408 + round 19's branch (dfbab315), round 19 merged at
