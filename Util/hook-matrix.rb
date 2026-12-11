@@ -160,9 +160,13 @@ t('method_added with module_function') {
 t('threads, fresh objects, no hook') {
   (1..4).map { |j| Thread.new { k = Class.new; 300.times.count { |i| o = k.new; dsm(o, :"t#{j}_#{i % 7}"); o.respond_to?(:"t#{j}_#{i % 7}") } } }.map(&:value)
 }
+# (the hook records what it sees; how many of the threads' definitions come after it depends on timing, so only the last,
+# made after the join, is shown: a stale "no hook" answer leaves it out)
 t('threads, hook defined while they run') {
-  k = Class.new; c = Queue.new
-  th = (1..3).map { Thread.new { 200.times { dsm(k.new, :x) }; c << 1 } }
-  k.class_eval { def singleton_method_added(n) = (Thread.current[:seen] = true) }
-  th.each(&:join); dsm(k.new, :y); $log.size
+  k = Class.new; seen = Queue.new
+  th = (1..3).map { Thread.new { 200.times { dsm(k.new, :x) } } }
+  k.send(:define_method, :singleton_method_added) { |n| seen << n }
+  th.each(&:join); dsm(k.new, :y)
+  names = []; names << seen.pop until seen.empty?
+  names.last
 }

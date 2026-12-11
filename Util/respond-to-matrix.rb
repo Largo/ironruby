@@ -489,7 +489,9 @@ hlog = Hash.new(0)
   end
   hlog[[i % 6, hobj.respond_to?(:hot), hobj.respond_to?(:hot, true), hobj.respond_to?(:other)]] += 1
 end
-t('hot site through 3000 changes') { hlog.sort }
+# (sorted by the key's inspect: two answers in one phase - a stale one - make keys that differ in a boolean only, which
+# Array#<=> cannot order, and the table is what shows which answer went stale)
+t('hot site through 3000 changes') { hlog.sort_by { |k, _| k.inspect } }
 
 # A class's lookup cache keeps its answers for the other names across definitions and removals of one name
 # (RubyModule.NamedChange; IR_LOOKUP_CARRY=0 empties it at every change), and a megamorphic site copies its dispatcher

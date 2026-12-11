@@ -423,6 +423,19 @@ end
 lfout.each { |r| p r }
 p $lfside
 
+# The type tests' probes below (TbTests), defined before `using IDRefine': a typed body declines a type test or a
+# Module#=== where a refinement is active (JitCompiler.EmitTypeTest), and the case is about the one it makes.
+module TbMark; end
+class TbTests
+  def isa(i) = i.is_a?(Integer)
+  def kindof(i) = i.kind_of?(Comparable)
+  def insof(i) = i.instance_of?(Integer)
+  def marked(i) = i.is_a?(TbMark)
+  def caseeq(i) = Integer === i
+  def caseeq_s(i) = String === i
+  def nilq(i) = i.nil?
+end
+
 # A refinement of nil? / == active in the calling method's file.
 module IDRefine
   refine(Object) { def nil?; :refnil; end; def ==(o); :refeq; end }
@@ -982,16 +995,6 @@ fwout.each { |r| p r }
 
 # A type test of an Integer a typed body holds unboxed (JitCompiler.BoxForTest: the box the .NET JIT sees made), hot,
 # while Integer gains a module, gets an is_a? of its own and loses it, and String gets a === of its own.
-module TbMark; end
-class TbTests
-  def isa(i) = i.is_a?(Integer)
-  def kindof(i) = i.kind_of?(Comparable)
-  def insof(i) = i.instance_of?(Integer)
-  def marked(i) = i.is_a?(TbMark)
-  def caseeq(i) = Integer === i
-  def caseeq_s(i) = String === i
-  def nilq(i) = i.nil?
-end
 tbt = TbTests.new
 tbout = []
 20_000.times do |i|

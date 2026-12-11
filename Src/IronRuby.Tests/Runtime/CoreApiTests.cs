@@ -418,5 +418,31 @@ begin; [].lenght; rescue NameError => e; p e.detailed_message(highlight: false).
 true
 ");
         }
+
+        /// <summary>
+        /// Every object_id is one ObjectSpace._id2ref finds: a thread that gets an id another thread has just given out registers it
+        /// too before returning it (RubyInstanceData's registered bit), where it used to return it unregistered and _id2ref raised
+        /// RangeError for a live object until the other thread had registered it (a few in 200,000 here).
+        /// </summary>
+        public void ObjectSpace_Id2RefRace1() {
+            TestOutput(@"
+$VERBOSE = nil
+misses = 0
+objs = Array.new(200_000) { Object.new }
+go = false
+givers = (1..2).map { |j| Thread.new { Thread.pass until go; (j == 1 ? objs : objs.reverse).each { |o| o.object_id } } }
+go = true
+objs.each do |o|
+  ObjectSpace._id2ref(o.object_id)
+rescue RangeError
+  misses += 1
+end
+givers.each(&:join)
+p misses, objs.all? { |o| ObjectSpace._id2ref(o.object_id).equal?(o) }
+", @"
+0
+true
+");
+        }
     }
 }

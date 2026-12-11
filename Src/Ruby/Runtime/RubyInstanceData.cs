@@ -201,10 +201,27 @@ namespace IronRuby.Runtime {
                 long id = Volatile.Read(ref _objectId);
                 if (id == 0) {
                     Interlocked.CompareExchange(ref _objectId, Interlocked.Add(ref _CurrentObjectId, ObjectIdIncrement), 0);
-                    id = _objectId;
+                    id = Volatile.Read(ref _objectId);
                 }
-                return id;
+                return id & ~RegisteredObjectIdFlag;
             }
+        }
+
+        // Set in the id once ObjectSpace._id2ref can find the object by it (RubyUtils.GetObjectId): an id is a multiple of
+        // ObjectIdIncrement, so its low bit is free. Until then a thread that finds the id given out registers it too, rather
+        // than return an id another thread has given out and not yet registered, which _id2ref would not find.
+        private const long RegisteredObjectIdFlag = 1;
+
+        /// <summary>The object's id, if it has one that ObjectSpace._id2ref finds it by; 0 otherwise.</summary>
+        internal long RegisteredObjectId {
+            get {
+                long id = Volatile.Read(ref _objectId);
+                return ((id & RegisteredObjectIdFlag) != 0) ? id & ~RegisteredObjectIdFlag : 0;
+            }
+        }
+
+        internal void MarkObjectIdRegistered() {
+            Interlocked.Or(ref _objectId, RegisteredObjectIdFlag);
         }
 
         /// <summary>

@@ -193,7 +193,8 @@ namespace IronRuby.Runtime.Jit {
         /// declined: the typed body has nothing to read it from.
         /// </summary>
         private MSA.Expression/*!*/ EmitExpressionQualifiedConstant(ConstantVariable/*!*/ node, out JT type) {
-            var cache = _context.TryGetExpressionQualifiedConstantCache(node);
+            // the cache of the node's own read, `expr::C' (path length 1)
+            var cache = _context.TryGetExpressionQualifiedConstantCache(node, 1);
             if (cache == null) { throw Bail("constant " + node.Name + " qualified by a value no generic body has read"); }
             JT qt;
             var qualifier = Emit(node.Qualifier, out qt);
