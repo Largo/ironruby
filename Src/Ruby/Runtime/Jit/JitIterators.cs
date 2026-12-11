@@ -32,7 +32,7 @@ using MSA = System.Linq.Expressions;
 
 namespace IronRuby.Runtime.Jit {
 
-    public enum JitIterKind { Times, UpTo, DownTo, Each, EachIndex }
+    public enum JitIterKind { Times, UpTo, DownTo, Each, EachIndex, RangeEach }
 
     /// <summary>A block literal of a call that qualifies (JitIterators.IsCandidate), as its generic body was compiled.</summary>
     internal sealed class JitIterBlock {
@@ -95,9 +95,19 @@ namespace IronRuby.Runtime.Jit {
         internal static bool TryGetKind(MethodCall/*!*/ call, out JitIterKind kind) {
             kind = JitIterKind.Times;
             var block = call.Block as BlockDefinition;
-            if (block == null || call.Target == null || !MethodCall.IsSideEffectFree(call.Target)) { return false; }
+            if (block == null || call.Target == null) { return false; }
             var args = call.Arguments;
             int argc = (args == null) ? 0 : args.Expressions.Length;
+            // `(a..b).each', `(a...b).each' (IR_JIT_YIELD: Vector#each's shape): the ends run no code but Integer#+ or #- of one
+            // that runs none and an Integer literal, which the typed body runs as the built-in operator or deopts before the loop
+            var range = call.Target as RangeExpression;
+            if (range != null && call.MethodName == "each" && argc == 0 && JitYields.RangeEach) {
+                if (range.GetType() != typeof(RangeExpression) || !IsRangeEnd(range.Begin) || !IsRangeEnd(range.End)) { return false; }
+                kind = JitIterKind.RangeEach;
+                LocalVariable rangeParameter;
+                return IronRuby.Runtime.Osr.BlockLoopInfo.TryGetParameter(block, block.DefinedScope.Depth, out rangeParameter);
+            }
+            if (!MethodCall.IsSideEffectFree(call.Target)) { return false; }
             switch (call.MethodName) {
                 case "times": kind = JitIterKind.Times; if (argc != 0) { return false; } break;
                 case "each": kind = JitIterKind.Each; if (argc != 0) { return false; } break;
@@ -109,6 +119,19 @@ namespace IronRuby.Runtime.Jit {
             if (argc == 1 && (args.Expressions[0] is SplattedArgument || !MethodCall.IsSideEffectFree(args.Expressions[0]))) { return false; }
             LocalVariable parameter;
             return IronRuby.Runtime.Osr.BlockLoopInfo.TryGetParameter(block, block.DefinedScope.Depth, out parameter);
+        }
+
+        // an end of a Range literal run inline: what runs no code, or `x + 1' / `x - 1' of it
+        internal static bool IsRangeEnd(Expression end) {
+            if (end == null) { return false; }
+            var literal = end as Literal;
+            if (literal != null) { return literal.Value is int; }
+            if (MethodCall.IsSideEffectFree(end)) { return true; }
+            var call = end as MethodCall;
+            if (call == null || call.Block != null || call.Target == null || (call.MethodName != "+" && call.MethodName != "-") ||
+                call.Arguments == null || call.Arguments.Expressions.Length != 1) { return false; }
+            var operand = call.Arguments.Expressions[0] as Literal;
+            return operand != null && operand.Value is int && MethodCall.IsSideEffectFree(call.Target) && !(call.Target is Literal);
         }
 
         /// <summary>The statements of a block a continuation may start at: its own, and those of its conditionals' branches.</summary>
@@ -181,6 +204,7 @@ namespace IronRuby.Runtime.Jit {
                 case JitIterKind.UpTo: return ContinueUpTo(s, block);
                 case JitIterKind.DownTo: return ContinueDownTo(s, block);
                 case JitIterKind.Each: return ContinueEach(s, block);
+                case JitIterKind.RangeEach: return ContinueRangeEach(s, block);
                 default: return ContinueEachIndex(s, block);
             }
         }
@@ -257,6 +281,30 @@ namespace IronRuby.Runtime.Jit {
             } finally {
                 RubyOps.LeaveProcConverter(bfc);
             }
+        }
+
+        [RubyStackTraceLabel("Range#each")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static object ContinueRangeEach(JitIterState/*!*/ s, Proc/*!*/ block) {
+            var bfc = RubyOps.CreateBfcForBlockNotKept(block);
+            try {
+                long last = s.Limit, i = s.Index;
+                object result;
+                if (ResumeIteration(bfc, s, ScriptingRuntimeHelpers.Int32ToObject((int)i), out result)) { return result; }
+                for (i++; i <= last; i++) {
+                    if (bfc.Yield(ScriptingRuntimeHelpers.Int32ToObject((int)i), out result)) { return result; }
+                }
+                return s.Receiver;
+            } catch (MethodUnwinder unwinder) when (RubyOps.IsProcConverterTarget(bfc, unwinder)) {
+                return unwinder.ReturnValue;
+            } finally {
+                RubyOps.LeaveProcConverter(bfc);
+            }
+        }
+
+        /// <summary>The Range a literal `(a..b)' run inline makes (JitCompiler.Iter.cs): the iterator's receiver, and its value.</summary>
+        public static IronRuby.Builtins.Range/*!*/ MakeRange(long begin, long end, bool exclusive) {
+            return new IronRuby.Builtins.Range((int)begin, (int)end, exclusive);
         }
 
         [RubyStackTraceLabel("Array#each")]

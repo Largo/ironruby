@@ -325,6 +325,8 @@ namespace IronRuby.Runtime.Jit {
             bool deopts = _interp && PureSiteCall(node);
             if (deopts) {
                 _canDeopt = true;
+            } else {
+                _siteInvokeFull = true;
             }
             var scoped = Ast.Assign(result, HelperCall(node, typeof(JitSelfCallSite).GetMethod(deopts ? "ScopeRequired" : "InvokeFull"), siteConstant,
                 _self, receiver, Ast.NewArrayInit(typeof(object), boxed), Ast.NewArrayInit(typeof(object), live)));
