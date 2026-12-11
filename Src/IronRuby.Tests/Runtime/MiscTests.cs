@@ -2947,6 +2947,34 @@ end
         }
 
         /// <summary>
+        /// After JSON.parser = another, JSON.parse, parse! and load call that parser's parse, as the json gem's
+        /// JSON.parse calls Parser.parse; with options they took the C# parser's fast path regardless.
+        /// </summary>
+        public void Json_ParserReplacement1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# JSON.parser = another: JSON.parse, parse! and load are its parse, with options or without
+replacement = Class.new do
+  def self.parse(source, opts) = [:custom, source, opts && opts.keys]
+end
+JSON.parser = replacement
+p JSON.parse('[1]'), JSON.parse('[1]', symbolize_names: true), JSON.parse!('[1]')
+p JSON.load('[1]'), JSON::Parser.equal?(replacement)
+JSON.parser = JSON::Ext::Parser
+p JSON.parse('[1]', symbolize_names: true), JSON::Parser
+", @"
+[:custom, ""[1]"", nil]
+[:custom, ""[1]"", [:symbolize_names]]
+[:custom, ""[1]"", [:max_nesting, :allow_nan]]
+[:custom, ""[1]"", [:allow_nan, :allow_blank, :create_additions, :on_load]]
+true
+[1]
+JSON::Ext::Parser
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a
