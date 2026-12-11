@@ -311,6 +311,7 @@ namespace IronRuby.Tests {
                 ConstantCaching_AutoUpdating1A,
                 ConstantCaching_AutoUpdating1B,
                 ConstantCaching_ConstantFreeMixins1,
+                ConstantCaching_QualifiedOpAssign1,
 
                 Scenario_ClassVariables1,
                 Scenario_ClassVariables2,

@@ -728,20 +728,37 @@ namespace IronRuby.Runtime {
         // generic bodies that read it share with the method JIT's typed body (JitRuntime.ExpressionQualifiedConstant): the typed
         // body takes the constant only from what a generic body has cached. Per runtime, as the module ids and the constant
         // version the cache is keyed by are.
-        private ConditionalWeakTable<object, ExpressionQualifiedConstantSiteCache> _expressionQualifiedConstantCaches;
+        //
+        // A node reads more than one path: the A of `m::A::B' reads `m::A' (the qualifier of `m::A::B = v', and of the write
+        // `m::A::B += 1' makes) and `m::A::B' (the read B's transform walks down to A for). The path from a node is fixed by its
+        // length, so a node has a cache per length (index length - 1): one shared cache made `m::A::B += 1' read A for B.
+        private ConditionalWeakTable<object, ExpressionQualifiedConstantSiteCache[]> _expressionQualifiedConstantCaches;
 
-        internal ExpressionQualifiedConstantSiteCache/*!*/ GetExpressionQualifiedConstantCache(object/*!*/ node, bool isCoreLibrary) {
+        internal ExpressionQualifiedConstantSiteCache/*!*/ GetExpressionQualifiedConstantCache(object/*!*/ node, int pathLength, bool isCoreLibrary) {
+            Debug.Assert(pathLength >= 1);
             var caches = Volatile.Read(ref _expressionQualifiedConstantCaches) ??
-                Interlocked.CompareExchange(ref _expressionQualifiedConstantCaches, new ConditionalWeakTable<object, ExpressionQualifiedConstantSiteCache>(), null) ??
+                Interlocked.CompareExchange(ref _expressionQualifiedConstantCaches, new ConditionalWeakTable<object, ExpressionQualifiedConstantSiteCache[]>(), null) ??
                 _expressionQualifiedConstantCaches;
-            return caches.GetValue(node, _ => new ExpressionQualifiedConstantSiteCache(isCoreLibrary));
+            lock (caches) {
+                var byLength = caches.GetValue(node, _ => new ExpressionQualifiedConstantSiteCache[pathLength]);
+                if (byLength.Length < pathLength) {
+                    Array.Resize(ref byLength, pathLength);
+                    caches.AddOrUpdate(node, byLength);
+                }
+                return byLength[pathLength - 1] ??= new ExpressionQualifiedConstantSiteCache(isCoreLibrary);
+            }
         }
 
-        /// <summary>The cache of a node a generic body has compiled (GetExpressionQualifiedConstantCache), or null.</summary>
-        internal ExpressionQualifiedConstantSiteCache TryGetExpressionQualifiedConstantCache(object/*!*/ node) {
+        /// <summary>The cache of a node's path a generic body has compiled (GetExpressionQualifiedConstantCache), or null.</summary>
+        internal ExpressionQualifiedConstantSiteCache TryGetExpressionQualifiedConstantCache(object/*!*/ node, int pathLength) {
             var caches = Volatile.Read(ref _expressionQualifiedConstantCaches);
-            ExpressionQualifiedConstantSiteCache cache;
-            return (caches != null && caches.TryGetValue(node, out cache)) ? cache : null;
+            if (caches == null) {
+                return null;
+            }
+            lock (caches) {
+                ExpressionQualifiedConstantSiteCache[] byLength;
+                return (caches.TryGetValue(node, out byLength) && byLength.Length >= pathLength) ? byLength[pathLength - 1] : null;
+            }
         }
 
         public override Version LanguageVersion {
