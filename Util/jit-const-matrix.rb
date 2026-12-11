@@ -459,13 +459,16 @@ row("14d. a second thread defining the constant while the first reads") do |r|
   stop = false
   reader = Thread.new { seen = []; until stop; [k1, k2, RA].each { |k| v = k::C; seen << v unless seen.include?(v) }; end; seen.sort_by(&:to_s) }
   writer = Thread.new { 200.times { |i| k1.const_set(:C, i); k2.const_set(:C, -i); k1.send(:remove_const, :C); k2.send(:remove_const, :C) }; k1.const_set(:C, :k1); k2.const_set(:C, :k2) }
-  writer.join
+  # an error in either thread (a stale cache's NameError for k::C while the writer removes it) is the row's answer, not
+  # the end of the script
+  written = (writer.join; nil) rescue $!
   sleep 0.05
   stop = true
-  seen = reader.value
+  seen = (reader.value rescue $!)
   r.call { [k1::C, k2::C, RA::C] }
+  r.call { raise written if written; :written }
   # every value the reader saw is one the constant had: an Integer the writer set, or the inherited :ra
-  r.call { seen.all? { |v| v == :ra || v == :k1 || v == :k2 || v.is_a?(Integer) } }
+  r.call { raise seen if seen.is_a?(Exception); seen.all? { |v| v == :ra || v == :k1 || v == :k2 || v.is_a?(Integer) } }
 end
 
 puts 'end'
