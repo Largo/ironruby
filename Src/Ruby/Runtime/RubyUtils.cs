@@ -531,13 +531,16 @@ namespace IronRuby.Runtime {
             }
 
             var data = context.GetInstanceData(obj);
-            if (data.HasObjectId) {
-                return data.ObjectId;
+            long registered = data.RegisteredObjectId;
+            if (registered != 0) {
+                return registered;
             }
 
-            // The first time an object is asked for its id, ObjectSpace._id2ref learns where it is.
+            // The first time an object is asked for its id, ObjectSpace._id2ref learns where it is - and before the id is
+            // returned, on every thread that asks before that is done: an id another thread gave out is not yet registered.
             long objectId = data.ObjectId;
             context.RegisterObjectId(objectId, obj);
+            data.MarkObjectIdRegistered();
             return objectId;
         }
 
