@@ -2037,5 +2037,33 @@ build
                 AreEqual(engine.CreateScriptSourceFromString(script, "release1.rb", SourceCodeKind.File).Execute().ToString(), "false");
             }
         }
+
+
+
+        /// <summary>
+        /// A library method's call plan is kept for every later call of the method, so its frame is labelled with the method's name
+        /// even when the plan was made for a Method#call: it was labelled `call' ("Array#call") in every backtrace after one.
+        /// </summary>
+        public void Backtrace_MethodCallLibraryLabel1() {
+            TestOutput(@"
+def lbl = yield rescue $!.backtrace.first(2).map { |l| l[/in '(.*)'/, 1] }
+m = [1, 2].method(:first)
+p lbl { m.call(""x"") }
+p lbl { m.(""x"") }
+p lbl { [1, 2].first(""x"") }
+p lbl { [3].first(:y) }
+s = ""abc"".method(:center)
+p lbl { s.call(:z) }
+p lbl { ""q"".center(:z) }
+", @"
+[""Array#first"", ""Method#call""]
+[""Array#first"", ""Method#call""]
+[""Array#first"", ""block in <main>""]
+[""Array#first"", ""block in <main>""]
+[""String#center"", ""Method#call""]
+[""String#center"", ""block in <main>""]
+");
+        }
+
     }
 }

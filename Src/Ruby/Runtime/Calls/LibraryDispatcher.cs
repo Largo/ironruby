@@ -1494,6 +1494,10 @@ namespace IronRuby.Runtime.Calls {
             RubyLibraryMethodInfo/*!*/ method, RubyClass/*!*/ targetClass, object target, RubyCallAction.ClrReceiverTest clrTest, int version,
             object[]/*!*/ args, MethodObjectCall methodObject = null) {
 
+            // The plan is the method's, kept for every later call of it, so its frame is labelled with the method's name: through
+            // Method#call the site's name is `call' ("Array#call" in every backtrace after it).
+            string methodName = (methodObject != null) ? methodObject.Name : binder.MethodName;
+
             // The type test of the rule (see MetaObjectBuilder.AddTargetTypeTest) we can do without the rule: a Ruby object's,
             // nil's and the plain one of a CLR object, true's and false's (told apart by value):
             bool isRubyObject = target is IRubyObject;
@@ -1553,7 +1557,7 @@ namespace IronRuby.Runtime.Calls {
             LibraryCallPlan plan;
             bool[] restricted = null;
             if (method.MethodBases.Length == 1) {
-                plan = method.GetCallPlan(0, binder.MethodName);
+                plan = method.GetCallPlan(0, methodName);
                 if (plan != null && !plan.AcceptsShape(argumentCount, block)) {
                     plan = null;
                 }
@@ -1583,7 +1587,7 @@ namespace IronRuby.Runtime.Calls {
                         index = method.GetResolvedOverload(binder, target, argTypes, signature.HasBlock, block != null, args);
                     }
                 }
-                plan = (index >= 0) ? method.GetCallPlan(index, binder.MethodName) : null;
+                plan = (index >= 0) ? method.GetCallPlan(index, methodName) : null;
                 if (plan != null && !plan.AcceptsShape(argumentCount, block)) {
                     plan = null;
                 }
@@ -1804,6 +1808,11 @@ namespace IronRuby.Runtime.Calls {
     internal sealed class MethodObjectCall {
         private readonly RubyMemberInfo/*!*/ _info;
         private readonly string/*!*/ _name;
+
+        /// <summary>The name of the method the Method object is of, which a library method's frame is labelled with.</summary>
+        internal string/*!*/ Name {
+            get { return _name; }
+        }
         private readonly Type _receiverType;
 
         internal readonly Type/*!*/ MethodObjectType;

@@ -1231,6 +1231,7 @@ namespace IronRuby.Tests {
                 Backtrace_RaiseInEnsure1,
                 Backtrace_CompiledLoopLine1,
                 Backtrace_CompiledLoopLineFrameReleased1,
+                Backtrace_MethodCallLibraryLabel1,
                 Enumerator_Copy1,
                 Enumerator_ExternalCursor1,
                 Enumerator_ExternalCursorOfEnumerator1,
