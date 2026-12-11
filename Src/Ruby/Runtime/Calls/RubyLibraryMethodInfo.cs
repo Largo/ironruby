@@ -143,6 +143,26 @@ namespace IronRuby.Runtime.Calls {
             return ArrayUtils.ConvertAll(MethodBases, (o) => o.ReflectionInfo);
         }
 
+        /// <summary>
+        /// <see cref="GetMembers"/>, made once and shared: for the runtime's own questions about what the method is
+        /// (DispatchIntrinsics), which must not change it. A shared rule's version test asks them for every class it is to take
+        /// in, the singleton class of each OpenStruct among them, and each answer made a new array of the overloads' members
+        /// (some 17,000 instructions of an OpenStruct.new of three members). GetMembers' array goes to Ruby code, which may.
+        /// </summary>
+        internal MemberInfo/*!*/[]/*!*/ SharedMembers {
+            get {
+                if (!_CacheMembers) {
+                    return GetMembers();
+                }
+                return _sharedMembers ?? (_sharedMembers = GetMembers());
+            }
+        }
+
+        private MemberInfo[] _sharedMembers;
+
+        // IR_MEMBERS_CACHE=0: each question makes the array anew.
+        private static readonly bool _CacheMembers = Environment.GetEnvironmentVariable("IR_MEMBERS_CACHE") != "0";
+
         protected internal override RubyMemberInfo/*!*/ Copy(RubyMemberFlags flags, RubyModule/*!*/ module) {
             return new RubyLibraryMethodInfo(_overloads, flags, module);
         }
@@ -187,7 +207,9 @@ namespace IronRuby.Runtime.Calls {
         // The overload the resolver picked for calls of the method of several overloads, by the types they were made with.
         private Dictionary<LibraryResolutionKey, int> _resolvedOverloads;
 
-        internal LibraryCallPlan GetCallPlan(int index) {
+        // name: the name the method is called by - one, as each name the library defines has a method of its own and an
+        // alias's copy has its OriginalName - which names the frame its conversions raise their errors in
+        internal LibraryCallPlan GetCallPlan(int index, string/*!*/ name) {
             var states = _callPlanStates;
             if (states == null) {
                 Interlocked.CompareExchange(ref _callPlanStates, new object[MethodBases.Length], null);
@@ -196,7 +218,7 @@ namespace IronRuby.Runtime.Calls {
 
             var state = states[index];
             if (state == null) {
-                state = (object)LibraryCallPlan.TryCreate(Context, MethodBases[index]) ?? NoCallPlan;
+                state = (object)LibraryCallPlan.TryCreate(Context, MethodBases[index], MetaObjectBuilder.GetLibraryFrameLabel(this, name)) ?? NoCallPlan;
                 Interlocked.CompareExchange(ref states[index], state, null);
                 state = states[index];
             }

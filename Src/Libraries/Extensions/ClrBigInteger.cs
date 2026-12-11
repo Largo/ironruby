@@ -607,9 +607,21 @@ namespace IronRuby.Builtins {
         /// <returns>self % other, as Fixnum or Bignum</returns>
         /// <remarks>Coerces self and other using other.coerce(self) then dynamically invokes %</remarks>
         // #modulo is #% under another name in MRI, so both coerce and then ask for "%".
-        [RubyMethod("%"), RubyMethod("modulo")]
+        [RubyMethod("%")]
         public static object ModuloOp(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite, object/*!*/ self, object other) {
             return Protocols.CoerceAndApply(coercionStorage, binaryOpSite, "%", self, other);
+        }
+
+        // MRI names the frame by the name called (`Integer#modulo', of 7.modulo(Object.new)'s coercion error): a method of its
+        // own for the name, the same method (SameRubyMethodAttribute)
+        [RubyMethod("modulo")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("ModuloOp")]
+        public static object ModuloOpCalledModulo(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite, object/*!*/ self, object other) {
+            // not a tail call, which would leave this frame out
+            object result = ModuloOp(coercionStorage, binaryOpSite, self, other);
+            GC.KeepAlive(other);
+            return result;
         }
 
         #endregion

@@ -35,6 +35,9 @@ namespace IronRuby.Compiler.Generation {
         private readonly Type _baseType;
         private int _site;
         private readonly List<Expression> _dynamicSiteFactories;
+        // sites the static constructor creates from a binder this emitter already has (see AllocateDynamicSite)
+        private readonly List<FieldBuilder> _binderSiteFields = new List<FieldBuilder>();
+        private readonly List<CallSiteBinder> _binderSiteBinders = new List<CallSiteBinder>();
 
         protected ClsTypeEmitter(TypeBuilder tb) {
             _tb = tb;
@@ -184,6 +187,18 @@ namespace IronRuby.Compiler.Generation {
         }
 
         /// <summary>
+        /// A site the type's static constructor creates for <paramref name="binder"/> by reflection (DynamicSiteFactories.RunFactory):
+        /// no expression to compile for it. A factory expression was compiled to IL and JIT-compiled once per type, ~3-6 ms on the main
+        /// thread for each of the classes start-up makes (a Ruby class including Comparable or Enumerable, an exception class).
+        /// </summary>
+        public FieldInfo AllocateDynamicSite(Type[] signature, CallSiteBinder/*!*/ binder) {
+            FieldBuilder site = _tb.DefineField("site$" + _site++, CompilerHelpers.MakeCallSiteType(signature), FieldAttributes.Private | FieldAttributes.Static);
+            _binderSiteFields.Add(site);
+            _binderSiteBinders.Add(binder);
+            return site;
+        }
+
+        /// <summary>
         /// Emit code to convert object to a given type. This code is semantically equivalent
         /// to PythonBinder.EmitConvertFromObject, except this version accepts ILGen whereas
         /// PythonBinder accepts Compiler. The Binder will chagne soon and the two will merge.
@@ -286,21 +301,27 @@ namespace IronRuby.Compiler.Generation {
         }
 
         public Type FinishType() {
-            if (_dynamicSiteFactories.Count > 0) {
+            if (_dynamicSiteFactories.Count > 0 || _binderSiteFields.Count > 0) {
                 GetCCtor();
             }
 
             if (_cctor != null) {
-                if (_dynamicSiteFactories.Count > 0) {
-                    _dynamicSiteFactories.Add(Expression.Empty());
-                    var lambda = Expression.Lambda(Expression.Block(_dynamicSiteFactories));
+                if (_dynamicSiteFactories.Count > 0 || _binderSiteFields.Count > 0) {
+                    LambdaExpression lambda = null;
+                    if (_dynamicSiteFactories.Count > 0) {
+                        _dynamicSiteFactories.Add(Expression.Empty());
+                        lambda = Expression.Lambda(Expression.Block(_dynamicSiteFactories));
+                    }
                     // CompileToMethod is unavailable on .NET Core; compile lazily from the cctor
                     // once the runtime type exists (see DynamicSiteFactories).
-                    _cctor.EmitInt(DynamicSiteFactories.Register(lambda));
+                    _cctor.EmitInt(DynamicSiteFactories.Register(lambda,
+                        _binderSiteFields.ConvertAll(f => f.Name).ToArray(), _binderSiteBinders.ToArray()));
                     _cctor.Emit(OpCodes.Ldtoken, _tb);
                     _cctor.EmitCall(typeof(DynamicSiteFactories).GetMethod(nameof(DynamicSiteFactories.RunFactory)));
 
                     _dynamicSiteFactories.Clear();
+                    _binderSiteFields.Clear();
+                    _binderSiteBinders.Clear();
                 }
 
                 _cctor.Emit(OpCodes.Ret);

@@ -2241,6 +2241,36 @@ p c.clr_member(Base, :foo).call
             }
         }
 
+        /// <summary>
+        /// A Ruby class that includes Comparable or Enumerable is an emitted CLR type implementing IComparable or IEnumerable;
+        /// a CLR caller (List.Sort, Array.Sort) reaches its <=> through a conversion site of the type, which its static
+        /// constructor creates from the binder (DynamicSiteFactories.RunFactory), compiling nothing.
+        /// </summary>
+        public void ClrComparableSubclassSites1() {
+            TestOutput(@"
+class V
+  include Comparable
+  attr_reader :n
+  def initialize(n) = @n = n
+  def <=>(o) = n <=> o.n
+  def to_s = ""V#{n}""
+end
+p V.new(1).GetType().Name =~ /\$/ ? :generated : :plain
+l = System::Collections::Generic::List[System::Object].new
+[V.new(3), V.new(1), V.new(2)].each { |v| l.Add(v) }
+l.Sort
+p l.map(&:n), l[0].ToString()
+a = System::Array[System::Object].new(3); a[0] = V.new(9); a[1] = V.new(7); a[2] = V.new(8)
+System::Array.Sort(a)
+p a.map(&:n)
+", @"
+:generated
+[1, 2, 3]
+'V1'
+[7, 8, 9]
+");
+        }
+
         public void ClrInterfaces1() {
             Context.DefineGlobalVariable("obj1", new ClassWithInterfaces1());
             Context.DefineGlobalVariable("obj2", new ClassWithInterfaces2());

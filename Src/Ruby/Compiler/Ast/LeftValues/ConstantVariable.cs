@@ -121,7 +121,7 @@ namespace IronRuby.Compiler.Ast {
             var names = new[] { Name };
             if (!tryRead) {
                 return Methods.GetExpressionQualifiedConstant.OpCall(targetValue, gen.CurrentScopeVariable,
-                    Ast.Constant(new ExpressionQualifiedConstantSiteCache(gen.IsCoreLibrary)), Ast.Constant(names));
+                    Ast.Constant(gen.Context.GetExpressionQualifiedConstantCache(this, gen.IsCoreLibrary)), Ast.Constant(names));
             }
 
             // the target expression may assign a temporary, so evaluate it exactly once
@@ -130,7 +130,7 @@ namespace IronRuby.Compiler.Ast {
                 Methods.IsDefinedExpressionQualifiedConstant.OpCall(Ast.Assign(qualifier, targetValue), gen.CurrentScopeVariable,
                     Ast.Constant(new ExpressionQualifiedIsDefinedConstantSiteCache()), Ast.Constant(names)),
                 AstUtils.Box(Methods.GetExpressionQualifiedConstant.OpCall(qualifier, gen.CurrentScopeVariable,
-                    Ast.Constant(new ExpressionQualifiedConstantSiteCache(gen.IsCoreLibrary)), Ast.Constant(names))),
+                    Ast.Constant(gen.Context.GetExpressionQualifiedConstantCache(this, gen.IsCoreLibrary)), Ast.Constant(names))),
                 AstUtils.Constant(null, typeof(object))
             );
         }
@@ -209,7 +209,7 @@ namespace IronRuby.Compiler.Ast {
                 siteCache = new ExpressionQualifiedIsDefinedConstantSiteCache();
                 op = Methods.IsDefinedExpressionQualifiedConstant;
             } else {
-                siteCache = new ExpressionQualifiedConstantSiteCache(gen.IsCoreLibrary);
+                siteCache = gen.Context.GetExpressionQualifiedConstantCache(this, gen.IsCoreLibrary);
                 op = Methods.GetExpressionQualifiedConstant;
             }
 

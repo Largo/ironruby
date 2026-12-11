@@ -150,6 +150,60 @@ namespace IronRuby.Runtime.Jit {
             return Ast.Constant(value, typeof(object));
         }
 
+        /// <summary>IR_JIT_QUALIFIED_CONSTANT=0: `expr::C' keeps a method out of the typed body, as before.</summary>
+        internal static readonly bool QualifiedConstantsEnabled = Environment.GetEnvironmentVariable("IR_JIT_QUALIFIED_CONSTANT") != "0";
+
+        /// <summary>
+        /// `self::C', `x::C', `@m::C', `self.class::C': a constant qualified by a value the typed body reads without a call other
+        /// than Kernel#class (EmitClassCall).
+        /// </summary>
+        internal static bool IsExpressionQualified(ConstantVariable/*!*/ node) {
+            var q = node.Qualifier;
+            var call = q as MethodCall;
+            if (call != null && IsClassCall(call)) { q = call.Target; }
+            return QualifiedConstantsEnabled && (q is SelfReference || q is LocalVariable || q is InstanceVariable);
+        }
+
+        /// <summary>IR_JIT_CLASS_CALL=0: `v.class' keeps a method out of the typed body, as before.</summary>
+        internal static readonly bool ClassCallsEnabled = Environment.GetEnvironmentVariable("IR_JIT_CLASS_CALL") != "0";
+
+        /// <summary>`v.class' with no arguments and no block, v any value.</summary>
+        internal static bool IsClassCall(MethodCall/*!*/ node) {
+            return ClassCallsEnabled && node.Target != null && node.MethodName == "class" && node.Block == null &&
+                (node.Arguments == null || node.Arguments.Expressions.Length == 0);
+        }
+
+        /// <summary>
+        /// `v.class': Kernel#class's answer once the site finds v's class to resolve the name to it (JitRuntime.ClassOfValue,
+        /// the identity calls' site), a deopt otherwise. A refinement active at the call would be what it reaches, so none may be.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitClassCall(MethodCall/*!*/ node, out JT type) {
+            if (!_refinements.IsEmpty) { throw Bail("class with refinements active"); }
+            JT tt;
+            var target = Emit(node.Target, out tt);
+            var site = new JitRuntime.IdentityCallSite("class", LibraryMethods("class", _context.ObjectClass), null);
+            _canDeopt = true;
+            type = JT.Obj;
+            return Ast.Call(JitRuntime.M("ClassOfValue"), Ast.Constant(_context), Coerce(target, tt, JT.Obj), Ast.Constant(site));
+        }
+
+        /// <summary>
+        /// `expr::C': the qualifier, then the constant the generic bodies read for that module before
+        /// (JitRuntime.ExpressionQualifiedConstant), a deopt on anything else. A constant no generic body has compiled yet is
+        /// declined: the typed body has nothing to read it from.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitExpressionQualifiedConstant(ConstantVariable/*!*/ node, out JT type) {
+            var cache = _context.TryGetExpressionQualifiedConstantCache(node);
+            if (cache == null) { throw Bail("constant " + node.Name + " qualified by a value no generic body has read"); }
+            JT qt;
+            var qualifier = Emit(node.Qualifier, out qt);
+            if (qt == JT.None || qt == JT.Never) { throw Bail("constant qualified by a value that jumps away"); }
+            _canDeopt = true;
+            type = JT.Obj;
+            return Ast.Call(JitRuntime.M("ExpressionQualifiedConstant"), Coerce(qualifier, qt, JT.Obj),
+                Ast.Constant(cache), Ast.Constant(_context));
+        }
+
         // the module the last constant ResolveConstant resolved was found in
         private RubyModule _resolvedConstantOwner;
 
@@ -538,15 +592,30 @@ namespace IronRuby.Runtime.Jit {
             var statements = body.Statements;
             if (statements == null || statements.Count == 0) { return null; }
             var call = statements.Last as MethodCall;
-            if (call == null || call.MethodName != "new" || call.Block != null || !(call.Target is ConstantVariable)) { return null; }
+            return (call != null && IsConstructionShape(call)) ? call : null;
+        }
+
+        /// <summary>
+        /// `C.new(a, ...)' anywhere in a method body: the initialize it runs is Ruby code, so the call is one that may run Ruby
+        /// code (RubyCall) - it ends its statement, is the value of `x = C.new(...)', is an argument of a direct call that ends
+        /// one, or is the body's value; anywhere else the body is declined. IR_JIT_NEW_ANYWHERE=0: only the tail construction.
+        /// </summary>
+        internal static bool IsConstruction(MethodCall/*!*/ node) {
+            return _constructionsAnywhere && IsConstructionShape(node);
+        }
+
+        private static readonly bool _constructionsAnywhere = Environment.GetEnvironmentVariable("IR_JIT_NEW_ANYWHERE") != "0";
+
+        private static bool IsConstructionShape(MethodCall/*!*/ call) {
+            if (call.MethodName != "new" || call.Block != null || !(call.Target is ConstantVariable)) { return false; }
             var args = call.Arguments;
             if (args != null) {
-                if (args.Expressions.Length > JitRuntime.MaxConstructionArity) { return null; }
+                if (args.Expressions.Length > JitRuntime.MaxConstructionArity) { return false; }
                 foreach (var arg in args.Expressions) {
-                    if (arg is SplattedArgument || arg is HashConstructor) { return null; }
+                    if (arg is SplattedArgument || arg is HashConstructor) { return false; }
                 }
             }
-            return call;
+            return true;
         }
 
         /// <summary>
@@ -590,6 +659,8 @@ namespace IronRuby.Runtime.Jit {
             _pure = false;
             _effectNotOnSelf = true;
             _construction = true;
+            // the initialize may redefine a method or reassign a constant this body was compiled under, or enable a TracePoint
+            RubyCall(node);
             type = JT.Obj;
             return HelperCall(node, JitRuntime.M("Construct" + argc), callArgs.ToArray());
         }
@@ -1866,20 +1937,37 @@ namespace IronRuby.Runtime.Jit {
             internal Dictionary<string, RExpr>/*!*/ Sources() {
                 foreach (var name in _many) {
                     RExpr first;
-                    if (_sources.TryGetValue(name, out first)) { _first[name] = first; _sources.Remove(name); }
+                    if (_sources.TryGetValue(name, out first)) {
+                        RExpr next;
+                        _first[name] = (IsNil(first) && _afterNil.TryGetValue(name, out next)) ? next : first;
+                        _sources.Remove(name);
+                    }
                 }
                 return _sources;
             }
 
+            private static bool IsNil(RExpr/*!*/ e) {
+                var literal = e as Literal;
+                return literal != null && literal.GetType() == typeof(Literal) && literal.Value == null;
+            }
+
             // the right side of the first plain `x = v' of each local assigned more than once, if the first
-            // assignment is one (after Sources)
+            // assignment is one, or of the second if the first is `x = nil' (after Sources)
             internal Dictionary<string, RExpr>/*!*/ FirstSources() {
                 return _first;
             }
 
+            // the right side of the second plain `x = v' of a local whose first is `x = nil' (`y = nil' before a loop that
+            // assigns `y = x': CD's tree_insert), for FirstSources
+            private readonly Dictionary<string, RExpr>/*!*/ _afterNil = new Dictionary<string, RExpr>();
+
             public override bool Enter(SimpleAssignmentExpression/*!*/ node) {
                 var target = node.Left as LocalVariable;
                 if (target != null) {
+                    RExpr first;
+                    if (node.Operation == null && _sources.TryGetValue(target.Name, out first) && IsNil(first) && !_afterNil.ContainsKey(target.Name)) {
+                        _afterNil[target.Name] = node.Right;
+                    }
                     if (node.Operation != null || _sources.ContainsKey(target.Name)) {
                         _many.Add(target.Name);
                     } else {

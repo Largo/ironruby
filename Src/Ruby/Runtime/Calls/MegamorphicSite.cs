@@ -167,8 +167,12 @@ namespace IronRuby.Runtime.Calls {
 
         private readonly RubyMetaBinder/*!*/ _binder;
 
+        // the receiver's index among the arguments a bind gets (the CallSite is not one of them)
+        private readonly int _argSelfIndex;
+
         private MegamorphicSite(RubyMetaBinder/*!*/ binder, T/*!*/ fallback, int selfIndex) {
             _binder = binder;
+            _argSelfIndex = selfIndex - 1;
             Fallback = fallback;
             Entry = (T)(object)GetEntryMethod(typeof(T), typeof(MegamorphicSite<T>), selfIndex).CreateDelegate(typeof(T), this);
         }
@@ -202,6 +206,10 @@ namespace IronRuby.Runtime.Calls {
         /// moved on while it was bound, the fallback for this call. <paramref name="args"/> are the call's arguments as a bind gets them.
         /// </summary>
         public T/*!*/ Learn(int key, object[]/*!*/ args) {
+            T copied = TryCopyLearned(key, args);
+            if (copied != null) {
+                return copied;
+            }
             var dispatcher = _binder.GetPrecompiledDispatcher(typeof(T), args, out object target);
             if (dispatcher == null) {
                 Insert(key, Fallback);
@@ -211,7 +219,74 @@ namespace IronRuby.Runtime.Calls {
                 return Fallback;
             }
             Insert(key, (T)target);
+            RememberLearned(dispatcher, args);
             return (T)target;
+        }
+
+        // IR_MEGA_COPY=0: every new version of a class is learned by a bind of its own, as before.
+        internal static readonly bool CopyEnabled = Environment.GetEnvironmentVariable("IR_MEGA_COPY") != "0";
+
+        // The last dispatcher the site learned by a bind, the receivers' class it serves at one method version, and what the class's
+        // lookup cache answered for the name at that version. Replaced as a whole, so a reader needs no lock.
+        private sealed class Learned {
+            internal readonly RubyClass/*!*/ Class;
+            internal readonly MemberDispatcher/*!*/ Dispatcher;
+            internal readonly RubyMemberInfo/*!*/ Method;
+            internal readonly RubyMethodVisibility Visibility;
+
+            internal Learned(RubyClass/*!*/ cls, MemberDispatcher/*!*/ dispatcher, RubyMemberInfo/*!*/ method, RubyMethodVisibility visibility) {
+                Class = cls;
+                Dispatcher = dispatcher;
+                Method = method;
+                Visibility = visibility;
+            }
+        }
+
+        private Learned _learned;
+
+        private void RememberLearned(MemberDispatcher/*!*/ dispatcher, object[]/*!*/ args) {
+            if (!CopyEnabled || !(_binder is RubyCallAction action) || !(args[_argSelfIndex] is IRubyObject self)) {
+                return;
+            }
+            var cls = self.ImmediateClass;
+            var lookup = cls.GetMethodLookup(action.MethodName, out int version);
+            if (version == dispatcher.Version && lookup.Found) {
+                Volatile.Write(ref _learned, new Learned(cls, dispatcher, lookup.Info, lookup.Visibility));
+            }
+        }
+
+        // A class whose methods keep changing - a method defined and removed, as mocks do - has a new method version at every change,
+        // and its receivers a new key each: each was learned by a bind of its own, which resolved the call under the class hierarchy
+        // lock and made a dispatcher, some 3-4 us of a `respond_to?' after every change (perf/rtleak's next step). When the class is
+        // the one the site last learned for and the name still resolves to the same method with the same visibility at the new version
+        // - the change was to other names - the bind would make the same dispatcher but for the version: a copy of it is taken instead.
+        // Not with refinements in the runtime nor with c-call tracing on, where a bind decides more than the method; nor once the call
+        // is hot, when the bind would build the rule (LibraryDispatcher.MayDispatch).
+        private T TryCopyLearned(int key, object[]/*!*/ args) {
+            var learned = Volatile.Read(ref _learned);
+            if (learned == null || !(args[_argSelfIndex] is IRubyObject self) || self.ImmediateClass != learned.Class) {
+                return null;
+            }
+            var cls = learned.Class;
+            var action = (RubyCallAction)_binder;
+            if (cls.Context.HasRefinements || TracePoint.CCallTracing) {
+                return null;
+            }
+            var lookup = cls.GetMethodLookup(action.MethodName, out int version);
+            if (version != key || !lookup.Found || lookup.Info != learned.Method || lookup.Visibility != learned.Visibility ||
+                !LibraryDispatcher.MayDispatch(action, self)) {
+                return null;
+            }
+            var copy = learned.Dispatcher.CopyForVersion(key);
+            if (copy == null) {
+                return null;
+            }
+            var target = copy.CreateDelegate(MethodDispatcher.UntypedFuncs.Contains(typeof(T))) as T;
+            if (target == null) {
+                return null;
+            }
+            Insert(key, target);
+            return target;
         }
 
         /// <summary>

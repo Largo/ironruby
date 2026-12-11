@@ -354,6 +354,27 @@ namespace IronRuby.Builtins {
         //
         private RubyModule[]/*!*/ _prepends;
 
+        // Bit h is set once the method table has had an entry named RubyClass.HookNames[h] - a definition, an alias, an
+        // undef, a copy, a CLR member found - and is never cleared. Set before the entry is written, read without the
+        // class-hierarchy lock: a singleton class of an object with no bit of a hook answers that hook from its
+        // superclass (RubyClass.IsDefaultHook).
+        private int _ownHookNames;
+
+        internal bool MayHaveOwnHook(int hookBit) {
+            return (Volatile.Read(ref _ownHookNames) & hookBit) != 0;
+        }
+
+        internal bool HasMixinsOrPrepends {
+            get { return _mixins.Length != 0 || _prepends.Length != 0; }
+        }
+
+        private void NoteMethodName(string/*!*/ name) {
+            int bit = RubyClass.GetHookBit(name);
+            if (bit != 0 && (Volatile.Read(ref _ownHookNames) & bit) == 0) {
+                Interlocked.Or(ref _ownHookNames, bit);
+            }
+        }
+
         // A list of extension methods included into this type or null if none were included.
         // { method-name -> methods }
         internal Dictionary<string, List<ExtensionMethodInfo>> _extensionMethods;
@@ -767,6 +788,15 @@ namespace IronRuby.Builtins {
 
         internal void InitializeMethodsNoLock() {
             if (MethodInitializationNeeded) {
+                // Most often this module alone - the singleton class of a new object, which define_singleton_method or `def o.x'
+                // gives its first method - and then the list of the ancestors to initialize (GetUninitializedAncestors) is just it.
+                if (_prepends.Length == 0 && _mixins.Length == 0) {
+                    var super = GetSuperClass();
+                    if (super == null || !super.MethodInitializationNeeded) {
+                        InitializeMethodTableNoLock();
+                        return;
+                    }
+                }
                 InitializeMethodsNoLock(GetUninitializedAncestors(true));
             }
         }
@@ -939,6 +969,7 @@ namespace IronRuby.Builtins {
             } else {
                 _methods = null;
             }
+            _ownHookNames = module._ownHookNames;
 
             var sourceClassVariables = module._classVariables;
             if (sourceClassVariables != null) {
@@ -1092,20 +1123,57 @@ namespace IronRuby.Builtins {
             DependentClasses.Add(dependentClass.WeakSelf);
         }
 
-        private void IncrementMethodVersion() {
+        // changedName: the one name whose methods the update changed, or null for any other update (see LastNamedChange).
+        private void IncrementMethodVersion(string changedName = null) {
             if (IsClass) {
+                int from = Version.Method;
                 Version.Method = Interlocked.Increment(ref _globalMethodVersion);
                 Interlocked.Increment(ref _methodTableVersion);
+                // published after the version (see IsUnchangedSince):
+                Volatile.Write(ref _lastNamedChange, (changedName != null) ? new NamedChange(from, Version.Method, changedName, _lastNamedChange) : null);
             }
         }
 
+        /// <summary>
+        /// The last update of the class's method version, if it was a definition or removal of the methods of one name - in the class or
+        /// in a module or superclass it depends on: no lookup of any other name resolves differently at the new version than it did at the
+        /// old one (see FillMethodLookup) - and the updates of that kind right before it (Previous), a few. Under the class hierarchy lock.
+        /// </summary>
+        internal sealed class NamedChange {
+            internal const int MaxDepth = 4;
+
+            internal readonly int From, To, Depth;
+            internal readonly string/*!*/ Name;
+            internal readonly NamedChange Previous;
+
+            internal NamedChange(int from, int to, string/*!*/ name, NamedChange previous) {
+                From = from;
+                To = to;
+                Name = name;
+                // the chain goes back only through updates that followed each other, and not too far:
+                if (previous != null && previous.To == from && previous.Depth < MaxDepth) {
+                    Previous = previous;
+                    Depth = previous.Depth + 1;
+                } else {
+                    Depth = 1;
+                }
+            }
+        }
+
+        private NamedChange _lastNamedChange;
+
         internal void MethodsUpdated(string/*!*/ reason) {
+            MethodsUpdated(reason, null);
+        }
+
+        /// <param name="changedName">The name whose methods were defined or removed, if the update is of nothing else.</param>
+        internal void MethodsUpdated(string/*!*/ reason, string changedName) {
             Context.RequiresClassHierarchyLock();
 
             int affectedModules = 0;
             int affectedRules = 0;
             Func<RubyModule, bool> visitor = (module) => {
-                module.IncrementMethodVersion();
+                module.IncrementMethodVersion(changedName);
 #if DEBUG
                 affectedModules++;
                 affectedRules += module._referringMethodRulesSinceLastUpdate;
@@ -1123,7 +1191,8 @@ namespace IronRuby.Builtins {
             // of modules alone (an extend, a singleton class) leaves every compiled body and loop current.
             if (GlobalMethodVersion != version) { RubyUtils.InvalidateCompiledCode(); }
 
-            Utils.Log(String.Format("{0,-50} {1,-30} affected={2,-5} rules={3,-5}", Name, reason, affectedModules, affectedRules), "UPDATED");
+            Utils.Log(String.Format("{0,-50} {1,-30} affected={2,-5} rules={3,-5}", Name, (changedName != null) ? reason + ": " + changedName : reason,
+                affectedModules, affectedRules), "UPDATED");
         }
 
         /// <summary>
@@ -2646,6 +2715,7 @@ namespace IronRuby.Builtins {
             }
 
             InitializeMethodsNoLock();
+            NoteMethodName(name);
             _methods[name] = method;
             _inheritedLookups = null;
 
@@ -2752,6 +2822,7 @@ namespace IronRuby.Builtins {
         internal void AddMethodNoCacheInvalidation(string/*!*/ name, RubyMemberInfo/*!*/ method) {
             Context.RequiresClassHierarchyLock();
             Debug.Assert(_methods != null);
+            NoteMethodName(name);
             _methods.Add(name, method);
             _inheritedLookups = null;
         }
@@ -2788,7 +2859,7 @@ namespace IronRuby.Builtins {
                     } else if (method.IsRemovable) {
                         // Method is used in a dynamic site or group => update version of all dependencies of this module.
                         if (method.InvalidateSitesOnOverride || method.InvalidateGroupsOnRemoval) {
-                            MethodsUpdated("RemoveMethod: " + name);
+                            MethodsUpdated("RemoveMethod", name);
                         }
 
                         // Method hides CLR overloads => update method groups in all dependencies of this module.
@@ -3610,6 +3681,7 @@ namespace IronRuby.Builtins {
                 if (IsModuleType(_typeTracker.Type) ?
                     TryGetDefaultInterfaceMember(name, unmangleNames, out method) :
                     TryGetClrMember(_typeTracker.Type, name, mapNames, unmangleNames, out method)) {
+                    NoteMethodName(name);
                     _methods.Add(name, method);
                     _inheritedLookups = null;
                     return true;
@@ -3879,6 +3951,13 @@ namespace IronRuby.Builtins {
                     }
 
                 } else if (!visited.ContainsKey(name)) {
+                    if (member.IsInteropMember && (module.Restrictions & ModuleRestrictions.NoNameMapping) != 0 &&
+                        ResolveMethodNoLock(name, VisibilityContext.AllVisible) is var resolved && resolved.Found && !ReferenceEquals(resolved.Owner, module)) {
+                        // a CLR member of the type behind a built-in that a call by the name does not reach - Time's DateTime
+                        // operator <, Float's Double !=: the call goes on to Comparable#< and BasicObject#!=, which are listed
+                        return false;
+                    }
+
                     if (instanceMethods && !inherited && (objectMethods ? firstClassOwned != null && firstClassOwned.Contains(module) : !ReferenceEquals(module, this)) ||
                         singletonMethods && !inherited && !ReferenceEquals(module, this)) {
                         // a prepended module's member: not this module's, and it must not hide

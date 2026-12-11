@@ -46,7 +46,7 @@ namespace IronRuby.Builtins {
     /// <see cref="RubyOps.CreateRfcForMethod"/> and <see cref="RubyOps.CreateBfcForLibraryMethod"/>)
     /// instead of a separate RuntimeFlowControl object allocated for every such call.
     /// </remarks>
-    public partial class Proc : RuntimeFlowControl, IDuplicable {
+    public partial class Proc : RuntimeFlowControl, IDuplicable, IRubyObjectState {
         // Self object captured by the block definition, if any.
         // Although we could load self from scope in Ruby defined blocks, we cannot do so when we don't have a scope.
         // (not readonly: a Proc parked with its method scope is made again for the next call's self, RubyOps.InstantiateReusableBlock)
@@ -56,6 +56,30 @@ namespace IronRuby.Builtins {
         private readonly RubyScope/*!*/ _scope;
 
         private readonly BlockDispatcher/*!*/ _dispatcher;
+
+        // Frozen (Kernel#freeze) and shareable (Ractor.make_shareable, Ractor.shareable_proc) - kept here, as a String or an Array
+        // keeps its frozen flag (IRubyObjectState): a Proc is not an IRubyObject, and both went to weak tables keyed by the object,
+        // RubyContext's instance data and Shareability's, a dependent GC handle each. OpenStruct makes its readers and writers with
+        // Ractor.shareable_proc: twelve of them for an OpenStruct of three members. A Ruby subclass's instances (Proc.Subclass)
+        // keep the frozen flag in their own instance data, as every IRubyObject does.
+        private int _stateFlags;
+        private const int FrozenStateFlag = 1, ShareableStateFlag = 2;
+
+        public bool IsFrozen {
+            get { return (System.Threading.Volatile.Read(ref _stateFlags) & FrozenStateFlag) != 0; }
+        }
+
+        public void Freeze() {
+            System.Threading.Interlocked.Or(ref _stateFlags, FrozenStateFlag);
+        }
+
+        public bool IsMarkedShareable {
+            get { return (System.Threading.Volatile.Read(ref _stateFlags) & ShareableStateFlag) != 0; }
+        }
+
+        public void MarkShareable() {
+            System.Threading.Interlocked.Or(ref _stateFlags, ShareableStateFlag);
+        }
 
         // TODO: can we remove _kind and use _method and Converter fields intead?
         // The ProcKind in the low bits, and SelfConverterFlag.

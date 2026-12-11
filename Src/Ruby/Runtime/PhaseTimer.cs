@@ -19,19 +19,20 @@ using System.Text;
 
 namespace IronRuby.Runtime {
     /// <summary>
-    /// IR_PHASE_TIMES=1: exclusive wall time per startup phase (parse, bridge, transform, LightCompile,
+    /// IR_PHASE_TIMES=1: exclusive wall time and bytes allocated per startup phase (parse, bridge, transform, LightCompile,
     /// binding, ...) on the thread that created the first runtime, printed to stderr at exit. A phase
     /// nested in another is subtracted from it, so the numbers add up to the time measured. Exact
     /// where the sampling profiler only estimates, and costs one branch per phase entry when off.
     /// </summary>
     public static class PhaseTimer {
         public const int Run = 0, PrismNative = 1, PrismLoad = 2, Bridge = 3, Transform = 4, LightCompileTop = 5,
-            DefCompile = 6, BindRule = 7, Bind = 8, ClrMember = 9, Precompiled = 10, DefBridge = 11, DefTransform = 12, Count = 13;
+            DefCompile = 6, BindRule = 7, Bind = 8, ClrMember = 9, Precompiled = 10, DefBridge = 11, DefTransform = 12, EvalCompile = 13,
+            Count = 14;
 
         private static readonly string[] _Names = {
             "run (everything else)", "prism native parse", "prism load", "AST bridge", "transform (top level)",
             "LightCompile (top level)", "def body: LightCompile and rest", "bind: rule building", "bind: other (rule compile, caches)",
-            "CLR member lookup", "precompiled code load", "def body: AST bridge", "def body: transform"
+            "CLR member lookup", "precompiled code load", "def body: AST bridge", "def body: transform", "LightCompile (eval)"
         };
 
         public static readonly bool Enabled = Environment.GetEnvironmentVariable("IR_PHASE_TIMES") == "1";
@@ -68,6 +69,10 @@ namespace IronRuby.Runtime {
             BindKind = null;
         }
         private static readonly long[] _ticks = new long[Count];
+
+        // the bytes the timed thread allocated in each phase, exclusive as the time is
+        private static readonly long[] _bytes = new long[Count];
+        private static long _lastBytes;
         private static readonly int[] _counts = new int[Count];
         private static readonly int[] _stack = new int[256];
         private static int _depth;
@@ -80,6 +85,7 @@ namespace IronRuby.Runtime {
                 if (_thread == 0) {
                     _thread = Environment.CurrentManagedThreadId;
                     _start = _last = Stopwatch.GetTimestamp();
+                    _lastBytes = GC.GetAllocatedBytesForCurrentThread();
                     AppDomain.CurrentDomain.ProcessExit += (_, __) => Report();
                 }
                 return _thread == Environment.CurrentManagedThreadId;
@@ -94,6 +100,9 @@ namespace IronRuby.Runtime {
             long now = Stopwatch.GetTimestamp();
             _ticks[_stack[_depth]] += now - _last;
             _last = now;
+            long bytes = GC.GetAllocatedBytesForCurrentThread();
+            _bytes[_stack[_depth]] += bytes - _lastBytes;
+            _lastBytes = bytes;
             _stack[++_depth] = phase;
             _counts[phase]++;
             return true;
@@ -106,6 +115,9 @@ namespace IronRuby.Runtime {
             long now = Stopwatch.GetTimestamp();
             _ticks[_stack[_depth]] += now - _last;
             _last = now;
+            long bytes = GC.GetAllocatedBytesForCurrentThread();
+            _bytes[_stack[_depth]] += bytes - _lastBytes;
+            _lastBytes = bytes;
             _depth--;
         }
 
@@ -138,6 +150,9 @@ namespace IronRuby.Runtime {
             long now = Stopwatch.GetTimestamp();
             _ticks[_stack[_depth]] += now - _last;
             _last = now;
+            long bytes = GC.GetAllocatedBytesForCurrentThread();
+            _bytes[_stack[_depth]] += bytes - _lastBytes;
+            _lastBytes = bytes;
             var sb = new StringBuilder();
             sb.AppendFormat("[phase] wall (10 ms resolution): prelude starts at {0:F0} ms, ends at {1:F0} ms, exit at {2:F0} ms after process start\n",
                 _preludeStart, _preludeEnd, SinceProcessStart());
@@ -145,7 +160,8 @@ namespace IronRuby.Runtime {
             sb.AppendFormat("[phase] total {0,8:F1} ms since the first phase\n", total);
             for (int i = 0; i < Count; i++) {
                 double ms = _ticks[i] * 1000.0 / Stopwatch.Frequency;
-                sb.AppendFormat("[phase] {0,8:F1} ms {1,5:F1}% {2,7} x  {3}\n", ms, 100 * ms / total, _counts[i], _Names[i]);
+                sb.AppendFormat("[phase] {0,8:F1} ms {1,5:F1}% {2,7} x {3,9:F1} MB  {4}\n", ms, 100 * ms / total, _counts[i],
+                    _bytes[i] / 1048576.0, _Names[i]);
             }
             sb.AppendFormat("[phase] binding, inclusive of everything under it: {0:F1} ms in {1} outermost binds\n",
                 _bindInclusiveTicks * 1000.0 / Stopwatch.Frequency, _bindOuterCount);

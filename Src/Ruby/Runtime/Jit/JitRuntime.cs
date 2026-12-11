@@ -97,7 +97,7 @@ namespace IronRuby.Runtime.Jit {
                 Console.Error.WriteLine("[jit] specialized={0} rejected={1} screen-rejected={2} deopts={3} invalidations={4} retired={5} retried={6} direct-calls={8} resume-bodies={9} fallbacks={10} compile={7:F1}ms{11}",
                     Specialized, Rejected, ScreenRejected, Deopts, Invalidations, DeoptRetired, DeoptRetried,
                     CompileTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, DirectCallBodies, ResumeBodies, FallbackCount,
-                    JitResumeInterp.Enabled ? " resumed=" + JitResumeInterp.Resumes : "");
+                    (JitResumeInterp.Enabled ? " resumed=" + JitResumeInterp.Resumes : "") + " site-calls=" + JitSelfCallSite.ReceiverCalls + " with-scope=" + JitSelfCallSite.FullCalls);
                 PrintScreenReasons();
             };
         }
@@ -603,6 +603,28 @@ namespace IronRuby.Runtime.Jit {
         /// Anything else - a special variable, one not defined (the generic code warns), a non-main
         /// Ractor's isolation - deopts, and the generic code reads it as it always does.
         /// </summary>
+        /// <summary>
+        /// `expr::C' in a compiled body (JitCompiler.EmitExpressionQualifiedConstant): the constant a generic body that reads it
+        /// read for this module at the current constant version (RubyOps.GetExpressionQualifiedConstant, the cache they share with
+        /// this one, RubyContext.GetExpressionQualifiedConstantCache, with the last few modules it read: Recent). Anything else
+        /// deopts, and the generic body looks it up - autoload, const_missing, a private constant, a target that is not a module,
+        /// a value a Ractor checks - and caches it, which the next call here finds.
+        /// </summary>
+        public static object ExpressionQualifiedConstant(object target, ExpressionQualifiedConstantSiteCache/*!*/ cache, RubyContext/*!*/ context) {
+            var module = target as RubyModule;
+            if (module != null && module.Context == context) {
+                object value = cache.TryGetRecent(module);
+                if (value != null && value.GetType() != typeof(RactorCheckedConstant)) {
+                    return ConstantCacheValue(value);
+                }
+            }
+            throw Deopt();
+        }
+
+        private static object ConstantCacheValue(object/*!*/ value) {
+            return (value.GetType() == typeof(WeakReference)) ? ((WeakReference)value).Target : value;
+        }
+
         public static object GetGlobal(RubyContext/*!*/ context, GlobalVariableSite/*!*/ site, object variable) {
             return GetOrdinaryGlobal(context, site, variable).Value;
         }
@@ -1112,8 +1134,10 @@ namespace IronRuby.Runtime.Jit {
                 if (!data._frozen && data.TrySetCached(site.Cache, value, obj)) {
                     return value;
                 }
-            } else if (RubyOps.TrySetRubyObjectInstanceVariable(self, value, site)) {
-                // an instance of a Ruby subclass of Array, Hash, Exception, Enumerator...
+            } else if (!IsolationCheckApplies(context, self, site) && RubyOps.TrySetRubyObjectInstanceVariable(self, value, site)) {
+                // an instance of a Ruby subclass of Array, Hash, Exception, Enumerator... In a non-main Ractor the cached
+                // store would skip what RactorIsolation says (a class's or module's variables are not its to set), so the
+                // generic body stores it, as RubyOps.SetInstanceVariableUncached checks before its own cached store.
                 return value;
             }
             // A frozen receiver raises FrozenError, and a typed body has no frame to raise it from:
@@ -1122,6 +1146,36 @@ namespace IronRuby.Runtime.Jit {
                 throw Deopt();
             }
             RequireIsolationCheckFree(context, self, site);
+            context.SetInstanceVariable(self, value, site);
+            return value;
+        }
+
+        /// <summary>
+        /// `@x = m(...)' after a call that may have run Ruby code (JitCompiler.EmitAssignment): SetIVar, but a frozen self raises
+        /// FrozenError here, as the generic store does, instead of deopting, which would make the call again. Not inlined: its
+        /// frame is above the typed body's while it raises (JitFrames).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static object SetIVarAfterCall(RubyContext/*!*/ context, object self, object value, InstanceVariableSite/*!*/ site) {
+            if (RubyOps.AsRubyObject(self) is RubyObject obj && RubyOps.TryWriteCached(obj._instanceData, value, site)) {
+                return value;
+            }
+            var robj = self as RubyObject;
+            if (robj != null) {
+                var data = robj._instanceData ?? RubyOps.GetInstanceData(ref robj._instanceData);
+                if (!data._frozen && data.TrySetCached(site.Cache, value, robj)) {
+                    return value;
+                }
+            } else {
+                // What RubyOps.SetInstanceVariableUncached checks, before the cached store too: raised from here, as a
+                // deopt would make the call on the right again.
+                if (context.RactorsStarted && !site.IsCoreLibrary) {
+                    RactorIsolation.CheckInstanceVariableWrite(context, self);
+                }
+                if (RubyOps.TrySetRubyObjectInstanceVariable(self, value, site)) {
+                    return value;
+                }
+            }
             context.SetInstanceVariable(self, value, site);
             return value;
         }
@@ -1672,6 +1726,16 @@ namespace IronRuby.Runtime.Jit {
         public static void GuardClass(RubyContext/*!*/ context, object value, RubyClass/*!*/ cls) {
             IRubyObject obj = value as IRubyObject;
             if (obj == null || !ReferenceEquals(obj.ImmediateClass, cls)) { ThrowDeopt<int>(); }
+        }
+
+        /// <summary>
+        /// IsOfClass with the class as an object (JitCompiler.EmitReceiverSiteCall): a constant of a body made part of its entry
+        /// is read from the closure's array, and one typed RubyClass would be cast there on every call.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IsOfClassObject(object value, object cls) {
+            IRubyObject obj = value as IRubyObject;
+            return obj != null && ReferenceEquals(obj.ImmediateClass, cls);
         }
 
         /// <summary>Which of two classes an inlined call's receiver is of (JitCompiler.TryInlineCall).</summary>

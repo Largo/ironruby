@@ -1216,6 +1216,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("join", RubyMethodAttributes.PublicSingleton)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static MutableString Join(ConversionStorage<MutableString>/*!*/ toPath, RubyClass/*!*/ self, params object[]/*!*/ parts) {
             MutableString result = null;
             int current = 0;

@@ -26,6 +26,8 @@ using Microsoft.Scripting.Utils;
 using Microsoft.Scripting;
 using Microsoft.Scripting.Interpreter;
 using Microsoft.Scripting.Runtime;
+using IronRuby.Compiler;
+using IronRuby.Runtime.Conversions;
 
 namespace IronRuby.Runtime.Calls {
 	using AstUtils = Microsoft.Scripting.Ast.Utils;
@@ -235,7 +237,13 @@ namespace IronRuby.Runtime.Calls {
             } else {
                 Build(metaBuilder, callArgs, true);
                 if (!callArgs.ScopeRead) {
-                    return metaBuilder.CreateMetaObject(this);
+                    var result = metaBuilder.CreateMetaObject(this);
+                    if (this is RubyConversionAction { CalleeLabel: not null } conversion) {
+                        result = new DynamicMetaObject(
+                            new CalleeFrameRewriter(conversion.CalleeLabel).Visit(result.Expression), result.Restrictions
+                        );
+                    }
+                    return result;
                 }
             }
 
@@ -243,6 +251,41 @@ namespace IronRuby.Runtime.Calls {
             // makes its scope and calls through an ordinary site (MethodDefinition.LightFrameRewriter). It holds for any
             // receiver, so it has no test.
             return new DynamicMetaObject(AstUtils.Constant(RubyOps.LightScopeRequired, ReturnType), BindingRestrictions.Empty);
+        }
+
+        /// <summary>
+        /// A conversion of a library method's argument raises its error in that method's frame, as MRI's C method does (`can't
+        /// convert Odd into Integer' starts at `Array#first'): every error the rule throws gets the frame. The rule's other paths
+        /// - the conversions that succeed - are left as they are.
+        /// </summary>
+        private sealed class CalleeFrameRewriter : ExpressionVisitor {
+            private readonly string/*!*/ _label;
+
+            internal CalleeFrameRewriter(string/*!*/ label) {
+                _label = label;
+            }
+
+            protected override Expression/*!*/ VisitUnary(UnaryExpression/*!*/ node) {
+                node = (UnaryExpression)base.VisitUnary(node);
+                if (node.NodeType == ExpressionType.Throw && node.Operand != null && typeof(Exception).IsAssignableFrom(node.Operand.Type)) {
+                    return Expression.Throw(
+                        Methods.SetCalleeFrame.OpCall(
+                            AstUtils.Convert(node.Operand, typeof(Exception)), AstUtils.Constant(null, typeof(string)), AstUtils.Constant(0), AstUtils.Constant(_label)
+                        ),
+                        node.Type
+                    );
+                }
+                return node;
+            }
+
+            // a nested site's rules are its own binder's
+            protected override Expression/*!*/ VisitDynamic(DynamicExpression/*!*/ node) {
+                return node;
+            }
+
+            protected override Expression/*!*/ VisitLambda<T>(Expression<T>/*!*/ node) {
+                return node;
+            }
         }
 
         protected virtual DynamicMetaObjectBinder GetInteropBinder(RubyContext/*!*/ context, IList<DynamicMetaObject/*!*/>/*!*/ args,

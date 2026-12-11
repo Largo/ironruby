@@ -2300,6 +2300,185 @@ err('{""a"":1,""b"":2}', :allow_duplicate_key => false)
         }
 
         /// <summary>
+        /// Without allow_duplicate_key, an object that names a key twice keeps the last value and calls
+        /// JSON.deprecation_warning, as the json gem's parser does: a warning in the deprecated category,
+        /// at the object's opening brace and attributed to the first caller outside json. It was silent.
+        /// </summary>
+        public void Json_DuplicateKeyWarning1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+def Warning.warn(message, category: nil)
+  puts ""#{category.inspect} #{message.sub(/\A[^:]*:(\d+): /, 'line \1: ')}""
+end
+D = '{""a"":1,""a"":2}'
+
+# without allow_duplicate_key, a duplicate key is a deprecation warning attributed to the caller
+Warning[:deprecated] = true
+p JSON.parse(D)
+p JSON.parse(%Q([1,\n {""b"":1, ""b"":2, ""c"":{""d"":1,""d"":2}}]), symbolize_names: true)
+p JSON.load(D)
+p JSON(D)
+p JSON.parse('{""%s"":1,""%s"":2}')
+# not when it is allowed, or forbidden, or the category is off
+p JSON.parse(D, allow_duplicate_key: true)
+p((JSON.parse(D, allow_duplicate_key: false) rescue $!.message))
+Warning[:deprecated] = false
+p JSON.parse(D)
+p JSON.respond_to?(:deprecation_warning)
+", @"
+:deprecated line 11: warning: detected duplicate key ""a"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 1
+{""a"" => 2}
+:deprecated line 12: warning: detected duplicate key ""d"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 21
+:deprecated line 12: warning: detected duplicate key ""b"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 2
+[1, {b: 2, c: {d: 2}}]
+:deprecated line 13: warning: detected duplicate key ""a"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 1
+{""a"" => 2}
+:deprecated line 14: warning: detected duplicate key ""a"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 1
+{""a"" => 2}
+:deprecated line 15: warning: detected duplicate key ""%s"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 1
+{""%s"" => 2}
+{""a"" => 2}
+""duplicate key \""a\"" at line 1 column 1""
+{""a"" => 2}
+true
+");
+        }
+
+        /// <summary>
+        /// JSON::Parser is JSON::Ext::Parser, as in the json gem: a source and a ParserConfig made from the
+        /// options, JSON::Parser.parse, JSON.parser and JSON.parser=. ParserConfig reads the grammar's options,
+        /// not object_class or create_additions, and converts the source's encoding once where Parser.parse
+        /// does twice. A duplicate key's warning names the line the gem's names. None of it existed.
+        /// </summary>
+        public void Json_Parser1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+def t
+  p yield
+rescue => e
+  p [e.class, e.message]
+end
+
+# json/ext.rb's JSON::Parser: JSON::Ext::Parser, a source and a ParserConfig
+p JSON::Parser, JSON.parser, JSON::Ext::Parser::Config, JSON::Ext.constants.sort
+p JSON::Parser.instance_methods(false).sort, JSON::Parser.private_instance_methods(false)
+p JSON::Parser.singleton_methods(false), JSON::Parser.method(:parse).arity, JSON::Ext::ParserConfig.instance_methods(false)
+pr = JSON::Parser.new('{""a"":[1.5]}', symbolize_names: true, decimal_class: Rational)
+p pr.parse, pr.source, pr.instance_variables
+s = +'[1]'
+pr = JSON::Parser.new(s)
+s << ' '
+p pr.source, pr.source.equal?(s), pr.parse
+t { JSON::Parser.new('{""a"":""b""}', freeze: true).parse.values[0].frozen? }
+t { JSON::Parser.parse('[1]', nil) }
+t { JSON::Parser.parse('[NaN]', allow_nan: true)[0].nan? }
+t { JSON::Ext::ParserConfig.new(nil).parse(Class.new { def to_str = '[2]' }.new) }
+# the options JSON.parse handles itself are not the parser's, nor are String keys
+t { JSON::Parser.new('{""a"":1}', object_class: Struct).parse.class }
+t { JSON::Parser.new('[NaN]', 'allow_nan' => true).parse }
+# errors: the source is made a String when it is parsed, the options must be a Hash
+t { JSON::Parser.new('[1]', 1) }
+t { JSON::Parser.new(1).parse }
+t { JSON::Parser.parse(1, 1) }
+t { JSON::Parser.parse('[1]', true) }
+t { JSON::Parser.new }
+t { JSON::Ext::ParserConfig.new }
+t { JSON::Parser.new('{""a"":1,""a"":2}', allow_duplicate_key: false).parse }
+# ParserConfig#parse converts the source's encoding once; Parser.parse, as JSON.parse, twice
+u = '[0]'.encode('UTF-16LE')
+def u.encode(*) = '[1]'.encode('UTF-16LE')
+t { JSON::Parser.parse(u, nil) }
+t { JSON::Parser.new(u).parse }
+# JSON.parser= replaces JSON::Parser
+c = Class.new
+JSON.parser = c
+p JSON::Parser.equal?(c)
+JSON.parser = JSON::Ext::Parser
+p JSON::Parser
+# a duplicate key's deprecation warning names the caller, as the gem's does (one frame too far for Parser.parse)
+def Warning.warn(message, category: nil)
+  puts ""#{category.inspect} #{message.sub(/\A[^:]*:(\d+): /, 'line \1: ').sub(/ in JSON object.*column/, ' column')}""
+end
+Warning[:deprecated] = true
+d = '{""a"":1,""a"":2}'
+def parse_it(doc) = JSON::Parser.parse(doc, nil)
+p parse_it(d)
+p JSON::Parser.new(d).parse
+p JSON::Ext::ParserConfig.new({}).parse(d)
+", @"
+JSON::Ext::Parser
+JSON::Ext::Parser
+JSON::Ext::ParserConfig
+[:Generator, :Parser, :ParserConfig]
+[:parse, :source]
+[:initialize]
+[:parse]
+2
+[:parse]
+{a: [(3/2)]}
+""{\""a\"":[1.5]}""
+[:@source, :@config]
+""[1] ""
+false
+[1]
+true
+[1]
+true
+[2]
+Hash
+[JSON::ParserError, ""unexpected token 'NaN]' at line 1 column 2""]
+[TypeError, ""wrong argument type Integer (expected Hash)""]
+[TypeError, ""no implicit conversion of Integer into String""]
+[TypeError, ""no implicit conversion of Integer into String""]
+[TypeError, ""wrong argument type true (expected Hash)""]
+[ArgumentError, ""wrong number of arguments (given 0, expected 1..2)""]
+[ArgumentError, ""wrong number of arguments (given 0, expected 1)""]
+[JSON::ParserError, ""duplicate key \""a\"" at line 1 column 1""]
+[1]
+[JSON::ParserError, ""unexpected end of input at line 1 column 2""]
+true
+JSON::Ext::Parser
+:deprecated line 53: warning: detected duplicate key ""a"" column 1
+{""a"" => 2}
+:deprecated line 54: warning: detected duplicate key ""a"" column 1
+{""a"" => 2}
+:deprecated warning: detected duplicate key ""a"" column 1
+{""a"" => 2}
+");
+        }
+
+        /// <summary>
+        /// JSON::VERSION is 2.18.3, the json gem CRuby 4.0 ships and the one the C# parser reproduces, with
+        /// 2.18.2's and 2.18.3's fixes; like that gem's, JSON has no VERSION_ARRAY, VERSION_MAJOR,
+        /// VERSION_MINOR or VERSION_BUILD. It said 2.18.0 and had all four.
+        /// </summary>
+        public void Json_Version1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# json 2.18.3's version: VERSION alone
+p JSON::VERSION
+p defined?(JSON::VERSION_MAJOR), defined?(JSON::VERSION_MINOR), defined?(JSON::VERSION_BUILD), defined?(JSON::VERSION_ARRAY)
+# 2.18.2: a duplicate key is not a format
+p((JSON.parse('{""%s%s"":1,""%s%s"":2}', allow_duplicate_key: false) rescue $!.message))
+# 2.18.3: a backslash before a raw control character
+p((JSON.parse('[""a\\' + 9.chr + 'b""]', allow_control_characters: true) rescue $!.message))
+p((JSON.parse('[""a\\' + 10.chr + '""]') rescue $!.message))
+", @"
+""2.18.3""
+nil
+nil
+nil
+nil
+""duplicate key \""%s%s\"" at line 1 column 1""
+""invalid escape character in string: '\\' at line 1 column 4""
+""Invalid unescaped newline character (\\n) in string: '\\' at line 1 column 4""
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a
@@ -13006,6 +13185,64 @@ nil
         }
 
         /// <summary>
+        /// Set has no #pretty_print until pp is loaded, as in Ruby 4.0 (pp.rb defines Set's); a subclass's
+        /// "#<MySet: {1, 2}>" form is Set::SubclassCompatible's (set/subclass_compatible.rb), which pp.rb's Set#pretty_print does
+        /// not replace.
+        /// </summary>
+        public void Set_PrettyPrint1() {
+            TestOutput(@"
+require 'ruby4'
+require 'set'
+class MySet < Set; end
+p Set[1].respond_to?(:pretty_print), Set.method_defined?(:pretty_print_cycle), MySet.method_defined?(:pretty_print)
+pp Set[1, 2], MySet[1, 2], Set[], MySet[]
+s = Set[1]; s << s; pp s
+m = MySet[1]; m << m; pp m
+require ""pp""
+p Set.method_defined?(:pretty_print), Set.method_defined?(:pretty_print_cycle)
+pp Set[*(1..12).map { |i| ""x"" * i }]
+pp MySet[*(1..12).map { |i| ""x"" * i }]
+", @"
+false
+false
+true
+Set[1, 2]
+#<MySet: {1, 2}>
+Set[]
+#<MySet: {}>
+Set[1, Set[...]]
+#<MySet: {1, #<MySet: {...}>}>
+true
+true
+Set[""x"",
+ ""xx"",
+ ""xxx"",
+ ""xxxx"",
+ ""xxxxx"",
+ ""xxxxxx"",
+ ""xxxxxxx"",
+ ""xxxxxxxx"",
+ ""xxxxxxxxx"",
+ ""xxxxxxxxxx"",
+ ""xxxxxxxxxxx"",
+ ""xxxxxxxxxxxx""]
+#<MySet:
+ {""x"",
+  ""xx"",
+  ""xxx"",
+  ""xxxx"",
+  ""xxxxx"",
+  ""xxxxxx"",
+  ""xxxxxxx"",
+  ""xxxxxxxx"",
+  ""xxxxxxxxx"",
+  ""xxxxxxxxxx"",
+  ""xxxxxxxxxxx"",
+  ""xxxxxxxxxxxx""}>
+");
+        }
+
+        /// <summary>
         /// Process.wait gives way to Timeout.timeout, Thread#raise and a trap handler while the child runs, as MRI's waitpid
         /// does (EnvUtil's terminate relies on it). Expected output is CRuby 4.0's.
         /// </summary>
@@ -13189,6 +13426,54 @@ end
         }
 
         /// <summary>
+        /// rb_obj_dig asks an element without #dig as rb_check_funcall does: a respond_to? of its own with (name, true), else the
+        /// method in any visibility (a private #dig is called), else respond_to_missing?(name, true) once (check_funcall_missing).
+        /// Array#dig, Hash#dig and Struct#dig alike. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Dig_RespondToMissingAsked1() {
+            TestOutput(@"
+require 'ruby4'
+class P
+  def method_missing(n, *a) = [:mm, n, a]
+  def respond_to_missing?(n, all) = (puts ""rtm(#{n.inspect}, #{all})""; all)
+end
+p [P.new].dig(0, :k)
+p({a: P.new}.dig(:a, :k))
+S = Struct.new(:x)
+p S.new(P.new).dig(:x, :k)
+class Q
+  def method_missing(n, *a) = [:mm, n]
+  def respond_to_missing?(n, all) = (puts ""rtm(#{n.inspect}, #{all})""; false)
+end
+p(([Q.new].dig(0, :k) rescue $!))
+class R
+  def respond_to?(n, all = false) = (puts ""rt(#{n.inspect}, #{all})""; false)
+  def dig(*a) = :dig
+end
+p(([R.new].dig(0, :k) rescue $!))
+class T
+  private def dig(*a) = [:private_dig, a]
+end
+p [T.new].dig(0, :k), {a: T.new}.dig(:a, 1, 2)
+p(([Object.new].dig(0, :k) rescue $!))
+", @"
+rtm(:dig, true)
+[:mm, :dig, [:k]]
+rtm(:dig, true)
+[:mm, :dig, [:k]]
+rtm(:dig, true)
+[:mm, :dig, [:k]]
+rtm(:dig, true)
+#<TypeError: Q does not have #dig method>
+rt(:dig, true)
+#<TypeError: R does not have #dig method>
+[:private_dig, [:k]]
+[:private_dig, [1, 2]]
+#<TypeError: Object does not have #dig method>
+");
+        }
+
+        /// <summary>
         /// Warning[:performance]: MRI warns when one of the core methods its instructions inline loses its original entry - by
         /// undef, remove_method, define_method, def or a new visibility - once, before 'method redefined' (rb_vm_check_redefinition_opt_method):
         /// the definition after an undef replaces nothing original and says nothing. Expected output is CRuby 4.0's.
@@ -13244,54 +13529,6 @@ Redefining 'String#-@' disables interpreter and JIT optimizations
 Redefining 'Hash#<' disables interpreter and JIT optimizations
 Redefining 'NilClass#=~' disables interpreter and JIT optimizations
 Redefining 'Integer#size' disables interpreter and JIT optimizations
-");
-        }
-
-        /// <summary>
-        /// rb_obj_dig asks an element without #dig as rb_check_funcall does: a respond_to? of its own with (name, true), else the
-        /// method in any visibility (a private #dig is called), else respond_to_missing?(name, true) once (check_funcall_missing).
-        /// Array#dig, Hash#dig and Struct#dig alike. Expected output is CRuby 4.0's.
-        /// </summary>
-        public void Dig_RespondToMissingAsked1() {
-            TestOutput(@"
-require 'ruby4'
-class P
-  def method_missing(n, *a) = [:mm, n, a]
-  def respond_to_missing?(n, all) = (puts ""rtm(#{n.inspect}, #{all})""; all)
-end
-p [P.new].dig(0, :k)
-p({a: P.new}.dig(:a, :k))
-S = Struct.new(:x)
-p S.new(P.new).dig(:x, :k)
-class Q
-  def method_missing(n, *a) = [:mm, n]
-  def respond_to_missing?(n, all) = (puts ""rtm(#{n.inspect}, #{all})""; false)
-end
-p(([Q.new].dig(0, :k) rescue $!))
-class R
-  def respond_to?(n, all = false) = (puts ""rt(#{n.inspect}, #{all})""; false)
-  def dig(*a) = :dig
-end
-p(([R.new].dig(0, :k) rescue $!))
-class T
-  private def dig(*a) = [:private_dig, a]
-end
-p [T.new].dig(0, :k), {a: T.new}.dig(:a, 1, 2)
-p(([Object.new].dig(0, :k) rescue $!))
-", @"
-rtm(:dig, true)
-[:mm, :dig, [:k]]
-rtm(:dig, true)
-[:mm, :dig, [:k]]
-rtm(:dig, true)
-[:mm, :dig, [:k]]
-rtm(:dig, true)
-#<TypeError: Q does not have #dig method>
-rt(:dig, true)
-#<TypeError: R does not have #dig method>
-[:private_dig, [:k]]
-[:private_dig, [1, 2]]
-#<TypeError: Object does not have #dig method>
 ");
         }
 

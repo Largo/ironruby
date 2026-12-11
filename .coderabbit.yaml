@@ -1,5 +1,8 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 reviews:
+  # Approve the pull request once all of CodeRabbit's comments are resolved:
+  # .github/workflows/automerge.yml then merges it.
+  request_changes_workflow: true
   # No docstring coverage check on pull requests, and no offer to generate docstrings.
   pre_merge_checks:
     docstrings:
