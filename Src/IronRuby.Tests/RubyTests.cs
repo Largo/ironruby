@@ -1513,6 +1513,7 @@ namespace IronRuby.Tests {
                 MethodAliasExpression,
                 AliasUndefWithQuotedSymbols,
                 Alias_SuperForwarderWithoutTarget1,
+                Alias_ForwarderTarget1,
                 BasicObject1,
                 BasicObject2,
                 ClassDuplication1,

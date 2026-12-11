@@ -2490,17 +2490,24 @@ namespace IronRuby.Builtins {
             }
 
             RubyMemberInfo method;
+            RubyMemberFlags? forwarderVisibility = null;
             using (Context.ClassHierarchyLocker()) {
-                // MRI: aliases a super-forwarder not the real method.
                 var resolved = ResolveMethodNoLock(oldName, VisibilityContext.AllVisible, MethodLookup.FallbackToObject | MethodLookup.ReturnForwarder);
                 method = resolved.Info;
 
-                // ... but only one that leads somewhere: rb_alias follows a ZSUPER entry up from the module
-                // that holds it, without the fallback to Object, so `Module.new { private :class }' (whose
-                // `private' found Kernel#class through Object) has no #class to alias.
-                if (method != null && method.IsSuperForwarder &&
-                    !resolved.Owner.ResolveSuperMethodNoLock(((SuperForwarderInfo)method).SuperName, resolved.Owner).Found) {
-                    throw RubyExceptions.CreateUndefinedMethodError(this, oldName);
+                // A super-forwarder (`public :foo' in a subclass) is not what is aliased: rb_alias follows the ZSUPER entry up from
+                // the module that holds it - without the fallback to Object, so `Module.new { private :class }' (whose `private'
+                // found Kernel#class through Object) has no #class to alias - and aliases the method it finds, with the
+                // forwarder's visibility. The alias keeps that body when the method is later removed or redefined, as in
+                // CRuby 4.0; it forwarded by name before, and a lookup of the alias cached in a class answered from a body the
+                // forwarder no longer reached (the cache carries an entry across changes of other names only).
+                if (method != null && method.IsSuperForwarder) {
+                    var target = resolved.Owner.ResolveSuperMethodNoLock(((SuperForwarderInfo)method).SuperName, resolved.Owner);
+                    if (!target.Found) {
+                        throw RubyExceptions.CreateUndefinedMethodError(this, oldName);
+                    }
+                    forwarderVisibility = method.Flags & RubyMemberFlags.VisibilityMask;
+                    method = target.Info;
                 }
 
                 // `alias b a' inside a refinement means "the a of the module being refined": the refinement
@@ -2525,6 +2532,9 @@ namespace IronRuby.Builtins {
                 // MRI keeps initialize/initialize_copy/initialize_clone/initialize_dup/respond_to_missing?
                 // private no matter what the aliased method's visibility was.
                 RubyMemberFlags flags = method.Flags;
+                if (forwarderVisibility.HasValue) {
+                    flags = (flags & ~RubyMemberFlags.VisibilityMask) | forwarderVisibility.Value;
+                }
                 if (RubyUtils.IsForcedPrivateMethod(newName)) {
                     flags = (flags & ~RubyMemberFlags.VisibilityMask) | RubyMemberFlags.Private;
                 }
