@@ -13962,3 +13962,9 @@ What to take from it:
 - **A .rb edited after the build makes the ReadyToRun startup library stale.** After c1346d70
   gate-matrices refused the r2r mode, as 3dd24335 meant it to, until the console was rebuilt
   (0 of 214 files stale).
+- **Checked again on master 4fdb7018 (#317, #320)**, which merged without a conflict:
+  - IronRuby.Tests: 1,716 on Release and Debug in parallel, and in one process.
+  - The JIT matrices, plus yield-matrix and backtrace-frames-matrix, against 4fdb7018 in the six modes, untiered,
+    round 21's switches off and IR_JIT_YIELD=0: 314 same, 10 baseline, no DIFF.
+  - AWFY at twelve iterations in both orders: geomeans 0.995 and 1.009, nothing more than 5% slower in both
+    (Sieve 1.056 and 0.988, Permute 0.996 and 1.055).
