@@ -1551,6 +1551,32 @@ character class has duplicated range: /[aa]/
         }
 
         /// <summary>
+        /// In extended mode Onigmo skips white space before it reads the next token, so a space is nothing: not an atom of a group's
+        /// body ((?:a* )+ warns of its redundant nested '*' as (?:a*)+ does) and no end of the entity a quantifier after it applies to
+        /// (a* * is a**, which .NET refused as a nested quantifier). Without /x the space is a character. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ExtendedWhitespace1() {
+            TestOutput(@"
+def Warning.warn(message, **) = puts(message.sub(/\A.*?warning: /, """"))
+x = Regexp::EXTENDED
+Regexp.new('(?:a* )+', x)
+Regexp.new('(?:a* )+')
+p ""aaab""[Regexp.new('a *', x)], ""abab""[Regexp.new('(?:ab) {2}', x)], ""aab""[Regexp.new('a * ? b', x)]
+p ""aaa""[Regexp.new('a* *', x)], ""a b""[Regexp.new('a b')], ""ab""[Regexp.new('a\ b', x)]
+", @"
+regular expression has redundant nested repeat operator '*': /(?:a* )+/
+regular expression has redundant nested repeat operator '*': /a * ? b/
+""aaa""
+""abab""
+""aab""
+regular expression has redundant nested repeat operator '*': /a* */
+""aaa""
+""a b""
+nil
+", 0, 3);
+        }
+
+        /// <summary>
         /// A \u{...} list in a group's body is as many atoms as the characters it names: (?:\u{61 62}*)+ is (?:ab*)+ and has no
         /// redundant nested repeat, while (?:\u{61}*)+ still does. Expected output is CRuby 4.0's.
         /// </summary>
