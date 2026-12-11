@@ -169,19 +169,26 @@ end
 
 # ---- writing --------------------------------------------------------------------------------------------------------
 
-# [path, function of the file's text with "\n" line ends (no BOM) -> its new text]
+# [path, function of the file's text with "\n" line ends (no BOM) -> its new text, the format of a file written whole when it is
+# missing ([BOM, CRLF]) or nil for one whose templates are in the file itself]
 FILES = [
-  [File.join(CALLS, "LibraryDispatcher.Generated.cs"), ->(_old) { library_dispatchers }],
-  [File.join(CALLS, "MethodDispatcher.Generated.cs"), ->(old) { expand_templates(old) }],
+  [File.join(CALLS, "LibraryDispatcher.Generated.cs"), ->(_old) { library_dispatchers }, ["".b, true]],
+  [File.join(CALLS, "MethodDispatcher.Generated.cs"), ->(old) { expand_templates(old) }, nil],
 ]
 
 check = ARGV.include?("--check")
 stale = []
-FILES.each do |path, make|
-  bytes = File.binread(path)
-  bom = bytes.start_with?("\xEF\xBB\xBF".b) ? "\xEF\xBB\xBF".b : "".b
-  crlf = bytes.include?("\r\n".b)
-  old = bytes.byteslice(bom.bytesize..).force_encoding("UTF-8").gsub("\r\n", "\n")
+FILES.each do |path, make, format|
+  if File.exist?(path) || format.nil?
+    bytes = File.binread(path)
+    bom = bytes.start_with?("\xEF\xBB\xBF".b) ? "\xEF\xBB\xBF".b : "".b
+    crlf = bytes.include?("\r\n".b)
+  else
+    # written whole: a missing file is made again, in the format it has
+    bytes = nil
+    bom, crlf = format
+  end
+  old = bytes && bytes.byteslice(bom.bytesize..).force_encoding("UTF-8").gsub("\r\n", "\n")
   text = make.(old)
   text = text.gsub("\n", "\r\n") if crlf
   new_bytes = bom + text.b
