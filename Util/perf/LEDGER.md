@@ -11436,6 +11436,20 @@ after master (#228 to #233) had been merged into both trees.
 
 ## Rejected
 
+- **perf/nbody round 17+7 (/perf-step, 2026-12-11, on master 4fdb7018) - an attr_reader read on another read
+  (`x.parent.color`)** (gap 3, CD's red-black tree; rejected by the step's rule, census unchanged). With #316 and #317
+  in, CD's `find_node`, `tree_insert`, `get` and `Node#successor` compile (IR_JIT_VERBOSE on CD); `put` is refused by the
+  screen at `MethodCall color` (`x.parent.color == :red`), `left_rotate`/`right_rotate` at `SimpleAssignmentExpression
+  = AttributeAccess`, `Motion#find_intersection` at `MethodCall squared_magnitude`. Tried: the screen takes a zero-
+  argument call whose receiver is such a call (up to four deep), and TrySample samples it through the reader variable
+  of its receiver's sample (switch IR_JIT_ATTR_CHAINS); EmitMethodAttrRead already emits any receiver. Census of AWFY
+  (391 methods): 0 changed - `put` now stops at its next obstacles, the self calls `right_rotate(x.parent.parent)` and
+  `left_rotate(x)` (non-leaf callees, which the screen takes only when JitStub.IsLeafMethod says so) and the attribute
+  writes on chained receivers (`x.parent.color = :black`); the rotations stop at the writes too. What `put` needs, then,
+  is three things together: chained reads (this), chained attribute writes, and a self call of a method that is not a
+  leaf (a direct call to its typed body, which the rotations would need to have first). Reverted; a multi-step job
+  for /perf-frame or a round of its own, not a step.
+
 - **perf/nbody round 17+2 (0f527559, reverted in the next commit, 2026-12-07) - a parked scope brings its locals tuple
   to the call that takes it** (gap 2; the design perf/parkedtuple's rejection named). EndPark cleared the scope's
   tuple (flat, 1, 2, 4 or 8 objects, exact types) and kept it on the ParkedProcs; the call that took the scope
