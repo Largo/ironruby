@@ -3002,6 +3002,34 @@ p JSON::Parser.parse(u, nil), JSON::Parser.parse('[2]'.encode('UTF-16LE'), {})
         }
 
         /// <summary>
+        /// ParserConfig#initialize on a frozen config (a Coder's is frozen) is a FrozenError before its options
+        /// are looked at, as the json gem's is; it replaced the options.
+        /// </summary>
+        public void Json_ParserConfigFrozen1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# ParserConfig#initialize on a frozen config is a FrozenError, before its options are looked at
+c = JSON::Ext::ParserConfig.new({})
+c.freeze
+p((c.send(:initialize, { allow_nan: true }) rescue [$!.class, $!.message.sub(/0x\h+/, 'X')]))
+p((c.send(:initialize, 1) rescue $!.class), c.frozen?, (c.parse('[NaN]') rescue $!.class))
+d = JSON::Ext::ParserConfig.new({})
+d.send(:initialize, { allow_nan: true })
+p d.parse('[NaN]')[0].nan?
+coder = JSON::Coder.new
+p((coder.instance_variable_get(:@parser_config).send(:initialize, { allow_nan: true }) rescue $!.class))
+", @"
+[FrozenError, ""can't modify frozen JSON::Ext::ParserConfig: #<JSON::Ext::ParserConfig:X>""]
+FrozenError
+true
+JSON::ParserError
+true
+FrozenError
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

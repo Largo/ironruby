@@ -732,6 +732,10 @@ namespace IronRuby.StandardLibrary.Json {
                 // The options are read when the config is made, so a max_nesting that is no Integer raises here.
                 [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
                 public static void Initialize(ConversionStorage<IntegerValue>/*!*/ integerCast, ParserConfig/*!*/ self, object options) {
+                    // rb_check_frozen first: a frozen config (a Coder's) keeps its options, whatever the new ones are
+                    if (self.IsFrozen) {
+                        throw RubyExceptions.CreateObjectFrozenError(self.ImmediateClass.Context, self);
+                    }
                     var hash = CheckOptions(self.ImmediateClass.Context, options);
                     MaxNestingOption(integerCast, hash);
                     self._options = hash != null ? new Hash(hash) : null;
