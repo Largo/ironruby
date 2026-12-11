@@ -470,3 +470,59 @@ schk.class_eval { def c = 3 }
 class << SCP; remove_method :method_added; end
 schs.class_eval { def d = 4 }
 t('class singleton: method_added') { $scadded }
+
+# One hot site with a Symbol argument (a scoped site the DLR compiles with a typed delegate, served by
+# TypedScopeLibraryDispatcher; IR_TYPED_SCOPE_DISPATCH=0 builds a rule at each class version instead) asked
+# after each of 3000 changes of the class's methods: the answer must follow every change, whichever of
+# define, remove, private, public, undef, respond_to_missing? made it, and for the include_all argument too.
+class HC; end
+hobj = HC.new
+hlog = Hash.new(0)
+3000.times do |i|
+  case i % 6
+  when 0 then HC.class_eval { define_method(:hot) {} }
+  when 1 then HC.class_eval { private :hot }
+  when 2 then HC.class_eval { public :hot }
+  when 3 then HC.class_eval { remove_method :hot }
+  when 4 then HC.class_eval { def respond_to_missing?(n, p = false) = n == :hot }
+  when 5 then HC.class_eval { remove_method :respond_to_missing?; define_method(:hot) {}; undef_method :hot }
+  end
+  hlog[[i % 6, hobj.respond_to?(:hot), hobj.respond_to?(:hot, true), hobj.respond_to?(:other)]] += 1
+end
+t('hot site through 3000 changes') { hlog.sort }
+
+# A class's lookup cache keeps its answers for the other names across definitions and removals of one name
+# (RubyModule.NamedChange; IR_LOOKUP_CARRY=0 empties it at every change), and a megamorphic site copies its dispatcher
+# to the class's next version (IR_MEGA_COPY=0 binds again). The name asked must still see every change made to it by
+# any route - the class, its superclass, an included or a prepended module, alias, undef, visibility, an include in
+# between - with changes of other names before and after each, more of them than the cache follows (four).
+class CarryBase; end
+module CarryMod; end
+class CarryC < CarryBase; include CarryMod; end
+co = CarryC.new
+clog = []
+ask = -> { [co.respond_to?(:cm), co.respond_to?(:cm, true), CarryC.method_defined?(:cm), (co.cm rescue $!.class)] }
+other = ->(n) { n.times { |i| CarryC.class_eval { define_method(:"other_#{i}") {} } }; n.times { |i| CarryC.class_eval { remove_method(:"other_#{i}") } } }
+steps = [
+  -> { CarryBase.class_eval { def cm = :base } },
+  -> { CarryMod.module_eval { def cm = :mod } },
+  -> { CarryC.class_eval { def cm = :own } },
+  -> { CarryC.class_eval { private :cm } },
+  -> { CarryC.class_eval { public :cm } },
+  -> { CarryC.class_eval { remove_method :cm } },
+  -> { CarryMod.module_eval { remove_method :cm } },
+  -> { CarryC.class_eval { alias_method :cm2, :cm; undef_method :cm } },
+  -> { CarryC.class_eval { define_method(:cm) { :again } } },
+  -> { CarryC.prepend(Module.new { def cm = :prepended }) },
+  -> { CarryBase.class_eval { remove_method :cm } },
+  -> { CarryC.include(Module.new { def cm = :late }) },
+  -> { CarryC.class_eval { def method_missing(n, *) = n == :cm ? :mm : super } },
+]
+steps.each_with_index do |step, i|
+  other.(i % 6)
+  clog << ask.()
+  step.()
+  other.(5 - i % 6)
+  clog << ask.()
+end
+t('carried lookups through changes of one name') { clog }

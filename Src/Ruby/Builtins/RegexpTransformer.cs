@@ -174,8 +174,17 @@ namespace IronRuby.Builtins {
             public CharacterClassMode Mode;
         }
 
-        // Onigmo's warnings about a quantifier applied to a quantifier (regparse.c set_quantifier).
-        private List<string> _warnings;
+        // The warnings Onigmo gives while it parses the pattern (onig_syntax_warn, and with $VERBOSE
+        // only onig_verbose_warn).
+        private List<RegexpWarning> _warnings;
+
+        // Set by Parse when it ends a group: the popular quantifier the group's body consists of (a
+        // single atom that it quantifies, such as "a?"), or null.
+        private string _groupBodyQuantifier;
+
+        // Set by ParseGroup: the same for the (?:...) group just parsed, which Onigmo reads as its body
+        // alone, so a quantifier after it is applied to that body's quantifier.
+        private string _plainGroupInner;
 
         // The last quantifier as one of Onigmo's "popular" ones - ? * + ?? *? +? - or null.
         private string _lastQuantifierKind;
@@ -207,21 +216,27 @@ namespace IronRuby.Builtins {
                 return;
             }
 
-            if (_warnings == null) {
-                _warnings = new List<string>();
-            }
-            _warnings.Add(reduction == 1
+            Warn(reduction == 1
                 ? "regular expression has redundant nested repeat operator '" + inner + "'"
-                : "nested repeat operator '" + inner + "' and '" + outer + "' was replaced with '" + ReducedQuantifiers[reduction] + "' in regular expression"
+                : "nested repeat operator '" + inner + "' and '" + outer + "' was replaced with '" + ReducedQuantifiers[reduction] + "' in regular expression",
+                false
             );
+        }
+
+        private void Warn(string/*!*/ message, bool isVerbose) {
+            if (_warnings == null) {
+                _warnings = new List<RegexpWarning>();
+            }
+            _warnings.Add(new RegexpWarning(message, isVerbose));
         }
 
         /// <summary>
         /// The warnings Onigmo gives while compiling the pattern, without the ": /pattern/" MRI
         /// appends. Null if there are none or the pattern does not compile.
         /// </summary>
-        internal static List<string> GetWarnings(string/*!*/ rubyPattern) {
+        internal static List<RegexpWarning> GetWarnings(string/*!*/ rubyPattern, RubyRegexOptions options) {
             var transformer = new RegexpTransformer(rubyPattern);
+            transformer._clrOptions = RubyRegex.ToClrOptions(options);
             try {
                 transformer.Transform();
             } catch (Exception) {
@@ -271,6 +286,20 @@ namespace IronRuby.Builtins {
         /// </summary>
         internal static string Transform(string/*!*/ rubyPattern, RubyRegexOptions options, out bool hasGAnchor, bool astralSafe,
             bool asciiCtype, bool latin1Ctype, out bool asciiCtypeApplied) {
+            List<RegexpWarning> warnings;
+            return Transform(rubyPattern, options, out hasGAnchor, astralSafe, asciiCtype, latin1Ctype, out asciiCtypeApplied, out warnings);
+        }
+
+        /// <summary>The translation, and the warnings Onigmo gives for the pattern (null if none).</summary>
+        internal static string Transform(string/*!*/ rubyPattern, RubyRegexOptions options, out bool hasGAnchor,
+            out List<RegexpWarning> warnings) {
+            bool asciiCtypeApplied;
+            return Transform(rubyPattern, options, out hasGAnchor, false, false, false, out asciiCtypeApplied, out warnings);
+        }
+
+        private static string Transform(string/*!*/ rubyPattern, RubyRegexOptions options, out bool hasGAnchor, bool astralSafe,
+            bool asciiCtype, bool latin1Ctype, out bool asciiCtypeApplied, out List<RegexpWarning> warnings) {
+            warnings = null;
             // TODO: surrogates (REXML uses this pattern)
             if (rubyPattern == "^[\t\n\r -\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF]*$") {
                 hasGAnchor = false;
@@ -287,6 +316,7 @@ namespace IronRuby.Builtins {
             transformer.CheckForwardBackreferences();
             hasGAnchor = transformer._hasGAnchor;
             asciiCtypeApplied = transformer._state.AsciiCtypeApplied;
+            warnings = transformer._warnings;
             return result;
         }
 
@@ -775,6 +805,7 @@ namespace IronRuby.Builtins {
                 _absentDepth = 0;
                 _hasGAnchor = false;
                 _warnings = null;
+                _duplicatedRangeWarned = false;
                 _backrefCount = 0;
                 _characterClassMode = CharacterClassMode.Default;
                 _dotAll = (_clrOptions & RegexOptions.Singleline) != 0;
@@ -818,11 +849,18 @@ namespace IronRuby.Builtins {
             // Ruby allows a quantifier to be quantified again (a***, a+?*); .NET rejects that as a
             // nested quantifier, so the whole quantified entity has to be wrapped first.
             bool lastWasQuantifier = false;
+            // Whether this group's body is a single atom, possibly quantified (for _groupBodyQuantifier).
+            int atoms = 0;
+            bool alternated = false;
+            // The quantifier inside the (?:...) group that was the token just before, if any.
+            string pendingGroupInner = null;
             int c;
             while (true) {
                 // set by AppendCharacterSet for the token right after it only
                 bool loopGuard = _loopGuardPending;
                 _loopGuardPending = false;
+                string groupInner = pendingGroupInner;
+                pendingGroupInner = null;
                 switch (c = Read()) {
                     case -1:
                         if (isSubexpression) {
@@ -836,6 +874,7 @@ namespace IronRuby.Builtins {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
+                        atoms++;
                         ParseEscape();
                         break;
 
@@ -852,7 +891,7 @@ namespace IronRuby.Builtins {
                     case '?':
                     case '*':
                     case '+': {
-                        string inner = lastWasQuantifier ? _lastQuantifierKind : null;
+                        string inner = lastWasQuantifier ? _lastQuantifierKind : groupInner;
                         if (c != '?' && !lastWasQuantifier && Peek() != '+' &&
                             RewriteLoop(lastEntity, lastEntityIndex, c == '+' ? 1 : 0, -1, Peek() == '?')) {
                             _lastQuantifierKind = ((char)c).ToString() + (Peek() == '?' ? "?" : "");
@@ -885,7 +924,7 @@ namespace IronRuby.Builtins {
                     case '{': {
                         CheckRepeatRange();
                         bool isExactCount;
-                        string inner = lastWasQuantifier ? _lastQuantifierKind : null;
+                        string inner = lastWasQuantifier ? _lastQuantifierKind : groupInner;
                         int start = _index;
                         int min, max, end;
                         if (!lastWasQuantifier && lastEntity != null && TryReadInterval(out min, out max, out end) &&
@@ -926,6 +965,7 @@ namespace IronRuby.Builtins {
                     case '(': {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
+                        atoms++;
                         lastEntity = new LoopBody {
                             GroupCountBefore = _groupCount,
                             BackrefCountBefore = _backrefCount,
@@ -934,7 +974,10 @@ namespace IronRuby.Builtins {
                             Mode = _characterClassMode,
                         };
                         int entityStart = _index - 1;
+                        _plainGroupInner = null;
                         ParseGroup();
+                        pendingGroupInner = _plainGroupInner;
+                        _plainGroupInner = null;
                         lastEntity.Source = _rubyPattern.Substring(entityStart, _index - entityStart);
                         lastEntity.GroupCountAfter = _groupCount;
                         if (lastEntity.GroupCountBefore == _groupCount ||
@@ -948,6 +991,7 @@ namespace IronRuby.Builtins {
 
                     case ')':
                         if (isSubexpression) {
+                            _groupBodyQuantifier = (atoms == 1 && !alternated) ? (lastWasQuantifier ? _lastQuantifierKind : groupInner) : null;
                             return;
                         } else {
                             throw MakeError("unmatched close parenthesis");
@@ -957,6 +1001,7 @@ namespace IronRuby.Builtins {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
+                        atoms++;
                         bool topLevelPosixClass;
                         // Onigmo takes an undecodable byte for a character a class negated at its top ([^l]) matches
                         bool negatedGroup = Peek() == '^';
@@ -975,11 +1020,13 @@ namespace IronRuby.Builtins {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
+                        atoms++;
                         AppendAnyCharacter();
                         break;
 
                     case '|':
                         Append('|');
+                        alternated = true;
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
@@ -993,6 +1040,7 @@ namespace IronRuby.Builtins {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
+                        atoms++;
                         _sb.Append("(?:\\A|(?<=\\n)(?!\\z))");
                         break;
 
@@ -1000,6 +1048,11 @@ namespace IronRuby.Builtins {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
+                        atoms++;
+                        if (c == ']' && _index > 1) {
+                            // Onigmo's CLOSE_BRACKET_WITHOUT_ESC_WARN (a ']' that starts the pattern is allowed)
+                            Warn("regular expression has ']' without escape", false);
+                        }
                         if (Char.IsHighSurrogate((char)c) && Peek() >= 0xdc00 && Peek() <= 0xdfff) {
                             // A literal character above U+FFFF is a surrogate pair, and a quantifier
                             // after it applies to the whole of it, not to its trailing half.
@@ -1391,6 +1444,7 @@ namespace IronRuby.Builtins {
             Debug.Assert(_rubyPattern[_index - 1] == '(');
             int groupNumber = -1;
             string groupName = null;
+            bool plainGroup = false;
             if (Read('?')) {
                 int c = Read();
                 if (c == '#') {
@@ -1427,6 +1481,7 @@ namespace IronRuby.Builtins {
                     case ':':
                         // non-captured group
                         Append(':');
+                        plainGroup = true;
                         break;
 
                     case '=':
@@ -1557,6 +1612,7 @@ namespace IronRuby.Builtins {
             _groupDepth++;
             Parse(true);
             _groupDepth--;
+            _plainGroupInner = plainGroup ? _groupBodyQuantifier : null;
             _characterClassMode = savedMode;
             _dotAll = savedDotAll;
             _extended = savedExtended;
@@ -1819,11 +1875,20 @@ namespace IronRuby.Builtins {
                 // \g<name>
                 // \g'name'
                 case 'g':
-                    ParseSubexpressionCall();
-                    break;
-                
                 case 'k':
-                    ParseBackreference();
+                    // Onigmo's fetch_token: \g or \k that no '<' or quote follows is the letter itself, after a
+                    // warning unless the pattern ends there
+                    if (Peek() != '<' && Peek() != '\'') {
+                        if (Peek() != -1) {
+                            Warn(escape == 'g' ? "invalid subexp call" : "invalid back reference", false);
+                        }
+                        goto default;
+                    }
+                    if (escape == 'g') {
+                        ParseSubexpressionCall();
+                    } else {
+                        ParseBackreference();
+                    }
                     break;
 
                 case 'X':
@@ -1893,7 +1958,7 @@ namespace IronRuby.Builtins {
                         break;
                     }
 
-                    var set = ParseCharacterEscape(escape);
+                    var set = ParseCharacterEscape(escape, false);
                     if ((escape == 'w' || escape == 'W') && _characterClassMode == CharacterClassMode.Unicode && !_state.AsciiCtype) {
                         // Outside a class Onigmo tests a (?u)\w below U+0100 against its ISO-8859-1
                         // ctype table, which also counts the superscripts and vulgar fractions
@@ -2372,7 +2437,7 @@ namespace IronRuby.Builtins {
             }
         }
 
-        private CharacterSet/*!*/ ParseCharacterEscape(int escape) {
+        private CharacterSet/*!*/ ParseCharacterEscape(int escape, bool inClass) {
             int result = ParseSingleByteCharacterEscape(escape);
             if (result != -1) {
                 return CharacterSet.MakeCharacter(result, Escape(result));
@@ -2410,6 +2475,13 @@ namespace IronRuby.Builtins {
                     return MakeAsciiAware("word", _asciiWord, "a-zA-Z0-9_", false);
 
                 default:
+                    // Onigmo's conv_backslash_value: a letter that means nothing escaped is itself, and $VERBOSE says so. \o
+                    // (as in \o{17}) does not, nor do \Q (ONIG_SYN_OP_ESC_CAPITAL_Q_QUOTE, which Ruby turns off), \g and
+                    // \k outside a class.
+                    if ((escape >= 'a' && escape <= 'z' || escape >= 'A' && escape <= 'Z') && escape != 'o' &&
+                        (inClass || escape != 'Q' && escape != 'g' && escape != 'k')) {
+                        Warn("Unknown escape \\" + (char)escape + " is ignored", true);
+                    }
                     // ignore backslash unless needed
                     if (escape >= 0xd800 && escape <= 0xdbff && Peek() >= 0xdc00 && Peek() <= 0xdfff) {
                         return MakeCodePointSet(Char.ConvertToUtf32((char)escape, (char)Read()));
@@ -3142,7 +3214,7 @@ namespace IronRuby.Builtins {
             int c;
             while ((c = Peek()) != -1 && (c != ']' || _index == _leadingBracketIndex)) {
                 // eats &&
-                var set = ParseCharacterGroupUnion();
+                var set = ParseCharacterGroupUnion(result != null);
 
                 // result = result and set
                 result = (result != null) ? result.Intersect(set) : set;
@@ -3167,8 +3239,11 @@ namespace IronRuby.Builtins {
         //
         // posix_character_class ::= '[' negation_opt ':' posix_character_class_name ':' ']' 
         //
-        private CharacterSet ParseCharacterGroupUnion() {
+        private CharacterSet ParseCharacterGroupUnion(bool afterAnd) {
             CharacterSet result = CharacterSet.Empty;
+            bool firstMember = true;
+            // the members as written, before /i folds them, for Onigmo's warning about a duplicated range
+            CharacterSet written = CharacterSet.Empty;
             // Under /i each member takes the characters Onigmo folds into it, as it is added (FoldsCase): an intersection
             // then works on the folded operands, and a member that does not fold - \w, a nested class, which folded its own
             // members, a POSIX class of (?a) - takes nothing ([s\w]/i matches U+017F, which folds to s, but not U+212A).
@@ -3178,6 +3253,8 @@ namespace IronRuby.Builtins {
 
             while (true) {
                 bool mayStartRange;
+                _hyphenState = firstMember ? (afterAnd ? HyphenAfterAnd : HyphenAtStart) : HyphenAfterMember;
+                firstMember = false;
                 var set = ParseCharacter(ref codepoints, out mayStartRange);
                 if (set == null) {
                     break;
@@ -3190,16 +3267,25 @@ namespace IronRuby.Builtins {
                     // \p{...} is an error there, and still is below: mayStartRange is false only
                     // for the nested-class case.)
                     if (!mayStartRange) {
-                        result = result.Union(set).Union(CharacterSet.MakeCharacter('-', @"\-"));
+                        var hyphen = CharacterSet.MakeCharacter('-', @"\-");
+                        written = CheckDuplicatedRange(CheckDuplicatedRange(written, set), hyphen);
+                        result = result.Union(set).Union(hyphen);
                         continue;
                     }
 
                     // [a-]
                     // [a-&&b]
                     bool mayEndRange;
+                    _hyphenState = HyphenRangeEnd;
                     var rangeEnd = ParseCharacter(ref codepoints, out mayEndRange);
                     if (rangeEnd == null) {
-                        result = result.Union(set).Union(CharacterSet.MakeCharacter('-', @"\-"));
+                        // [a-] is allowed, [a-&&b] is warned about (the && is read)
+                        if (Peek() != ']') {
+                            WarnUnescapedInClass('-');
+                        }
+                        var hyphen = CharacterSet.MakeCharacter('-', @"\-");
+                        written = CheckDuplicatedRange(CheckDuplicatedRange(written, set), hyphen);
+                        result = result.Union(set).Union(hyphen);
                         break;
                     }
 
@@ -3231,12 +3317,34 @@ namespace IronRuby.Builtins {
                         set.Text + "-" + rangeEnd.Text);
                 }
 
+                written = CheckDuplicatedRange(written, set);
                 if (_memberFolds && FoldsCase) {
                     set = set.WithCaseFolds(true);
                 }
                 result = result.Union(set);
             }
             return result;
+        }
+
+        // Onigmo's CC_DUP_WARN: once a pattern, and only for $VERBOSE, a class member that overlaps one before it in the
+        // same operand ([aa], [a-cb], [\w\d], [[:^alpha:]0]). What /i folds into a member does not count ([aA]/i).
+        private CharacterSet/*!*/ CheckDuplicatedRange(CharacterSet/*!*/ written, CharacterSet/*!*/ member) {
+            if (!_duplicatedRangeWarned && !written.IsEmpty && !written.Intersect(member).IsEmpty) {
+                _duplicatedRangeWarned = true;
+                Warn("character class has duplicated range", true);
+            }
+            return written.Union(member);
+        }
+
+        private bool _duplicatedRangeWarned;
+
+        // Where in a class the member ParseCharacter reads stands, for Onigmo's warnings about a '-' there.
+        private const int HyphenAtStart = 0, HyphenAfterAnd = 1, HyphenAfterMember = 2, HyphenRangeEnd = 3;
+        private int _hyphenState;
+
+        // Onigmo's CC_ESC_WARN.
+        private void WarnUnescapedInClass(char c) {
+            Warn("character class has '" + c + "' without escape", false);
         }
 
         private CharacterSet ParseCharacter(ref IEnumerator<int> codepoints, out bool mayStartRange) {
@@ -3258,6 +3366,7 @@ namespace IronRuby.Builtins {
                 case ']':
                     if (_index - 1 == _leadingBracketIndex) {
                         // the literal ']' that opens the class (ParseCharacterGroup)
+                        WarnUnescapedInClass(']');
                         mayStartRange = true;
                         return CharacterSet.MakeCharacter(']', @"\]");
                     }
@@ -3293,7 +3402,7 @@ namespace IronRuby.Builtins {
                     } else {
                         mayStartRange = true;
                         _memberFolds = !IsCtypeEscape(escape);
-                        return ParseCharacterEscape(escape);
+                        return ParseCharacterEscape(escape, true);
                     }
 
                 case '[': {
@@ -3310,7 +3419,23 @@ namespace IronRuby.Builtins {
                 }
 
                 case '-':
-                    // warning: character class has '-' without escape
+                    // A '-' where a member is expected (parse_char_class's TK_CC_RANGE): [-a] and [a-b-] are
+                    // allowed, [--x], [a&&-x], [!--x] and [0-9-a] are warned about.
+                    switch (_hyphenState) {
+                        case HyphenAtStart:
+                            if (Peek() == '-') {
+                                WarnUnescapedInClass('-');
+                            }
+                            break;
+                        case HyphenAfterMember:
+                            if (Peek() != ']') {
+                                WarnUnescapedInClass('-');
+                            }
+                            break;
+                        default:
+                            WarnUnescapedInClass('-');
+                            break;
+                    }
                     mayStartRange = true;
                     return CharacterSet.MakeCharacter('-', @"\-");
 
@@ -3343,7 +3468,9 @@ namespace IronRuby.Builtins {
 
             int c = Peek();
             if (c != '{') {
-                throw MakeError("invalid Unicode property");
+                // Onigmo's fetch_token and fetch_token_in_cc: a \p or \P that no '{' follows is the letter itself
+                Warn("invalid Unicode Property \\" + (char)escape, false);
+                return CharacterSet.MakeCharacter(escape, ((char)escape).ToString());
             }
             Skip();
 
@@ -3471,5 +3598,16 @@ namespace IronRuby.Builtins {
         }
 
         #endregion
+    }
+
+    /// <summary>A warning Onigmo gives about a pattern, and whether only $VERBOSE shows it (onig_verbose_warn).</summary>
+    internal sealed class RegexpWarning {
+        public readonly string/*!*/ Message;
+        public readonly bool IsVerbose;
+
+        public RegexpWarning(string/*!*/ message, bool isVerbose) {
+            Message = message;
+            IsVerbose = isVerbose;
+        }
     }
 }

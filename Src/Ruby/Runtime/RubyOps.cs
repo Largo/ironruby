@@ -2230,8 +2230,14 @@ namespace IronRuby.Runtime {
             RubyContext context = module.Context;
 
             // Note that the module can be bound to another runtime:
+            object value = null;
             if (module.Id == condition.ModuleId && context.ConstantAccessVersion == condition.Version) {
-                object value = cache.Value;
+                value = cache.Value;
+            } else if (ExpressionQualifiedConstantSiteCache.RecentReadsEnabled) {
+                // another module the site read the constant of at this version (a site that sees a few in turn)
+                value = cache.TryGetRecent(module);
+            }
+            if (value != null) {
                 if (value.GetType() == typeof(WeakReference)) {
                     return ((WeakReference)value).Target;
                 } else if (value.GetType() == typeof(RactorCheckedConstant)) {
@@ -5198,7 +5204,7 @@ namespace IronRuby.Runtime {
 
         [Emitted] // ProtocolConversionAction
         public static string/*!*/ ConvertSymbolToClrString(RubySymbol/*!*/ value) {
-            return value.ToString();
+            return RubySymbol._NameFromSymbol ? value.ToClrName() : value.ToString();
         }
 
         [Emitted] // ProtocolConversionAction

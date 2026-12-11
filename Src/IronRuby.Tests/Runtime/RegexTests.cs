@@ -1141,7 +1141,7 @@ p ""\u{10428}"" =~ /\u{10400}/i, ""\u{10428}"" =~ /[\u{10400}]/i, ""a\u{10428}\u
 0
 0
 ""a--b""
-");
+", 1);
         }
 
         public void Regex_BinaryCtype1() {
@@ -1195,6 +1195,66 @@ absent /i: [""\xE9"", ""a"", ""\xC9a"", ""\xE9a""]
         }
 
         /// <summary>
+        /// MatchData#match and #match_length take a Symbol or a String as a group's name and read anything else as an index, as
+        /// MRI's match_getter does (NUM2INT): match(Object.new) is "no implicit conversion of Object into Integer", match(1.9) is
+        /// group 1, not an undefined group named "1.9".
+        /// </summary>
+        public void MatchData_MatchIndex1() {
+            TestOutput(@"
+require 'ruby4'
+class TI; def initialize(v) = @v = v; def to_int = @v; end
+class Odd; end
+def t(s); r = yield; puts ""#{s}: #{r.inspect}""; rescue Exception => e; puts ""#{s}: #{e.class}: #{e.message} | #{e.backtrace_locations.map(&:label).first(1).join}""; end
+md = /(?<x>b)(c)?/.match(""abd"")
+[[""nil"", nil], [""true"", true], [""1.0"", 1.0], [""1.9"", 1.9], [""-0.5"", -0.5], [""2**40"", 2**40], [""2**70"", 2**70], [""-2**31-1"", -2**31-1],
+ [""1e20"", 1e20], [""NaN"", Float::NAN], [""to_int 1"", TI.new(1)], [""to_int str"", TI.new(""x"")], [""odd"", Odd.new],
+ [""\""x\"""", ""x""], ["":x"", :x], [""\""y\"""", ""y""], [""0"", 0], [""2"", 2], [""-1"", -1]].each do |label, a|
+  t(""match #{label}"") { md.match(a) }
+  t(""match_length #{label}"") { md.match_length(a) }
+end
+", @"
+match nil: TypeError: no implicit conversion from nil to integer | MatchData#match
+match_length nil: TypeError: no implicit conversion from nil to integer | MatchData#match_length
+match true: TypeError: no implicit conversion of true into Integer | MatchData#match
+match_length true: TypeError: no implicit conversion of true into Integer | MatchData#match_length
+match 1.0: ""b""
+match_length 1.0: 1
+match 1.9: ""b""
+match_length 1.9: 1
+match -0.5: ""b""
+match_length -0.5: 1
+match 2**40: RangeError: integer 1099511627776 too big to convert to 'int' | MatchData#match
+match_length 2**40: RangeError: integer 1099511627776 too big to convert to 'int' | MatchData#match_length
+match 2**70: RangeError: bignum too big to convert into 'long' | MatchData#match
+match_length 2**70: RangeError: bignum too big to convert into 'long' | MatchData#match_length
+match -2**31-1: RangeError: integer -2147483649 too small to convert to 'int' | MatchData#match
+match_length -2**31-1: RangeError: integer -2147483649 too small to convert to 'int' | MatchData#match_length
+match 1e20: RangeError: float 1e+20 out of range of integer | MatchData#match
+match_length 1e20: RangeError: float 1e+20 out of range of integer | MatchData#match_length
+match NaN: RangeError: float NaN out of range of integer | MatchData#match
+match_length NaN: RangeError: float NaN out of range of integer | MatchData#match_length
+match to_int 1: ""b""
+match_length to_int 1: 1
+match to_int str: TypeError: can't convert TI to Integer (TI#to_int gives String) | MatchData#match
+match_length to_int str: TypeError: can't convert TI to Integer (TI#to_int gives String) | MatchData#match_length
+match odd: TypeError: no implicit conversion of Odd into Integer | MatchData#match
+match_length odd: TypeError: no implicit conversion of Odd into Integer | MatchData#match_length
+match ""x"": ""b""
+match_length ""x"": 1
+match :x: ""b""
+match_length :x: 1
+match ""y"": IndexError: undefined group name reference: y | MatchData#match
+match_length ""y"": IndexError: undefined group name reference: y | MatchData#match_length
+match 0: ""b""
+match_length 0: 1
+match 2: IndexError: index 2 out of matches | MatchData#match
+match_length 2: IndexError: index 2 out of matches | MatchData#match_length
+match -1: IndexError: index -1 out of matches | MatchData#match
+match_length -1: IndexError: index -1 out of matches | MatchData#match_length
+");
+        }
+
+        /// <summary>
         /// MRI keeps a regexp timeout as nanoseconds in a uint64 (double2hrtime) and answers it back in seconds: from
         /// 2**63 s up it is the largest count, a product of 10**9 too big for a uint64 is 0, and under a nanosecond is no
         /// timeout (CRuby's TestRegexp#test_s_timeout_corner_cases, #test_timeout_corner_cases).
@@ -1223,6 +1283,154 @@ nil
 18446744073.709553
 2.5
 ");
+        }
+
+        /// <summary>
+        /// Onigmo reads (?:X) as X, so a quantifier after a group whose body is a single quantified atom is applied to that
+        /// atom's quantifier, and set_quantifier warns about the pair as it does for a** (not for a capture, an option group, an
+        /// alternation or a possessive quantifier). Regexp.new reports the warnings (rb_reg_initialize), and none if $VERBOSE is nil.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_NestedRepeatThroughGroup1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+%w[(?:a?)? (?:a+)? (?:(?:a*))+ (?:[ab]*)* (?:a*){0,1} (a?)? (?i:a?)? (?:a?b)? (?:a?|b)? (?:a?+)?].each do |s|
+  Regexp.new(s)
+end
+eval('/^(?:a{0,1})*$/')
+$VERBOSE = nil
+Regexp.new(""(?:a*)+"")
+", @"
+regular expression has redundant nested repeat operator '?': /(?:a?)?/
+nested repeat operator '+' and '?' was replaced with '*' in regular expression: /(?:a+)?/
+regular expression has redundant nested repeat operator '*': /(?:(?:a*))+/
+regular expression has redundant nested repeat operator '*': /(?:[ab]*)*/
+regular expression has redundant nested repeat operator '*': /(?:a*){0,1}/
+nested repeat operator '?' and '*' was replaced with '*' in regular expression: /^(?:a{0,1})*$/
+", 0, 6);
+        }
+
+        /// <summary>
+        /// Onigmo's warnings about a '-' or ']' that is not escaped (CC_ESC_WARN, CLOSE_BRACKET_WITHOUT_ESC_WARN): [-a], [a-],
+        /// [a-b-], [\w-] and a ']' that starts the pattern are allowed; [--x], [a-b-c], [!--x], [a-&&b], [a&&-x], a] and []a] are
+        /// warned about. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_UnescapedInClassWarnings1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+%w([0-1-\s] [-a] [--x] [a-] [a-b-] [a-b-c] [!--x] [a-&&b] [a&&-x] [[ab]-c] [\w-] a] ]a []a]).each do |s|
+  Regexp.new(s)
+end
+eval('/[a-b-c]/')
+", @"
+character class has '-' without escape: /[0-1-\s]/
+character class has '-' without escape: /[--x]/
+character class has '-' without escape: /[a-b-c]/
+character class has '-' without escape: /[!--x]/
+character class has '-' without escape: /[a-&&b]/
+character class has '-' without escape: /[a&&-x]/
+regular expression has ']' without escape: /a]/
+character class has ']' without escape: /[]a]/
+character class has '-' without escape: /[a-b-c]/
+", 0, 9);
+        }
+
+        /// <summary>
+        /// A warning about a pattern ends with the pattern as Onigmo's onig_vsnprintf_with_pattern writes it: a character of
+        /// more than one byte as it is (each byte as \xHH in UTF-16), '/' as '\/', and a control character, a tab or newline as
+        /// \xHH; and without it when it may not fit in the 256-byte buffer. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_WarningPatternText1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+Regexp.new(""[\n]**"")
+Regexp.new(""a**/"", ""i"")
+Regexp.new(""a**/"".encode(""UTF-16LE""))
+Regexp.new(""\xff**"".b)
+Regexp.new(""あ**"")
+Regexp.new(""a** \t"")
+Regexp.new(""a**"" + ""b"" * 45)
+Regexp.new(""a**"" + ""b"" * 46)
+eval('/a**\//')
+", @"
+regular expression has redundant nested repeat operator '*': /[\x0a]**/
+regular expression has redundant nested repeat operator '*': /a**\//
+regular expression has redundant nested repeat operator '*': /\x61\x00\x2a\x00\x2a\x00\x2f\x00/
+regular expression has redundant nested repeat operator '*': /\xff**/
+regular expression has redundant nested repeat operator '*': /あ**/
+regular expression has redundant nested repeat operator '*': /a** \x09/
+regular expression has redundant nested repeat operator '*': /a**bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/
+regular expression has redundant nested repeat operator '*'
+regular expression has redundant nested repeat operator '*': /a**\//
+", 0, 9);
+        }
+
+        /// <summary>
+        /// The warnings Onigmo gives only with $VERBOSE: a class member that overlaps one before it in the same operand (once a
+        /// pattern, CC_DUP_WARN; not what /i folds into a member), and an escaped letter that means nothing (conv_backslash_value's
+        /// UNKNOWN_ESC_WARN; not \o, nor \Q outside a class). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_VerboseWarnings1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+$VERBOSE = true
+%w([aa] [a-cb-d] [\w\d] [[:^alpha:]0] [a[a]] [a-z&&aa] [aA] [ab] [a-c&&b] [aabb] \j [\j] \Q [\Q] \o \E).each do |s|
+  Regexp.new(s)
+end
+Regexp.new(""[aa]"", Regexp::IGNORECASE)
+eval('/\A\Qfoo\E\z/')
+$VERBOSE = false
+Regexp.new(""[aa]"")
+Regexp.new(""\\j"")
+", @"
+character class has duplicated range: /[aa]/
+character class has duplicated range: /[a-cb-d]/
+character class has duplicated range: /[\w\d]/
+character class has duplicated range: /[[:^alpha:]0]/
+character class has duplicated range: /[a[a]]/
+character class has duplicated range: /[a-z&&aa]/
+character class has duplicated range: /[aabb]/
+Unknown escape \j is ignored: /\j/
+Unknown escape \j is ignored: /[\j]/
+Unknown escape \Q is ignored: /[\Q]/
+Unknown escape \E is ignored: /\E/
+character class has duplicated range: /[aa]/
+Unknown escape \E is ignored: /\A\Qfoo\E\z/
+", 0, 13);
+        }
+
+        /// <summary>
+        /// Onigmo's fetch_token reads \p or \P that no '{' follows, and \g or \k that no name follows, as the letter itself, after
+        /// a warning (none for \g or \k at the end of the pattern), inside a class too. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_EscapeWithoutArgument1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+%w[\p \pa \P [\p] \gx \kx \g \k].each do |s|
+  r = Regexp.new(s)
+  puts ""#{r.source} #{r.match(s.delete('\\[]'))&.[](0).inspect}""
+end
+eval('/\p%s/')
+p Regexp.new(""\\p"", ""i"").match?(""P"")
+", @"
+invalid Unicode Property \p: /\p/
+\p ""p""
+invalid Unicode Property \p: /\pa/
+\pa ""pa""
+invalid Unicode Property \P: /\P/
+\P ""P""
+invalid Unicode Property \p: /[\p]/
+[\p] ""p""
+invalid subexp call: /\gx/
+\gx ""gx""
+invalid back reference: /\kx/
+\kx ""kx""
+\g ""g""
+\k ""k""
+invalid Unicode Property \p: /\p%s/
+invalid Unicode Property \p: /\p/
+true
+", 0, 8);
         }
     }
 }

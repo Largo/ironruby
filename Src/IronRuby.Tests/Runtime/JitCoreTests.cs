@@ -655,6 +655,129 @@ p f.sum(true, [3, 9, 1]) { |x| -x }
         }
 
         /// <summary>
+        /// A hot `for' over an Array or an Integer Range is outlined into the iterator's loop (BlockLoopSite, IR_FOR_LOOP_OSR): its
+        /// variable is the method's local, assigned by the copy and kept after the loop; the body's locals likewise; the loop's
+        /// value is the receiver; an element of another type part way and a raise leave the locals as the block would;
+        /// caller from the body sees the block's frame and the iterator's.
+        /// </summary>
+        public void LightFrame_ForLoopOutlined1() {
+            int specialized = IronRuby.Runtime.Osr.OsrLoopSite.Specialized;
+            TestOutput(@"
+require 'ruby4'
+class F
+  def sum(list)
+    s = 0
+    r = for e in list
+      s += e
+      last = e * 2
+    end
+    [s, e, last, r.equal?(list)]
+  end
+  def range(n)
+    s = 0
+    for i in 1..n
+      s += i
+    end
+    [s, i]
+  end
+  def mixed(list)
+    s = 0
+    for e in list
+      s += e
+    end
+    [s, e]
+  rescue TypeError
+    [:type_error, s, e]
+  end
+  def callers(list)
+    seen = nil
+    for e in list
+      seen = caller_locations(0, 3).map(&:label) if e == list.last
+    end
+    seen
+  end
+end
+f = F.new
+a = (1..200).to_a
+r = nil
+300.times { |i| r = [f.sum(a + [i % 2]), f.range(150 + i % 2), f.mixed(a), f.callers(a)] }
+p r
+p f.sum([]), f.range(0), f.mixed(a + [0.5]), f.mixed(a + [nil] + a)
+", @"
+[[20101, 1, 2, true], [11476, 151], [20100, 200], [""block in F#callers"", ""Array#each"", ""F#callers""]]
+[0, nil, nil, true]
+[0, nil]
+[20100.5, 0.5]
+[:type_error, 20100, nil]
+");
+            int specializedHere = IronRuby.Runtime.Osr.OsrLoopSite.Specialized - specialized;
+            Assert(specializedHere >= 3, System.String.Format("loops specialized: {0} (expected 3)", specializedHere));
+        }
+
+        /// <summary>
+        /// `self::C' and `k::C' in the typed body (JitRuntime.ExpressionQualifiedConstant): the constant the generic bodies cached
+        /// for the module, from the last few modules they read; a constant set again, removed or made private, a subclass's own,
+        /// and a qualifier that is not a module go back to the generic body, which answers as MRI does.
+        /// </summary>
+        public void JitCore_QualifiedConstant1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def tq(x) = (x.call rescue [$!.class, $!.message])
+class QA; C = :qa; def self.c = self::C; def m(k) = k::C; end
+class QB < QA; C = :qb; end
+class QC < QA; end
+r = nil
+400.times { |i| r = [QA.c, QB.c, QC.c, QA.new.m(i.odd? ? QA : QB)] }
+p r
+QC.const_set(:C, :qc)
+QA.send(:remove_const, :C); QA.const_set(:C, :qa2)
+p [QA.c, QB.c, QC.c]
+p tq(-> { QA.new.m(5) }), tq(-> { QA.new.m(nil) })
+QC.private_constant(:C)
+p tq(-> { QC.c })
+", @"
+[:qa, :qb, :qa, :qa]
+[:qa2, :qb, :qc]
+[TypeError, ""5 is not a class/module""]
+[TypeError, ""nil is not a class/module""]
+[NameError, ""private constant QC::C referenced""]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected 1)", specializedHere));
+        }
+
+        /// <summary>
+        /// `v.class' and `self.class::C' in the typed body (JitRuntime.ClassOfValue): Kernel#class's answer for every kind of
+        /// value, a singleton class left out; a BasicObject and a class with a `class' of its own go back to the generic body.
+        /// </summary>
+        public void JitCore_ClassCall1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def tq(x) = (x.call rescue [$!.class, $!.message])
+class KC; C = :kc; def k(v) = v.class; def sc = self.class::C; end
+class KD < KC; C = :kd; end
+o, d = KC.new, KD.new
+r = nil
+400.times { |i| r = [o.k(i), o.k(1.5), o.k(nil), o.k(:s), o.k(d), o.sc, d.sc] }
+p r
+s = Object.new
+def s.z = 1
+p o.k(s), o.k(KC), tq(-> { o.k(BasicObject.new) })
+class KD; def class; :mine; end; end
+p o.k(d), tq(-> { d.sc })
+", @"
+[Integer, Float, NilClass, Symbol, KD, :kc, :kd]
+Object
+Class
+[NoMethodError, ""undefined method 'class' for an instance of BasicObject""]
+:mine
+[TypeError, "":mine is not a class/module""]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected 2)", specializedHere));
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>
@@ -805,6 +928,50 @@ p q
             Assert(specializedHere >= 8, System.String.Format("methods specialized: {0} (expected at least 8)", specializedHere));
         }
 
+        // `i.is_a?(C)', `i.kind_of?(C)', `i.instance_of?(C)' and `C === i' of an Integer the body holds unboxed: the box a
+        // type test takes (JitCompiler.BoxForTest, IR_JIT_TESTED_BOXES) answers as CRuby does, cold, hot, after Integer
+        // includes a module, while it has an is_a? of its own and after String gets a === of its own.
+        public void JitCore_TestedBoxes1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+module TbMark; end
+class TbTests
+  def isa(i) = i.is_a?(Integer)
+  def kindof(i) = i.kind_of?(Comparable)
+  def insof(i) = i.instance_of?(Integer)
+  def marked(i) = i.is_a?(TbMark)
+  def caseeq(i) = Integer === i
+  def caseeq_s(i) = String === i
+  def all(i) = [isa(i), kindof(i), insof(i), marked(i), caseeq(i), caseeq_s(i)]
+end
+t = TbTests.new
+p t.all(1), t.all(5000)
+r = nil
+300.times { |i| r = t.all(i * 1000) }
+p r, t.all(-3), t.all(2**40), t.all(nil)
+class Integer; include TbMark; end
+p t.all(7)
+class Integer; def is_a?(m) = m == String; end
+p t.all(8)
+class Integer; remove_method :is_a?; end
+def String.===(o) = o == 9
+p t.all(9), t.all(10)
+", @"
+[true, true, true, false, true, false]
+[true, true, true, false, true, false]
+[true, true, true, false, true, false]
+[true, true, true, false, true, false]
+[true, true, true, false, true, false]
+[false, false, false, false, false, false]
+[true, true, true, true, true, false]
+[false, true, true, false, true, false]
+[true, true, true, true, true, true]
+[true, true, true, true, true, false]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 6, System.String.Format("methods specialized: {0} (expected at least 6)", specializedHere));
+        }
+
         public void JitCore_FloatIVars1() {
             int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
             TestOutput(@"
@@ -915,6 +1082,72 @@ p (1..100).map { |i| own.find(i % 50 == 0 ? 2 : 1) }.uniq
 ");
             int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
             Assert(specializedHere >= 3, System.String.Format("methods specialized: {0} (expected at least 3)", specializedHere));
+        }
+
+        /// <summary>
+        /// A yield without a block from a typed body (JitCompiler.EmitYield): the LocalJumpError's backtrace has the yielder's
+        /// frame, at the yield's line, as CRuby's does. Its frame is found by the helper the body calls on that line, which the
+        /// ReadyToRun host inlined until JitYields.ReuseBfcForYield kept it out of line.
+        /// </summary>
+        public void JitYield_NoBlockBacktrace1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class JyBt
+  def y1(x)
+    yield x
+  end
+end
+o = JyBt.new
+300.times { o.y1(1) { |v| v } }
+begin
+  o.y1(1)
+rescue LocalJumpError => e
+  p e.message, e.backtrace.first(2).map { |l| l =~ /:(\d+):in '([^']*)'/ && [$1.to_i, $2] }
+end
+", @"
+""no block given (yield)""
+[[4, ""JyBt#y1""], [10, ""<main>""]]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected at least 1)", specializedHere));
+        }
+
+        /// <summary>
+        /// A typed body that yields enters its light frame with a safe point (RubyOps.EnterLightMethod), after the entry's guards:
+        /// a signal handler that runs there and redefines Integer#+ must leave the body's first statements using the new one, as
+        /// in CRuby, where a handler that has run (here: $jy_done read true before the addition) is seen by the addition. The
+        /// signal lands at some safe point of the loop, so a body without the check at its first statement failed this about
+        /// one run in four; a correct one never does.
+        /// </summary>
+        public void JitYield_SignalAtEntry1() {
+            if (System.Environment.OSVersion.Platform == System.PlatformID.Win32NT) { return; }
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class JySig
+  def y(x)
+    d = $jy_done
+    n = x + 1
+    yield d, n
+  end
+end
+o = JySig.new
+$jy_done = false
+3000.times { o.y(1) { |d, v| v } }
+trap(:USR1) { w = $VERBOSE; $VERBOSE = nil; class Integer; def +(o) = 99; end; $VERBOSE = w; $jy_done = true }
+bad = nil
+seen = 0
+Thread.new { sleep 0.05; Process.kill(:USR1, Process.pid) }
+while seen < 4
+  o.y(1) { |d, v| bad = [d, v] if d && v != 99; seen += 1 if d }
+end
+p bad, 1 + 1
+", @"
+nil
+99
+");
+            // JySig#y (the warm-up, before the signal) is the only method this test can specialize
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected at least 1)", specializedHere));
         }
 
         /// <summary>
@@ -1161,6 +1394,47 @@ p seen.uniq
 ");
             int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
             Assert(specializedHere >= 4, System.String.Format("methods specialized: {0} (expected at least 4)", specializedHere));
+        }
+
+        /// <summary>
+        /// ObjectSpace._id2ref turns every kind of id back into its object, as MRI's id2ref does: Integers (2n + 1),
+        /// flonums, Symbols (low byte 0x0c), and any other object asked for its id (multiples of 8, looked up in the
+        /// runtime's weak table). Ids it never gave out raise RangeError with MRI's messages.
+        /// </summary>
+        public void ObjectSpace_Id2RefRoundTrip1() {
+            TestOutput(@"
+Warning[:deprecated] = false
+o = Object.new
+p o.object_id % 8
+[:a.object_id + 256, o.object_id + 1000, 2**80].each do |i|
+  begin
+    ObjectSpace._id2ref(i)
+  rescue RangeError => e
+    puts e.message.sub(/\A\d+ /, ""N "").sub(/0x\h+/, ""0x.."")
+  end
+end
+s = ""str""
+big = 2**70
+[1, -1, 2**40, nil, :a, :""dyn#{1}"", 1.5, 0.0, o, s, big].each do |x|
+  p ObjectSpace._id2ref(x.object_id).equal?(x) || ObjectSpace._id2ref(x.object_id) == x
+end
+", @"
+0
+0x.. is not a symbol id value
+N is not an id value
+N is not an id value
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+");
         }
     }
 }

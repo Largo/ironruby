@@ -140,6 +140,14 @@ namespace IronRuby.Runtime.Calls {
         public abstract object/*!*/ CreateDelegate(bool isUntyped);
 
         /// <summary>
+        /// The dispatcher a bind would make for the same receivers' class at method version <paramref name="version"/>, if the call
+        /// resolves to the same method there, or null if it cannot be had by copying this one (see MegamorphicSite.TryCopyLearned).
+        /// </summary>
+        internal virtual MemberDispatcher CopyForVersion(int version) {
+            return null;
+        }
+
+        /// <summary>
         /// The guard a precompiled dispatcher runs on every call: the receiver is a Ruby object
         /// whose class has not had a method table change since the dispatcher was made.
         /// RubyObject is the class of nearly every such receiver, and an exact type test is two

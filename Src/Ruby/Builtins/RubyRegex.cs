@@ -220,6 +220,25 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// The warnings Onigmo gives about a regexp literal's pattern, read as Regexp.new reads it (a run of byte escapes
+        /// that spells a character is that character: GetClrPatternSource). Null if there are none or the pattern is
+        /// refused, which compiling it reports.
+        /// </summary>
+        internal static List<RegexpWarning> GetLiteralWarnings(byte[]/*!*/ pattern, RubyEncoding/*!*/ encoding, RubyRegexOptions options) {
+            var regex = new RubyRegex();
+            regex._options = options & ~RubyRegexOptions.Once;
+            RubyEncoding fixedEncoding = RubyEncoding.GetRegexEncoding(options);
+            regex._pattern = MutableString.CreateBinary(pattern, fixedEncoding ?? encoding);
+            string source;
+            try {
+                source = regex.GetClrPatternSource();
+            } catch (Exception) {
+                return null;
+            }
+            return RegexpTransformer.GetWarnings(source, options);
+        }
+
+        /// <summary>
         /// MRI's rb_reg_preprocess: a regexp is in one encoding, so in a pattern of an encoding
         /// other than UTF-8 a \u escape above 0x7f (which can only mean UTF-8) cannot meet a
         /// character of the pattern's own encoding outside ASCII, raw or written as \xHH or octal
@@ -785,6 +804,102 @@ namespace IronRuby.Builtins {
             }
         }
 
+        // The warnings Onigmo gives for the pattern, from its translation (null if none).
+        private List<RegexpWarning> _warnings;
+
+        /// <summary>
+        /// Regexp.new and Regexp#initialize: Onigmo's warnings about the pattern, as MRI's rb_reg_initialize gives them
+        /// (rb_warn, or rb_warning for the ones only $VERBOSE shows), each followed by the pattern (FormatWarning). A
+        /// literal's come from the parser instead, when the file is compiled.
+        /// </summary>
+        public void ReportWarnings(RubyContext/*!*/ context) {
+            var warnings = _warnings;
+            if (warnings == null) {
+                return;
+            }
+            byte[] pattern = _pattern.ToByteArray();
+            foreach (var warning in warnings) {
+                context.ReportWarning(FormatWarning(warning.Message, pattern, Encoding), warning.IsVerbose);
+            }
+        }
+
+        /// <summary>
+        /// Onigmo's onig_vsnprintf_with_pattern, which onig_syntax_warn writes a warning with: the message, then ": /",
+        /// the pattern and "/", if all of it is sure to fit in its 256-byte buffer (each byte of the pattern counted as
+        /// four). A character of more than one byte is copied as it is (in UTF-16 and UTF-32 each of its bytes is written
+        /// as \xHH), so is a backslash with the character after it; "/" is written as "\/", and a byte that is neither
+        /// printable nor a space, or is a control character, as \xHH.
+        /// </summary>
+        public static string/*!*/ FormatWarning(string/*!*/ message, byte[]/*!*/ pattern, RubyEncoding/*!*/ encoding) {
+            const int WarnBufferSize = 256;
+            if (message.Length + pattern.Length * 4 + 4 >= WarnBufferSize) {
+                return message;
+            }
+
+            var result = new StringBuilder(message);
+            result.Append(": /");
+            bool wide = encoding.MinBytesPerChar > 1;
+            int i = 0;
+            while (i < pattern.Length) {
+                int length = WarningCharacterLength(pattern, i, encoding);
+                if (length > 1 || wide) {
+                    if (wide) {
+                        for (int j = 0; j < length; j++) {
+                            result.AppendFormat(CultureInfo.InvariantCulture, "\\x{0:x2}", pattern[i + j]);
+                        }
+                    } else {
+                        result.Append(encoding.Encoding.GetString(pattern, i, length));
+                    }
+                    i += length;
+                } else if (pattern[i] == '\\') {
+                    result.Append('\\');
+                    i++;
+                    if (i < pattern.Length) {
+                        length = WarningCharacterLength(pattern, i, encoding);
+                        result.Append(length > 1 ? encoding.Encoding.GetString(pattern, i, length) : ((char)pattern[i]).ToString());
+                        i += length;
+                    }
+                } else if (pattern[i] == '/') {
+                    result.Append("\\/");
+                    i++;
+                } else if (!IsPrintableInWarning(pattern[i], encoding)) {
+                    result.AppendFormat(CultureInfo.InvariantCulture, "\\x{0:x2}", pattern[i]);
+                    i++;
+                } else {
+                    result.Append((char)pattern[i]);
+                    i++;
+                }
+            }
+            result.Append('/');
+            return result.ToString();
+        }
+
+        // ONIGENC_IS_CODE_PRINT, and not a control character: ASCII ' ' to '~', and a byte above 0x9F in a single-byte
+        // encoding with characters there (not BINARY or US-ASCII).
+        private static bool IsPrintableInWarning(byte b, RubyEncoding/*!*/ encoding) {
+            if (b < 0x80) {
+                return b >= 0x20 && b < 0x7f;
+            }
+            return b >= 0xa0 && encoding.MaxBytesPerChar == 1 && encoding != RubyEncoding.Binary && encoding != RubyEncoding.Ascii;
+        }
+
+        // The length of the valid character at bytes[index], 1 for a byte that begins none.
+        private static int WarningCharacterLength(byte[]/*!*/ bytes, int index, RubyEncoding/*!*/ encoding) {
+            int max = Math.Min(encoding.MaxBytesPerChar, bytes.Length - index);
+            if (max <= 1) {
+                return 1;
+            }
+            for (int length = encoding.MinBytesPerChar; length <= max; length++) {
+                try {
+                    if (encoding.StrictEncoding.GetCharCount(bytes, index, length) > 0) {
+                        return length;
+                    }
+                } catch (DecoderFallbackException) {
+                }
+            }
+            return encoding.MinBytesPerChar > 1 ? Math.Min(encoding.MinBytesPerChar, bytes.Length - index) : 1;
+        }
+
         private Regex/*!*/ TransformPattern(bool countUse) {
             // The cached CLR regex is good for as long as the timeout it was made with:
             TimeSpan timeout = EffectiveTimeout;
@@ -807,13 +922,16 @@ namespace IronRuby.Builtins {
             if (shared != null) {
                 result = shared.Regex;
                 _hasGAnchor = shared.HasGAnchor;
+                _warnings = shared.Warnings;
             } else {
+                List<RegexpWarning> warnings;
                 try {
-                    result = new Regex(RegexpTransformer.Transform(pattern, _options, out _hasGAnchor), ToClrOptions(_options), timeout);
+                    result = new Regex(RegexpTransformer.Transform(pattern, _options, out _hasGAnchor, out warnings), ToClrOptions(_options), timeout);
                 } catch (Exception e) {
                     throw TranslationError(e.Message);
                 }
-                SharedRegex.Add(pattern, _options, timeout, result, _hasGAnchor);
+                _warnings = warnings;
+                SharedRegex.Add(pattern, _options, timeout, result, _hasGAnchor, warnings);
             }
 
             _cachedTimeout = timeout;
@@ -854,17 +972,19 @@ namespace IronRuby.Builtins {
             private SharedRegex _next;
             internal Regex Regex;
             internal readonly bool HasGAnchor;
+            internal readonly List<RegexpWarning> Warnings;
 
             // Not the static Regex cache (its key is a struct type - see Glob's matcher cache - and
             // it holds the CLR pattern, not ours).
             private static readonly Dictionary<string, SharedRegex>/*!*/ _entries = new Dictionary<string, SharedRegex>();
             private const int CacheSize = 256;
 
-            private SharedRegex(RubyRegexOptions options, TimeSpan timeout, Regex/*!*/ regex, bool hasGAnchor) {
+            private SharedRegex(RubyRegexOptions options, TimeSpan timeout, Regex/*!*/ regex, bool hasGAnchor, List<RegexpWarning> warnings) {
                 _options = options;
                 _timeout = timeout;
                 Regex = regex;
                 HasGAnchor = hasGAnchor;
+                Warnings = warnings;
             }
 
             internal static SharedRegex Find(string/*!*/ pattern, RubyRegexOptions options, TimeSpan timeout) {
@@ -881,8 +1001,9 @@ namespace IronRuby.Builtins {
                 return null;
             }
 
-            internal static void Add(string/*!*/ pattern, RubyRegexOptions options, TimeSpan timeout, Regex/*!*/ regex, bool hasGAnchor) {
-                var entry = new SharedRegex(options, timeout, regex, hasGAnchor);
+            internal static void Add(string/*!*/ pattern, RubyRegexOptions options, TimeSpan timeout, Regex/*!*/ regex, bool hasGAnchor,
+                List<RegexpWarning> warnings) {
+                var entry = new SharedRegex(options, timeout, regex, hasGAnchor, warnings);
                 lock (_entries) {
                     if (_entries.Count >= CacheSize) {
                         _entries.Clear();

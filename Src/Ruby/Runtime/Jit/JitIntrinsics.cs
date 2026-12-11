@@ -421,6 +421,15 @@ namespace IronRuby.Runtime.Jit {
             return value == null;
         }
 
+        /// <summary>
+        /// `v.class': Kernel#class - v's class, its singleton class left out (rb_obj_class, RubyContext.GetClassOf) - once the site
+        /// found v's class to answer `class' with Kernel's; a deopt otherwise (a `class' of one's own, a BasicObject).
+        /// </summary>
+        public static object ClassOfValue(RubyContext/*!*/ context, object value, IdentityCallSite/*!*/ site) {
+            RequireIdentityMethod(context, value, site);
+            return context.GetClassOf(value);
+        }
+
         /// <summary>IsNil, answering false where it deopts (JitCompiler.BranchingGuards).</summary>
         public static bool IsNilBranch(RubyContext/*!*/ context, object value, IdentityCallSite/*!*/ site, out bool result) {
             result = value == null;
@@ -460,6 +469,16 @@ namespace IronRuby.Runtime.Jit {
         /// or converts a CLR type group. The ancestors are walked on every test, as Kernel's method walks them: an include,
         /// prepend or extend made after the site bound the class is seen whether or not it moved a method version.
         /// </summary>
+        /// <summary>
+        /// `block_given?' in a body that takes its block (JitCompiler.EmitBlockGivenCall): whether it has one, once the site
+        /// found self's class to resolve the name to Kernel's method; any other class deopts, and the generic call calls
+        /// the method that replaced it.
+        /// </summary>
+        public static bool BlockGiven(RubyContext/*!*/ context, object self, Proc block, KernelMethodSite/*!*/ site) {
+            if (!site.Resolves(ClassOf(context, self))) { throw Deopt(); }
+            return block != null;
+        }
+
         public static bool IsKindOf(RubyContext/*!*/ context, object value, object m, KernelMethodSite/*!*/ site, bool instanceOf) {
             var module = m as RubyModule;
             if (module == null) { throw Deopt(); }
@@ -540,9 +559,13 @@ namespace IronRuby.Runtime.Jit {
                 internal Entry(RubyClass/*!*/ cls, int version) { Class = cls; Version = version; }
             }
 
-            internal KernelMethodSite(string/*!*/ name, Calls.RubyMemberInfo[]/*!*/ expected) {
+            // a site of a call on self, which reaches a private method too (block_given?)
+            private readonly bool _anyVisibility;
+
+            internal KernelMethodSite(string/*!*/ name, Calls.RubyMemberInfo[]/*!*/ expected, bool anyVisibility = false) {
                 Name = name;
                 _expected = expected;
+                _anyVisibility = anyVisibility;
             }
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -557,7 +580,8 @@ namespace IronRuby.Runtime.Jit {
 
             private bool Bind(RubyClass/*!*/ cls, int version) {
                 var resolved = cls.ResolveMethod(Name, Calls.VisibilityContext.AllVisible);
-                if (!resolved.Found || cls.GetMethodLookup(Name).Visibility != RubyMethodVisibility.Public || Array.IndexOf(_expected, resolved.Info) < 0) {
+                if (!resolved.Found || !_anyVisibility && cls.GetMethodLookup(Name).Visibility != RubyMethodVisibility.Public ||
+                    Array.IndexOf(_expected, resolved.Info) < 0) {
                     return false;
                 }
                 System.Threading.Volatile.Write(ref _entries[(_next++ & 0x7fffffff) % Size], new Entry(cls, version));

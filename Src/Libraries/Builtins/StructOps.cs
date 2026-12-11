@@ -297,6 +297,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("to_a")]
         [RubyMethod("values")]
+        [RubyMethod("deconstruct")]
         public static RubyArray/*!*/ Values(RubyStruct/*!*/ self) {
             return new RubyArray(self.Values);
         }
@@ -332,8 +333,8 @@ namespace IronRuby.Builtins {
             return true;
         }
 
-        [RubyMethod("to_s")]
         [RubyMethod("inspect")]
+        [RubyMethod("to_s")]
         public static MutableString/*!*/ Inspect(RubyStruct/*!*/ self) {
             RubyContext context = self.ImmediateClass.Context;
 
