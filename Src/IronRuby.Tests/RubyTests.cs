@@ -252,6 +252,7 @@ namespace IronRuby.Tests {
                 Regex_ExtendedWhitespace1,
                 Regex_UnicodeListAtoms1,
                 Regex_BracelessProperty1,
+                Regex_EvalVerboseWarnings1,
                 Kernel_OptimizedMethodRedefinition1,
                 Kernel_OptimizedMethodTable1,
                 MatchData_MatchIndex1,

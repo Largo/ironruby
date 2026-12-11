@@ -1621,6 +1621,34 @@ invalid Unicode Property \p: /\pL/
 [/\p{Alpha}/, #<Encoding:BINARY (ASCII-8BIT)>, true, 0, 0]
 ", 0, 5);
         }
+
+        /// <summary>
+        /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
+        /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
+        /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_EvalVerboseWarnings1() {
+            TestOutput(@"
+def Warning.warn(m, **) = puts(m.sub(/\A.*?warning: /, """"))
+def ev = eval('/[aa]/')
+[false, true, nil, true, true, false].each { |v| $VERBOSE = v; puts ""verbose=#{v.inspect}""; ev }
+def ev2(code) = eval(code, nil, ""f.rb"", 1)
+[false, true].each { |v| $VERBOSE = v; ev2('/[aa]/'); ev2('x = 1 if true') }
+puts :end
+", @"
+verbose=false
+verbose=true
+character class has duplicated range: /[aa]/
+verbose=nil
+verbose=true
+character class has duplicated range: /[aa]/
+verbose=true
+character class has duplicated range: /[aa]/
+verbose=false
+character class has duplicated range: /[aa]/
+end
+", 0, 4);
+        }
     }
 }
 
