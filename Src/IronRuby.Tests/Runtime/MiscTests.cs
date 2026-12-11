@@ -12959,7 +12959,7 @@ ok x{} false
 ok a{1,2,3} false
 ok [a{100001}] true
 ok a\{100001} false
-");
+", 0, 1);
         }
 
         /// <summary>
@@ -13653,6 +13653,64 @@ nil
         }
 
         /// <summary>
+        /// Set has no #pretty_print until pp is loaded, as in Ruby 4.0 (pp.rb defines Set's); a subclass's
+        /// "#<MySet: {1, 2}>" form is Set::SubclassCompatible's (set/subclass_compatible.rb), which pp.rb's Set#pretty_print does
+        /// not replace.
+        /// </summary>
+        public void Set_PrettyPrint1() {
+            TestOutput(@"
+require 'ruby4'
+require 'set'
+class MySet < Set; end
+p Set[1].respond_to?(:pretty_print), Set.method_defined?(:pretty_print_cycle), MySet.method_defined?(:pretty_print)
+pp Set[1, 2], MySet[1, 2], Set[], MySet[]
+s = Set[1]; s << s; pp s
+m = MySet[1]; m << m; pp m
+require ""pp""
+p Set.method_defined?(:pretty_print), Set.method_defined?(:pretty_print_cycle)
+pp Set[*(1..12).map { |i| ""x"" * i }]
+pp MySet[*(1..12).map { |i| ""x"" * i }]
+", @"
+false
+false
+true
+Set[1, 2]
+#<MySet: {1, 2}>
+Set[]
+#<MySet: {}>
+Set[1, Set[...]]
+#<MySet: {1, #<MySet: {...}>}>
+true
+true
+Set[""x"",
+ ""xx"",
+ ""xxx"",
+ ""xxxx"",
+ ""xxxxx"",
+ ""xxxxxx"",
+ ""xxxxxxx"",
+ ""xxxxxxxx"",
+ ""xxxxxxxxx"",
+ ""xxxxxxxxxx"",
+ ""xxxxxxxxxxx"",
+ ""xxxxxxxxxxxx""]
+#<MySet:
+ {""x"",
+  ""xx"",
+  ""xxx"",
+  ""xxxx"",
+  ""xxxxx"",
+  ""xxxxxx"",
+  ""xxxxxxx"",
+  ""xxxxxxxx"",
+  ""xxxxxxxxx"",
+  ""xxxxxxxxxx"",
+  ""xxxxxxxxxxx"",
+  ""xxxxxxxxxxxx""}>
+");
+        }
+
+        /// <summary>
         /// Process.wait gives way to Timeout.timeout, Thread#raise and a trap handler while the child runs, as MRI's waitpid
         /// does (EnvUtil's terminate relies on it). Expected output is CRuby 4.0's.
         /// </summary>
@@ -13807,6 +13865,31 @@ true
 [""9f""]
 [Encoding::UndefinedConversionError, [""ee"", ""80"", ""80""], ""UTF-8"", ""SHIFT_JIS""]
 [""f0"", ""40""]
+");
+        }
+
+        /// <summary>
+        /// IO#readline and #gets with a separator and a limit and then a limit alone: the strict to_str conversion asked of
+        /// the method's storage first no longer answers the lenient one asked second (ConversionStorage.GetSite), which was a TypeError
+        /// for the Integer for the rest of the process (TestIO#test_readline_limit_* in some orders). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReadlineStorageConversions1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+path = File.join(Dir.tmpdir, ""ir-storage-#{Process.pid}.txt"")
+File.write(path, ""#"" * 10 + ""\n"" + ""#"" * 10)
+begin
+  p(File.open(path) { |g| [g.readline(""\n"", 3), g.readline(4)] })
+  p(File.open(path) { |g| [g.gets(""\n"", 3), g.gets(4)] })
+  p(File.open(path) { |g| [g.readline(4), g.readline(""\n"", 3)] })
+ensure
+  File.delete(path)
+end
+", @"
+[""###"", ""####""]
+[""###"", ""####""]
+[""####"", ""###""]
 ");
         }
 

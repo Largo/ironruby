@@ -274,7 +274,19 @@ namespace IronRuby.Builtins {
             return kept;
         }
 
-        [RubyMethod("/"), RubyMethod("quo")]
+        // MRI defines / and quo with one C function, and names the frame by the name called: a method of its own for the
+        // name (see SameRubyMethodAttribute)
+        [RubyMethod("quo")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("Divide")]
+        public static object DivideCalledQuo(CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ coerce, RubyRational/*!*/ self, object other) {
+            // not a tail call, which would leave this frame out
+            object result = Divide(coerce, self, other);
+            GC.KeepAlive(other);
+            return result;
+        }
+
+        [RubyMethod("/")]
         public static object Divide(CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ coerce, RubyRational/*!*/ self, object other) {
             if (IsIntegerValue(other)) {
                 if (Big(other).IsZero) {

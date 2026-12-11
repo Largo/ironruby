@@ -1,7 +1,7 @@
 #!/bin/sh
 # Regenerates Build/startup.mibc, the profile crossgen2 uses for the composite ReadyToRun image
 # of the R2R host (Ruby.Console.csproj, publish-r2r.sh) and of the release (package-release.sh),
-# from a trace of the published R2R host starting up.
+# from traces of the published R2R host starting up (`ir -e`, `gem`, irb).
 #
 #   Util/make-startup-mibc.sh            # needs an R2R host (Util/publish-r2r.sh)
 #
@@ -14,8 +14,8 @@
 # not JIT'd at startup. A profile older than the code only loses some of that; methods it
 # names that no longer exist are ignored.
 #
-# Tools: dotnet-trace (`dotnet tool install -g dotnet-trace`) and dotnet-pgo, which is not on
-# nuget.org but on the .NET team's public dotnet8 feed:
+# Tools: dotnet-pgo (the traces are written by the runtime, DOTNET_EnableEventPipe), which is not
+# on nuget.org but on the .NET team's public dotnet8 feed (DOTNET_ROLL_FORWARD=Major runs it on .NET 10):
 #   dotnet tool install -g dotnet-pgo --version 8.0.0-rc.2.23479.6 \
 #     --add-source https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet8/nuget/v3/index.json
 # or DOTNET_PGO=<path to dotnet-pgo.dll> (tools/net8.0/any/ in that package).
@@ -41,11 +41,25 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 # JIT, loader and R2R entry-point events: what dotnet-pgo needs to see every method startup runs
 PROVIDERS='Microsoft-Windows-DotNETRuntime:0x1F000080018:5'
-IR_CONFIG=R2R IR_SERVER=0 dotnet-trace collect --providers "$PROVIDERS" -o "$TMP/startup.nettrace" -- \
-  "$IR_ROOT/ir.sh" -e 'require "set"; require "json"; JSON.parse(JSON.generate({"a" => [1, 2.5, nil]})); Set[1, 2].to_a' > /dev/null
-if [ -n "$DOTNET_PGO" ]; then
-  dotnet "$DOTNET_PGO" create-mibc -t "$TMP/startup.nettrace" -o "$IR_ROOT/Build/startup.mibc"
-else
-  dotnet-pgo create-mibc -t "$TMP/startup.nettrace" -o "$IR_ROOT/Build/startup.mibc"
-fi
-echo "wrote $IR_ROOT/Build/startup.mibc"
+if [ -n "$DOTNET_PGO" ]; then pgo() { dotnet "$DOTNET_PGO" "$@"; }; else pgo() { dotnet-pgo "$@"; }; fi
+# The commands the profile is made from, each traced on its own (the runtime writes the trace, DOTNET_EnableEventPipe) and
+# made a profile of, then merged: a library script, and the tools - `gem` and irb to its first prompt - whose start-up is
+# gap 26's measure. Trained on `-e` alone, the profile left `gem list` JIT-compiling ~110 methods at Tier0 and irb ~85.
+n=0
+trace() {
+  n=$((n + 1))
+  DOTNET_EnableEventPipe=1 DOTNET_EventPipeOutputPath="$TMP/$n.nettrace" DOTNET_EventPipeConfig="$PROVIDERS" \
+    IR_CONFIG=R2R IR_SERVER=0 "$IR_ROOT/ir.sh" "$@" > /dev/null
+  pgo create-mibc -t "$TMP/$n.nettrace" -o "$TMP/$n.mibc" > /dev/null
+}
+trace -e 'require "set"; require "json"; JSON.parse(JSON.generate({"a" => [1, 2.5, nil]})); Set[1, 2].to_a'
+trace -S gem --version
+trace -S gem list
+trace -e 'require "irb"'
+# (irb's input from a file: a pipe would run trace in a subshell, whose count is lost)
+printf 'exit\n' > "$TMP/irb-input"
+trace -S irb < "$TMP/irb-input"
+inputs=""
+for i in $(seq 1 $n); do inputs="$inputs --input $TMP/$i.mibc"; done
+pgo merge $inputs -o "$IR_ROOT/Build/startup.mibc" > /dev/null
+echo "wrote $IR_ROOT/Build/startup.mibc ($n commands)"

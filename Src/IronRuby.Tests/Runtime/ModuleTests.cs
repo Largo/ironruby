@@ -1088,6 +1088,35 @@ true
         }
 
         /// <summary>
+        /// Float#!= (BasicObject's) and Time#<, #<=, #>, #>= (Comparable's) are listed by #public_methods and #instance_methods,
+        /// as in MRI: the operator of the CLR type behind the class (Double's !=, DateTime's <), which a call by the name does not
+        /// reach, used to hide them from the lists.
+        /// </summary>
+        public void Methods_HiddenClrOperatorListed1() {
+            TestOutput(@"
+require 'ruby4'
+p 2.5.public_methods.include?(:!=), Float.public_instance_methods.include?(:!=), Float.instance_methods.include?(:!=)
+p Time.at(0).public_methods.include?(:<), Time.public_instance_methods.include?(:<=), Time.instance_methods.include?(:>)
+p Time.instance_methods.include?(:>=), Time.instance_methods.include?(:!=), Time.instance_methods(false).include?(:<)
+p Time.instance_method(:<).owner, Float.instance_method(:!=).owner, Time.method_defined?(:<), Float.public_method_defined?(:!=)
+", @"
+true
+true
+true
+true
+true
+true
+true
+true
+false
+Comparable
+BasicObject
+true
+true
+");
+        }
+
+        /// <summary>
         /// A constant set in a frozen object's singleton class is refused naming the singleton class (rb_const_set's
         /// rb_check_frozen), where a method defined there names the object (CRuby's TestFrozenError#test_receiver).
         /// </summary>

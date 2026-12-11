@@ -512,10 +512,10 @@ namespace IronRuby.Runtime.Calls {
                         }
                     }
                 }
-            } else if (bindingTarget.Result == BindingResult.IncorrectArgumentCount) {
-                metaBuilder.SetArityError(resolver.MakeInvalidParametersError(bindingTarget).Expression);
             } else {
-                metaBuilder.SetError(resolver.MakeInvalidParametersError(bindingTarget).Expression);
+                // A wrong number of arguments, and an argument none of the overloads takes (`7.to_s(Object.new)'), are
+                // raised in the method's frame, as MRI's C method raises them (MetaObjectBuilder.AddCalleeFrame).
+                metaBuilder.SetArityError(resolver.MakeInvalidParametersError(bindingTarget).Expression);
             }
         }
 

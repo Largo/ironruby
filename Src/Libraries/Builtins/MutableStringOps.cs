@@ -4576,9 +4576,26 @@ namespace IronRuby.Builtins {
             throw SubArityError(null, 1);
         }
 
+        // A pattern that is neither a Regexp nor a String (the overloads above take those): MRI's rb_str_sub_bang checks the
+        // count first, so without a block one argument of any kind is "given 1, expected 2", and with one the pattern is
+        // get_pat_quoted's (ToPattern) - what #to_str makes, or "wrong argument type Odd (expected Regexp)". The binder may
+        // pick these for a call with a block too (an object parameter needs no conversion), as it does gsub's.
+        [RubyMethod("sub")]
+        public static object ReplaceFirst(ConversionStorage<MutableString>/*!*/ tosConversion, ConversionStorage<MutableString>/*!*/ stringTryCast,
+            RubyScope/*!*/ scope, BlockParam block, MutableString/*!*/ self, object pattern) {
+            if (block == null) {
+                throw SubArityError(null, 1);
+            }
+            return BlockReplaceFirst(tosConversion, scope, block, self, ToPattern(stringTryCast, pattern));
+        }
+
         [RubyMethod("sub!")]
-        public static object ReplaceFirstInPlace(RubyScope/*!*/ scope, MutableString/*!*/ self, [DefaultProtocol, NotNull]RubyRegex/*!*/ pattern) {
-            throw SubArityError(null, 1);
+        public static object ReplaceFirstInPlace(ConversionStorage<MutableString>/*!*/ tosConversion, ConversionStorage<MutableString>/*!*/ stringTryCast,
+            RubyScope/*!*/ scope, BlockParam block, MutableString/*!*/ self, object pattern) {
+            if (block == null) {
+                throw SubArityError(null, 1);
+            }
+            return BlockReplaceInPlace(tosConversion, scope, block, self, ToPattern(stringTryCast, pattern), false);
         }
 
         // No argument or more than two: MRI's rb_str_sub_bang checks the arity against the block, so
