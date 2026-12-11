@@ -23,6 +23,7 @@ using System.Text;
 using System.Text.Unicode;
 using IronRuby.Builtins;
 using IronRuby.Runtime;
+using IronRuby.Runtime.Calls;
 using Microsoft.Scripting.Runtime;
 
 namespace IronRuby.StandardLibrary.Json {
@@ -881,8 +882,14 @@ namespace IronRuby.StandardLibrary.Json {
             if (options != null && options.TryGetValue(context.CreateAsciiSymbol("allow_duplicate_key"), out allowDuplicateKey)) {
                 parser.OnDuplicateKey = RubyOps.IsTrue(allowDuplicateKey) ? DuplicateKeyAction.Ignore : DuplicateKeyAction.Raise;
             } else {
+                // json.rb defines JSON.deprecation_warning, as the gem's json/common.rb does, which its parser.so always
+                // loads; the library loaded without json.rb (load_assembly) has nothing to warn with, so the parse goes on
                 var site = deprecationWarning.GetCallSite("deprecation_warning", 1);
-                parser.DeprecationWarning = message => site.Target(site, self, MutableString.Create(message, RubyEncoding.UTF8));
+                parser.DeprecationWarning = message => {
+                    if (context.GetImmediateClassOf(self).ResolveMethod("deprecation_warning", VisibilityContext.AllVisible).Found) {
+                        site.Target(site, self, MutableString.Create(message, RubyEncoding.UTF8));
+                    }
+                };
             }
 
             if (maxNesting.HasValue) {

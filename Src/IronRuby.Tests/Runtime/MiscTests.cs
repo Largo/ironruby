@@ -3030,6 +3030,25 @@ FrozenError
         }
 
         /// <summary>
+        /// A duplicate key without allow_duplicate_key, with the library loaded alone (no json.rb, so no
+        /// JSON.deprecation_warning): the parse keeps the last value, as CRuby's does, where it raised
+        /// NoMethodError.
+        /// </summary>
+        public void Json_DuplicateKeyLibraryOnly1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+# a duplicate key, with the library alone: the parse goes on and keeps the last value
+p JSON.parse('{""a"":1,""a"":2}'), JSON.parse('{""a"":{""b"":1,""b"":2}}', symbolize_names: true)
+p((JSON.parse('{""a"":1,""a"":2}', allow_duplicate_key: false) rescue $!.message))
+", @"
+{""a"" => 2}
+{a: {b: 2}}
+""duplicate key \""a\"" at line 1 column 1""
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a
