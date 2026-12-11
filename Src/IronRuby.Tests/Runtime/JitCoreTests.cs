@@ -1228,5 +1228,61 @@ p seen.uniq
             int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
             Assert(specializedHere >= 4, System.String.Format("methods specialized: {0} (expected at least 4)", specializedHere));
         }
+
+        /// <summary>
+        /// A yield without a block evaluates its arguments first and then raises LocalJumpError, as CRuby does (vm_invoke_block
+        /// finds no block after the arguments are on the stack): their effects come first, and an error in one is the one
+        /// raised. Plain, splat and keyword arguments, `**h', a yield in a block and in eval (YieldCall), and a typed body
+        /// (JitCompiler.EmitYield). The BlockParam, which raises, was made before the arguments.
+        /// </summary>
+        public void Yield_ArgumentsBeforeNoBlock1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+$log = []
+def t(label)
+  r = begin; yield; rescue => e; e.class; end
+  puts ""#{label}: #{r} #{$log.inspect}""
+  $log = []
+end
+def note(x) = ($log << x; x)
+class YaArgs
+  def plain(a) = yield(note(:a), a + 1)
+  def splat(a) = yield(*note(a))
+  def kw(a) = yield(note(:k), k: a + 1)
+  def kwsplat(h) = yield(note(:x), **note(h))
+  def inblock(a) = [1].each { yield(note(:b), a + 1) }
+  def ineval(a) = eval(""yield(note(:e), a + 1)"")
+  def typed(x)
+    yield((@c = x), x * 2)
+  end
+  attr_reader :c
+end
+o = YaArgs.new
+300.times { o.typed(1) { } }
+t('plain nil') { o.plain(nil) }
+t('plain 1') { o.plain(1) }
+t('splat') { o.splat([1, 2]) }
+t('kw nil') { o.kw(nil) }
+t('kwsplat') { o.kwsplat({z: 1}) }
+t('inblock nil') { o.inblock(nil) }
+t('inblock 1') { o.inblock(1) }
+t('eval') { o.ineval(1) }
+t('typed') { o.typed(7) }
+p o.c
+", @"
+plain nil: NoMethodError [:a]
+plain 1: LocalJumpError [:a]
+splat: LocalJumpError [[1, 2]]
+kw nil: NoMethodError [:k]
+kwsplat: LocalJumpError [:x, {z: 1}]
+inblock nil: NoMethodError [:b]
+inblock 1: LocalJumpError [:b]
+eval: LocalJumpError [:e]
+typed: LocalJumpError []
+7
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected at least 1)", specializedHere));
+        }
     }
 }

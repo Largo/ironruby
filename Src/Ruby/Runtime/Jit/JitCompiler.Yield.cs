@@ -183,10 +183,6 @@ namespace IronRuby.Runtime.Jit {
             }
             var block = BlockParameter;
             var parts = new List<MSA.Expression>();
-            // as the generic yield: the BlockParam first (no block given raises here, before the arguments), then the arguments
-            // on the yield's line too: the LocalJumpError of a yield without a block has the yielder's frame
-            parts.Add(Ast.Assign(_yieldBfcVar, HelperCall(node.Location.Start.Line + ((_iter != null) ? _iter.LineOffset : 0),
-                typeof(JitYields).GetMethod("ReuseBfcForYield"), _yieldBfcVar, block)));
             if (node.Arguments != null) {
                 foreach (var arg in node.Arguments.Expressions) {
                     JT at;
@@ -200,6 +196,10 @@ namespace IronRuby.Runtime.Jit {
                     args.Add(temp);
                 }
             }
+            // as the generic yield: the arguments, then the BlockParam (no block given raises here, after the arguments, as CRuby
+            // evaluates them first), on the yield's line too: the LocalJumpError of a yield without a block has the yielder's frame
+            parts.Add(Ast.Assign(_yieldBfcVar, HelperCall(node.Location.Start.Line + ((_iter != null) ? _iter.LineOffset : 0),
+                typeof(JitYields).GetMethod("ReuseBfcForYield"), _yieldBfcVar, block)));
             // a call that may run Ruby code: where it may be made (RubyCall)
             RubyCall(node, "yield");
             _pure = false;

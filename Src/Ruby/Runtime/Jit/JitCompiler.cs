@@ -2872,6 +2872,15 @@ namespace IronRuby.Runtime.Jit {
             }
             declared.AddRange(after);
 
+            // the arguments into locals of their own, made before the BlockParam (below)
+            var argValues = new List<MSA.Expression>();
+            for (int i = 0; i < args.Count; i++) {
+                var temp = Ast.Parameter(typeof(object), "#yield-arg" + i);
+                declared.Add(temp);
+                argValues.Add(Ast.Assign(temp, Ast.Convert(args[i], typeof(object))));
+                args[i] = temp;
+            }
+
             MSA.Expression yieldValue;
             var procSelf = Ast.Call(typeof(RubyOps).GetMethod("GetProcSelf"), _yieldBlock);
             switch (args.Count) {
@@ -2888,7 +2897,9 @@ namespace IronRuby.Runtime.Jit {
             declared.Add(value);
 
             var parts = new List<MSA.Expression>(before);
-            // as the generic yield: the BlockParam first (no block given raises here, before the arguments), then the call
+            // as the generic yield: the arguments, then the BlockParam (no block given raises here, after the arguments, as CRuby
+            // evaluates them first: YieldCall), then the call
+            parts.AddRange(argValues);
             parts.Add(Ast.Assign(_yieldBfc, Ast.Call(typeof(RubyOps).GetMethod("ReuseBfcForYield"), _yieldBfc, _yieldBlock)));
             parts.Add(Ast.Assign(value, yieldValue));
             parts.Add(Ast.IfThen(Ast.Call(JitRuntime.M("YieldJumped"), _yieldBfc),
