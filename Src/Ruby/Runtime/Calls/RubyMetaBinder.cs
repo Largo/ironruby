@@ -256,7 +256,9 @@ namespace IronRuby.Runtime.Calls {
         /// <summary>
         /// A conversion of a library method's argument raises its error in that method's frame, as MRI's C method does (`can't
         /// convert Odd into Integer' starts at `Array#first'): every error the rule throws gets the frame. The rule's other paths
-        /// - the conversions that succeed - are left as they are.
+        /// - the conversions that succeed - are left as they are. An error with a frame of its own already - a wrong number of
+        /// arguments to the conversion method, `def o.to_int(x)' - keeps it, and the library method's goes after it
+        /// (RubyExceptionData.SetCalleeFrame).
         /// </summary>
         private sealed class CalleeFrameRewriter : ExpressionVisitor {
             private readonly string/*!*/ _label;

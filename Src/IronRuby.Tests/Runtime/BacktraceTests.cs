@@ -2065,5 +2065,33 @@ p lbl { ""q"".center(:z) }
 ");
         }
 
+        /// <summary>
+        /// A wrong number of arguments to an argument's conversion method (`def o.to_int(x)') raises in that method's frame, at its
+        /// definition, and the library method's frame (Array#first) follows it, as in MRI: the conversion rule's library label used
+        /// to replace the conversion method's frame.
+        /// </summary>
+        public void Backtrace_ConversionArityFrame1() {
+            TestOutput(@"
+o = Object.new
+def o.to_int(x) = 1
+def o.to_str(a, b) = ""s""
+def bt = yield rescue [$!.class, $!.backtrace.first(3).map { |l| l.sub(/^.*\//, '') }]
+p bt { [1, 2].first(o) }
+p bt { [1, 2].first(o) }
+p bt { ""ab"".center(o) }
+p bt { ""ab"".include?(o) }
+p bt { Integer(o) }
+p bt { [1].first(Object.new) }
+e = ([1, 2].first(o) rescue $!); p e.backtrace.first(2).map { |l| l.sub(/^.*\//, '') }
+", @"
+[ArgumentError, [""Backtrace_ConversionArityFrame1.rb:3:in 'to_int'"", ""Backtrace_ConversionArityFrame1.rb:6:in 'Array#first'"", ""Backtrace_ConversionArityFrame1.rb:6:in 'block in <main>'""]]
+[ArgumentError, [""Backtrace_ConversionArityFrame1.rb:3:in 'to_int'"", ""Backtrace_ConversionArityFrame1.rb:7:in 'Array#first'"", ""Backtrace_ConversionArityFrame1.rb:7:in 'block in <main>'""]]
+[ArgumentError, [""Backtrace_ConversionArityFrame1.rb:3:in 'to_int'"", ""Backtrace_ConversionArityFrame1.rb:8:in 'String#center'"", ""Backtrace_ConversionArityFrame1.rb:8:in 'block in <main>'""]]
+[ArgumentError, [""Backtrace_ConversionArityFrame1.rb:4:in 'to_str'"", ""Backtrace_ConversionArityFrame1.rb:9:in 'String#include?'"", ""Backtrace_ConversionArityFrame1.rb:9:in 'block in <main>'""]]
+[ArgumentError, [""Backtrace_ConversionArityFrame1.rb:4:in 'to_str'"", ""Backtrace_ConversionArityFrame1.rb:10:in 'Kernel#Integer'"", ""Backtrace_ConversionArityFrame1.rb:10:in 'block in <main>'""]]
+[TypeError, [""Backtrace_ConversionArityFrame1.rb:11:in 'Array#first'"", ""Backtrace_ConversionArityFrame1.rb:11:in 'block in <main>'"", ""Backtrace_ConversionArityFrame1.rb:5:in 'Object#bt'""]]
+[""Backtrace_ConversionArityFrame1.rb:3:in 'to_int'"", ""Backtrace_ConversionArityFrame1.rb:12:in 'Array#first'""]
+");
+        }
     }
 }
