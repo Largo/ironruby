@@ -2975,6 +2975,33 @@ JSON::Ext::Parser
         }
 
         /// <summary>
+        /// JSON::Ext::Parser.parse converts the source's encoding before it checks the options, as the json
+        /// gem's cParser_m_parse does, and once more after: an encode that raises is the error before options
+        /// that are not a Hash.
+        /// </summary>
+        public void Json_ParserParseEncoding1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# JSON::Ext::Parser.parse converts the source's encoding before it checks the options, and once more after
+s = '[1]'.encode('UTF-16LE')
+def s.encode(*) = raise(ArgumentError, 'from encode')
+p((JSON::Parser.parse(s, 1) rescue [$!.class, $!.message]))
+p((JSON::Parser.parse(1, 1) rescue [$!.class, $!.message]))
+p((JSON::Parser.parse('[1]', 1) rescue [$!.class, $!.message]))
+u = '[0]'.encode('UTF-16LE')
+def u.encode(*) = '[1]'.encode('UTF-16LE')
+p JSON::Parser.parse(u, nil), JSON::Parser.parse('[2]'.encode('UTF-16LE'), {})
+", @"
+[ArgumentError, ""from encode""]
+[TypeError, ""no implicit conversion of Integer into String""]
+[TypeError, ""wrong argument type Integer (expected Hash)""]
+[1]
+[2]
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

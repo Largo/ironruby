@@ -689,8 +689,11 @@ namespace IronRuby.StandardLibrary.Json {
                         BinaryOpStorage/*!*/ encodeStorage, ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<IntegerValue>/*!*/ integerCast,
                         object self, [DefaultProtocol, NotNull]MutableString/*!*/ source, object options) {
 
+                        // convert_encoding(StringValue(source)) comes before parser_config_init, so an encode that raises is
+                        // the error before options that are not a Hash; cParser_parse converts once more
+                        source = ConvertEncoding(encodeStorage, toStr, source);
                         return ParserConfig.Parse(decimalHook, deprecationWarning, encodeStorage, toStr, integerCast,
-                            source, ParserConfig.CheckOptions(decimalHook.Context, options), 2);
+                            source, ParserConfig.CheckOptions(decimalHook.Context, options), 1);
                     }
                 }
             }
