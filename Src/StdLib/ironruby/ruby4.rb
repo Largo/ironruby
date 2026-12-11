@@ -1085,7 +1085,7 @@ module Enumerable
       i = 0
       while i < others.size
         sources << __zip_source__(others[i])
-        i += 1
+        i = i.succ
       end
       enumerated = sources.reject { |source| source.is_a?(Array) || ZipIntegerRange__ === source }
       if !block && !enumerated.empty? && __zip_quiet_each__(self) &&

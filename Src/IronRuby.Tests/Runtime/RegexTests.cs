@@ -1684,6 +1684,25 @@ p [3, 1, 2].min(o), [3, 1, 2].max(o)
 [3, 2]
 ");
         }
+
+        /// <summary>
+        /// Enumerable#zip visits each of its arguments whatever Integer#+ does: the prelude's loop counts with Integer#succ, so an
+        /// Integer#+ redefined to skip one still has the argument that does not respond to #each refused. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Enumerable_ZipSuccIndex1() {
+            TestOutput(@"
+require 'ruby4'
+class Integer
+  alias plus_before_test +
+  def +(o) = (self == 0 && o == 1) ? 2 : plus_before_test(o)
+end
+p(({}.zip([], Object.new) rescue $!))
+p [1].zip([2], [3])
+", @"
+#<TypeError: wrong argument type Object (must respond to :each)>
+[[1, 2, 3]]
+");
+        }
     }
 }
 
