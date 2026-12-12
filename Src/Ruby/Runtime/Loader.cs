@@ -1452,6 +1452,10 @@ namespace IronRuby.Runtime {
 
         private void AddLoadedFile(MutableString/*!*/ path) {
             lock (_loadedFiles) {
+                // MRI's rb_provide_feature
+                if (_loadedFiles.IsFrozen) {
+                    throw RubyExceptions.CreateRuntimeError("$LOADED_FEATURES is frozen; cannot append feature");
+                }
                 _loadedFiles.Add(path);
             }
         }
