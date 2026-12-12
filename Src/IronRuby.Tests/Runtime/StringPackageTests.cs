@@ -219,5 +219,29 @@ FrozenError
 #<TypeError: wrong argument type Symbol (expected String or Integer)>
 ");
         }
+
+        public void Pack_BufferIntoItself1() {
+            TestOutput(@"
+%w[a* B* h* m u M p].each do |f|
+  s = ""xy"".b
+  begin
+    [s].pack(f, buffer: s)
+  rescue ArgumentError => e
+    puts ""#{f}: #{e.message}""
+  end
+end
+s = ""xy"".b
+p [1, ""z""].pack(""Ca"", buffer: s)
+", @"
+a*: cannot pack buffer object into itself
+B*: cannot pack buffer object into itself
+h*: cannot pack buffer object into itself
+m: cannot pack buffer object into itself
+u: cannot pack buffer object into itself
+M: cannot pack buffer object into itself
+p: cannot pack buffer object into itself
+""xy\x01z""
+");
+        }
     }
 }
