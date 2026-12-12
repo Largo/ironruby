@@ -181,7 +181,10 @@ def probe_family
   a = SNode.new(1); a.parent = SNode.new(2); a.parent.parent = SNode.new(3); a.parent.parent.left = a.parent
   a
 end
-N.times { a = probe_family; PROBE.same_up(a, a.parent); PROBE.grand_same(a); PROBE.lefty(a) }
+# the probes hot again: the rows between the warm-up and theirs move the method version, which sends a compiled Probe
+# method back to profiling (it would meet its row generic)
+def warm_probes = N.times { a = probe_family; PROBE.same_up(a, a.parent); PROBE.grand_same(a); PROBE.lefty(a) }
+warm_probes
 
 tree = STree.new
 N.times { |k| num = (k % 300 == 7) ? -(k % 5) - 1 : (k * 7919) % 1000; tree.put(num); tree.last(num) }
@@ -224,6 +227,7 @@ t('the callee removed: method_missing, then NoMethodError') {
 }
 
 t('identity on a chain: nil, an Integer, a node') {
+  warm_probes
   a = probe_family
   b = SNode.new(4); b.parent = 7
   c = SNode.new(6)
@@ -246,6 +250,7 @@ t('a link of another class with a parent method of its own') {
   [(s.put(-1) rescue $!.class), odd.parent]
 }
 t('a private reader of the name on another class') {
+  warm_probes
   n = SNode.new(10); n.parent = SNode.new(20); n.parent.parent = PrivLeft.new
   [(PROBE.lefty(n) rescue $!.class), PROBE.lefty(probe_family), PROBE.same_up(n, n.parent)]
 }

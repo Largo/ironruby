@@ -1936,7 +1936,10 @@ def probe_family
   a = SNode.new(1); a.parent = SNode.new(2); a.parent.parent = SNode.new(3); a.parent.parent.left = a.parent
   a
 end
-N.times { a = probe_family; PROBE.same_up(a, a.parent); PROBE.grand_same(a); PROBE.lefty(a) }
+# the probes hot again: the rows between the warm-up and theirs move the method version, which sends a compiled Probe
+# method back to profiling (it would meet its row generic)
+def warm_probes = N.times { a = probe_family; PROBE.same_up(a, a.parent); PROBE.grand_same(a); PROBE.lefty(a) }
+warm_probes
 
 tree = STree.new
 N.times { |k| num = (k % 300 == 7) ? -(k % 5) - 1 : (k * 7919) % 1000; tree.put(num); tree.last(num) }
@@ -1954,6 +1957,7 @@ t('the callee writes an ivar the caller reads after it') { mode_row(:count) }
 t('the callee replaces the root the caller compared with') { mode_row(:root) }
 
 t('identity on a chain: nil, an Integer, a node') {
+  warm_probes
   a = probe_family
   b = SNode.new(4); b.parent = 7
   c = SNode.new(6)
@@ -1962,6 +1966,7 @@ t('identity on a chain: nil, an Integer, a node') {
    (PROBE.grand_same(c) rescue $!.class)]
 }
 t('a private reader of the name on another class') {
+  warm_probes
   n = SNode.new(10); n.parent = SNode.new(20); n.parent.parent = PrivLeft.new
   [(PROBE.lefty(n) rescue $!.class), PROBE.lefty(probe_family), PROBE.same_up(n, n.parent)]
 }
@@ -1985,7 +1990,7 @@ a private reader of the name on another class                    => [NoMethodErr
 hot again after everything                                       => [2002, 1508, 0, 10] (Array)
 ");
             int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
-            Assert(specializedHere >= 25, System.String.Format("methods specialized: {0} (expected at least 25)", specializedHere));
+            Assert(specializedHere >= 30, System.String.Format("methods specialized: {0} (expected at least 30)", specializedHere));
         }
         /// <summary>
         /// Calls of methods that are no leaf, on self, a local or an instance variable, taken by the screen where the typed body
