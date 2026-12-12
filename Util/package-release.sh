@@ -221,34 +221,6 @@ if [ -f "$bin/IronRuby.Startup.dll" ]; then
     on=$(sort -n "$check/on" | sed -n 3p) off=$(sort -n "$check/off" | sed -n 3p)
     best_on=$(sort -n "$check/on" | sed -n 1p) best_off=$(sort -n "$check/off" | sed -n 1p)
     times="\`ir -e 1\` $on ms with it, $off ms without (median of 5; best $best_on / $best_off ms)"
-    # DIAGNOSTIC (not for merging): the macOS start-up of the library, in detail
-    if [ "${IR_STARTUP_DIAG:-0}" = 1 ]; then
-      echo "diag: $(uname -a); $(sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize 2>/dev/null | tr '\n' ' '); load $(uptime | sed 's/.*averages*: //')"
-      d_on=""; d_off=""
-      for i in $(seq 1 15); do
-        t=$(now); stage_ir -e 1 >/dev/null; d_on="$d_on $(( $(now) - t ))"
-        t=$(now); IR_STARTUP_DLL=none stage_ir -e 1 >/dev/null; d_off="$d_off $(( $(now) - t ))"
-      done
-      echo "diag: ir -e 1 with:   $d_on"
-      echo "diag: ir -e 1 without:$d_off"
-      for v in with none; do
-        for r in 1 2; do
-          if [ $v = with ]; then e=; else e=none; fi
-          IR_STARTUP_DLL=$e IR_PHASE_TIMES=1 IR_STARTUP_DLL_TRACE=1 stage_ir -e 1 2>&1 >/dev/null |
-            grep -E "^\[phase\]|IronRuby.Startup: (loaded|registered|[0-9]+ of|[0-9]+ precompiled|[0-9]+ prebuilt)" | sed "s/^/diag $v $r: /"
-        done
-      done
-      t=$(now); DOTNET_TieredCompilation=0 stage_ir -e 1 >/dev/null; a=$(( $(now) - t ))
-      t=$(now); DOTNET_TieredCompilation=0 IR_STARTUP_DLL=none stage_ir -e 1 >/dev/null; b=$(( $(now) - t ))
-      t=$(now); DOTNET_ReadyToRun_DisableFutureAccess=1 stage_ir -e 1 >/dev/null; c=$(( $(now) - t ))
-      echo "diag: TC=0 with $a without $b"
-      for v in with none; do
-        if [ $v = with ]; then e=; else e=none; fi
-        DOTNET_JitStdOutFile="$check/jit-$v" DOTNET_JitDisasmSummary=1 IR_STARTUP_DLL=$e stage_ir -e 1 >/dev/null
-        echo "diag: JIT $v: $(grep -c 'JIT compiled' "$check/jit-$v") methods, Tier0 $(grep 'JIT compiled' "$check/jit-$v" | grep -v dynamicClass | grep -c Tier0), $(grep 'JIT compiled' "$check/jit-$v" | grep -c 'Instrumented'), instrumented"
-        grep 'JIT compiled' "$check/jit-$v" | grep -v dynamicClass | sed 's/.*JIT compiled //' | sort | uniq -c | sort -rn | head -40 | sed "s/^/diag jit $v: /"
-      done
-    fi
     # A library that does not make the start faster is only a risk. Judged by the best run of each, which a busy
     # machine disturbs least: on a box at load 30 the medians once had it the other way round.
     if [ "$best_on" -lt "$best_off" ]; then
