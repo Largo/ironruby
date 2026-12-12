@@ -14623,6 +14623,40 @@ p l.take(o).to_a, l.drop(o).to_a, l.first(o)
         }
 
         /// <summary>
+        /// Process's pids, priorities, rlimit resources and values and spawn's pgroup: take a private #to_int, as
+        /// NUM2PIDT, NUM2INT and rb_to_int do. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_Process1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+z = Object.new; class << z; private def to_int = 0; end
+r = Object.new; class << r; private def to_int = Process::RLIMIT_CORE; end
+p Process.getpgid(z) == Process.getpgrp, Process.getsid(z).class, Process.getpriority(Process::PRIO_PROCESS, z).class
+p Process.kill(0, z), (Process.waitpid(z) rescue $!.class)
+p Process.getrlimit(r) == Process.getrlimit(:CORE)
+soft, hard = Process.getrlimit(:CORE)
+s = Object.new; s.define_singleton_method(:to_int) { soft }; s.singleton_class.send(:private, :to_int)
+p Process.setrlimit(r, s, hard), Process.getrlimit(:CORE)[0] == soft
+pid = spawn(""true"", pgroup: z)
+Process.wait(pid)
+p $?.success?
+", @"
+true
+Integer
+Integer
+1
+Errno::ECHILD
+true
+nil
+true
+true
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.

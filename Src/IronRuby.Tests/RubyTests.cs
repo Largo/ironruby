@@ -1837,6 +1837,7 @@ namespace IronRuby.Tests {
                 PrivateToInt_Indices1,
                 SampleRandomResult1,
                 PrivateToInt_Enumerator1,
+                PrivateToInt_Process1,
                 Inspect_LibraryObject1,
                 Encode_UndefinedInCodePage1,
                 IO_ReadlineStorageConversions1,

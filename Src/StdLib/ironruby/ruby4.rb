@@ -9065,10 +9065,11 @@ module Process
   # different TypeErrors it reports for "no #to_int" and "#to_int gave something else".
   def self.__integer_value__(value)
     return value if value.is_a?(Integer)
-    unless value.respond_to?(:to_int)
+    # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+    unless __ir_responds_to__(value, :to_int)
       raise TypeError, "no implicit conversion of #{value.class} into Integer"
     end
-    result = value.to_int
+    result = value.__send__(:to_int)
     unless result.is_a?(Integer)
       raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{__ir_conversion_result_name__(result)})"
     end
@@ -9508,10 +9509,11 @@ module Process
         pgroup = nil
       else
         unless value.is_a?(Integer)
-          unless value.respond_to?(:to_int) && !value.is_a?(Symbol)
+          # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+          unless __ir_responds_to__(value, :to_int) && !value.is_a?(Symbol)
             raise TypeError, "no implicit conversion of #{value.class} into Integer"
           end
-          value = value.to_int
+          value = value.__send__(:to_int)
         end
         raise ArgumentError, "negative process group ID : #{value}" if value < 0
         pgroup = value
@@ -9690,10 +9692,11 @@ module Process
           name = resource.to_str
           return __rlimit_by_name__(name, resource) if name.is_a?(String)
         end
-        unless resource.respond_to?(:to_int)
+        # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+        unless __ir_responds_to__(resource, :to_int)
           raise TypeError, "no implicit conversion of #{resource.class} into Integer"
         end
-        value = resource.to_int
+        value = resource.__send__(:to_int)
         unless value.is_a?(Integer)
           raise TypeError, "can't convert #{resource.class} to Integer"
         end
@@ -9730,10 +9733,11 @@ module Process
         value = const_get("RLIM_#{name}")
       end
       unless value.is_a?(Integer)
-        unless value.respond_to?(:to_int)
+        # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+        unless __ir_responds_to__(value, :to_int)
           raise TypeError, "no implicit conversion of #{value.class} into Integer"
         end
-        value = value.to_int
+        value = value.__send__(:to_int)
         unless value.is_a?(Integer)
           raise TypeError, "can't convert to Integer"
         end
@@ -9747,18 +9751,18 @@ module Process
 
   unless respond_to?(:getpgid)
     def getpgid(pid)
-      __check__(__getpgid__(pid.to_int))
+      __check__(__getpgid__(__integer_value__(pid)))
     end
     module_function :getpgid
 
     def setpgid(pid, pgid)
-      __check__(__setpgid__(pid.to_int, pgid.to_int))
+      __check__(__setpgid__(__integer_value__(pid), __integer_value__(pgid)))
       0
     end
     module_function :setpgid
 
     def getsid(pid = 0)
-      __check__(__getsid__(pid.to_int))
+      __check__(__getsid__(__integer_value__(pid)))
     end
     module_function :getsid
 
@@ -9826,13 +9830,13 @@ module Process
 
   unless respond_to?(:getpriority)
     def getpriority(which, who)
-      result = __getpriority__(which.to_int, who.to_int)
+      result = __getpriority__(__integer_value__(which), __integer_value__(who))
       result <= -1000 ? __check__(result + 1000) : result
     end
     module_function :getpriority
 
     def setpriority(which, who, priority)
-      __check__(__setpriority__(which.to_int, who.to_int, priority.to_int))
+      __check__(__setpriority__(__integer_value__(which), __integer_value__(who), __integer_value__(priority)))
       0
     end
     module_function :setpriority
