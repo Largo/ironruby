@@ -2265,6 +2265,26 @@ end
         }
 
         /// <summary>
+        /// A warning shows an extended-mode comment as (?#) only where extended mode is on: (?x) and (?-x) switch it for the rest of
+        /// the pattern, past the end of their group too, and (?x:...) and (?-x:...) inside their own. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_InlineOptionScope1() {
+            TestOutput(@"
+def Warning.warn(m, category: nil) = print(m.sub(/\A.*?warning: [^\/]*/, """"))
+[""(a**(?-x)b#c)d"", ""x(a**(?-x)b)d#e"", ""x(a**(?-x)b#c)d #e\nf"", ""a**((?-x)a)(?x)b#c"", ""a**(?-x:b(?x)c)#d"", ""x(?-x:a**b#c)d#e""].each { |s| Regexp.new(s, Regexp::EXTENDED) }
+Regexp.new(""a**(?-x)b#c(?x)d#e"")
+", @"
+/(a**(?-x)b#c)d/
+/x(a**(?-x)b)d#e/
+/x(a**(?-x)b#c)d #e\x0af/
+/a**((?-x)a)(?x)b(?#)/
+/a**(?-x:b(?x)c)(?#)/
+/x(?-x:a**b#c)d(?#)/
+/a**(?-x)b#c(?x)d(?#)/
+", 0, 7);
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.

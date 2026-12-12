@@ -270,6 +270,7 @@ namespace IronRuby.Tests {
                 Regex_InvalidLevelName1,
                 Regex_NumberedLevelReference1,
                 Regex_EmptyBraces1,
+                Regex_InlineOptionScope1,
                 Regex_CommentNotAtom1,
                 Regex_ExtendedVerticalTab1,
                 Regex_ExtendedLiteralBrace1,
