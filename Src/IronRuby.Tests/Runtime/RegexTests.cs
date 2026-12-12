@@ -1801,6 +1801,24 @@ nested repeat operator '?' and '*' was replaced with '*' in regular expression
         }
 
         /// <summary>
+        /// An extended-mode # comment is no token, as white space is not: (?:a*)#note\n+ warns about the nested repeat as
+        /// (?:a*)+ does. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ExtendedCommentNotToken1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """").sub(/: \/.*\z/m, ""\n""))
+[""(?:a*)#note\n+"", ""(?:a*) #c\n #d\n+"", ""a*#x\n*"", ""(?:a*)#n\nb+""].each { |s| Regexp.new(s, Regexp::EXTENDED) }
+p Regexp.new(""a*#x\n*"", Regexp::EXTENDED).match(""aa"")[0]
+", @"
+regular expression has redundant nested repeat operator '*'
+regular expression has redundant nested repeat operator '*'
+regular expression has redundant nested repeat operator '*'
+regular expression has redundant nested repeat operator '*'
+""aa""
+", 0, 4);
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.
