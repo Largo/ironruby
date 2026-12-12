@@ -3300,6 +3300,28 @@ invalid UTF-8: [""ok""]
         }
 
         /// <summary>
+        /// State#generate and Coder#dump take false, as nil, for no IO and answer the JSON, as the json gem's
+        /// cState_generate does; false was written to.
+        /// </summary>
+        public void Json_StateGenerateFalse1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'; require 'stringio'
+
+# State#generate's and Coder#dump's IO: nil and false are none, and the JSON is the answer
+io = StringIO.new
+p JSON::State.new.generate([1], false), JSON::State.new.generate([1], nil), JSON::State.new.generate([1], io).equal?(io), io.string
+p JSON::Coder.new.dump([2], false), JSON::Coder.new.dump([2])
+", @"
+""[1]""
+""[1]""
+true
+""[1]""
+""[2]""
+""[2]""
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

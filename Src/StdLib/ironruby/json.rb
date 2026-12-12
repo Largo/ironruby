@@ -245,10 +245,10 @@ module JSON
       @__options__[name.to_sym] = value
     end
 
-    # cState_generate: to an IO, if one is given, and then the IO is the answer
+    # cState_generate: to an IO, if one is given (nil and false are none), and then the IO is the answer
     def generate(obj, io = nil)
       json = JSON.generate(obj, to_h)
-      return json if io.nil?
+      return json unless io
       io.write(json)
       io
     end
