@@ -3322,6 +3322,39 @@ true
         }
 
         /// <summary>
+        /// A frozen JSON::State's options do not change: its setters, configure and merge are a FrozenError, as
+        /// in the json gem; a Coder's frozen State could be made non-strict.
+        /// </summary>
+        public void Json_StateFrozen1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# a frozen State's options do not change: a setter, configure, merge and []= are a FrozenError
+def t(l) = (puts ""#{l}: #{yield.inspect.gsub(/0x\h+/, 'X')}"" rescue puts ""#{l}: #{$!.class}: #{$!.message.gsub(/0x\h+/, 'X')}"")
+frozen = JSON::State.new.freeze
+t('setter') { frozen.indent = 'x' }
+t('strict=') { frozen.strict = true }
+t('configure') { frozen.configure(indent: 'x') }
+t('merge') { frozen.merge(indent: 'x') }
+t('unchanged') { [frozen.indent, frozen.strict] }
+t('receiver') { (frozen.indent = 'x') rescue $!.receiver.equal?(frozen) }
+t('Coder') { JSON::Coder.new.instance_variable_get(:@state).tap { |st| st.strict = false } }
+t('Coder dump') { JSON::Coder.new.dump([Object.new]) }
+t('not frozen') { st = JSON::State.new; st.indent = '  '; st.configure(space: ' '); [st.indent, st.space] }
+", @"
+setter: FrozenError: can't modify frozen JSON::Ext::Generator::State: #<JSON::Ext::Generator::State:X>
+strict=: FrozenError: can't modify frozen JSON::Ext::Generator::State: #<JSON::Ext::Generator::State:X>
+configure: FrozenError: can't modify frozen JSON::Ext::Generator::State: #<JSON::Ext::Generator::State:X>
+merge: FrozenError: can't modify frozen JSON::Ext::Generator::State: #<JSON::Ext::Generator::State:X>
+unchanged: ["""", false]
+receiver: true
+Coder: FrozenError: can't modify frozen JSON::Ext::Generator::State: #<JSON::Ext::Generator::State:X>
+Coder dump: JSON::GeneratorError: Object not allowed in JSON
+not frozen: [""  "", "" ""]
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

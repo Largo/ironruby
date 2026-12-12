@@ -183,7 +183,7 @@ module JSON
     # State is a C struct, with no instance variables to show.
     ATTRIBUTES.each_key do |name|
       define_method(name) { @__options__[name] }
-      define_method(:"#{name}=") { |value| @__options__[name] = value }
+      define_method(:"#{name}=") { |value| __ir_check_frozen__; @__options__[name] = value }
     end
 
     # Upstream spells the predicates without the "is" and answers a boolean.
@@ -193,6 +193,12 @@ module JSON
     def strict? = !!@__options__[:strict]
 
     private def allow_duplicate_key? = @__options__[:allow_duplicate_key]
+
+    # rb_check_frozen: the options are a Hash of the State's own, which freezing the State does not freeze, so
+    # every change checks the State itself - a Coder's frozen State keeps its options
+    private def __ir_check_frozen__
+      ::Kernel.raise ::FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
+    end
 
     # Circular references are refused whenever there is a nesting limit.
     def check_circular? = !@__options__[:max_nesting].zero?
@@ -218,6 +224,7 @@ module JSON
     end
 
     def configure(opts)
+      __ir_check_frozen__
       opts = opts.to_h if !opts.is_a?(Hash) && opts.respond_to?(:to_h)
       opts.each do |key, value|
         key = key.to_sym
@@ -242,6 +249,7 @@ module JSON
     end
 
     def []=(name, value)
+      __ir_check_frozen__
       @__options__[name.to_sym] = value
     end
 
