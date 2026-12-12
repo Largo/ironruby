@@ -1092,6 +1092,12 @@ namespace IronRuby.Builtins {
                             // Onigmo's CLOSE_BRACKET_WITHOUT_ESC_WARN (a ']' that starts the pattern is allowed)
                             Warn("regular expression has ']' without escape", false);
                         }
+                        if (_extended && Char.IsWhiteSpace((char)c)) {
+                            // White space Onigmo keeps under /x (\v, U+0085, U+00A0...) goes to .NET escaped: which of
+                            // these IgnorePatternWhitespace drops differs between .NET versions (.NET 11 drops \v).
+                            _sb.Append("\\u").Append(c.ToString("X4", System.Globalization.CultureInfo.InvariantCulture));
+                            break;
+                        }
                         if (Char.IsHighSurrogate((char)c) && Peek() >= 0xdc00 && Peek() <= 0xdfff) {
                             // A literal character above U+FFFF is a surrogate pair, and a quantifier
                             // after it applies to the whole of it, not to its trailing half.

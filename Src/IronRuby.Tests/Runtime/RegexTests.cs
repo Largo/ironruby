@@ -1917,6 +1917,29 @@ p((/a/.match(""a"").match(BasicObject.new) rescue $!))
         }
 
         /// <summary>
+        /// White space Onigmo keeps under /x (\v, U+0085, U+00A0, U+3000, U+2028) is a character, in a class and under a
+        /// quantifier, on every .NET: which of them IgnorePatternWhitespace drops differs between .NET 10 and .NET 11.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ExtendedOnigmoKeepsSpace1() {
+            TestOutput(@"
+[""\v"", ""\u0085"", ""\u00a0"", ""\u3000"", ""\u2028""].each do |w|
+  r = Regexp.new(""a#{w}b"", Regexp::EXTENDED)
+  p [w.ord, r =~ ""ab"", r =~ ""a#{w}b"", Regexp.new(""a#{w}*b"", Regexp::EXTENDED) =~ ""a#{w}#{w}b"", Regexp.new(""[#{w}]"", Regexp::EXTENDED) =~ w]
+end
+p(/a\vb/x =~ ""a\vb"", /(?i)a\v/x =~ ""A\v"")
+", @"
+[11, nil, 0, 0, 0]
+[133, nil, 0, 0, 0]
+[160, nil, 0, 0, 0]
+[12288, nil, 0, 0, 0]
+[8232, nil, 0, 0, 0]
+0
+0
+");
+        }
+
+        /// <summary>
         /// In extended mode Onigmo skips a space, \t, \n, \f and \r, but not a vertical tab, which stays a character a quantifier
         /// applies to (Regex_ExtendedWhitespace1 skipped all of \t-\r). Expected output is CRuby 4.0's.
         /// </summary>
