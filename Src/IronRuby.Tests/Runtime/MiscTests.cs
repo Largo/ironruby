@@ -14927,5 +14927,31 @@ joined: defined
 end
 ");
         }
+
+        /// <summary>
+        /// A begin/rescue whose value the method or block returns (IR_RESCUE_TAIL_RETURN): the value is returned once the statements
+        /// are marked as run to their end, so the rescue's finally restores nothing on a run that raises nothing. $! after it, inside
+        /// an outer rescue clause, with `rescue => e' entered, an explicit return, a throw through it and a block's.
+        /// </summary>
+        public void Method_RescueTailReturn1() {
+            TestOutput(@"
+def errinfo = $!&.message
+def tail_rescue(x) begin; x + 1; rescue StandardError; 0; end end
+def tail_e(x) begin; x == 1 ? raise(""te"") : x; rescue => e; [e.message, errinfo]; end end
+def tail_explicit(x) begin; return [:ret, errinfo] if x.odd?; x; rescue; 0; end end
+def tail_throw(x) begin; throw :tt, [:thrown, errinfo] if x.odd?; x; rescue; 0; end end
+r = []
+200.times do |i|
+  a = [tail_rescue(i % 2), errinfo]
+  b = begin; raise ""outer""; rescue; [tail_rescue(i % 2), tail_e(i % 2), tail_explicit(i % 2), errinfo]; end
+  c = [catch(:tt) { tail_throw(i % 2) }, [i % 2].map { |v| begin; v.odd? ? raise(""blk"") : v; rescue; [:blk, errinfo]; end }, errinfo]
+  r << [a, b, c] unless r.include?([a, b, c])
+end
+r.each { |x| p x }
+", @"
+[[1, nil], [1, 0, 0, ""outer""], [0, [0], nil]]
+[[2, nil], [2, [""te"", ""te""], [:ret, ""outer""], ""outer""], [[:thrown, nil], [[:blk, ""blk""]], nil]]
+");
+        }
     }
 }

@@ -2352,6 +2352,28 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/rescue (/perf-frame, 2026-12-12, on master cbfa7440) - a begin/rescue whose value is returned restores no `$!`
+  on a run that raises nothing** (gap 22; switch `IR_RESCUE_TAIL_RETURN`). Measured first: with the method JIT a method
+  with `rescue` (method-level or a `begin` block) or `ensure` that raises nothing is now as cheap as one without
+  (Util/bench/rescue-shapes.rb, callgrind count.sh: rescue 2,111 instructions a call, plain 2,109; the bench's bodies, `is_a?`,
+  are JIT-specialized now, so its header's "the JIT refuses is_a?" no longer holds). The gap is the generic body, which most
+  methods run (census of the stdlib and the prelude: 74% never JIT-compiled): under -X:NoJIT a begin/rescue ending a method
+  cost 2,636 against plain's 2,229. Of the ~400, a SetCurrentException on every call: a begin/rescue whose value the method
+  or block returns (its last expression, also `def m ... rescue ... end') returned it from inside the statements, that return
+  left them before Body's "completed" flag (IR_LAZY_ERRINFO's) was set, and the rescue's finally, taking it for a jump,
+  restored `$!` to the value it already had - a runtime call, a thread-static read and write. Found with a probe of the
+  flags in that finally: completed=False on every call. Now the value is stored, the flag set, then the value returned,
+  still inside the handler; an explicit `return` stays a jump. Callgrind, -X:NoJIT, master / off / on: begin_tail (new
+  shape) 2,636 / 2,633 / 2,512, rescue 2,612 / 2,611 / 2,494, rescue_e 2,737 / 2,737 / 2,599; begin_r (value assigned,
+  not returned) 2,933, plain 2,229, else_, ensure and modifier as before; with the JIT every shape as before. Time
+  (ab.rb -r 6, -X:NoJIT): begin_tail 46.5 -> 44.9 ns, rescue 48.0 -> 47.5, plain 40.0 / 39.6 - within the spread: the
+  instructions show the gain, the time does not. Left of the ~280 over plain: `$!` read at entry (GetCurrentException,
+  a thread-static) for the restore after a handled exception - not movable into the handler, since an inner rescue whose
+  clauses do not match leaves `$!` set as the exception goes on - IsReclaimingFiber in the finally, and the handler's
+  own body. Checks: Util/errinfo-matrix.rb (13 rows more: tail rescues raising and not, inside a rescue clause, `rescue
+  => e', an explicit return, retry, nested, throw/catch, a block's, break, a lambda's, a thread) as CRuby 4.0.10 as built,
+  switch off, IR_LIGHT_FRAMES=0, IR_LAZY_ERRINFO=0, -X:NoJIT -X:NoOSR, -X:NoJITCalls; test Method_RescueTailReturn1.
+
 - **perf/nbody round 17+6 (2026-12-07, on master 5aa1ad54 with #316) - a typed body's Integer narrowing inlined**
   (gap 4, candidate (a)'s first half; no JitCompiler.cs or JitStub.cs line). DOTNET_JitDisasm outside valgrind of
   Permute-shaped methods (`n1 = n - 1`, `@count += 1`, `n1.downto(0) { }`, an Int handed on to an Int parameter):
@@ -6439,6 +6461,9 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     Not run: the whole suite, a sweep, the census (no verdict moves).
   - Left: the typed body (`Body` refused: a handler in the typed body, gap 22's last line);
     the read of `$!` at a rescue's entry.
+    perf/rescue (2026-12-12, see Landed): with the method JIT, rescue and ensure are now free (rescue-shapes.rb: as plain).
+    In the generic body a begin/rescue ending a method restored `$!` on every call (IR_RESCUE_TAIL_RETURN): -120 to -140
+    instructions a call; still ~280 over a plain light frame (the `$!` read at entry, IsReclaimingFiber, the handler).
 
 
 - **perf/loopnear (round thirty-nine, 2026-11-27) - a running loop sees a nearer constant appear; a
