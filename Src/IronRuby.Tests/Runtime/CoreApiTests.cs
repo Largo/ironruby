@@ -206,6 +206,61 @@ p 2
         }
 
         /// <summary>
+        /// A signal a thread sends its own process, with no handler trapping it, is raised in the main thread - where
+        /// Thread.handle_interrupt(SignalException => :never) defers it until the block is left - and Process.kill returns
+        /// in the sending thread (CRuby's TestThread#test_handle_interrupt_masks_sigint).
+        /// </summary>
+        public void Process_KillSelfFromThread1() {
+            if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+waiting = Thread::Queue.new
+release = Thread::Queue.new
+inner = false
+Thread.new do
+  waiting.pop
+  Process.kill(:INT, Process.pid)
+  release.push(true)
+end
+begin
+  Thread.handle_interrupt(SignalException => :never) do
+    begin
+      waiting.push(true)
+      release.pop
+    rescue Interrupt
+      inner = true
+      raise
+    end
+  end
+rescue Interrupt
+  puts ""outer""
+end
+puts inner
+begin
+  Thread.new { p Process.kill(:INT, Process.pid) }.join
+  sleep 1
+  p :no
+rescue Interrupt => e
+  p e.class
+end
+begin
+  Thread.new { Process.kill(:TERM, Process.pid) }.join
+  sleep 1
+rescue SignalException => e
+  p e
+end
+", @"
+outer
+false
+1
+Interrupt
+#<SignalException: SIGTERM>
+");
+        }
+
+        /// <summary>
         /// Kernel#set_trace_func works without -trace (it is a TracePoint underneath, as in MRI), and
         /// Thread#set_trace_func / #add_trace_func hook one thread, the latest added hook first.
         /// </summary>
