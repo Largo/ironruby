@@ -1112,6 +1112,12 @@ namespace IronRuby.Builtins {
                             AppendCharacterSet(CharacterSet.MakeCharacter(c, Escape(c)).WithCaseFolds(), true, false);
                             break;
                         }
+                        if (c == '{' && _extended) {
+                            // a { Onigmo read as no interval (a{ 2}) is a literal, and the white space dropped after it must
+                            // not make one for .NET (a{2})
+                            _sb.Append("\\{");
+                            break;
+                        }
                         Append((char)c);
                         break;
                 }

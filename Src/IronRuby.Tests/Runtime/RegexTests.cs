@@ -1645,6 +1645,27 @@ nil
         }
 
         /// <summary>
+        /// In extended mode a { that Onigmo does not read as an interval (a{ 2}, a{1, 2}) is a literal, and the white space
+        /// skipped after it does not make one (a{2} for .NET); a {2} is still a repeat of a. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ExtendedLiteralBrace1() {
+            TestOutput(@"
+['a{ 2}', 'a {2}', 'a{2 }', 'a{1, 2}', 'a{ 1,2}', 'a{2}', 'a{,2}'].each do |s|
+  r = Regexp.new(s, Regexp::EXTENDED)
+  p [s, r =~ ""aa"", r =~ ""a{2}"", r =~ ""a{1,2}"", r =~ ""a{,2}""]
+end
+", @"
+[""a{ 2}"", nil, 0, nil, nil]
+[""a {2}"", 0, nil, nil, nil]
+[""a{2 }"", nil, 0, nil, nil]
+[""a{1, 2}"", nil, nil, 0, nil]
+[""a{ 1,2}"", nil, nil, 0, nil]
+[""a{2}"", 0, nil, nil, nil]
+[""a{,2}"", 0, 0, 0, 0]
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.
