@@ -74,6 +74,12 @@ namespace IronRuby.Builtins {
                 get { return RubyUtils.GetCallSite(ref _dump, Context, "_dump", 1); }
             }
 
+            private CallSite<Func<CallSite, object, object>> _dumpData;
+
+            public CallSite<Func<CallSite, object, object>>/*!*/ DumpData {
+                get { return RubyUtils.GetCallSite(ref _dumpData, Context, "_dump_data", RubyCallSignature.WithImplicitSelf(0)); }
+            }
+
             private CallSite<Func<CallSite, object, object>> _binmode;
 
             public CallSite<Func<CallSite, object, object>>/*!*/ Binmode {
@@ -1260,12 +1266,30 @@ namespace IronRuby.Builtins {
                                 if (obj is IronRuby.StandardLibrary.Threading.RubyQueue || obj is IronRuby.StandardLibrary.Threading.RubyConditionVariable) {
                                     throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no _dump_data is defined for class {0}", _context.GetClassDisplayName(obj)));
                                 }
-                                RequireDumpableAsObject(theClass);
-                                WriteObject(obj);
-                                if (isSet) {
-                                    WriteSetObject(setTable);
-                                } else {
-                                    WriteIVars(obj, instanceNames, encoding);
+                                bool wroteData = false;
+                                if (!IsDumpableAsObject(theClass)) {
+                                    // MRI's T_DATA: an object backed by native data is a 'd' record of what its #_dump_data
+                                    // (private ones too) answers - a Time subclass that aliased _dump_data to _dump and
+                                    // undefined _dump, say - and with no _dump_data it cannot be dumped at all.
+                                    bool ranDataCode = false;
+                                    if (immediate.ResolveMethod("_dump_data", VisibilityContext.AllVisible).Found
+                                        || ObjRespondTo(_sites, immediate, obj, "_dump_data", ref ranDataCode)) {
+                                        object data = _sites.DumpData.Target(_sites.DumpData, obj);
+                                        _writer.Write((byte)'d');
+                                        TestForAnonymous(theClass);
+                                        WriteModuleName(theClass);
+                                        WriteAnObject(data);
+                                        wroteData = true;
+                                    }
+                                }
+                                if (!wroteData) {
+                                    RequireDumpableAsObject(theClass);
+                                    WriteObject(obj);
+                                    if (isSet) {
+                                        WriteSetObject(setTable);
+                                    } else {
+                                        WriteIVars(obj, instanceNames, encoding);
+                                    }
                                 }
                             }
 
