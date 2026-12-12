@@ -3338,8 +3338,9 @@ t('configure') { frozen.configure(indent: 'x') }
 t('merge') { frozen.merge(indent: 'x') }
 t('unchanged') { [frozen.indent, frozen.strict] }
 t('receiver') { (frozen.indent = 'x') rescue $!.receiver.equal?(frozen) }
-t('Coder') { JSON::Coder.new.instance_variable_get(:@state).tap { |st| st.strict = false } }
-t('Coder dump') { JSON::Coder.new.dump([Object.new]) }
+coder = JSON::Coder.new
+t('Coder') { coder.instance_variable_get(:@state).tap { |st| st.strict = false } }
+t('Coder dump') { coder.dump([Object.new]) }
 t('not frozen') { st = JSON::State.new; st.indent = '  '; st.configure(space: ' '); [st.indent, st.space] }
 ", @"
 setter: FrozenError: can't modify frozen JSON::Ext::Generator::State: #<JSON::Ext::Generator::State:X>
