@@ -2388,6 +2388,23 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **round 24 (2026-12-12, on master e1ae1498 with #323) - perf/rescue, perf/crubydiff, perf/nbody** (claude/perf-rescue
+  3acb460a, claude/perf-crubydiff 20ab548b, claude/perf-nbody b7ed972a). perf-rescue: a tail rescue returns without the
+  $! restore (`IR_RESCUE_TAIL_RETURN`), `!=` of two Symbols or two Floats in one rule (`IR_NEQ_SYMBOL_FLOAT`, entry
+  below), "gives NilClass" conversion messages, Bignum equal?/object_id, Numeric#step/#to_c and Kernel#hash where CRuby
+  defines them, Rational/Complex marshal_load private; left: Int64 values from 2**62 to 2**63-1 compare by value.
+  crubydiff: private to_int helpers, the Regexp warning with the preprocessed source, named-backref errors and recompile
+  warnings, nine Onigmo messages, seven to_int sites, Process's nil message; left: never-ending recursion, the
+  static-literal recompile warning, Errno#errno, IO::Buffer offsets, Lazy#with_index, the spawn pgroup message, a
+  visible SystemCallError @__errno__ (kill_spec hangs on both builds). nbody: attribute chains (`IR_JIT_ATTR_CHAINS`),
+  CD's put compiled (`IR_JIT_CHAIN_OBJECTS`, `IR_JIT_SELF_SITES`), non-leaf calls (`IR_JIT_NONLEAF_CALLS`, census +49
+  methods); CD's recurse is still interpreted (arity 4 over MaxArity 3, calls on call results).
+  Gate (2026-12-12, base round 23 b03a85c0 against the round, Release net10.0): IronRuby.Tests Release and Debug PASSED
+  (1,843); all five ruby/spec suites with sweep-check exit 0; matrices (eight modes, `off24` = the six switches
+  off) 1,886 same, 98 baseline, 16 DIFF: string-race in every mode (races, round 17+3) and backtrace-frames' Integer#step
+  row in every mode, where the round prints `Numeric#step` as CRuby 4.0.10 does and the base did not. Micro, both
+  orders, within 0.92-1.08 and opposite between orders. AWFY geomean new/base 1.000, base/new 1.004. Start-up (e1, gem
+  --version, gem list, irb require, irb) new/base 0.970-1.018.
 - **round 23 (2026-12-12, on master cbfa7440 with #322) - yield evaluates its arguments before LocalJumpError**
   (perf/jit-yield d912ef27; a correctness fix in the yield paths, not a speed-up). A yield without a block raised
   LocalJumpError before evaluating its arguments; CRuby 4.0 evaluates them first, so `yield(a + 1)` with a nil `a`
