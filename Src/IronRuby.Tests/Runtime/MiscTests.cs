@@ -3379,6 +3379,33 @@ Array
         }
 
         /// <summary>
+        /// A JSON::Ext::Parser.parse defined anew in its place is what JSON.parse, parse! and load call, with
+        /// options or without, as in the json gem; with options they took the C# parser's fast path.
+        /// </summary>
+        public void Json_ParserParseRedefined1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# JSON::Ext::Parser.parse defined anew in its place is what JSON.parse calls, with options or without
+p JSON.parse('[1]', {}), JSON::Ext::Parser.singleton_methods(false), JSON.constants.include?(:PARSE_REDEFINED)
+class << JSON::Ext::Parser
+  alias_method :original_parse, :parse
+  def parse(source, opts) = [:redefined, original_parse(source, opts)]
+end
+p JSON.parse('[1]'), JSON.parse('[1]', {}), JSON.parse('[1]', symbolize_names: true), JSON.load('[2]'), JSON.parse!('[3]')
+", @"
+[1]
+[:parse]
+false
+[:redefined, [1]]
+[:redefined, [1]]
+[:redefined, [1]]
+[:redefined, [2]]
+[:redefined, [3]]
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

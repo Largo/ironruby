@@ -302,6 +302,10 @@ module JSON
     map { |klass| klass.instance_method(:to_json) }.freeze
   __hide_constant__ :GENERIC_TO_JSON
 
+  # whether JSON::Ext::Parser.parse has been defined anew (JSON::Ext::Parser.singleton_method_added)
+  PARSE_REDEFINED = [false]
+  __hide_constant__ :PARSE_REDEFINED
+
   # json/common.rb's parsing API on top of the C# parser (JSON::Parser.parse). As upstream's, JSON.parse
   # makes object_class, array_class and create_additions on_load procs (ParserOptions.prepare), which
   # the parser calls with each value as it is completed - or, without create_additions, does what the
@@ -314,7 +318,7 @@ module JSON
       # JSON.parse, parse! and load are its parse, as upstream's call Parser.parse
       # nor for an options Hash with a default or a default proc, which can answer for keys it does not
       # have (an array_class), as only prepare's opts[:x] asks it
-      if Parser.equal?(Ext::Parser) && opts.is_a?(::Hash) && !opts.default_proc && opts.default.nil? &&
+      if Parser.equal?(Ext::Parser) && !PARSE_REDEFINED[0] && opts.is_a?(::Hash) && !opts.default_proc && opts.default.nil? &&
           (opts.fetch(:create_additions, false) == false || !(opts[:object_class] || opts[:match_string]))
         # ParserOptions.prepare would make object_class, array_class and create_additions on_load procs;
         # the parser does what they do itself (JsonModule.Parse), without a call of a lambda for every key
@@ -479,6 +483,14 @@ module JSON
   module Ext
     class Parser
       define_singleton_method(:parse, ParserMethods::Parser.instance_method(:parse))
+
+      # JSON.parse's fast path does what this parse does; a parse defined in its place (not only a class
+      # put in its place, JSON.parser=) ends it, so JSON.parse calls that parse, as upstream's always does
+      def self.singleton_method_added(name)
+        PARSE_REDEFINED[0] = true if name == :parse
+        super
+      end
+      private_class_method :singleton_method_added
 
       def initialize(source, opts = nil)
         @source = source
