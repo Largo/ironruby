@@ -13625,6 +13625,8 @@ p d[0, 5], d.include?(""D"")
 begin; Marshal.load(d); rescue TypeError => e; p e.message; end
 c.class_eval { def _load_data(x) = (@x = x.bytesize) }
 p Marshal.load(d).instance_variable_get(:@x)
+t = c.at(0); t.instance_variable_set(:@a, 1)
+p Marshal.dump(t)[0, 3], Marshal.load(Marshal.dump(t)).instance_variable_get(:@a)
 p((Marshal.dump(Class.new(Time) { undef_method :_dump }.new) rescue $!.class))
 ", @"
 false
@@ -13634,6 +13636,8 @@ true
 true
 ""class D needs to have instance method '_load_data'""
 8
+""\x04\bI""
+1
 TypeError
 ");
         }

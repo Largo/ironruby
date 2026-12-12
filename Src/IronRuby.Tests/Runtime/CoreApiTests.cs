@@ -240,6 +240,15 @@ rescue Interrupt
 end
 puts inner
 begin
+  Thread.handle_interrupt(SignalException => :never) do
+    Thread.new { Process.kill(:INT, Process.pid) }.join
+    sleep 0.2
+    puts ""slept""
+  end
+rescue Interrupt
+  puts ""late""
+end
+begin
   Thread.new { p Process.kill(:INT, Process.pid) }.join
   sleep 1
   p :no
@@ -255,6 +264,8 @@ end
 ", @"
 outer
 false
+slept
+late
 1
 Interrupt
 #<SignalException: SIGTERM>
@@ -287,6 +298,11 @@ log
             engine.Runtime.Shutdown();
             AssertEquals(log.Count, 1);
             AssertEquals(log[0].ToString(), "false false aborting");
+
+            // The thread that ran it is a host's, and the next runtime it runs sees it alive.
+            var next = Ruby.CreateEngine();
+            AssertEquals(next.Execute<object>("Thread.current.alive? && Thread.current.status == 'run'"), true);
+            next.Runtime.Shutdown();
         }
 
         /// <summary>
