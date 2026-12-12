@@ -203,20 +203,22 @@ namespace IronRuby.StandardLibrary.Json {
         [RubyMethod("generate", RubyMethodAttributes.PublicSingleton)]
         [RubyMethod("dump", RubyMethodAttributes.PublicSingleton)]
         public static MutableString/*!*/ Generate(ConversionStorage<MutableString>/*!*/ toS, ToJsonHookStorage/*!*/ toJson,
-            ConversionStorage<Proc>/*!*/ toProc, MixedKeysStorage/*!*/ mixedKeys, object self, object obj, [Optional]object opts) {
+            ConversionStorage<Proc>/*!*/ toProc, MixedKeysStorage/*!*/ mixedKeys, UnaryOpStorage/*!*/ keyToS,
+            object self, object obj, [Optional]object opts) {
 
             var options = GeneratorOptions.Parse(toProc, opts, GeneratorOptions.Compact);
-            var writer = new Writer(toS, toJson, mixedKeys, self, options);
+            var writer = new Writer(toS, toJson, mixedKeys, keyToS, self, options);
             writer.WriteValue(obj, options.Depth);
             return MutableString.Create(writer.Builder.ToString(), RubyEncoding.UTF8);
         }
 
         [RubyMethod("pretty_generate", RubyMethodAttributes.PublicSingleton)]
         public static MutableString/*!*/ PrettyGenerate(ConversionStorage<MutableString>/*!*/ toS, ToJsonHookStorage/*!*/ toJson,
-            ConversionStorage<Proc>/*!*/ toProc, MixedKeysStorage/*!*/ mixedKeys, object self, object obj, [Optional]object opts) {
+            ConversionStorage<Proc>/*!*/ toProc, MixedKeysStorage/*!*/ mixedKeys, UnaryOpStorage/*!*/ keyToS,
+            object self, object obj, [Optional]object opts) {
 
             var options = GeneratorOptions.Parse(toProc, opts, GeneratorOptions.Pretty());
-            var writer = new Writer(toS, toJson, mixedKeys, self, options);
+            var writer = new Writer(toS, toJson, mixedKeys, keyToS, self, options);
             writer.WriteValue(obj, options.Depth);
             return MutableString.Create(writer.Builder.ToString(), RubyEncoding.UTF8);
         }
@@ -236,14 +238,16 @@ namespace IronRuby.StandardLibrary.Json {
             private readonly ConversionStorage<MutableString>/*!*/ _toS;
             private readonly ToJsonHookStorage/*!*/ _toJson;
             private readonly MixedKeysStorage/*!*/ _mixedKeys;
+            private readonly UnaryOpStorage/*!*/ _keyToS;
             private readonly object _jsonModule;
             private readonly GeneratorOptions/*!*/ _options;
 
             internal Writer(ConversionStorage<MutableString>/*!*/ toS, ToJsonHookStorage/*!*/ toJson, MixedKeysStorage/*!*/ mixedKeys,
-                object jsonModule, GeneratorOptions/*!*/ options) {
+                UnaryOpStorage/*!*/ keyToS, object jsonModule, GeneratorOptions/*!*/ options) {
                 _toS = toS;
                 _toJson = toJson;
                 _mixedKeys = mixedKeys;
+                _keyToS = keyToS;
                 _jsonModule = jsonModule;
                 _options = options;
             }
@@ -507,6 +511,9 @@ namespace IronRuby.StandardLibrary.Json {
                 bool asJsonCalled = false;
               start:
                 var keyString = key as MutableString;
+                if (keyString != null && keyString.GetType() != typeof(MutableString)) {
+                    keyString = StringSubclassKey(keyString);
+                }
                 if (keyString != null) {
                     string content;
                     if (TryStringContent(keyString, out content)) {
@@ -541,6 +548,19 @@ namespace IronRuby.StandardLibrary.Json {
                 } else {
                     WriteString(StringContent(Protocols.ConvertToString(_toS, key)));
                 }
+            }
+
+            // convert_string_subclass: a key of a String subclass is what its to_s answers, which must be a String
+            private MutableString/*!*/ StringSubclassKey(MutableString/*!*/ key) {
+                var site = _keyToS.GetCallSite("to_s");
+                object converted = site.Target(site, key);
+                var result = converted as MutableString;
+                if (result == null) {
+                    string className = _toS.Context.GetClassName(key);
+                    throw RubyExceptions.CreateTypeError(String.Format("can't convert {0} to String ({0}#to_s gives {1})",
+                        className, _toS.Context.GetClassName(converted)));
+                }
+                return result;
             }
 
             private void WriteArray(IList<object>/*!*/ list, int depth) {

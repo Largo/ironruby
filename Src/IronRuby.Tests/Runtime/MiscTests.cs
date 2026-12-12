@@ -3233,6 +3233,38 @@ Symbol: ArgumentError: wrong number of arguments (given 1, expected 0)
         }
 
         /// <summary>
+        /// A Hash key of a String subclass is written as what its to_s answers, which must be a String, as the
+        /// json gem's convert_string_subclass does; it was written as its own characters.
+        /// </summary>
+        public void Json_StringSubclassKey1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# a key of a String subclass is written as what its to_s answers, which must be a String
+def t(l) = (puts ""#{l}: #{yield.inspect}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+class WireKey < String
+  def to_s = 'wire'
+end
+class BadKey < String
+  def to_s = 1
+end
+t('key') { JSON.generate({ WireKey.new('raw') => 1 }) }
+t('key strict') { JSON.generate({ WireKey.new('raw') => 1 }, strict: true) }
+t('key pretty') { JSON.pretty_generate({ WireKey.new('raw') => 1 }) }
+t('value') { JSON.generate([WireKey.new('raw')]) }
+t('to_s not a String') { JSON.generate({ BadKey.new('raw') => 1 }) }
+t('plain String') { JSON.generate({ 'raw' => 1 }) }
+", @"
+key: ""{\""wire\"":1}""
+key strict: ""{\""wire\"":1}""
+key pretty: ""{\n  \""wire\"": 1\n}""
+value: ""[\""raw\""]""
+to_s not a String: TypeError: can't convert BadKey to String (BadKey#to_s gives Integer)
+plain String: ""{\""raw\"":1}""
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a
