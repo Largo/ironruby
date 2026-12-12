@@ -14788,6 +14788,75 @@ t(:uid_nil) { Process.uid = nil }
         }
 
         /// <summary>
+        /// A private #to_int is called by the implicit conversions, and what it answers must be an Integer, as rb_to_int checks:
+        /// anything else is "can't convert X to Integer (X#to_int gives Y)", and a #to_int that answers its receiver is no loop.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_Results1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+def conv(v) = (o = Object.new; o.define_singleton_method(:to_int) { v }; o.singleton_class.send(:private, :to_int); o)
+def t(l)
+  r = yield
+  puts ""#{l}: #{r.inspect}""
+rescue => e
+  puts ""#{l}: #{e.class}: #{e.message}""
+end
+path = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_private_to_int_results_#{$$}"")
+File.write(path, ""abc"")
+f = File.open(path)
+Warning[:experimental] = false
+[1.5, nil].each do |b|
+  t(""advise"") { f.advise(:normal, conv(b)) }
+  t(""pread"") { f.pread(conv(b), 0) }
+  t(""rand"") { rand(conv(b)) }
+  t(""warn"") { warn(""w"", uplevel: conv(b)) }
+  t(""Enumerator.new"") { Enumerator.new(conv(b)) { }.size }
+  t(""spawn"") { Process.wait(spawn(""true"", pgroup: conv(b))) }
+  t(""ldexp"") { Math.ldexp(0.0, conv(b)) }
+  t(""lazy"") { (1..3).lazy.take(conv(b)).force }
+  t(""SystemCallError"") { SystemCallError.new(""x"", conv(b)) }
+  t(""IO::Buffer"") { IO::Buffer.new(4).set_value(:U8, 0, conv(b)) }
+  t(""Random.new"") { Random.new(conv(b)).seed }
+  t(""values_at"") { Struct.new(:a).new(1).values_at(conv(b)) }
+end
+s = Object.new; s.define_singleton_method(:to_int) { s }; s.singleton_class.send(:private, :to_int)
+t(""SystemCallError self"") { SystemCallError.new(""x"", s) }
+f.close
+File.delete(path)
+", @"
+advise: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+pread: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+rand: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+warn: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+Enumerator.new: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+spawn: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+ldexp: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+lazy: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+SystemCallError: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+IO::Buffer: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+Random.new: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+values_at: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+advise: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+pread: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+rand: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+warn: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+Enumerator.new: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+spawn: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+ldexp: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+lazy: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+SystemCallError: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+IO::Buffer: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+Random.new: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+values_at: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+SystemCallError self: TypeError: can't convert Object to Integer (Object#to_int gives Object)
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.
