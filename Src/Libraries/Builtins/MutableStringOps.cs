@@ -739,6 +739,18 @@ namespace IronRuby.Builtins {
             return context.HasNoInstanceVariablesOrSingleton(self);
         }
 
+        private const int MaxCapacityHint = 1 << 24;
+
+        // String.new(capacity: n) (the prelude's #initialize): the capacity is only a hint about how much room to reserve,
+        // which is taken when it is not absurd - a pointer [s].pack("p") wrote stays good while s grows within it, as in MRI.
+        [RubyMethod("__ir_reserve__", RubyMethodAttributes.PrivateInstance)]
+        public static MutableString/*!*/ Reserve(MutableString/*!*/ self, int capacity) {
+            if (capacity > self.Capacity && capacity <= MaxCapacityHint) {
+                self.EnsureCapacity(capacity);
+            }
+            return self;
+        }
+
         [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
         public static MutableString/*!*/ Reinitialize(MutableString/*!*/ self, [NotNull]byte[] other) {
             self.Clear();
@@ -754,6 +766,9 @@ namespace IronRuby.Builtins {
         [RubyMethod("%")]
         public static MutableString/*!*/ Format(StringFormatterSiteStorage/*!*/ storage, MutableString/*!*/ self, [NotNull]IList/*!*/ args) {
             StringFormatter formatter = new StringFormatter(storage, self.ConvertToString(), self.Encoding, args);
+            if (args is RubyArray) {
+                formatter.CheckArgumentArray();
+            }
             // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
             MutableString result = formatter.Format();
             GC.KeepAlive(formatter);
@@ -4711,6 +4726,7 @@ namespace IronRuby.Builtins {
                 }
             }
             RequireValidEncoding(self);
+            regex.WarnHistoricalBinaryMatch(scope.RubyContext, self);
 
             MatchData match = regex.MatchFromCharacter(self, start, true);
             scope.GetInnerMostClosureScope().CurrentMatch = match;
@@ -4776,6 +4792,7 @@ namespace IronRuby.Builtins {
         public static object LastIndexOf(RubyScope/*!*/ scope, MutableString/*!*/ self, 
             [NotNull]RubyRegex/*!*/ regex, [DefaultProtocol, DefaultParameterValue(Int32.MaxValue)]int start) {
 
+            regex.WarnHistoricalBinaryMatch(scope.RubyContext, self);
             MatchData match = regex.LastMatchFromCharacter(self, start);
             scope.GetInnerMostClosureScope().CurrentMatch = match;
             return (match != null) ? ScriptingRuntimeHelpers.Int32ToObject(match.CharacterIndex) : null;
@@ -5572,6 +5589,7 @@ namespace IronRuby.Builtins {
         public static RubyArray/*!*/ Scan(RubyScope/*!*/ scope, MutableString/*!*/ self, [DefaultProtocol, NotNull]RubyRegex/*!*/ regex) {
             // Unlike #sub and #gsub, MRI's #scan refuses a broken receiver even for a String pattern.
             RequireValidEncoding(self);
+            regex.WarnHistoricalBinaryMatch(scope.RubyContext, self);
             // $~ is left at the last match, which has to keep the subject as it was
             IList<MatchData> matches = regex.Matches(self);
 

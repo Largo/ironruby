@@ -96,7 +96,9 @@ namespace IronRuby.Builtins {
                         _byString.Remove(str);
                         block.Forget();
                     }
-                    block = new Block(str, needed);
+                    // As big as the string's buffer, as MRI's is: a String.new(capacity: 100) that pack(buffer:) fills
+                    // later is still at the address it was packed at (test_pack_with_buffer).
+                    block = new Block(str, Math.Max(needed, str.Capacity + 1));
                     _byString.Add(str, block);
                 }
             }

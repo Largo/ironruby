@@ -793,12 +793,17 @@ namespace IronRuby.Prism {
                         new List<Expression> { new StringLiteral(LiteralValue(matchLast.Unescaped, encoding), encoding, span) },
                         RegexOptions(matchLast), true, span);
                 }
-                case Pm.InterpolatedRegularExpressionNode interpRegex:
-                    WarnFoldedRegexp(interpRegex, interpRegex.Parts, RegexOptions(interpRegex), span);
-                    return new RegularExpression(RegexParts(interpRegex.Parts, RegexOptions(interpRegex)), RegexOptions(interpRegex), span);
-                case Pm.InterpolatedMatchLastLineNode interpMatchLast:
-                    WarnFoldedRegexp(interpMatchLast, interpMatchLast.Parts, RegexOptions(interpMatchLast), span);
-                    return new RegularExpression(RegexParts(interpMatchLast.Parts, RegexOptions(interpMatchLast)), RegexOptions(interpMatchLast), true, span);
+                // the pieces are checked (RegexParts) before Onigmo warns about the whole: /#{"\\"}y/ is only an error
+                case Pm.InterpolatedRegularExpressionNode interpRegex: {
+                        var regexParts = RegexParts(interpRegex.Parts, RegexOptions(interpRegex));
+                        WarnFoldedRegexp(interpRegex, interpRegex.Parts, RegexOptions(interpRegex), span);
+                        return new RegularExpression(regexParts, RegexOptions(interpRegex), span);
+                    }
+                case Pm.InterpolatedMatchLastLineNode interpMatchLast: {
+                        var regexParts = RegexParts(interpMatchLast.Parts, RegexOptions(interpMatchLast));
+                        WarnFoldedRegexp(interpMatchLast, interpMatchLast.Parts, RegexOptions(interpMatchLast), span);
+                        return new RegularExpression(regexParts, RegexOptions(interpMatchLast), true, span);
+                    }
 
                 case Pm.CallNode call: {
                         var result = Call(call, span);
@@ -1424,20 +1429,42 @@ namespace IronRuby.Prism {
         /// </summary>
         private List<Expression>/*!*/ RegexParts(Pm.PmNode/*!*/[]/*!*/ parts, RubyRegexOptions options) {
             var result = new List<Expression>();
+            _regexFragmentRefused = false;
+            // MRI's pm_static_literal_concat joins a run of literal parts with rb_str_concat as it compiles them, so two
+            // in incompatible encodings are an Encoding::CompatibilityError then: /#{"\u1234"}#{"\x82\xA0"}/ in a
+            // Windows-31J file, where /\u1234#{nil}\x82\xA0/ is a RegexpError when the regexp is made.
+            MutableString literalRun = null;
             foreach (var part in parts) {
                 if (part is Pm.StringNode fragment) {
                     CheckRegexFragment(fragment, options);
+                    literalRun = JoinLiteralRun(literalRun, fragment);
                 }
                 if (part is Pm.EmbeddedStatementsNode embedded) {
                     var body = (embedded.Statements as Pm.StatementsNode)?.Body;
                     if (body != null && body.Length == 1 && body[0] is Pm.StringNode str) {
+                        CheckRegexFragment(str, options);
+                        literalRun = JoinLiteralRun(literalRun, str);
                         result.Add(new StringLiteral(LiteralValue(str.Unescaped, LiteralEncoding(str)), LiteralEncoding(str), Span(str)));
                         continue;
                     }
                 }
+                if (!(part is Pm.StringNode)) {
+                    literalRun = null;
+                }
                 result.AddRange(StringParts(new[] { part }));
             }
             return result;
+        }
+
+        private MutableString JoinLiteralRun(MutableString run, Pm.StringNode/*!*/ str) {
+            var text = MutableString.CreateBinary(str.Unescaped, LiteralEncoding(str));
+            if (run == null) {
+                return text;
+            }
+            if (run.GetCompatibleEncoding(text) == null) {
+                throw RubyExceptions.CreateEncodingCompatibilityError(run.Encoding, text.Encoding);
+            }
+            return run.Append(text);
         }
 
         /// <summary>
@@ -1446,7 +1473,7 @@ namespace IronRuby.Prism {
         /// One with any other part is made, and warned about, when it is reached.
         /// </summary>
         private void WarnFoldedRegexp(Pm.PmNode/*!*/ node, Pm.PmNode/*!*/[]/*!*/ parts, RubyRegexOptions options, SourceSpan span) {
-            if (_errorSink == null) {
+            if (_errorSink == null || _regexFragmentRefused) {
                 return;
             }
             var pattern = new List<byte>();
@@ -1463,6 +1490,9 @@ namespace IronRuby.Prism {
             }
             WarnRegexp(pattern.ToArray(), options, RegexLiteralEncoding(node), span);
         }
+
+        // Set when CheckRegexFragment refused a piece of the regexp RegexParts was last given.
+        private bool _regexFragmentRefused;
 
         /// <summary>
         /// MRI's compiler checks each piece of literal text of an interpolated regexp on its own
@@ -1482,6 +1512,7 @@ namespace IronRuby.Prism {
                 RubyRegex.CheckLiteralFragment(MutableString.CreateBinary(bytes, encoding), options);
             } catch (RegexpError e) {
                 _errorSink.Add(_sourceUnit, e.Message, Span(fragment), 0, Severity.FatalError);
+                _regexFragmentRefused = true;
             }
         }
 

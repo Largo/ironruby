@@ -2205,6 +2205,7 @@ class String
       __ir_initialize__(args[0])
     elsif !capacity.nil?
       clear
+      __ir_reserve__(capacity) if capacity > 0 && capacity < 0x8000_0000
     end
     force_encoding(encoding) if encoding
     self
@@ -3952,22 +3953,24 @@ class String
 
   # Appends the bytes of each argument without any encoding negotiation: an
   # Integer contributes one byte, a String contributes its bytes as they are.
+  # As MRI's rb_str_append_as_bytes, the receiver is checked first (frozen, or the chilled literal warning, whose
+  # handler may change an argument), then every argument's type, and only then are the bytes read.
   def append_as_bytes(*objects)
+    replace(self)
     objects.each do |o|
-      bytes =
-        case o
-        when ::Integer then [o & 0xff].pack("C")
-        when ::String then o
-        else ::Kernel.raise(::TypeError, "wrong argument type #{o.class} (expected String or Integer)")
-        end
-      piece = bytes.dup
-      piece.force_encoding(::Encoding::BINARY) if piece.respond_to?(:force_encoding)
-      binary = dup
-      binary.force_encoding(::Encoding::BINARY) if binary.respond_to?(:force_encoding)
-      binary << piece
-      binary.force_encoding(encoding) if binary.respond_to?(:force_encoding)
-      replace(binary)
+      unless ::Integer === o || ::String === o
+        ::Kernel.raise(::TypeError, "wrong argument type #{o.class} (expected String or Integer)")
+      end
     end
+    binary = dup
+    binary.force_encoding(::Encoding::BINARY) if binary.respond_to?(:force_encoding)
+    objects.each do |o|
+      piece = ::Integer === o ? [o & 0xff].pack("C") : o.dup
+      piece.force_encoding(::Encoding::BINARY) if piece.respond_to?(:force_encoding)
+      binary << piece
+    end
+    binary.force_encoding(encoding) if binary.respond_to?(:force_encoding)
+    replace(binary)
     self
   end unless method_defined?(:append_as_bytes)
 
