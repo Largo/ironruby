@@ -1037,6 +1037,11 @@ namespace IronRuby.Builtins {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative level ({0})", skipFrames));
             }
 
+            // no frames asked for is an empty array however deep the level is (MRI's ec_backtrace_to_ary)
+            if (length == 0) {
+                return new RubyArray();
+            }
+
             // caller(n, length) and caller_locations(n, length): the frames past the last one asked for are not made
             // (most of the cost on a deep stack, after the CLR's walk itself).
             var frames = (length > 0) ? RubyExceptionData.CreateBacktrace(context, skipFrames, length) : RubyExceptionData.CreateBacktrace(context, skipFrames);
