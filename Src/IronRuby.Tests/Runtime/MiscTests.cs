@@ -3180,6 +3180,31 @@ Symbol: JSON::ParserError: duplicate key ""k"" at line 1 column 1
         }
 
         /// <summary>
+        /// A key on_load answers nil for is the Hash's nil key - kept, a duplicate, or rejected under
+        /// allow_duplicate_key: false as duplicate key nil - as in the json gem; it was an ArgumentNullException.
+        /// </summary>
+        public void Json_NilKeyFromOnLoad1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# a key on_load made nil is the Hash's nil key, duplicate or not
+def t(l) = (puts ""#{l}: #{yield.inspect}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+to_nil = ->(v) { v.is_a?(String) ? nil : v }
+t('nil key') { JSON.parse('{""a"":1}', on_load: to_nil) }
+t('nil keys, true') { JSON.parse('{""a"":1,""b"":2}', on_load: to_nil, allow_duplicate_key: true) }
+t('nil keys, false') { JSON.parse('{""a"":1,""b"":2}', on_load: to_nil, allow_duplicate_key: false) }
+t('nil and a key') { JSON.parse('{""a"":1,""b"":2}', on_load: ->(v) { v == 'a' ? nil : v }).to_a }
+t('freeze') { JSON.parse('{""a"":1}', on_load: to_nil, freeze: true).then { |h| [h, h.frozen?, h.key?(nil)] } }
+", @"
+nil key: {nil => 1}
+nil keys, true: {nil => 2}
+nil keys, false: JSON::ParserError: duplicate key nil at line 1 column 1
+nil and a key: [[nil, 1], [""b"", 2]]
+freeze: [{nil => 1}, true, true]
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

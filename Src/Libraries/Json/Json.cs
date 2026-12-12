@@ -1290,7 +1290,7 @@ namespace IronRuby.StandardLibrary.Json {
 
         // raise_duplicate_key_error: "duplicate key " and the key's inspect, a Symbol's as its String's, at
         // the object's opening brace. The inspect is not a format: a key "%s" is not replaced by a fragment.
-        private Exception/*!*/ DuplicateKeyError(object/*!*/ key, int objectStart) {
+        private Exception/*!*/ DuplicateKeyError(object key, int objectStart) {
             _cursor = objectStart;
             int line, column;
             CursorPosition(out line, out column);
@@ -1299,7 +1299,7 @@ namespace IronRuby.StandardLibrary.Json {
 
         // emit_duplicate_key_warning: emit_parse_warning's message, the position of the object's opening
         // brace; the parse then goes on after the object.
-        private void DuplicateKeyWarning(object/*!*/ key, int objectStart) {
+        private void DuplicateKeyWarning(object key, int objectStart) {
             int end = _cursor;
             _cursor = objectStart;
             int line, column;
@@ -1322,8 +1322,10 @@ namespace IronRuby.StandardLibrary.Json {
             return _context.Inspect(key).ToString();
         }
 
-        // hash[key] = value, remembering the first key that was already there
-        private static void AddMember(Hash/*!*/ hash, object/*!*/ key, object value, ref object duplicate) {
+        // hash[key] = value, remembering the first key that was already there. A key on_load made nil is the
+        // Hash's nil (the sentinel it keeps for it), and so is the duplicate, which null would not tell from none.
+        private static void AddMember(Hash/*!*/ hash, object key, object value, ref object duplicate) {
+            key = CustomStringDictionary.NullToObj(key);
             int count = hash.Count;
             hash[key] = value;
             if (duplicate == null && hash.Count == count) {
@@ -1887,10 +1889,10 @@ namespace IronRuby.StandardLibrary.Json {
                                 _currentNesting--;
                                 if (duplicate != null) {
                                     if (OnDuplicateKey == DuplicateKeyAction.Raise) {
-                                        throw DuplicateKeyError(duplicate, objectStart);
+                                        throw DuplicateKeyError(CustomStringDictionary.ObjToNull(duplicate), objectStart);
                                     }
                                     if (OnDuplicateKey == DuplicateKeyAction.Deprecated && DeprecationWarning != null) {
-                                        DuplicateKeyWarning(duplicate, objectStart);
+                                        DuplicateKeyWarning(CustomStringDictionary.ObjToNull(duplicate), objectStart);
                                     }
                                 }
                                 return FreezeContainer(hash);
