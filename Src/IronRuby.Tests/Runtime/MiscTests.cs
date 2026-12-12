@@ -3406,6 +3406,39 @@ false
         }
 
         /// <summary>
+        /// The line and column of each duplicate-key warning, json 2.18's (newlines counted as its cursor_position counts them), now counted on from the last warning's position rather than walked back from each object, out of order for an outer object after its inner ones.
+        /// </summary>
+        public void Json_DuplicateKeyWarningPosition1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+MSGS = []
+JSON.singleton_class.prepend(Module.new { def deprecation_warning(message, *) = MSGS << message })
+docs = [
+  %Q({""a"":1,""a"":2}),
+  %Q([{""a"":1,""a"":2},\n {""b"":1,""b"":2},\n\n  {""c"":1,""c"":2}, {""d"":1,""d"":2}]),
+  %Q({""o"":{""i"":{""x"":1,""x"":2},\n""i2"":{""y"":1,""y"":2}},\n""o"":3}),
+  %Q(\n{""a"":1,""a"":2}),
+  %Q([\r\n{""a"":1,""a"":2}\r\n,\n{""a"":1,""a"":2}]),
+]
+docs.each { |d| JSON.parse(d) }
+MSGS.each { |m| puts m[/\A.*?key \S+|at line .*\z/] + "" "" + m[/at line .*\z/] }
+", @"
+detected duplicate key ""a"" at line 1 column 1
+detected duplicate key ""a"" at line 1 column 2
+detected duplicate key ""b"" at line 1 column 2
+detected duplicate key ""c"" at line 3 column 3
+detected duplicate key ""d"" at line 3 column 18
+detected duplicate key ""x"" at line 1 column 11
+detected duplicate key ""y"" at line 1 column 6
+detected duplicate key ""o"" at line 1 column 1
+detected duplicate key ""a"" at line 1 column 1
+detected duplicate key ""a"" at line 1 column 1
+detected duplicate key ""a"" at line 3 column 1
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

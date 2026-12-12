@@ -953,12 +953,14 @@ namespace IronRuby.StandardLibrary.Json {
             } else {
                 // json.rb defines JSON.deprecation_warning, as the gem's json/common.rb does, which its parser.so always
                 // loads; the library loaded without json.rb (load_assembly) has nothing to warn with, so the parse goes on
-                var site = deprecationWarning.GetCallSite("deprecation_warning", 1);
-                parser.DeprecationWarning = message => {
-                    if (context.GetImmediateClassOf(self).ResolveMethod("deprecation_warning", VisibilityContext.AllVisible).Found) {
-                        site.Target(site, self, MutableString.Create(message, RubyEncoding.UTF8));
-                    }
-                };
+                if (context.GetImmediateClassOf(self).ResolveMethod("deprecation_warning", VisibilityContext.AllVisible).Found) {
+                    var site = deprecationWarning.GetCallSite("deprecation_warning", 1);
+                    parser.DeprecationWarning = message => {
+                        if (context.GetImmediateClassOf(self).ResolveMethod("deprecation_warning", VisibilityContext.AllVisible).Found) {
+                            site.Target(site, self, MutableString.Create(message, RubyEncoding.UTF8));
+                        }
+                    };
+                }
             }
 
             if (maxNesting.HasValue) {
@@ -1099,6 +1101,12 @@ namespace IronRuby.StandardLibrary.Json {
         private int _cursor;
         private int _currentNesting;
 
+        // How far WarningPosition has counted newlines, for the next warning: an array of many objects
+        // that each name a key twice would otherwise walk back over the document once for each.
+        private int _positionCursor = -1;
+        private int _positionNewlines;
+        private int _positionLastNewline = -1;
+
         // string_scan_table: what ends a run of plain string content - the quote, a backslash, a control character
         private static readonly SearchValues<byte> StringStops = SearchValues.Create(StringStopBytes());
 
@@ -1138,7 +1146,11 @@ namespace IronRuby.StandardLibrary.Json {
         /// </summary>
         internal DuplicateKeyAction OnDuplicateKey { get; set; }
 
-        /// <summary>JSON.deprecation_warning, for a duplicate key when allow_duplicate_key is not given.</summary>
+        /// <summary>
+        /// JSON.deprecation_warning, for a duplicate key when allow_duplicate_key is not given; null when
+        /// the JSON module has no such method (the library loaded without json.rb), so that no message or
+        /// position is worked out for nothing.
+        /// </summary>
         internal Action<string> DeprecationWarning { get; set; }
 
         /// <summary>
@@ -1325,16 +1337,34 @@ namespace IronRuby.StandardLibrary.Json {
         // emit_duplicate_key_warning: emit_parse_warning's message, the position of the object's opening
         // brace; the parse then goes on after the object.
         private void DuplicateKeyWarning(object key, int objectStart) {
-            int end = _cursor;
-            _cursor = objectStart;
             int line, column;
-            CursorPosition(out line, out column);
-            _cursor = end;
+            WarningPosition(objectStart, out line, out column);
             DeprecationWarning(
                 "detected duplicate key " + InspectKey(key) +
                 " in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true`" +
                 " at line " + line.ToString(CultureInfo.InvariantCulture) + " column " + column.ToString(CultureInfo.InvariantCulture)
             );
+        }
+
+        // CursorPosition's line and column for a cursor at <paramref name="cursor"/>, counted on from where
+        // the last call stopped (from the start again for a cursor before it: an outer object's warning
+        // comes after its inner objects'). The column is the distance from the last newline at or before
+        // the cursor, and the line the count of newlines up to the cursor, at least 1.
+        private void WarningPosition(int cursor, out int line, out int column) {
+            if (cursor < _positionCursor) {
+                _positionCursor = -1;
+                _positionNewlines = 0;
+                _positionLastNewline = -1;
+            }
+            for (int i = _positionCursor + 1; i <= cursor; i++) {
+                if (ByteAt(i) == '\n') {
+                    _positionNewlines++;
+                    _positionLastNewline = i;
+                }
+            }
+            _positionCursor = cursor;
+            column = cursor - _positionLastNewline;
+            line = Math.Max(1, _positionNewlines);
         }
 
         // rb_inspect of json_find_duplicated_key's answer: a Symbol key is its String
