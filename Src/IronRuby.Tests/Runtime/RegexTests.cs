@@ -2226,6 +2226,25 @@ end
         }
 
         /// <summary>
+        /// A backreference with a level to a group number (\k<1+0>, \k<-1+0>) resolves the number as one without a level does;
+        /// only a name (\k<y+0>) has to be defined. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_NumberedLevelReference1() {
+            TestOutput(@"
+[""(a)\\k<1+0>"", ""(a)\\k<1-0>"", ""(a)(b)\\k<-1+0>"", ""(?<x>a)\\k<x+0>"", ""(a)\\k<y+0>"", ""(?<x>a)\\k<1+0>""].each do |s|
+  p((Regexp.new(s).match(""aabb"") rescue $!))
+end
+", @"
+#<MatchData ""aa"" 1:""a"">
+#<MatchData ""aa"" 1:""a"">
+#<MatchData ""abb"" 1:""a"" 2:""b"">
+#<MatchData ""aa"" x:""a"">
+#<RegexpError: undefined name <y> reference: /(a)\k<y+0>/>
+#<RegexpError: numbered backref/call is not allowed. (use name): /(?<x>a)\k<1+0>/>
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.

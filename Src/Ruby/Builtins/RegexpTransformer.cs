@@ -2523,7 +2523,8 @@ namespace IronRuby.Builtins {
                 // a level that is no number (\k<a+x>, \k<a+>): Onigmo's fetch_name shows the pattern from the name to its end
                 throw MakeError("invalid group name <" + _rubyPattern.Substring(nameStart) + ">");
             }
-            if (separator > 0) {
+            if (separator > 0 && !IsGroupNumber(name)) {
+                // a name (\k<x+0>) must be defined; a number (\k<1+0>) is resolved below
                 RequireDefinedName(name);
             }
 
