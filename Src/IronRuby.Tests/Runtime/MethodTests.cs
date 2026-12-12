@@ -1773,6 +1773,26 @@ true
         }
 
         /// <summary>
+        /// The path of a source_location is a frozen string from the fstring table, as MRI's is: two methods
+        /// defined under one eval file name answer the same object (CRuby's TestEval#test_eval_location_fstring).
+        /// </summary>
+        public void Method_SourceLocationFString1() {
+            TestOutput(@"
+o = Object.new
+o.instance_eval 'def foo() end', 'generated code'
+o.instance_eval 'def bar() end', 'generated code'
+a, b = o.method(:foo).source_location[0], o.method(:bar).source_location[0]
+p a.frozen?, a.equal?(b)
+pr = o.instance_eval 'proc {}', 'generated code'
+p pr.source_location[0].equal?(a)
+", @"
+true
+true
+true
+");
+        }
+
+        /// <summary>
         /// A method an IronRuby library file defines where CRuby defines it in an internal file is located there, as a
         /// prelude method is: Pathname's, in &lt;internal:pathname_builtin&gt;.
         /// </summary>

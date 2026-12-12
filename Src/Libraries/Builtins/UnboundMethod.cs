@@ -340,6 +340,14 @@ namespace IronRuby.Builtins {
             return MethodReflection.GetParameters(context, self.Info, self.Name);
         }
 
+        /// <summary>
+        /// The path of a source_location: a frozen string from the fstring table, as MRI's is (the iseq's
+        /// path), so two methods defined in one file - or one eval file name - answer the same object.
+        /// </summary>
+        internal static MutableString/*!*/ SourcePath(RubyContext/*!*/ context, string/*!*/ file) {
+            return RubyOps.InternFrozenString(context.EncodePath(file));
+        }
+
         internal static RubyArray GetSourceLocation(RubyMemberInfo/*!*/ info, string/*!*/ name) {
             RubyMethodInfo rubyInfo = info as RubyMethodInfo;
             if (rubyInfo != null) {
@@ -373,7 +381,7 @@ namespace IronRuby.Builtins {
                     }
                 }
                 return new RubyArray(2) {
-                    rubyInfo.DeclaringModule.Context.EncodePath(file),
+                    SourcePath(rubyInfo.DeclaringModule.Context, file),
                     line
                 };
             }
@@ -396,7 +404,7 @@ namespace IronRuby.Builtins {
                         return null;
                     }
                 }
-                return new RubyArray(2) { accessor.DeclaringModule.Context.EncodePath(file), line };
+                return new RubyArray(2) { SourcePath(accessor.DeclaringModule.Context, file), line };
             }
 
             // a method define_method made out of a block is located where the block was written
