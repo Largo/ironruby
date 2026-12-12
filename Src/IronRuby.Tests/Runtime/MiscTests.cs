@@ -14604,6 +14604,25 @@ end
         }
 
         /// <summary>
+        /// Enumerator.new's size and Enumerator::Lazy's #take, #drop and #first counts take a private #to_int, as
+        /// NUM2LONG does. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_Enumerator1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+p Enumerator.new(o) { }.size
+l = (1..5).lazy
+p l.take(o).to_a, l.drop(o).to_a, l.first(o)
+", @"
+2
+[1, 2]
+[3, 4, 5]
+[1, 2]
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.

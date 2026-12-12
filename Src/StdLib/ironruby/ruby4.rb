@@ -5618,10 +5618,11 @@ class Enumerator
       return value if value.nil? || value.respond_to?(:call)
       return value if value.is_a?(::Float) && value == ::Float::INFINITY
       return value if value.is_a?(::Integer)
-      unless value.respond_to?(:to_int)
+      # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+      unless __ir_responds_to__(value, :to_int)
         ::Kernel.raise(::TypeError, "no implicit conversion of #{value.class} into Integer")
       end
-      value.to_int
+      value.__send__(:to_int)
     end
 
     # Ruby 1.9: extra arguments are appended to the ones the enumerator was built
@@ -6721,10 +6722,11 @@ class Enumerator
 
     def __to_int__(value)
       return value if value.is_a?(::Integer)
-      unless value.respond_to?(:to_int)
+      # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+      unless __ir_responds_to__(value, :to_int)
         ::Kernel.raise(::TypeError, "no implicit conversion of #{value.class} into Integer")
       end
-      value.to_int
+      value.__send__(:to_int)
     end
     private :__to_int__
   end
