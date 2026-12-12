@@ -50,7 +50,7 @@ module Bug
       def self.__path__(filename)
         return filename if ::String === filename
         klass = ::Kernel.instance_method(:class).bind_call(filename)
-        unless ::Kernel.instance_method(:respond_to?).bind_call(filename, :to_str, true)
+        unless __to_str_callable__(filename)
           name = case filename when nil then "nil" when true then "true" when false then "false" else klass end
           raise TypeError, "no implicit conversion of #{name} into String"
         end
@@ -59,6 +59,21 @@ module Bug
           raise TypeError, "can't convert #{klass} to String (#{klass}#to_str gives #{::Kernel.instance_method(:class).bind_call(path)})"
         end
         path
+      end
+
+      # rb_check_funcall's check before it calls to_str: a #respond_to? the object defines itself (not Kernel's) is asked
+      # first, with true for private methods when it takes a second argument, and a false answer means no conversion;
+      # then to_str must exist, private or not.
+      def self.__to_str_callable__(obj)
+        responder = begin
+          ::Kernel.instance_method(:method).bind_call(obj, :respond_to?)
+        rescue ::NameError
+          nil
+        end
+        if responder && responder.owner != ::Kernel
+          return false unless (responder.arity == 1 ? responder.call(:to_str) : responder.call(:to_str, true))
+        end
+        ::Kernel.instance_method(:respond_to?).bind_call(obj, :to_str, true)
       end
 
       # rb_file_open(filename, "r"/"w"/"rb"/"wb")
