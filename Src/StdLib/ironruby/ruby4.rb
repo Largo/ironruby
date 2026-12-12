@@ -13264,26 +13264,28 @@ class Struct
   # The struct's own methods are called through names a member cannot take (IR_STRUCT_VALUES,
   # ::Kernel.raise, Struct.__index_arg__): Struct.new(:to_a, :raise, :__struct_values__) has readers of those names.
   def values_at(*args)
-    values = IR_STRUCT_VALUES.bind_call(self)
-    count = values.size
+    count = IR_STRUCT_VALUES.bind_call(self).size
     result = []
     args.each do |arg|
-      if arg.is_a?(Range)
+      # ::Range === arg rather than arg.is_a?: a BasicObject index has no #is_a? and still converts
+      if ::Range === arg
+        # rb_range_beg_len: each bound converted as an index is, a private #to_int included
         first = arg.begin
-        first = first.nil? ? 0 : first.to_int
+        first = first.nil? ? 0 : ::Struct.__send__(:__index_arg__, first)
         first += count if first < 0
         ::Kernel.raise RangeError, "#{arg} out of range" if first < 0
         last = arg.end
         if last.nil?
           last = count - 1
         else
-          last = last.to_int
+          last = ::Struct.__send__(:__index_arg__, last)
           last += count if last < 0
           last -= 1 if arg.exclude_end?
         end
         i = first
         while i <= last
-          result << (i < count ? values[i] : nil)
+          # each slot read when it is reached, as rb_struct_values_at does, not from a copy taken first
+          result << (i < count ? IR_STRUCT_VALUES.bind_call(self)[i] : nil)
           i += 1
         end
       else
@@ -13295,7 +13297,8 @@ class Struct
         if normalized >= count
           ::Kernel.raise IndexError, "offset #{index} too large for struct(size:#{count})"
         end
-        result << values[normalized]
+        # read after the conversion: an index's #to_int may set a slot
+        result << IR_STRUCT_VALUES.bind_call(self)[normalized]
       end
     end
     result

@@ -1850,6 +1850,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("__ir_responds_to__", RubyMethodAttributes.PrivateInstance)]
         public static bool RespondsTo(ConversionStorage<string>/*!*/ stringCast, RespondToStorage/*!*/ respondToStorage,
+            CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToPrivateStorage,
             object self, object obj, object methodName) {
 
             var context = respondToStorage.Context;
@@ -1864,10 +1865,16 @@ namespace IronRuby.Builtins {
             var respondTo = GetDefinedVisibility(cls, "respond_to?");
             bool askable = respondTo == RubyMethodVisibility.Public || respondTo == RubyMethodVisibility.Protected;
             // An override is asked in any visibility, as vm_call0 calls it in MRI: a private #respond_to? that
-            // answers false keeps a private #to_int from converting.
+            // answers false keeps a private #to_int from converting. MRI's check_funcall_respond_to passes
+            // (name, true) unless the override takes exactly one argument.
             if (respondTo != RubyMethodVisibility.None && !IsKernelLibraryMethod(context, cls, "respond_to?")) {
-                var anySite = respondToStorage.GetCallSite("respond_to?", new RubyCallSignature(1, RubyCallFlags.HasImplicitSelf));
-                return Protocols.IsTrue(anySite.Target(anySite, obj, methodName));
+                var method = cls.ResolveMethod("respond_to?", VisibilityContext.AllVisible);
+                if (method.Found && method.Info.GetArity() == 1) {
+                    var oneSite = respondToStorage.GetCallSite("respond_to?", new RubyCallSignature(1, RubyCallFlags.HasImplicitSelf));
+                    return Protocols.IsTrue(oneSite.Target(oneSite, obj, methodName));
+                }
+                var twoSite = respondToPrivateStorage.GetCallSite("respond_to?", new RubyCallSignature(2, RubyCallFlags.HasImplicitSelf));
+                return Protocols.IsTrue(twoSite.Target(twoSite, obj, methodName, true));
             }
             if (GetDefinedVisibility(cls, name) != RubyMethodVisibility.None) {
                 return true;

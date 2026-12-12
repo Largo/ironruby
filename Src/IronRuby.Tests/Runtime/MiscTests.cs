@@ -14897,6 +14897,9 @@ p [1, 2, 3].first(r), Integer.try_convert(r)
 class PS < String; private def respond_to?(m, p = false) = m == :to_int ? false : super; end
 u = Object.new; u.singleton_class.class_eval { private def respond_to?(m, p = false) = false; private def to_int = 2 }
 p Integer.try_convert(PS.new(""x"").freeze), Integer.try_convert(u), ([1, 2, 3].first(u) rescue $!)
+o1 = Object.new; o1.singleton_class.class_eval { private def respond_to?(m) = m == :to_int ? false : super; private def to_int = 0 }
+o2 = Object.new; o2.singleton_class.class_eval { private def respond_to?(m, priv = false) = priv ? super : false; private def to_int = 3 }
+p Integer.try_convert(o1), Integer.try_convert(o2)
 ", @"
 nil
 nil
@@ -14910,6 +14913,8 @@ nil
 nil
 nil
 #<TypeError: no implicit conversion of Object into Integer>
+nil
+3
 ");
         }
 
@@ -14928,6 +14933,12 @@ p s.values_at(0), s.values_at(o), s.values_at(-1), s.values_at(1..2)
 p((s.values_at(9) rescue $!), (s.values_at(""x"") rescue $!), (s.values_at(-9) rescue $!))
 V = Struct.new(:__struct_values__, :b)
 p V.new(nil, 2).values_at(0, 1), V.new(5, 6).values_at(-1..)
+W = Struct.new(:a)
+w = W.new(1); j = Object.new; j.define_singleton_method(:to_int) { w.a = 9; 0 }
+k = Object.new; class << k; private def to_int = 0; end
+bo = BasicObject.new; class << bo; private def to_int = 0; end
+n = Object.new; def n.to_int = nil
+p w.values_at(j), W.new(7).values_at(bo), W.new(7).values_at(k..k), (W.new(7).values_at(n..) rescue $!)
 ", @"
 [1]
 [2]
@@ -14938,6 +14949,10 @@ p V.new(nil, 2).values_at(0, 1), V.new(5, 6).values_at(-1..)
 #<IndexError: offset -9 too small for struct(size:4)>
 [nil, 2]
 [6]
+[9]
+[7]
+[7]
+#<TypeError: can't convert Object to Integer (Object#to_int gives NilClass)>
 ");
         }
 
