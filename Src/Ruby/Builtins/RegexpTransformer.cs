@@ -1058,7 +1058,8 @@ namespace IronRuby.Builtins {
                         break;
 
                     default:
-                        if (_extended && (c == ' ' || (c >= '\t' && c <= '\r'))) {
+                        if (_extended && (c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r')) {
+                            // (not \v, which Onigmo's extended mode keeps as a character, as .NET's does)
                             // Onigmo skips white space in extended mode before it reads the next token, so the space is
                             // nothing at all: not an atom of the group's body, and no end of the entity a quantifier after
                             // it applies to ((?:a* )+ is (?:a*)+, a* * is a**). What the token before it handed on stays

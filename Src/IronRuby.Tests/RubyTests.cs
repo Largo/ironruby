@@ -250,6 +250,7 @@ namespace IronRuby.Tests {
                 Regex_LookBehindPattern1,
                 Regex_InterpolatedWarnings1,
                 Regex_ExtendedWhitespace1,
+                Regex_ExtendedVerticalTab1,
                 Regex_UnicodeListAtoms1,
                 Regex_BracelessProperty1,
                 Regex_EvalVerboseWarnings1,

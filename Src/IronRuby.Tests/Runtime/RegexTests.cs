@@ -1719,6 +1719,21 @@ p((/a/.match(""a"").match(BasicObject.new) rescue $!))
 #<TypeError: no implicit conversion of BasicObject into Integer>
 ");
         }
+
+        /// <summary>
+        /// In extended mode Onigmo skips a space, \t, \n, \f and \r, but not a vertical tab, which stays a character a quantifier
+        /// applies to (Regex_ExtendedWhitespace1 skipped all of \t-\r). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ExtendedVerticalTab1() {
+            TestOutput(@"
+p ["" "", ""\t"", ""\n"", ""\v"", ""\f"", ""\r""].map { |w| [Regexp.new(""a#{w}b"", Regexp::EXTENDED) =~ ""ab"", Regexp.new(""a#{w}b"", Regexp::EXTENDED) =~ ""a#{w}b""] }
+p Regexp.new(""a\v*b"", Regexp::EXTENDED) =~ ""a\v\vb"", Regexp.new(""(?:a\v)+"", Regexp::EXTENDED).match(""a\va\v"")[0].size
+", @"
+[[0, nil], [0, nil], [0, nil], [nil, 0], [0, nil], [0, nil]]
+0
+4
+");
+        }
     }
 }
 
