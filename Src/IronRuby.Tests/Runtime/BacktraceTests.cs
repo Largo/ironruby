@@ -414,6 +414,35 @@ false
         }
 
         /// <summary>
+        /// A method of a module named only under an anonymous one ("#<Class:0x...>::Bar") or with a temporary
+        /// name is labelled with its bare name, as MRI's backtrace does not name such a module (CRuby's
+        /// TestBacktrace#test_no_receiver_for_anonymous_class). caller(n, 0) is an empty array however deep n is
+        /// (TestBacktrace#test_caller_lev_and_n).
+        /// </summary>
+        public void Backtrace_TemporaryNameLabels1() {
+            TestOutput(@"
+m = Module.new
+m.set_temporary_name('fake')
+m.class_eval { def x = caller(0, 1)[0][/'(.*)'/, 1] }
+p Object.new.extend(m).x
+foo = Class.new
+foo::Bar = Class.new
+def (foo::Bar).baz = caller(0, 1)[0][/'(.*)'/, 1]
+p foo::Bar.baz
+module N; class C; def self.s = caller(0, 1)[0][/'(.*)'/, 1]; end; end
+p N::C.s
+p caller(100, 0), caller(100), caller(1000, 1)
+", @"
+""x""
+""baz""
+""N::C.s""
+[]
+nil
+nil
+");
+        }
+
+        /// <summary>
         /// In code run in a host's scope every method main's singleton class held was labelled "Object#x", so a singleton
         /// method of main (`def self.x', a `def' in main.instance_eval) was too, where CRuby prints "x" (issue 177). The
         /// scope's copy of a top-level `def' now runs as Object's method, and the rest of main's singleton class is labelled
