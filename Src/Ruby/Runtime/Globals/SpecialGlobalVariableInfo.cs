@@ -91,7 +91,10 @@ namespace IronRuby.Runtime {
                 site.Target(site, argf, value);
                 return;
             }
-            // (without argf.rb nothing converts: a String or nil)
+            // (without argf.rb nothing converts: a String, or nil or false, which turn it off)
+            if (value is bool && !(bool)value) {
+                value = null;
+            }
             if (value != null && !(value is MutableString)) {
                 throw RubyExceptions.CreateImplicitConversionError(context.GetClassDisplayName(value), "String");
             }

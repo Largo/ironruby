@@ -14463,6 +14463,31 @@ Kernel
         }
 
         /// <summary>
+        /// ARGF.inplace_mode = false and $-i = false turn in-place editing off, as nil does (MRI's RTEST); "" turns it on.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void ARGF_InplaceFalse1() {
+            TestOutput(@"
+require 'ruby4'
+ARGF.inplace_mode = "".x""
+p ARGF.inplace_mode
+ARGF.inplace_mode = false
+p ARGF.inplace_mode
+$-i = "".y""
+$-i = false
+p $-i, ARGF.inplace_mode
+ARGF.inplace_mode = """"
+p ARGF.inplace_mode
+", @"
+"".x""
+nil
+nil
+nil
+""""
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.
