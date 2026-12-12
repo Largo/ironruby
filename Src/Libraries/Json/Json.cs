@@ -24,6 +24,7 @@ using System.Text.Unicode;
 using IronRuby.Builtins;
 using IronRuby.Runtime;
 using IronRuby.Runtime.Calls;
+using IronRuby.Runtime.Conversions;
 using Microsoft.Scripting.Runtime;
 
 namespace IronRuby.StandardLibrary.Json {
@@ -121,7 +122,7 @@ namespace IronRuby.StandardLibrary.Json {
                 return new GeneratorOptions { Indent = "  ", Space = " ", ObjectNl = "\n", ArrayNl = "\n" };
             }
 
-            internal static GeneratorOptions/*!*/ Parse(UnaryOpStorage/*!*/ toProc, object opts, GeneratorOptions/*!*/ defaults) {
+            internal static GeneratorOptions/*!*/ Parse(ConversionStorage<Proc>/*!*/ toProc, object opts, GeneratorOptions/*!*/ defaults) {
                 var hash = opts as Hash;
                 if (hash == null || hash.Count == 0) {
                     return defaults;
@@ -173,21 +174,15 @@ namespace IronRuby.StandardLibrary.Json {
                 return result;
             }
 
-            // configure_state_i: rb_convert_type(val, T_DATA, "Proc", "to_proc") - a Proc as it is, a Symbol its
-            // to_proc, anything else a TypeError (a Method, whose to_proc the gem's generator crashes on, too)
-            private static Proc/*!*/ ToProc(UnaryOpStorage/*!*/ toProc, object value) {
+            // configure_state_i: rb_convert_type(val, T_DATA, "Proc", "to_proc") - a Proc as it is, anything else its
+            // to_proc, which must answer a Proc ("no implicit conversion of Object into Proc", "can't convert ...")
+            private static Proc/*!*/ ToProc(ConversionStorage<Proc>/*!*/ toProc, object value) {
                 var proc = value as Proc;
                 if (proc != null) {
                     return proc;
                 }
-                if (value is RubySymbol) {
-                    var site = toProc.GetCallSite("to_proc");
-                    proc = site.Target(site, value) as Proc;
-                    if (proc != null) {
-                        return proc;
-                    }
-                }
-                throw RubyExceptions.CreateTypeError("no implicit conversion of {0} into Proc", toProc.Context.GetClassDisplayName(value));
+                var site = toProc.GetSite(ConvertToProcAction.Make(toProc.Context));
+                return site.Target(site, value);
             }
 
             private static string KeyName(object key) {
@@ -208,7 +203,7 @@ namespace IronRuby.StandardLibrary.Json {
         [RubyMethod("generate", RubyMethodAttributes.PublicSingleton)]
         [RubyMethod("dump", RubyMethodAttributes.PublicSingleton)]
         public static MutableString/*!*/ Generate(ConversionStorage<MutableString>/*!*/ toS, ToJsonHookStorage/*!*/ toJson,
-            UnaryOpStorage/*!*/ toProc, MixedKeysStorage/*!*/ mixedKeys, object self, object obj, [Optional]object opts) {
+            ConversionStorage<Proc>/*!*/ toProc, MixedKeysStorage/*!*/ mixedKeys, object self, object obj, [Optional]object opts) {
 
             var options = GeneratorOptions.Parse(toProc, opts, GeneratorOptions.Compact);
             var writer = new Writer(toS, toJson, mixedKeys, self, options);
@@ -218,7 +213,7 @@ namespace IronRuby.StandardLibrary.Json {
 
         [RubyMethod("pretty_generate", RubyMethodAttributes.PublicSingleton)]
         public static MutableString/*!*/ PrettyGenerate(ConversionStorage<MutableString>/*!*/ toS, ToJsonHookStorage/*!*/ toJson,
-            UnaryOpStorage/*!*/ toProc, MixedKeysStorage/*!*/ mixedKeys, object self, object obj, [Optional]object opts) {
+            ConversionStorage<Proc>/*!*/ toProc, MixedKeysStorage/*!*/ mixedKeys, object self, object obj, [Optional]object opts) {
 
             var options = GeneratorOptions.Parse(toProc, opts, GeneratorOptions.Pretty());
             var writer = new Writer(toS, toJson, mixedKeys, self, options);

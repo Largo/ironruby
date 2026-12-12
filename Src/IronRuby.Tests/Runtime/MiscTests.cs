@@ -3205,6 +3205,34 @@ freeze: [{nil => 1}, true, true]
         }
 
         /// <summary>
+        /// The generator's as_json is a Proc or what its to_proc answers, as in the json gem: an object whose
+        /// to_proc answers a Proc is called; one that answers something else, or has none, is a TypeError.
+        /// </summary>
+        public void Json_AsJsonToProc1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# as_json is a Proc, or what to_proc answers
+def t(l) = (puts ""#{l}: #{yield.inspect}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+converts = Object.new
+def converts.to_proc = ->(o, _k) { ""P#{o}"" }
+not_a_proc = Object.new
+def not_a_proc.to_proc = 1
+t('to_proc') { JSON.generate([1r], strict: true, as_json: converts) }
+t('to_proc not a Proc') { JSON.generate([1r], strict: true, as_json: not_a_proc) }
+t('no to_proc') { JSON.generate([1r], strict: true, as_json: Object.new) }
+t('Proc') { JSON.generate([1r], strict: true, as_json: proc { |o| o.to_s }) }
+t('Symbol') { JSON.generate([1r], strict: true, as_json: :to_s) }
+", @"
+to_proc: ""[\""P1/1\""]""
+to_proc not a Proc: TypeError: can't convert Object to Proc (Object#to_proc gives Integer)
+no to_proc: TypeError: no implicit conversion of Object into Proc
+Proc: ""[\""1/1\""]""
+Symbol: ArgumentError: wrong number of arguments (given 1, expected 0)
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

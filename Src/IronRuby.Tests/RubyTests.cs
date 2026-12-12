@@ -1214,6 +1214,7 @@ namespace IronRuby.Tests {
                 Json_ParseOptionsBetweenConversions1,
                 Json_DuplicateKeyFromOnLoad1,
                 Json_NilKeyFromOnLoad1,
+                Json_AsJsonToProc1,
                 NetHttp_Tls1,
                 NetHttp_TlsVerifyCallback1,
                 NetHttp_PlainNoOpenSsl1,
