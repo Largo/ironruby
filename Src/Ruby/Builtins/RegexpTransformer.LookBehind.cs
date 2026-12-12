@@ -146,7 +146,8 @@ namespace IronRuby.Builtins {
                         while (_i < _s.Length && _s[_i] != '\n') {
                             _i++;
                         }
-                    } else if (Char.IsWhiteSpace(c)) {
+                    } else if (IsExtendedSpace(c)) {
+                        // extended mode's white space, not Unicode's: a U+00A0 is a character like any other
                         _i++;
                     } else {
                         break;

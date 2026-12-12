@@ -1666,6 +1666,24 @@ end
         }
 
         /// <summary>
+        /// A look-behind's length counts a character that is white space only to Unicode (U+00A0, U+2003) in extended
+        /// mode, which skips only a space, \t, \n, \f and \r. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LookBehindExtendedSpace1() {
+            TestOutput(@"
+def t(s, opt, str) = (Regexp.new(s, opt) =~ str rescue $!.class)
+p t(""(?<=x(?:a| ))b"", Regexp::EXTENDED, ""x b""), t(""(?<=x )b"", Regexp::EXTENDED, ""x b"")
+p t(""(?<=x(?:a| ))b"", Regexp::EXTENDED, ""xb""), t(""(?<=x (?:a| ))b"", Regexp::EXTENDED, ""x b""), t(""(?<=x \t\n)b"", Regexp::EXTENDED, ""xb"")
+", @"
+2
+2
+RegexpError
+2
+1
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.
