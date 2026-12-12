@@ -2381,7 +2381,12 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   downto, a loop sum and a recursion crossing Int32 - and Int64 - after running hot, identities and classes after
   the boundary): CRuby 4.0.10's output as built, with the switch off, IR_PARKED_SCOPES=0, IR_LIGHT_FRAMES=0, -X:NoJIT
   -X:NoOSR and -X:NoJITCalls; DemoteToInt without its lower bound breaks its first row. JitCore_InlineNarrow1.
-  The casts of candidate (a) are code JitCompiler emits and wait for #317.
+  The casts of candidate (a), looked at after #317 merged (master 4fdb7018, 2026-12-11): nothing to take. DOTNET_JitDisasm
+  of IR|Permute#permute, jitentry$permute and jitentry$swap shows every cast on the hot path already expanded inline
+  - a compare of the object's method table with the class's and a branch past the helper - so CORINFO_HELP_CHKCASTCLASS,
+  _SPECIAL, CHKCASTANY and ISINSTANCEOFCLASS are only reached on a mismatch (the CHKCASTCLASS calls listed at the end
+  of each body are those fallbacks' cold blocks); the ISINSTANCEOFCLASS of RubyObject is AsRubyObject's `as` after its
+  exact-type test. Round 17+2's count of them as calls was the MinOpts code callgrind runs. No change.
 
 - **perf/nbody round 17+3, first (2026-12-07) - a typed body's element store skips the covariance check and the
   byref barriers** (gap 4, Permute). Candidate 1 of the round, exact-type tests of RubyArray in ExactArray, IndexInt
@@ -12118,6 +12123,19 @@ after master (#228 to #233) had been merged into both trees.
   rescue nil`, `find ... rescue nil`): taken the same way, the screen would pass them and the compiler bail on each.
   Taking them for real needs a try in the typed body that catches what the call raises but not a deopt, and sets and
   restores $!, for 25 methods most of which stop at another call. Not worth it before PR 316's calls land.
+- **perf/nbody round 17+7 (/perf-step, 2026-12-11, on master 4fdb7018) - an attr_reader read on another read
+  (`x.parent.color`)** (gap 3, CD's red-black tree; rejected by the step's rule, census unchanged). With #316 and #317
+  in, CD's `find_node`, `tree_insert`, `get` and `Node#successor` compile (IR_JIT_VERBOSE on CD); `put` is refused by the
+  screen at `MethodCall color` (`x.parent.color == :red`), `left_rotate`/`right_rotate` at `SimpleAssignmentExpression
+  = AttributeAccess`, `Motion#find_intersection` at `MethodCall squared_magnitude`. Tried: the screen takes a zero-
+  argument call whose receiver is such a call (up to four deep), and TrySample samples it through the reader variable
+  of its receiver's sample (switch IR_JIT_ATTR_CHAINS); EmitMethodAttrRead already emits any receiver. Census of AWFY
+  (391 methods): 0 changed - `put` now stops at its next obstacles, the self calls `right_rotate(x.parent.parent)` and
+  `left_rotate(x)` (non-leaf callees, which the screen takes only when JitStub.IsLeafMethod says so) and the attribute
+  writes on chained receivers (`x.parent.color = :black`); the rotations stop at the writes too. What `put` needs, then,
+  is three things together: chained reads (this), chained attribute writes, and a self call of a method that is not a
+  leaf (a direct call to its typed body, which the rotations would need to have first). Reverted; a multi-step job
+  for /perf-frame or a round of its own, not a step.
 
 - **perf/nbody round 17+2 (0f527559, reverted in the next commit, 2026-12-07) - a parked scope brings its locals tuple
   to the call that takes it** (gap 2; the design perf/parkedtuple's rejection named). EndPark cleared the scope's
