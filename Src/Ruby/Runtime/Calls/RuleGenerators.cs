@@ -13,9 +13,12 @@
  *
  * ***************************************************************************/
 
+using System;
+using System.Linq.Expressions;
 using IronRuby.Builtins;
 
 namespace IronRuby.Runtime.Calls {
+    using AstUtils = Microsoft.Scripting.Ast.Utils;
 
     public delegate void RuleGenerator(MetaObjectBuilder/*!*/ result, CallArguments/*!*/ args, string/*!*/ name);
 
@@ -30,10 +33,18 @@ namespace IronRuby.Runtime.Calls {
 
         public static void MethodCall(MetaObjectBuilder/*!*/ metaBuilder, CallArguments/*!*/ args, string/*!*/ name) {
             ((RubyMethod)args.Target).BuildInvoke(metaBuilder, args);
-            // the frame of Method#call (#[], #===), which MRI shows (MethodCallFrames); not for UnboundMethod#bind_call's call, which
-            // marks its site an interop call: MRI's bind_call calls the method itself
-            if (!metaBuilder.Error && metaBuilder.Result != null && !args.Signature.IsInteropCall) {
-                metaBuilder.Result = MethodCallFrames.Wrap(metaBuilder.Result, name);
+            // the frame of Method#call (#[], #===), which MRI shows (MethodCallFrames); not for UnboundMethod#bind_call's call or a
+            // Method's Proc's, which mark their sites so: MRI's calls the method itself
+            if (metaBuilder.Result != null && !args.Signature.HidesMethodCallFrame) {
+                Expression body = metaBuilder.Result;
+                if (metaBuilder.Error) {
+                    // the rule's own error - a wrong number of arguments, raised in the method's frame (AddCalleeFrame) - is thrown
+                    // from under Method#call's frame too, as MRI's is: the throw is the lifted body (setting Result clears Error)
+                    body = Expression.Throw(RubyExceptionData.UnkeptLibraryErrors
+                        ? Expression.Call(typeof(RubyExceptionData).GetMethod("MarkUnkept"), AstUtils.Convert(body, typeof(Exception)))
+                        : body, typeof(object));
+                }
+                metaBuilder.Result = MethodCallFrames.Wrap(body, name);
             }
         }
     }

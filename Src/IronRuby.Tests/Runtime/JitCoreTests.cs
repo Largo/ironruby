@@ -972,6 +972,140 @@ p t.all(9), t.all(10)
             Assert(specializedHere >= 6, System.String.Format("methods specialized: {0} (expected at least 6)", specializedHere));
         }
 
+        // An element store of a typed body (RubyArray.JitReplaceElement, inlined, storing into an exact object[] without
+        // the covariance check: IR_JIT_ARRAY_STORE): hot, then into an array whose storage does not start at its first
+        // slot (after shift), a subclass with a []= of its own, a frozen array, an index past the end and one before the
+        // start - what CRuby 4.0.10 does.
+        public void JitCore_ArrayStore1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class AsStore
+  def initialize(a); @a = a; end
+  attr_accessor :a
+  def swap(i, j); tmp = @a[i]; @a[i] = @a[j]; @a[j] = tmp; end
+  def put(i, v); @a[i] = v; nil; end
+end
+class AsLoud < Array
+  def []=(i, v); super(i, v * 10); end
+end
+s = AsStore.new((1..6).to_a)
+3000.times { |n| s.swap(n % 6, (n * 5) % 6); s.put(n % 6, n) }
+p s.a
+s.a.shift
+s.put(0, :first)
+s.put(-1, :last)
+p s.a
+s.a = AsLoud.new([1, 2, 3])
+s.swap(0, 2)
+p s.a
+s.a = [7, 8].freeze
+p [(s.put(0, 1) rescue $!.class), s.a]
+s.a = [1]
+s.put(3, :grown)
+p s.a, (s.put(-9, 0) rescue $!.class)
+", @"
+[2994, 2, 3, 2997, 2998, 2999]
+[:first, 3, 2997, 2998, :last]
+[30, 2, 10]
+[FrozenError, [7, 8]]
+[1, nil, nil, :grown]
+IndexError
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected at least 2)", specializedHere));
+        }
+
+        // A typed body's Integer narrowing inlined (JitRuntime.AddInt, SubInt, MulInt, DemoteToInt, NarrowLong:
+        // IR_JIT_INLINE_NARROW): sums, differences, products, decrements, stores and returns that cross the Int32 range
+        // after the methods ran hot deopt where the calls did, and give what CRuby 4.0.10 gives.
+        public void JitCore_InlineNarrow1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+
+def t(label)
+  print label.ljust(64), ' => '
+  begin
+    v = yield
+    puts ""#{v.inspect} (#{v.class})""
+  rescue Exception => e
+    puts ""#{e.class}: #{e.message}""
+  end
+end
+
+N = 3000
+MAX = 2**31 - 1
+MIN = -2**31
+
+class Nar
+  def initialize; @count = 0; @v = Array.new(4, 0); end
+  attr_reader :count
+  def dec(n); n1 = n - 1; take(n1); end
+  def inc(n); n1 = n + 1; take(n1); end
+  def mul(a, b); c = a * b; take(c); end
+  def take(x) = x
+  def sum3(a, b, c) = a + b + c
+  def bump(k) = (@count += k)
+  def store(i, x); @v[i] = x - 1; @v[i]; end
+  def countdown(n)
+    r = []
+    n1 = n - 1
+    n1.downto(n - 3) { |i| r << i - 1 }
+    r
+  end
+  def loop_sum(n, step)
+    s = 0
+    i = 0
+    while i < n
+      s += step
+      i += 1
+    end
+    s
+  end
+  def deep(n)
+    return n if n <= 0
+    m = n - 1
+    deep(m) + 1
+  end
+end
+
+o = Nar.new
+N.times do |k|
+  o.dec(k); o.inc(k); o.mul(k, 3); o.sum3(k, 1, 2); o.bump(1); o.store(k % 4, k)
+  o.countdown(k % 50 + 3); o.loop_sum(10, k); o.deep(k % 20)
+end
+
+t('n - 1 at Int32 min') { [o.dec(MIN), o.dec(MIN + 1), o.dec(0)] }
+t('n + 1 at Int32 max') { [o.inc(MAX), o.inc(MAX - 1), o.inc(-1)] }
+t('a product past Int32 and past Int64') { [o.mul(MAX, 2), o.mul(65_536, 65_536), o.mul(2**62, 4), o.mul(-MAX, MAX)] }
+t('a sum of three past Int32') { [o.sum3(MAX, 1, 1), o.sum3(MIN, -1, 0), o.sum3(2**62, 2**62, 2**62)] }
+t('an ivar counter stepping past Int32') { o.bump(MAX); [o.count, o.bump(MAX), o.bump(-2 * MAX)] }
+t('an element store of a value past Int32') { [o.store(0, MIN), o.store(1, 2**63), o.store(2, 7)] }
+t('downto around the Int32 limits') { [o.countdown(MIN + 2), o.countdown(MAX), o.countdown(5)] }
+t('a loop summing past Int32 and Int64') { [o.loop_sum(4, MAX), o.loop_sum(3, 2**62), o.loop_sum(5, 7)] }
+t('recursion handing on a decrement') { [o.deep(25), o.deep(-3)] }
+t('identities and classes after the boundary') {
+  a = o.inc(MAX)
+  b = o.dec(MIN)
+  [a.class, b.class, a == 2**31, b == -2**31 - 1, o.inc(5).equal?(6), o.dec(MAX + 1).equal?(MAX), { o.inc(1) => :k }[2]]
+}
+t('hot again after deopting') { r = 0; N.times { |k| r += o.dec(k) + o.inc(k) }; r }
+", @"
+n - 1 at Int32 min                                               => [-2147483649, -2147483648, -1] (Array)
+n + 1 at Int32 max                                               => [2147483648, 2147483647, 0] (Array)
+a product past Int32 and past Int64                              => [4294967294, 4294967296, 18446744073709551616, -4611686014132420609] (Array)
+a sum of three past Int32                                        => [2147483649, -2147483649, 13835058055282163712] (Array)
+an ivar counter stepping past Int32                              => [2147486647, 4294970294, 3000] (Array)
+an element store of a value past Int32                           => [-2147483649, 9223372036854775807, 6] (Array)
+downto around the Int32 limits                                   => [[-2147483648, -2147483649, -2147483650], [2147483645, 2147483644, 2147483643], [3, 2, 1]] (Array)
+a loop summing past Int32 and Int64                              => [8589934588, 13835058055282163712, 35] (Array)
+recursion handing on a decrement                                 => [25, -3] (Array)
+identities and classes after the boundary                        => [Integer, Integer, true, true, true, true, :k] (Array)
+hot again after deopting                                         => 8997000 (Integer)
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 5, System.String.Format("methods specialized: {0} (expected at least 5)", specializedHere));
+        }
+
         public void JitCore_FloatIVars1() {
             int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
             TestOutput(@"

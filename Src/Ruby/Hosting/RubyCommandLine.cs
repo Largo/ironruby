@@ -86,11 +86,29 @@ namespace IronRuby.Hosting {
                 using (var stdin = System.Console.OpenStandardInput()) {
                     stdin.CopyTo(program);
                 }
+                // a program read from stdin has its #!...ruby line's switches taken as a file's are
+                string shebang = StdinShebang(program.GetBuffer(), (int)program.Length);
+                if (shebang != null) {
+                    int? status = ApplyShebangSwitches(shebang, "-");
+                    if (status.HasValue) {
+                        return status.Value;
+                    }
+                }
                 return RunFile(Engine.CreateScriptSource(new BinaryContentProvider(program.ToArray()), "-",
                     GetSourceCodeEncoding(), SourceCodeKind.File));
             }
 
             return base.Run();
+        }
+
+        // The program's first line, if it is a #! line that names ruby.
+        internal static string StdinShebang(byte[]/*!*/ bytes, int length) {
+            if (length < 2 || bytes[0] != '#' || bytes[1] != '!') {
+                return null;
+            }
+            int end = Array.IndexOf(bytes, (byte)'\n', 0, length);
+            string line = Encoding.Latin1.GetString(bytes, 0, end < 0 ? length : end).TrimEnd('\r');
+            return (line.IndexOf("ruby", StringComparison.Ordinal) >= 0 || RubyUtils.ShebangNamesIronRuby(line)) ? line : null;
         }
 
         /// <summary>
@@ -100,7 +118,7 @@ namespace IronRuby.Hosting {
         /// switch ends them, and so does "--", which is removed as well (MRI's process_sflag).
         /// Returns the exit status when a switch cannot name a global variable.
         /// </summary>
-        private int? ProcessScriptSwitches(RubyContext/*!*/ context) {
+        private int? ProcessScriptSwitches(RubyContext/*!*/ context, string/*!*/ programName = "ruby") {
             RubyArray argv = context.InputProvider.CommandLineArguments;
             int consumed = 0;
             while (consumed < argv.Count) {
@@ -122,7 +140,7 @@ namespace IronRuby.Hosting {
                 }
                 foreach (char c in name) {
                     if (c != '-' && c != '_' && !Char.IsLetterOrDigit(c)) {
-                        Console.Write(String.Format("ruby: invalid name for global variable - -{0} (NameError)\n", name), Style.Error);
+                        Console.Write(String.Format("{0}: invalid name for global variable - -{1} (NameError)\n", programName, name), Style.Error);
                         return 1;
                     }
                 }
@@ -159,12 +177,26 @@ namespace IronRuby.Hosting {
                 return 1;
             }
 
-            // The switches on the script's #!...ruby line count as if given on the command line (MRI's
-            // moreswitches), read before the script is parsed: the -n/-p loop, -l, -a, the verbosity and
-            // $DEBUG remake the options; -s, which the script's own arguments depend on, is taken here.
+            int? status = ApplyShebangSwitches(shebang, fileName);
+            if (status.HasValue) {
+                return status.Value;
+            }
+
+            return RunFile(Engine.CreateScriptSourceFromFile(RubyUtils.CanonicalizePath(fileName), GetSourceCodeEncoding()));
+        }
+
+        /// <summary>
+        /// The switches on the script's #!...ruby line count as if given on the command line (MRI's moreswitches), read
+        /// before the script is parsed: the -n/-p loop, -l, -a, the verbosity and $DEBUG remake the options; -s, which the
+        /// script's own arguments depend on, is taken here. Returns the exit status when a -s switch is refused, which MRI
+        /// reports under the script's name.
+        /// </summary>
+        private int? ApplyShebangSwitches(string shebang, string/*!*/ scriptName) {
+            var options = ((RubyContext)Language).RubyOptions;
             var lineSwitches = ScriptLineSwitches(shebang);
             if (lineSwitches.Count != 0) {
                 var context = (RubyContext)Language;
+                ApplyScriptLineKCode(context, options, lineSwitches);
                 bool looped = options.LoopOverInput;
                 context.ApplyScriptLineSwitches(lineSwitches);
                 options = context.RubyOptions;
@@ -173,13 +205,33 @@ namespace IronRuby.Hosting {
                 }
             }
             if (!options.ScriptSwitches && ShebangHasScriptSwitches(shebang)) {
-                int? status = ProcessScriptSwitches((RubyContext)Language);
-                if (status.HasValue) {
-                    return status.Value;
-                }
+                return ProcessScriptSwitches((RubyContext)Language, scriptName);
             }
+            return null;
+        }
 
-            return RunFile(Engine.CreateScriptSourceFromFile(RubyUtils.CanonicalizePath(fileName), GetSourceCodeEncoding()));
+        /// <summary>
+        /// A -K on the #! line (MRI's prism_script_shebang_callback), unless the command line had one, which moreswitches
+        /// puts back: Encoding.default_external becomes the letter's encoding when the command line named none, and the
+        /// script is read in the external encoding's, the command line's -E if it had one (`ruby -Eiso-8859-1` with
+        /// `#!ruby -Ke` reads the script as ISO-8859-1), as CRuby 4.0 does.
+        /// </summary>
+        internal static void ApplyScriptLineKCode(RubyContext/*!*/ context, RubyOptions/*!*/ options, Dictionary<string, object>/*!*/ lineSwitches) {
+            object value;
+            if (!lineSwitches.TryGetValue("DefaultEncoding", out value)) {
+                return;
+            }
+            lineSwitches.Remove("DefaultEncoding");
+            var encoding = (RubyEncoding)value;
+            if (options.DefaultEncoding != null) {
+                return;
+            }
+            if (String.IsNullOrEmpty(options.ExternalEncodingName)) {
+                context.DefaultExternalEncoding = encoding;
+                lineSwitches["DefaultEncoding"] = encoding;
+            } else {
+                lineSwitches["DefaultEncoding"] = context.GetRubyEncoding(options.ExternalEncodingName);
+            }
         }
 
         /// <summary>
@@ -217,7 +269,10 @@ namespace IronRuby.Hosting {
 
         /// <summary>
         /// The options the switches after "ruby" on a #! line set, of those that remake the options (-s aside): -n, -p, -l
-        /// and -a, -w and -W with its level, and -d. A word that is no switch is passed over, as MRI's moreswitches does.
+        /// and -a, -w and -W with its level, -v (which sets $VERBOSE and prints nothing: the version has been printed or
+        /// not by then), -d, and -K's encoding (as "DefaultEncoding", see ApplyScriptLineKCode; the letter after -K is
+        /// taken whatever it is, as proc_K_option takes it). A word that is no switch is passed over, as MRI's moreswitches
+        /// does.
         /// </summary>
         internal static Dictionary<string, object>/*!*/ ScriptLineSwitches(string shebang) {
             var result = new Dictionary<string, object>();
@@ -240,8 +295,17 @@ namespace IronRuby.Hosting {
                         result["ChopLines"] = true;
                     } else if (c == 'a') {
                         result["AutoSplit"] = true;
-                    } else if (c == 'w') {
+                    } else if (c == 'w' || c == 'v') {
                         result["Verbosity"] = 2;
+                    } else if (c == 'K') {
+                        if (i + 1 < word.Length) {
+                            char letter = word[++i];
+                            RubyEncoding encoding = (letter == 'a' || letter == 'A' || letter == 'n' || letter == 'N')
+                                ? RubyEncoding.Binary : RubyEncoding.GetEncodingByNameInitial(letter);
+                            if (encoding != null) {
+                                result["DefaultEncoding"] = encoding;
+                            }
+                        }
                     } else if (c == 'd') {
                         result["DebugVariable"] = true;
                         result["Verbosity"] = 2;
@@ -328,6 +392,42 @@ namespace IronRuby.Hosting {
             if (command.IndexOf('\uFFFD') < 0) {
                 return null;
             }
+            var args = ReadProcessArguments();
+            if (args == null) {
+                return null;
+            }
+
+            var joined = new List<byte>();
+            bool any = false;
+            for (int i = 0; i < args.Count; i++) {
+                byte[] arg = args[i];
+                byte[] code = null;
+                if (arg.Length == 2 && arg[0] == '-' && arg[1] == 'e' && i + 1 < args.Count) {
+                    code = args[++i];
+                } else if (arg.Length > 2 && arg[0] == '-' && arg[1] == 'e') {
+                    code = new byte[arg.Length - 2];
+                    Array.Copy(arg, 2, code, 0, code.Length);
+                } else if (arg.Length == 2 && arg[0] == '-' && arg[1] == '-') {
+                    break;
+                }
+                if (code != null) {
+                    if (any) {
+                        joined.Add((byte)'\n');
+                    }
+                    joined.AddRange(code);
+                    any = true;
+                }
+            }
+
+            byte[] result = joined.ToArray();
+            return any && Encoding.UTF8.GetString(result) == command ? result : null;
+        }
+
+        /// <summary>
+        /// The process's command line as the bytes it was given (on Linux, /proc/self/cmdline), which .NET has decoded as
+        /// UTF-8, U+FFFD in place of what is none. Null where it cannot be read.
+        /// </summary>
+        internal static List<byte[]> ReadProcessArguments() {
             try {
                 const string cmdline = "/proc/self/cmdline";
                 if (!File.Exists(cmdline)) {
@@ -344,31 +444,7 @@ namespace IronRuby.Hosting {
                         start = i + 1;
                     }
                 }
-
-                var joined = new List<byte>();
-                bool any = false;
-                for (int i = 0; i < args.Count; i++) {
-                    byte[] arg = args[i];
-                    byte[] code = null;
-                    if (arg.Length == 2 && arg[0] == '-' && arg[1] == 'e' && i + 1 < args.Count) {
-                        code = args[++i];
-                    } else if (arg.Length > 2 && arg[0] == '-' && arg[1] == 'e') {
-                        code = new byte[arg.Length - 2];
-                        Array.Copy(arg, 2, code, 0, code.Length);
-                    } else if (arg.Length == 2 && arg[0] == '-' && arg[1] == '-') {
-                        break;
-                    }
-                    if (code != null) {
-                        if (any) {
-                            joined.Add((byte)'\n');
-                        }
-                        joined.AddRange(code);
-                        any = true;
-                    }
-                }
-
-                byte[] result = joined.ToArray();
-                return any && Encoding.UTF8.GetString(result) == command ? result : null;
+                return args;
             } catch (IOException) {
                 return null;
             } catch (UnauthorizedAccessException) {

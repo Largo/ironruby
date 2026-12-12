@@ -1223,7 +1223,7 @@ namespace IronRuby.Hosting {
         private static void CompareConsoleOptions(ConsoleOptions/*!*/ pool, ConsoleOptions/*!*/ request, List<string>/*!*/ diffs) {
             // The program and where it runs are the request's own, and so is -v's banner in front of a
             // program (alone, -v prints the version and exits: PrintVersion, Exit); everything else has to match.
-            var perRequest = new[] { "Command", "FileName", "ChangeDirectory", "RemainingArgs", "DisplayVersion" };
+            var perRequest = new[] { "Command", "FileName", "ChangeDirectory", "ChangeDirectorySteps", "RemainingArgs", "DisplayVersion" };
             for (Type type = pool.GetType(); type != null && type != typeof(object); type = type.BaseType) {
                 foreach (var field in type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)) {
                     string name = field.Name.TrimStart('_');
@@ -1241,9 +1241,10 @@ namespace IronRuby.Hosting {
         }
 
         private int RunWarmRequest(RubyConsoleOptions/*!*/ options) {
-            // what Host.ParseOptions does in a cold start
-            if (options.ChangeDirectory != null) {
-                Environment.CurrentDirectory = options.ChangeDirectory;
+            // What Host.ParseOptions does in a cold start: -C's directories one at a time, as written, and one that cannot
+            // be entered is the same fatal error naming it (exit status 1), not an exception out of the worker.
+            if (!options.EnterDirectories()) {
+                return 1;
             }
             if (options.DisplayVersion && (options.Command != null || options.FileName != null)) {
                 Console.WriteLine(RubyContext.MakeDescriptionString());

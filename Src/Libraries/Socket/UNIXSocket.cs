@@ -39,6 +39,7 @@ namespace IronRuby.StandardLibrary.Sockets {
         #region Construction
 
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static UNIXSocket/*!*/ CreateUNIXSocket(RubyClass/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ path) {
             return new UNIXSocket(self.Context, Connect(self.Context, path));
         }
@@ -267,6 +268,7 @@ namespace IronRuby.StandardLibrary.Sockets {
         }
 
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static UNIXServer/*!*/ CreateUNIXServer(RubyClass/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ path) {
             return new UNIXServer(self.Context, Bind(self.Context, path));
         }

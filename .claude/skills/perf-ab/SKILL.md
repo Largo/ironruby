@@ -191,3 +191,11 @@ flat_map          11553.2 (0.2)  11404.5 (0.0)  0.987
   `kernel.perf_event_paranoid` at 2 or less, and not in most containers; `ab.rb` says so
   when the shape file printed no counts. `Util/perf/micro.rb` and the AWFY harness do not
   count.
+- Where the counter cannot be opened, `Util/perf/callgrind/count.sh` counts under valgrind
+  instead - and there the .NET JIT compiles most methods with MinOpts, no inlining (its
+  header has the numbers; the cause is not known). Such a count still filters a change
+  that takes work off a path whatever the optimizer does (a call, an allocation, a box not
+  made), and it does not judge one whose gain is the optimizer's - a method made
+  inlinable, a cast or a barrier the JIT folds: time that one, and read `DOTNET_JitDisasm`
+  of a run outside valgrind. A callgrind profile of JIT-compiled code charges calls to
+  helpers that a real run inlines.

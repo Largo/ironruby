@@ -54,6 +54,7 @@ namespace IronRuby.Builtins {
         #region Construction
 
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyFile/*!*/ CreateFile(
             ConversionStorage<int?>/*!*/ toInt,
             ConversionStorage<IDictionary<object, object>>/*!*/ toHash,
@@ -65,7 +66,10 @@ namespace IronRuby.Builtins {
             [Optional]object optionsOrPermissions,
             [Keywords, DefaultParameterValue(null), DefaultProtocol]IDictionary<object, object> options) {
 
-            return Reinitialize(toInt, toHash, toPath, toStr, new RubyFile(self.Context), descriptorOrPath, optionsOrMode, optionsOrPermissions, options);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyFile kept = Reinitialize(toInt, toHash, toPath, toStr, new RubyFile(self.Context), descriptorOrPath, optionsOrMode, optionsOrPermissions, options);
+            GC.KeepAlive(toInt);
+            return kept;
         }
 
         // MRI's rb_file_initialize refuses a File that already has a stream - open or closed -
@@ -2345,8 +2349,12 @@ namespace IronRuby.Builtins {
             }
 
             [RubyConstructor]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static FileSystemInfo/*!*/ Create(ConversionStorage<MutableString>/*!*/ toPath, RubyClass/*!*/ self, object path) {
-                return Create(self.Context, Protocols.CastToPath(toPath, path));
+                // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+                FileSystemInfo kept = Create(self.Context, Protocols.CastToPath(toPath, path));
+                GC.KeepAlive(toPath);
+                return kept;
             }
 
             // Only reached by an instance File::Stat.allocate made (File::Stat.new is the

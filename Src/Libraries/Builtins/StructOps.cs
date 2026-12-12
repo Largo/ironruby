@@ -30,6 +30,7 @@ namespace IronRuby.Builtins {
     [RubyClass("Struct", Extends = typeof(RubyStruct), Inherits = typeof(object)), Includes(typeof(Enumerable))]
     public static partial class RubyStructOps {
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static void AllocatorUndefined(RubyClass/*!*/ self, params object[] args) {
             throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateAllocatorUndefinedError(self));
         }

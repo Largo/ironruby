@@ -27,6 +27,7 @@ namespace IronRuby.Builtins {
     public static class ProcOps {
 
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static void Error(RubyClass/*!*/ self, params object[] args) {
             throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateAllocatorUndefinedError(self));
         }

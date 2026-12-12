@@ -23,7 +23,11 @@ namespace IronRuby.Runtime {
     /// closure slots each time (LexicalScope.AllocateClosureSlotsForLocals).
     ///
     /// The key is everything the bridge's result depends on for an eval: the text, the file and
-    /// line, the outer locals in order, the source encoding and whether the eval is outside a method.
+    /// line, the outer locals in order, the source encoding, whether the eval is outside a method,
+    /// and whether $VERBOSE is true. The last one matters because the bridge looks for the regexp
+    /// warnings only $VERBOSE shows only when it is true (PrismAstBridge.WarnRegexp), so a tree
+    /// parsed without it reported nothing and was kept, and an eval of the same text under
+    /// $VERBOSE = true then got that tree and no warning.
     /// A parse that reported anything (a warning, which may depend on $VERBOSE and must be reported
     /// again) or failed is not kept, nor are evals of an isolated proc. Per runtime, bounded (LRU),
     /// and locked: threads run in parallel.
@@ -36,10 +40,10 @@ namespace IronRuby.Runtime {
             new Dictionary<string, LinkedListNode<KeyValuePair<string, SourceUnitTree>>>();
         private readonly LinkedList<KeyValuePair<string, SourceUnitTree>> _order = new LinkedList<KeyValuePair<string, SourceUnitTree>>();
 
-        internal static string/*!*/ MakeKey(string/*!*/ code, string path, int line, bool outsideMethod,
+        internal static string/*!*/ MakeKey(string/*!*/ code, string path, int line, bool outsideMethod, bool verbose,
             RubyEncoding encoding, List<string> localNames) {
             var key = new StringBuilder(code.Length + 64);
-            key.Append(path).Append('\0').Append(line).Append('\0').Append(outsideMethod ? '1' : '0').Append('\0');
+            key.Append(path).Append('\0').Append(line).Append('\0').Append(outsideMethod ? '1' : '0').Append(verbose ? '1' : '0').Append('\0');
             key.Append(encoding != null ? encoding.Name : "").Append('\0');
             if (localNames != null) {
                 key.Append(localNames.Count);

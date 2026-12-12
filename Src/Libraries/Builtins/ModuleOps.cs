@@ -1129,6 +1129,7 @@ namespace IronRuby.Builtins {
         /// each name gets one of its own.
         /// </remarks>
         [RubyMethod("module_eval")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static object ModuleEval(ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<int>/*!*/ toInt,
             RubyScope/*!*/ scope, BlockParam block, RubyModule/*!*/ self, params object[]/*!*/ args) {
@@ -1136,6 +1137,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("class_eval")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
         [SameRubyMethod("ModuleEval")]
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static object ClassEval(ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<int>/*!*/ toInt,
@@ -1169,6 +1171,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("module_exec")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
         [MethodImpl(MethodImplOptions.NoInlining)]
         [ReceivesKeywords]
         public static object ModuleExec(BlockParam block, RubyModule/*!*/ self, params object[]/*!*/ args) {
@@ -1176,11 +1179,89 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("class_exec")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
         [SameRubyMethod("ModuleExec")]
         [MethodImpl(MethodImplOptions.NoInlining)]
         [ReceivesKeywords]
         public static object ClassExec(BlockParam block, RubyModule/*!*/ self, params object[]/*!*/ args) {
             return Execute(block, self, args);
+        }
+
+        // module_exec and class_exec of no to three arguments, with neither an array of them nor a dispatch on their count; a
+        // lone nil is an argument here, not the params array.
+        [RubyMethod("module_exec")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [ReceivesKeywords]
+        public static object ModuleExec(BlockParam block, RubyModule/*!*/ self) {
+            return RubyUtils.TypedExecEntries ? Execute(block, self, 0, null, null, null) : Execute(block, self, new object[0]);
+        }
+
+        [RubyMethod("module_exec")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [ReceivesKeywords]
+        public static object ModuleExec(BlockParam block, RubyModule/*!*/ self, object arg1) {
+            return RubyUtils.TypedExecEntries ? Execute(block, self, 1, arg1, null, null) : Execute(block, self, new object[] { arg1 });
+        }
+
+        [RubyMethod("module_exec")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [ReceivesKeywords]
+        public static object ModuleExec(BlockParam block, RubyModule/*!*/ self, object arg1, object arg2) {
+            return RubyUtils.TypedExecEntries ? Execute(block, self, 2, arg1, arg2, null) : Execute(block, self, new object[] { arg1, arg2 });
+        }
+
+        [RubyMethod("module_exec")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [ReceivesKeywords]
+        public static object ModuleExec(BlockParam block, RubyModule/*!*/ self, object arg1, object arg2, object arg3) {
+            return RubyUtils.TypedExecEntries ? Execute(block, self, 3, arg1, arg2, arg3) : Execute(block, self, new object[] { arg1, arg2, arg3 });
+        }
+
+        [RubyMethod("class_exec")]
+        [SameRubyMethod("ModuleExec")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [ReceivesKeywords]
+        public static object ClassExec(BlockParam block, RubyModule/*!*/ self) {
+            return RubyUtils.TypedExecEntries ? Execute(block, self, 0, null, null, null) : Execute(block, self, new object[0]);
+        }
+
+        [RubyMethod("class_exec")]
+        [SameRubyMethod("ModuleExec")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [ReceivesKeywords]
+        public static object ClassExec(BlockParam block, RubyModule/*!*/ self, object arg1) {
+            return RubyUtils.TypedExecEntries ? Execute(block, self, 1, arg1, null, null) : Execute(block, self, new object[] { arg1 });
+        }
+
+        [RubyMethod("class_exec")]
+        [SameRubyMethod("ModuleExec")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [ReceivesKeywords]
+        public static object ClassExec(BlockParam block, RubyModule/*!*/ self, object arg1, object arg2) {
+            return RubyUtils.TypedExecEntries ? Execute(block, self, 2, arg1, arg2, null) : Execute(block, self, new object[] { arg1, arg2 });
+        }
+
+        [RubyMethod("class_exec")]
+        [SameRubyMethod("ModuleExec")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [ReceivesKeywords]
+        public static object ClassExec(BlockParam block, RubyModule/*!*/ self, object arg1, object arg2, object arg3) {
+            return RubyUtils.TypedExecEntries ? Execute(block, self, 3, arg1, arg2, arg3) : Execute(block, self, new object[] { arg1, arg2, arg3 });
+        }
+
+        private static object Execute(BlockParam block, RubyModule/*!*/ self, int argCount, object arg1, object arg2, object arg3) {
+            if (block == null) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLocalJumpError("no block given"));
+            }
+            return RubyUtils.EvaluateInModule(self, block, argCount, arg1, arg2, arg3);
         }
 
         private static object Execute(BlockParam block, RubyModule/*!*/ self, object[]/*!*/ args) {

@@ -1285,6 +1285,13 @@ namespace IronRuby.Runtime {
                 return label;
             }
 
+            // a label of the method's own, for an entry whose CRuby counterpart is on a class the library cannot own
+            var frameLabel = (RubyFrameLabelAttribute)Attribute.GetCustomAttribute(method, typeof(RubyFrameLabelAttribute), false);
+            if (frameLabel != null) {
+                _libraryMethodLabels.TryAdd(method, frameLabel.Label);
+                return frameLabel.Label;
+            }
+
             RubyMethodAttribute chosen = null;
             foreach (RubyMethodAttribute attr in attrs) {
                 if ((attr.MethodAttributes & RubyMethodAttributes.Instance) != 0) {
@@ -1452,6 +1459,12 @@ namespace IronRuby.Runtime {
             }
             // the trampoline a typed body calls a helper through, which tells a backtrace the line of the call (JitFrames)
             if (dynamicMethod && method.Name.StartsWith(Jit.JitStub.LineTrampolinePrefix, StringComparison.Ordinal)) {
+                return false;
+            }
+            // the target of a call site past its chain of dispatchers (MegamorphicSite): dispatch, like the site's rule. Shown, it
+            // came first in the backtrace of a library method called there ("...:0:in 'megamorphic'"), whose frame then had no
+            // location: Kernel#set_trace_func's :c_return lost its caller's, and the event was dropped.
+            if (dynamicMethod && method.Name == Calls.MegamorphicSite.EntryMethodName) {
                 return false;
             }
             if (type != null) {

@@ -813,13 +813,36 @@ namespace IronRuby.Builtins {
         /// literal's come from the parser instead, when the file is compiled.
         /// </summary>
         public void ReportWarnings(RubyContext/*!*/ context) {
-            var warnings = _warnings;
+            ReportWarnings(context, _warnings, _pattern, Encoding);
+        }
+
+        /// <summary>
+        /// The warnings Onigmo gave about <paramref name="pattern"/> before what <paramref name="error"/> says is wrong with it,
+        /// which MRI has written by the time it raises.
+        /// </summary>
+        public static void ReportWarnings(RubyContext/*!*/ context, Exception/*!*/ error, MutableString/*!*/ pattern) {
+            ReportWarnings(context, error.Data[RegexpTransformer.WarningsKey] as List<RegexpWarning>, pattern, pattern.Encoding);
+        }
+
+        /// <summary>The same, of the pattern the regexp that raised <paramref name="error"/> was made of.</summary>
+        public static void ReportWarnings(RubyContext/*!*/ context, Exception/*!*/ error) {
+            var pattern = error.Data[WarningsPatternKey] as MutableString;
+            if (pattern != null) {
+                ReportWarnings(context, error, pattern);
+            }
+        }
+
+        // The pattern an exception carrying Onigmo's warnings (RegexpTransformer.WarningsKey) was raised about.
+        private const string WarningsPatternKey = "IronRuby.RegexpWarningsPattern";
+
+        private static void ReportWarnings(RubyContext/*!*/ context, List<RegexpWarning> warnings, MutableString/*!*/ pattern,
+            RubyEncoding/*!*/ encoding) {
             if (warnings == null) {
                 return;
             }
-            byte[] pattern = _pattern.ToByteArray();
+            byte[] bytes = pattern.ToByteArray();
             foreach (var warning in warnings) {
-                context.ReportWarning(FormatWarning(warning.Message, pattern, Encoding), warning.IsVerbose);
+                context.ReportWarning(FormatWarning(warning.Message, bytes, encoding), warning.IsVerbose);
             }
         }
 
@@ -928,7 +951,12 @@ namespace IronRuby.Builtins {
                 try {
                     result = new Regex(RegexpTransformer.Transform(pattern, _options, out _hasGAnchor, out warnings), ToClrOptions(_options), timeout);
                 } catch (Exception e) {
-                    throw TranslationError(e.Message);
+                    var error = TranslationError(e.Message);
+                    if (e.Data.Contains(RegexpTransformer.WarningsKey)) {
+                        error.Data[RegexpTransformer.WarningsKey] = e.Data[RegexpTransformer.WarningsKey];
+                        error.Data[WarningsPatternKey] = _pattern;
+                    }
+                    throw error;
                 }
                 _warnings = warnings;
                 SharedRegex.Add(pattern, _options, timeout, result, _hasGAnchor, warnings);
@@ -1300,7 +1328,9 @@ namespace IronRuby.Builtins {
 
         /// <summary>
         /// The names of the character properties the pattern uses (HasPropertyEscape), as written
-        /// between the braces, a leading ^ left out; "" for a \p with no braces.
+        /// between the braces, a leading ^ left out ("" for \p{} or an unclosed \p{); null for a \p
+        /// with no braces, which Onigmo takes for a literal p (with a verbose warning) but MRI's
+        /// unescape_nonascii still counts as a property, so the regexp keeps its encoding.
         /// </summary>
         private static IEnumerable<string>/*!*/ PropertyNames(MutableString/*!*/ pattern, bool extended) {
             int length = pattern.GetCharCount();
@@ -1322,8 +1352,10 @@ namespace IronRuby.Builtins {
                                 while (j < length && pattern.GetChar(j) != '}') {
                                     name.Append(pattern.GetChar(j++));
                                 }
+                                yield return name.ToString();
+                            } else {
+                                yield return null;
                             }
-                            yield return name.ToString();
                         }
                     }
                     // the escaped character is not looked at again
@@ -1425,6 +1457,10 @@ namespace IronRuby.Builtins {
             }
             bool japanese = _japaneseEncodings.Contains(encoding.Name);
             foreach (string name in PropertyNames(_pattern, (_options & RubyRegexOptions.Extended) != 0)) {
+                // a \p without braces names no property: Onigmo reads it as a literal p
+                if (name == null) {
+                    continue;
+                }
                 if (!_minimumPropertyNames.Contains(name) && !(japanese && _japanesePropertyNames.Contains(name))) {
                     throw new RegexpError("invalid character property name {" + name + "}: " + Inspect().ToString());
                 }
