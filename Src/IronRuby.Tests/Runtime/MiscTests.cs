@@ -14508,6 +14508,34 @@ nil
         }
 
         /// <summary>
+        /// A count is an implicit conversion to Integer, which a private #to_int makes too (MRI's NUM2LONG, rb_check_funcall):
+        /// Range#min(n), #max(n), #first(n) and #last(n), Array#min(n), #sample(n), #cycle(n) and String.new(capacity:). An object with no
+        /// #to_int at all is still a TypeError. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_Counts1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+r = (1..5)
+p r.min(o), r.max(o), r.first(o), r.last(o)
+p [3, 1, 2].min(o), [3, 1, 2].sample(o).size, [3, 1].cycle(o).to_a, [3, 1].cycle(o) { }, String.new(capacity: o)
+p((r.min(Object.new) rescue $!.message), o.respond_to?(:to_int))
+", @"
+[1, 2]
+[5, 4]
+[1, 2]
+[4, 5]
+[1, 2]
+2
+[3, 1, 3, 1]
+nil
+""""
+""no implicit conversion of Object into Integer""
+false
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.

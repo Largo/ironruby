@@ -1297,10 +1297,11 @@ class Range
     # not an Integer has to offer #to_int and have it answer one.
     def __to_count__(n)
       return n if n.is_a?(::Integer)
-      unless n.respond_to?(:to_int)
+      # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+      unless __ir_responds_to__(n, :to_int)
         raise TypeError, "no implicit conversion of #{n.nil? ? "nil" : n.class} into Integer"
       end
-      converted = n.to_int
+      converted = n.__send__(:to_int)
       unless converted.is_a?(::Integer)
         raise TypeError, "can't convert #{n.class} to Integer (#{n.class}#to_int gives #{__ir_conversion_result_name__(converted)})"
       end
@@ -1971,13 +1972,14 @@ class Array
 
   def __array_to_int__(value)
     return value if value.is_a?(Integer)
-    unless value.respond_to?(:to_int)
+    # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+    unless __ir_responds_to__(value, :to_int)
       if value.nil?
         raise TypeError, "no implicit conversion of nil into Integer"
       end
       raise TypeError, "no implicit conversion of #{value.class} into Integer"
     end
-    converted = value.to_int
+    converted = value.__send__(:to_int)
     unless converted.is_a?(Integer)
       raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{__ir_conversion_result_name__(converted)})"
     end
@@ -8859,10 +8861,11 @@ module Math
       return n.to_i
     end
     ::Kernel.raise(::TypeError, "no implicit conversion of nil into Integer") if n.nil?
-    unless n.respond_to?(:to_int)
+    # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+    unless __ir_responds_to__(n, :to_int)
       ::Kernel.raise(::TypeError, "no implicit conversion of #{n.class} into Integer")
     end
-    n.to_int
+    n.__send__(:to_int)
   end
   module_function :__int__
   private_class_method :__int__
@@ -14006,10 +14009,11 @@ class Range
 
   def __range_count__(n)
     unless n.is_a?(Integer)
-      unless n.respond_to?(:to_int)
+      # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+      unless __ir_responds_to__(n, :to_int)
         raise TypeError, "no implicit conversion of #{n.class} into Integer"
       end
-      n = n.to_int
+      n = n.__send__(:to_int)
       unless n.is_a?(Integer)
         raise TypeError, "can't convert #{n.class} to Integer"
       end

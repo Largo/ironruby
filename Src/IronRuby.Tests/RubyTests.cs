@@ -1823,6 +1823,7 @@ namespace IronRuby.Tests {
                 ARGF_InplaceGlobal1,
                 ARGF_InplaceFalse1,
                 Global_InplaceCopy1,
+                PrivateToInt_Counts1,
                 Inspect_LibraryObject1,
                 Encode_UndefinedInCodePage1,
                 IO_ReadlineStorageConversions1,
