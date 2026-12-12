@@ -1999,6 +1999,22 @@ p(/a\vb/x =~ ""a\vb"", /(?i)a\v/x =~ ""A\v"")
         }
 
         /// <summary>
+        /// An absent expression whose body has white space Onigmo keeps under /x (written to .NET as \uXXXX) is still a
+        /// fixed-length literal, so a match that starts after its first character finds it. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ExtendedSpaceAbsent1() {
+            TestOutput(@"
+p Regexp.new(""(?~a\v)"", Regexp::EXTENDED).match(""a\v"", 1)[0].ord
+p Regexp.new(""(?~a\u00a0)"", Regexp::EXTENDED).match(""a\u00a0"", 1)[0].ord
+p Regexp.new(""(?~ab)"", Regexp::EXTENDED).match(""ab"", 1)[0]
+", @"
+11
+160
+""b""
+");
+        }
+
+        /// <summary>
         /// In extended mode Onigmo skips a space, \t, \n, \f and \r, but not a vertical tab, which stays a character a quantifier
         /// applies to (Regex_ExtendedWhitespace1 skipped all of \t-\r). Expected output is CRuby 4.0's.
         /// </summary>

@@ -1851,6 +1851,9 @@ namespace IronRuby.Builtins {
                     pattern[i + 6] == ')' && IsUnfoldableLatin1Letter(pattern[i + 5])) {
                     // one Latin-1 letter matched case-sensitively for a BINARY subject (AppendUnfoldedLatin1Letter)
                     i += 6;
+                } else if (c == '\\' && i + 5 < pattern.Length && pattern[i + 1] == 'u' && IsHexDigits(pattern, i + 2, 4)) {
+                    // one character as a \uXXXX escape: white space .NET would drop under /x (the default branch of Parse)
+                    i += 5;
                 } else if (c == '\\') {
                     // a meta character or a whitespace character, as Escape writes them
                     if (i + 1 == pattern.Length || !(IsMetaCharacter(pattern[i + 1]) || Char.IsWhiteSpace(pattern[i + 1]))) {
@@ -1863,6 +1866,15 @@ namespace IronRuby.Builtins {
                 length++;
             }
             return length;
+        }
+
+        private static bool IsHexDigits(string/*!*/ s, int start, int count) {
+            for (int i = start; i < start + count; i++) {
+                if (!Uri.IsHexDigit(s[i])) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         /// <summary>
