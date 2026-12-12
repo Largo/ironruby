@@ -1313,10 +1313,13 @@ namespace IronRuby.StandardLibrary.Json {
         }
 
         // rb_inspect of json_find_duplicated_key's answer: a Symbol key is its String
-        private string/*!*/ InspectKey(object/*!*/ key) {
+        private string/*!*/ InspectKey(object key) {
             var symbol = key as RubySymbol;
-            var name = symbol != null ? symbol.String : (MutableString)key;
-            return MutableStringOps.Inspect(_context, name).ToString();
+            if (symbol != null) {
+                return MutableStringOps.Inspect(_context, symbol.String).ToString();
+            }
+            // a key on_load made of something else is inspected as it is: duplicate key 7
+            return _context.Inspect(key).ToString();
         }
 
         // hash[key] = value, remembering the first key that was already there

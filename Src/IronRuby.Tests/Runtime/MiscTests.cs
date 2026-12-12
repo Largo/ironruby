@@ -3157,6 +3157,29 @@ p((JSON.parse(s, max_nesting: 2) rescue [$!.class, $!.message]))
         }
 
         /// <summary>
+        /// A duplicate key that on_load made of something other than a String is reported with its inspect
+        /// (duplicate key 7), as the json gem's rb_inspect does; it was an InvalidCastException.
+        /// </summary>
+        public void Json_DuplicateKeyFromOnLoad1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# a duplicate key that on_load made of something else is inspected as it is, Symbols as their names
+def t(l) = (puts ""#{l}: #{yield.inspect}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+seven = ->(v) { v.is_a?(String) ? 7 : v }
+t('Integer, false') { JSON.parse('{""a"":1,""b"":2}', on_load: seven, allow_duplicate_key: false) }
+t('Integer, true') { JSON.parse('{""a"":1,""b"":2}', on_load: seven, allow_duplicate_key: true) }
+t('Array') { JSON.parse('{""a"":1,""b"":2}', on_load: ->(v) { v.is_a?(String) ? [1, 's'] : v }, allow_duplicate_key: false) }
+t('Symbol') { JSON.parse('{""a"":1,""b"":2}', on_load: ->(v) { v.is_a?(String) ? :k : v }, allow_duplicate_key: false) }
+", @"
+Integer, false: JSON::ParserError: duplicate key 7 at line 1 column 1
+Integer, true: {7 => 2}
+Array: JSON::ParserError: duplicate key [1, ""s""] at line 1 column 1
+Symbol: JSON::ParserError: duplicate key ""k"" at line 1 column 1
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a
