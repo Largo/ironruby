@@ -1784,6 +1784,8 @@ namespace IronRuby.Tests {
                 SymbolProc_SplatKeywordReceiver1,
                 ARGF_InplaceStdin1,
                 ARGF_InplaceRead1,
+                ARGF_InplaceGlobal1,
+                Inspect_LibraryObject1,
                 Encode_UndefinedInCodePage1,
                 IO_ReadlineStorageConversions1,
                 Encode_OneWayToCodePage1,

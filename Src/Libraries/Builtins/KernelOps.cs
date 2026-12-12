@@ -1623,7 +1623,12 @@ namespace IronRuby.Builtins {
             // and so does a BasicObject, which has no #to_s to fall back to at all.
             // BasicObject is a library class rather than one defined in Ruby, so it needs naming
             // alongside Object: it is the one class whose instances have no #to_s to fall back to.
-            if ((cls = context.GetClassOf(self)).IsRubyClass || cls.IsObjectClass || cls == context.BasicObjectClass) {
+            // A library class (Fiddle::Handle, SQLite3::Database, Puma::MiniSSL::Engine...) is a T_OBJECT or
+            // T_DATA in MRI, inspected by rb_obj_inspect too: its instance variables, or "#<Class:0x...>",
+            // never its #to_s (for a class over a CLR type, the type's ToString). An object of a CLR class
+            // that is no library's keeps its #to_s.
+            if ((cls = context.GetClassOf(self)).IsRubyClass || cls.IsObjectClass || cls == context.BasicObjectClass ||
+                self is IRubyObject || (cls.Restrictions & (ModuleRestrictions.NoUnderlyingType | ModuleRestrictions.NoNameMapping)) != 0) {
                 return RubyUtils.InspectObject(inspectStorage, tosConversion, self);
             } else {
                 var site = tosConversion.GetSite(ConvertToSAction.Make(context));
