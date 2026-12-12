@@ -377,6 +377,11 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("to_c")]
         public static RubyComplex/*!*/ ToComplex(RubyContext/*!*/ context, object self) {
+            // rb_complex_new1 canonicalizes: a Complex that reaches this (Numeric's to_c bound to
+            // one) is itself, (1+2i), not ((1+2i)+0i). Complex#to_c answers self too.
+            if (self is RubyComplex complex) {
+                return complex;
+            }
             return new RubyComplex(context.GetClass(typeof(RubyComplex)), self, Microsoft.Scripting.Runtime.ScriptingRuntimeHelpers.Int32ToObject(0));
         }
 
