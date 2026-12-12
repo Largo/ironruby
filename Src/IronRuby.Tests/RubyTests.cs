@@ -265,6 +265,7 @@ namespace IronRuby.Tests {
                 Regex_FoldedInterpolationWarnings1,
                 Regex_ExtendedCommentNotToken1,
                 Regex_LookBehindUnicodeList1,
+                Regex_LookBehindNumericEscape1,
                 Kernel_OptimizedMethodRedefinition1,
                 Kernel_OptimizedMethodTable1,
                 Kernel_OptimizedMethodWarningOutsideLock1,

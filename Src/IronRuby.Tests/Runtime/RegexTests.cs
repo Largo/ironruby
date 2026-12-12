@@ -1838,6 +1838,28 @@ end
         }
 
         /// <summary>
+        /// A numeric escape in a look-behind is read as the rest of the pattern reads it: \10 with fewer than ten groups
+        /// before it is an octal escape (one character), though the pattern has ten; \1 to \9, and a number of a group before it, are
+        /// backreferences, which a look-behind may not hold. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LookBehindNumericEscape1() {
+            TestOutput(@"
+['(?<=\10)(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\g<1>', '(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(?<=\10)', '(?<=\1)(a)', '(?<=\8)(a)(b)', '(?<=\08)x', '(a)(?<=\1)'].each do |s|
+  p [s, (Regexp.new(s).source rescue $!.message)]
+end
+p((Regexp.new('(?<=\10)(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\g<1>') =~ ""\babcdefghija"" rescue $!.class))
+", @"
+[""(?<=\\10)(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\\g<1>"", ""(?<=\\10)(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\\g<1>""]
+[""(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(?<=\\10)"", ""invalid pattern in look-behind: /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(?<=\\10)/""]
+[""(?<=\\1)(a)"", ""invalid pattern in look-behind: /(?<=\\1)(a)/""]
+[""(?<=\\8)(a)(b)"", ""invalid pattern in look-behind: /(?<=\\8)(a)(b)/""]
+[""(?<=\\08)x"", ""(?<=\\08)x""]
+[""(a)(?<=\\1)"", ""invalid pattern in look-behind: /(a)(?<=\\1)/""]
+1
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.

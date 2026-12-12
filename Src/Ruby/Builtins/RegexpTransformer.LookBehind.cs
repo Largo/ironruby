@@ -372,8 +372,14 @@ namespace IronRuby.Builtins {
                             int start = _i - 1;
                             while (Peek() >= '0' && Peek() <= '9') _i++;
                             int number = ParseInt(start, _i);
-                            if (number <= 9 || number <= _owner._state.ByNumber.Count) {
-                                // a backreference
+                            if (number > 1000) {
+                                // the digits as literal text (ParseNumericEscape)
+                                length = _i - start;
+                                return LengthKind.Fixed;
+                            }
+                            // as ParseNumericEscape reads it: a backreference when it names a group before it, or is below 10
+                            // (a forward one); otherwise octal - (?<=\10)(a)...(j) is "\b" there, though the pattern has ten groups
+                            if (number <= 9 || number <= _groupCount) {
                                 throw Invalid();
                             }
                             // an octal escape, which takes up to three digits
