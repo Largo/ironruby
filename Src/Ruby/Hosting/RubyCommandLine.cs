@@ -306,6 +306,10 @@ namespace IronRuby.Hosting {
                                 result["DefaultEncoding"] = encoding;
                             }
                         }
+                    } else if (c == 'i') {
+                        // -i[extension]: the rest of the word (`#!ruby -pi.bak`, test_argf's test_inplace_bug_17117)
+                        result["InplaceMode"] = word.Substring(i + 1);
+                        break;
                     } else if (c == 'd') {
                         result["DebugVariable"] = true;
                         result["Verbosity"] = 2;

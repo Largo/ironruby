@@ -5206,6 +5206,10 @@ namespace IronRuby.Runtime {
             if (!SameStrings(_options.WarningCategoryFlags, pool.WarningCategoryFlags)) {
                 InitializeWarningCategories();
             }
+            // a -i on the script's #! line turns in-place editing on as the command line's does: $-i is ARGF's
+            if (_options.InplaceMode != null && _options.InplaceMode != pool.InplaceMode) {
+                SetGlobalVariable(null, "-i", MutableString.Create(_options.InplaceMode, GetPathEncoding()));
+            }
         }
 
         private static bool SameStrings(IList<string>/*!*/ a, IList<string>/*!*/ b) {
