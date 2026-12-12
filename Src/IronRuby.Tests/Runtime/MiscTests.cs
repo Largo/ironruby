@@ -14332,20 +14332,20 @@ end
 ev = []
 tp = TracePoint.new(:c_call, :c_return) { |t| ev << [t.event, t.method_id, t.defined_class] if t.method_id == :method_missing }
 o = C.new
-tp.enable do
-  (missing_one rescue nil)
-  (Object.new.foo rescue nil)
-  o.mine
-  (o.other rescue nil)
-end
-ev.each { |e| p e }
+probe = ->(label, &code) { ev.clear; tp.enable(&code); p label, ev }
+probe.(:variable) { missing_one rescue nil }
+probe.(:receiver) { Object.new.foo rescue nil }
+probe.(:handled) { o.mine }
+probe.(:super) { o.other rescue nil }
 ", @"
-[:c_call, :method_missing, BasicObject]
-[:c_return, :method_missing, BasicObject]
-[:c_call, :method_missing, BasicObject]
-[:c_return, :method_missing, BasicObject]
-[:c_call, :method_missing, BasicObject]
-[:c_return, :method_missing, BasicObject]
+:variable
+[[:c_call, :method_missing, BasicObject], [:c_return, :method_missing, BasicObject]]
+:receiver
+[[:c_call, :method_missing, BasicObject], [:c_return, :method_missing, BasicObject]]
+:handled
+[]
+:super
+[[:c_call, :method_missing, BasicObject], [:c_return, :method_missing, BasicObject]]
 ");
         }
 
