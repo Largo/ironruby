@@ -894,8 +894,13 @@ namespace IronRuby.StandardLibrary.Json {
             Func<object, object> additionsHook = null) {
 
             var context = decimalHook.Context;
-            var bytes = SourceBytes(encodeStorage, toStr, source, conversions);
+            // cParser_m_parse: convert_encoding, parser_config_init (max_nesting's TypeError or RangeError), then
+            // cParser_parse's convert_encoding - so the options are read before the last conversion
+            for (; conversions > 1; conversions--) {
+                source = ConvertEncoding(encodeStorage, toStr, source);
+            }
             int? maxNesting = MaxNestingOption(integerCast, options);
+            var bytes = SourceBytes(encodeStorage, toStr, source, conversions);
             var parser = new JsonParser(bytes, context);
             parser.SymbolizeNames = TruthyOption(context, options, "symbolize_names");
             parser.AllowControlCharacters = TruthyOption(context, options, "allow_control_characters");

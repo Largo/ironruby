@@ -3130,6 +3130,33 @@ p JSON::Parser.new('[[[1]]]', max_nesting: 2).then { |pr| [(pr.parse rescue $!.m
         }
 
         /// <summary>
+        /// JSON.parse and JSON::Ext::Parser.parse read the options between the two conversions of the source's
+        /// encoding, as the json gem's cParser_m_parse does: a max_nesting that is no Integer is the error before
+        /// a second encode that raises.
+        /// </summary>
+        public void Json_ParseOptionsBetweenConversions1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# the options are read between the two conversions of the source's encoding: a max_nesting that is no
+# Integer is the error before a second encode that raises
+s = '[1]'.encode('UTF-16LE')
+def s.encode(*)
+  second = '[1]'.encode('UTF-16BE')
+  def second.encode(*) = raise(ArgumentError, 'second encode')
+  second
+end
+p((JSON::Parser.parse(s, max_nesting: 'bad') rescue [$!.class, $!.message]))
+p((JSON.parse(s, max_nesting: 'bad') rescue [$!.class, $!.message]))
+p((JSON.parse(s, max_nesting: 2) rescue [$!.class, $!.message]))
+", @"
+[TypeError, ""no implicit conversion of String into Integer""]
+[TypeError, ""no implicit conversion of String into Integer""]
+[ArgumentError, ""second encode""]
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a
