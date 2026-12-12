@@ -4247,6 +4247,12 @@ namespace IronRuby.Runtime {
         /// $stderr are IO objects of its own over the same streams (CRuby's rb_io_prep_stdio).
         /// </summary>
         public RubyIO InitialStandardInput { get; private set; }
+
+        /// <summary>
+        /// The main program, when it was read from standard input (`ruby -`): the bytes after its
+        /// __END__ are what STDIN, which is DATA then, goes on to read.
+        /// </summary>
+        internal byte[] StandardInputProgram { get; set; }
         public RubyIO InitialStandardOutput { get; private set; }
         public RubyIO InitialStandardErrorOutput { get; private set; }
 
@@ -5213,6 +5219,10 @@ namespace IronRuby.Runtime {
             }
             if (!SameStrings(_options.WarningCategoryFlags, pool.WarningCategoryFlags)) {
                 InitializeWarningCategories();
+            }
+            // a -i on the script's #! line turns in-place editing on as the command line's does: $-i is ARGF's
+            if (_options.InplaceMode != null && _options.InplaceMode != pool.InplaceMode) {
+                SetGlobalVariable(null, "-i", MutableString.Create(_options.InplaceMode, GetPathEncoding()));
             }
         }
 

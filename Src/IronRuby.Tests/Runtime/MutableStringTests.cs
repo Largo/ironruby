@@ -2184,5 +2184,120 @@ p ""a--b--"".each_line(""--"").to_a
 [""a--"", ""b--""]
 ");
         }
+
+        /// <summary>
+        /// The bytes in a transcoding error's message are written as rb_str_dump writes them: \n, \e, \" and \\
+        /// rather than \x0A, \x1B, \x22 and \x5C.
+        /// </summary>
+        public void MutableString_TranscodeErrorEscapes1() {
+            TestOutput(@"
+def try
+  p yield
+rescue EncodingError => e
+  p [e.class, e.message]
+end
+try { ""\xE3\n"".dup.force_encoding('UTF-8').encode('UTF-16LE') }
+try { ""\xE3\"""".dup.force_encoding('UTF-8').encode('UTF-16LE') }
+try { ""\xE3\e"".dup.force_encoding('UTF-8').encode('UTF-16LE') }
+try { ""\xE3\\"".dup.force_encoding('UTF-8').encode('UTF-16LE') }
+try { ""\xA1\t"".dup.force_encoding('EUC-JP').encode('UTF-8') }
+", @"
+[Encoding::InvalidByteSequenceError, ""\""\\xE3\"" followed by \""\\n\"" on UTF-8""]
+[Encoding::InvalidByteSequenceError, ""\""\\xE3\"" followed by \""\\\""\"" on UTF-8""]
+[Encoding::InvalidByteSequenceError, ""\""\\xE3\"" followed by \""\\e\"" on UTF-8""]
+[Encoding::InvalidByteSequenceError, ""\""\\xE3\"" followed by \""\\\\\"" on UTF-8""]
+[Encoding::InvalidByteSequenceError, ""\""\\xA1\"" followed by \""\\t\"" on EUC-JP""]
+");
+        }
+
+        /// <summary>
+        /// IBM864 has 0x9F and 0xA7 as U+FE73 and U+20AC, and macRoman 0xDB as U+00A4, as MRI's tables do where
+        /// .NET's code pages differ (TestTranscode#test_IBM864, #test_macRoman).
+        /// </summary>
+        public void MutableString_SingleByteTables1() {
+            TestOutput(@"
+p ""\x9F\xA7"".dup.force_encoding('IBM864').encode('UTF-8')
+p ""\xDB"".dup.force_encoding('macRoman').encode('UTF-8')
+p ""€"".encode('IBM864').bytes
+", @"
+""ﹳ€""
+""¤""
+[167]
+");
+        }
+
+        /// <summary>
+        /// A :fallback that changes the length of the string being encoded is "string modified", as MRI's
+        /// transcoder says when its source moves under it (TestTranscode#test_fallback_modify_source_string).
+        /// </summary>
+        public void MutableString_EncodeFallbackModified1() {
+            TestOutput(@"
+s = ""あ"" * 3
+p((s.encode('US-ASCII', fallback: proc { s.clear; '?' }) rescue [$!.class, $!.message]))
+s = ""あ"" * 3
+p s.encode('US-ASCII', fallback: proc { s.replace(""い"" * 3); '?' })
+", @"
+[RuntimeError, ""string modified""]
+""???""
+");
+        }
+
+        /// <summary>
+        /// MRI reads and writes ISO-2022-JP by way of stateless-ISO-2022-JP and EUC-JP: JIS 0x2171 is U+00A2 (not
+        /// .NET's full-width U+FFE0), a JIS pair without a character is undefined on the leg out of EUC-JP, and an escape
+        /// sequence it does not know is invalid.
+        /// </summary>
+        public void MutableString_EncodeIso2022JP1() {
+            TestOutput(@"
+def try
+  p yield
+rescue EncodingError => e
+  p [e.class, e.message]
+end
+def jis(s) = s.dup.force_encoding('ISO-2022-JP')
+try { jis(""\e$B\x21\x71\x22\x4c\e(B"").encode('UTF-8') }
+try { jis(""a\e$B~~\e(B"").encode('UTF-8') }
+try { jis(""\e(A"").encode('UTF-8') }
+try { jis(""\e(Ab"").encode('UTF-8', invalid: :replace) }
+try { jis(""\e$B!"").encode('UTF-8') }
+try { ""¢¬"".encode('ISO-2022-JP') }
+try { ""￠"".encode('ISO-2022-JP') }
+try { ""ｱ"".encode('ISO-2022-JP') }
+", @"
+""¢¬""
+[Encoding::UndefinedConversionError, ""\""\\xFE\\xFE\"" to UTF-8 in conversion from ISO-2022-JP to stateless-ISO-2022-JP to EUC-JP to UTF-8""]
+[Encoding::InvalidByteSequenceError, ""\""\\e(\"" followed by \""A\"" on ISO-2022-JP""]
+""�Ab""
+[Encoding::InvalidByteSequenceError, ""incomplete \""!\"" on ISO-2022-JP""]
+""\e\x24\x42\x21\x71\x22\x4C\e\x28\x42""
+[Encoding::UndefinedConversionError, ""U+FFE0 to EUC-JP in conversion from UTF-8 to EUC-JP to stateless-ISO-2022-JP to ISO-2022-JP""]
+[Encoding::UndefinedConversionError, ""\""\\x8E\\xB1\"" to stateless-ISO-2022-JP in conversion from UTF-8 to EUC-JP to stateless-ISO-2022-JP to ISO-2022-JP""]
+");
+        }
+
+        /// <summary>
+        /// A BOM| prefix on an encoding that is not a UTF one is warned about, as MRI's io_encname_bom_p caller does, and
+        /// the encoding names in a mode string may be non-ASCII (an unknown one is warned about); only the mode may not.
+        /// </summary>
+        public void MutableString_BomNonUtfWarning1() {
+            TestOutput(@"
+require 'ruby4'
+log = +''
+def log.write(*s) = concat(*s)
+$stderr = log
+open(IO::NULL, 'w', encoding: 'bom|us-ascii') { |f| p f.external_encoding }
+open(IO::NULL, ""w:bom|été"") { |f| p f.external_encoding }
+open(IO::NULL, ""wé"") rescue p $!.class
+$stderr = STDERR
+puts log.lines.map { |l| l.sub(/\A.*?warning: /, '') }
+", @"
+#<Encoding:US-ASCII>
+nil
+ArgumentError
+BOM with non-UTF encoding us-ascii is nonsense
+BOM with non-UTF encoding été is nonsense
+Unsupported encoding été ignored
+", 0, 3);
+        }
     }
 }

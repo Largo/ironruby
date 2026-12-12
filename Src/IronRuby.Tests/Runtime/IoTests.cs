@@ -1751,5 +1751,122 @@ Encoding::InvalidByteSequenceError
 #<IOError: ungetbyte failed>
 ");
         }
+
+        /// <summary>
+        /// A write pipe whose reader is gone, with nothing written to it, flushes, closes and is
+        /// reopened onto without an error, as MRI's empty buffer is; a copy of STDERR reopened onto
+        /// it takes the pipe's mode and raises Errno::EPIPE rather than SIGPIPE (CRuby's
+        /// TestPipe#test_stdout_epipe). With bytes written the flush and the close still say
+        /// EPIPE.
+        /// </summary>
+        public void IO_EpipeAfterReopen1() {
+            TestOutput(@"
+require 'ruby4'
+r, w = IO.pipe
+r.close
+o = STDERR.dup
+o.reopen(w)
+begin
+  o.print ""foo\n""
+rescue => e
+  p e.class
+end
+o.close
+w.close
+p :closed
+r, w = IO.pipe
+w.sync = false
+w.write ""foo""
+r.close
+[-> { w.flush }, -> { w.close }].each { |f| f.call rescue p $!.class }
+", @"
+Errno::EPIPE
+:closed
+Errno::EPIPE
+Errno::EPIPE
+");
+        }
+
+        /// <summary>
+        /// O_NOFOLLOW refuses a symbolic link with ELOOP, as open(2) does (CRuby's TestIO#test_nofollow).
+        /// </summary>
+        public void File_OpenNoFollow1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  Dir.chdir(d) do
+    File.write(""f"", ""x"")
+    File.symlink(""f"", ""l"")
+    File.open(""f"", File::RDONLY | File::NOFOLLOW) { |f| p f.read }
+    begin
+      File.open(""l"", File::RDONLY | File::NOFOLLOW)
+    rescue SystemCallError => e
+      p e.message
+    end
+  end
+end
+", @"
+""x""
+""Too many levels of symbolic links @ rb_sysopen - l""
+");
+        }
+
+        /// <summary>
+        /// IO#read(n, buffer) leaves the buffer as it was when Thread#kill ends the read while it
+        /// waits (CRuby's TestIO#test_read_buffer_error); a frozen buffer is still refused first.
+        /// </summary>
+        public void IO_ReadBufferKilled1() {
+            TestOutput(@"
+r, w = IO.pipe
+s = +""xxx""
+t = Thread.new { r.read(2, s) }
+Thread.pass until t.stop?
+t.kill
+t.join
+p s
+w.write ""abc""
+p r.read(2, s), s
+begin
+  r.read(1, """".freeze)
+rescue FrozenError => e
+  p e.class
+end
+p r.read(1)
+", @"
+""xxx""
+""ab""
+""ab""
+FrozenError
+""c""
+");
+        }
+
+        /// <summary>
+        /// puts to a $stdout whose #write takes one argument hands it the line and its end one at a
+        /// time, with MRI's deprecation warning under -w (rb_io_writev; TestIO#test_puts_old_write).
+        /// </summary>
+        public void IO_PutsOldWrite1() {
+            TestOutput(@"
+require 'ruby4'
+capture = +""""
+def capture.write(str) = self << str
+$VERBOSE = true
+Warning[:deprecated] = true
+log = +""""
+def log.write(*s) = concat(*s)
+$stderr = log
+$stdout = capture
+puts ""hey""
+puts ""there\n""
+$stdout = STDOUT
+$stderr = STDERR
+p capture
+puts log.lines.map { |l| l.sub(/\A.*?warning: /, """") }
+", @"
+""hey\nthere\n""
+"""".write is outdated interface which accepts just one argument
+");
+        }
     }
 }

@@ -12873,6 +12873,63 @@ nil
         }
 
         /// <summary>
+        /// A copy of ARGF (ARGF.dup) has its own ARGV and line number, and its reads leave $. as the
+        /// file's own #gets set it; an assignment to $. sets ARGF's line number; ARGF#eof? after
+        /// #skip opens the next file; the encodings before any file is opened are the default
+        /// external one; the in-place suffix is refused with a NUL in it, and a file that cannot be
+        /// moved aside is skipped with a warning (CRuby's TestArgf#test_argf, #test_lineno,
+        /// #test_lineno2, #test_eof, #test_encoding, #test_inplace_invalid_backup and
+        /// #test_inplace_rename_impossible).
+        /// </summary>
+        public void Argf_CopyLineNumber1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  files = [%w[1 2], %w[3 4]].each_with_index.map do |lines, i|
+    File.join(d, ""f#{i}"").tap { |f| File.binwrite(f, lines.map { |l| ""#{l}\n"" }.join) }
+  end
+  a = ARGF.class.new(*files)
+  p [a.external_encoding.is_a?(Encoding), a.internal_encoding.is_a?(Encoding)]
+  b = a.dup
+  p [a.gets, a.lineno, b.gets, b.lineno, $.]
+  p [a.gets, a.lineno, a.argv.size, b.argv.size]
+  b.lineno = 100
+  p [b.lineno, $.]
+  p a.internal_encoding
+  a.skip
+  p a.eof?
+  $. = 7
+  p [ARGF.lineno, a.lineno]
+  c = ARGF.class.new(*files)
+  begin
+    c.inplace_mode = ""a\0""
+  rescue ArgumentError => e
+    p e.message
+  end
+  c.inplace_mode = ""/\\:""
+  log = +""""
+  def log.write(*s) = concat(*s)
+  $stderr = log
+  p c.gets
+  $stderr = STDERR
+  p log.scan(/Can't rename (\S+) to (\S+): Not a directory, skipping file/).map { |x, y| [File.basename(x), y == x + ""/\\:""] }
+end
+", @"
+[true, true]
+[""1\n"", 1, ""1\n"", 1, 1]
+[""2\n"", 2, 1, 1]
+[100, 2]
+nil
+false
+[7, 2]
+""string contains null byte""
+nil
+[[""f0"", true], [""f1"", true]]
+");
+        }
+
+        /// <summary>
         /// ARGF#read with nothing left in any file answers the buffer it was given, emptied, and nil without one, as MRI's
         /// argf_read returns its str (CRuby's TestArgf#test_read3).
         /// </summary>
