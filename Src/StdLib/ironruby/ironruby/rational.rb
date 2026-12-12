@@ -520,7 +520,8 @@ class Rational < Numeric
   end
   private :marshal_dump
 
-  def marshal_load(a)
+  # Marshal's compat load (Marshal.cs): a Rational has no marshal_load in MRI.
+  def __ir_marshal_load__(a)
     ::Kernel.raise(::TypeError, "wrong argument type #{a.class} (expected Array)") unless ::Array === a
     if a.size != 2
       ::Kernel.raise(::ArgumentError, "marshaled rational must have an array whose length is 2 but #{a.size}")
@@ -536,7 +537,7 @@ class Rational < Numeric
     end
     __ir_set_parts__(num, den)
   end
-  private :marshal_load
+  private :__ir_marshal_load__
 
   # --- conversion: nurat_convert and the string scanner -----------------------
 

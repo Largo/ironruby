@@ -1821,5 +1821,48 @@ false
 :a
 ");
         }
+
+        /// <summary>
+        /// A Rational or Complex has no marshal_load: MRI loads it through a compat class.
+        /// </summary>
+        public void Marshal_NumericCompatLoad1() {
+            TestOutput(@"
+require 'ruby4'
+[Rational(1, 2), Complex(1, 2), Complex(1.5, 3r)].each do |x|
+  y = Marshal.load(Marshal.dump(x))
+  p [y, y.class, y == x, y.frozen?]
+  p [x.respond_to?(:marshal_load, true), x.respond_to?(:marshal_dump, true)]
+  begin
+    x.__send__(:marshal_load, [1, 2])
+  rescue NoMethodError => e
+    p e.class
+  end
+end
+p Rational.private_instance_methods(false).include?(:marshal_load), Complex.private_instance_methods(false).include?(:marshal_load)
+p Marshal.load(Marshal.dump([Rational(3, 4), Complex(0, 1), Rational(3, 4)]))
+p Marshal.load(""\x04\bU:\rRational[\ai\x06i\a"".b), Marshal.load(""\x04\bU:\fComplex[\ai\x06i\a"".b)
+begin
+  Marshal.load(""\x04\bU:\rRational[\ai\x06i\x00"".b)
+rescue ZeroDivisionError => e
+  p e
+end
+", @"
+[(1/2), Rational, true, true]
+[false, true]
+NoMethodError
+[(1+2i), Complex, true, true]
+[false, true]
+NoMethodError
+[(1.5+(3/1)*i), Complex, true, true]
+[false, true]
+NoMethodError
+false
+false
+[(3/4), (0+1i), (3/4)]
+(1/2)
+(1+2i)
+#<ZeroDivisionError: divided by 0>
+");
+        }
     }
 }

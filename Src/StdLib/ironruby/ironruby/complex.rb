@@ -758,14 +758,15 @@ class Complex < Numeric
   end
   private :marshal_dump
 
-  def marshal_load(a)
+  # Marshal's compat load (Marshal.cs): a Complex has no marshal_load in MRI.
+  def __ir_marshal_load__(a)
     ::Kernel.raise(::TypeError, "wrong argument type #{a.class} (expected Array)") unless ::Array === a
     if a.size != 2
       ::Kernel.raise(::ArgumentError, "marshaled complex must have an array whose length is 2 but #{a.size}")
     end
     __ir_set_parts__(a[0], a[1])
   end
-  private :marshal_load
+  private :__ir_marshal_load__
 
   # --- conversion: nucomp_convert and the string scanner ------------------------
 
