@@ -584,6 +584,19 @@ namespace IronRuby.Builtins {
         /// be declared but not referenced; Ruby raises when one is used in \k&lt;&gt; or in a
         /// conditional. .NET rejects such names outright, so this only has to produce the error.
         /// </summary>
+        // +n, as a call names a group counted forward
+        private static bool IsForwardRelativeCall(string/*!*/ name) {
+            if (name.Length < 2 || name.Length > 7 || name[0] != '+') {
+                return false;
+            }
+            for (int i = 1; i < name.Length; i++) {
+                if (!Tokenizer.IsDecimalDigit(name[i])) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         private static bool IsLevelSpecifier(string/*!*/ name) {
             return name.IndexOf('+') >= 0 || name.IndexOf('-') >= 0;
         }
@@ -611,6 +624,10 @@ namespace IronRuby.Builtins {
                 value = value * 10 + (text[i] - '0');
             }
 
+            if (relative && value == 0) {
+                // -0 counts back nothing
+                throw MakeError("invalid group name <" + text + ">");
+            }
             if (relative) {
                 value = _groupCount + 1 - value;
                 if (value <= 0) {
@@ -2219,14 +2236,16 @@ namespace IronRuby.Builtins {
                 // \g<0> calls the whole pattern
                 key = "#0";
                 definition = new GroupDefinition { Source = _state.RootPattern, Number = 0 };
-            } else if (IsGroupNumber(name)) {
+            } else if (IsGroupNumber(name) || IsForwardRelativeCall(name)) {
                 if (_hasNamedGroup) {
                     throw MakeError("numbered backref/call is not allowed. (use name)");
                 }
-                int number = ResolveGroupNumber(name);
+                // \g<+n>: the n-th group after the call (Onigmo resolves it from the groups before it)
+                int number = (name[0] == '+') ? _groupCount + Int32.Parse(name.Substring(1), System.Globalization.CultureInfo.InvariantCulture) :
+                    ResolveGroupNumber(name);
                 key = "#" + number;
                 if (!_state.ByNumber.TryGetValue(number, out definition)) {
-                    throw MakeError("undefined group <" + name + ">");
+                    throw MakeError(name[0] == '+' ? "undefined group <" + name.Substring(1) + "> reference" : "undefined group <" + name + ">");
                 }
             } else {
                 key = name;
@@ -2461,7 +2480,8 @@ namespace IronRuby.Builtins {
         /// pattern from the name to its end, the closing bracket and all: "invalid group name <0>xyz>" for \k<0>xyz.
         /// </summary>
         private void RequireNonZeroGroup(string/*!*/ name, int nameStart) {
-            if (name.Length > 0 && name.Trim('0').Length == 0) {
+            string digits = name.StartsWith("-", StringComparison.Ordinal) ? name.Substring(1) : name;
+            if (digits.Length > 0 && digits.Trim('0').Length == 0) {
                 throw MakeError("invalid group name <" + _rubyPattern.Substring(nameStart) + ">");
             }
         }

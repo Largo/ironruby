@@ -2119,6 +2119,29 @@ end
         }
 
         /// <summary>
+        /// \g<+n> calls the n-th group after it (\g<+1>(a) matches "aa"), and one the pattern does not have is "undefined group <n>
+        /// reference"; -0 counts back nothing ("invalid group name <-0>", with the rest of the pattern for \k). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_RelativeCalls1() {
+            TestOutput(@"
+[""\\g<+1>(a)"", ""(a)\\g<+1>(b)"", ""(a)\\g<+1>"", ""\\g<+2>(a)"", ""(a)\\g<-0>"", ""\\k<-0>(a)"", ""\\k<-00>x"", ""(?(<-0>)a|b)(a)"", ""(a)\\g<-1>"", ""\\g<-1>(a)""].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+[""\\g<+1>(a)"", ""\\g<+1>(a)""]
+[""(a)\\g<+1>(b)"", ""(a)\\g<+1>(b)""]
+[""(a)\\g<+1>"", ""RegexpError: undefined group <1> reference""]
+[""\\g<+2>(a)"", ""RegexpError: undefined group <2> reference""]
+[""(a)\\g<-0>"", ""RegexpError: invalid group name <-0>""]
+[""\\k<-0>(a)"", ""RegexpError: invalid group name <-0>(a)>""]
+[""\\k<-00>x"", ""RegexpError: invalid group name <-00>x>""]
+[""(?(<-0>)a|b)(a)"", ""RegexpError: invalid group name <-0>)a|b)(a)>""]
+[""(a)\\g<-1>"", ""(a)\\g<-1>""]
+[""\\g<-1>(a)"", ""RegexpError: invalid backref number/name""]
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.
