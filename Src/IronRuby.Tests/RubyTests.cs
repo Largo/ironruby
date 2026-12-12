@@ -965,6 +965,7 @@ namespace IronRuby.Tests {
                 ExceptionMapping3,
                 SystemCallErrorSubclass1,
                 SystemCallErrorEncoding1,
+                Raise_RedefinedBacktrace1,
                 Errno_PlatformTable1,
                 Errno_SocketCalls1,
                 Errno_SocketResolution1,

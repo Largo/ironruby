@@ -1228,11 +1228,19 @@ namespace IronRuby.Builtins {
         [RubyStackTraceHidden]
         [ReceivesKeywords]
         public static void RaiseException(RespondToStorage/*!*/ respondToStorage, UnaryOpStorage/*!*/ storage0, BinaryOpStorage/*!*/ storage1,
-            CallSiteStorage<Action<CallSite, Exception, object>>/*!*/ setBackTraceStorage,
+            CallSiteStorage<Action<CallSite, Exception, object>>/*!*/ setBackTraceStorage, UnaryOpStorage/*!*/ backtraceStorage,
             RubyScope/*!*/ scope, object self, params object[]/*!*/ args) {
 
             RubyContext context = scope.RubyContext;
             Exception exception = CreateExceptionToRaise(respondToStorage, storage0, storage1, setBackTraceStorage, context, args);
+
+            // MRI's setup_exception asks the exception for the backtrace it already has (rb_get_backtrace),
+            // which calls a #backtrace the program wrote in place of the built-in one.
+            var backtraceMethod = context.GetImmediateClassOf(exception).ResolveMethod("backtrace", VisibilityContext.AllVisible).Info;
+            if (backtraceMethod != null && !(backtraceMethod is RubyLibraryMethodInfo)) {
+                var site = backtraceStorage.GetCallSite("backtrace");
+                site.Target(site, exception);
+            }
             if ((TracePoint.ActiveEvents & (int)TraceEvents.Raise) != 0) {
                 TracePoint.OnException(TraceEvents.Raise, scope, context, exception);
             }

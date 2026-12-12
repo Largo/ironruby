@@ -892,6 +892,32 @@ class E2 < Errno::ENOENT; end
         }
 
         /// <summary>
+        /// raise asks the exception for the backtrace it already has, as MRI's setup_exception does
+        /// (rb_get_backtrace), so a #backtrace the program redefined is called, a private one too
+        /// (CRuby's TestException#test_redefined_backtrace).
+        /// </summary>
+        public void Raise_RedefinedBacktrace1() {
+            TestOutput(@"
+class E1 < StandardError
+  def backtrace
+    $exc = self
+    super
+  end
+end
+class E2 < StandardError
+  private def backtrace = (puts 'called'; nil)
+end
+e = begin; raise E1, 'hello'; rescue => x; x; end
+p e.equal?($exc)
+begin; raise E2; rescue E2; p :ok; end
+", @"
+true
+called
+:ok
+");
+        }
+
+        /// <summary>
         /// A SystemCallError's message is in the locale encoding, as MRI's syserr_initialize makes
         /// the strerror text, unless what is appended to it needs another one (CRuby's
         /// TestException#test_errno).
