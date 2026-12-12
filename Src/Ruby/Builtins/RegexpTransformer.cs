@@ -1067,7 +1067,7 @@ namespace IronRuby.Builtins {
                         break;
 
                     default:
-                        if (_extended && (c == ' ' || (c >= '\t' && c <= '\r'))) {
+                        if (_extended && IsExtendedSpace(c)) {
                             // Onigmo skips white space in extended mode before it reads the next token, so the space is
                             // nothing at all: not an atom of the group's body, and no end of the entity a quantifier after
                             // it applies to ((?:a* )+ is (?:a*)+, a* * is a**). What the token before it handed on stays
@@ -1116,6 +1116,14 @@ namespace IronRuby.Builtins {
                         break;
                 }
             }
+        }
+
+        /// <summary>
+        /// The white space extended mode skips: Onigmo's (and .NET's) space, \t, \n, \f and \r - not \v, which stays a literal
+        /// (Regexp.new("a\vb", Regexp::EXTENDED) matches "a\vb").
+        /// </summary>
+        internal static bool IsExtendedSpace(int c) {
+            return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r';
         }
 
         /// <summary>

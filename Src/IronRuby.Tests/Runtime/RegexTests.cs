@@ -1625,6 +1625,26 @@ regular expression has redundant nested repeat operator '*'
         }
 
         /// <summary>
+        /// Extended mode skips a space, \t, \n, \f and \r, as Onigmo does, but not \v, which stays a literal character.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ExtendedVerticalTab1() {
+            TestOutput(@"
+["" "", ""\t"", ""\n"", ""\v"", ""\f"", ""\r""].each { |c| r = Regexp.new(""a#{c}b"", Regexp::EXTENDED); p [c, r =~ ""ab"", r =~ ""a#{c}b""] }
+p(/a b/x =~ ""a\vb"", /a[ ]b/x =~ ""a b"")
+", @"
+["" "", 0, nil]
+[""\t"", 0, nil]
+[""\n"", 0, nil]
+[""\v"", nil, 0]
+[""\f"", 0, nil]
+[""\r"", 0, nil]
+nil
+0
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.
