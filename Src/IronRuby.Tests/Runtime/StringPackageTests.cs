@@ -155,5 +155,28 @@ Encoding.default_internal = nil
 [#<Encoding:Shift_JIS>, ""undefined group name reference: \u3042""]
 ");
         }
+
+        public void Regexp_BinaryMatchWarningOnce1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+pat = Regexp.new(""b.."", Regexp::NOENCODING)
+s = ""foobarbaz\u3042""
+p s.rindex(pat, 5)
+p s.index(pat)
+p s =~ pat
+pat = Regexp.new(""b.."", Regexp::NOENCODING)
+p s.index(pat)
+p s.scan(Regexp.new(""b.."", Regexp::NOENCODING))
+", @"
+historical binary regexp match /.../n against UTF-8 string
+3
+3
+3
+historical binary regexp match /.../n against UTF-8 string
+3
+historical binary regexp match /.../n against UTF-8 string
+[""bar"", ""baz""]
+", 0, 3);
+        }
     }
 }

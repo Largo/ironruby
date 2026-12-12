@@ -4714,6 +4714,7 @@ namespace IronRuby.Builtins {
                 }
             }
             RequireValidEncoding(self);
+            regex.WarnHistoricalBinaryMatch(scope.RubyContext, self);
 
             MatchData match = regex.MatchFromCharacter(self, start, true);
             scope.GetInnerMostClosureScope().CurrentMatch = match;
@@ -4779,6 +4780,7 @@ namespace IronRuby.Builtins {
         public static object LastIndexOf(RubyScope/*!*/ scope, MutableString/*!*/ self, 
             [NotNull]RubyRegex/*!*/ regex, [DefaultProtocol, DefaultParameterValue(Int32.MaxValue)]int start) {
 
+            regex.WarnHistoricalBinaryMatch(scope.RubyContext, self);
             MatchData match = regex.LastMatchFromCharacter(self, start);
             scope.GetInnerMostClosureScope().CurrentMatch = match;
             return (match != null) ? ScriptingRuntimeHelpers.Int32ToObject(match.CharacterIndex) : null;
@@ -5575,6 +5577,7 @@ namespace IronRuby.Builtins {
         public static RubyArray/*!*/ Scan(RubyScope/*!*/ scope, MutableString/*!*/ self, [DefaultProtocol, NotNull]RubyRegex/*!*/ regex) {
             // Unlike #sub and #gsub, MRI's #scan refuses a broken receiver even for a String pattern.
             RequireValidEncoding(self);
+            regex.WarnHistoricalBinaryMatch(scope.RubyContext, self);
             // $~ is left at the last match, which has to keep the subject as it was
             IList<MatchData> matches = regex.Matches(self);
 

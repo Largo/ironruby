@@ -2351,14 +2351,19 @@ namespace IronRuby.Builtins {
             return scope.GetInnerMostClosureScope().CurrentMatch = (str != null) ? regex.Match(str) : null;
         }
 
+        // set once WarnHistoricalBinaryMatch has warned about this regexp
+        private int _binaryMatchWarned;
+
         /// <summary>
         /// MRI's rb_reg_prepare_enc: a /n regexp that has not pinned an encoding still matches a
         /// non-ASCII string of another encoding, byte by byte, and warns that it does - once it has
         /// refused a broken string, which it does first.
         /// </summary>
         public void WarnHistoricalBinaryMatch(RubyContext/*!*/ context, MutableString/*!*/ str) {
-            if ((_options & RubyRegexOptions.EncodingMask) == RubyRegexOptions.FIXED && !IsFixedEncoding &&
-                str.Encoding != RubyEncoding.Binary && str.Encoding.IsAsciiIdentity && !str.IsAscii() && !str.ContainsInvalidCharacters()) {
+            // MRI warns about a regexp once: the next match of the same /b../n against a UTF-8 string is quiet
+            if (_binaryMatchWarned == 0 && (_options & RubyRegexOptions.EncodingMask) == RubyRegexOptions.FIXED && !IsFixedEncoding &&
+                str.Encoding != RubyEncoding.Binary && str.Encoding.IsAsciiIdentity && !str.IsAscii() && !str.ContainsInvalidCharacters() &&
+                System.Threading.Interlocked.Exchange(ref _binaryMatchWarned, 1) == 0) {
                 context.ReportWarning(String.Format("historical binary regexp match /.../n against {0} string", str.Encoding.Name));
             }
         }
