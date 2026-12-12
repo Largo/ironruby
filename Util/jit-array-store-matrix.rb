@@ -38,7 +38,9 @@ class LoudArray < Array
   attr_reader :log
 end
 
-t('a plain array, hot') { s = Store.new(Array.new(6) { |i| i }); N.times { |n| s.swap(n % 6, (n * 7) % 6) }; s.a }
+# two distinct slots each time, ending away from where it started ((n * 7) % 6 was n % 6: every swap was of a slot
+# with itself, and a store that dropped both writes printed the same array)
+t('a plain array, hot') { s = Store.new(Array.new(7) { |i| i }); N.times { |n| s.swap(n % 7, (n + 1) % 7) }; s.a }
 t('stores into an array then a subclass with []= and []') {
   s = Store.new([1, 2, 3, 4])
   N.times { |n| s.swap(n % 4, 3 - n % 4) }
