@@ -1628,9 +1628,14 @@ namespace IronRuby.Builtins {
                     info.Exception = new ThreadError("return can't jump across threads");
                 }
                 info.Result = threadResult;
-            } catch (MethodUnwinder) {
+            } catch (MethodUnwinder unwinder) when (!unwinder.IsBreak) {
                 info.Exception = new ThreadError("return can't jump across threads");
             } catch (Exception e) {
+                if (e is MethodUnwinder breakUnwinder) {
+                    // A break whose frame is on another thread's stack (an Enumerator's yielder called from a
+                    // thread its generator started): MRI raises LocalJumpError, the thread dies of it [ruby-dev:107059].
+                    e = breakUnwinder.GetCrossThreadBreakError();
+                }
                 if (e is ThreadInterruptedException) {
                     // We nudge a thread with Thread.Interrupt to deliver Thread#kill / Thread#raise. If the
                     // interrupt reached a wait we do not wrap, translate it here.

@@ -51,6 +51,32 @@ namespace IronRuby.Runtime {
             Assert.NotNull(targetFrame);
             TargetFrame = targetFrame;
         }
+
+        /// <summary>
+        /// A break out of a block, rather than a return: set by the yields that turn a block's break
+        /// into an unwind to the frame that converted it (RubyOps.YieldMethodBreak and the like).
+        /// </summary>
+        public bool IsBreak { get { return _isBreak; } }
+        private bool _isBreak;
+
+        internal static MethodUnwinder/*!*/ Break(RuntimeFlowControl/*!*/ targetFrame, object returnValue) {
+            return new MethodUnwinder(targetFrame, returnValue) { _isBreak = true };
+        }
+
+        /// <summary>
+        /// What a break that reached the top of a thread other than its target frame's is in MRI: the
+        /// LocalJumpError rb_iter_break or the VM raises at the yield, since the frame it would break to
+        /// lives on another thread's stack - "unexpected break" for a block a library method (MRI's C
+        /// function) made, "break from proc-closure" for a Ruby one. Null for a return.
+        /// </summary>
+        public Exception GetCrossThreadBreakError() {
+            if (!_isBreak) {
+                return null;
+            }
+            var proc = TargetFrame as Proc;
+            return new LocalJumpError(proc != null && proc.LocalScope.IsEmpty ? "unexpected break" : "break from proc-closure",
+                "break", ReturnValue);
+        }
     }
 
     /// <summary>

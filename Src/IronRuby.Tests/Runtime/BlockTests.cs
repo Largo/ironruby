@@ -2466,6 +2466,31 @@ nil
         }
 
         /// <summary>
+        /// A break whose frame is on another thread's stack is a LocalJumpError the thread dies of, as in MRI, not the
+        /// ThreadError a return gets: "unexpected break" for a library method's block (an Enumerator's yielder called from a
+        /// thread its generator started, [ruby-dev:107059]), "break from proc-closure" for a Ruby one.
+        /// </summary>
+        public void CrossThreadBreak1() {
+            TestOutput(@"
+Thread.report_on_exception = false
+def m(&b) = Thread.new { b.call }.join
+def y = Thread.new { yield }.join
+begin; m { break }; rescue LocalJumpError => e; p e.message, e.reason; end
+begin; y { break 1 }; rescue LocalJumpError => e; p e.message, e.exit_value; end
+e = Enumerator.new { |g| Thread.new { g << 1 }.join }
+begin; e.first; rescue LocalJumpError => x; p x.message; end
+begin; Thread.new { proc { return }.call }.join; rescue LocalJumpError => x; p x.message; end
+", @"
+""break from proc-closure""
+:break
+""break from proc-closure""
+1
+""unexpected break""
+""unexpected return""
+");
+        }
+
+        /// <summary>
         /// A block passed to a method that does not use it is not warned about when some method of the same name uses a block,
         /// a def later in the file included: MRI notes those names when it compiles the file (iseq_set_use_block). LEDGER gap 28.
         /// </summary>
