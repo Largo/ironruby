@@ -3992,10 +3992,6 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
-        /// Invalid bytes fail on the first leg of the conversion, and MRI's error names that leg:
-        /// EUC-JP to UTF-8 when the conversion was asked for from EUC-JP to ISO-8859-1.
-        /// </summary>
-        /// <summary>
         /// ISO-2022-JP read as MRI's iso2022jp_decoder reads it: ESC ( B, ESC ( J, ESC $ @ and ESC $ B
         /// are the only escapes, SO, SI and bytes from 0x80 up are invalid anywhere, and between ESC $ B
         /// and the next ESC ( only pairs of 0x21..0x7E are characters. .NET's decoder takes all of
@@ -4148,6 +4144,10 @@ namespace IronRuby.Builtins {
             }
         }
 
+        /// <summary>
+        /// Invalid bytes fail on the first leg of the conversion, and MRI's error names that leg:
+        /// EUC-JP to UTF-8 when the conversion was asked for from EUC-JP to ISO-8859-1.
+        /// </summary>
         private static RubyEncoding/*!*/ FirstLegDestination(RubyEncoding/*!*/ from, RubyEncoding/*!*/ to) {
             return RubyExceptions.ConversionPath(from, to)[1];
         }
@@ -4156,10 +4156,6 @@ namespace IronRuby.Builtins {
             return CanEncode(encoding.StrictEncoding, str.ToCharArray(), str.Length);
         }
 
-        /// <summary>
-        /// Whether .NET's table writes the character as one CRuby's converter leaves undefined in <paramref name="to"/>,
-        /// and CRuby's converter from UTF-8 does not write this character so (UndefinedConversions.IsUndefinedTarget).
-        /// </summary>
         /// <summary>
         /// MRI writes ISO-2022-JP by way of EUC-JP: a character is written if EUC-JP's table has
         /// it as a JIS X 0208 pair (U+00A2 as 0x2171, where .NET's ISO-2022-JP takes U+FFE0 for
@@ -4186,6 +4182,10 @@ namespace IronRuby.Builtins {
             return encoding.CodePage == 50220 && encoding.Name == "ISO-2022-JP";
         }
 
+        /// <summary>
+        /// Whether .NET's table writes the character as one CRuby's converter leaves undefined in <paramref name="to"/>,
+        /// and CRuby's converter from UTF-8 does not write this character so (UndefinedConversions.IsUndefinedTarget).
+        /// </summary>
         private static bool EncodesToUndefined(RubyEncoding/*!*/ to, Encoding/*!*/ encoder, char[]/*!*/ buffer, int charCount) {
             // MRI's ISO-2022-JP has no half-width katakana, which .NET's encoder writes as the
             // full-width ones (TestTranscode#test_iso_2022_jp)

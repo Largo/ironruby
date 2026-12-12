@@ -174,10 +174,11 @@ namespace IronRuby.Builtins {
 
         /// <summary>
         /// MRI's rb_io_ext_int_to_encs warns of "BOM|" before an encoding that is not a UTF one,
-        /// naming the rest of the encoding string (TestIO_M17N#test_bom_non_utf).
+        /// naming the rest of the encoding string (TestIO_M17N#test_bom_non_utf). A bare "BOM|" is
+        /// no prefix (io_encname_bom_p): an unknown encoding, warned about as one.
         /// </summary>
         private static void WarnBomWithoutUtf(RubyContext/*!*/ context, string/*!*/ encodings) {
-            if (encodings.StartsWith("BOM|", StringComparison.OrdinalIgnoreCase) &&
+            if (encodings.Length > 4 && encodings.StartsWith("BOM|", StringComparison.OrdinalIgnoreCase) &&
                 !encodings.Substring(4).StartsWith("UTF-", StringComparison.OrdinalIgnoreCase)) {
                 context.ReportWarning("BOM with non-UTF encoding " + encodings.Substring(4) + " is nonsense");
             }
@@ -194,7 +195,9 @@ namespace IronRuby.Builtins {
             // "r:BOM|UTF-8": the encoding after the bar, which is what Psych.load_file and
             // YAML.load_file open every file with. (The byte order mark itself is not skipped
             // here; Psych's parser skips it.)
-            if (str.StartsWith("BOM|", StringComparison.OrdinalIgnoreCase)) {
+            // A bare "BOM|" is no BOM prefix (io_encname_bom_p wants a name after it): an unknown
+            // encoding "bom|".
+            if (str.Length > 4 && str.StartsWith("BOM|", StringComparison.OrdinalIgnoreCase)) {
                 str = str.Substring(4);
             }
 
