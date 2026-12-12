@@ -269,6 +269,7 @@ namespace IronRuby.Tests {
                 MatchData_MatchIndex1,
                 MatchData_MatchIndexAnyObject1,
                 Enumerator_WithIndexAnyOffset1,
+                String_ScrubReplacementAnyObject1,
                 Enumerable_ZipSuccIndex1,
                 Regex_Latin1Ctype1,
                 StringScanner_InsideCharacter1,

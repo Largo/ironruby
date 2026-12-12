@@ -4167,8 +4167,9 @@ class String
   # Replaces every byte that is not part of a valid character with the given
   # replacement (the encoding's own replacement character by default).
   def scrub(replacement = nil, &block)
-    # MRI refuses the pair before it looks at the string, valid or not
-    ::Kernel.raise(::ArgumentError, "both of block and replacement given") if block && !replacement.nil?
+    # MRI refuses the pair before it looks at the string, valid or not (the class asked, not replacement, which may be
+    # a BasicObject or answer #nil? itself)
+    ::Kernel.raise(::ArgumentError, "both of block and replacement given") if block && !(::NilClass === replacement)
     # String, not the receiver's class: since Ruby 3.0 only #dup, #clone and #+@ carry a
     # String subclass over to the result.
     return __ir_plain_copy__ if valid_encoding?
@@ -4355,7 +4356,7 @@ class String
   # A valid receiver is left alone - MRI does not even check it is frozen. The pair of a replacement and a block is
   # refused first, valid or not, as #scrub refuses it.
   def scrub!(replacement = nil, &block)
-    ::Kernel.raise(::ArgumentError, "both of block and replacement given") if block && !replacement.nil?
+    ::Kernel.raise(::ArgumentError, "both of block and replacement given") if block && !(::NilClass === replacement)
     return self if valid_encoding?
     replace(scrub(replacement, &block))
   end unless method_defined?(:scrub!)
