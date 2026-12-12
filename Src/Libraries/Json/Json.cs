@@ -353,19 +353,20 @@ namespace IronRuby.StandardLibrary.Json {
 
                 var str = obj as MutableString;
                 if (str != null && str.GetType() == typeof(MutableString)) {
-                    string content;
-                    if (TryStringContent(str, out content)) {
-                        WriteString(content);
-                        return;
-                    }
-                    if (!asJsonCalled) {
-                        // ensure_valid_encoding: under strict, as_json may answer a String that is valid, or something else
+                    if (!asJsonCalled && !IsJsonString(str)) {
+                        // ensure_valid_encoding: under strict, as_json may answer a String that is valid, or something
+                        // else, for a String JSON cannot take as it is - one not valid, or in an encoding to transcode
                         object coerced = CoerceInvalidString(str, false);
                         asJsonCalled = true;
                         if (coerced != null) {
                             obj = coerced;
                             goto start;
                         }
+                    }
+                    string content;
+                    if (TryStringContent(str, out content)) {
+                        WriteString(content);
+                        return;
                     }
                     throw MalformedString();
                 }
@@ -453,8 +454,7 @@ namespace IronRuby.StandardLibrary.Json {
                 }
                 var coercedString = coerced as MutableString;
                 if (coercedString != null) {
-                    string content;
-                    if (!TryStringContent(coercedString, out content)) {
+                    if (!IsJsonString(coercedString)) {
                         throw MalformedString();
                     }
                 } else if (isKey) {
@@ -515,18 +515,18 @@ namespace IronRuby.StandardLibrary.Json {
                     keyString = StringSubclassKey(keyString);
                 }
                 if (keyString != null) {
-                    string content;
-                    if (TryStringContent(keyString, out content)) {
-                        WriteString(content);
-                        return;
-                    }
-                    if (!asJsonCalled) {
+                    if (!asJsonCalled && !IsJsonString(keyString)) {
                         object coerced = CoerceInvalidString(keyString, true);
                         if (coerced != null) {
                             // a valid String, as CoerceInvalidString has seen
                             WriteString(StringContent((MutableString)coerced));
                             return;
                         }
+                    }
+                    string content;
+                    if (TryStringContent(keyString, out content)) {
+                        WriteString(content);
+                        return;
                     }
                     throw MalformedString();
                 }
@@ -651,6 +651,16 @@ namespace IronRuby.StandardLibrary.Json {
             }
             content = str.ConvertToString();
             return true;
+        }
+
+        // valid_json_string_p: ASCII only, or valid in UTF-8 (or US-ASCII) - a String JSON takes as it is, without
+        // transcoding, so strict's as_json is not asked about it
+        private static bool IsJsonString(MutableString/*!*/ str) {
+            if (str.IsAscii()) {
+                return true;
+            }
+            var encoding = str.Encoding;
+            return (encoding == RubyEncoding.UTF8 || encoding == RubyEncoding.Ascii) && !str.ContainsInvalidCharacters();
         }
 
         private static Exception/*!*/ MalformedString() {

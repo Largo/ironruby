@@ -3265,6 +3265,41 @@ plain String: ""{\""raw\"":1}""
         }
 
         /// <summary>
+        /// Under strict, as_json is asked about a String JSON cannot take as it is (one to transcode, or not
+        /// valid) before it is transcoded, as the json gem's ensure_valid_encoding does; a String in another
+        /// encoding was transcoded without asking.
+        /// </summary>
+        public void Json_AsJsonTranscode1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# under strict, as_json is asked about a String JSON cannot take as it is - in an encoding to transcode,
+# or not valid - before it is transcoded; without an answer of its own it is transcoded as usual
+def t(l) = (puts ""#{l}: #{yield}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+latin = 'é'.encode('ISO-8859-1')
+t('value') { JSON.generate([latin], strict: true, as_json: ->(_o, _k) { 'replacement' }) }
+t('key') { JSON.generate({ latin => 1 }, strict: true, as_json: ->(_o, _k) { 'rk' }) }
+t('same back') { JSON.generate([latin], strict: true, as_json: ->(o, _k) { o }) }
+t('no as_json') { JSON.generate([latin], strict: true) }
+t('not strict') { JSON.generate([latin], as_json: ->(_o, _k) { 'x' }) }
+t('UTF-8') { JSON.generate(['é'], strict: true, as_json: ->(_o, _k) { 'x' }) }
+t('ASCII in Latin-1') { JSON.generate(['a'.encode('ISO-8859-1')], strict: true, as_json: ->(_o, _k) { 'x' }) }
+t('answer in Latin-1') { JSON.generate([latin], strict: true, as_json: ->(_o, _k) { 'ü'.encode('ISO-8859-1') }) }
+t('invalid UTF-8') { JSON.generate([""\xff"".dup.force_encoding('UTF-8')], strict: true, as_json: ->(_o, _k) { 'ok' }) }
+", @"
+value: [""replacement""]
+key: {""rk"":1}
+same back: [""é""]
+no as_json: [""é""]
+not strict: [""é""]
+UTF-8: [""é""]
+ASCII in Latin-1: [""a""]
+answer in Latin-1: JSON::GeneratorError: source sequence is illegal/malformed utf-8
+invalid UTF-8: [""ok""]
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a
