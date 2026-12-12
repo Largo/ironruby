@@ -683,6 +683,7 @@ namespace IronRuby.Tests {
                 Require_UnreadableExtensions2,
                 Require_EncTransShims1,
                 Require_NonAsciiFeatureBytes1,
+                Require_FrozenLoadedFeatures1,
                 Load_WrappedMainVisibility1,
                 Autoload_QueryNotInherited1,
                 CaseEquals1,
@@ -1093,6 +1094,7 @@ namespace IronRuby.Tests {
                 Refinements15,
                 Refinements16,
                 Refinements17,
+                Refinements_UndefOriginal1,
 
                 Super1,
                 SuperParameterless1,

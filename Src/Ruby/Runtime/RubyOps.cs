@@ -1874,7 +1874,7 @@ namespace IronRuby.Runtime {
             // as for `alias': Object's, and its NameError, as in CRuby; a singleton method of main only in main's singleton class
             owner.WarnIfUndefiningCoreMethod(name);
             bool inMirror = mirror != null && mirror.ResolveMethod(name, VisibilityContext.AllVisible).Found;
-            if (!inMirror && !owner.ResolveMethod(name, VisibilityContext.AllVisible).Found) {
+            if (!inMirror && !owner.HasMethodToUndefine(name)) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefMethodError(mirror ?? owner, name));
             }
             if (inMirror) {

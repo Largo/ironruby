@@ -936,7 +936,7 @@ namespace IronRuby.Builtins {
             }
             foreach (var methodName in methodNames) {
                 self.WarnIfUndefiningCoreMethod(methodName);
-                if (!self.ResolveMethod(methodName, VisibilityContext.AllVisible).Found) {
+                if (!self.HasMethodToUndefine(methodName)) {
                     throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefMethodError(self, methodName));
                 }
                 self.UndefineMethod(methodName);

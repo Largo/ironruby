@@ -622,6 +622,37 @@ r = nil
         }
 
         /// <summary>
+        /// undef and undef_method in a refinement find the method in the refined class, which MRI makes the refinement's
+        /// superclass: `undef +' in `refine String' hides String#+ where the refinement is used (CRuby's
+        /// TestRefinement#test_undef_original_method). A method the class does not have is still a NameError.
+        /// </summary>
+        public void Refinements_UndefOriginal1() {
+            TestOutput(@"
+module NoPlus
+  refine String do
+    undef +
+  end
+end
+module NoUpcase
+  refine(String) { undef_method :upcase }
+end
+p ""a"" + ""b""
+module UsesNoPlus
+  using NoPlus
+  using NoUpcase
+  (""a"" + ""b"" rescue p($!.class))
+  (""a"".upcase rescue p($!.class))
+end
+p((Module.new { refine(String) { undef_method :nope } } rescue $!.class))
+", @"
+""ab""
+NoMethodError
+NoMethodError
+NameError
+");
+        }
+
+        /// <summary>
         /// "#{sym}" is the Symbol's name while Symbol#to_s is the built-in one, even under a refinement of it (MRI's
         /// vm_objtostring); a redefined Symbol#to_s is called as any other to_s, refinements included.
         /// </summary>
