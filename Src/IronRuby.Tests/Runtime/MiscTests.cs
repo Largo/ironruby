@@ -14536,6 +14536,29 @@ false
         }
 
         /// <summary>
+        /// Kernel#warn's uplevel:, Kernel#rand, Random.new's seed and Random#rand take a private #to_int, as the
+        /// implicit conversions behind them (rb_check_funcall) do. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_KernelRandom1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+def Warning.warn(m, **) = print(m.sub(/\A.*?: /, """"))
+warn(""w"", uplevel: o)
+srand(1)
+p rand(o).class, Random.rand(o).class, Random.new(1).rand(o).class
+p Random.new(o).seed, Random.new(o).rand(100) == Random.new(2).rand(100)
+", @"
+w
+Integer
+Integer
+Integer
+2
+true
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.

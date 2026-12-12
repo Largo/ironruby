@@ -3650,10 +3650,11 @@ module Kernel
 
       unless uplevel.nil?
         unless ::Integer === uplevel
-          unless uplevel.respond_to?(:to_int)
+          # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+          unless __ir_responds_to__(uplevel, :to_int)
             raise ::TypeError, "no implicit conversion of #{uplevel.class} into Integer"
           end
-          uplevel = uplevel.to_int
+          uplevel = uplevel.__send__(:to_int)
         end
         raise ::ArgumentError, "negative level (#{uplevel})" if uplevel < 0
         # IronRuby's Kernel#caller only takes the start argument, and its entries carry a
@@ -10173,10 +10174,11 @@ unless defined?(Random)
       end
       # A seed is an Integer however it was given: Random.new(42.5) and Random.new(42)
       # are the same generator, and #seed answers 42 for both.
-      unless seed.respond_to?(:to_int)
+      # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+      unless __ir_responds_to__(seed, :to_int)
         ::Kernel.raise(::TypeError, "no implicit conversion of #{seed.class} into Integer")
       end
-      @__seed__ = seed.to_int
+      @__seed__ = seed.__send__(:to_int)
       @__mt__ = ::Random.__send__(:__mt_class__).new(@__seed__)
     end
 
@@ -10457,7 +10459,7 @@ class Random
     def __ir_check_to_int__(v)
       return v if ::Integer === v
       return nil unless __ir_responds_to__(v, :to_int)
-      r = v.to_int
+      r = v.__send__(:to_int)
       return r if ::Integer === r || r.nil?
       ::Kernel.raise(::TypeError, "can't convert #{v.class} to Integer (#{v.class}#to_int gives #{r.class})")
     end
@@ -10594,10 +10596,11 @@ module Kernel
         return v unless v == false
       end
 
-      unless limit.respond_to?(:to_int)
+      # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+      unless __ir_responds_to__(limit, :to_int)
         ::Kernel.raise(::TypeError, "no implicit conversion of #{limit.class} into Integer")
       end
-      n = limit.to_int.abs
+      n = limit.__send__(:to_int).abs
       n == 0 ? ::Random.rand : ::Random.rand(n)
     end
     module_function :rand
