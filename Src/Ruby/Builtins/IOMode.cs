@@ -110,13 +110,21 @@ namespace IronRuby.Builtins {
         }
 
         public static IOInfo Parse(RubyContext/*!*/ context, MutableString/*!*/ modeAndEncoding) {
-            if (!modeAndEncoding.IsAscii()) {
-                throw IOModeEnum.IllegalMode(modeAndEncoding.ToAsciiString());
+            // The encoding names may be anything (an unknown one is warned about and ignored), the mode may not.
+            string text = modeAndEncoding.IsAscii() ? modeAndEncoding.ToString() : null;
+            if (text == null) {
+                int colon = modeAndEncoding.IndexOf((byte)':');
+                if (colon < 0 || !modeAndEncoding.GetSlice(0, colon).IsAscii()) {
+                    throw IOModeEnum.IllegalMode(modeAndEncoding.ToAsciiString());
+                }
+                text = modeAndEncoding.ToString();
             }
-
-            string[] parts = modeAndEncoding.ToString().Split(':');
+            string[] parts = text.Split(':');
             bool textOrBinary;
             IOMode mode = IOModeEnum.Parse(parts[0], out textOrBinary);
+            if (parts.Length > 1) {
+                WarnBomWithoutUtf(context, text.Substring(parts[0].Length + 1));
+            }
             return new IOInfo(
                 mode,
                 (parts.Length > 1) ? TryParseEncoding(context, parts[1]) : null,
@@ -154,6 +162,7 @@ namespace IronRuby.Builtins {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("encoding specified twice"));
             }
 
+            WarnBomWithoutUtf(context, encoding.ToString());
             string[] parts = encoding.ToString().Split(':');
             return new IOInfo(
                 _mode,
@@ -161,6 +170,17 @@ namespace IronRuby.Builtins {
                 (parts.Length > 1) ? TryParseEncoding(context, parts[1]) : null,
                 _textOrBinarySpecified
             );
+        }
+
+        /// <summary>
+        /// MRI's rb_io_ext_int_to_encs warns of "BOM|" before an encoding that is not a UTF one,
+        /// naming the rest of the encoding string (TestIO_M17N#test_bom_non_utf).
+        /// </summary>
+        private static void WarnBomWithoutUtf(RubyContext/*!*/ context, string/*!*/ encodings) {
+            if (encodings.StartsWith("BOM|", StringComparison.OrdinalIgnoreCase) &&
+                !encodings.Substring(4).StartsWith("UTF-", StringComparison.OrdinalIgnoreCase)) {
+                context.ReportWarning("BOM with non-UTF encoding " + encodings.Substring(4) + " is nonsense");
+            }
         }
 
         public static RubyEncoding TryParseEncoding(RubyContext/*!*/ context, string/*!*/ str) {

@@ -69,6 +69,7 @@ namespace IronRuby.Tests {
                 MutableString_SingleByteTables1,
                 MutableString_EncodeIso2022JP1,
                 MutableString_EncodeFallbackModified1,
+                MutableString_BomNonUtfWarning1,
                 RubyArray_Ctors,
                 RubyArray_Basic,
                 RubyArray_Add,

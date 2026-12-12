@@ -2274,5 +2274,30 @@ try { ""ｱ"".encode('ISO-2022-JP') }
 [Encoding::UndefinedConversionError, ""\""\\x8E\\xB1\"" to stateless-ISO-2022-JP in conversion from UTF-8 to EUC-JP to stateless-ISO-2022-JP to ISO-2022-JP""]
 ");
         }
+
+        /// <summary>
+        /// A BOM| prefix on an encoding that is not a UTF one is warned about, as MRI's io_encname_bom_p caller does, and
+        /// the encoding names in a mode string may be non-ASCII (an unknown one is warned about); only the mode may not.
+        /// </summary>
+        public void MutableString_BomNonUtfWarning1() {
+            TestOutput(@"
+require 'ruby4'
+log = +''
+def log.write(*s) = concat(*s)
+$stderr = log
+open(IO::NULL, 'w', encoding: 'bom|us-ascii') { |f| p f.external_encoding }
+open(IO::NULL, ""w:bom|été"") { |f| p f.external_encoding }
+open(IO::NULL, ""wé"") rescue p $!.class
+$stderr = STDERR
+puts log.lines.map { |l| l.sub(/\A.*?warning: /, '') }
+", @"
+#<Encoding:US-ASCII>
+nil
+ArgumentError
+BOM with non-UTF encoding us-ascii is nonsense
+BOM with non-UTF encoding été is nonsense
+Unsupported encoding été ignored
+", 0, 3);
+        }
     }
 }
