@@ -3100,6 +3100,36 @@ private: [false, true]
         }
 
         /// <summary>
+        /// A ParserConfig converts max_nesting once, when it is made, and every parse keeps that Integer,
+        /// as the json gem's parser_config_init does; a parse converted it again.
+        /// </summary>
+        public void Json_ParserConfigMaxNesting1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# a ParserConfig converts max_nesting once, when it is made, and keeps the Integer
+limit = Object.new
+$calls = 0
+def limit.to_int = ($calls += 1) + 1
+config = JSON::Ext::ParserConfig.new(max_nesting: limit)
+p $calls, config.parse('[[1]]'), (config.parse('[[[1]]]') rescue $!.message), $calls
+p JSON::Ext::ParserConfig.new(max_nesting: 1.9).parse('[1]'), (JSON::Ext::ParserConfig.new(max_nesting: 1.9).parse('[[1]]') rescue $!.message)
+p JSON::Ext::ParserConfig.new(max_nesting: false).parse('[[[[1]]]]'), JSON::Ext::ParserConfig.new(max_nesting: 0).parse('[[1]]')
+p JSON::Parser.new('[[[1]]]', max_nesting: 2).then { |pr| [(pr.parse rescue $!.message), (pr.parse rescue $!.message)] }
+", @"
+1
+[[1]]
+""nesting of 3 is too deep""
+1
+[1]
+""nesting of 2 is too deep""
+[[[[1]]]]
+[[1]]
+[""nesting of 3 is too deep"", ""nesting of 3 is too deep""]
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

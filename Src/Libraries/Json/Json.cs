@@ -773,8 +773,12 @@ namespace IronRuby.StandardLibrary.Json {
                         throw RubyExceptions.CreateObjectFrozenError(self.ImmediateClass.Context, self);
                     }
                     var hash = CheckOptions(self.ImmediateClass.Context, options);
-                    MaxNestingOption(integerCast, hash);
+                    int? maxNesting = MaxNestingOption(integerCast, hash);
                     self._options = hash != null ? new Hash(hash) : null;
+                    // parser_config_init keeps the int it made: a parse does not ask to_int again (0 is no limit)
+                    if (maxNesting.HasValue) {
+                        self._options[self.ImmediateClass.Context.CreateAsciiSymbol("max_nesting")] = maxNesting.Value;
+                    }
                 }
 
                 // cParserConfig_parse: the source's encoding is converted once
