@@ -747,13 +747,13 @@ namespace IronRuby.Builtins {
 
         #region step
 
-        // Integer#step(limit[, step]) { } with Fixnums, the common case, loops here. Everything
+        // Numeric#step (Numeric.cs, where MRI has it too: Integer.instance_method(:step).owner is
+        // Numeric) comes here. Integer#step(limit[, step]) { } with Fixnums, the common case, loops here. Everything
         // else - no block, a Float or Rational, a Bignum, the by:/to: keywords - goes to the
         // prelude's Numeric step (__ir_step_slow__ in ruby4.rb). The prelude's own entry point
         // takes *args and **kw, a signature the JIT does not compile, so a short Fixnum step
         // spent most of its time getting into it.
 
-        [RubyMethod("step")]
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Step(CallSiteStorage<Func<CallSite, object, Proc, object, object, object>>/*!*/ slow,
             BlockParam block, int self, int limit) {
@@ -763,7 +763,6 @@ namespace IronRuby.Builtins {
             return StepImpl(block, self, limit, 1);
         }
 
-        [RubyMethod("step")]
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Step(CallSiteStorage<Func<CallSite, object, Proc, object, object, object>>/*!*/ slow,
             BlockParam block, int self, int limit, int step) {
@@ -775,9 +774,7 @@ namespace IronRuby.Builtins {
             return StepImpl(block, self, limit, step);
         }
 
-        [RubyMethod("step")]
         [MethodImpl(MethodImplOptions.NoInlining)]
-        [ReceivesKeywords]
         public static object Step(CallSiteStorage<Func<CallSite, object, Proc, object, object, object>>/*!*/ slow,
             BlockParam block, object/*!*/ self, params object[]/*!*/ args) {
             int limit, step;

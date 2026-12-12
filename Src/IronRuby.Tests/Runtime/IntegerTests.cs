@@ -1739,5 +1739,52 @@ false
 [:numeric, (1180591620717411303424+0i)]
 ");
         }
+
+        /// <summary>
+        /// Integer#step is Numeric's, as in MRI; the Fixnum loop is still the fast path.
+        /// </summary>
+        public void Numeric_StepOwner1() {
+            TestOutput(@"
+require 'ruby4'
+def show(x, *a, **kw)
+  r = []
+  e = x.step(*a, **kw) { |i| r << i; break if r.size > 6 }
+  [r, e.equal?(x) ? :self : e.class]
+rescue => ex
+  [ex.class, ex.message]
+end
+[[1, [5]], [1, [10, 3]], [5, [1, -2]], [1, [], {by: 2, to: 7}], [1.5, [3]], [1, [2.0, 0.5]], [2**70, [2**70 + 2]],
+ [1r, [2, 1/2r]], [1, [3, 0]], [1, [""x""]], [1, [5], {by: 1}], [1, [], {to: 3}]].each { |x, a, kw| p show(x, *a, **(kw || {})) }
+p 1.step(10, 3).to_a, 1.step(by: 2, to: 5).class, 1.0.step(2.0, 0.5).to_a
+p 1.method(:step).owner, 1.5.method(:step).owner, 1.method(:step).arity, Integer.instance_methods(false).include?(:step)
+class Numeric
+  alias __step step
+  def step(*a, &b) = [:numeric, __step(*a, &b)]
+end
+p 1.step(3) { }, 1.5.step(2) { }
+", @"
+[[1, 2, 3, 4, 5], :self]
+[[1, 4, 7, 10], :self]
+[[5, 3, 1], :self]
+[[1, 3, 5, 7], :self]
+[[1.5, 2.5], :self]
+[[1.0, 1.5, 2.0], :self]
+[[1180591620717411303424, 1180591620717411303425, 1180591620717411303426], :self]
+[[(1/1), (3/2), (2/1)], :self]
+[ArgumentError, ""step can't be 0""]
+[ArgumentError, ""comparison of Integer with String failed""]
+[[1, 2, 3, 4, 5], :self]
+[[1, 2, 3], :self]
+[1, 4, 7, 10]
+Enumerator::ArithmeticSequence
+[1.0, 1.5, 2.0]
+Numeric
+Numeric
+-1
+false
+[:numeric, 1]
+[:numeric, 1.5]
+");
+        }
     }
 }

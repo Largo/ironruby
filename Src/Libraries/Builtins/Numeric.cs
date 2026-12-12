@@ -388,19 +388,27 @@ namespace IronRuby.Builtins {
         /// Numeric#step (MRI's num_step). With a block and Fixnum or Float arguments of which one is a
         /// Float, MRI's ruby_float_step loop runs here (<see cref="Integer.TryFloatStep"/>); everything
         /// else is the prelude's (__ir_step_slow__ in ruby4.rb), whose `def step(*args, **kw)` this
-        /// replaces: getting into it cost ~6 us, more than a short Float step's loop. Integer has its
-        /// own #step for Fixnums (Integer.cs).
+        /// replaces: getting into it cost ~6 us, more than a short Float step's loop. A Fixnum step
+        /// loops in Integer.Step; the two overloads typed int pick it without a test. Integer has no
+        /// #step of its own, as in MRI.
         /// </summary>
         [RubyMethod("step")]
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static object Step(CallSiteStorage<Func<CallSite, object, Proc, object, object, object>>/*!*/ slow,
+            BlockParam block, int self, int limit) {
+            return Integer.Step(slow, block, self, limit);
+        }
+
+        [RubyMethod("step")]
+        public static object Step(CallSiteStorage<Func<CallSite, object, Proc, object, object, object>>/*!*/ slow,
+            BlockParam block, int self, int limit, int step) {
+            return Integer.Step(slow, block, self, limit, step);
+        }
+
+        [RubyMethod("step")]
         [ReceivesKeywords]
         public static object Step(CallSiteStorage<Func<CallSite, object, Proc, object, object, object>>/*!*/ slow,
             BlockParam block, object self, params object[]/*!*/ args) {
-            object result;
-            if (block != null && Integer.TryFloatStep(block, self, args, out result)) {
-                return result;
-            }
-            return Integer.StepSlow(slow, block, self, args);
+            return Integer.Step(slow, block, self, args);
         }
 
         #endregion
