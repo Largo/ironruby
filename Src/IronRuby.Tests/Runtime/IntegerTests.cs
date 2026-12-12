@@ -1689,5 +1689,21 @@ require 'ruby4'
 1
 ");
         }
+
+        /// <summary>
+        /// Integer identity as CRuby's: a Bignum (a BigInteger) is an object, equal? only to itself as its object_id says; an Integer
+        /// of Fixnum range that an Int32 does not hold (an Int64) has the id 2n + 1, as every Fixnum has.
+        /// </summary>
+        public void Integer_Identity1() {
+            TestOutput(@"
+a = 2**100; b = 2**100; c = a
+p [a.equal?(b), a.equal?(c), a.equal?(a), (2**100).equal?(2**100), a.object_id == b.object_id, a.object_id == c.object_id, [a].first.equal?(a)]
+x = 2**40; y = 2**40; m = 2**62 - 1; n = -(2**62)
+p [x.equal?(y), x.object_id == y.object_id, x.object_id, m.object_id, n.object_id, (2**31).object_id, 7.object_id]
+", @"
+[false, true, true, false, false, true, true]
+[true, true, 2199023255553, 9223372036854775807, -9223372036854775807, 4294967297, 15]
+");
+        }
     }
 }

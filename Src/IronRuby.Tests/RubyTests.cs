@@ -1893,6 +1893,7 @@ namespace IronRuby.Tests {
                 Integer_BitwiseCoerce1,
                 Integer_FDivCoerced1,
                 Integer_RemainderCoerced1,
+                Integer_Identity1,
                 Comparison_AnonymousClassName1,
             };
         }
