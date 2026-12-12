@@ -1119,6 +1119,14 @@ namespace IronRuby.Runtime {
             newInstanceData._backtrace = instanceData._backtrace;
             newInstanceData._capturedTrace = instanceData._capturedTrace;
             newInstanceData._pendingCatchSite = instanceData._pendingCatchSite;
+            // the frames an arity error has for the method it was raised for (SetCalleeFrame), put in front of a captured trace
+            // when it is formatted (FormatCapturedTrace): a trace formatted already has them
+            if (instanceData._capturedTrace != null) {
+                newInstanceData._calleeFile = instanceData._calleeFile;
+                newInstanceData._calleeLine = instanceData._calleeLine;
+                newInstanceData._calleeLabel = instanceData._calleeLabel;
+                newInstanceData._outerCalleeLabel = instanceData._outerCalleeLabel;
+            }
             if (captured && !newInstanceData.HasBuiltinSetBacktrace(context)) {
                 newInstanceData.CallRedefinedSetBacktrace(context);
             }

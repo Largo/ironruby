@@ -1881,6 +1881,55 @@ p [1].zip([2], [3])
 [[1, 2, 3]]
 ");
         }
+
+        /// <summary>
+        /// Enumerator#with_index takes its offset from any object, as MRI's C does: the type tests ask the classes (a BasicObject has
+        /// no #nil? or #is_a?, and an object's own #nil? is not consulted), a private #to_int converts it, and the errors name the class
+        /// through Kernel#class ("no implicit conversion of BasicObject into Integer", "(Object#to_int gives String)"), as
+        /// MatchData#match's do. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Enumerator_WithIndexAnyOffset1() {
+            TestOutput(@"
+require 'ruby4'
+class B < BasicObject; def to_int = 1; end
+pv = Object.new; def pv.to_int = 2; pv.singleton_class.send(:private, :to_int)
+bad = Object.new; def bad.to_int = ""x""
+n = Object.new; def n.nil? = true; def n.to_int = 3
+[B.new, BasicObject.new, pv, bad, n, Object.new, nil, 5, 1.5].each do |o|
+  e = [10, 20].each.with_index(o)
+  r = (e.to_a rescue $!)
+  r2 = ([10, 20].each.with_index(o) { } rescue $!)
+  p [e.class, r, r2.is_a?(Exception) ? r2 : :ok]
+end
+p((/a/.match(""a"").match(BasicObject.new) rescue $!))
+", @"
+[Enumerator, [[10, 1], [20, 2]], :ok]
+[Enumerator, #<TypeError: no implicit conversion of BasicObject into Integer>, #<TypeError: no implicit conversion of BasicObject into Integer>]
+[Enumerator, [[10, 2], [20, 3]], :ok]
+[Enumerator, #<TypeError: can't convert Object to Integer (Object#to_int gives String)>, #<TypeError: can't convert Object to Integer (Object#to_int gives String)>]
+[Enumerator, [[10, 3], [20, 4]], :ok]
+[Enumerator, #<TypeError: no implicit conversion of Object into Integer>, #<TypeError: no implicit conversion of Object into Integer>]
+[Enumerator, [[10, 0], [20, 1]], :ok]
+[Enumerator, [[10, 5], [20, 6]], :ok]
+[Enumerator, [[10, 1], [20, 2]], :ok]
+#<TypeError: no implicit conversion of BasicObject into Integer>
+");
+        }
+
+        /// <summary>
+        /// In extended mode Onigmo skips a space, \t, \n, \f and \r, but not a vertical tab, which stays a character a quantifier
+        /// applies to (Regex_ExtendedWhitespace1 skipped all of \t-\r). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ExtendedVerticalTab2() {
+            TestOutput(@"
+p ["" "", ""\t"", ""\n"", ""\v"", ""\f"", ""\r""].map { |w| [Regexp.new(""a#{w}b"", Regexp::EXTENDED) =~ ""ab"", Regexp.new(""a#{w}b"", Regexp::EXTENDED) =~ ""a#{w}b""] }
+p Regexp.new(""a\v*b"", Regexp::EXTENDED) =~ ""a\v\vb"", Regexp.new(""(?:a\v)+"", Regexp::EXTENDED).match(""a\va\v"")[0].size
+", @"
+[[0, nil], [0, nil], [0, nil], [nil, 0], [0, nil], [0, nil]]
+0
+4
+");
+        }
     }
 }
 

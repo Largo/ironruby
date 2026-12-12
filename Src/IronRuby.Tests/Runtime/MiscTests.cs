@@ -13966,25 +13966,33 @@ p warnings { b.gets }
 require 'ruby4'
 require 'tmpdir'
 Dir.mktmpdir do |dir|
-  a, b = File.join(dir, ""a.txt""), File.join(dir, ""b.txt"")
-  File.write(a, ""a1\na2\n"")
-  File.write(b, ""b1\n"")
-  argf = ARGF.class.new(a, b)
-  argf.inplace_mode = """"
-  print argf.read.upcase
-  print ""more""
-  STDOUT.puts $stdout.equal?(STDOUT)
-  argf.close
-  STDOUT.puts $stdout.equal?(STDOUT)
-  $stdout.flush
-  STDOUT.puts File.read(a).inspect, File.read(b).inspect
-  $stdout = STDOUT
+  original = $stdout
+  begin
+    a, b = File.join(dir, ""a.txt""), File.join(dir, ""b.txt"")
+    File.write(a, ""a1\na2\n"")
+    File.write(b, ""b1\n"")
+    argf = ARGF.class.new(a, b)
+    argf.inplace_mode = """"
+    print argf.read.upcase
+    print ""more""
+    STDOUT.puts $stdout.equal?(STDOUT)
+    argf.close
+    STDOUT.puts $stdout.equal?(STDOUT)
+    $stdout.flush
+    STDOUT.puts File.read(a).inspect, File.read(b).inspect
+  ensure
+    redirected = $stdout
+    $stdout = original
+    redirected.close unless redirected.equal?(original) || redirected.closed?
+  end
 end
+puts :end
 ", @"
 false
 false
 """"
 ""A1\nA2\nB1\nmore""
+end
 ");
         }
 
@@ -14408,20 +14416,20 @@ end
 ev = []
 tp = TracePoint.new(:c_call, :c_return) { |t| ev << [t.event, t.method_id, t.defined_class] if t.method_id == :method_missing }
 o = C.new
-tp.enable do
-  (missing_one rescue nil)
-  (Object.new.foo rescue nil)
-  o.mine
-  (o.other rescue nil)
-end
-ev.each { |e| p e }
+probe = ->(label, &code) { ev.clear; tp.enable(&code); p label, ev }
+probe.(:variable) { missing_one rescue nil }
+probe.(:receiver) { Object.new.foo rescue nil }
+probe.(:handled) { o.mine }
+probe.(:super) { o.other rescue nil }
 ", @"
-[:c_call, :method_missing, BasicObject]
-[:c_return, :method_missing, BasicObject]
-[:c_call, :method_missing, BasicObject]
-[:c_return, :method_missing, BasicObject]
-[:c_call, :method_missing, BasicObject]
-[:c_return, :method_missing, BasicObject]
+:variable
+[[:c_call, :method_missing, BasicObject], [:c_return, :method_missing, BasicObject]]
+:receiver
+[[:c_call, :method_missing, BasicObject], [:c_return, :method_missing, BasicObject]]
+:handled
+[]
+:super
+[[:c_call, :method_missing, BasicObject], [:c_return, :method_missing, BasicObject]]
 ");
         }
 
@@ -14449,6 +14457,39 @@ ev.each { |e| p e }
 [:c_return, :method_missing, BasicObject]
 [:c_call, :size, Array]
 [:c_return, :size, Array]
+");
+        }
+
+        /// <summary>
+        /// Warning[:performance]'s warning about displacing an optimized core method is decided under the class hierarchy lock and given
+        /// to Warning.warn once the lock is let go of: an override of Warning.warn may run any Ruby code, and one that waited for another
+        /// thread to define a method blocked both while the lock was held (its joins timed out and it printed nothing). For a def, a
+        /// remove_method and a visibility change. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Kernel_OptimizedMethodWarningOutsideLock1() {
+            TestOutput(@"
+Warning[:performance] = true
+def Warning.warn(message, category: nil)
+  t = Thread.new { Class.new { def x = 1 }; :defined }
+  print ""#{category}: #{message.sub(/\A.*?warning: /, """")}"" if t.join(10)
+  puts ""joined: #{t.value}"" if t.join(10)
+end
+class Integer
+  def +(x) = 1
+end
+class Float; remove_method :-; end
+class NilClass; private :nil?; end
+puts :end
+", @"
+performance: Redefining 'Integer#+' disables interpreter and JIT optimizations
+joined: defined
+: method redefined; discarding old +
+joined: defined
+performance: Redefining 'Float#-' disables interpreter and JIT optimizations
+joined: defined
+performance: Redefining 'NilClass#nil?' disables interpreter and JIT optimizations
+joined: defined
+end
 ");
         }
     }

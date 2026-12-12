@@ -160,7 +160,8 @@ module Kernel
   # MRI unified Fixnum and Bignum into Integer in 2.4; IronRuby still has the
   # split classes, so messages that name a class have to hide it.
   def __ir_message_type_name__(value)
-    name = value.class.to_s
+    # (Kernel#class asked directly: a BasicObject has no #class of its own)
+    name = __ir_class_of__(value).to_s
     (name == "Fixnum" || name == "Bignum") ? "Integer" : name
   end
   private :__ir_message_type_name__
@@ -5658,15 +5659,18 @@ class Enumerator
 
   # nil means "no offset", and anything else has to answer #to_int - a Float
   # offset is truncated rather than counted up in halves.
+  # (the classes are asked, not offset, which may be a BasicObject or answer #nil? itself; a private #to_int converts it,
+  # as an implicit conversion does)
   def __index_offset__(offset)
-    return 0 if offset.nil?
-    return offset if offset.is_a?(::Integer)
-    unless offset.respond_to?(:to_int)
-      ::Kernel.raise(::TypeError, "no implicit conversion of #{offset.class} into Integer")
+    return 0 if ::NilClass === offset
+    return offset if ::Integer === offset
+    unless __ir_responds_to__(offset, :to_int)
+      ::Kernel.raise(::TypeError, "no implicit conversion of #{__ir_conversion_result_name__(offset)} into Integer")
     end
-    converted = offset.to_int
-    unless converted.is_a?(::Integer)
-      ::Kernel.raise(::TypeError, "can't convert #{offset.class} to Integer")
+    converted = offset.__send__(:to_int)
+    unless ::Integer === converted
+      ::Kernel.raise(::TypeError, "can't convert #{__ir_class_of__(offset)} to Integer " \
+        "(#{__ir_class_of__(offset)}#to_int gives #{__ir_conversion_result_name__(converted)})")
     end
     converted
   end
@@ -5679,7 +5683,7 @@ class Enumerator
     unless block_given?
       # MRI answers the Enumerator before it reads the offset (RETURN_SIZED_ENUMERATOR, then NUM2LONG): one that is
       # no Integer is read when the Enumerator runs, `with_index(Object.new)' raising then
-      return to_enum(:with_index, *args) { size } unless args[0].nil? || args[0].is_a?(::Integer)
+      return to_enum(:with_index, *args) { size } unless ::NilClass === args[0] || ::Integer === args[0]
       offset = __index_offset__(args[0])
       # yield [value, index] pairs, lazily, via the generator form above
       source = self

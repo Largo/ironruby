@@ -55,9 +55,9 @@ module Bug
         mode = __mode__(read_or_write, binary_or_text)
         flags = (mode.start_with?("w") ? ::File::WRONLY : ::File::RDONLY)
         flags |= ::File::BINARY if mode.end_with?("b") && ::File::BINARY != 0
-        # StringValueCStr converts filename once: the macro stores the String back in the variable, which the
-        # second use (the IO's path) then reads
-        path = filename.to_str
+        # StringValueCStr converts filename once, and a String (a subclass's included) not at all: the macro stores
+        # what rb_string_value answers back in the variable, which the second use (the IO's path) then reads
+        path = ::String === filename ? filename : filename.to_str
         fd = begin
           IO.sysopen(path, flags, 0)
         rescue SystemCallError
