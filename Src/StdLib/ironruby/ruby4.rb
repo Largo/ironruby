@@ -505,7 +505,7 @@ module Enumerable
     unless block
       return no_n ? to_enum(:min_by) { size if respond_to?(:size) } : to_enum(:min_by, n) { size if respond_to?(:size) }
     end
-    if n.nil?
+    if ::NilClass === n
       return __list_extreme_by__(-1, &block) if __plain_each__?
       return __extreme_by__(-1, &block)
     end
@@ -583,7 +583,7 @@ module Enumerable
     unless block
       return no_n ? to_enum(:max_by) { size if respond_to?(:size) } : to_enum(:max_by, n) { size if respond_to?(:size) }
     end
-    if n.nil?
+    if ::NilClass === n
       return __list_extreme_by__(1, &block) if __plain_each__?
       return __extreme_by__(1, &block)
     end
@@ -596,17 +596,19 @@ module Enumerable
   # Integer, a Float truncated (NaN and the infinities out of range), or what an implicit #to_int answers - an object
   # without one is a TypeError, as is a #to_int that answers no Integer, not the NoMethodError of calling it.
   def __count_arg__(n)
-    return nil if n.nil?
-    unless n.is_a?(Integer)
-      if n.is_a?(Float)
+    # (the classes are asked, not n, which may be a BasicObject; a private #to_int converts it, as an implicit
+    # conversion does)
+    return nil if ::NilClass === n
+    unless ::Integer === n
+      if ::Float === n
         raise RangeError, "float #{n.nan? ? "NaN" : n > 0 ? "Inf" : "-Inf"} out of range of integer" unless n.finite?
         n = n.to_i
       else
         unless __ir_responds_to__(n, :to_int)
           raise TypeError, "no implicit conversion of #{__ir_conversion_result_name__(n)} into Integer"
         end
-        converted = n.to_int
-        unless converted.is_a?(Integer)
+        converted = n.__send__(:to_int)
+        unless ::Integer === converted
           raise TypeError, "can't convert #{__ir_class_of__(n)} to Integer " \
             "(#{__ir_class_of__(n)}#to_int gives #{__ir_conversion_result_name__(converted)})"
         end
@@ -1083,7 +1085,7 @@ module Enumerable
       i = 0
       while i < others.size
         sources << __zip_source__(others[i])
-        i += 1
+        i = i.succ
       end
       enumerated = sources.reject { |source| source.is_a?(Array) || ZipIntegerRange__ === source }
       if !block && !enumerated.empty? && __zip_quiet_each__(self) &&
@@ -1795,9 +1797,9 @@ class Array
     ifnone && ifnone.call
   end unless method_defined?(:rfind)
 
-  # One argument, the usual call, is the one operator on the receiver (__ir_array_minus__ and its kin, above); the fold over a copy, an
+  # One argument, the usual call, is the one operator on the receiver; the fold over a copy, an
   # inject with a block, made [1, 2, 3, 4].difference([3, 4, 5, 6]) 578 ns against CRuby's 142
-  # (perf/aryset).
+  # (perf/aryset). Both call #-, #| and #& by the helper names above (__ir_array_minus__ and its kin).
   def difference(*others)
     return __ir_array_minus__(others[0]) if others.size == 1
     others.inject([].concat(self)) { |result, other| result.__ir_array_minus__(other) }
@@ -7305,7 +7307,9 @@ class MatchData
   # else is an index, read as MRI's match_getter reads it (namev_to_backref_number, NUM2INT): `match(Object.new)' is
   # "no implicit conversion of Object into Integer", not a group of that name.
   def match(n)
-    if n.is_a?(::Symbol) || n.is_a?(::String)
+    # (the type tests ask the classes, not n: a BasicObject has no #is_a?, and an object's own #is_a? or #nil? is not
+    # what MRI's C looks at)
+    if ::Symbol === n || ::String === n
       name = n.to_s
       unless names.include?(name)
         ::Kernel.raise(::IndexError, "undefined group name reference: #{name}")
@@ -7321,22 +7325,23 @@ class MatchData
   # MRI's NUM2INT: an Integer within an int's range, a Float truncated (within a long's), nil a TypeError of its own,
   # anything else what an implicit #to_int answers.
   def __md_num2int__(value)
-    if value.is_a?(::Integer)
+    if ::Integer === value
       n = value
-    elsif value.is_a?(::Float)
+    elsif ::Float === value
       if value.nan? || value.infinite? || value < -9223372036854775808.0 || value >= 9223372036854775808.0
         text = value.nan? ? "NaN" : (value.infinite? ? (value > 0 ? "Inf" : "-Inf") : ("%-.10g" % value))
         ::Kernel.raise(::RangeError, "float #{text} out of range of integer")
       end
       n = value.truncate
-    elsif value.nil?
+    elsif ::NilClass === value
       ::Kernel.raise(::TypeError, "no implicit conversion from nil to integer")
     else
       unless __ir_responds_to__(value, :to_int)
         ::Kernel.raise(::TypeError, "no implicit conversion of #{__ir_conversion_result_name__(value)} into Integer")
       end
-      n = value.to_int
-      unless n.is_a?(::Integer)
+      # an implicit conversion, which calls a private #to_int too (rb_check_funcall)
+      n = value.__send__(:to_int)
+      unless ::Integer === n
         ::Kernel.raise(::TypeError, "can't convert #{__ir_class_of__(value)} to Integer " \
           "(#{__ir_class_of__(value)}#to_int gives #{__ir_conversion_result_name__(n)})")
       end
@@ -12070,6 +12075,10 @@ class IO
   # already answers nil unless there is really a conversion to do - the external
   # side binary, or the two the same, both mean no - so its answer is the whole
   # condition here, once the decorators have had their turn.
+  #
+  # What a conversion error leaves of the text goes back to be read again, as MRI's read buffer keeps it: the
+  # bytes after the bad ones (and those the converter reads again), so the next read starts there and what
+  # came before the error is gone - `read' raises, and a second `read' answers the rest.
   def __transcode__(text)
     return text if text.nil?
     return text unless text.respond_to?(:encode)
@@ -12077,7 +12086,19 @@ class IO
     text = __decorate_newlines__(text, options, true) if __decorated__(options, true)
     target = internal_encoding
     return text if target.nil?
-    text.encode(target, **options.reject { |key, _| DECORATOR_OPTIONS__.include?(key) })
+    options = options.reject { |key, _| DECORATOR_OPTIONS__.include?(key) }
+    begin
+      text.encode(target, **options)
+    rescue ::Encoding::InvalidByteSequenceError, ::Encoding::UndefinedConversionError
+      converter = ::Encoding::Converter.new(text.encoding, target, **options) rescue nil
+      if converter
+        source = text.dup
+        converter.primitive_convert(source, ::String.new, nil, nil)
+        rest = converter.putback.b << source.b
+        ungetbyte(rest) unless rest.empty?
+      end
+      ::Kernel.raise
+    end
   end
   private :__transcode__
 

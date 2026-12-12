@@ -615,6 +615,10 @@ namespace IronRuby.Runtime {
         // 200 keeps 90% of the instructions 500 saves on `gem list' and irb (Util/perf/LEDGER.md, gap 26).
         internal const int StartupCompilationThreshold = 200;
 
+        // IR_COMPILE_BACKLOG=n: at most n background compilations queued or running at once (default 64); 0: no bound, as before.
+        // Process-wide, as the queue is: every runtime sets the same value.
+        internal static readonly int MaxPendingCompilations = Int32.TryParse(Environment.GetEnvironmentVariable("IR_COMPILE_BACKLOG"), out int max) && max >= 0 ? max : 64;
+
         /// <summary>The trees of recently evaluated strings (PrismAstBridge.Parse); made at the first eval.</summary>
         internal EvalAstCache EvalAstCache;
 
@@ -720,6 +724,43 @@ namespace IronRuby.Runtime {
         }
         private readonly Hash/*!*/ _omittedKeywordArguments;
 
+        // The site cache of each `expr::C' read (IronRuby.Compiler.Ast.ConstantVariable), one per node in this runtime, which the
+        // generic bodies that read it share with the method JIT's typed body (JitRuntime.ExpressionQualifiedConstant): the typed
+        // body takes the constant only from what a generic body has cached. Per runtime, as the module ids and the constant
+        // version the cache is keyed by are.
+        //
+        // A node reads more than one path: the A of `m::A::B' reads `m::A' (the qualifier of `m::A::B = v', and of the write
+        // `m::A::B += 1' makes) and `m::A::B' (the read B's transform walks down to A for). The path from a node is fixed by its
+        // length, so a node has a cache per length (index length - 1): one shared cache made `m::A::B += 1' read A for B.
+        private ConditionalWeakTable<object, ExpressionQualifiedConstantSiteCache[]> _expressionQualifiedConstantCaches;
+
+        internal ExpressionQualifiedConstantSiteCache/*!*/ GetExpressionQualifiedConstantCache(object/*!*/ node, int pathLength, bool isCoreLibrary) {
+            Debug.Assert(pathLength >= 1);
+            var caches = Volatile.Read(ref _expressionQualifiedConstantCaches) ??
+                Interlocked.CompareExchange(ref _expressionQualifiedConstantCaches, new ConditionalWeakTable<object, ExpressionQualifiedConstantSiteCache[]>(), null) ??
+                _expressionQualifiedConstantCaches;
+            lock (caches) {
+                var byLength = caches.GetValue(node, _ => new ExpressionQualifiedConstantSiteCache[pathLength]);
+                if (byLength.Length < pathLength) {
+                    Array.Resize(ref byLength, pathLength);
+                    caches.AddOrUpdate(node, byLength);
+                }
+                return byLength[pathLength - 1] ??= new ExpressionQualifiedConstantSiteCache(isCoreLibrary);
+            }
+        }
+
+        /// <summary>The cache of a node's path a generic body has compiled (GetExpressionQualifiedConstantCache), or null.</summary>
+        internal ExpressionQualifiedConstantSiteCache TryGetExpressionQualifiedConstantCache(object/*!*/ node, int pathLength) {
+            var caches = Volatile.Read(ref _expressionQualifiedConstantCaches);
+            if (caches == null) {
+                return null;
+            }
+            lock (caches) {
+                ExpressionQualifiedConstantSiteCache[] byLength;
+                return (caches.TryGetValue(node, out byLength) && byLength.Length >= pathLength) ? byLength[pathLength - 1] : null;
+            }
+        }
+
         public override Version LanguageVersion {
             get { return new Version(IronRuby.CurrentVersion.Major, IronRuby.CurrentVersion.Minor, IronRuby.CurrentVersion.Micro); }
         }
@@ -804,6 +845,11 @@ namespace IronRuby.Runtime {
 
             // Compiled bodies load their call sites and sealed constants without a cast helper (CompiledConstantsRewriter).
             CompiledConstantsRewriter.Install();
+
+            // At most so many rules and lambdas wait to be compiled in the background at once (BackgroundCompilation.MaxPending): a site
+            // whose class versions keep changing built a rule for each, and queued its compilation, faster than the pool compiled
+            // them, each compilation holding a tree of some 4 KB - the heap grew 4 KB a method defined and removed while it went on.
+            Microsoft.Scripting.Interpreter.BackgroundCompilation.MaxPending = MaxPendingCompilations;
 
             // A lambda literal is light-compiled when it is first called, not with the method or file it is written in
             // (CompiledFrameExpression.IsCompiledOnFirstCall).
@@ -3880,6 +3926,44 @@ namespace IronRuby.Runtime {
         #region Symbols
 
         private readonly Dictionary<MutableString, RubySymbol>/*!*/ _symbols;
+
+        // ObjectSpace._id2ref: every object of this runtime that has been asked for its id, by the id,
+        // held weakly. Entries whose objects have died are swept when the table has doubled since the
+        // last sweep, so a program that asks many short-lived objects for their ids does not grow it.
+        private readonly Dictionary<long, WeakReference<object>>/*!*/ _objectsById = new Dictionary<long, WeakReference<object>>();
+        private int _objectsByIdSweepAt = 1024;
+
+        internal void RegisterObjectId(long id, object/*!*/ obj) {
+            lock (_objectsById) {
+                if (_objectsById.TryGetValue(id, out var existing) && existing.TryGetTarget(out _)) {
+                    return;
+                }
+                if (_objectsById.Count >= _objectsByIdSweepAt) {
+                    var dead = new List<long>();
+                    foreach (var entry in _objectsById) {
+                        if (!entry.Value.TryGetTarget(out _)) {
+                            dead.Add(entry.Key);
+                        }
+                    }
+                    foreach (long key in dead) {
+                        _objectsById.Remove(key);
+                    }
+                    _objectsByIdSweepAt = Math.Max(1024, _objectsById.Count * 2);
+                }
+                _objectsById[id] = new WeakReference<object>(obj);
+            }
+        }
+
+        /// <summary>The live object of this runtime whose id is <paramref name="id"/>, if it was ever asked for it.</summary>
+        public bool TryGetObjectById(long id, out object obj) {
+            lock (_objectsById) {
+                if (_objectsById.TryGetValue(id, out var reference) && reference.TryGetTarget(out obj)) {
+                    return true;
+                }
+            }
+            obj = null;
+            return false;
+        }
         private object SymbolsLock { get { return _symbols; } }
 
         public RubySymbol/*!*/ CreateSymbol(MutableString/*!*/ str) {
@@ -3925,6 +4009,20 @@ namespace IronRuby.Runtime {
         private readonly ConcurrentDictionary<string, RubySymbol>/*!*/ _clrStringSymbols =
             new ConcurrentDictionary<string, RubySymbol>(StringComparer.Ordinal);
 
+        /// <summary>
+        /// Files <paramref name="name"/> - the CLR string <paramref name="symbol"/> converted to, where a library
+        /// method took the symbol as a name - as the CLR name of that symbol. The method is about to use the name
+        /// (define a method, an accessor, an alias...), and the hook it calls, or leaves out and interns the name
+        /// for (<see cref="CallHook"/>), then finds the symbol with a lookup. Only a name <see cref="CreateSymbol(string, RubyEncoding)"/>
+        /// would turn back into this symbol is filed: a US-ASCII one, or valid UTF-8.
+        /// </summary>
+        internal void FileSymbolClrName(string/*!*/ name, RubySymbol/*!*/ symbol) {
+            var str = symbol.String;
+            if (str.Encoding == RubyEncoding.Ascii || (str.Encoding == RubyEncoding.UTF8 && !str.ContainsInvalidCharacters())) {
+                _clrStringSymbols.TryAdd(name, symbol);
+            }
+        }
+
         public RubySymbol/*!*/ CreateSymbol(byte[]/*!*/ bytes, RubyEncoding/*!*/ encoding) {
             var mstr = MutableString.CreateBinary(bytes, encoding);
             // TODO: do not allocate the MutableString if not needed?
@@ -3969,7 +4067,7 @@ namespace IronRuby.Runtime {
             lock (SymbolsLock) {
                 created = !_symbols.TryGetValue(str, out result);
                 if (created) {
-                    result = new RubySymbol((clone ? str.Clone() : str).Freeze(), _symbols.Count + RubySymbol.MinId, _runtimeId);
+                    result = new RubySymbol((clone ? str.Clone() : str).Freeze(), _symbols.Count + RubySymbol.MinId, _runtimeId, this);
                     _symbols.Add(str, result);
                 }
             }
@@ -4272,6 +4370,16 @@ namespace IronRuby.Runtime {
         /// </summary>
         private readonly Dictionary<string, bool>/*!*/ _warningCategories = new Dictionary<string, bool>();
 
+        // The core methods whose original definition has been replaced ("Integer#+"): MRI's ruby_vm_redefined_flag, for the
+        // performance warning that replacing one gives once (RubyModule.WarnIfDisplacingOptimizedMethod).
+        private readonly HashSet<string>/*!*/ _redefinedOptimizedMethods = new HashSet<string>();
+
+        internal bool MarkOptimizedMethodRedefined(string/*!*/ qualifiedName) {
+            lock (_redefinedOptimizedMethods) {
+                return _redefinedOptimizedMethods.Add(qualifiedName);
+            }
+        }
+
         public bool IsWarningEnabled(string/*!*/ category) {
             bool enabled;
             lock (_warningCategories) {
@@ -4571,10 +4679,17 @@ namespace IronRuby.Runtime {
         /// instead of a CLR stack walk. They have every Ruby frame that can be the innermost one with a scope - the frame of
         /// an eval - but not the library methods between them, which a location never names anyway.
         /// </param>
+        // IR_EVAL_LOCATION=0: the place of an eval is read from the frames the record walk makes, as before.
+        private static readonly bool _EvalLocationWalk = Environment.GetEnvironmentVariable("IR_EVAL_LOCATION") != "0";
+
         internal bool TryGetCurrentSourceLocation(bool fromFrameRecords, out string path, out int line) {
             path = null;
             line = 0;
             try {
+                if (fromFrameRecords && _EvalLocationWalk) {
+                    return RubyStackTraceBuilder.TryGetFirstRecordedLocation(this, 8, out path, out line);
+                }
+
                 // A few frames: those without a file are passed over, and a record walk of the whole stack costs what the
                 // stack is deep.
                 var backtrace = fromFrameRecords ? RubyExceptionData.GetRecordedFrames(this, 8) : RubyExceptionData.CreateBacktrace(this, 0);

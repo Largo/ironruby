@@ -430,6 +430,30 @@ namespace IronRuby.Runtime {
         /// </summary>
         internal RubyStackTraceBuilder(RubyContext/*!*/ context, InterpretedFrame frame, Precompiled.PrecompiledFrames.Frame[]/*!*/ precompiled,
             Precompiled.PrecompiledFrames.LoopLineInfo[] loopLines, int maxFrames = Int32.MaxValue)
+            : this(context, frame, precompiled, loopLines, maxFrames, false) {
+        }
+
+        /// <summary>
+        /// The file and line of the innermost of the first <paramref name="maxFrames"/> frames the walk below would report that
+        /// names a file - what a frame "file:line:in 'label'" begins with - without making the frames: the place an eval that was
+        /// told no file name was written (RubyUtils.DefaultEvalFileName), which made and parsed back eight frames for it, about a
+        /// tenth of what a short eval cost.
+        /// </summary>
+        internal static bool TryGetFirstRecordedLocation(RubyContext/*!*/ context, int maxFrames, out string file, out int line) {
+            var builder = new RubyStackTraceBuilder(context, InterpretedFrame.CurrentFrame.Value,
+                Precompiled.PrecompiledFrames.Snapshot(Thread.CurrentThread), Precompiled.PrecompiledFrames.CaptureLoopLines(), maxFrames, true);
+            file = builder._firstFile;
+            line = builder._firstLine;
+            return file != null;
+        }
+
+        // TryGetFirstRecordedLocation's answer, and the number of frames the walk would have made before it
+        private string _firstFile;
+        private int _firstLine;
+        private int _framesPassed;
+
+        private RubyStackTraceBuilder(RubyContext/*!*/ context, InterpretedFrame frame, Precompiled.PrecompiledFrames.Frame[]/*!*/ precompiled,
+            Precompiled.PrecompiledFrames.LoopLineInfo[] loopLines, int maxFrames, bool firstLocationOnly)
             : this(context) {
 
             // the depth of each frame in the chain, which the loop lines are kept by
@@ -439,7 +463,8 @@ namespace IronRuby.Runtime {
             }
 
             int next = 0;
-            for (int depth = 0; (frame != null || next < precompiled.Length) && depth < MaxThreadBacktraceDepth && _trace.Count < maxFrames; depth++) {
+            for (int depth = 0; (frame != null || next < precompiled.Length) && depth < MaxThreadBacktraceDepth &&
+                (firstLocationOnly ? _framesPassed < maxFrames : _trace.Count < maxFrames); depth++) {
                 string methodName;
                 string file;
                 int line;
@@ -482,6 +507,22 @@ namespace IronRuby.Runtime {
 
                 if (IsInternalFrameFile(file)) {
                     AddInternalFrame(methodName);
+                    continue;
+                }
+
+                if (firstLocationOnly) {
+                    // the frames the walk makes here all begin with this file and line (FormatFrame), and one without a file
+                    // begins with neither
+                    if (!String.IsNullOrEmpty(file)) {
+                        line += RubyUtils.DecodeEvalLineOffset(ref file);
+                        if (!String.IsNullOrEmpty(file)) {
+                            _firstFile = file;
+                            _firstLine = line;
+                            return;
+                        }
+                    }
+                    _framesPassed += _deferredMethodNames.Count + 1;
+                    _deferredMethodNames.Clear();
                     continue;
                 }
 
@@ -1244,6 +1285,13 @@ namespace IronRuby.Runtime {
                 return label;
             }
 
+            // a label of the method's own, for an entry whose CRuby counterpart is on a class the library cannot own
+            var frameLabel = (RubyFrameLabelAttribute)Attribute.GetCustomAttribute(method, typeof(RubyFrameLabelAttribute), false);
+            if (frameLabel != null) {
+                _libraryMethodLabels.TryAdd(method, frameLabel.Label);
+                return frameLabel.Label;
+            }
+
             RubyMethodAttribute chosen = null;
             foreach (RubyMethodAttribute attr in attrs) {
                 if ((attr.MethodAttributes & RubyMethodAttributes.Instance) != 0) {
@@ -1413,6 +1461,12 @@ namespace IronRuby.Runtime {
             if (dynamicMethod && method.Name.StartsWith(Jit.JitStub.LineTrampolinePrefix, StringComparison.Ordinal)) {
                 return false;
             }
+            // the target of a call site past its chain of dispatchers (MegamorphicSite): dispatch, like the site's rule. Shown, it
+            // came first in the backtrace of a library method called there ("...:0:in 'megamorphic'"), whose frame then had no
+            // location: Kernel#set_trace_func's :c_return lost its caller's, and the event was dropped.
+            if (dynamicMethod && method.Name == Calls.MegamorphicSite.EntryMethodName) {
+                return false;
+            }
             if (type != null) {
                 if (type.Assembly == typeof(RubyOps).Assembly || type.Namespace != null && 
                     (type.Namespace.StartsWith("IronRuby.StandardLibrary", StringComparison.Ordinal) ||
@@ -1516,16 +1570,55 @@ namespace IronRuby.Runtime {
         internal const int MaxDebugModePathSize = 256; // PDB limit
 
         internal static string/*!*/ EncodeMethodName(string/*!*/ methodName, string sourcePath, SourceSpan location, bool debugMode) {
-            var result = new StringBuilder().Append(RubyMethodPrefix);
+            string path = debugMode && sourcePath != null && sourcePath.Length > MaxDebugModePathSize ? sourcePath.Substring(0, MaxDebugModePathSize) : sourcePath;
+            if (!_FastEscape) {
+                var slow = new StringBuilder().Append(RubyMethodPrefix);
+                AppendEscapedByChar(slow, methodName);
+                slow.Append(NamePartsSeparator).Append(location.IsValid ? location.Start.Line : 0).Append(NamePartsSeparator).
+                    Append(Interlocked.Increment(ref _Id)).Append(NamePartsSeparator);
+                AppendEscapedByChar(slow, path);
+                return slow.ToString();
+            }
+
+            // Every eval of a new text names its code so (SourceUnitTree.Transform), most often with the path of the eval before
+            // it - "(eval at file:line)" from the same place, a template's file - and the path was escaped a character at a time
+            // each time: about 4% of a short eval.
+            string escapedPath = EscapePath(path);
+            var result = new StringBuilder(RubyMethodPrefix.Length + methodName.Length + escapedPath.Length + 24).Append(RubyMethodPrefix);
             AppendEscaped(result, methodName);
             result.
                 Append(NamePartsSeparator).
                 Append(location.IsValid ? location.Start.Line : 0).
                 Append(NamePartsSeparator).
                 Append(Interlocked.Increment(ref _Id)).
-                Append(NamePartsSeparator);
-            AppendEscaped(result, debugMode && sourcePath != null && sourcePath.Length > MaxDebugModePathSize ? sourcePath.Substring(0, MaxDebugModePathSize) : sourcePath);
+                Append(NamePartsSeparator).
+                Append(escapedPath);
             return result.ToString();
+        }
+
+        // IR_FAST_ESCAPE=0: names are escaped a character at a time, the path of each anew.
+        private static readonly bool _FastEscape = Environment.GetEnvironmentVariable("IR_FAST_ESCAPE") != "0";
+
+        // The last path escaped and its escape (a function of the path alone, so one process-wide pair serves every runtime).
+        private sealed class EscapedPath {
+            internal readonly string/*!*/ Path, Escaped;
+            internal EscapedPath(string/*!*/ path, string/*!*/ escaped) { Path = path; Escaped = escaped; }
+        }
+        private static EscapedPath _lastEscapedPath;
+
+        private static string/*!*/ EscapePath(string path) {
+            if (path == null) {
+                return String.Empty;
+            }
+            var last = Volatile.Read(ref _lastEscapedPath);
+            if (last != null && String.Equals(last.Path, path)) {
+                return last.Escaped;
+            }
+            var builder = new StringBuilder(path.Length + 8);
+            AppendEscaped(builder, path);
+            string escaped = builder.ToString();
+            Volatile.Write(ref _lastEscapedPath, new EscapedPath(path, escaped));
+            return escaped;
         }
 
         private static bool NeedsEscape(char c) {
@@ -1534,7 +1627,23 @@ namespace IronRuby.Runtime {
             return c < 0x20 || c > 0x7e || c == NamePartsSeparator || c == '%' || c == '(';
         }
 
+        // what AppendEscapedByChar appends, the characters that need no escape a run at a time
         private static void AppendEscaped(StringBuilder/*!*/ result, string str) {
+            if (str == null) {
+                return;
+            }
+            int start = 0;
+            for (int i = 0; i < str.Length; i++) {
+                char c = str[i];
+                if (NeedsEscape(c)) {
+                    result.Append(str, start, i - start).Append('%').Append(((int)c).ToString("X4", CultureInfo.InvariantCulture));
+                    start = i + 1;
+                }
+            }
+            result.Append(str, start, str.Length - start);
+        }
+
+        private static void AppendEscapedByChar(StringBuilder/*!*/ result, string str) {
             if (str == null) {
                 return;
             }

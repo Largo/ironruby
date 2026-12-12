@@ -75,10 +75,12 @@ namespace IronRuby.Compiler.Ast {
 
         MSA.Expression/*!*/ StringConstructor.IFactory.CreateExpressionN(AstGenerator/*!*/ gen, IEnumerable<MSA.Expression>/*!*/ args) {
             gen.HasLiteralState = true;
+            // the runtime the regexp's warnings go to, as Symbol's (CreateSymbolOf): it reads no scope
             return Methods.CreateRegex("N").OpCall(
                 Ast.NewArrayInit(typeof(MutableString), args),
                 AstUtils.Constant(_options), 
-                gen.RegexCacheBox()
+                gen.RegexCacheBox(),
+                Ast.Constant(gen.Context)
             );
         }
 
@@ -102,6 +104,7 @@ namespace IronRuby.Compiler.Ast {
             args.Add(gen.Encoding.Expression);
             args.Add(AstUtils.Constant(_options));
             args.Add(gen.RegexCacheBox());
+            args.Add(Ast.Constant(gen.Context));
             return Methods.CreateRegex(suffix).OpCall(args);
         }
 

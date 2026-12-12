@@ -222,6 +222,17 @@ namespace IronRuby.Hosting {
         private void SetFeature(string/*!*/ word, bool enable) {
             string feature = Array.Find(FeatureNames, name => NameMatches(name, word)) ??
                 (NameMatches("jit", word) ? "jit" : NameMatches("all", word) ? "all" : null);
+            // A feature the command line sets keeps its setting over RUBYOPT's (MRI's FEATURE_SET_RESTORE in
+            // process_options): RUBYOPT=--enable=frozen-string-literal does not undo --disable=frozen-string-literal.
+            if (feature != null) {
+                if (_parsingRubyOpt) {
+                    if (_commandLineFeatures.Contains(feature)) {
+                        return;
+                    }
+                } else {
+                    _commandLineFeatures.Add(feature);
+                }
+            }
             switch (feature) {
                 case "gems":
                     _disableRubyGems = !enable;
@@ -252,12 +263,10 @@ namespace IronRuby.Hosting {
                     break;
 
                 case "all":
-                    _disableRubyGems = !enable;
-                    _disableRubyOpt = !enable;
-                    _disableDidYouMean = !enable;
-                    _disableErrorHighlight = !enable;
-                    _disableSyntaxSuggest = !enable;
-                    LanguageSetup.Options["FrozenStringLiteral"] = enable ? 1 : -1;
+                    _commandLineFeatures.Remove("all");
+                    foreach (string each in new[] { "gems", "rubyopt", "did_you_mean", "error_highlight", "syntax_suggest", "frozen_string_literal" }) {
+                        SetFeature(each, enable);
+                    }
                     break;
 
                 case "jit":
@@ -341,6 +350,9 @@ namespace IronRuby.Hosting {
                 throw new InvalidOptionException(String.Format("ir: extra argument for {0}: {1} (RuntimeError)", option, rest.Substring(colon + 1)));
             }
         }
+
+        // The features --enable and --disable on the command line set (SetFeature).
+        private readonly HashSet<string>/*!*/ _commandLineFeatures = new HashSet<string>();
 
         /// <summary>
         /// RUBYOPT holds switches for every ruby run, separated by whitespace. Only the ones that
@@ -1029,6 +1041,15 @@ namespace IronRuby.Hosting {
                 case "-W":
                     if (optionValue == null) {
                         goto case "-W2";
+                    }
+                    string category = optionValue.StartsWith("no-", StringComparison.Ordinal) ? optionValue.Substring(3) : optionValue;
+                    if (Array.IndexOf(RubyContext.WarningCategories, category) < 0) {
+                        // MRI's rb_warn, under the $VERBOSE the switches before it set (-W0 -W:qux says nothing)
+                        object verbosity;
+                        if (!LanguageSetup.Options.TryGetValue("Verbosity", out verbosity) || !(verbosity is int) || (int)verbosity != 0) {
+                            Console.Error.Write("ruby: warning: unknown warning category: '{0}'\n", category);
+                        }
+                        break;
                     }
                     _warningCategoryFlags.Add(optionValue);
                     break;

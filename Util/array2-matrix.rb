@@ -339,3 +339,10 @@ show("sum with block") { [1, 2].sum { |x| x * 2 } }
 show("assoc non-array") { [1, [2, 3]].assoc(2) }
 show("rassoc non-array") { [1, [2, 3]].rassoc(3) }
 show("Array#hash frozen dup") { [1, 2].hash == [1, 2].dup.hash }
+# minmax runs max's comparisons before min's (CRuby's ary_minmax evaluates rb_ary_max first)
+class CmpLog
+  attr_reader :v
+  def initialize(v) = @v = v
+  def <=>(o) = ($cmp_log << "#{v}<=>#{o.v}"; v <=> o.v)
+end
+show("minmax comparison order") { $cmp_log = []; [2, 5, 1, 4].map { |v| CmpLog.new(v) }.minmax; $cmp_log.join(" ") }

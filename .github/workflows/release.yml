@@ -205,6 +205,9 @@ jobs:
         timeout-minutes: 60
         env:
           IR_TFM: ${{ matrix.tfm }}
+          # a startup library that fails to build (not one that is missing the SDK, or fails its checks) fails the
+          # packaging, so that no release ships without it unnoticed (package-release.sh)
+          IR_REQUIRE_STARTUP_LIBRARY: 1
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             export IR_VERSION="${GITHUB_REF_NAME#v}"

@@ -407,7 +407,7 @@ namespace IronRuby.Runtime {
                 // an anonymous class has no Name to print, and MRI does not leave a blank there:
                 // it uses how the class describes itself, "#<#<Class:0x...>:0x...>"
                 self.ImmediateClass.GetNonSingletonClass().GetNonNullName(context),
-                self.GetInstanceData().ObjectId
+                GetObjectId(context, self)
             );
         }
 
@@ -521,7 +521,53 @@ namespace IronRuby.Runtime {
                 if (TryGetFlonumId((double)obj, out id)) return id;
             }
 
-            return context.GetInstanceData(obj).ObjectId;
+            // A Symbol's id is made of its serial number with 0x0c in the low byte, as a static
+            // symbol's is in MRI (RUBY_SYMBOL_FLAG), so it is apart from every heap object's.
+            var symbol = obj as RubySymbol;
+            if (symbol != null) {
+                long symbolId = ((long)symbol.Id << 8) | SymbolIdFlag;
+                context.RegisterObjectId(symbolId, symbol);
+                return symbolId;
+            }
+
+            var data = context.GetInstanceData(obj);
+            long registered = data.RegisteredObjectId;
+            if (registered != 0) {
+                return registered;
+            }
+
+            // The first time an object is asked for its id, ObjectSpace._id2ref learns where it is - and before the id is
+            // returned, on every thread that asks before that is done: an id another thread gave out is not yet registered.
+            long objectId = data.ObjectId;
+            context.RegisterObjectId(objectId, obj);
+            data.MarkObjectIdRegistered();
+            return objectId;
+        }
+
+        /// <summary>The low byte of a Symbol's object_id (MRI's RUBY_SYMBOL_FLAG).</summary>
+        public const long SymbolIdFlag = 0x0c;
+
+        /// <summary>
+        /// The Float whose object_id <paramref name="id"/> is, if it is one TryGetFlonumId gives out:
+        /// MRI's rb_float_flonum_value. The two bits of the exponent the id leaves out follow from the one
+        /// it keeps, since only exponents whose top bits are 011 or 100 are held as flonums.
+        /// </summary>
+        public static bool TryGetFlonumFromId(long id, out double value) {
+            ulong v = unchecked((ulong)id);
+            if ((v & 3) != 2) {
+                value = 0;
+                return false;
+            }
+            if (v == 0x8000000000000002UL) {
+                value = 0.0;
+                return true;
+            }
+            ulong b60 = v >> 63;
+            ulong t = (v & ~7UL) | (((v >> 2) & 1) << 2) | ((1 - b60) << 1) | b60;
+            ulong bits = (t >> 3) | (t << 61);
+            value = BitConverter.Int64BitsToDouble(unchecked((long)bits));
+            long check;
+            return TryGetFlonumId(value, out check) && check == id;
         }
 
         /// <summary>
@@ -1604,8 +1650,10 @@ namespace IronRuby.Runtime {
             }
             Debug.Assert(lambda != null);
 
+            bool compileTimed = PhaseTimer.Enter(PhaseTimer.EvalCompile);
             var compiled = (EvalEntryPointDelegate)RubyScriptCode.CompileLambda(lambda, context.DomainManager.Configuration.DebugMode,
                 context.Options.NoAdaptiveCompilation, context.EvalCompilationThreshold);
+            PhaseTimer.Exit(compileTimed);
             if (cacheKey != null && options.EvalCodeShareable && context.RuntimeErrorSink.WarningCount == warnings) {
                 if (context.EvalCodeCache == null) {
                     System.Threading.Interlocked.CompareExchange(ref context.EvalCodeCache, new EvalCodeCache(), null);
@@ -1795,7 +1843,73 @@ namespace IronRuby.Runtime {
                 : context.GetImmediateClassOf(self).GetDummySingletonClass();
         }
 
+        // IR_EXEC_TYPED=0: instance_exec, class_exec and module_exec of up to three arguments go through an array of them
+        // and RubyOps.Yield's dispatch on its length, as all of them did.
+        public static readonly bool TypedExecEntries = Environment.GetEnvironmentVariable("IR_EXEC_TYPED") != "0";
+
+        // The entries of instance_exec of no to three arguments ([ReceivesKeywords]: a keyword Hash stays marked, and the
+        // Yield of that count passes it on as RubyOps.Yield would): no array, no dispatch on its length.
+        public static object EvaluateInSingleton(object self, BlockParam/*!*/ block) {
+            SetEvaluationModule(block, GetEvaluationSingleton(self, block));
+            object result = RubyOps.Yield0(null, self, block);
+            block.BlockJumped(result);
+            return result;
+        }
+
+        public static object EvaluateInSingleton(object self, BlockParam/*!*/ block, object arg1) {
+            SetEvaluationModule(block, GetEvaluationSingleton(self, block));
+            object result = RubyOps.Yield1(arg1, null, self, block);
+            block.BlockJumped(result);
+            return result;
+        }
+
+        public static object EvaluateInSingleton(object self, BlockParam/*!*/ block, object arg1, object arg2) {
+            SetEvaluationModule(block, GetEvaluationSingleton(self, block));
+            object result = RubyOps.Yield2(arg1, arg2, null, self, block);
+            block.BlockJumped(result);
+            return result;
+        }
+
+        public static object EvaluateInSingleton(object self, BlockParam/*!*/ block, object arg1, object arg2, object arg3) {
+            SetEvaluationModule(block, GetEvaluationSingleton(self, block));
+            object result = RubyOps.Yield3(arg1, arg2, arg3, null, self, block);
+            block.BlockJumped(result);
+            return result;
+        }
+
+        // class_exec and module_exec of no to three arguments, as the instance_exec entries above.
+        public static object EvaluateInModule(RubyModule/*!*/ self, BlockParam/*!*/ block, int argCount, object arg1, object arg2, object arg3) {
+            SetEvaluationModule(block, self);
+            object result;
+            switch (argCount) {
+                case 0: result = RubyOps.Yield0(null, self, block); break;
+                case 1: result = RubyOps.Yield1(arg1, null, self, block); break;
+                case 2: result = RubyOps.Yield2(arg1, arg2, null, self, block); break;
+                default: result = RubyOps.Yield3(arg1, arg2, arg3, null, self, block); break;
+            }
+            block.BlockJumped(result);
+            return result;
+        }
+
         public static object EvaluateInSingleton(object self, BlockParam/*!*/ block, object[] args) {
+            object result;
+            EvaluateBlock(block, GetEvaluationSingleton(self, block), self, args, out result);
+            return result;
+        }
+
+        // IR_EXEC_SINGLETON_FAST=0: a Ruby object's evaluation module is found as any object's is (HasSingletonClass, then
+        // GetImmediateClassOf's tests for the values and the CLR types).
+        private static readonly bool _FastEvaluationSingleton = Environment.GetEnvironmentVariable("IR_EXEC_SINGLETON_FAST") != "0";
+
+        private static RubyModule GetEvaluationSingleton(object self, BlockParam/*!*/ block) {
+            // A Ruby object other than a module - the receiver of nearly every instance_exec - has a singleton class to make,
+            // and its immediate class is the one it holds: the general path's tests (HasSingletonClass, IsImmediateValue,
+            // GetImmediateClassOf's) all answer what this one cast does.
+            if (_FastEvaluationSingleton && !(self is RubyModule) && self is IRubyObject rubyObject) {
+                RubyClass immediateClass = rubyObject.ImmediateClass;
+                return immediateClass.IsSingletonClass ? immediateClass : null;
+            }
+
             // MRI runs the block against anything and only refuses a `def' inside it, so the
             // question here is what the runtime can make a singleton of at all - not what user
             // code is allowed to hang methods on. A Float, a Bignum and a frozen String are all
@@ -1820,20 +1934,21 @@ namespace IronRuby.Runtime {
             } else {
                 lookupModule = block.RubyContext.GetImmediateClassOf(self).GetDummySingletonClass();
             }
-
-            object result;
-            EvaluateBlock(block, lookupModule, self, args, out result);
-            return result;
+            return lookupModule;
         }
 
         // A null module: the singleton class of self, made when a definition needs it.
-        private static bool EvaluateBlock(BlockParam/*!*/ block, RubyModule module, object self, object[] args, out object result) {
+        private static void SetEvaluationModule(BlockParam/*!*/ block, RubyModule module) {
             Assert.NotNull(block);
             if (module != null) {
                 block.MethodLookupModule = module;
             } else {
                 block.SetLazySingletonMethodLookup();
             }
+        }
+
+        private static bool EvaluateBlock(BlockParam/*!*/ block, RubyModule module, object self, object[] args, out object result) {
+            SetEvaluationModule(block, module);
 
             if (args != null) {
                 result = RubyOps.Yield(args, null, self, block);

@@ -978,6 +978,21 @@ namespace IronRuby.Runtime.Calls {
             get { return _KeyedByReceiver && _isRubyObject && _methodObject == null; }
         }
 
+        // A library method's or a Ruby method's call (_rubyCall) on a Ruby object holds nothing of the class's version but its receiver
+        // test: a copy with the new version and a budget of its own is what the bind makes. Not send's call, which resolved the sent
+        // name too, nor Class#new's, which looked up the initializer.
+        internal override MemberDispatcher CopyForVersion(int version) {
+            if (!IsKeyedByReceiverVersion || _send != null || _construction != null) {
+                return null;
+            }
+            var copy = (LibraryDispatcher)MemberwiseClone();
+            copy.Version = version;
+            copy.Next = null;
+            copy.ChainDepth = 0;
+            copy._remaining = GetInitialBudget(_context);
+            return copy._remaining > 0 ? copy : null;
+        }
+
         /// <summary>
         /// Whether the dispatcher may make the call on <paramref name="self"/>: it is not spent and its receiver test holds - before the
         /// site's arguments are packed for <see cref="TryInvoke"/>. A spent dispatcher stays in the binder's cache, where every site that
@@ -1033,25 +1048,70 @@ namespace IronRuby.Runtime.Calls {
             return true;
         }
 
-        // Func<CallSite, TSelf, T0, ..., object> with reference types, no scope nor block:
+        /// <summary>
+        /// IR_TYPED_SCOPE_DISPATCH=0: a site with a scope whose delegate types its arguments gets no dispatcher, as before. Such a site
+        /// is what compiled code makes of `o.respond_to?(:name)' (the Symbol typed): a call of it after every change of the receiver's
+        /// class - a method defined and removed, as mocks do - built a rule (about 140 us) and queued its compilation.
+        /// </summary>
+        internal static readonly bool TypedScopeDispatchEnabled = Environment.GetEnvironmentVariable("IR_TYPED_SCOPE_DISPATCH") != "0";
+
+        // The typed dispatcher's class for a delegate type, an argument count and whether the site passes the scope, or null for none
+        // (GetTypedDispatcherType). CLR types only, the same for every runtime. A megamorphic site learns a dispatcher at each new
+        // version of its receivers' class (MegamorphicSite.Learn), and the two MakeGenericType calls that found the class each time
+        // were most of what a respond_to? cost after a method of the receiver's class was defined or removed.
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Type, int, bool), Type>/*!*/ _typedDispatcherTypes =
+            new System.Collections.Concurrent.ConcurrentDictionary<(Type, int, bool), Type>();
+
+        // IR_TYPED_DISPATCHER_CACHE=0: the class is worked out again for every dispatcher made.
+        private static readonly bool _TypedDispatcherCache = Environment.GetEnvironmentVariable("IR_TYPED_DISPATCHER_CACHE") != "0";
+
+        // Func<CallSite, [RubyScope,] TSelf, T0, ..., object> with reference types and no block:
         private static LibraryDispatcher TryCreateTypedDispatcher(Type/*!*/ delegateType, int count, RubyCallSignature signature) {
-            if (signature.HasScope || signature.HasBlock || count > 2 || !delegateType.IsGenericType) {
+            if (signature.HasBlock || count > 2 || !delegateType.IsGenericType || signature.HasScope && !TypedScopeDispatchEnabled) {
                 return null;
             }
+            Type type;
+            if (!_TypedDispatcherCache) {
+                type = GetTypedDispatcherType(delegateType, count, signature.HasScope);
+            } else {
+                var key = (delegateType, count, signature.HasScope);
+                if (!_typedDispatcherTypes.TryGetValue(key, out type)) {
+                    type = _typedDispatcherTypes.GetOrAdd(key, GetTypedDispatcherType(delegateType, count, signature.HasScope));
+                }
+            }
+            return type != null ? (LibraryDispatcher)Activator.CreateInstance(type) : null;
+        }
+
+        private static Type GetTypedDispatcherType(Type/*!*/ delegateType, int count, bool hasScope) {
+            // Func<CallSite, [RubyScope,] self, arguments..., object>
+            int lead = hasScope ? 1 : 0;
             var args = GetDelegateTypeArguments(delegateType);
-            if (args.Length != count + 3 || args[0] != typeof(CallSite) || args[args.Length - 1] != typeof(object) ||
-                delegateType != (count == 0 ? typeof(Func<,,>) : count == 1 ? typeof(Func<,,,>) : typeof(Func<,,,,>)).MakeGenericType(args)) {
+            if (args.Length != count + 3 + lead || args[0] != typeof(CallSite) || lead == 1 && args[1] != typeof(RubyScope) ||
+                args[args.Length - 1] != typeof(object) || delegateType != GetFuncType(args.Length).MakeGenericType(args)) {
                 return null;
             }
             var types = new Type[count + 1];
             for (int i = 0; i < types.Length; i++) {
-                types[i] = args[i + 1];
+                types[i] = args[i + 1 + lead];
                 if (types[i].IsValueType || types[i].IsPointer || types[i].IsByRef) {
                     return null;
                 }
             }
-            var generic = (count == 0) ? typeof(TypedLibraryDispatcher<>) : (count == 1) ? typeof(TypedLibraryDispatcher<,>) : typeof(TypedLibraryDispatcher<,,>);
-            return (LibraryDispatcher)Activator.CreateInstance(generic.MakeGenericType(types));
+            var generic = (lead == 0)
+                ? ((count == 0) ? typeof(TypedLibraryDispatcher<>) : (count == 1) ? typeof(TypedLibraryDispatcher<,>) : typeof(TypedLibraryDispatcher<,,>))
+                : ((count == 0) ? typeof(TypedScopeLibraryDispatcher<>) : (count == 1) ? typeof(TypedScopeLibraryDispatcher<,>) : typeof(TypedScopeLibraryDispatcher<,,>));
+            return generic.MakeGenericType(types);
+        }
+
+        // Func<...> of that many type arguments, the result's included
+        private static Type/*!*/ GetFuncType(int typeArgumentCount) {
+            switch (typeArgumentCount) {
+                case 3: return typeof(Func<,,>);
+                case 4: return typeof(Func<,,,>);
+                case 5: return typeof(Func<,,,,>);
+                case 6: return typeof(Func<,,,,,>);
+                default: throw new ArgumentOutOfRangeException("typeArgumentCount");
+            }
         }
 
         internal bool TryInvoke(RubyScope/*!*/ scope, object self, object blockArg, object[]/*!*/ args, out object result) {
@@ -1434,6 +1494,10 @@ namespace IronRuby.Runtime.Calls {
             RubyLibraryMethodInfo/*!*/ method, RubyClass/*!*/ targetClass, object target, RubyCallAction.ClrReceiverTest clrTest, int version,
             object[]/*!*/ args, MethodObjectCall methodObject = null) {
 
+            // The plan is the method's, kept for every later call of it, so its frame is labelled with the method's name: through
+            // Method#call the site's name is `call' ("Array#call" in every backtrace after it).
+            string methodName = (methodObject != null) ? methodObject.Name : binder.MethodName;
+
             // The type test of the rule (see MetaObjectBuilder.AddTargetTypeTest) we can do without the rule: a Ruby object's,
             // nil's and the plain one of a CLR object, true's and false's (told apart by value):
             bool isRubyObject = target is IRubyObject;
@@ -1493,7 +1557,7 @@ namespace IronRuby.Runtime.Calls {
             LibraryCallPlan plan;
             bool[] restricted = null;
             if (method.MethodBases.Length == 1) {
-                plan = method.GetCallPlan(0, binder.MethodName);
+                plan = method.GetCallPlan(0, methodName);
                 if (plan != null && !plan.AcceptsShape(argumentCount, block)) {
                     plan = null;
                 }
@@ -1523,7 +1587,7 @@ namespace IronRuby.Runtime.Calls {
                         index = method.GetResolvedOverload(binder, target, argTypes, signature.HasBlock, block != null, args);
                     }
                 }
-                plan = (index >= 0) ? method.GetCallPlan(index, binder.MethodName) : null;
+                plan = (index >= 0) ? method.GetCallPlan(index, methodName) : null;
                 if (plan != null && !plan.AcceptsShape(argumentCount, block)) {
                     plan = null;
                 }
@@ -1679,6 +1743,50 @@ namespace IronRuby.Runtime.Calls {
         }
     }
 
+    // The same for a site that passes the scope (TryCreateTypedDispatcher): what compiled code makes of a call with a typed argument,
+    // a Symbol literal's, at a site with a scope.
+    public sealed class TypedScopeLibraryDispatcher<TSelf> : LibraryDispatcher where TSelf : class {
+        public override object/*!*/ CreateDelegate(bool isUntyped) {
+            return new Func<CallSite, RubyScope, TSelf, object>(Invoke);
+        }
+
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, TSelf self) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, null, ArrayUtils.EmptyObjects, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, RubyScope, TSelf, object>>)callSite).Update(callSite, scope, self);
+        }
+    }
+
+    public sealed class TypedScopeLibraryDispatcher<TSelf, T0> : LibraryDispatcher where TSelf : class where T0 : class {
+        public override object/*!*/ CreateDelegate(bool isUntyped) {
+            return new Func<CallSite, RubyScope, TSelf, T0, object>(Invoke);
+        }
+
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, TSelf self, T0 arg0) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, null, new object[] { arg0 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, RubyScope, TSelf, T0, object>>)callSite).Update(callSite, scope, self, arg0);
+        }
+    }
+
+    public sealed class TypedScopeLibraryDispatcher<TSelf, T0, T1> : LibraryDispatcher where TSelf : class where T0 : class where T1 : class {
+        public override object/*!*/ CreateDelegate(bool isUntyped) {
+            return new Func<CallSite, RubyScope, TSelf, T0, T1, object>(Invoke);
+        }
+
+        public object Invoke(CallSite/*!*/ callSite, RubyScope scope, TSelf self, T0 arg0, T1 arg1) {
+            object result;
+            if (CanCall(self) && TryInvoke(GetScope(scope), self, null, new object[] { arg0, arg1 }, out result)) {
+                return result;
+            }
+            return ((CallSite<Func<CallSite, RubyScope, TSelf, T0, T1, object>>)callSite).Update(callSite, scope, self, arg0, arg1);
+        }
+    }
+
     public sealed class TypedLibraryDispatcher<TSelf, T0, T1> : LibraryDispatcher where TSelf : class where T0 : class where T1 : class {
         public override object/*!*/ CreateDelegate(bool isUntyped) {
             return new Func<CallSite, TSelf, T0, T1, object>(Invoke);
@@ -1700,6 +1808,11 @@ namespace IronRuby.Runtime.Calls {
     internal sealed class MethodObjectCall {
         private readonly RubyMemberInfo/*!*/ _info;
         private readonly string/*!*/ _name;
+
+        /// <summary>The name of the method the Method object is of, which a library method's frame is labelled with.</summary>
+        internal string/*!*/ Name {
+            get { return _name; }
+        }
         private readonly Type _receiverType;
 
         internal readonly Type/*!*/ MethodObjectType;

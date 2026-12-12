@@ -126,7 +126,7 @@ namespace IronRuby.Prism {
                     code.Length <= EvalAstCache.MaxCodeLength && sourceUnit.LanguageContext is RubyContext evalContext) {
                     cache = evalContext.EvalAstCache ??= new EvalAstCache();
                     key = EvalAstCache.MakeKey(code, sourceUnit.Path, options.InitialLocation.Line, evalOutsideMethod,
-                        options.EvalSourceEncoding, options.LocalNames);
+                        evalContext.Verbose is bool verbose && verbose, options.EvalSourceEncoding, options.LocalNames);
                     SourceUnitTree cached = cache.Get(key);
                     if (cached != null) {
                         return cached;
@@ -780,15 +780,15 @@ namespace IronRuby.Prism {
                     return StatementsAsExpression(embedded.Statements, span);
 
                 case Pm.RegularExpressionNode regex: {
-                    WarnRegexp(regex.Unescaped, span);
                     var encoding = RegexLiteralEncoding(regex);
+                    WarnRegexp(regex.Unescaped, RegexOptions(regex), encoding, span);
                     return new RegularExpression(
                         new List<Expression> { new StringLiteral(LiteralValue(regex.Unescaped, encoding), encoding, span) },
                         RegexOptions(regex), false, span);
                 }
                 case Pm.MatchLastLineNode matchLast: {
-                    WarnRegexp(matchLast.Unescaped, span);
                     var encoding = RegexLiteralEncoding(matchLast);
+                    WarnRegexp(matchLast.Unescaped, RegexOptions(matchLast), encoding, span);
                     return new RegularExpression(
                         new List<Expression> { new StringLiteral(LiteralValue(matchLast.Unescaped, encoding), encoding, span) },
                         RegexOptions(matchLast), true, span);
@@ -1270,38 +1270,84 @@ namespace IronRuby.Prism {
         /// MRI compiles a regexp literal along with the code around it, so Onigmo's warnings about
         /// the pattern come when the file is compiled, whether or not the literal is ever reached.
         /// </summary>
-        private void WarnRegexp(byte[]/*!*/ pattern, SourceSpan span) {
+        private void WarnRegexp(byte[]/*!*/ pattern, RubyRegexOptions options, RubyEncoding/*!*/ encoding, SourceSpan span) {
             if (_errorSink == null || _sourceUnit == null) {
                 return;
             }
             string text = System.Text.Encoding.UTF8.GetString(pattern);
-            if (!MayHaveNestedQuantifier(text)) {
+            // The warnings only $VERBOSE shows (a duplicated range in a class, an unknown escape) are not looked for
+            // without it; with it every literal is checked.
+            bool verbose = _sourceUnit.LanguageContext is RubyContext context && context.Verbose is bool b && b;
+            if (!verbose && !MayWarnAboutRegexp(text)) {
                 return;
             }
-            var warnings = RegexpTransformer.GetWarnings(text);
+            var warnings = RubyRegex.GetLiteralWarnings(pattern, encoding, options);
             if (warnings != null) {
                 foreach (var warning in warnings) {
-                    Report(warning + ": /" + text + "/", span, Errors.RuntimeWarning, Severity.Warning);
+                    Report(RubyRegex.FormatWarning(warning.Message, pattern, encoding), span,
+                        warning.IsVerbose ? Errors.RuntimeVerboseWarning : Errors.RuntimeWarning, Severity.Warning);
                 }
             }
         }
 
         /// <summary>
-        /// The only warnings RegexpTransformer reports are about a quantifier applied directly to
-        /// another (`a**`, `a{2}*`, `a*{0,1}`), which needs two quantifier characters in a row. Whitespace
-        /// or a comment may sit between them in extended mode, so a pattern with either is always checked.
+        /// Whether RegexpTransformer may warn about the pattern, which is only looked at further if so: a quantifier
+        /// applied to another, directly (`a**`, `a{2}*`, `a*{0,1}`) or through a (?:...) group (`(?:a?)?`), needs two
+        /// quantifier characters in a row or a ')' and a quantifier; a '-' it warns about is the second in a class or
+        /// stands next to `&&`; a ']' without escape is outside a class or opens one (`[]a]`); \p is not followed by '{',
+        /// \g or \k by a name. Whitespace or a comment
+        /// may sit anywhere in extended mode, so a pattern with either is always checked. (The warnings only $VERBOSE
+        /// shows are not looked for here.)
         /// </summary>
-        private static bool MayHaveNestedQuantifier(string/*!*/ pattern) {
+        private static bool MayWarnAboutRegexp(string/*!*/ pattern) {
+            int depth = 0;
+            int hyphens = 0;
             for (int i = 0; i < pattern.Length; i++) {
                 char c = pattern[i];
+                char d = (i + 1 < pattern.Length) ? pattern[i + 1] : '\0';
+                if (c == '\\') {
+                    // \p without '{', \g or \k without a name: Onigmo reads the letter, after a warning
+                    char e = (i + 2 < pattern.Length) ? pattern[i + 2] : '\0';
+                    if ((d == 'p' || d == 'P') && e != '{' || (d == 'g' || d == 'k') && e != '<' && e != '\'' && e != '\0') {
+                        return true;
+                    }
+                    i++;
+                    continue;
+                }
                 if (c == '#' || Char.IsWhiteSpace(c)) {
                     return true;
                 }
-                if ((c == '?' || c == '*' || c == '+' || c == '}') && i + 1 < pattern.Length) {
-                    char d = pattern[i + 1];
-                    if (d == '?' || d == '*' || d == '+' || d == '{') {
+                if (depth > 0) {
+                    if (c == '[' && d == ':') {
+                        // a POSIX bracket, or a '[' Onigmo warns about and reads as a member
+                        return true;
+                    } else if (c == '[') {
+                        depth++;
+                    } else if (c == ']') {
+                        depth--;
+                    } else if (c == '-' && (++hyphens >= 2 || d == '&' || i > 0 && pattern[i - 1] == '&')) {
                         return true;
                     }
+                    continue;
+                }
+                if (c == '[') {
+                    depth = 1;
+                    hyphens = 0;
+                    if (d == '^') {
+                        i++;
+                        d = (i + 1 < pattern.Length) ? pattern[i + 1] : '\0';
+                    }
+                    if (d == ']') {
+                        return true;
+                    }
+                    continue;
+                }
+                if (c == ']' && i > 0) {
+                    return true;
+                }
+                if ((c == '?' || c == '*' || c == '+' || c == '}' || c == ')') &&
+                    (d == '?' || d == '*' || d == '+' || d == '{')) {
+                    return true;
                 }
             }
             return false;

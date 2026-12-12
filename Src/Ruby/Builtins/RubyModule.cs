@@ -354,6 +354,27 @@ namespace IronRuby.Builtins {
         //
         private RubyModule[]/*!*/ _prepends;
 
+        // Bit h is set once the method table has had an entry named RubyClass.HookNames[h] - a definition, an alias, an
+        // undef, a copy, a CLR member found - and is never cleared. Set before the entry is written, read without the
+        // class-hierarchy lock: a singleton class of an object with no bit of a hook answers that hook from its
+        // superclass (RubyClass.IsDefaultHook).
+        private int _ownHookNames;
+
+        internal bool MayHaveOwnHook(int hookBit) {
+            return (Volatile.Read(ref _ownHookNames) & hookBit) != 0;
+        }
+
+        internal bool HasMixinsOrPrepends {
+            get { return _mixins.Length != 0 || _prepends.Length != 0; }
+        }
+
+        private void NoteMethodName(string/*!*/ name) {
+            int bit = RubyClass.GetHookBit(name);
+            if (bit != 0 && (Volatile.Read(ref _ownHookNames) & bit) == 0) {
+                Interlocked.Or(ref _ownHookNames, bit);
+            }
+        }
+
         // A list of extension methods included into this type or null if none were included.
         // { method-name -> methods }
         internal Dictionary<string, List<ExtensionMethodInfo>> _extensionMethods;
@@ -767,6 +788,15 @@ namespace IronRuby.Builtins {
 
         internal void InitializeMethodsNoLock() {
             if (MethodInitializationNeeded) {
+                // Most often this module alone - the singleton class of a new object, which define_singleton_method or `def o.x'
+                // gives its first method - and then the list of the ancestors to initialize (GetUninitializedAncestors) is just it.
+                if (_prepends.Length == 0 && _mixins.Length == 0) {
+                    var super = GetSuperClass();
+                    if (super == null || !super.MethodInitializationNeeded) {
+                        InitializeMethodTableNoLock();
+                        return;
+                    }
+                }
                 InitializeMethodsNoLock(GetUninitializedAncestors(true));
             }
         }
@@ -939,6 +969,7 @@ namespace IronRuby.Builtins {
             } else {
                 _methods = null;
             }
+            _ownHookNames = module._ownHookNames;
 
             var sourceClassVariables = module._classVariables;
             if (sourceClassVariables != null) {
@@ -1092,20 +1123,57 @@ namespace IronRuby.Builtins {
             DependentClasses.Add(dependentClass.WeakSelf);
         }
 
-        private void IncrementMethodVersion() {
+        // changedName: the one name whose methods the update changed, or null for any other update (see LastNamedChange).
+        private void IncrementMethodVersion(string changedName = null) {
             if (IsClass) {
+                int from = Version.Method;
                 Version.Method = Interlocked.Increment(ref _globalMethodVersion);
                 Interlocked.Increment(ref _methodTableVersion);
+                // published after the version (see IsUnchangedSince):
+                Volatile.Write(ref _lastNamedChange, (changedName != null) ? new NamedChange(from, Version.Method, changedName, _lastNamedChange) : null);
             }
         }
 
+        /// <summary>
+        /// The last update of the class's method version, if it was a definition or removal of the methods of one name - in the class or
+        /// in a module or superclass it depends on: no lookup of any other name resolves differently at the new version than it did at the
+        /// old one (see FillMethodLookup) - and the updates of that kind right before it (Previous), a few. Under the class hierarchy lock.
+        /// </summary>
+        internal sealed class NamedChange {
+            internal const int MaxDepth = 4;
+
+            internal readonly int From, To, Depth;
+            internal readonly string/*!*/ Name;
+            internal readonly NamedChange Previous;
+
+            internal NamedChange(int from, int to, string/*!*/ name, NamedChange previous) {
+                From = from;
+                To = to;
+                Name = name;
+                // the chain goes back only through updates that followed each other, and not too far:
+                if (previous != null && previous.To == from && previous.Depth < MaxDepth) {
+                    Previous = previous;
+                    Depth = previous.Depth + 1;
+                } else {
+                    Depth = 1;
+                }
+            }
+        }
+
+        private NamedChange _lastNamedChange;
+
         internal void MethodsUpdated(string/*!*/ reason) {
+            MethodsUpdated(reason, null);
+        }
+
+        /// <param name="changedName">The name whose methods were defined or removed, if the update is of nothing else.</param>
+        internal void MethodsUpdated(string/*!*/ reason, string changedName) {
             Context.RequiresClassHierarchyLock();
 
             int affectedModules = 0;
             int affectedRules = 0;
             Func<RubyModule, bool> visitor = (module) => {
-                module.IncrementMethodVersion();
+                module.IncrementMethodVersion(changedName);
 #if DEBUG
                 affectedModules++;
                 affectedRules += module._referringMethodRulesSinceLastUpdate;
@@ -1123,7 +1191,8 @@ namespace IronRuby.Builtins {
             // of modules alone (an extend, a singleton class) leaves every compiled body and loop current.
             if (GlobalMethodVersion != version) { RubyUtils.InvalidateCompiledCode(); }
 
-            Utils.Log(String.Format("{0,-50} {1,-30} affected={2,-5} rules={3,-5}", Name, reason, affectedModules, affectedRules), "UPDATED");
+            Utils.Log(String.Format("{0,-50} {1,-30} affected={2,-5} rules={3,-5}", Name, (changedName != null) ? reason + ": " + changedName : reason,
+                affectedModules, affectedRules), "UPDATED");
         }
 
         /// <summary>
@@ -2421,17 +2490,24 @@ namespace IronRuby.Builtins {
             }
 
             RubyMemberInfo method;
+            RubyMemberFlags? forwarderVisibility = null;
             using (Context.ClassHierarchyLocker()) {
-                // MRI: aliases a super-forwarder not the real method.
                 var resolved = ResolveMethodNoLock(oldName, VisibilityContext.AllVisible, MethodLookup.FallbackToObject | MethodLookup.ReturnForwarder);
                 method = resolved.Info;
 
-                // ... but only one that leads somewhere: rb_alias follows a ZSUPER entry up from the module
-                // that holds it, without the fallback to Object, so `Module.new { private :class }' (whose
-                // `private' found Kernel#class through Object) has no #class to alias.
-                if (method != null && method.IsSuperForwarder &&
-                    !resolved.Owner.ResolveSuperMethodNoLock(((SuperForwarderInfo)method).SuperName, resolved.Owner).Found) {
-                    throw RubyExceptions.CreateUndefinedMethodError(this, oldName);
+                // A super-forwarder (`public :foo' in a subclass) is not what is aliased: rb_alias follows the ZSUPER entry up from
+                // the module that holds it - without the fallback to Object, so `Module.new { private :class }' (whose `private'
+                // found Kernel#class through Object) has no #class to alias - and aliases the method it finds, with the
+                // forwarder's visibility. The alias keeps that body when the method is later removed or redefined, as in
+                // CRuby 4.0; it forwarded by name before, and a lookup of the alias cached in a class answered from a body the
+                // forwarder no longer reached (the cache carries an entry across changes of other names only).
+                if (method != null && method.IsSuperForwarder) {
+                    var target = resolved.Owner.ResolveSuperMethodNoLock(((SuperForwarderInfo)method).SuperName, resolved.Owner);
+                    if (!target.Found) {
+                        throw RubyExceptions.CreateUndefinedMethodError(this, oldName);
+                    }
+                    forwarderVisibility = method.Flags & RubyMemberFlags.VisibilityMask;
+                    method = target.Info;
                 }
 
                 // `alias b a' inside a refinement means "the a of the module being refined": the refinement
@@ -2456,6 +2532,9 @@ namespace IronRuby.Builtins {
                 // MRI keeps initialize/initialize_copy/initialize_clone/initialize_dup/respond_to_missing?
                 // private no matter what the aliased method's visibility was.
                 RubyMemberFlags flags = method.Flags;
+                if (forwarderVisibility.HasValue) {
+                    flags = (flags & ~RubyMemberFlags.VisibilityMask) | forwarderVisibility.Value;
+                }
                 if (RubyUtils.IsForcedPrivateMethod(newName)) {
                     flags = (flags & ~RubyMemberFlags.VisibilityMask) | RubyMemberFlags.Private;
                 }
@@ -2502,6 +2581,9 @@ namespace IronRuby.Builtins {
             if (_context.Loader.IsLoadingCorePrelude || _context.Loader.IsIronRubyLibraryFile(sourcePath)) {
                 return;
             }
+
+            // MRI warns about replacing a method its instructions inline first (def, define_method, alias, attr_*)
+            WarnIfDisplacingOptimizedMethod(name, null);
 
             // "redefining 'object_id' may cause serious problems" is WarnIfRedefiningCoreMethodNoLock's,
             // given where every entry is stored
@@ -2569,6 +2651,10 @@ namespace IronRuby.Builtins {
                     copy.OriginalName = existing.OriginalName;
                     copy.IsAliased = existing.IsAliased;
                 }
+                if (own) {
+                    // a new visibility for the original entry is the end of it as MRI's instructions know it
+                    WarnIfDisplacingOptimizedMethodNoLock(name, null);
+                }
                 SetMethodNoMutateNoEventNoLock(callerContext, name, copy, !own);
             } else {
                 SetMethodNoEventNoLock(callerContext, name, new SuperForwarderInfo((RubyMemberFlags)visibility, method.DeclaringModule, name));
@@ -2631,6 +2717,7 @@ namespace IronRuby.Builtins {
 
             if (newEntry) {
                 WarnIfRedefiningCoreMethodNoLock(name, method);
+                WarnIfDisplacingOptimizedMethodNoLock(name, method);
             }
 
             if (prepareUpdate) {
@@ -2638,6 +2725,7 @@ namespace IronRuby.Builtins {
             }
 
             InitializeMethodsNoLock();
+            NoteMethodName(name);
             _methods[name] = method;
             _inheritedLookups = null;
 
@@ -2744,6 +2832,7 @@ namespace IronRuby.Builtins {
         internal void AddMethodNoCacheInvalidation(string/*!*/ name, RubyMemberInfo/*!*/ method) {
             Context.RequiresClassHierarchyLock();
             Debug.Assert(_methods != null);
+            NoteMethodName(name);
             _methods.Add(name, method);
             _inheritedLookups = null;
         }
@@ -2780,7 +2869,7 @@ namespace IronRuby.Builtins {
                     } else if (method.IsRemovable) {
                         // Method is used in a dynamic site or group => update version of all dependencies of this module.
                         if (method.InvalidateSitesOnOverride || method.InvalidateGroupsOnRemoval) {
-                            MethodsUpdated("RemoveMethod: " + name);
+                            MethodsUpdated("RemoveMethod", name);
                         }
 
                         // Method hides CLR overloads => update method groups in all dependencies of this module.
@@ -2791,6 +2880,7 @@ namespace IronRuby.Builtins {
                             InvalidateGroupsInDependentClasses(name, Int32.MaxValue);
                         }
 
+                        WarnIfDisplacingOptimizedMethodNoLock(name, null);
                         _methods.Remove(name);
                         _inheritedLookups = null;
 
@@ -2859,6 +2949,67 @@ namespace IronRuby.Builtins {
             RubyModule owner;
             if (FindMethodInAncestorsNoLock(name, false, null, ref skipHidden, ref foundCallerSelf, out existing, out owner)) {
                 WarnIfCoreMethod("redefining", name, false);
+            }
+        }
+
+        // The core methods whose redefinition MRI's rb_vm_check_redefinition_opt_method warns about, by class: those its
+        // instructions inline (vm_init_redefined_flag) and the others of the same names it checks with them. Taken from CRuby
+        // 4.0 by undefining each method of these classes with Warning[:performance] on.
+        private static readonly Dictionary<string, string[]>/*!*/ _optimizedMethods = new Dictionary<string, string[]> {
+            { "Integer", new[] { "%", "&", "*", "+", "-", "-@", "/", "<", "<<", "<=", "<=>", "==", "===", ">", ">=", ">>", "[]", "size", "succ", "|" } },
+            { "Float", new[] { "%", "*", "+", "-", "-@", "/", "<", "<=", "<=>", "==", "===", ">", ">=", "hash" } },
+            { "String", new[] { "%", "*", "+", "-@", "<<", "<=>", "==", "===", "=~", "[]", "[]=", "empty?", "freeze", "hash", "length", "size", "succ" } },
+            { "Array", new[] { "&", "*", "+", "-", "<<", "<=>", "==", "[]", "[]=", "empty?", "freeze", "hash", "include?", "length", "max", "min", "pack", "size", "|" } },
+            { "Hash", new[] { "<", "<=", "==", ">", ">=", "[]", "[]=", "default", "empty?", "freeze", "hash", "length", "size" } },
+            { "Symbol", new[] { "<=>", "==", "===", "=~", "[]", "empty?", "length", "size", "succ" } },
+            { "NilClass", new[] { "&", "===", "=~", "nil?", "|" } },
+            { "TrueClass", new[] { "&", "===", "|" } },
+            { "FalseClass", new[] { "&", "===", "|" } },
+            { "Regexp", new[] { "==", "===", "=~", "hash" } },
+            { "Proc", new[] { "<<", "==", "===", "[]", "call", "hash" } },
+        };
+
+        /// <summary>
+        /// Warning[:performance]: MRI's rb_vm_check_redefinition_opt_method warns when one of the core methods its instructions
+        /// inline loses its original entry - redefined (def, define_method, alias), undefined or removed - once: the
+        /// definition that replaced it is not the original, so replacing that one says nothing (`undef +` warns, the `def +`
+        /// after it does not). <paramref name="replacement"/> is null for a removal, or when the caller knows the entry is
+        /// replaced by Ruby code.
+        /// </summary>
+        public void WarnIfDisplacingOptimizedMethod(string/*!*/ name, RubyMemberInfo replacement) {
+            if (IsOptimizedMethodReplacement(name, replacement)) {
+                using (Context.ClassHierarchyLocker()) {
+                    WarnIfDisplacingOptimizedMethodNoLock(name, replacement);
+                }
+            }
+        }
+
+        private bool IsOptimizedMethodReplacement(string/*!*/ name, RubyMemberInfo replacement) {
+            string[] names;
+            return IsClass && _name != null && !(replacement is RubyLibraryMethodInfo) && _optimizedMethods.TryGetValue(_name, out names)
+                && Array.IndexOf(names, name) >= 0 && _context.IsWarningEnabled("performance");
+        }
+
+        private void WarnIfDisplacingOptimizedMethodNoLock(string/*!*/ name, RubyMemberInfo replacement) {
+            if (!IsOptimizedMethodReplacement(name, replacement)) {
+                return;
+            }
+            InitializeMethodsNoLock();
+            RubyMemberInfo existing;
+            if (!_methods.TryGetValue(name, out existing) || existing.IsUndefined || existing.IsHidden || existing == replacement) {
+                return;
+            }
+            // the original is the library's, or one IronRuby's own Ruby code defines (the prelude's String#-@, <internal:pack>)
+            var rubyMethod = existing as RubyMethodInfo;
+            if (rubyMethod != null) {
+                string file = rubyMethod.Document.FileName;
+                if (!file.StartsWith("<internal:", StringComparison.Ordinal) && !_context.Loader.IsIronRubyLibraryFile(file)) {
+                    return;
+                }
+            }
+            if (_context.MarkOptimizedMethodRedefined(_name + "#" + name)) {
+                _context.ReportCategoryWarning("performance",
+                    String.Format("Redefining '{0}#{1}' disables interpreter and JIT optimizations", _name, name));
             }
         }
 
@@ -3540,6 +3691,7 @@ namespace IronRuby.Builtins {
                 if (IsModuleType(_typeTracker.Type) ?
                     TryGetDefaultInterfaceMember(name, unmangleNames, out method) :
                     TryGetClrMember(_typeTracker.Type, name, mapNames, unmangleNames, out method)) {
+                    NoteMethodName(name);
                     _methods.Add(name, method);
                     _inheritedLookups = null;
                     return true;

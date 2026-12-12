@@ -163,6 +163,14 @@ namespace IronRuby.Runtime.Calls {
             get { return _id; }
         }
 
+        /// <summary>
+        /// The same method entry, or a copy of it made by alias or a visibility change: what a TracePoint enabled for
+        /// the method traces (MRI hooks the method's definition). Another method defined with the same Proc is not.
+        /// </summary>
+        internal bool HasSameBody(RubyLambdaMethodInfo/*!*/ other) {
+            return other._bodyId == _bodyId;
+        }
+
         public override bool IsEquivalentTo(RubyMemberInfo/*!*/ other) {
             if (ReferenceEquals(this, other)) {
                 return true;

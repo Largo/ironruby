@@ -2179,5 +2179,82 @@ build
                 AreEqual(engine.CreateScriptSourceFromString(script, "release1.rb", SourceCodeKind.File).Execute().ToString(), "false");
             }
         }
+
+        /// <summary>
+        /// A library method called at a call site past its chain of dispatchers (MegamorphicSite) has its caller's location in a
+        /// backtrace: the site's entry method is dispatch, not a frame of its own. Shown, it gave the library method's frame no
+        /// file and line (":0:in 'BasicObject#instance_exec'"), and Kernel#set_trace_func's :c_return, which takes its location
+        /// from there, was dropped. Only interpreted code shares such a site between the receivers of many classes. Expected
+        /// output is CRuby 4.0's.
+        /// </summary>
+        public void Backtrace_MegamorphicSite1() {
+            const string script = @"require 'ruby4'; r = 20.times.map do
+  Class.new.new.instance_eval do
+    instance_exec { caller_locations(0, 2) }.map { |l| [l.lineno, l.label] }
+  end
+end
+r.uniq.inspect";
+            const string expected = @"[[[3, ""block (3 levels) in <main>""], [3, ""BasicObject#instance_exec""]]]";
+
+            foreach (int threshold in new[] { Int32.MaxValue, 1 }) {
+                var engine = Ruby.CreateEngine((setup) => { setup.Options["CompilationThreshold"] = threshold; });
+                AreEqual(engine.CreateScriptSourceFromString(script, "t.rb", SourceCodeKind.File).Execute().ToString(), expected);
+            }
+            AreEqual(Engine.CreateScriptSourceFromString(script, "t.rb", SourceCodeKind.File).Execute().ToString(), expected);
+        }
+
+        /// <summary>
+        /// A library method's call plan is kept for every later call of the method, so its frame is labelled with the method's name
+        /// even when the plan was made for a Method#call: it was labelled `call' ("Array#call") in every backtrace after one.
+        /// </summary>
+        public void Backtrace_MethodCallLibraryLabel1() {
+            TestOutput(@"
+def lbl = yield rescue $!.backtrace.first(2).map { |l| l[/in '(.*)'/, 1] }
+m = [1, 2].method(:first)
+p lbl { m.call(""x"") }
+p lbl { m.(""x"") }
+p lbl { [1, 2].first(""x"") }
+p lbl { [3].first(:y) }
+s = ""abc"".method(:center)
+p lbl { s.call(:z) }
+p lbl { ""q"".center(:z) }
+", @"
+[""Array#first"", ""Method#call""]
+[""Array#first"", ""Method#call""]
+[""Array#first"", ""block in <main>""]
+[""Array#first"", ""block in <main>""]
+[""String#center"", ""Method#call""]
+[""String#center"", ""block in <main>""]
+");
+        }
+
+        /// <summary>
+        /// A wrong number of arguments to an argument's conversion method (`def o.to_int(x)') raises in that method's frame, at its
+        /// definition, and the library method's frame (Array#first) follows it, as in MRI: the conversion rule's library label used
+        /// to replace the conversion method's frame.
+        /// </summary>
+        public void Backtrace_ConversionArityFrame1() {
+            TestOutput(@"
+o = Object.new
+def o.to_int(x) = 1
+def o.to_str(a, b) = ""s""
+def bt = yield rescue [$!.class, $!.backtrace.first(3).map { |l| l.sub(/^.*\//, '') }]
+p bt { [1, 2].first(o) }
+p bt { [1, 2].first(o) }
+p bt { ""ab"".center(o) }
+p bt { ""ab"".include?(o) }
+p bt { Integer(o) }
+p bt { [1].first(Object.new) }
+e = ([1, 2].first(o) rescue $!); p e.backtrace.first(2).map { |l| l.sub(/^.*\//, '') }
+", @"
+[ArgumentError, [""Backtrace_ConversionArityFrame1.rb:3:in 'to_int'"", ""Backtrace_ConversionArityFrame1.rb:6:in 'Array#first'"", ""Backtrace_ConversionArityFrame1.rb:6:in 'block in <main>'""]]
+[ArgumentError, [""Backtrace_ConversionArityFrame1.rb:3:in 'to_int'"", ""Backtrace_ConversionArityFrame1.rb:7:in 'Array#first'"", ""Backtrace_ConversionArityFrame1.rb:7:in 'block in <main>'""]]
+[ArgumentError, [""Backtrace_ConversionArityFrame1.rb:3:in 'to_int'"", ""Backtrace_ConversionArityFrame1.rb:8:in 'String#center'"", ""Backtrace_ConversionArityFrame1.rb:8:in 'block in <main>'""]]
+[ArgumentError, [""Backtrace_ConversionArityFrame1.rb:4:in 'to_str'"", ""Backtrace_ConversionArityFrame1.rb:9:in 'String#include?'"", ""Backtrace_ConversionArityFrame1.rb:9:in 'block in <main>'""]]
+[ArgumentError, [""Backtrace_ConversionArityFrame1.rb:4:in 'to_str'"", ""Backtrace_ConversionArityFrame1.rb:10:in 'Kernel#Integer'"", ""Backtrace_ConversionArityFrame1.rb:10:in 'block in <main>'""]]
+[TypeError, [""Backtrace_ConversionArityFrame1.rb:11:in 'Array#first'"", ""Backtrace_ConversionArityFrame1.rb:11:in 'block in <main>'"", ""Backtrace_ConversionArityFrame1.rb:5:in 'Object#bt'""]]
+[""Backtrace_ConversionArityFrame1.rb:3:in 'to_int'"", ""Backtrace_ConversionArityFrame1.rb:12:in 'Array#first'""]
+");
+        }
     }
 }
