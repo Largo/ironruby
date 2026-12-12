@@ -892,6 +892,27 @@ class E2 < Errno::ENOENT; end
         }
 
         /// <summary>
+        /// A SystemCallError's message is in the locale encoding, as MRI's syserr_initialize makes
+        /// the strerror text, unless what is appended to it needs another one (CRuby's
+        /// TestException#test_errno).
+        /// </summary>
+        public void SystemCallErrorEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+locale = Encoding.find('locale')
+p Errno::EINVAL.new.message.encoding == locale
+p Errno::ENOENT.new('x'.b).message.encoding == locale
+p SystemCallError.new(nil, 2).message.encoding == locale
+p Errno::ENOENT.new(""\u00e9"").message.encoding
+", @"
+true
+true
+true
+#<Encoding:UTF-8>
+");
+        }
+
+        /// <summary>
         /// Errno numbers and messages are the platform's, as MRI takes them from its C library: the
         /// CLR-backed classes said ECONNREFUSED was 10061 "No connection could be made because the
         /// target machine actively refused it." on Linux too, where MRI says 111 "Connection refused".
