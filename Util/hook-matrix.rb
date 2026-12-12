@@ -166,24 +166,27 @@ t('threads, fresh objects, no hook') {
 # tag out. The main thread's :y, made after the join, is shown last.)
 t('threads, hook defined while they run') {
   k = Class.new; seen = Queue.new; warmed = Queue.new; installed = Queue.new
-  # (each worker says it has warmed exactly once, also when it fails first, so that the row does not wait for it for ever;
-  # the join then raises its error into the row)
+  # (each worker answers exactly once whether it warmed, also when it fails first, so that the row does not wait for it
+  # for ever; the hook is defined only once all three have warmed. Every worker is joined before the first error is
+  # raised into the row, so none is left running into the next row.)
   th = (1..3).map do |j|
     Thread.new do
       acked = false
       begin
-        200.times { |i| dsm(k.new, :x); (warmed << j; acked = true) if i == 49 }
+        200.times { |i| dsm(k.new, :x); (warmed << true; acked = true) if i == 49 }
       ensure
-        warmed << j unless acked
+        warmed << false unless acked
       end
       installed.pop
       dsm(k.new, :"after#{j}")
     end
   end
-  3.times { warmed.pop }
-  k.send(:define_method, :singleton_method_added) { |n| seen << n }
+  all_warmed = 3.times.map { warmed.pop }.all?
+  k.send(:define_method, :singleton_method_added) { |n| seen << n } if all_warmed
   3.times { installed << true }
-  th.each(&:join); dsm(k.new, :y)
+  errors = th.filter_map { |w| begin; w.join; nil; rescue Exception => e; e; end }
+  raise errors.first unless errors.empty?
+  dsm(k.new, :y)
   names = []; names << seen.pop until seen.empty?
   [names.grep(/\Aafter/).sort, names.last]
 }
