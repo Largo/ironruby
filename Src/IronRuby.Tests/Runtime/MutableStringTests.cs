@@ -2184,5 +2184,21 @@ p ""a--b--"".each_line(""--"").to_a
 [""a--"", ""b--""]
 ");
         }
+
+        /// <summary>
+        /// IBM864 has 0x9F and 0xA7 as U+FE73 and U+20AC, and macRoman 0xDB as U+00A4, as MRI's tables do where
+        /// .NET's code pages differ (TestTranscode#test_IBM864, #test_macRoman).
+        /// </summary>
+        public void MutableString_SingleByteTables1() {
+            TestOutput(@"
+p ""\x9F\xA7"".dup.force_encoding('IBM864').encode('UTF-8')
+p ""\xDB"".dup.force_encoding('macRoman').encode('UTF-8')
+p ""€"".encode('IBM864').bytes
+", @"
+""ﹳ€""
+""¤""
+[167]
+");
+        }
     }
 }
