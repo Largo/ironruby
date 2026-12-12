@@ -14214,3 +14214,34 @@ What to take from it:
     round 21's switches off and IR_JIT_YIELD=0: 314 same, 10 baseline, no DIFF.
   - AWFY at twelve iterations in both orders: geomeans 0.995 and 1.009, nothing more than 5% slower in both
     (Sieve 1.056 and 0.988, Permute 0.996 and 1.055).
+
+### Caught by the gate (round thirty-seven, round 22)
+
+- **What it was.** On round 21 (2b7726df): perf-startup 3027f455, perf-nbody ad9f6785, perf-crubydiff
+  e5a0f43b, perf-singleton bd94ba4c, cruby-test 1e5220cd, fix/json-parse-binary-utf8 0b628b48 and
+  jit-fuzz ebaea930, then round 21 merged in again (31ba504b).
+  - Merge faults, none a test failure:
+    - The ledger's "Landed" list had both sides' new entries (nbody).
+    - RubyOptionsParser.SetFeature: perf-crubydiff's RUBYOPT/command-line precedence
+      (FEATURE_SET_RESTORE) and cruby-test's `--enable=jit`/`all` names. Combined so a name is resolved first and the
+      precedence applies to it.
+    - json.rb's duplicate-key frame filter: the JSON branch's `JSON::Ext::(Parser\.parse|ParserConfig#parse)`.
+    - Test files both sides appended to: all tests of both kept, 16 names added to RubyTests.cs.
+- **What ran.**
+  - IronRuby.Tests: 1,756 tests on Release and Debug in parallel, and in one process. All passing.
+  - Matrices: 247 in eight modes against round 21. The modes were the six, untiered, and the round's switches off
+    (IR_EXEC_BLOCK_REUSE, IR_EXEC_SINGLETON_FAST, IR_EXEC_TYPED, IR_JIT_ARRAY_STORE, IR_JIT_INLINE_NARROW).
+    Results: 1,838 same, 130 baseline, 8 DIFF, all string-race. Three more runs of that matrix on each tree had
+    80-82 rows not ok per run, and 83 distinct rows over the three runs, on both trees.
+  - ruby/spec's five suites (Release, four jobs; the same counts as round 21): no failure the known-failures list
+    does not name.
+  - Timing against round 21:
+    - AWFY at twelve iterations in both orders: geomeans 0.984 and 1.021 (new over base, then base over new), so
+      nothing slower.
+    - The micro table in both orders put `empty`, `getter`, `attr`, `==`, `new2`, `poly2` and `listwalk` 7-22%
+      slower in both. Alone on the idle machine (`Util/perf/ab.rb`, four rounds, then eight), only `empty` stayed
+      apart: 21.2 against 22.8 ns. The rest overlapped. prelude-cost's call shapes (`e0`, `rb_empty`, `none`,
+      `itself`, `each4`, `first2`) were 0.88-0.99 of round 21's, all overlapping. No merged change touches a plain
+      call's path, so 1.6 ns on an empty call is taken as code placement and left.
+    - Start-up on the ReadyToRun host, best of ten: `-e 1` 0.988, `gem --version` 0.982, `gem list` 0.969,
+      `require "irb"` 0.999, `irb` 0.992.
