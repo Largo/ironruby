@@ -166,7 +166,20 @@ t('threads, fresh objects, no hook') {
 # tag out. The main thread's :y, made after the join, is shown last.)
 t('threads, hook defined while they run') {
   k = Class.new; seen = Queue.new; warmed = Queue.new; installed = Queue.new
-  th = (1..3).map { |j| Thread.new { 200.times { |i| dsm(k.new, :x); warmed << j if i == 49 }; installed.pop; dsm(k.new, :"after#{j}") } }
+  # (each worker says it has warmed exactly once, also when it fails first, so that the row does not wait for it for ever;
+  # the join then raises its error into the row)
+  th = (1..3).map do |j|
+    Thread.new do
+      acked = false
+      begin
+        200.times { |i| dsm(k.new, :x); (warmed << j; acked = true) if i == 49 }
+      ensure
+        warmed << j unless acked
+      end
+      installed.pop
+      dsm(k.new, :"after#{j}")
+    end
+  end
   3.times { warmed.pop }
   k.send(:define_method, :singleton_method_added) { |n| seen << n }
   3.times { installed << true }

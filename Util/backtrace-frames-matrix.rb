@@ -25,7 +25,8 @@ end
 
 def t(name, &probe)
   seen = [labels(&probe)]
-  WARM.times { labels(&probe) }
+  # every distinct answer of the warm-up too: a frame missing from some calls in between is an answer of its own
+  WARM.times { v = labels(&probe); seen << v unless seen.include?(v) }
   sleep 0.3
   2.times { v = labels(&probe); seen << v unless seen.include?(v) }
   puts "#{name.ljust(40)} => #{seen.join('  |  ')}"
