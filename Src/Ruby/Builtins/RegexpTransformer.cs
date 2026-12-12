@@ -2534,6 +2534,8 @@ namespace IronRuby.Builtins {
                     if (_hasNamedGroup) {
                         throw MakeError("numbered backref/call is not allowed. (use name)");
                     }
+                    // \k<2+0> with no group 2 is "invalid backref number/name" once the pattern is read, as \k<2> is
+                    _state.MaxForwardBackreference = Math.Max(_state.MaxForwardBackreference, number);
                     key = "#" + number;
                 } else if (_groupNameCounts.ContainsKey(name)) {
                     key = name;
