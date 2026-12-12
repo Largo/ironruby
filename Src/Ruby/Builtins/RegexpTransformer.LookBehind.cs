@@ -177,10 +177,10 @@ namespace IronRuby.Builtins {
                         lower = (c == '+') ? 1 : 0;
                         upper = (c == '?') ? 1 : -1;
                         lastWasInterval = false;
-                    } else if (c == '{' && TryReadInterval(out lower, out upper)) {
+                    } else if (c == '{' && TryReadInterval(out lower, out upper, out bool comma)) {
                         lastWasInterval = true;
-                        if (lower != upper && Peek() == '?') {
-                            // a lazy interval; {n}? is a quantifier applied to {n}
+                        if (comma && Peek() == '?') {
+                            // a lazy interval ({n,n}? too); {n}? is a quantifier applied to {n}
                             _i++;
                         }
                     } else {
@@ -198,14 +198,15 @@ namespace IronRuby.Builtins {
                 return kind;
             }
 
-            private bool TryReadInterval(out int lower, out int upper) {
+            private bool TryReadInterval(out int lower, out int upper, out bool comma) {
                 lower = upper = 0;
+                comma = false;
                 int j = _i + 1;
                 int a = j;
                 while (j < _s.Length && _s[j] >= '0' && _s[j] <= '9') j++;
                 bool hasLower = j > a;
                 int lowerEnd = j;
-                bool comma = j < _s.Length && _s[j] == ',';
+                comma = j < _s.Length && _s[j] == ',';
                 int b = comma ? j + 1 : j;
                 j = b;
                 while (j < _s.Length && _s[j] >= '0' && _s[j] <= '9') j++;

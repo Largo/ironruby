@@ -1684,6 +1684,26 @@ RegexpError
         }
 
         /// <summary>
+        /// In a look-behind {n,n}? is a lazy interval that still takes n characters, while {n}? is the optional {n}:
+        /// the first is allowed, the second has no fixed length. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LookBehindLazyInterval1() {
+            TestOutput(@"
+%w[a{2,2}? a{2}? a{2,}? a{,2}? a{0,0}? a{3,3} (?:ab){2,2}?].each do |s|
+  p [s, (Regexp.new(""(?<=#{s})b"") =~ ""aaab"" rescue $!.message)]
+end
+", @"
+[""a{2,2}?"", 3]
+[""a{2}?"", ""invalid pattern in look-behind: /(?<=a{2}?)b/""]
+[""a{2,}?"", ""invalid pattern in look-behind: /(?<=a{2,}?)b/""]
+[""a{,2}?"", ""invalid pattern in look-behind: /(?<=a{,2}?)b/""]
+[""a{0,0}?"", 3]
+[""a{3,3}"", 3]
+[""(?:ab){2,2}?"", nil]
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.
