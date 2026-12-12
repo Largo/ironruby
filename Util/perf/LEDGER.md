@@ -2352,6 +2352,21 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **round 23 (2026-12-12, on master cbfa7440 with #322) - yield evaluates its arguments before LocalJumpError**
+  (perf/jit-yield d912ef27; a correctness fix in the yield paths, not a speed-up). A yield without a block raised
+  LocalJumpError before evaluating its arguments; CRuby 4.0 evaluates them first, so `yield(a + 1)` with a nil `a`
+  raises NoMethodError and `yield(puts "x")` prints first. The BlockParam is now made in the Yield helper's self
+  argument, after every yielded value; the typed body (JitCompiler.EmitYield) and the OSR loop keep the same order.
+  Yield_ArgumentsBeforeNoBlock1; yield-matrix gets a typed and a generic row. The round also carried
+  claude/perf-crubydiff f6942f07, which reached master through #322 first.
+  Gate (2026-12-12, base 7b37aae2 against the round, Release net10.0): IronRuby.Tests Release and Debug PASSED (1,774
+  executed); all five ruby/spec suites with sweep-check exit 0; matrices 1,838 same, 130 baseline, 8 DIFF - all
+  string-race in every mode, its rows races that differ run to run on both trees (round 17+3). Micro, both orders
+  (new/base, then base/new): yield 0.95 and 1.08, cmp 0.89 and 1.08, empty 0.90 and 1.00, the rest within 0.92-1.05
+  each way and opposite between orders (s_any4 0.99 and 0.92). AWFY geomean new/base 1.001, base/new 1.009. Start-up
+  (e1, gem --version, gem list, irb require, irb) new/base 0.965-1.018. Merged with master and rebuilt: tests and
+  yield-matrix as CRuby 4.0.10.
+
 - **perf/nbody round 17+6 (2026-12-07, on master 5aa1ad54 with #316) - a typed body's Integer narrowing inlined**
   (gap 4, candidate (a)'s first half; no JitCompiler.cs or JitStub.cs line). DOTNET_JitDisasm outside valgrind of
   Permute-shaped methods (`n1 = n - 1`, `@count += 1`, `n1.downto(0) { }`, an Int handed on to an Int parameter):
