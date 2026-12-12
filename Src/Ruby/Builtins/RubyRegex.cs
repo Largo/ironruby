@@ -403,7 +403,7 @@ namespace IronRuby.Builtins {
                 return;
             }
             _compiledEncoding = target;
-            ReportWarnings(_warningContext, _warnings, _pattern, Encoding);
+            ReportWarnings(_warningContext, _warnings, _pattern, Encoding, (_options & RubyRegexOptions.Extended) != 0);
         }
 
         private void RequireMatchableEncodingOnly(MutableString/*!*/ input, bool allowBroken) {
@@ -856,7 +856,7 @@ namespace IronRuby.Builtins {
                 return;
             }
             _warningContext = context;
-            ReportWarnings(context, _warnings, _pattern, Encoding);
+            ReportWarnings(context, _warnings, _pattern, Encoding, (_options & RubyRegexOptions.Extended) != 0);
         }
 
         /// <summary>
@@ -864,7 +864,8 @@ namespace IronRuby.Builtins {
         /// which MRI has written by the time it raises.
         /// </summary>
         public static void ReportWarnings(RubyContext/*!*/ context, Exception/*!*/ error, MutableString/*!*/ pattern) {
-            ReportWarnings(context, error.Data[RegexpTransformer.WarningsKey] as List<RegexpWarning>, pattern, pattern.Encoding);
+            ReportWarnings(context, error.Data[RegexpTransformer.WarningsKey] as List<RegexpWarning>, pattern, pattern.Encoding,
+                error.Data[WarningsExtendedKey] is bool extended && extended);
         }
 
         /// <summary>The same, of the pattern the regexp that raised <paramref name="error"/> was made of.</summary>
@@ -877,13 +878,15 @@ namespace IronRuby.Builtins {
 
         // The pattern an exception carrying Onigmo's warnings (RegexpTransformer.WarningsKey) was raised about.
         private const string WarningsPatternKey = "IronRuby.RegexpWarningsPattern";
+        private const string WarningsExtendedKey = "IronRuby.RegexpWarningsExtended";
 
         private static void ReportWarnings(RubyContext/*!*/ context, List<RegexpWarning> warnings, MutableString/*!*/ pattern,
-            RubyEncoding/*!*/ encoding) {
+            RubyEncoding/*!*/ encoding, bool extended) {
             if (warnings == null) {
                 return;
             }
-            byte[] bytes = pattern.ToByteArray();
+            // shown as rb_reg_preprocess hands the pattern to Onigmo
+            byte[] bytes = PreprocessForWarning(pattern.ToByteArray(), encoding, extended);
             foreach (var warning in warnings) {
                 context.ReportWarning(FormatWarning(warning.Message, bytes, encoding), warning.IsVerbose);
             }
@@ -998,6 +1001,7 @@ namespace IronRuby.Builtins {
                     if (e.Data.Contains(RegexpTransformer.WarningsKey)) {
                         error.Data[RegexpTransformer.WarningsKey] = e.Data[RegexpTransformer.WarningsKey];
                         error.Data[WarningsPatternKey] = _pattern;
+                        error.Data[WarningsExtendedKey] = (_options & RubyRegexOptions.Extended) != 0;
                     }
                     throw error;
                 }

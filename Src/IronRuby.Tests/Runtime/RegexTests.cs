@@ -1953,6 +1953,49 @@ regular expression has redundant nested repeat operator '*'
         }
 
         /// <summary>
+        /// A warning shows the pattern as MRI's rb_reg_preprocess hands it to Onigmo: a \u escape as the character, or as \xHH when it
+        /// is ASCII; a (?#...) comment outside a class as (?#), and an extended-mode # comment, its line end included, too ((?x) and (?-x)
+        /// for the rest of their group, (?x:...) inside their own). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_WarningPreprocessedSource1() {
+            TestOutput(@"
+def Warning.warn(m, category: nil) = print(m.sub(/\A.*?warning: [^\/]*/, """"))
+u = ""\\"" + ""u""
+pats = [""#{u}{61}**"", ""#{u}{61 62}**"", ""#{u}0061**"", ""x#{u}0062**"", ""#{u}{e9}**"", ""#{u}00e9**"", ""#{u}{1F600}**"", ""\\x61**"", ""[#{u}{61}]**"", ""#{u}{zz}a**"",
+  'a**(?#hi)', ""a**(?#x\\)y)b"", '[(?#x)]a**', '(?#a)(?:b*)+', 'a(?#unterminated**']
+pats.each { |s| Regexp.new(s) rescue puts ""E #{$!.message}"" }
+[""a** # c\nb"", ""a**  # c\n # d\n b #e"", ""[#x]a** #y"", ""a**\\# z"", ""(?:a** # c\n)b # d""].each { |s| Regexp.new(s, Regexp::EXTENDED) }
+[""(?x) a** # c\nb"", ""a**(?x) # c\nb(?-x) # d"", ""(?x:a** # c\n)# d"", ""(?x)(?-x:a** # c\n)# d"", ""(?i)a** # c""].each { |s| Regexp.new(s) }
+", @"
+/\x61**/
+/\x61\x62**/
+/\x61**/
+/x\x62**/
+/é**/
+/é**/
+/😀**/
+/\x61**/
+/[\x61]**/
+E invalid Unicode list: /\u{zz}a**/
+/a**(?#)/
+/a**(?#)b/
+/[(?#x)]a**/
+/(?#)(?:b*)+/
+E end pattern in group: /a(?#unterminated**/
+/a** (?#)b/
+/a**  (?#) (?#) b (?#)/
+/[#x]a** (?#)/
+/a**\# z/
+/(?:a** (?#))b (?#)/
+/(?x) a** (?#)b/
+/a**(?x) (?#)b(?-x) # d/
+/(?x:a** (?#))# d/
+/(?x)(?-x:a** # c\x0a)(?#)/
+/(?i)a** # c/
+", 0, 23);
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.

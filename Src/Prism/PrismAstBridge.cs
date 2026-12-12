@@ -1286,7 +1286,8 @@ namespace IronRuby.Prism {
             var warnings = RubyRegex.GetLiteralWarnings(pattern, encoding, options);
             if (warnings != null) {
                 foreach (var warning in warnings) {
-                    Report(RubyRegex.FormatWarning(warning.Message, pattern, encoding), span,
+                    Report(RubyRegex.FormatWarning(warning.Message, RubyRegex.PreprocessForWarning(pattern, encoding,
+                        (options & RubyRegexOptions.Extended) != 0), encoding), span,
                         warning.IsVerbose ? Errors.RuntimeVerboseWarning : Errors.RuntimeWarning, Severity.Warning);
                 }
             }
