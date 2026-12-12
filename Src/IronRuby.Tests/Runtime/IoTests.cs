@@ -1675,5 +1675,80 @@ File.delete(path)
 ""abc""
 ");
         }
+
+        /// <summary>
+        /// IO.sysopen of a directory asks open(2) for the access the mode names: for writing (File::WRONLY, File::RDWR, "w", "r+")
+        /// it raises Errno::EISDIR "Is a directory @ rb_sysopen - path", as MRI does, where it handed back a read-only descriptor;
+        /// read-only it still answers a descriptor. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_SysopenDirectoryForWriting1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) { return; }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  [File::WRONLY, File::RDWR, File::WRONLY | File::CREAT, ""w"", ""r+"", File::RDONLY, ""r""].each do |mode|
+    r = (IO.sysopen(d, mode) rescue $!)
+    if r.is_a?(Integer)
+      p [mode, :fd]
+      IO.for_fd(r).close
+    else
+      p [mode, r.class, r.message.sub(d, ""DIR"")]
+    end
+  end
+end
+", @"
+[1, Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[2, Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[65, Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[""w"", Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[""r+"", Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[0, :fd]
+[""r"", :fd]
+");
+        }
+
+        /// <summary>
+        /// A converting read that fails gives back all the bytes it read and did not use, however many: after getbyte set up the push-back
+        /// room, a read past an invalid byte followed by 64K more raised IOError "ungetbyte failed" in place of the conversion error, and
+        /// the rest was lost. A program's own #ungetbyte of as much is still refused. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReadAfterConversionErrorLong1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  path = File.join(d, ""f"")
+  File.binwrite(path, ""A\xFF"".b + ""x"" * 65536)
+  File.open(path, ""r:UTF-8:UTF-16LE"") do |f|
+    p f.getbyte
+    p((f.read rescue $!.class))
+    r = f.read
+    p r.bytesize, r.encoding, r[0, 2]
+  end
+  File.binwrite(path, ""A\xFFbc"".b)
+  File.open(path, ""r:UTF-8:UTF-16LE"") do |f|
+    p f.getbyte, (f.read rescue $!.class), f.read
+  end
+  File.binwrite(path, ""abc"")
+  File.open(path, ""r:UTF-8:UTF-16LE"") { |f| p f.read }
+  File.open(path) do |f|
+    f.getbyte
+    p((f.ungetbyte(""y"" * 65536) rescue $!))
+  end
+end
+", @"
+65
+Encoding::InvalidByteSequenceError
+131072
+#<Encoding:UTF-16LE>
+""xx""
+65
+Encoding::InvalidByteSequenceError
+""bc""
+""abc""
+#<IOError: ungetbyte failed>
+");
+        }
     }
 }

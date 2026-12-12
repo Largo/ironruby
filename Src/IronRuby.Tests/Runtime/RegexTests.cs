@@ -2028,6 +2028,30 @@ p Regexp.new(""a\v*b"", Regexp::EXTENDED) =~ ""a\v\vb"", Regexp.new(""(?:a\v)+""
 4
 ");
         }
+
+        /// <summary>
+        /// String#scrub and #scrub! refuse a replacement given with a block whatever the replacement is: the class is asked, not the
+        /// replacement, so a BasicObject is refused with ArgumentError (not a NoMethodError for nil?) and an object whose own #nil? says
+        /// true is refused too; nil with a block is the block form. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void String_ScrubReplacementAnyObject1() {
+            TestOutput(@"
+require 'ruby4'
+n = Object.new; def n.nil? = true
+p((""ok"".scrub!(BasicObject.new) { ""?"" } rescue $!))
+p((""ok"".scrub!(n) { ""?"" } rescue $!))
+p (+""ok"").scrub!(nil) { ""?"" }, (+""a\xFFb"").scrub!(nil) { ""?"" }, (+""a\xFFb"").scrub!(""*"")
+p((""ok"".scrub(BasicObject.new) { ""?"" } rescue $!), (""ok"".scrub(n) { ""?"" } rescue $!))
+", @"
+#<ArgumentError: both of block and replacement given>
+#<ArgumentError: both of block and replacement given>
+""ok""
+""a?b""
+""a*b""
+#<ArgumentError: both of block and replacement given>
+#<ArgumentError: both of block and replacement given>
+");
+        }
     }
 }
 

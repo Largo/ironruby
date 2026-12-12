@@ -43,9 +43,25 @@ module Bug
         end
       end
 
+      # StringValueCStr(filename): a String (a subclass's included) as it is, anything else converted once by to_str,
+      # which must answer a String (rb_string_value); the macro stores the result back in the variable, which a
+      # second use then reads
+      def self.__path__(filename)
+        return filename if ::String === filename
+        unless filename.respond_to?(:to_str)
+          name = case filename when nil then "nil" when true then "true" when false then "false" else filename.class end
+          raise TypeError, "no implicit conversion of #{name} into String"
+        end
+        path = filename.to_str
+        unless ::String === path
+          raise TypeError, "can't convert #{filename.class} to String (#{filename.class}#to_str gives #{path.class})"
+        end
+        path
+      end
+
       # rb_file_open(filename, "r"/"w"/"rb"/"wb")
       def self.rb_file_open(filename, read_or_write, binary_or_text)
-        ::File.open(filename.to_str, __mode__(read_or_write, binary_or_text))
+        ::File.open(__path__(filename), __mode__(read_or_write, binary_or_text))
       end
 
       # rb_io_fdopen(rb_cloexec_open(filename, O_RDONLY/O_WRONLY (| O_BINARY), 0), omode, filename):
@@ -55,9 +71,7 @@ module Bug
         mode = __mode__(read_or_write, binary_or_text)
         flags = (mode.start_with?("w") ? ::File::WRONLY : ::File::RDONLY)
         flags |= ::File::BINARY if mode.end_with?("b") && ::File::BINARY != 0
-        # StringValueCStr converts filename once, and a String (a subclass's included) not at all: the macro stores
-        # what rb_string_value answers back in the variable, which the second use (the IO's path) then reads
-        path = ::String === filename ? filename : filename.to_str
+        path = __path__(filename)
         fd = begin
           IO.sysopen(path, flags, 0)
         rescue SystemCallError

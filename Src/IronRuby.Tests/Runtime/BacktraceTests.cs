@@ -2261,7 +2261,7 @@ e = ([1, 2].first(o) rescue $!); p e.backtrace.first(2).map { |l| l.sub(/^.*\//,
         /// An arity error keeps the frames of the method it was raised for (Object#m; a conversion method's and its library caller's,
         /// to_int and Array#first) when an ArgumentError#initialize of the program's own makes the runtime build the exception again
         /// through ArgumentError.new: the replacement takes them with the trace (or has them in a trace formatted already, read in an
-        /// ensure). Expected output is CRuby 4.0's.
+        /// ensure). The override counts its calls, so the test shows the replacement was made. Expected output is CRuby 4.0's.
         /// </summary>
         public void Backtrace_ArityFrameReplacedException1() {
             TestOutput(@"
@@ -2272,20 +2272,28 @@ def o.to_int(x) = 1
 def labels = (yield; nil) rescue $!.backtrace_locations.first(3).map { |l| [l.lineno, l.label] }
 p labels { m }
 p labels { [1].first(o) }
+$inits = 0
 class ArgumentError
-  def initialize(*a) = super
+  def initialize(*a)
+    $inits += 1
+    super
+  end
 end
-p labels { m }
-p labels { [1].first(o) }
-p labels { begin; m; ensure; $!.backtrace; end }
-p labels { begin; [1].first(o); ensure; $!.backtrace; end }
+p labels { m }, $inits
+p labels { [1].first(o) }, $inits
+p labels { begin; m; ensure; $!.backtrace; end }, $inits
+p labels { begin; [1].first(o); ensure; $!.backtrace; end }, $inits
 ", @"
 [[3, ""Object#m""], [7, ""block in <main>""], [6, ""Object#labels""]]
 [[5, ""to_int""], [8, ""Array#first""], [8, ""block in <main>""]]
-[[3, ""Object#m""], [12, ""block in <main>""], [6, ""Object#labels""]]
-[[5, ""to_int""], [13, ""Array#first""], [13, ""block in <main>""]]
-[[3, ""Object#m""], [14, ""block in <main>""], [6, ""Object#labels""]]
-[[5, ""to_int""], [15, ""Array#first""], [15, ""block in <main>""]]
+[[3, ""Object#m""], [16, ""block in <main>""], [6, ""Object#labels""]]
+1
+[[5, ""to_int""], [17, ""Array#first""], [17, ""block in <main>""]]
+2
+[[3, ""Object#m""], [18, ""block in <main>""], [6, ""Object#labels""]]
+3
+[[5, ""to_int""], [19, ""Array#first""], [19, ""block in <main>""]]
+4
 ");
         }
     }
