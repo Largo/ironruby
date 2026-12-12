@@ -1770,6 +1770,37 @@ RegexpError: end pattern with unmatched parenthesis
         }
 
         /// <summary>
+        /// An interpolated regexp of literal text only (/a#{"b"}**/) is folded into one pattern that is warned about when
+        /// the code is compiled, as /ab**/ is; one with a variable part when it is made. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_FoldedInterpolationWarnings1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """").sub(/: \/.*\z/m, ""\n""))
+eval('p 1; r = /a#{""b""}**/; p r.source')
+eval('p 2; p(/#{""b""}#{""c""}**/.source)')
+eval('p 3; x = ""q""; p(/#{x}**/.source)')
+eval('p 4; p(/a#{1}+*/.source)')
+eval('p 5; def m = /m#{""x""}?*/; p 6')
+", @"
+regular expression has redundant nested repeat operator '*'
+1
+""ab**""
+regular expression has redundant nested repeat operator '*'
+2
+""bc**""
+3
+regular expression has redundant nested repeat operator '*'
+""q**""
+4
+nested repeat operator '+' and '*' was replaced with '*' in regular expression
+""a1+*""
+nested repeat operator '?' and '*' was replaced with '*' in regular expression
+5
+6
+", 0, 5);
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.
