@@ -2186,6 +2186,31 @@ p ""a--b--"".each_line(""--"").to_a
         }
 
         /// <summary>
+        /// The bytes in a transcoding error's message are written as rb_str_dump writes them: \n, \e, \" and \\
+        /// rather than \x0A, \x1B, \x22 and \x5C.
+        /// </summary>
+        public void MutableString_TranscodeErrorEscapes1() {
+            TestOutput(@"
+def try
+  p yield
+rescue EncodingError => e
+  p [e.class, e.message]
+end
+try { ""\xE3\n"".dup.force_encoding('UTF-8').encode('UTF-16LE') }
+try { ""\xE3\"""".dup.force_encoding('UTF-8').encode('UTF-16LE') }
+try { ""\xE3\e"".dup.force_encoding('UTF-8').encode('UTF-16LE') }
+try { ""\xE3\\"".dup.force_encoding('UTF-8').encode('UTF-16LE') }
+try { ""\xA1\t"".dup.force_encoding('EUC-JP').encode('UTF-8') }
+", @"
+[Encoding::InvalidByteSequenceError, ""\""\\xE3\"" followed by \""\\n\"" on UTF-8""]
+[Encoding::InvalidByteSequenceError, ""\""\\xE3\"" followed by \""\\\""\"" on UTF-8""]
+[Encoding::InvalidByteSequenceError, ""\""\\xE3\"" followed by \""\\e\"" on UTF-8""]
+[Encoding::InvalidByteSequenceError, ""\""\\xE3\"" followed by \""\\\\\"" on UTF-8""]
+[Encoding::InvalidByteSequenceError, ""\""\\xA1\"" followed by \""\\t\"" on EUC-JP""]
+");
+        }
+
+        /// <summary>
         /// IBM864 has 0x9F and 0xA7 as U+FE73 and U+20AC, and macRoman 0xDB as U+00A4, as MRI's tables do where
         /// .NET's code pages differ (TestTranscode#test_IBM864, #test_macRoman).
         /// </summary>
