@@ -318,6 +318,8 @@ namespace IronRuby.Builtins {
             string result;
             try {
                 result = transformer.Transform();
+                // a backreference to a group the pattern does not have is an error after the warnings too
+                transformer.CheckForwardBackreferences();
             } catch (Exception e) {
                 // Onigmo gives a warning as it parses, so one before what is wrong with the pattern is given too
                 if (transformer._warnings != null) {
@@ -325,7 +327,6 @@ namespace IronRuby.Builtins {
                 }
                 throw;
             }
-            transformer.CheckForwardBackreferences();
             hasGAnchor = transformer._hasGAnchor;
             asciiCtypeApplied = transformer._state.AsciiCtypeApplied;
             warnings = transformer._warnings;
