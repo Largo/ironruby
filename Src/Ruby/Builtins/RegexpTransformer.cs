@@ -3747,7 +3747,10 @@ namespace IronRuby.Builtins {
 
             // trailing }
             if (c == -1) {
-                throw MakeError("invalid character property name {}");
+                // Onigmo's fetch_char_property_to_ctype reads the name as far as the pattern goes and reports it one
+                // character short: \p{Alpha is "{Alph}"
+                string partial = _rubyPattern.Substring(start);
+                throw MakeError("invalid character property name {" + (partial.Length > 0 ? partial.Substring(0, partial.Length - 1) : "") + "}");
             }
 
             string name = _rubyPattern.Substring(start, _index - start);

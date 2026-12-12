@@ -266,6 +266,7 @@ namespace IronRuby.Tests {
                 Regex_RelativeCalls1,
                 Regex_OptionsOff1,
                 Regex_ClassIntersectionEnd1,
+                Regex_UnterminatedProperty1,
                 Regex_CommentNotAtom1,
                 Regex_ExtendedVerticalTab1,
                 Regex_ExtendedLiteralBrace1,
