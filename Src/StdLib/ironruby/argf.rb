@@ -405,9 +405,15 @@ ARGF_CLASS = Class.new do
         raise ::TypeError, "no implicit conversion of #{extension.class} into String" unless converted
         extension = converted
       end
-      # StringValueCStr: a NUL character, which in UTF-16 is not any zero byte
-      nul = extension.encoding.ascii_compatible? ? extension.include?("\0") : extension.each_char.any? { |c| c.valid_encoding? && c.ord == 0 }
-      raise ::ArgumentError, "string contains null byte" if nul
+      # StringValueCStr: in an encoding whose characters are two or four bytes (UTF-16LE, UTF-32BE...)
+      # a NUL character, which is not any zero byte, is "null char"; in any other a zero byte
+      # is "null byte"
+      if extension.encoding.name.match?(/\AUTF-(16|32)[BL]E\z/)
+        nul = extension.each_char.any? { |c| c.valid_encoding? && c.ord == 0 }
+        raise ::ArgumentError, "string contains null char" if nul
+      elsif extension.b.include?("\0")
+        raise ::ArgumentError, "string contains null byte"
+      end
       @__inplace__ = ::String.new(extension)
       register_inplace_exit
     end
@@ -620,6 +626,9 @@ ARGF_CLASS = Class.new do
       end
     end
 
+    # MRI's next_argv opens the file before it moves it aside: one that cannot be opened is
+    # that Errno (rb_sysopen's), not a file skipped
+    File.open(name, "rb") { }
     begin
       File.delete(backup) if File.exist?(backup)
       File.rename(name, backup)
