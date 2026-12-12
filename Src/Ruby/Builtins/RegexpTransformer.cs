@@ -3466,7 +3466,8 @@ namespace IronRuby.Builtins {
                 result = (result != null) ? result.Intersect(set) : set;
             }
 
-            if (result == null) {
+            if (result == null || c == -1) {
+                // ([a&& ends inside the class too)
                 throw MakeError((c == -1) ? "premature end of char-class" : "empty char-class");
             }
 

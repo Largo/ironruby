@@ -2167,6 +2167,25 @@ end
         }
 
         /// <summary>
+        /// A class the pattern ends in after && ([a&&) is "premature end of char-class". Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ClassIntersectionEnd1() {
+            TestOutput(@"
+[""[a&&"", ""[a&&b"", ""[&&"", ""[a&&b]"", ""[&&a]"", ""[a&&&&b]"", ""[a-z&&]""].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+[""[a&&"", ""RegexpError: premature end of char-class""]
+[""[a&&b"", ""RegexpError: premature end of char-class""]
+[""[&&"", ""RegexpError: premature end of char-class""]
+[""[a&&b]"", ""[a&&b]""]
+[""[&&a]"", ""[&&a]""]
+[""[a&&&&b]"", ""[a&&&&b]""]
+[""[a-z&&]"", ""[a-z&&]""]
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.
