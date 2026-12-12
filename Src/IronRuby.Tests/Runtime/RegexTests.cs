@@ -1860,6 +1860,48 @@ p((Regexp.new('(?<=\10)(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\g<1>') =~ ""\babcdefghija"
         }
 
         /// <summary>
+        /// A regexp made with warnings warns again where a match compiles it again for a string in another encoding, as MRI's
+        /// rb_reg_prepare_re does: once per change of encoding (the compiled one takes the regexp's place), not for an ASCII-only string
+        /// of a US-ASCII one, not for a fixed-encoding one; a dup warns only then. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_RecompileWarnings1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+r = Regexp.new(""[^a]**"")
+puts ""-- ascii""; ""abc"" =~ r
+puts ""-- utf8""; ""é"" =~ r
+puts ""-- utf8 again""; ""ü"".scan(r) {}
+puts ""-- binary""; ""\xff"".b =~ r
+puts ""-- utf8 after binary""; ""é"".match?(r)
+puts ""-- latin1 ascii only""; ""abc"".dup.force_encoding(""ISO-8859-1"") =~ r
+puts ""-- latin1""; ""\xe9"".dup.force_encoding(""ISO-8859-1"") =~ r
+puts ""-- dup""; d = r.dup
+puts ""-- dup match""; d =~ ""é""
+puts ""-- no warnings""; Regexp.new(""[^a]*"") =~ ""é""
+puts ""-- fixed""; Regexp.new(""d**"".encode(""UTF-8""), Regexp::FIXEDENCODING) =~ ""é""
+", @"
+regular expression has redundant nested repeat operator '*': /[^a]**/
+-- ascii
+-- utf8
+regular expression has redundant nested repeat operator '*': /[^a]**/
+-- utf8 again
+-- binary
+regular expression has redundant nested repeat operator '*': /[^a]**/
+-- utf8 after binary
+regular expression has redundant nested repeat operator '*': /[^a]**/
+-- latin1 ascii only
+regular expression has redundant nested repeat operator '*': /[^a]**/
+-- latin1
+-- dup
+-- dup match
+regular expression has redundant nested repeat operator '*': /[^a]**/
+-- no warnings
+-- fixed
+regular expression has redundant nested repeat operator '*': /d**/
+", 0, 7);
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.

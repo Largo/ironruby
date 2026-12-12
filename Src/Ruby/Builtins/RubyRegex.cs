@@ -165,6 +165,8 @@ namespace IronRuby.Builtins {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("uninitialized Regexp"));
             }
             Set(regex.Pattern, regex.Options);
+            // made without warning, as MRI's rb_reg_init_copy is, but compiled again for another encoding it warns as the original does
+            _warningContext = regex._warningContext;
         }
 
         public void Set(MutableString/*!*/ pattern, RubyRegexOptions options) {
@@ -185,6 +187,8 @@ namespace IronRuby.Builtins {
             _hasProperty = -1;
             _literalNonAscii = -1;
             _recompiled = null;
+            _warningContext = null;
+            _compiledEncoding = null;
 
             RubyEncoding encoding = RubyEncoding.GetRegexEncoding(options);
             if (encoding != null) {
@@ -369,6 +373,40 @@ namespace IronRuby.Builtins {
         /// compatibility MutableString.RequireCompatibleEncoding applies.
         /// </summary>
         private void RequireMatchableEncoding(MutableString/*!*/ input, bool allowBroken = false) {
+            RequireMatchableEncodingOnly(input, allowBroken);
+            if (_warningContext != null) {
+                WarnIfRecompiled(input);
+            }
+        }
+
+        // the runtime this regexp's warnings went to (ReportWarnings), which a match that compiles it again warns in too; null when
+        // it has none, or they were not reported
+        private RubyContext _warningContext;
+
+        // the encoding MRI's regex_t of this regexp was compiled in last: its own, and then that of the last string rb_reg_prepare_re
+        // compiled it again for, which rb_reg_search keeps in its place
+        private RubyEncoding _compiledEncoding;
+
+        /// <summary>
+        /// MRI's rb_reg_prepare_re compiles the regexp again for a string in another encoding (one that is not ASCII only, or any once
+        /// it is no longer US-ASCII's), and Onigmo gives the pattern's warnings again as it does: Regexp.new("[^a]**") warns where it
+        /// is made, and again where it first scans "é". The compiled one takes the regexp's place, so the next string of that
+        /// encoding does not.
+        /// </summary>
+        private void WarnIfRecompiled(MutableString/*!*/ input) {
+            if (IsFixedEncoding || (_flags & LiteralPatternFlag) != 0) {
+                return;
+            }
+            RubyEncoding compiled = _compiledEncoding ?? Encoding;
+            RubyEncoding target = input.Encoding;
+            if (target == compiled || compiled == RubyEncoding.Ascii && input.IsAscii()) {
+                return;
+            }
+            _compiledEncoding = target;
+            ReportWarnings(_warningContext, _warnings, _pattern, Encoding);
+        }
+
+        private void RequireMatchableEncodingOnly(MutableString/*!*/ input, bool allowBroken) {
             if ((_flags & LiteralPatternFlag) != 0) {
                 // a String pattern (#sub, #gsub, #scan): MRI's rb_enc_check, receiver first
                 input.RequireCompatibleEncoding(_pattern);
@@ -817,6 +855,7 @@ namespace IronRuby.Builtins {
             if (_warnings == null) {
                 return;
             }
+            _warningContext = context;
             ReportWarnings(context, _warnings, _pattern, Encoding);
         }
 
