@@ -2472,6 +2472,7 @@ nil
         /// </summary>
         public void CrossThreadBreak1() {
             TestOutput(@"
+require 'ruby4'
 Thread.report_on_exception = false
 def m(&b) = Thread.new { b.call }.join
 def y = Thread.new { yield }.join

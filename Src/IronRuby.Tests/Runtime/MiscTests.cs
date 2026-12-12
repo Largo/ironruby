@@ -13475,6 +13475,7 @@ p((""K"".dup.force_encoding(""UTF-16LE"").to_sym rescue $!))
         /// </summary>
         public void Marshal_DumpDataAndForeignFlag1() {
             TestOutput(@"
+require 'ruby4'
 def r2(key: 1) = key
 data = Marshal.dump(Hash.ruby2_keywords_hash(key: 42))
 h = Marshal.load(data.sub(/:\x06K(?=T\z)/, ""I\\&\x06:\x0dencoding\""\x0aUTF-7""))
