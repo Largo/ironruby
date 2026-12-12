@@ -14686,6 +14686,54 @@ nil
         }
 
         /// <summary>
+        /// SystemCallError.new takes a lone argument for the errno only when it is a Fixnum, and reads the errno with NUM2LONG
+        /// (a private #to_int, RangeErrors for what does not fit) and the message's number with NUM2INT, as MRI's syserr_initialize
+        /// does; a plain SystemCallError's #errno is the object given. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void SystemCallErrorArgs1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+def t
+  e = yield
+  p [e.class, e.message]
+rescue => e
+  p e
+end
+t { SystemCallError.new(""m"", o) }
+t { SystemCallError.new(""m"", 2.5) }
+t { SystemCallError.new(""m"", 99999.5) }
+p SystemCallError.new(""m"", 99999.5).errno
+t { SystemCallError.new(o) }
+t { SystemCallError.new(2.5) }
+t { SystemCallError.new(2**62) }
+t { SystemCallError.new(""m"", 2**70) }
+t { SystemCallError.new(""m"", 2**40) }
+t { SystemCallError.new(""m"", -2**40) }
+t { SystemCallError.new(""m"", 1e30) }
+t { SystemCallError.new(""m"", -Float::INFINITY) }
+t { SystemCallError.new(""m"", Float::NAN) }
+", @"
+[Errno::ENOENT, ""No such file or directory - m""]
+[Errno::ENOENT, ""No such file or directory - m""]
+[SystemCallError, ""Unknown error 99999 - m""]
+99999.5
+#<TypeError: no implicit conversion of Object into String>
+#<TypeError: no implicit conversion of Float into String>
+#<TypeError: no implicit conversion of Integer into String>
+#<RangeError: bignum too big to convert into 'long'>
+#<RangeError: integer 1099511627776 too big to convert to 'int'>
+#<RangeError: integer -1099511627776 too small to convert to 'int'>
+#<RangeError: float 1e+30 out of range of integer>
+#<RangeError: float -Inf out of range of integer>
+#<RangeError: float NaN out of range of integer>
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.

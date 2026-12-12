@@ -5022,13 +5022,23 @@ class SystemCallError
     entry ? entry[1] : "Unknown error #{errno}"
   end
 
-  # MRI converts the errno with Integer(), so a Float or an exactly-real Complex
-  # is truncated and a String is a TypeError.
+  # syserr_initialize reads the errno with NUM2LONG: a Float or an exactly-real Complex
+  # is truncated, a private #to_int is called (rb_check_funcall), a String is a TypeError,
+  # and what does not fit a long is a RangeError. The number it answers only picks the
+  # class and the message; #errno is the object given.
   def self.__coerce_errno__(errno)
     return nil if errno.nil?
-    return errno if errno.is_a?(::Integer)
+    if errno.is_a?(::Integer)
+      unless errno >= -0x8000_0000_0000_0000 && errno <= 0x7fff_ffff_ffff_ffff
+        ::Kernel.raise(::RangeError, "bignum too big to convert into 'long'")
+      end
+      return errno
+    end
     if errno.is_a?(::Float)
-      ::Kernel.raise(::FloatDomainError, errno.to_s) if errno.nan? || errno.infinite?
+      if errno.nan? || errno.infinite? || errno >= 9223372036854775808.0 || errno < -9223372036854775808.0
+        text = errno.nan? ? "NaN" : errno.infinite? ? (errno > 0 ? "Inf" : "-Inf") : format("%-.10g", errno)
+        ::Kernel.raise(::RangeError, "float #{text} out of range of integer")
+      end
       return errno.truncate
     end
     if defined?(::Complex) && errno.is_a?(::Complex)
@@ -5037,10 +5047,23 @@ class SystemCallError
       end
       return __coerce_errno__(errno.real)
     end
-    unless errno.respond_to?(:to_int)
+    # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+    unless __ir_responds_to__(errno, :to_int)
       ::Kernel.raise(::TypeError, "no implicit conversion of #{errno.class} into Integer")
     end
-    errno.to_int
+    __coerce_errno__(errno.__send__(:to_int))
+  end
+
+  # strerror(NUM2INT(error)): the message needs the number to fit an int.
+  def self.__errno_int__(errno)
+    return errno if errno.nil? || (errno >= -0x8000_0000 && errno <= 0x7fff_ffff)
+    ::Kernel.raise(::RangeError, "integer #{errno} too #{errno < 0 ? 'small' : 'big'} to convert to 'int'")
+  end
+
+  # syserr_initialize takes a lone argument for the errno only when it is a Fixnum;
+  # anything else is the message.
+  def self.__errno_only__(args)
+    args.size == 1 && args[0].is_a?(::Integer) && args[0] >= -0x4000_0000_0000_0000 && args[0] <= 0x3fff_ffff_ffff_ffff
   end
 
   def self.__coerce_message__(message)
@@ -5064,16 +5087,21 @@ class SystemCallError
 
   def self.new(*args)
     if equal?(::SystemCallError) && !args.empty?
-      if args.size == 1 && !args[0].is_a?(::String) && !args[0].respond_to?(:to_str)
-        message, errno = nil, __coerce_errno__(args[0])
+      if __errno_only__(args)
+        message, given = nil, args[0]
       else
-        message, errno = __coerce_message__(args[0]), __coerce_errno__(args[1])
+        message, given = __coerce_message__(args[0]), args[1]
       end
-      # A known errno names a subclass; an unknown one stays a plain
-      # SystemCallError that remembers the number for #errno.
+      errno = __coerce_errno__(given)
+      # A known errno names a subclass, whose #errno is its own number (MRI's answers
+      # the object given); an unknown one stays a plain SystemCallError, whose #errno
+      # is the object given, as in MRI.
       klass = ::Errno.__errno_classes__[errno]
-      return klass.new(message, args[2]) if klass
-      return super(message, errno, args[2])
+      if klass
+        __errno_int__(errno)
+        return klass.new(message, args[2])
+      end
+      return super(message, given, args[2])
     end
     super
   end
@@ -5084,13 +5112,14 @@ class SystemCallError
       if args.empty?
         ::Kernel.raise(::ArgumentError, "wrong number of arguments (given 0, expected 1..3)")
       end
-      if args.size == 1 && !args[0].is_a?(::String) && !args[0].respond_to?(:to_str)
-        message, location, errno = nil, nil, ::SystemCallError.__coerce_errno__(args[0])
+      if ::SystemCallError.__errno_only__(args)
+        message, location, given = nil, nil, args[0]
       else
         message = ::SystemCallError.__coerce_message__(args[0])
         location = args[2]
-        errno = ::SystemCallError.__coerce_errno__(args[1])
+        given = args[1]
       end
+      errno = ::SystemCallError.__coerce_errno__(given)
     else
       if args.size > 2
         ::Kernel.raise(::ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..2)")
@@ -5104,8 +5133,8 @@ class SystemCallError
       location = args[1]
     end
 
-    @__errno__ = errno
-    default = ::SystemCallError.__default_message__(klass, errno)
+    @__errno__ = klass.equal?(::SystemCallError) ? given : errno
+    default = ::SystemCallError.__default_message__(klass, ::SystemCallError.__errno_int__(errno))
     super(::SystemCallError.__build_message__(default, message, location))
   end
 
