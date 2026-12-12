@@ -3355,6 +3355,30 @@ not frozen: [""  "", "" ""]
         }
 
         /// <summary>
+        /// JSON.parse reads the options an options Hash answers through its default proc or default, as the
+        /// json gem's ParserOptions.prepare does; its fast path read only the keys the Hash had.
+        /// </summary>
+        public void Json_ParseOptionsDefault1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# options a Hash answers through its default proc or default are read, as ParserOptions.prepare reads them
+class MyArray < Array; end
+class MyHash < Hash; end
+by_proc = Hash.new { |_h, k| k == :array_class ? MyArray : nil }
+p JSON.parse('[1]', by_proc).class, JSON.load('[1]', nil, by_proc).class
+p((JSON.parse('{""a"":[1]}', Hash.new(MyHash)) rescue $!.message))
+p JSON.parse('{""a"":[1]}', { object_class: MyHash }).class, JSON.parse('[1]', {}).class
+", @"
+MyArray
+Array
+""undefined method 'call' for class MyHash""
+MyHash
+Array
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a

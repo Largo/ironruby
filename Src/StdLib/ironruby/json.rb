@@ -312,7 +312,9 @@ module JSON
     def parse(source, opts = nil)
       # the parser's own fast path only while JSON::Parser is the parser: JSON.parser = another, and
       # JSON.parse, parse! and load are its parse, as upstream's call Parser.parse
-      if Parser.equal?(Ext::Parser) && opts.is_a?(::Hash) &&
+      # nor for an options Hash with a default or a default proc, which can answer for keys it does not
+      # have (an array_class), as only prepare's opts[:x] asks it
+      if Parser.equal?(Ext::Parser) && opts.is_a?(::Hash) && !opts.default_proc && opts.default.nil? &&
           (opts.fetch(:create_additions, false) == false || !(opts[:object_class] || opts[:match_string]))
         # ParserOptions.prepare would make object_class, array_class and create_additions on_load procs;
         # the parser does what they do itself (JsonModule.Parse), without a call of a lambda for every key
