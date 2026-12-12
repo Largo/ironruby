@@ -3008,7 +3008,8 @@ namespace IronRuby.Builtins {
                 }
             }
             if (_context.MarkOptimizedMethodRedefined(_name + "#" + name)) {
-                _context.ReportCategoryWarning("performance",
+                // decided under the lock, said once the lock is let go of: Warning.warn may be the program's Ruby code
+                _context.ReportCategoryWarningOutsideLock("performance",
                     String.Format("Redefining '{0}#{1}' disables interpreter and JIT optimizations", _name, name));
             }
         }

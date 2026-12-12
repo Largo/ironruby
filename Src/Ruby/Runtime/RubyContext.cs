@@ -272,6 +272,52 @@ namespace IronRuby.Runtime {
             return _classHierarchyLock.CreateLocker();
         }
 
+        // A warning made while this thread holds the class hierarchy lock (ReportCategoryWarningOutsideLock): Warning.warn may
+        // be Ruby code of the program's own, which must not run under the lock - it would block any other thread that defines a
+        // method while it waits for one. Kept per thread and given out when the thread lets go of the lock: the lock's
+        // AfterRelease, which a locker calls only while the lock's Pending count says some thread has one.
+        [ThreadStatic]
+        private static List<KeyValuePair<RubyContext, KeyValuePair<string, string>>> _deferredWarnings;
+
+        /// <summary>
+        /// A warning of <paramref name="category"/> (ReportCategoryWarning), reported once this thread no longer holds the
+        /// class hierarchy lock: at once if it does not. The decision to warn is the caller's, made under the lock.
+        /// </summary>
+        public void ReportCategoryWarningOutsideLock(string/*!*/ category, string/*!*/ message) {
+            if (!_classHierarchyLock.IsLocked) {
+                ReportCategoryWarning(category, message);
+                return;
+            }
+            (_deferredWarnings ??= new List<KeyValuePair<RubyContext, KeyValuePair<string, string>>>()).Add(
+                new KeyValuePair<RubyContext, KeyValuePair<string, string>>(this, new KeyValuePair<string, string>(category, message)));
+            _classHierarchyLock.AfterRelease ??= ReportDeferredWarnings;
+            Interlocked.Increment(ref _classHierarchyLock.Pending);
+        }
+
+        private void ReportDeferredWarnings() {
+            var deferred = _deferredWarnings;
+            if (deferred == null || _classHierarchyLock.IsLocked) {
+                return;
+            }
+            // this runtime's, in the order they were made; another runtime's wait for its own lock
+            List<KeyValuePair<string, string>> mine = null;
+            for (int i = 0; i < deferred.Count; i++) {
+                if (deferred[i].Key == this) {
+                    (mine ??= new List<KeyValuePair<string, string>>()).Add(deferred[i].Value);
+                    deferred.RemoveAt(i--);
+                }
+            }
+            if (deferred.Count == 0) {
+                _deferredWarnings = null;
+            }
+            if (mine != null) {
+                Interlocked.Add(ref _classHierarchyLock.Pending, -mine.Count);
+                foreach (var warning in mine) {
+                    ReportCategoryWarning(warning.Key, warning.Value);
+                }
+            }
+        }
+
         public IDisposable/*!*/ ClassHierarchyUnlocker() {
             return _classHierarchyLock.CreateUnlocker();
         }

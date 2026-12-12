@@ -255,6 +255,7 @@ namespace IronRuby.Tests {
                 Regex_EvalVerboseWarnings1,
                 Kernel_OptimizedMethodRedefinition1,
                 Kernel_OptimizedMethodTable1,
+                Kernel_OptimizedMethodWarningOutsideLock1,
                 MatchData_MatchIndex1,
                 MatchData_MatchIndexAnyObject1,
                 Enumerable_ZipSuccIndex1,

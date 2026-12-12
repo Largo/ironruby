@@ -22,6 +22,13 @@ namespace IronRuby.Runtime {
     /// Queryable recursive lock.
     /// </summary>
     internal sealed class CheckedMonitor {
+        /// <summary>
+        /// Work some thread left to be done once it no longer holds the lock (RubyContext.ReportCategoryWarningOutsideLock),
+        /// counted in <see cref="Pending"/>: a locker that lets go of the lock and finds the count non-zero calls
+        /// <see cref="AfterRelease"/>, which does the calling thread's part. While the count is zero a release costs one read.
+        /// </summary>
+        internal int Pending;
+        internal Action AfterRelease;
         internal void Enter(ref bool lockTaken) {
             MonitorUtils.Enter(this, ref lockTaken);
         }
@@ -62,6 +69,9 @@ namespace IronRuby.Runtime {
 
             public void Dispose() {
                 _monitor.Exit(ref _lockTaken);
+                if (Volatile.Read(ref _monitor.Pending) != 0 && !_monitor.IsLocked) {
+                    _monitor.AfterRelease?.Invoke();
+                }
             }
         }
 

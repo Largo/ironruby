@@ -14375,5 +14375,38 @@ ev.each { |e| p e }
 [:c_return, :size, Array]
 ");
         }
+
+        /// <summary>
+        /// Warning[:performance]'s warning about displacing an optimized core method is decided under the class hierarchy lock and given
+        /// to Warning.warn once the lock is let go of: an override of Warning.warn may run any Ruby code, and one that waited for another
+        /// thread to define a method blocked both while the lock was held (its joins timed out and it printed nothing). For a def, a
+        /// remove_method and a visibility change. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Kernel_OptimizedMethodWarningOutsideLock1() {
+            TestOutput(@"
+Warning[:performance] = true
+def Warning.warn(message, category: nil)
+  t = Thread.new { Class.new { def x = 1 }; :defined }
+  print ""#{category}: #{message.sub(/\A.*?warning: /, """")}"" if t.join(10)
+  puts ""joined: #{t.value}"" if t.join(10)
+end
+class Integer
+  def +(x) = 1
+end
+class Float; remove_method :-; end
+class NilClass; private :nil?; end
+puts :end
+", @"
+performance: Redefining 'Integer#+' disables interpreter and JIT optimizations
+joined: defined
+: method redefined; discarding old +
+joined: defined
+performance: Redefining 'Float#-' disables interpreter and JIT optimizations
+joined: defined
+performance: Redefining 'NilClass#nil?' disables interpreter and JIT optimizations
+joined: defined
+end
+");
+        }
     }
 }
