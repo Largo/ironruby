@@ -395,25 +395,36 @@ namespace IronRuby.Builtins {
         /// else is the prelude's (__ir_step_slow__ in ruby4.rb), whose `def step(*args, **kw)` this
         /// replaces: getting into it cost ~6 us, more than a short Float step's loop. A Fixnum step
         /// loops in Integer.Step; the two overloads typed int pick it without a test. Integer has no
-        /// #step of its own, as in MRI.
+        /// #step of its own, as in MRI. Each overload is the frame a backtrace names Numeric#step
+        /// (Integer.Step has no RubyMethod), so none may be inlined into its rule or leave by a tail
+        /// call, which optimized code makes of a call in tail position (see ClrFloat's Power).
         /// </summary>
         [RubyMethod("step")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Step(CallSiteStorage<Func<CallSite, object, Proc, object, object, object>>/*!*/ slow,
             BlockParam block, int self, int limit) {
-            return Integer.Step(slow, block, self, limit);
+            object kept = Integer.Step(slow, block, self, limit);
+            GC.KeepAlive(slow);
+            return kept;
         }
 
         [RubyMethod("step")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Step(CallSiteStorage<Func<CallSite, object, Proc, object, object, object>>/*!*/ slow,
             BlockParam block, int self, int limit, int step) {
-            return Integer.Step(slow, block, self, limit, step);
+            object kept = Integer.Step(slow, block, self, limit, step);
+            GC.KeepAlive(slow);
+            return kept;
         }
 
         [RubyMethod("step")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         [ReceivesKeywords]
         public static object Step(CallSiteStorage<Func<CallSite, object, Proc, object, object, object>>/*!*/ slow,
             BlockParam block, object self, params object[]/*!*/ args) {
-            return Integer.Step(slow, block, self, args);
+            object kept = Integer.Step(slow, block, self, args);
+            GC.KeepAlive(slow);
+            return kept;
         }
 
         #endregion
