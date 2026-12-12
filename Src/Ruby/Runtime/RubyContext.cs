@@ -4239,6 +4239,12 @@ namespace IronRuby.Runtime {
         /// $stderr are IO objects of its own over the same streams (CRuby's rb_io_prep_stdio).
         /// </summary>
         public RubyIO InitialStandardInput { get; private set; }
+
+        /// <summary>
+        /// The main program, when it was read from standard input (`ruby -`): the bytes after its
+        /// __END__ are what STDIN, which is DATA then, goes on to read.
+        /// </summary>
+        internal byte[] StandardInputProgram { get; set; }
         public RubyIO InitialStandardOutput { get; private set; }
         public RubyIO InitialStandardErrorOutput { get; private set; }
 

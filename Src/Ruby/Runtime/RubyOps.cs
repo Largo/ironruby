@@ -157,6 +157,17 @@ namespace IronRuby.Runtime {
         public static void SetDataConstant(RubyScope/*!*/ scope, string/*!*/ dataPath, int dataOffset) {
             Debug.Assert(dataOffset >= 0);
             RubyContext context = scope.RubyContext;
+            byte[] program = context.StandardInputProgram;
+            if (dataPath == "-" && program != null && dataOffset <= program.Length && context.InitialStandardInput != null) {
+                // A program read from stdin: MRI's parser stops at __END__ and leaves the rest in
+                // stdin, and DATA is STDIN itself. The whole program has been read here, so STDIN
+                // reads the rest from it.
+                context.StandardInputProgram = null;
+                RubyIO stdin = context.InitialStandardInput;
+                stdin.SetStream(new MemoryStream(program, dataOffset, program.Length - dataOffset, false));
+                context.ObjectClass.SetConstant("DATA", stdin);
+                return;
+            }
             if (!context.DomainManager.Platform.FileExists(dataPath)) {
                 // -e and stdin scripts also compile as TopScopeFactoryKind.Main and can contain
                 // __END__. MRI does not define DATA for those; defining it as nil would make

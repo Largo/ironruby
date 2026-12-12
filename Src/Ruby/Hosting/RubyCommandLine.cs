@@ -94,7 +94,10 @@ namespace IronRuby.Hosting {
                         return status.Value;
                     }
                 }
-                return RunFile(Engine.CreateScriptSource(new BinaryContentProvider(program.ToArray()), "-",
+                byte[] programBytes = program.ToArray();
+                // what follows an __END__ in it is DATA, read from STDIN (RubyOps.SetDataConstant)
+                ((RubyContext)Language).StandardInputProgram = programBytes;
+                return RunFile(Engine.CreateScriptSource(new BinaryContentProvider(programBytes), "-",
                     GetSourceCodeEncoding(), SourceCodeKind.File));
             }
 
