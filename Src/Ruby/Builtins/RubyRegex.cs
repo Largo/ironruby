@@ -2823,8 +2823,18 @@ namespace IronRuby.Builtins {
             if (encoding.IsAsciiIdentity) {
                 // /n reads the source as BINARY
                 bool pinned;
-                error = Preprocess(pattern.ToByteArray(), (options & RubyRegexOptions.EncodingMask) == RubyRegexOptions.FIXED ?
-                    RubyEncoding.Binary : encoding, (options & RubyRegexOptions.Extended) != 0, out pinned);
+                int nonAsciiEscape;
+                RubyEncoding fixedEncoding;
+                bool binary = (options & RubyRegexOptions.EncodingMask) == RubyRegexOptions.FIXED;
+                error = Preprocess(pattern.ToByteArray(), binary ? RubyEncoding.Binary : encoding, (options & RubyRegexOptions.Extended) != 0,
+                    out pinned, out nonAsciiEscape, out fixedEncoding);
+                // rb_reg_initialize: what the pattern fixes has to be what NOENCODING or FIXEDENCODING asks for -
+                // Regexp.new("\\u3042", Regexp::NOENCODING) is not BINARY
+                if (error == null && fixedEncoding != null &&
+                    (binary && fixedEncoding != RubyEncoding.Binary ||
+                     (options & RubyRegexOptions.FixedEncoding) != 0 && fixedEncoding != encoding)) {
+                    error = "incompatible character encoding";
+                }
             } else if (pattern.ContainsInvalidCharacters()) {
                 error = "invalid multibyte character";
             }

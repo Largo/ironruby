@@ -3842,6 +3842,10 @@ namespace IronRuby.Runtime {
         /// </summary>
         private static MutableString/*!*/ InDynamicRegexEncoding(MutableString/*!*/ pattern, RubyRegexOptions options,
             RubyEncoding fixedEncoding, params MutableString[]/*!*/ fragments) {
+            // rb_reg_initialize: a fragment that fixes an encoding other than BINARY (a \u escape) cannot be /n
+            if ((options & RubyRegexOptions.EncodingMask) == RubyRegexOptions.FIXED && fixedEncoding != null && fixedEncoding != RubyEncoding.Binary) {
+                throw new RegexpError("incompatible character encoding: /" + pattern.ToString() + "/");
+            }
             if ((options & RubyRegexOptions.EncodingMask) != 0) {
                 // the option decides
                 return pattern;

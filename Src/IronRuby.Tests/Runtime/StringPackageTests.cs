@@ -104,5 +104,25 @@ RegexpError
 /abc/
 ");
         }
+
+        public void Regexp_NoEncodingFixed1() {
+            TestOutput(@"
+[[""\\u3042"", Regexp::NOENCODING], [""\\u3042"".b, Regexp::NOENCODING], [""\\u0061"", Regexp::NOENCODING],
+ [""\\xE3\\x81\\x82"", Regexp::NOENCODING], [""\\u3042"".encode(""EUC-JP""), Regexp::FIXEDENCODING]].each do |src, o|
+  begin; r = Regexp.new(src, o); p [r, r.encoding]; rescue RegexpError => e; p e; end
+end
+$s = ""a""
+begin; p eval(%q(/\u3042#{$s}/n)); rescue RegexpError => e; p e; end
+begin; p eval(%q(/#{$s}\u3042/n)); rescue RegexpError => e; p e; end
+", @"
+#<RegexpError: incompatible character encoding: /\u3042/>
+#<RegexpError: incompatible character encoding: /\u3042/>
+[/\u0061/n, #<Encoding:US-ASCII>]
+[/\xE3\x81\x82/n, #<Encoding:BINARY (ASCII-8BIT)>]
+#<RegexpError: incompatible character encoding: /\u3042/>
+#<RegexpError: incompatible character encoding: /\u3042a/>
+#<RegexpError: incompatible character encoding: /a\u3042/>
+");
+        }
     }
 }
