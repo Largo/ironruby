@@ -1627,6 +1627,19 @@ namespace IronRuby.Builtins {
         private void TrackEncoding(MutableString/*!*/ str) {
             RubyEncoding encoding = str.Encoding;
 
+            // An empty argument goes into any result, as rb_enc_compatible says of an empty string:
+            // "%s" % "".encode("UTF-16LE") is still UTF-8.
+            if (str.IsEmpty) {
+                return;
+            }
+
+            // Once a UTF-16 or UTF-32 argument has fixed the result's encoding, nothing in another encoding goes in,
+            // ASCII included: rb_enc_compatible finds no common encoding for a result that is not ASCII compatible,
+            // so "%s%s" % [s.encode("UTF-16LE"), "a"] raises.
+            if (_argEncoding != null && !_argEncoding.IsAsciiIdentity && encoding != null && encoding != _argEncoding) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEncodingCompatibilityError(_argEncoding, encoding));
+            }
+
             // A string of nothing but ASCII goes into any result - but only where an ASCII byte
             // means itself. "world" in UTF-16LE is ASCII in name only: its bytes are not the
             // characters they look like, and MRI will not let them into a UTF-8 result.

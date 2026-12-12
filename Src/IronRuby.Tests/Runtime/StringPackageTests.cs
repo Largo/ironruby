@@ -35,6 +35,10 @@ re = Regexp.new('(?:[](?#\x{7FFFFFFF})])')
 p re.to_s, re.source
 p Regexp.new('a(?#\x{41})b') =~ ""xab""
 begin; Regexp.new('\x{41}'); rescue RegexpError => e; p e; end
+begin; Regexp.new(""a # x(?#y\n)b"", Regexp::EXTENDED); rescue RegexpError => e; p e.class; end
+begin; Regexp.new(""(?x)a # x(?#y\n)b""); rescue RegexpError => e; p e.class; end
+p Regexp.new(""(?x:a # x)(?#y\n)b"") =~ ""ab""
+p Regexp.new(""a # [\n(?#c)b"", Regexp::EXTENDED) =~ ""ab""
 ", @"
 #<Encoding:UTF-16LE>
 true
@@ -56,6 +60,10 @@ RegexpError
 ""(?:[](?#\\x{7FFFFFFF})])""
 1
 #<RegexpError: invalid hex escape: /\x{41}/>
+RegexpError
+RegexpError
+0
+0
 ");
         }
 
@@ -73,6 +81,10 @@ begin; sprintf(""%*s"", 2**31 - 2, ""\u3042""); rescue => e; p e; end
 s = ""%s"" % ""\u0141"".encode(""UTF-16LE"")
 p s.encoding, s == ""\u0141"".encode(""UTF-16LE"")
 begin; ""a%s"" % ""\u0141"".encode(""UTF-16BE""); rescue => e; p e; end
+w = ""\u0141"".encode(""UTF-16LE"")
+begin; ""%s%s"" % [w, ""a""]; rescue => e; p e; end
+p((""%s"" % """".encode(""UTF-16LE"")).encoding)
+p((""%s%s"" % [w, """".encode(""UTF-16BE"")]) == w)
 ", @"
 #<RuntimeError: array modified during formatting>
 #<RuntimeError: array modified during formatting>
@@ -82,6 +94,9 @@ begin; ""a%s"" % ""\u0141"".encode(""UTF-16BE""); rescue => e; p e; end
 #<Encoding:UTF-16LE>
 true
 #<Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16BE>
+#<Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8>
+#<Encoding:UTF-8>
+true
 ");
         }
 
