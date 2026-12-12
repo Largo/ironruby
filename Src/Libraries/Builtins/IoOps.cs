@@ -621,14 +621,19 @@ namespace IronRuby.Builtins {
             if (RubyFileOps.DirectoryExists(self.Context, path)) {
                 // open(2) takes a directory read-only, and MRI hands that descriptor back. The CLR
                 // has no stream for a directory, so it goes into the table as a bare descriptor.
+                // The access asked for goes to open(2) as it is (IOMode's 0, 1 and 2 are O_RDONLY,
+                // O_WRONLY and O_RDWR): for writing it refuses a directory with EISDIR, as MRI's
+                // open does, rather than a read-only descriptor the caller did not ask for.
                 if (!Posix.IsAvailable) {
                     return -1;
                 }
                 string directory = self.Context.DecodePath(path);
                 int errno;
-                int fd = Posix.Open(directory, Posix.O_RDONLY | Posix.O_CLOEXEC, out errno);
+                int access = (int)(info.Mode & IOMode.ReadWriteMask);
+                int fd = Posix.Open(directory, access | Posix.O_CLOEXEC, out errno);
                 if (fd < 0) {
-                    throw Posix.Error(errno, directory, self.Context);
+                    // "Is a directory @ rb_sysopen - path", as MRI's rb_sysopen fails
+                    throw RubyExceptions.CreateErrno(self.Context, errno, directory, "rb_sysopen");
                 }
                 return self.Context.AllocateFileDescriptor(new DescriptorStream(fd, true, false, true));
             }

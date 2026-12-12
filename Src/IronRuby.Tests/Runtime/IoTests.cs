@@ -1675,5 +1675,37 @@ File.delete(path)
 ""abc""
 ");
         }
+
+        /// <summary>
+        /// IO.sysopen of a directory asks open(2) for the access the mode names: for writing (File::WRONLY, File::RDWR, "w", "r+")
+        /// it raises Errno::EISDIR "Is a directory @ rb_sysopen - path", as MRI does, where it handed back a read-only descriptor;
+        /// read-only it still answers a descriptor. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_SysopenDirectoryForWriting1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) { return; }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  [File::WRONLY, File::RDWR, File::WRONLY | File::CREAT, ""w"", ""r+"", File::RDONLY, ""r""].each do |mode|
+    r = (IO.sysopen(d, mode) rescue $!)
+    if r.is_a?(Integer)
+      p [mode, :fd]
+      IO.for_fd(r).close
+    else
+      p [mode, r.class, r.message.sub(d, ""DIR"")]
+    end
+  end
+end
+", @"
+[1, Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[2, Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[65, Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[""w"", Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[""r+"", Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[0, :fd]
+[""r"", :fd]
+");
+        }
     }
 }
