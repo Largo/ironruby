@@ -1226,6 +1226,7 @@ namespace IronRuby.Tests {
                 MatchData_GroupNameEncoding1,
                 Regexp_BinaryMatchWarningOnce1,
                 String_CapacityPointer1,
+                String_AppendAsBytesOrder1,
                 Time_YearBeyondInt1,
                 Time_NewStringSignedYear1,
                 Time_NewStringFieldRange1,

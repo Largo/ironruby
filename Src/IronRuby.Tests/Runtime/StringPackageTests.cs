@@ -195,5 +195,29 @@ true
 #<Encoding:BINARY (ASCII-8BIT)>
 ");
         }
+
+        public void String_AppendAsBytesOrder1() {
+            TestOutput(@"
+require 'ruby4'
+$target = +""abcdefghij""
+$value = ""x"" * 5
+def Warning.warn(message, category: nil)
+  $value.replace(""w"" * 3) if category == :deprecated
+end
+Warning[:deprecated] = true
+$target.append_as_bytes($value, 0x41, $value)
+p $target
+c = ""chilled""
+c.append_as_bytes($value, 0x42, $value)
+p c
+begin; ""x"".freeze.append_as_bytes(1); rescue => e; p e.class; end
+begin; (+""x"").append_as_bytes(1, :a); rescue => e; p e; end
+", @"
+""abcdefghijxxxxxAxxxxx""
+""chilledwwwBwww""
+FrozenError
+#<TypeError: wrong argument type Symbol (expected String or Integer)>
+");
+        }
     }
 }
