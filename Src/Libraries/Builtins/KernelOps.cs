@@ -1789,6 +1789,20 @@ namespace IronRuby.Builtins {
             return ArgfRead(storage, scope, self, "__ir_readline__", args);
         }
 
+        /// <summary>
+        /// The global ARGF's line number (argf.rb), which an assignment to $. sets too.
+        /// </summary>
+        [RubyMethod("__ir_argf_lineno__", RubyMethodAttributes.PrivateInstance)]
+        public static int GetArgfLineNumber(RubyContext/*!*/ context, object self) {
+            return context.InputProvider.ArgfLineNumber;
+        }
+
+        [RubyMethod("__ir_argf_lineno__=", RubyMethodAttributes.PrivateInstance)]
+        public static int SetArgfLineNumber(RubyContext/*!*/ context, object self, int value) {
+            context.InputProvider.ArgfLineNumber = value;
+            return value;
+        }
+
         private static object ArgfRead(CallSiteStorage<Func<CallSite, object, RubyArray, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, string/*!*/ method, object[]/*!*/ args) {
             var site = storage.GetCallSite(method, new RubyCallSignature(0, RubyCallFlags.HasImplicitSelf | RubyCallFlags.HasSplattedArgument));

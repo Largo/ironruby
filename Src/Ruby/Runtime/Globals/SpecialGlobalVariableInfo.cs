@@ -248,7 +248,10 @@ namespace IronRuby.Runtime {
                     return;
 
                 case GlobalVariableId.LastInputLineNumber:
-                    context.InputProvider.LastInputLineNumber = context.CastToFixnum(value);
+                    // MRI's argf_lineno_setter: ARGF.last_lineno = ARGF.lineno = n
+                    int lineNumber = context.CastToFixnum(value);
+                    context.InputProvider.LastInputLineNumber = lineNumber;
+                    context.InputProvider.ArgfLineNumber = lineNumber;
                     return;
 
                 case GlobalVariableId.CommandLineArguments:

@@ -1199,6 +1199,7 @@ namespace IronRuby.Tests {
                 Argf_SeekOpensNextFile1,
                 Argf_ReadAtEndBuffer1,
                 Argf_NonStringArgv1,
+                Argf_CopyLineNumber1,
                 Compiler_ShareableConstantValue1,
                 Compiler_ShareableConstantValue2,
                 Library_NestedDefinitionConflict1,
