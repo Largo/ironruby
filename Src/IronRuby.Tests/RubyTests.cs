@@ -260,6 +260,7 @@ namespace IronRuby.Tests {
                 Regex_LookBehindLazyInterval1,
                 Regex_LookBehindRelativeCall1,
                 Regex_FailedPatternWarnings1,
+                Regex_PrescanFailureWarnings1,
                 Kernel_OptimizedMethodRedefinition1,
                 Kernel_OptimizedMethodTable1,
                 MatchData_MatchIndex1,

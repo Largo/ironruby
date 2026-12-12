@@ -1746,6 +1746,30 @@ RegexpError: invalid backref number/name
         }
 
         /// <summary>
+        /// A pattern with a call or a level backreference is scanned twice, and when the first scan fails the warnings
+        /// Onigmo gave before the error are still reported (a**\gx[). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_PrescanFailureWarnings1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """").sub(/: \/.*\z/m, ""\n""))
+['a**\gx[', 'a**(?<=\g<1>', '(a)\g<1>*+'].each do |s|
+  begin
+    p Regexp.new(s).source
+  rescue RegexpError => e
+    puts ""#{e.class}: #{e.message.sub(/: \/.*/, '')}""
+  end
+end
+", @"
+regular expression has redundant nested repeat operator '*'
+invalid subexp call
+RegexpError: premature end of char-class
+regular expression has redundant nested repeat operator '*'
+RegexpError: end pattern with unmatched parenthesis
+""(a)\\g<1>*+""
+", 0, 3);
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.

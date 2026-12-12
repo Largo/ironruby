@@ -807,7 +807,14 @@ namespace IronRuby.Builtins {
                     collector._extended = (_clrOptions & RegexOptions.IgnorePatternWhitespace) != 0;
                     collector._ignoreCase = (_clrOptions & RegexOptions.IgnoreCase) != 0;
                     _state.Collecting = true;
-                    collector.TransformBody();
+                    try {
+                        collector.TransformBody();
+                    } catch {
+                        // the pass that fails is the collecting one, and the warnings Onigmo gives before the error are its
+                        // (on success the rendering pass gives them again, and only its are reported)
+                        _warnings = collector._warnings;
+                        throw;
+                    }
                     _state.Collecting = false;
                     _state.OpenGroups.Clear();
                 }
