@@ -1705,5 +1705,39 @@ p [x.equal?(y), x.object_id == y.object_id, x.object_id, m.object_id, n.object_i
 [true, true, 2199023255553, 9223372036854775807, -9223372036854775807, 4294967297, 15]
 ");
         }
+
+        /// <summary>
+        /// Numeric#to_c is Numeric's (MRI's numeric_to_c) for Integer and Float too.
+        /// </summary>
+        public void Numeric_ToCOwner1() {
+            TestOutput(@"
+require 'ruby4'
+class N < Numeric; end
+[1, -2**70, 1.5, 3r, Complex(1, 2), N.new].each { |x| r = x.to_c; puts ""#{x.class} #{r.real.class} #{r.imaginary} #{r.frozen?}"" }
+p 1.method(:to_c).owner, 1.5.method(:to_c).owner, 3r.method(:to_c).owner, Complex(1).method(:to_c).owner
+p Integer.instance_methods(false).include?(:to_c), Float.instance_methods(false).include?(:to_c)
+class Numeric
+  alias __to_c to_c
+  def to_c = [:numeric, __to_c]
+end
+p 1.to_c, 1.5.to_c, (2**70).to_c
+", @"
+Integer Integer 0 true
+Integer Integer 0 true
+Float Float 0 true
+Rational Rational 0 true
+Complex Integer 2 true
+N N 0 true
+Numeric
+Numeric
+Numeric
+Complex
+false
+false
+[:numeric, (1+0i)]
+[:numeric, (1.5+0i)]
+[:numeric, (1180591620717411303424+0i)]
+");
+        }
     }
 }

@@ -369,6 +369,19 @@ namespace IronRuby.Builtins {
 
         #endregion
 
+        #region to_c
+
+        /// <summary>
+        /// numeric_to_c: rb_complex_new1(self), self + 0i. Numeric's, as in MRI, for every receiver
+        /// (Integer.instance_method(:to_c).owner is Numeric); Integer and Float used to have their own copies.
+        /// </summary>
+        [RubyMethod("to_c")]
+        public static RubyComplex/*!*/ ToComplex(RubyContext/*!*/ context, object self) {
+            return new RubyComplex(context.GetClass(typeof(RubyComplex)), self, Microsoft.Scripting.Runtime.ScriptingRuntimeHelpers.Int32ToObject(0));
+        }
+
+        #endregion
+
         #region step
 
         /// <summary>

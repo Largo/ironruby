@@ -913,10 +913,7 @@ module Kernel
 end
 
 class Numeric
-  # numeric_to_c
-  def to_c
-    ::Complex.__canonicalize__(self, 0)
-  end
+  # numeric_to_c is Numeric#to_c in C# (Numeric.cs).
 
   # num_imaginary (numeric.c)
   def i
