@@ -1717,7 +1717,9 @@ namespace IronRuby.Runtime.Jit {
             }
 
             var constant = node as ConstantVariable;
-            if (constant != null) { return EmitConstant(constant, out type); }
+            if (constant != null) {
+                return IsExpressionQualified(constant) ? EmitExpressionQualifiedConstant(constant, out type) : EmitConstant(constant, out type);
+            }
 
             var caseExpr = node as CaseExpression;
             if (caseExpr != null) { return EmitCase(caseExpr, out type); }
@@ -2315,6 +2317,24 @@ namespace IronRuby.Runtime.Jit {
         /// `if', a `break' value) is a new box, not the cached one, as it was.
         /// </summary>
         internal static readonly bool CachedIntBoxes = Environment.GetEnvironmentVariable("IR_JIT_CACHED_INTS") != "0";
+
+        /// <summary>
+        /// IR_JIT_TESTED_BOXES=0: an Integer a type test takes as an object (`i.is_a?(C)', `C === i') is the small-integer
+        /// cache's box (Coerce), as it was.
+        /// </summary>
+        internal static readonly bool TestedBoxes = Environment.GetEnvironmentVariable("IR_JIT_TESTED_BOXES") != "0";
+
+        /// <summary>
+        /// An Int that a helper inlined into the body type-tests at once (IsKindOf, ModuleCaseEquals: ClassOf's casts) as an
+        /// object: boxed where the .NET JIT sees the box made, so that it knows the exact type and folds those tests into one
+        /// GetImmediateClassOfNonRubyObject. Int32ToObject's box (Coerce) is an object of unknown type to it: the tests and
+        /// ClassOf stayed calls, about 8 instructions more per test (`i.is_a?(Integer)', callgrind). Every other value, and
+        /// an Int that is stored or merged, is Coerce's.
+        /// </summary>
+        private MSA.Expression/*!*/ BoxForTest(MSA.Expression/*!*/ e, JT from) {
+            if (from == JT.Int && TestedBoxes && !(e is MSA.ConstantExpression)) { return Ast.Convert(e, typeof(object)); }
+            return Coerce(e, from, JT.Obj);
+        }
 
         /// <summary>
         /// IR_JIT_DISCARDED_ARMS=0: an `if', `unless', `case' or `c ? a : b' whose value nothing reads still makes it, its arms
@@ -3661,7 +3681,7 @@ namespace IronRuby.Runtime.Jit {
             if (folded == null || !(folded.Value is RubyModule)) { throw Bail("=== of a constant that is no module"); }
             var site = new JitRuntime.KernelMethodSite("===", LibraryMethods("===", _context.ModuleClass));
             JT vt;
-            var value = Coerce(Emit(node.Arguments.Expressions[0], out vt), vt, JT.Obj);
+            var value = BoxForTest(Emit(node.Arguments.Expressions[0], out vt), vt);
             _canDeopt = true;
             type = JT.Bool;
             return Ast.Call(JitRuntime.M("ModuleCaseEquals"), Ast.Constant(_context), module, value, Ast.Constant(site));
@@ -3697,7 +3717,7 @@ namespace IronRuby.Runtime.Jit {
                 receiver = _self;
             } else {
                 JT rt;
-                receiver = Coerce(Emit(node.Target, out rt), rt, JT.Obj);
+                receiver = BoxForTest(Emit(node.Target, out rt), rt);
             }
             JT ct;
             var module = Coerce(Emit(node.Arguments.Expressions[0], out ct), ct, JT.Obj);
@@ -4081,6 +4101,9 @@ namespace IronRuby.Runtime.Jit {
                 var value = (tt == JT.Int && !(t is MSA.ConstantExpression)) ? Ast.Convert(t, typeof(object)) : Coerce(t, tt, JT.Obj);
                 return EmitIdentityCall(node.MethodName, value, null, out type);
             }
+
+            // `v.class' on any object (JitCompiler.Objects.cs).
+            if (IsClassCall(node)) { return EmitClassCall(node, out type); }
 
             // `x', `self.x', `@o.x', `o.x' in a method, x an attr_reader of the receiver (JitCompiler.Objects.cs).
             if (argc == 0 && _loop == null) {
@@ -5619,7 +5642,7 @@ namespace IronRuby.Runtime.Jit {
             if (body != null) { return WalkBody(body); }
 
             var constant = node as ConstantVariable;
-            if (constant != null) { return WalkConstant(constant) || No(node); }
+            if (constant != null) { return WalkConstant(constant) || (JitCompiler.IsExpressionQualified(constant) && Walk(constant.Qualifier)) || No(node); }
 
             var caseExpr = node as CaseExpression;
             if (caseExpr != null) { return WalkCase(caseExpr); }
@@ -5820,6 +5843,8 @@ namespace IronRuby.Runtime.Jit {
                 // `x.is_a?(C)' and the like (JitCompiler.EmitTypeTest): x is any object, C a constant
                 return (node.Target == null || Walk(node.Target)) && (WalkConstant((ConstantVariable)args.Expressions[0]) || No(node));
             }
+
+            if (JitCompiler.IsClassCall(node)) { return Walk(node.Target); }
 
             // `v.nil?', `v == w', `v != w', `v.equal?(w)' on any object (JitCompiler.EmitIdentityCall); `=='
             // and `!=' between numbers stay EmitBinary's, and `s == "lit"' is EmitStringLiteralComparison's,

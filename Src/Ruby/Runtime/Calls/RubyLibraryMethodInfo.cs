@@ -143,6 +143,26 @@ namespace IronRuby.Runtime.Calls {
             return ArrayUtils.ConvertAll(MethodBases, (o) => o.ReflectionInfo);
         }
 
+        /// <summary>
+        /// <see cref="GetMembers"/>, made once and shared: for the runtime's own questions about what the method is
+        /// (DispatchIntrinsics), which must not change it. A shared rule's version test asks them for every class it is to take
+        /// in, the singleton class of each OpenStruct among them, and each answer made a new array of the overloads' members
+        /// (some 17,000 instructions of an OpenStruct.new of three members). GetMembers' array goes to Ruby code, which may.
+        /// </summary>
+        internal MemberInfo/*!*/[]/*!*/ SharedMembers {
+            get {
+                if (!_CacheMembers) {
+                    return GetMembers();
+                }
+                return _sharedMembers ?? (_sharedMembers = GetMembers());
+            }
+        }
+
+        private MemberInfo[] _sharedMembers;
+
+        // IR_MEMBERS_CACHE=0: each question makes the array anew.
+        private static readonly bool _CacheMembers = Environment.GetEnvironmentVariable("IR_MEMBERS_CACHE") != "0";
+
         protected internal override RubyMemberInfo/*!*/ Copy(RubyMemberFlags flags, RubyModule/*!*/ module) {
             return new RubyLibraryMethodInfo(_overloads, flags, module);
         }
@@ -187,7 +207,9 @@ namespace IronRuby.Runtime.Calls {
         // The overload the resolver picked for calls of the method of several overloads, by the types they were made with.
         private Dictionary<LibraryResolutionKey, int> _resolvedOverloads;
 
-        internal LibraryCallPlan GetCallPlan(int index) {
+        // name: the name the method is called by - one, as each name the library defines has a method of its own and an
+        // alias's copy has its OriginalName - which names the frame its conversions raise their errors in
+        internal LibraryCallPlan GetCallPlan(int index, string/*!*/ name) {
             var states = _callPlanStates;
             if (states == null) {
                 Interlocked.CompareExchange(ref _callPlanStates, new object[MethodBases.Length], null);
@@ -196,7 +218,7 @@ namespace IronRuby.Runtime.Calls {
 
             var state = states[index];
             if (state == null) {
-                state = (object)LibraryCallPlan.TryCreate(Context, MethodBases[index]) ?? NoCallPlan;
+                state = (object)LibraryCallPlan.TryCreate(Context, MethodBases[index], MetaObjectBuilder.GetLibraryFrameLabel(this, name)) ?? NoCallPlan;
                 Interlocked.CompareExchange(ref states[index], state, null);
                 state = states[index];
             }
@@ -250,10 +272,22 @@ namespace IronRuby.Runtime.Calls {
             }
         }
 
+        // super into a library method is a call of a C function in MRI too: :c_call and :c_return, as for a call
+        internal override void BuildSuperCallNoFlow(MetaObjectBuilder/*!*/ metaBuilder, CallArguments/*!*/ args, string/*!*/ name, RubyModule/*!*/ declaringModule) {
+            base.BuildSuperCallNoFlow(metaBuilder, args, name, declaringModule);
+
+            if (TracePoint.CCallTracing && !metaBuilder.Error && metaBuilder.Result != null) {
+                metaBuilder.Result = AddCallTracing(this, metaBuilder.Result, args, name);
+            }
+        }
+
         /// <summary>
         /// :c_call before and :c_return after <paramref name="call"/>, the body of a rule for <paramref name="info"/>, a
         /// method CRuby implements in C (a library method, an attr_reader or attr_writer). Only for a rule bound while
-        /// c_call is traced: switching it on or off rebinds every rule.
+        /// c_call is traced: switching it on or off rebinds every rule. A call left by an exception (a raise, throw, a break
+        /// out of its block) reports :c_return with nil on its way out, as MRI does when it pops the C frame
+        /// (rb_vm_pop_cfunc_frame); the hook of a normal return is outside the handler, so an exception it raises is not
+        /// reported again.
         /// </summary>
         internal static Expression/*!*/ AddCallTracing(RubyMemberInfo/*!*/ info, Expression/*!*/ call, CallArguments/*!*/ args, string/*!*/ name) {
             Expression scope = AstUtils.Convert(args.MetaScope.Expression, typeof(RubyScope));
@@ -261,15 +295,23 @@ namespace IronRuby.Runtime.Calls {
             Expression method = AstUtils.Constant(info, typeof(RubyMemberInfo));
             Expression methodName = AstUtils.Constant(name);
             Expression before = Methods.TraceLibraryCall.OpCall(scope, target, method, methodName);
+            Expression unwound = Methods.TraceLibraryReturn.OpCall(scope, target, method, methodName, AstUtils.Constant(null));
 
             if (call.Type == typeof(void)) {
-                return Ast.Block(before, call, Methods.TraceLibraryReturn.OpCall(scope, target, method, methodName, AstUtils.Constant(null)));
+                return Ast.Block(
+                    before,
+                    Ast.TryCatch(call, Ast.Catch(typeof(Exception), Ast.Block(unwound, Ast.Rethrow()))),
+                    Methods.TraceLibraryReturn.OpCall(scope, target, method, methodName, AstUtils.Constant(null))
+                );
             }
 
             var result = Ast.Variable(call.Type, "#result");
             return Ast.Block(new[] { result },
                 before,
-                Ast.Assign(result, call),
+                Ast.TryCatch(
+                    Ast.Block(typeof(void), Ast.Assign(result, call)),
+                    Ast.Catch(typeof(Exception), Ast.Block(unwound, Ast.Rethrow()))
+                ),
                 Methods.TraceLibraryReturn.OpCall(scope, target, method, methodName, AstUtils.Convert(result, typeof(object))),
                 result
             );

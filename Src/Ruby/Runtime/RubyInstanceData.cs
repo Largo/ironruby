@@ -145,11 +145,21 @@ namespace IronRuby.Runtime {
     public sealed class RubyInstanceData : IRubyObjectState {
         // TODO: compress
 
-        private static int _CurrentObjectId = 42; // Last unique Id we gave out.
+        // Last unique Id we gave out. They go up in steps of 8, as heap objects' ids do in MRI 4.0
+        // (OBJ_ID_INCREMENT in gc.c), so that none is an Integer's (2n + 1), a Float's (4n + 2),
+        // nil's, true's or false's, or a Symbol's (ending in 0x0c), and ObjectSpace._id2ref can
+        // tell from an id alone which kind of object it names.
+        public const long ObjectIdIncrement = 8;
+        private static long _CurrentObjectId = 8;
+
+        /// <summary>The last id given out, in any runtime of the process.</summary>
+        public static long LastObjectId {
+            get { return Volatile.Read(ref _CurrentObjectId); }
+        }
 
         // Given out lazily, as MRI does since 2.7: most objects are never asked for their id, and
         // the shared counter is a point of contention between threads that allocate.
-        private int _objectId;
+        private long _objectId;
 
         // The values are unused if the object itself implements IRubyObjectState.
         internal bool _frozen;
@@ -186,15 +196,32 @@ namespace IronRuby.Runtime {
         /// WARNING: not all objects store their ID here.
         /// Use ObjectOps.GetObjectId instead.
         /// </summary>
-        internal int ObjectId {
+        internal long ObjectId {
             get {
-                int id = Volatile.Read(ref _objectId);
+                long id = Volatile.Read(ref _objectId);
                 if (id == 0) {
-                    Interlocked.CompareExchange(ref _objectId, Interlocked.Increment(ref _CurrentObjectId), 0);
-                    id = _objectId;
+                    Interlocked.CompareExchange(ref _objectId, Interlocked.Add(ref _CurrentObjectId, ObjectIdIncrement), 0);
+                    id = Volatile.Read(ref _objectId);
                 }
-                return id;
+                return id & ~RegisteredObjectIdFlag;
             }
+        }
+
+        // Set in the id once ObjectSpace._id2ref can find the object by it (RubyUtils.GetObjectId): an id is a multiple of
+        // ObjectIdIncrement, so its low bit is free. Until then a thread that finds the id given out registers it too, rather
+        // than return an id another thread has given out and not yet registered, which _id2ref would not find.
+        private const long RegisteredObjectIdFlag = 1;
+
+        /// <summary>The object's id, if it has one that ObjectSpace._id2ref finds it by; 0 otherwise.</summary>
+        internal long RegisteredObjectId {
+            get {
+                long id = Volatile.Read(ref _objectId);
+                return ((id & RegisteredObjectIdFlag) != 0) ? id & ~RegisteredObjectIdFlag : 0;
+            }
+        }
+
+        internal void MarkObjectIdRegistered() {
+            Interlocked.Or(ref _objectId, RegisteredObjectIdFlag);
         }
 
         /// <summary>

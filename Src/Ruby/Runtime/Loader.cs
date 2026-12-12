@@ -765,9 +765,11 @@ namespace IronRuby.Runtime {
                             _corePreludeThread = null;
                         }
                         EnterFile();
+                        _requireDepth++;
                         try {
                             loaded = Execute(globalScope, compiledCode);
                         } finally {
+                            _requireDepth--;
                             ExitFile();
                             if (corePrelude) {
                                 _corePreludeThread = null;
@@ -1371,6 +1373,16 @@ namespace IronRuby.Runtime {
 
         internal static bool IsLoadingFile {
             get { return _loadDepth > 0; }
+        }
+
+        // How many files this thread is running the top level of through the loader - the core prelude, a require, a load, an
+        // autoload - not counting the main script. The method JIT reads it (JitStub.DeferredWhileRequiring): a method called often
+        // while files load is not yet one the program runs often. Per thread, as _loadDepth: it only picks when to compile.
+        [ThreadStatic]
+        private static int _requireDepth;
+
+        internal static bool IsRequiringFile {
+            get { return _requireDepth > 0; }
         }
 
         internal static void EnterFile() {

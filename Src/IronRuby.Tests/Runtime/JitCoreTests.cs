@@ -655,6 +655,129 @@ p f.sum(true, [3, 9, 1]) { |x| -x }
         }
 
         /// <summary>
+        /// A hot `for' over an Array or an Integer Range is outlined into the iterator's loop (BlockLoopSite, IR_FOR_LOOP_OSR): its
+        /// variable is the method's local, assigned by the copy and kept after the loop; the body's locals likewise; the loop's
+        /// value is the receiver; an element of another type part way and a raise leave the locals as the block would;
+        /// caller from the body sees the block's frame and the iterator's.
+        /// </summary>
+        public void LightFrame_ForLoopOutlined1() {
+            int specialized = IronRuby.Runtime.Osr.OsrLoopSite.Specialized;
+            TestOutput(@"
+require 'ruby4'
+class F
+  def sum(list)
+    s = 0
+    r = for e in list
+      s += e
+      last = e * 2
+    end
+    [s, e, last, r.equal?(list)]
+  end
+  def range(n)
+    s = 0
+    for i in 1..n
+      s += i
+    end
+    [s, i]
+  end
+  def mixed(list)
+    s = 0
+    for e in list
+      s += e
+    end
+    [s, e]
+  rescue TypeError
+    [:type_error, s, e]
+  end
+  def callers(list)
+    seen = nil
+    for e in list
+      seen = caller_locations(0, 3).map(&:label) if e == list.last
+    end
+    seen
+  end
+end
+f = F.new
+a = (1..200).to_a
+r = nil
+300.times { |i| r = [f.sum(a + [i % 2]), f.range(150 + i % 2), f.mixed(a), f.callers(a)] }
+p r
+p f.sum([]), f.range(0), f.mixed(a + [0.5]), f.mixed(a + [nil] + a)
+", @"
+[[20101, 1, 2, true], [11476, 151], [20100, 200], [""block in F#callers"", ""Array#each"", ""F#callers""]]
+[0, nil, nil, true]
+[0, nil]
+[20100.5, 0.5]
+[:type_error, 20100, nil]
+");
+            int specializedHere = IronRuby.Runtime.Osr.OsrLoopSite.Specialized - specialized;
+            Assert(specializedHere >= 3, System.String.Format("loops specialized: {0} (expected 3)", specializedHere));
+        }
+
+        /// <summary>
+        /// `self::C' and `k::C' in the typed body (JitRuntime.ExpressionQualifiedConstant): the constant the generic bodies cached
+        /// for the module, from the last few modules they read; a constant set again, removed or made private, a subclass's own,
+        /// and a qualifier that is not a module go back to the generic body, which answers as MRI does.
+        /// </summary>
+        public void JitCore_QualifiedConstant1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def tq(x) = (x.call rescue [$!.class, $!.message])
+class QA; C = :qa; def self.c = self::C; def m(k) = k::C; end
+class QB < QA; C = :qb; end
+class QC < QA; end
+r = nil
+400.times { |i| r = [QA.c, QB.c, QC.c, QA.new.m(i.odd? ? QA : QB)] }
+p r
+QC.const_set(:C, :qc)
+QA.send(:remove_const, :C); QA.const_set(:C, :qa2)
+p [QA.c, QB.c, QC.c]
+p tq(-> { QA.new.m(5) }), tq(-> { QA.new.m(nil) })
+QC.private_constant(:C)
+p tq(-> { QC.c })
+", @"
+[:qa, :qb, :qa, :qa]
+[:qa2, :qb, :qc]
+[TypeError, ""5 is not a class/module""]
+[TypeError, ""nil is not a class/module""]
+[NameError, ""private constant QC::C referenced""]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected 1)", specializedHere));
+        }
+
+        /// <summary>
+        /// `v.class' and `self.class::C' in the typed body (JitRuntime.ClassOfValue): Kernel#class's answer for every kind of
+        /// value, a singleton class left out; a BasicObject and a class with a `class' of its own go back to the generic body.
+        /// </summary>
+        public void JitCore_ClassCall1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def tq(x) = (x.call rescue [$!.class, $!.message])
+class KC; C = :kc; def k(v) = v.class; def sc = self.class::C; end
+class KD < KC; C = :kd; end
+o, d = KC.new, KD.new
+r = nil
+400.times { |i| r = [o.k(i), o.k(1.5), o.k(nil), o.k(:s), o.k(d), o.sc, d.sc] }
+p r
+s = Object.new
+def s.z = 1
+p o.k(s), o.k(KC), tq(-> { o.k(BasicObject.new) })
+class KD; def class; :mine; end; end
+p o.k(d), tq(-> { d.sc })
+", @"
+[Integer, Float, NilClass, Symbol, KD, :kc, :kd]
+Object
+Class
+[NoMethodError, ""undefined method 'class' for an instance of BasicObject""]
+:mine
+[TypeError, "":mine is not a class/module""]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected 2)", specializedHere));
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>
@@ -803,6 +926,184 @@ p q
 ");
             int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
             Assert(specializedHere >= 8, System.String.Format("methods specialized: {0} (expected at least 8)", specializedHere));
+        }
+
+        // `i.is_a?(C)', `i.kind_of?(C)', `i.instance_of?(C)' and `C === i' of an Integer the body holds unboxed: the box a
+        // type test takes (JitCompiler.BoxForTest, IR_JIT_TESTED_BOXES) answers as CRuby does, cold, hot, after Integer
+        // includes a module, while it has an is_a? of its own and after String gets a === of its own.
+        public void JitCore_TestedBoxes1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+module TbMark; end
+class TbTests
+  def isa(i) = i.is_a?(Integer)
+  def kindof(i) = i.kind_of?(Comparable)
+  def insof(i) = i.instance_of?(Integer)
+  def marked(i) = i.is_a?(TbMark)
+  def caseeq(i) = Integer === i
+  def caseeq_s(i) = String === i
+  def all(i) = [isa(i), kindof(i), insof(i), marked(i), caseeq(i), caseeq_s(i)]
+end
+t = TbTests.new
+p t.all(1), t.all(5000)
+r = nil
+300.times { |i| r = t.all(i * 1000) }
+p r, t.all(-3), t.all(2**40), t.all(nil)
+class Integer; include TbMark; end
+p t.all(7)
+class Integer; def is_a?(m) = m == String; end
+p t.all(8)
+class Integer; remove_method :is_a?; end
+def String.===(o) = o == 9
+p t.all(9), t.all(10)
+", @"
+[true, true, true, false, true, false]
+[true, true, true, false, true, false]
+[true, true, true, false, true, false]
+[true, true, true, false, true, false]
+[true, true, true, false, true, false]
+[false, false, false, false, false, false]
+[true, true, true, true, true, false]
+[false, true, true, false, true, false]
+[true, true, true, true, true, true]
+[true, true, true, true, true, false]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 6, System.String.Format("methods specialized: {0} (expected at least 6)", specializedHere));
+        }
+
+        // An element store of a typed body (RubyArray.JitReplaceElement, inlined, storing into an exact object[] without
+        // the covariance check: IR_JIT_ARRAY_STORE): hot, then into an array whose storage does not start at its first
+        // slot (after shift), a subclass with a []= of its own, a frozen array, an index past the end and one before the
+        // start - what CRuby 4.0.10 does.
+        public void JitCore_ArrayStore1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class AsStore
+  def initialize(a); @a = a; end
+  attr_accessor :a
+  def swap(i, j); tmp = @a[i]; @a[i] = @a[j]; @a[j] = tmp; end
+  def put(i, v); @a[i] = v; nil; end
+end
+class AsLoud < Array
+  def []=(i, v); super(i, v * 10); end
+end
+s = AsStore.new((1..6).to_a)
+3000.times { |n| s.swap(n % 6, (n * 5) % 6); s.put(n % 6, n) }
+p s.a
+s.a.shift
+s.put(0, :first)
+s.put(-1, :last)
+p s.a
+s.a = AsLoud.new([1, 2, 3])
+s.swap(0, 2)
+p s.a
+s.a = [7, 8].freeze
+p [(s.put(0, 1) rescue $!.class), s.a]
+s.a = [1]
+s.put(3, :grown)
+p s.a, (s.put(-9, 0) rescue $!.class)
+", @"
+[2994, 2, 3, 2997, 2998, 2999]
+[:first, 3, 2997, 2998, :last]
+[30, 2, 10]
+[FrozenError, [7, 8]]
+[1, nil, nil, :grown]
+IndexError
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected at least 2)", specializedHere));
+        }
+
+        // A typed body's Integer narrowing inlined (JitRuntime.AddInt, SubInt, MulInt, DemoteToInt, NarrowLong:
+        // IR_JIT_INLINE_NARROW): sums, differences, products, decrements, stores and returns that cross the Int32 range
+        // after the methods ran hot deopt where the calls did, and give what CRuby 4.0.10 gives.
+        public void JitCore_InlineNarrow1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+
+def t(label)
+  print label.ljust(64), ' => '
+  begin
+    v = yield
+    puts ""#{v.inspect} (#{v.class})""
+  rescue Exception => e
+    puts ""#{e.class}: #{e.message}""
+  end
+end
+
+N = 3000
+MAX = 2**31 - 1
+MIN = -2**31
+
+class Nar
+  def initialize; @count = 0; @v = Array.new(4, 0); end
+  attr_reader :count
+  def dec(n); n1 = n - 1; take(n1); end
+  def inc(n); n1 = n + 1; take(n1); end
+  def mul(a, b); c = a * b; take(c); end
+  def take(x) = x
+  def sum3(a, b, c) = a + b + c
+  def bump(k) = (@count += k)
+  def store(i, x); @v[i] = x - 1; @v[i]; end
+  def countdown(n)
+    r = []
+    n1 = n - 1
+    n1.downto(n - 3) { |i| r << i - 1 }
+    r
+  end
+  def loop_sum(n, step)
+    s = 0
+    i = 0
+    while i < n
+      s += step
+      i += 1
+    end
+    s
+  end
+  def deep(n)
+    return n if n <= 0
+    m = n - 1
+    deep(m) + 1
+  end
+end
+
+o = Nar.new
+N.times do |k|
+  o.dec(k); o.inc(k); o.mul(k, 3); o.sum3(k, 1, 2); o.bump(1); o.store(k % 4, k)
+  o.countdown(k % 50 + 3); o.loop_sum(10, k); o.deep(k % 20)
+end
+
+t('n - 1 at Int32 min') { [o.dec(MIN), o.dec(MIN + 1), o.dec(0)] }
+t('n + 1 at Int32 max') { [o.inc(MAX), o.inc(MAX - 1), o.inc(-1)] }
+t('a product past Int32 and past Int64') { [o.mul(MAX, 2), o.mul(65_536, 65_536), o.mul(2**62, 4), o.mul(-MAX, MAX)] }
+t('a sum of three past Int32') { [o.sum3(MAX, 1, 1), o.sum3(MIN, -1, 0), o.sum3(2**62, 2**62, 2**62)] }
+t('an ivar counter stepping past Int32') { o.bump(MAX); [o.count, o.bump(MAX), o.bump(-2 * MAX)] }
+t('an element store of a value past Int32') { [o.store(0, MIN), o.store(1, 2**63), o.store(2, 7)] }
+t('downto around the Int32 limits') { [o.countdown(MIN + 2), o.countdown(MAX), o.countdown(5)] }
+t('a loop summing past Int32 and Int64') { [o.loop_sum(4, MAX), o.loop_sum(3, 2**62), o.loop_sum(5, 7)] }
+t('recursion handing on a decrement') { [o.deep(25), o.deep(-3)] }
+t('identities and classes after the boundary') {
+  a = o.inc(MAX)
+  b = o.dec(MIN)
+  [a.class, b.class, a == 2**31, b == -2**31 - 1, o.inc(5).equal?(6), o.dec(MAX + 1).equal?(MAX), { o.inc(1) => :k }[2]]
+}
+t('hot again after deopting') { r = 0; N.times { |k| r += o.dec(k) + o.inc(k) }; r }
+", @"
+n - 1 at Int32 min                                               => [-2147483649, -2147483648, -1] (Array)
+n + 1 at Int32 max                                               => [2147483648, 2147483647, 0] (Array)
+a product past Int32 and past Int64                              => [4294967294, 4294967296, 18446744073709551616, -4611686014132420609] (Array)
+a sum of three past Int32                                        => [2147483649, -2147483649, 13835058055282163712] (Array)
+an ivar counter stepping past Int32                              => [2147486647, 4294970294, 3000] (Array)
+an element store of a value past Int32                           => [-2147483649, 9223372036854775807, 6] (Array)
+downto around the Int32 limits                                   => [[-2147483648, -2147483649, -2147483650], [2147483645, 2147483644, 2147483643], [3, 2, 1]] (Array)
+a loop summing past Int32 and Int64                              => [8589934588, 13835058055282163712, 35] (Array)
+recursion handing on a decrement                                 => [25, -3] (Array)
+identities and classes after the boundary                        => [Integer, Integer, true, true, true, true, :k] (Array)
+hot again after deopting                                         => 8997000 (Integer)
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 5, System.String.Format("methods specialized: {0} (expected at least 5)", specializedHere));
         }
 
         public void JitCore_FloatIVars1() {
@@ -1227,6 +1528,47 @@ p seen.uniq
 ");
             int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
             Assert(specializedHere >= 4, System.String.Format("methods specialized: {0} (expected at least 4)", specializedHere));
+        }
+
+        /// <summary>
+        /// ObjectSpace._id2ref turns every kind of id back into its object, as MRI's id2ref does: Integers (2n + 1),
+        /// flonums, Symbols (low byte 0x0c), and any other object asked for its id (multiples of 8, looked up in the
+        /// runtime's weak table). Ids it never gave out raise RangeError with MRI's messages.
+        /// </summary>
+        public void ObjectSpace_Id2RefRoundTrip1() {
+            TestOutput(@"
+Warning[:deprecated] = false
+o = Object.new
+p o.object_id % 8
+[:a.object_id + 256, o.object_id + 1000, 2**80].each do |i|
+  begin
+    ObjectSpace._id2ref(i)
+  rescue RangeError => e
+    puts e.message.sub(/\A\d+ /, ""N "").sub(/0x\h+/, ""0x.."")
+  end
+end
+s = ""str""
+big = 2**70
+[1, -1, 2**40, nil, :a, :""dyn#{1}"", 1.5, 0.0, o, s, big].each do |x|
+  p ObjectSpace._id2ref(x.object_id).equal?(x) || ObjectSpace._id2ref(x.object_id) == x
+end
+", @"
+0
+0x.. is not a symbol id value
+N is not an id value
+N is not an id value
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+");
         }
     }
 }
