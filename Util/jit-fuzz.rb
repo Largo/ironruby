@@ -17,19 +17,20 @@
 #     --mode NAME=SPEC one more mode, e.g. --mode osr=IR_OSR_THRESHOLD=20
 #     --jobs J        (default: the CPUs)             --out DIR   (default: a new directory under /tmp)
 #     --no-shrink     report differences without shrinking them
-#   ruby Util/jit-fuzz.rb shrink [--mode NAME] TREE FILE    shrink FILE (it differs from CRuby in NAME)
+#   ruby Util/jit-fuzz.rb shrink [--mode NAME | --spec SPEC] [--all] TREE FILE
+#                                                     shrink FILE, which differs from CRuby in that mode
 #   ruby Util/jit-fuzz.rb check TREE [FILE...]        run the corpus (Util/jit-fuzz/*.rb) or FILEs in
 #                                                     every mode against the .out next to each
 #
 # A program is a set of units, each a module of its own that prints its own lines, so that one
 # IronRuby process runs many: a unit's world changes stay in its module, except that every unit
 # bumps the global method version, which the comparison does not see. A unit that differs is run
-# again alone, and kept with the other units of its process only when alone it does not differ.
+# again alone; one that alone does not differ is reported `batch', with its process's program.
 #
 # What is compared: stdout and the exit status. A difference is `jit' when the run with
-# -X:NoJIT -X:NoOSR prints what CRuby prints and another mode does not, and `all' when every
-# mode differs (a fault outside the JIT: still reported, at the end, deduplicated by the line
-# CRuby prints). A shrunk program keeps its kind: a `jit' one still matches CRuby with the JIT off.
+# -X:NoJIT -X:NoOSR prints what CRuby prints (that run is made for the purpose when --modes leaves
+# it out) and `all' when it differs too (a fault outside the JIT: shrunk once per message). A
+# shrunk program keeps its kind. The exit status is 1 when anything differed.
 #
 # Each mode runs IronRuby with IR_CONFIG=Release, from TREE/ir.sh; build it first:
 #   dotnet build Src/Console/Ruby.Console.csproj -c Release -p:IronRubyTargetFrameworks=net10.0
@@ -538,42 +539,32 @@ module JitFuzz
   # ---- running ---------------------------------------------------------------------------------
   Result = Struct.new(:out, :status, :seconds)
 
-  def self.spawn_run(cmd_env, argv, file, timeout)
-    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    out = +''
-    status = nil
-    Open3.popen2e(cmd_env, *argv, file, pgroup: true) do |stdin, oe, wait|
-      stdin.close
-      reader = Thread.new { oe.read }
-      unless wait.join(timeout)
-        begin; Process.kill('KILL', -wait.pid); rescue SystemCallError; end
-        wait.join
-        reader.join
-        return Result.new(reader.value.to_s, :timeout, timeout)
-      end
-      out = reader.value.to_s
-      status = wait.value.exitstatus || -(wait.value.termsig || 1)
-    end
-    Result.new(out, status, Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0)
-  end
+  def self.clock = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
-  # stdout only: stderr carries warnings and JIT chatter that are not compared.
+  # Runs FILE and captures stdout (stderr carries warnings and JIT chatter that are not compared),
+  # or both merged for a report. One deadline covers the child's exit and the pipes' EOF: a
+  # descendant that keeps a pipe open must not hold the run past it. At the deadline the process
+  # group is killed and the output so far is kept, marked <timeout>.
   def self.run_stdout(cmd_env, argv, file, timeout, merged: false)
-    return spawn_run(cmd_env, argv, file, timeout) if merged
-    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    Open3.popen3(cmd_env, *argv, file, pgroup: true) do |stdin, o, e, wait|
+    t0 = clock
+    spawn_opts = { pgroup: true }
+    spawn_opts[:err] = [:child, :out] if merged
+    Open3.popen3(cmd_env, *argv, file, **spawn_opts) do |stdin, o, e, wait|
       stdin.close
-      ro = Thread.new { o.read rescue '' }
-      re = Thread.new { e.read rescue '' }
-      unless wait.join(timeout)
-        begin; Process.kill('KILL', -wait.pid); rescue SystemCallError; end
-        wait.join
-        re.join(5)
-        return Result.new(ro.value.to_s + "\n<timeout>", :timeout, timeout)
+      buf = +''
+      ro = Thread.new { begin; while (chunk = o.readpartial(65536)); buf << chunk; end; rescue EOFError, IOError; end }
+      re = Thread.new { e.read rescue nil }
+      left = -> { [t0 + timeout - clock, 0].max }
+      if wait.join(left.()) && ro.join(left.()) && re.join(left.())
+        st = wait.value
+        return Result.new(buf, st.exitstatus || "sig#{st.termsig}", clock - t0)
       end
-      re.join
-      st = wait.value
-      Result.new(ro.value.to_s, st.exitstatus || "sig#{st.termsig}", Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0)
+      begin; Process.kill('KILL', -wait.pid); rescue SystemCallError; end
+      wait.join(5)
+      ro.join(5)
+      re.join(5)
+      [o, e].each { |io| io.close rescue nil }
+      Result.new(buf.dup + "\n<timeout>", :timeout, timeout)
     end
   end
 
@@ -611,11 +602,13 @@ module JitFuzz
   # ---- shrinking ---------------------------------------------------------------------------------
   # ddmin over lines, with two structural passes that use the generator's indentation: drop a
   # block (its header to its `end'), or unwrap it (keep the body). A candidate is kept when CRuby
-  # accepts its syntax, CRuby exits 0, and it still differs in the same way: in `mode' it differs
-  # from CRuby, and, for a `jit' difference, -X:NoJIT -X:NoOSR still prints what CRuby prints.
+  # accepts its syntax, CRuby exits 0, and it still differs in the same way: in the mode it differs
+  # from CRuby, and -X:NoJIT -X:NoOSR still prints what CRuby prints (a `jit' difference) or
+  # still does not (an `all' one).
   class Shrinker
-    def initialize(tree, mode, kind, dir, log: $stderr)
-      @tree, @mode, @kind, @dir, @log = tree, mode, kind, dir, log
+    # SPEC is the mode as the run resolved it (an overridden or added --mode included), not its name.
+    def initialize(tree, spec, kind, dir, log: $stderr)
+      @tree, @spec, @kind, @dir, @log = tree, spec, kind, dir, log
       @n = 0
       @cache = {}
     end
@@ -634,13 +627,16 @@ module JitFuzz
           if c.status != 0
             false
           else
-            r = JitFuzz.ironruby(@tree, MODES.fetch(@mode) { @mode }, f, 120)
+            r = JitFuzz.ironruby(@tree, @spec, f, 120)
             if JitFuzz.same?(c, r)
               false
-            elsif @kind == 'jit' && @mode != 'nojit'
-              JitFuzz.same?(c, JitFuzz.ironruby(@tree, MODES['nojit'], f, 120))
+            elsif @spec == MODES['nojit']
+              @kind == 'all'
             else
-              true
+              # A `jit' difference must stay one the tiers-off run does not have, an `all' one
+              # must keep it: either may otherwise turn into the other while it shrinks.
+              tiers_off_same = JitFuzz.same?(c, JitFuzz.ironruby(@tree, MODES['nojit'], f, 120))
+              @kind == 'jit' ? tiers_off_same : !tiers_off_same
             end
           end
         end
@@ -845,7 +841,7 @@ module JitFuzz
       bad = Hash.new { |h, k| h[k] = {} } # seed => mode => result
       @modes.each do |m, spec|
         r = JitFuzz.ironruby(@tree, spec, file)
-        @mutex.synchronize { @counts[m] += seeds.size }
+        @mutex.synchronize { @counts[m] += srcs.size }
         next if JitFuzz.same?(c, r)
         ru = JitFuzz.by_unit(r.out)
         diff_seeds = srcs.keys.select { |s| (cu.keys | ru.keys).any? { |u| u.start_with?("U#{s}_") && cu[u] != ru[u] } }
@@ -864,10 +860,21 @@ module JitFuzz
       results = @modes.to_h { |m, spec| [m, JitFuzz.ironruby(@tree, spec, file)] }
       differing = results.select { |_, r| !JitFuzz.same?(c, r) }.keys
       if differing.empty?
-        log "~ seed #{seed}: differs only beside other programs (kept as #{file.sub(/s\d+\.rb\z/, 'prog.rb')})"
+        # Alone it prints what CRuby prints: the difference needs the programs run before it in
+        # the batch. Counted as found (the run fails), not shrunk.
+        batch_file = File.join(dir, 'prog.rb')
+        @mutex.synchronize do
+          @counts['diff_batch'] += 1
+          @found << { seed: seed, kind: 'batch', modes: [], file: batch_file, first: nil }
+        end
+        log "~ seed #{seed} [batch]: differs only beside other programs: #{batch_file}"
         return
       end
-      kind = differing.size == @modes.size || (@modes.key?('nojit') && differing.include?('nojit')) ? 'all' : 'jit'
+      # `all' when the run with the tiers off differs too, whichever modes --modes named: the
+      # tiers-off result of a configured mode with that exact spec, else a run of its own.
+      tiers_off_mode = @modes.key(MODES['nojit'])
+      tiers_off = tiers_off_mode ? results[tiers_off_mode] : JitFuzz.ironruby(@tree, MODES['nojit'], file)
+      kind = JitFuzz.same?(c, tiers_off) ? 'jit' : 'all'
       first = first_diff(c.out, results[differing[0]].out)
       @mutex.synchronize do
         @counts["diff_#{kind}"] += 1
@@ -881,12 +888,12 @@ module JitFuzz
         mode = differing.include?('jit') ? 'jit' : differing[0]
         sdir = File.join(dir, "shrink#{seed}")
         FileUtils.mkdir_p(sdir)
-        sh = Shrinker.new(@tree, mode, kind, sdir, log: File.open(File.join(sdir, 'log'), 'w'))
+        sh = Shrinker.new(@tree, @modes[mode], kind, sdir, log: File.open(File.join(sdir, 'log'), 'w'))
         small = sh.shrink(PRELUDE + src)
         sf = File.join(dir, "min#{seed}.rb")
         File.write(sf, small)
         cc = JitFuzz.cruby(sf, 120, merged: true)
-        rr = JitFuzz.ironruby(@tree, MODES.fetch(mode) { @modes[mode] }, sf, 300, merged: true)
+        rr = JitFuzz.ironruby(@tree, @modes[mode], sf, 300, merged: true)
         d = first_diff(cc.out, rr.out)
         log "  minimal (#{small.lines.size - PRELUDE.lines.size} lines past the prelude, mode #{mode}): #{sf}"
         log small.sub(PRELUDE, '').gsub(/^/, '  | ')
@@ -923,6 +930,7 @@ if __FILE__ == $0
   case cmd
   when 'gen'
     seed = Integer(ARGV[0] || 1)
+    abort 'jit-fuzz: a seed is 0 or more (it names the module U<seed>_<unit>)' if seed < 0
     print JitFuzz::Gen.new(seed).program(Integer(ARGV[1] || 1))
   when 'run'
     opts = { seed: 1, count: 1000, batch: 20, jobs: Etc.nprocessors, modes: JitFuzz::MODES.dup, shrink: true, units: 1 }
@@ -938,20 +946,23 @@ if __FILE__ == $0
       o.on('--no-shrink') { opts[:shrink] = false }
     end.parse!
     opts[:tree] = ARGV.shift or abort 'usage: jit-fuzz.rb run [options] TREE'
+    abort 'jit-fuzz: --seed is 0 or more (it names the module U<seed>_<unit>)' if opts[:seed] < 0
+    %i[count batch units jobs].each { |k| abort "jit-fuzz: --#{k} must be at least 1" if opts[k] < 1 }
     opts[:out] ||= Dir.mktmpdir('jit-fuzz-')
     puts "# out: #{opts[:out]}"
     found = JitFuzz::Runner.new(opts).go
     exit(found.empty? ? 0 : 1)
   when 'shrink'
-    mode = 'jit'
+    spec = JitFuzz::MODES['jit']
     kind = 'jit'
     OptionParser.new do |o|
-      o.on('--mode NAME') { |v| mode = v }
+      o.on('--mode NAME') { |v| spec = JitFuzz::MODES.fetch(v) { abort "jit-fuzz: no mode #{v}; --spec SPEC for another" } }
+      o.on('--spec SPEC') { |v| spec = v }
       o.on('--all') { kind = 'all' }
     end.parse!
     tree, file = ARGV
     dir = Dir.mktmpdir('jit-fuzz-shrink-')
-    sh = JitFuzz::Shrinker.new(File.realpath(tree), mode, kind, dir)
+    sh = JitFuzz::Shrinker.new(File.realpath(tree), spec, kind, dir)
     abort 'jit-fuzz: the program does not differ that way to begin with' unless sh.interesting?(File.read(file))
     print sh.shrink(File.read(file))
   when 'check'
