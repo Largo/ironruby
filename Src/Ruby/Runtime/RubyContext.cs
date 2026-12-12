@@ -5592,6 +5592,8 @@ namespace IronRuby.Runtime {
                 if (exit != null) {
                     lastSystemExit = exit;
                 } else {
+                    // it ends the program as the last error does, whatever exit an at_exit block called
+                    lastSystemExit = null;
                     lastException = trapError;
                     _runtimeErrorSink.WriteMessage(MutableString.CreateMutable(FormatException(trapError), RubyEncoding.UTF8));
                 }
