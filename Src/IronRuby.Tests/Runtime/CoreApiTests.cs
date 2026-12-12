@@ -287,6 +287,11 @@ log
             engine.Runtime.Shutdown();
             AssertEquals(log.Count, 1);
             AssertEquals(log[0].ToString(), "false false aborting");
+
+            // The thread that ran it is a host's, and the next runtime it runs sees it alive.
+            var next = Ruby.CreateEngine();
+            AssertEquals(next.Execute<object>("Thread.current.alive? && Thread.current.status == 'run'"), true);
+            next.Runtime.Shutdown();
         }
 
         /// <summary>

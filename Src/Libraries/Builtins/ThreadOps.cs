@@ -311,8 +311,8 @@ namespace IronRuby.Builtins {
             internal long NativeThreadId { get; set; }
 
             /// <summary>
-            /// Set on the main thread when the program has ended and the other threads are being killed: MRI's
-            /// rb_ec_cleanup marks it THREAD_KILLED first, so their ensure clauses see it dead.
+            /// Set on the main thread while the program's end kills the other threads: MRI's rb_ec_cleanup marks it
+            /// THREAD_KILLED first, so their ensure clauses see it dead.
             /// </summary>
             internal volatile bool Ended;
 
@@ -2180,10 +2180,23 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static void TerminateAllThreads(RubyContext/*!*/ context) {
             _terminatingContexts.AddOrUpdate(context, context);
+            RubyThreadInfo mainInfo = null;
             if (context.MainThread != null && context.MainThread == Thread.CurrentThread) {
-                RubyThreadInfo.FromThread(context.MainThread).Ended = true;
+                mainInfo = RubyThreadInfo.FromThread(context.MainThread);
+                mainInfo.Ended = true;
             }
+            try {
+                KillOtherThreads(context);
+            } finally {
+                // The CLR thread outlives this runtime when a host runs it: the next runtime it runs (a test's,
+                // an engine's after IronRuby.create_engine's was shut down) must see it alive again.
+                if (mainInfo != null) {
+                    mainInfo.Ended = false;
+                }
+            }
+        }
 
+        private static void KillOtherThreads(RubyContext/*!*/ context) {
             List<Thread> killed = new List<Thread>();
             List<Thread> busy = new List<Thread>();
 
