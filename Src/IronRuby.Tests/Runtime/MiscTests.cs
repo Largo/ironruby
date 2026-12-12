@@ -14508,6 +14508,286 @@ nil
         }
 
         /// <summary>
+        /// A count is an implicit conversion to Integer, which a private #to_int makes too (MRI's NUM2LONG, rb_check_funcall):
+        /// Range#min(n), #max(n), #first(n) and #last(n), Array#min(n), #sample(n), #cycle(n) and String.new(capacity:). An object with no
+        /// #to_int at all is still a TypeError. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_Counts1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+r = (1..5)
+p r.min(o), r.max(o), r.first(o), r.last(o)
+p [3, 1, 2].min(o), [3, 1, 2].sample(o).size, [3, 1].cycle(o).to_a, [3, 1].cycle(o) { }, String.new(capacity: o)
+p((r.min(Object.new) rescue $!.message), o.respond_to?(:to_int))
+", @"
+[1, 2]
+[5, 4]
+[1, 2]
+[4, 5]
+[1, 2]
+2
+[3, 1, 3, 1]
+nil
+""""
+""no implicit conversion of Object into Integer""
+false
+");
+        }
+
+        /// <summary>
+        /// Kernel#warn's uplevel:, Kernel#rand, Random.new's seed and Random#rand take a private #to_int, as the
+        /// implicit conversions behind them (rb_check_funcall) do. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_KernelRandom1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+def Warning.warn(m, **) = print(m.sub(/\A.*?: /, """"))
+warn(""w"", uplevel: o)
+srand(1)
+p rand(o).class, Random.rand(o).class, Random.new(1).rand(o).class
+p Random.new(o).seed, Random.new(o).rand(100) == Random.new(2).rand(100)
+", @"
+w
+Integer
+Integer
+Integer
+2
+true
+");
+        }
+
+        /// <summary>
+        /// String#byteindex and #byterindex offsets, Integer#[] and Struct#values_at take a private #to_int, as
+        /// NUM2LONG and rb_to_int do. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_Indices1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+p ""abcabc"".byteindex(""a"", o), ""abcabc"".byterindex(""a"", o), 6[o]
+S = Struct.new(:a, :b, :c)
+p S.new(1, 2, 3).values_at(o)
+", @"
+3
+0
+1
+[3]
+");
+        }
+
+        /// <summary>
+        /// Array#sample and #shuffle convert what random: answers implicitly (rb_to_int in rb_random_ulong_limited):
+        /// a private #to_int is called, and anything else is a TypeError, not a NoMethodError. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void SampleRandomResult1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+z = Object.new; class << z; private def to_int = 0; end
+class R; def initialize(v) = @v = v; def rand(*) = @v; end
+p [1, 2, 3].sample(random: R.new(o)), [1, 2, 3].shuffle(random: R.new(z))
+[Object.new, nil, ""1""].each do |v|
+  p(([1, 2, 3].sample(random: R.new(v)) rescue $!), ([1, 2, 3].shuffle(random: R.new(v)) rescue $!))
+end
+", @"
+3
+[2, 3, 1]
+#<TypeError: no implicit conversion of Object into Integer>
+#<TypeError: no implicit conversion of Object into Integer>
+#<TypeError: no implicit conversion of nil into Integer>
+#<TypeError: no implicit conversion of nil into Integer>
+#<TypeError: no implicit conversion of String into Integer>
+#<TypeError: no implicit conversion of String into Integer>
+");
+        }
+
+        /// <summary>
+        /// Enumerator.new's size and Enumerator::Lazy's #take, #drop and #first counts take a private #to_int, as
+        /// NUM2LONG does. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_Enumerator1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+p Enumerator.new(o) { }.size
+l = (1..5).lazy
+p l.take(o).to_a, l.drop(o).to_a, l.first(o)
+", @"
+2
+[1, 2]
+[3, 4, 5]
+[1, 2]
+");
+        }
+
+        /// <summary>
+        /// Process's pids, priorities, rlimit resources and values and spawn's pgroup: take a private #to_int, as
+        /// NUM2PIDT, NUM2INT and rb_to_int do. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_Process1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+z = Object.new; class << z; private def to_int = 0; end
+r = Object.new; class << r; private def to_int = Process::RLIMIT_CORE; end
+p Process.getpgid(z) == Process.getpgrp, Process.getsid(z).class, Process.getpriority(Process::PRIO_PROCESS, z).class
+p Process.kill(0, z), (Process.waitpid(z) rescue $!.class)
+p Process.getrlimit(r) == Process.getrlimit(:CORE)
+soft, hard = Process.getrlimit(:CORE)
+s = Object.new; s.define_singleton_method(:to_int) { soft }; s.singleton_class.send(:private, :to_int)
+p Process.setrlimit(r, s, hard), Process.getrlimit(:CORE)[0] == soft
+pid = spawn(""true"", pgroup: z)
+Process.wait(pid)
+p $?.success?
+", @"
+true
+Integer
+Integer
+1
+Errno::ECHILD
+true
+nil
+true
+true
+");
+        }
+
+        /// <summary>
+        /// IO#advise, #pread and #pwrite offsets and IO::Buffer#set_value's value take a private #to_int, as
+        /// NUM2OFFT and rb_to_int do. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_IO1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+path = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_private_to_int_#{$$}"")
+File.write(path, ""abcdef"")
+File.open(path, ""r+"") { |f| p f.advise(:normal, o, o), f.pread(o, o), f.pwrite(""XY"", o) }
+p File.read(path)
+File.delete(path)
+Warning[:experimental] = false
+b = IO::Buffer.new(4)
+b.set_value(:U8, 0, o)
+p b.get_value(:U8, 0)
+", @"
+nil
+""cd""
+2
+""abXYef""
+2
+");
+        }
+
+        /// <summary>
+        /// SystemCallError.new takes a lone argument for the errno only when it is a Fixnum, and reads the errno with NUM2LONG
+        /// (a private #to_int, RangeErrors for what does not fit) and the message's number with NUM2INT, as MRI's syserr_initialize
+        /// does; a plain SystemCallError's #errno is the object given. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void SystemCallErrorArgs1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+def t
+  e = yield
+  p [e.class, e.message]
+rescue => e
+  p e
+end
+t { SystemCallError.new(""m"", o) }
+t { SystemCallError.new(""m"", 2.5) }
+t { SystemCallError.new(""m"", 99999.5) }
+p SystemCallError.new(""m"", 99999.5).errno
+t { SystemCallError.new(o) }
+t { SystemCallError.new(2.5) }
+t { SystemCallError.new(2**62) }
+t { SystemCallError.new(""m"", 2**70) }
+t { SystemCallError.new(""m"", 2**40) }
+t { SystemCallError.new(""m"", -2**40) }
+t { SystemCallError.new(""m"", 1e30) }
+t { SystemCallError.new(""m"", -Float::INFINITY) }
+t { SystemCallError.new(""m"", Float::NAN) }
+", @"
+[Errno::ENOENT, ""No such file or directory - m""]
+[Errno::ENOENT, ""No such file or directory - m""]
+[SystemCallError, ""Unknown error 99999 - m""]
+99999.5
+#<TypeError: no implicit conversion of Object into String>
+#<TypeError: no implicit conversion of Float into String>
+#<TypeError: no implicit conversion of Integer into String>
+#<RangeError: bignum too big to convert into 'long'>
+#<RangeError: integer 1099511627776 too big to convert to 'int'>
+#<RangeError: integer -1099511627776 too small to convert to 'int'>
+#<RangeError: float 1e+30 out of range of integer>
+#<RangeError: float -Inf out of range of integer>
+#<RangeError: float NaN out of range of integer>
+");
+        }
+
+        /// <summary>
+        /// Process's pids, priorities and rlimit resources are NUM2PIDT and NUM2INT, whose nil is "no implicit conversion from
+        /// nil to integer" (rb_num2long); getsid(nil) and waitpid's nil flags are the defaults, and true is named by itself, as
+        /// rb_to_int names it. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void ProcessNilIds1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+def t(l) = (p [l, yield] rescue p [l, $!])
+t(:detach) { Process.detach(nil) }
+t(:waitpid_flags) { Process.waitpid(2**30, nil) }
+t(:waitpid) { Process.waitpid(nil) }
+t(:wait) { Process.wait(nil) }
+t(:getrlimit) { Process.getrlimit(nil) }
+t(:getrlimit_t) { Process.getrlimit(true) }
+t(:setrlimit_v) { Process.setrlimit(:CORE, nil) }
+t(:setrlimit_t) { Process.setrlimit(:CORE, true) }
+t(:kill) { Process.kill(0, nil) }
+t(:kill_t) { Process.kill(0, true) }
+t(:kill_o) { Process.kill(0, Object.new) }
+t(:setpgid) { Process.setpgid(nil, 0) }
+t(:getpgid) { Process.getpgid(nil) }
+t(:getsid) { Process.getsid(nil).class }
+t(:getpri) { Process.getpriority(Process::PRIO_PROCESS, nil) }
+t(:getpri_t) { Process.getpriority(true, 0) }
+t(:setpri) { Process.setpriority(Process::PRIO_PROCESS, 0, nil) }
+t(:uid) { Process.uid = true }
+t(:uid_nil) { Process.uid = nil }
+", @"
+[:detach, #<TypeError: no implicit conversion from nil to integer>]
+[:waitpid_flags, #<Errno::ECHILD: No child processes>]
+[:waitpid, #<TypeError: no implicit conversion from nil to integer>]
+[:wait, #<TypeError: no implicit conversion from nil to integer>]
+[:getrlimit, #<TypeError: no implicit conversion from nil to integer>]
+[:getrlimit_t, #<TypeError: no implicit conversion of true into Integer>]
+[:setrlimit_v, #<TypeError: no implicit conversion of nil into Integer>]
+[:setrlimit_t, #<TypeError: no implicit conversion of true into Integer>]
+[:kill, #<TypeError: no implicit conversion from nil to integer>]
+[:kill_t, #<TypeError: no implicit conversion of true into Integer>]
+[:kill_o, #<TypeError: no implicit conversion of Object into Integer>]
+[:setpgid, #<TypeError: no implicit conversion from nil to integer>]
+[:getpgid, #<TypeError: no implicit conversion from nil to integer>]
+[:getsid, Integer]
+[:getpri, #<TypeError: no implicit conversion from nil to integer>]
+[:getpri_t, #<TypeError: no implicit conversion of true into Integer>]
+[:setpri, #<TypeError: no implicit conversion from nil to integer>]
+[:uid, #<TypeError: no implicit conversion of true into Integer>]
+[:uid_nil, #<TypeError: no implicit conversion of nil into Integer>]
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.
@@ -14925,6 +15205,97 @@ joined: defined
 performance: Redefining 'NilClass#nil?' disables interpreter and JIT optimizations
 joined: defined
 end
+");
+        }
+
+        /// <summary>
+        /// A begin/rescue whose value the method or block returns (IR_RESCUE_TAIL_RETURN): the value is returned once the statements
+        /// are marked as run to their end, so the rescue's finally restores nothing on a run that raises nothing. $! after it, inside
+        /// an outer rescue clause, with `rescue => e' entered, an explicit return, a throw through it and a block's.
+        /// </summary>
+        public void Method_RescueTailReturn1() {
+            TestOutput(@"
+def errinfo = $!&.message
+def tail_rescue(x) begin; x + 1; rescue StandardError; 0; end end
+def tail_e(x) begin; x == 1 ? raise(""te"") : x; rescue => e; [e.message, errinfo]; end end
+def tail_explicit(x) begin; return [:ret, errinfo] if x.odd?; x; rescue; 0; end end
+def tail_throw(x) begin; throw :tt, [:thrown, errinfo] if x.odd?; x; rescue; 0; end end
+r = []
+200.times do |i|
+  a = [tail_rescue(i % 2), errinfo]
+  b = begin; raise ""outer""; rescue; [tail_rescue(i % 2), tail_e(i % 2), tail_explicit(i % 2), errinfo]; end
+  c = [catch(:tt) { tail_throw(i % 2) }, [i % 2].map { |v| begin; v.odd? ? raise(""blk"") : v; rescue; [:blk, errinfo]; end }, errinfo]
+  r << [a, b, c] unless r.include?([a, b, c])
+end
+r.each { |x| p x }
+", @"
+[[1, nil], [1, 0, 0, ""outer""], [0, [0], nil]]
+[[2, nil], [2, [""te"", ""te""], [:ret, ""outer""], ""outer""], [[:thrown, nil], [[:blk, ""blk""]], nil]]
+");
+        }
+
+        /// <summary>
+        /// `a != b' of two Symbols or two Floats is bound as the negated builtin `==' (IR_NEQ_SYMBOL_FLOAT), as it is for nil, booleans,
+        /// plain objects, Integers and Strings: one rule rather than BasicObject#!= and a second dispatch. Mixed arguments, NaN and
+        /// -0.0, Symbol#== redefined and put back, Float#!= defined and removed.
+        /// </summary>
+        public void Dispatch_NotEqualsSymbolFloat1() {
+            TestOutput(@"
+$VERBOSE = nil
+def ne(a, b) = a != b
+syms = [:a, :b]; fls = [1.5, -0.0, 0.0, (0.0 / 0.0)]
+r = []
+300.times do
+  x = [ne(:a, :a), ne(:a, :b), ne(:a, ""a""), ne(:a, nil), ne(1.5, 1.5), ne(-0.0, 0.0), ne((0.0 / 0.0), (0.0 / 0.0)), ne(1.0, 1), ne(1.5, 3r/2), ne(2.5, nil),
+       syms.map { |s| s != :a }, fls.map { |f| f != 0.0 }]
+  r << x unless r.include?(x)
+end
+class Symbol; alias_method :__orig_eq, :==; def ==(o) = true; end
+r << [ne(:a, :b), syms.map { |s| s != :z }]
+class Symbol; alias_method :==, :__orig_eq; end
+class Float; def !=(o) = :float_neq; end
+r << [ne(1.5, 2.5), fls.map { |f| f != 1.5 }]
+class Float; remove_method :!=; end
+r << [ne(1.5, 2.5), ne(:a, :b)]
+r.each { |x| p x }
+", @"
+[false, true, true, true, false, false, true, false, false, true, [false, true], [true, false, false, true]]
+[false, [false, false]]
+[:float_neq, [:float_neq, :float_neq, :float_neq, :float_neq]]
+[true, true]
+");
+        }
+
+        /// <summary>
+        /// A conversion method that answers the wrong kind of object is named by the class of its answer, "gives NilClass", "gives
+        /// TrueClass", as CRuby 4.0 does (rb_obj_class) - Kernel#Integer's #to_i and the prelude's #to_int conversions said "gives
+        /// nil" and "gives true", which only a "no implicit conversion of nil" message says.
+        /// </summary>
+        public void Conversion_GivesClassName1() {
+            TestOutput(@"
+require 'ruby4'
+def m = (yield rescue ""#{$!.class}: #{$!.message}"")
+mk = ->(meth, v) { o = Object.new; o.define_singleton_method(meth) { v }; o }
+[nil, true, false].each do |v|
+  i = mk.(:to_int, v); ii = mk.(:to_i, v)
+  puts m { Integer(ii) }, m { [3, 1].min(i) }, m { [1, 2].first(i) }, m { [1, 2].fetch(i) }, m { Integer.try_convert(i) }
+end
+", @"
+TypeError: can't convert Object to Integer (Object#to_i gives NilClass)
+TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+
+TypeError: can't convert Object to Integer (Object#to_i gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_int gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_int gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_int gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_int gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_i gives FalseClass)
+TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
+TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
+TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
+TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
 ");
         }
     }

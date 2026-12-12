@@ -19,7 +19,8 @@ UNOPS = %w[-@ ~ abs to_s to_i to_f to_r hash size succ pred next zero? odd? even
 exprs = []
 RECEIVERS.each do |r|
   UNOPS.each do |op|
-    exprs << (op == '-@' ? "-(#{r})" : "(#{r}).#{op}")
+    # #hash is seeded per process in CRuby: what can be compared is that equal Integers hash alike
+    exprs << (op == '-@' ? "-(#{r})" : op == 'hash' ? "[(#{r}).hash.class, (#{r}).hash == (#{r}).hash, (#{r}).hash == (#{r}).to_s.hash]" : "(#{r}).#{op}")
   end
   BINOPS.each do |op|
     ARGS.each do |a|

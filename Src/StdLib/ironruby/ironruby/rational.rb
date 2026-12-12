@@ -58,12 +58,14 @@ class Numeric
     x < 0 ? true : false
   end
 
-  # rb_special_const_p values are named by their inspect, everything else by its class.
+  # coerce_failed: rb_special_const_p values and Symbols - a dynamic one too - are named by
+  # their inspect, everything else by its class (":a can't be coerced into Integer", CRuby 4.0).
   def __ir_coerce_name__(value)
     case value
     when nil then "nil"
     when true then "true"
     when false then "false"
+    when ::Symbol then value.inspect
     else __ir_message_type_name__(value)
     end
   end
@@ -520,7 +522,8 @@ class Rational < Numeric
   end
   private :marshal_dump
 
-  def marshal_load(a)
+  # Marshal's compat load (Marshal.cs): a Rational has no marshal_load in MRI.
+  def __ir_marshal_load__(a)
     ::Kernel.raise(::TypeError, "wrong argument type #{a.class} (expected Array)") unless ::Array === a
     if a.size != 2
       ::Kernel.raise(::ArgumentError, "marshaled rational must have an array whose length is 2 but #{a.size}")
@@ -536,7 +539,7 @@ class Rational < Numeric
     end
     __ir_set_parts__(num, den)
   end
-  private :marshal_load
+  private :__ir_marshal_load__
 
   # --- conversion: nurat_convert and the string scanner -----------------------
 

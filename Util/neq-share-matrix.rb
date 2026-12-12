@@ -2,7 +2,10 @@
 # DispatchIntrinsics.IsSharableNotEquals, IR_SHARED_NEQ). Each row runs one `!=' site hot over objects of
 # several plain classes, then changes what `!=' or `==' means for one of them - `==' defined on a class, on a
 # module included later, on a singleton class; `!=' defined; method_missing; refinements; BasicObject
-# subclasses; Comparable; Integer against Float; Struct - and runs the site again. Run under CRuby and ./ir.sh
+# subclasses; Comparable; Integer against Float; Struct - and runs the site again. Rows 17-24: Symbols and Floats, whose
+# `!=' of two of them is bound as the negated builtin `==' (IR_NEQ_SYMBOL_FLOAT): mixed arguments, NaN and -0.0, `==' and
+# `!=' redefined on Symbol and Float while the site is hot and put back, a refinement of `==' (not seen by BasicObject#!=),
+# method_missing on Float, threads. Run under CRuby and ./ir.sh
 # (JIT on and off, light frames off, the switch off) and diff:
 #
 #   ruby Util/neq-share-matrix.rb > /tmp/mri.txt
@@ -153,5 +156,47 @@ row "15. == defined then removed, and on Object", r
 cs = fresh(6); objs = cs.map(&:new)
 ths = 4.times.map { |t| Thread.new { neq_site(objs, objs[t]) + neq_site2(objs, objs[t + 1]) } }
 row "16. threads", ths.map(&:value)
+
+syms = [:a, :b, :c]
+row "17. Symbols against a Symbol, a String, nil, an Integer", [neq_site(syms, :a), neq_site2(syms, :b), neq_site(syms, "a"), neq_site2(syms, nil), neq_site(syms, 1)]
+fls = [1.5, 2.5, -0.0, 0.0, Float::NAN, Float::INFINITY]
+row "18. Floats against Floats, NaN, -0.0, an Integer, a Rational, nil", [neq_site(fls, 1.5), neq_site2(fls, Float::NAN), neq_site(fls, 0.0), neq_site2(fls, -0.0), neq_site(fls, 1), neq_site(fls, 3r/2), neq_site2(fls, nil)]
+row "19. NaN against itself, one site", [neq_site([Float::NAN], Float::NAN), (Float::NAN != Float::NAN)]
+
+r = [neq_site(syms, :a)]
+class Symbol; alias_method :__orig_eq, :==; def ==(o) = true; end
+r << neq_site(syms, :a) << neq_site2(syms, :b)
+class Symbol; alias_method :==, :__orig_eq; end
+r << neq_site(syms, :a)
+class Symbol; def !=(o) = :sym_neq; end
+r << err { syms.map { |s| s != :a } }
+class Symbol; remove_method :!=; end
+r << neq_site(syms, :a)
+row "20. Symbol#== and #!= redefined while hot, then put back", r
+
+r = [neq_site(fls, 1.5)]
+class Float; alias_method :__orig_eq, :==; def ==(o) = o == :any || __orig_eq(o); end
+r << neq_site(fls, 1.5) << neq_site2(fls, :any)
+class Float; alias_method :==, :__orig_eq; end
+r << neq_site(fls, 1.5) << neq_site2(fls, 2.5)
+row "21. Float#== redefined while hot, then put back", r
+
+module NeqRefine
+  refine(Symbol) { def ==(o) = true }
+  refine(Float) { def ==(o) = true }
+end
+module NeqUse
+  using NeqRefine
+  def self.run(xs, o) = xs.count { |x| x != o }
+  def self.eq(xs, o) = xs.count { |x| x == o }
+end
+row "22. a refinement of == (BasicObject#!= does not see it)", [NeqUse.run(syms, :a), NeqUse.eq(syms, :zz), NeqUse.run(fls, 1.5), NeqUse.eq(fls, 9.9)]
+
+class Float; def method_missing(n, *a) = :mm; end
+row "23. method_missing on Float does not change !=", [neq_site(fls, 1.5), 1.5 != 1.5]
+class Float; remove_method :method_missing; end
+
+ths = 4.times.map { |t| Thread.new { neq_site(syms, syms[t % 3]) + neq_site2(fls, fls[t]) } }
+row "24. threads, Symbols and Floats", ths.map(&:value)
 
 puts "end"

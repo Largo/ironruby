@@ -92,6 +92,22 @@ namespace IronRuby.Builtins {
                 get { return RubyUtils.GetCallSite(ref _marshalLoad, Context, "marshal_load", 1); }
             }
 
+            // MRI loads a Rational or a Complex through a compat class (rb_marshal_define_compat), whose
+            // marshal_load the number itself does not have: Rational(1, 2).respond_to?(:marshal_load, true)
+            // is false. Theirs is private and named so that it is not found as marshal_load (rational.rb,
+            // complex.rb).
+            private CallSite<Func<CallSite, object, object, object>> _compatLoad;
+
+            public CallSite<Func<CallSite, object, object, object>>/*!*/ CompatLoad {
+                get { return RubyUtils.GetCallSite(ref _compatLoad, Context, CompatLoadName, 1); }
+            }
+
+            public const string CompatLoadName = "__ir_marshal_load__";
+
+            public static bool UsesCompatLoad(object obj) {
+                return obj is RubyRational || obj is RubyComplex;
+            }
+
             private CallSite<Func<CallSite, object, object, object>> _compare;
 
             public CallSite<Func<CallSite, object, object, object>>/*!*/ Compare {
@@ -1941,11 +1957,12 @@ namespace IronRuby.Builtins {
                         second = value;
                     }
                 }
-                // #marshal_load makes the same checks as the compat loader (nurat_int_check)
+                // the compat load makes the same checks as MRI's compat loader (nurat_int_check)
                 var parts = new RubyArray(2);
                 parts.Add(first);
                 parts.Add(second);
-                _sites.MarshalLoad.Target(_sites.MarshalLoad, obj, parts);
+                var load = ReaderSites.UsesCompatLoad(obj) ? _sites.CompatLoad : _sites.MarshalLoad;
+                load.Target(load, obj, parts);
                 return obj;
             }
 
@@ -2157,12 +2174,14 @@ namespace IronRuby.Builtins {
                 if (extension != null) {
                     ModuleOps.ExtendObject(extension, obj);
                 }
-                if (!Context.ResolveMethod(obj, "marshal_load", VisibilityContext.AllVisible).Found) {
+                bool compat = ReaderSites.UsesCompatLoad(obj);
+                if (!Context.ResolveMethod(obj, compat ? ReaderSites.CompatLoadName : "marshal_load", VisibilityContext.AllVisible).Found) {
                     throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("instance of {0} needs to have method 'marshal_load'",
                         Context.GetClassOf(obj).GetDisplayName(Context, false).ToString()));
                 }
                 object data = ReadAnObject(false);
-                _sites.MarshalLoad.Target(_sites.MarshalLoad, obj, data);
+                var load = compat ? _sites.CompatLoad : _sites.MarshalLoad;
+                load.Target(load, obj, data);
 
                 // MRI's r_copy_ivar: the instance variables the dumped data carried, and which
                 // #marshal_load did not set itself, go onto the object - a FrozenError if

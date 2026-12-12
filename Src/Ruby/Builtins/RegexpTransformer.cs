@@ -115,6 +115,8 @@ namespace IronRuby.Builtins {
 
             public string RootPattern;
             public bool Collecting;
+            // a conditional group with more than two branches, an error once the pattern is read
+            public bool InvalidConditional;
             public int HiddenGroupCount;
             public RegexOptions ClrOptions = RegexOptions.Multiline | RegexOptions.CultureInvariant;
             public int MaxCallDepth = DefaultMaxCallDepth;
@@ -188,6 +190,9 @@ namespace IronRuby.Builtins {
 
         // The last quantifier as one of Onigmo's "popular" ones - ? * + ?? *? +? - or null.
         private string _lastQuantifierKind;
+
+        // the '|'s at the top of the group Parse has just read
+        private int _groupAlternatives;
 
         private static readonly string[] PopularQuantifiers = { "?", "*", "+", "??", "*?", "+?" };
 
@@ -354,6 +359,9 @@ namespace IronRuby.Builtins {
         private void CheckForwardBackreferences() {
             if (_state.MaxForwardBackreference > _state.ByNumber.Count) {
                 throw MakeError("invalid backref number/name");
+            }
+            if (_state.InvalidConditional) {
+                throw MakeError("invalid conditional pattern");
             }
         }
 
@@ -576,6 +584,19 @@ namespace IronRuby.Builtins {
         /// be declared but not referenced; Ruby raises when one is used in \k&lt;&gt; or in a
         /// conditional. .NET rejects such names outright, so this only has to produce the error.
         /// </summary>
+        // +n, as a call names a group counted forward
+        private static bool IsForwardRelativeCall(string/*!*/ name) {
+            if (name.Length < 2 || name.Length > 7 || name[0] != '+') {
+                return false;
+            }
+            for (int i = 1; i < name.Length; i++) {
+                if (!Tokenizer.IsDecimalDigit(name[i])) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         private static bool IsLevelSpecifier(string/*!*/ name) {
             return name.IndexOf('+') >= 0 || name.IndexOf('-') >= 0;
         }
@@ -603,8 +624,16 @@ namespace IronRuby.Builtins {
                 value = value * 10 + (text[i] - '0');
             }
 
+            if (relative && value == 0) {
+                // -0 counts back nothing
+                throw MakeError("invalid group name <" + text + ">");
+            }
             if (relative) {
                 value = _groupCount + 1 - value;
+                if (value <= 0) {
+                    // before the first group: Onigmo's ONIGERR_INVALID_BACKREF, \k<-1>(a), \g<-2>(a) and (?(<-1>)...) alike
+                    throw MakeError("invalid backref number/name");
+                }
             }
             if (value <= 0) {
                 throw MakeError("invalid group name <" + text + ">");
@@ -864,6 +893,11 @@ namespace IronRuby.Builtins {
 
         private void Parse(bool isSubexpression) {
             int lastEntityIndex = 0;
+            // the '|'s of this group's body, which a conditional group checks (_groupAlternatives)
+            int bars = 0;
+            // whether the current alternative has a token a quantifier can repeat (Onigmo's "target of repeat operator is not
+            // specified" when not: *, a|+, (?i)*, (?#c)*)
+            bool hasTarget = false;
             // The group the next quantifier would apply to, when its loop needs RewriteLoop.
             LoopBody lastEntity = null;
             // Ruby allows a quantifier to be quantified again (a***, a+?*); .NET rejects that as a
@@ -897,6 +931,9 @@ namespace IronRuby.Builtins {
                         _escapeAtoms = 1;
                         ParseEscape();
                         atoms += _escapeAtoms;
+                        if (_escapeAtoms > 0) {
+                            hasTarget = true;
+                        }
                         break;
 
                     case '#':
@@ -915,6 +952,9 @@ namespace IronRuby.Builtins {
                     case '?':
                     case '*':
                     case '+': {
+                        if (!hasTarget) {
+                            throw MakeError("target of repeat operator is not specified");
+                        }
                         string inner = lastWasQuantifier ? _lastQuantifierKind : groupInner;
                         if (c != '?' && !lastWasQuantifier && Peek() != '+' &&
                             RewriteLoop(lastEntity, lastEntityIndex, c == '+' ? 1 : 0, -1, Peek() == '?')) {
@@ -946,6 +986,10 @@ namespace IronRuby.Builtins {
                     }
 
                     case '{': {
+                        int intervalMin, intervalMax, intervalEnd;
+                        if (!hasTarget && TryReadInterval(out intervalMin, out intervalMax, out intervalEnd)) {
+                            throw MakeError("target of repeat operator is not specified");
+                        }
                         CheckRepeatRange();
                         bool isExactCount;
                         string inner = lastWasQuantifier ? _lastQuantifierKind : groupInner;
@@ -999,6 +1043,7 @@ namespace IronRuby.Builtins {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         atoms++;
+                        hasTarget = true;
                         lastEntity = new LoopBody {
                             GroupCountBefore = _groupCount,
                             BackrefCountBefore = _backrefCount,
@@ -1012,6 +1057,10 @@ namespace IronRuby.Builtins {
                         pendingGroupInner = _plainGroupInner;
                         _plainGroupInner = null;
                         lastEntity.Source = _rubyPattern.Substring(entityStart, _index - entityStart);
+                        if (IsOptionsOnlyGroup(lastEntity.Source)) {
+                            // (?i) applies to the rest of the group, which Onigmo reads as a new body: nothing to repeat yet
+                            hasTarget = false;
+                        }
                         lastEntity.GroupCountAfter = _groupCount;
                         if (lastEntity.GroupCountBefore == _groupCount ||
                             (lastEntity.BackrefCountBefore == _backrefCount && lastEntity.EmptyCaptureCountBefore == _emptyCaptureCount)) {
@@ -1025,6 +1074,7 @@ namespace IronRuby.Builtins {
                     case ')':
                         if (isSubexpression) {
                             _groupBodyQuantifier = (atoms == 1 && !alternated) ? (lastWasQuantifier ? _lastQuantifierKind : groupInner) : null;
+                            _groupAlternatives = bars;
                             return;
                         } else {
                             throw MakeError("unmatched close parenthesis");
@@ -1035,6 +1085,7 @@ namespace IronRuby.Builtins {
                         lastWasQuantifier = false;
                         lastEntity = null;
                         atoms++;
+                        hasTarget = true;
                         bool topLevelPosixClass;
                         // Onigmo takes an undecodable byte for a character a class negated at its top ([^l]) matches
                         bool negatedGroup = Peek() == '^';
@@ -1054,12 +1105,15 @@ namespace IronRuby.Builtins {
                         lastWasQuantifier = false;
                         lastEntity = null;
                         atoms++;
+                        hasTarget = true;
                         AppendAnyCharacter();
                         break;
 
                     case '|':
                         Append('|');
                         alternated = true;
+                        hasTarget = false;
+                        bars++;
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
@@ -1074,6 +1128,7 @@ namespace IronRuby.Builtins {
                         lastWasQuantifier = false;
                         lastEntity = null;
                         atoms++;
+                        hasTarget = true;
                         _sb.Append("(?:\\A|(?<=\\n)(?!\\z))");
                         break;
 
@@ -1091,6 +1146,7 @@ namespace IronRuby.Builtins {
                         lastWasQuantifier = false;
                         lastEntity = null;
                         atoms++;
+                        hasTarget = true;
                         if (c == ']' && _index > 1) {
                             // Onigmo's CLOSE_BRACKET_WITHOUT_ESC_WARN (a ']' that starts the pattern is allowed)
                             Warn("regular expression has ']' without escape", false);
@@ -1139,6 +1195,19 @@ namespace IronRuby.Builtins {
                         break;
                 }
             }
+        }
+
+        // (?imx-imx) with no body of its own
+        private static bool IsOptionsOnlyGroup(string/*!*/ source) {
+            if (source.Length < 4 || source[0] != '(' || source[1] != '?' || source[source.Length - 1] != ')') {
+                return false;
+            }
+            for (int i = 2; i < source.Length - 1; i++) {
+                if ("imxadu-".IndexOf(source[i]) < 0) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         /// <summary>
@@ -1509,6 +1578,8 @@ namespace IronRuby.Builtins {
             bool plainGroup = false;
             // 1 for a positive look-behind, 2 for a negative one
             int lookBehind = 0;
+            // (?(cond)yes|no), which may have two branches at most
+            bool conditional = false;
             if (Read('?')) {
                 int c = Read();
                 if (c == '#') {
@@ -1589,20 +1660,36 @@ namespace IronRuby.Builtins {
                         // brackets Onigmo requires around the name.
                         Append('(');
                         int delimiter = Read();
+                        if (delimiter == -1) {
+                            // "(?(" and nothing after it
+                            throw MakeError("undefined group option");
+                        }
                         int closing = (delimiter == '<') ? '>' : (delimiter == '\'') ? '\'' : -1;
                         if (closing == -1) {
                             Back();
                         }
+                        int conditionStart = _index;
 
+                        // Onigmo's messages for a condition that is cut off or not closed: a name as far as the pattern goes
+                        // (fetch_name: (?(<a, (?(1 and (?(1x) show the rest of the pattern), none at all, or a bracketed
+                        // one not followed by ')' ((?(<1>x), "undefined group option")
                         var condition = new StringBuilder();
+                        bool unclosed = false;
                         while (true) {
                             c = Read();
                             if (c == -1) {
-                                throw MakeError("end pattern in group");
+                                if (closing == -1 && condition.Length == 0) {
+                                    throw MakeError("undefined group option");
+                                }
+                                if (closing == -1 && !Tokenizer.IsDecimalDigit(condition[0])) {
+                                    throw MakeError("invalid conditional pattern");
+                                }
+                                throw MakeError(condition.Length == 0 ? "group name is empty" :
+                                    "invalid group name <" + _rubyPattern.Substring(conditionStart) + ">");
                             }
                             if (c == (closing == -1 ? ')' : closing)) {
-                                if (closing != -1 && Read() != ')') {
-                                    throw MakeError("invalid conditional pattern");
+                                if (closing != -1) {
+                                    unclosed = !Read(')');
                                 }
                                 break;
                             }
@@ -1611,8 +1698,23 @@ namespace IronRuby.Builtins {
 
                         string name = condition.ToString();
                         _backrefCount++;
+                        if (closing == -1 && name.Length > 0 && Tokenizer.IsDecimalDigit(name[0]) && !IsGroupNumber(name)) {
+                            throw MakeError("invalid group name <" + _rubyPattern.Substring(conditionStart) + ">");
+                        }
+                        if (closing != -1) {
+                            RequireNonZeroGroup(name, conditionStart);
+                        }
+                        if (unclosed) {
+                            if (!IsGroupNumber(name) && !IsLevelSpecifier(name)) {
+                                RequireDefinedName(name);
+                            }
+                            throw MakeError("undefined group option");
+                        }
                         int number = ResolveGroupNumber(name);
                         if (number >= 0) {
+                            // a group that comes later may be named; one the pattern does not have is Onigmo's "invalid backref
+                            // number/name" once it is read (CheckForwardBackreferences), not .NET's error
+                            _state.MaxForwardBackreference = Math.Max(_state.MaxForwardBackreference, number);
                             // (?(01)...), (?(<-1>)...) - .NET only understands a plain number
                             _sb.Append(number);
                         } else if (closing == -1) {
@@ -1621,9 +1723,12 @@ namespace IronRuby.Builtins {
                         } else if (IsLevelSpecifier(name)) {
                             throw MakeError("invalid group name <" + name + ">");
                         } else {
+                            // a name of a group read before it, as a \k<name> (Onigmo resolves it there too)
+                            RequireDefinedName(name);
                             _sb.Append(name);
                         }
                         Append(')');
+                        conditional = true;
                         break;
                     }
 
@@ -1679,6 +1784,11 @@ namespace IronRuby.Builtins {
             _groupDepth++;
             Parse(true);
             _groupDepth--;
+            if (conditional && _groupAlternatives > 1) {
+                // (?(1)a|b|c): Onigmo's ONIGERR_INVALID_CONDITION_PATTERN, not .NET's "Too many | in (?()|)" - once the
+                // pattern is read, after its references are checked (CheckForwardBackreferences)
+                _state.InvalidConditional = true;
+            }
             _plainGroupInner = plainGroup ? _groupBodyQuantifier : null;
             if (lookBehind != 0) {
                 CheckLookBehind(_rubyPattern.Substring(bodyStart, _index - 1 - bodyStart), lookBehind == 2, extendedInBody, groupsBeforeBody);
@@ -1743,6 +1853,9 @@ namespace IronRuby.Builtins {
                     } else if (c == 'i') {
                         ignoreCase = !negative;
                     }
+                } else if ((c == 'a' || c == 'd' || c == 'u') && negative) {
+                    // a character class mode is set, never turned off: (?-a), (?d-u)
+                    throw MakeError("undefined group option");
                 } else if (c == 'a') {
                     mode = CharacterClassMode.Ascii;
                 } else if (c == 'd') {
@@ -1881,7 +1994,11 @@ namespace IronRuby.Builtins {
         /// Reads a group name and emits the .NET spelling of the declaration. Returns the name.
         /// </summary>
         private string/*!*/ ParseGroupName(int c, int terminator, int opening) {
-            if (c == terminator || c == -1) {
+            if (c == -1) {
+                // "(?<" and nothing after it
+                throw MakeError("end pattern with unmatched parenthesis");
+            }
+            if (c == terminator) {
                 throw MakeError("group name is empty");
             }
             var name = new StringBuilder();
@@ -1893,7 +2010,8 @@ namespace IronRuby.Builtins {
                     closing = c;
                     break;
                 } else if (c == -1) {
-                    throw MakeError("unterminated group name");
+                    // Onigmo's fetch_name: the name as far as the pattern goes
+                    throw MakeError("invalid group name <" + name + ">");
                 }
             }
 
@@ -2098,7 +2216,8 @@ namespace IronRuby.Builtins {
                 if (c == terminator) {
                     break;
                 } else if (c == -1) {
-                    throw MakeError("invalid group name");
+                    // Onigmo's fetch_name: the name as far as the pattern goes, or none at all
+                    throw MakeError(reference.Length == 0 ? "group name is empty" : "invalid group name <" + reference + ">");
                 }
                 reference.Append((char)c);
             }
@@ -2120,14 +2239,16 @@ namespace IronRuby.Builtins {
                 // \g<0> calls the whole pattern
                 key = "#0";
                 definition = new GroupDefinition { Source = _state.RootPattern, Number = 0 };
-            } else if (IsGroupNumber(name)) {
+            } else if (IsGroupNumber(name) || IsForwardRelativeCall(name)) {
                 if (_hasNamedGroup) {
                     throw MakeError("numbered backref/call is not allowed. (use name)");
                 }
-                int number = ResolveGroupNumber(name);
+                // \g<+n>: the n-th group after the call (Onigmo resolves it from the groups before it)
+                int number = (name[0] == '+') ? _groupCount + Int32.Parse(name.Substring(1), System.Globalization.CultureInfo.InvariantCulture) :
+                    ResolveGroupNumber(name);
                 key = "#" + number;
                 if (!_state.ByNumber.TryGetValue(number, out definition)) {
-                    throw MakeError("undefined group <" + name + ">");
+                    throw MakeError(name[0] == '+' ? "undefined group <" + name.Substring(1) + "> reference" : "undefined group <" + name + ">");
                 }
             } else {
                 key = name;
@@ -2293,6 +2414,7 @@ namespace IronRuby.Builtins {
             } else {
                 throw MakeError("invalid back reference");
             }
+            int nameStart = _index;
 
             var reference = new StringBuilder();
             while (true) {
@@ -2300,7 +2422,8 @@ namespace IronRuby.Builtins {
                 if (c == terminator) {
                     break;
                 } else if (c == -1) {
-                    throw MakeError("invalid group name");
+                    // Onigmo's fetch_name: the name as far as the pattern goes, or none at all
+                    throw MakeError(reference.Length == 0 ? "group name is empty" : "invalid group name <" + reference + ">");
                 }
                 reference.Append((char)c);
             }
@@ -2310,20 +2433,26 @@ namespace IronRuby.Builtins {
                 throw MakeError("group name is empty");
             }
 
-            // \k<0> and \k<-n> that reaches past the first group are rejected by ResolveGroupNumber.
+            RequireNonZeroGroup(name, nameStart);
+            // \k<-n> that reaches past the first group is rejected by ResolveGroupNumber.
             int number = ResolveGroupNumber(name);
             if (number >= 0) {
                 if (_hasNamedGroup) {
                     throw MakeError("numbered backref/call is not allowed. (use name)");
                 }
+                // \k<2>(a)(b) refers forward; a number the pattern has no group of is "invalid backref number/name" once it is
+                // read (CheckForwardBackreferences), as in Onigmo, not .NET's error
+                _state.MaxForwardBackreference = Math.Max(_state.MaxForwardBackreference, number);
                 AppendBackreference(number, true);
                 return;
             }
 
             if (IsLevelSpecifier(name)) {
-                ParseLevelBackreference(name);
+                ParseLevelBackreference(name, nameStart);
                 return;
             }
+
+            RequireDefinedName(name);
 
             _backrefCount++;
             int count;
@@ -2350,12 +2479,34 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// \k<0> and (?(<0>)...) name no group, and Onigmo's message about it (fetch_name, ONIGERR_INVALID_GROUP_NAME) shows the
+        /// pattern from the name to its end, the closing bracket and all: "invalid group name <0>xyz>" for \k<0>xyz.
+        /// </summary>
+        private void RequireNonZeroGroup(string/*!*/ name, int nameStart) {
+            string digits = name.StartsWith("-", StringComparison.Ordinal) ? name.Substring(1) : name;
+            if (digits.Length > 0 && digits.Trim('0').Length == 0) {
+                throw MakeError("invalid group name <" + _rubyPattern.Substring(nameStart) + ">");
+            }
+        }
+
+        /// <summary>
+        /// Onigmo resolves a named backreference as it reads it, against the groups named so far (its own included, while it is
+        /// open): \k<x>(?<x>a) and (?<x>a)\k<y> are "undefined name <x> reference" there, before what follows is read
+        /// (\k<x>[ is not "premature end of char-class"). A copy a call expands is read where its group was.
+        /// </summary>
+        private void RequireDefinedName(string/*!*/ name) {
+            if (!_copyGroups && !_groupNameOccurrences.ContainsKey(name)) {
+                throw MakeError("undefined name <" + name + "> reference");
+            }
+        }
+
+        /// <summary>
         /// \k<name+n> and \k<name-n> refer to what the group captured at the subexpression call
         /// level n above or below the reference's own (\k<name-0>: the same level). Each level
         /// of an expanded call is a separate copy, so a group referred to this way is wrapped,
         /// in every copy, in a hidden group of its own for that level (see OpenLevelGroup).
         /// </summary>
-        private void ParseLevelBackreference(string/*!*/ reference) {
+        private void ParseLevelBackreference(string/*!*/ reference, int nameStart = -1) {
             int separator = Math.Max(reference.LastIndexOf('+'), reference.LastIndexOf('-'));
             string name = reference.Substring(0, separator);
             string levelText = reference.Substring(separator + 1);
@@ -2367,6 +2518,13 @@ namespace IronRuby.Builtins {
                     break;
                 }
                 offset = offset * 10 + (d - '0');
+            }
+            if (separator > 0 && !valid && nameStart >= 0) {
+                // a level that is no number (\k<a+x>, \k<a+>): Onigmo's fetch_name shows the pattern from the name to its end
+                throw MakeError("invalid group name <" + _rubyPattern.Substring(nameStart) + ">");
+            }
+            if (separator > 0) {
+                RequireDefinedName(name);
             }
 
             string key = null;
@@ -3312,7 +3470,8 @@ namespace IronRuby.Builtins {
                 result = (result != null) ? result.Intersect(set) : set;
             }
 
-            if (result == null) {
+            if (result == null || c == -1) {
+                // ([a&& ends inside the class too)
                 throw MakeError((c == -1) ? "premature end of char-class" : "empty char-class");
             }
 
@@ -3592,7 +3751,10 @@ namespace IronRuby.Builtins {
 
             // trailing }
             if (c == -1) {
-                throw MakeError("invalid character property name {}");
+                // Onigmo's fetch_char_property_to_ctype reads the name as far as the pattern goes and reports it one
+                // character short: \p{Alpha is "{Alph}"
+                string partial = _rubyPattern.Substring(start);
+                throw MakeError("invalid character property name {" + (partial.Length > 0 ? partial.Substring(0, partial.Length - 1) : "") + "}");
             }
 
             string name = _rubyPattern.Substring(start, _index - start);

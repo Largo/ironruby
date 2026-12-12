@@ -1355,17 +1355,6 @@ namespace IronRuby.Builtins {
 
         #endregion
 
-        #region hash
-
-        /// <summary>
-        /// Compute a hash based on the value of self. 
-        /// </summary>
-        [RubyMethod("hash")]
-        public static int Hash(BigInteger/*!*/ self) {
-            return RubyUtils.GetIntegerHashCode(self);
-        }
-
-        #endregion
 
         #region Helpers
 
