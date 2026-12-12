@@ -2285,6 +2285,38 @@ Regexp.new(""a**(?-x)b#c(?x)d#e"")
         }
 
         /// <summary>
+        /// A ']' straight after '[' is a member of the class only when another ']' closes it, and under /x a ']' in a comment does
+        /// not: [ ]#] (without the space) is an empty char-class there, and [ ]#\n] is not. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LeadingBracketComment1() {
+            TestOutput(@"
+def Warning.warn(m, category: nil) = print(m.sub(/\A.*?warning: /, """"))
+[""[]#]"", ""[]a]"", ""[]#\n]"", ""[]a#]"", ""[]\\#]"", ""[]#]]"", ""([]#)])"", ""[]]"", ""[]\\]]""].each do |s|
+  p((Regexp.new(s, Regexp::EXTENDED).match(""]#a"") rescue $!))
+end
+p Regexp.new(""[]#]"").match(""#"")
+", @"
+#<RegexpError: empty char-class: /[]#]/x>
+character class has ']' without escape: /[]a]/
+#<MatchData ""]"">
+character class has ']' without escape: /[](?#)]/
+#<MatchData ""]"">
+#<RegexpError: empty char-class: /[]a#]/x>
+character class has ']' without escape: /[]\#]/
+#<MatchData ""]"">
+#<RegexpError: empty char-class: /[]#]]/x>
+#<RegexpError: empty char-class: /([]#)])/x>
+character class has ']' without escape: /[]]/
+#<MatchData ""]"">
+character class has ']' without escape: /[]\]]/
+character class has duplicated range: /[]\]]/
+#<MatchData ""]"">
+character class has ']' without escape: /[]#]/
+#<MatchData ""#"">
+", 0, 7);
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.
