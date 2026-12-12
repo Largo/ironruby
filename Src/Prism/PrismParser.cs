@@ -81,7 +81,8 @@ namespace IronRuby.Prism {
             timed = IronRuby.Runtime.PhaseTimer.Enter(IronRuby.Runtime.PhaseTimer.PrismLoad);
             PrismParseResult result;
             try {
-                result = PrismLoader.LoadParse(serialized, lazyDefBodies);
+                result = PrismLoader.LoadParse(serialized, lazyDefBodies,
+                    ReferenceEquals(sourceEncoding, IronRuby.Builtins.RubyEncoding.UTF8.EscapingEncoding) ? null : sourceEncoding);
             } finally {
                 IronRuby.Runtime.PhaseTimer.Exit(timed);
             }
