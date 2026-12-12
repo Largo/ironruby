@@ -3547,6 +3547,14 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
+        /// MRI's rb_str_quote_unprintable, what rb_sprintf's "% "PRIsVALUE writes for a String: the string itself, or
+        /// escaped when it holds non-ASCII content in an encoding other than the one output is read in.
+        /// </summary>
+        public MutableString/*!*/ QuoteUnprintable(MutableString/*!*/ str) {
+            return EscapeInspectResult(str);
+        }
+
+        /// <summary>
         /// MRI's rb_inspect: a result with non-ASCII content in an encoding other than the one
         /// output is read in (default internal, else default external) comes back escaped by
         /// rb_str_escape, as US-ASCII, so that Array#inspect or p never mix incompatible encodings.

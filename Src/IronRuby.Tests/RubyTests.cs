@@ -1223,6 +1223,7 @@ namespace IronRuby.Tests {
                 Sprintf_ArrayModifiedAndWidth1,
                 Regexp_LiteralFragments1,
                 Regexp_NoEncodingFixed1,
+                MatchData_GroupNameEncoding1,
                 Time_YearBeyondInt1,
                 Time_NewStringSignedYear1,
                 Time_NewStringFieldRange1,

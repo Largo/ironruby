@@ -124,5 +124,36 @@ begin; p eval(%q(/#{$s}\u3042/n)); rescue RegexpError => e; p e; end
 #<RegexpError: incompatible character encoding: /a\u3042/>
 ");
         }
+
+        public void MatchData_GroupNameEncoding1() {
+            TestOutput(@"
+""abc"".sub(""a"", """")
+m = $~
+%w[Shift_JIS EUC-JP].each do |enc|
+  key = ""\u{3042}"".encode(enc)
+  [:[], :begin, :end, :offset].each do |meth|
+    begin
+      m.send(meth, key)
+    rescue IndexError => e
+      p [meth, e.message.encoding, e.message.encode(""UTF-8"")]
+    end
+  end
+end
+$VERBOSE = nil
+Encoding.default_internal = ""Shift_JIS""
+begin; m[""\u{3042}"".encode(""Shift_JIS"")]; rescue IndexError => e; p [e.message.encoding, e.message.encode(""UTF-8"")]; end
+Encoding.default_internal = nil
+", @"
+[:[], #<Encoding:BINARY (ASCII-8BIT)>, ""undefined group name reference: \\x{82A0}""]
+[:begin, #<Encoding:BINARY (ASCII-8BIT)>, ""undefined group name reference: \\x{82A0}""]
+[:end, #<Encoding:BINARY (ASCII-8BIT)>, ""undefined group name reference: \\x{82A0}""]
+[:offset, #<Encoding:BINARY (ASCII-8BIT)>, ""undefined group name reference: \\x{82A0}""]
+[:[], #<Encoding:BINARY (ASCII-8BIT)>, ""undefined group name reference: \\x{A4A2}""]
+[:begin, #<Encoding:BINARY (ASCII-8BIT)>, ""undefined group name reference: \\x{A4A2}""]
+[:end, #<Encoding:BINARY (ASCII-8BIT)>, ""undefined group name reference: \\x{A4A2}""]
+[:offset, #<Encoding:BINARY (ASCII-8BIT)>, ""undefined group name reference: \\x{A4A2}""]
+[#<Encoding:Shift_JIS>, ""undefined group name reference: \u3042""]
+");
+        }
     }
 }
