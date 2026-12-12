@@ -81,7 +81,9 @@ namespace IronRuby.Runtime {
                 var site = context.ArgfInplaceModeSite;
                 return site.Target(site, argf);
             }
-            return context.InplaceModeValue;
+            // a copy, as ARGF#inplace_mode answers: the extension changes only by another assignment
+            var value = context.InplaceModeValue as MutableString;
+            return (value != null) ? MutableString.Create(value) : null;
         }
 
         private static void SetInplaceMode(RubyContext/*!*/ context, object value) {

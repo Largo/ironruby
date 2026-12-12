@@ -14488,6 +14488,25 @@ nil
         }
 
         /// <summary>
+        /// $-i in a runtime without argf.rb (as here, without the prelude) holds the extension itself: reading it answers a
+        /// copy, which changing does not change $-i, and false turns it off. Expected output is CRuby 4.0's (with ARGF).
+        /// </summary>
+        public void Global_InplaceCopy1() {
+            TestOutput(@"
+$-i = "".bak""
+v = $-i
+v.replace("".old"")
+p $-i, v.equal?($-i)
+$-i = false
+p $-i
+", @"
+"".bak""
+false
+nil
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.

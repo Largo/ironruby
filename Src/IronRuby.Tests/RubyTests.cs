@@ -1814,6 +1814,7 @@ namespace IronRuby.Tests {
                 ARGF_InplaceRead1,
                 ARGF_InplaceGlobal1,
                 ARGF_InplaceFalse1,
+                Global_InplaceCopy1,
                 Inspect_LibraryObject1,
                 Encode_UndefinedInCodePage1,
                 IO_ReadlineStorageConversions1,
