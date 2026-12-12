@@ -1240,11 +1240,17 @@ namespace IronRuby.Builtins {
             Exception exception = CreateExceptionToRaise(respondToStorage, storage0, storage1, setBackTraceStorage, context, args);
 
             // MRI's setup_exception asks the exception for the backtrace it already has (rb_get_backtrace),
-            // which calls a #backtrace the program wrote in place of the built-in one.
+            // which calls a #backtrace the program wrote in place of the built-in one. It does so under a tag of
+            // its own and drops what that call raises: `def backtrace(a)' still raises the exception asked for
+            // (TestException#test_wrong_backtrace).
             var backtraceMethod = context.GetImmediateClassOf(exception).ResolveMethod("backtrace", VisibilityContext.AllVisible).Info;
             if (backtraceMethod != null && !(backtraceMethod is RubyLibraryMethodInfo)) {
                 var site = backtraceStorage.GetCallSite("backtrace");
-                site.Target(site, exception);
+                try {
+                    site.Target(site, exception);
+                } catch (Exception e) when (!(e is StackUnwinder)) {
+                    // ignored, as by setup_exception
+                }
             }
             if ((TracePoint.ActiveEvents & (int)TraceEvents.Raise) != 0) {
                 TracePoint.OnException(TraceEvents.Raise, scope, context, exception);

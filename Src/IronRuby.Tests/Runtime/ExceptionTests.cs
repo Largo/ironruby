@@ -894,7 +894,8 @@ class E2 < Errno::ENOENT; end
         /// <summary>
         /// raise asks the exception for the backtrace it already has, as MRI's setup_exception does
         /// (rb_get_backtrace), so a #backtrace the program redefined is called, a private one too
-        /// (CRuby's TestException#test_redefined_backtrace).
+        /// (CRuby's TestException#test_redefined_backtrace). What that call raises is dropped, as setup_exception
+        /// runs it under a tag of its own (TestException#test_wrong_backtrace).
         /// </summary>
         public void Raise_RedefinedBacktrace1() {
             TestOutput(@"
@@ -910,10 +911,19 @@ end
 e = begin; raise E1, 'hello'; rescue => x; x; end
 p e.equal?($exc)
 begin; raise E2; rescue E2; p :ok; end
+class E3 < StandardError
+  def backtrace(a) = a
+end
+class E4 < StandardError
+  def backtrace = raise(TypeError)
+end
+[E3, E4].each { |c| begin; raise c, 'm'; rescue => x; p [x.class, x.message]; end }
 ", @"
 true
 called
 :ok
+[E3, ""m""]
+[E4, ""m""]
 ");
         }
 
