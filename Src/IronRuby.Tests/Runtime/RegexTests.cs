@@ -1902,6 +1902,57 @@ regular expression has redundant nested repeat operator '*': /d**/
         }
 
         /// <summary>
+        /// The errors of a backreference to no group, as Onigmo gives them: a name is resolved as \k reads it, against the groups
+        /// named so far (\k<x>[ is "undefined name <x> reference", not the class's error that comes later); a number, and a condition's,
+        /// against all the pattern's groups once it is read ("invalid backref number/name", not .NET's error); a relative one before the
+        /// first group is "invalid backref number/name" too; and \k<0> shows the rest of the pattern after the name (Onigmo's
+        /// fetch_name). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_BackreferenceErrors1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """").sub(/: \/.*\z/m, ""\n""))
+['a**\k<x>[', '\k<x>[', 'a\k<x>', '\k<x>(', '(?<y>a)\k<x>[', '\k<x>\k<y>', '\k\'x\'[', '\k<x+0>(?<x>a)', '\k<x-0>(?<x>a)',
+ '(?<x>a\k<x>)', '(?<x>a)\k<x+0>', '(?<x>a)|\k<x>', '(?<x>a)(?<x>b)\k<x>',
+ '\k<1>[', '\k<1>', '(a)\k<2>', '\k<2>(a)(b)', '(?(<1>)a|b)', '(?(1)a|b)(a)',
+ '\k<-1>(a)', '\g<-1>(a)', '(a)\g<-2>', '(?(<-1>)a|b)', '(?<x>a)\k<-1>',
+ '\k<0>', '\k<0>xyz', '\k\'0\'', '(?(<0>)a)b', '(?(0)a|b)'].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+regular expression has redundant nested repeat operator '*'
+[""a**\\k<x>["", ""RegexpError: undefined name <x> reference""]
+[""\\k<x>["", ""RegexpError: undefined name <x> reference""]
+[""a\\k<x>"", ""RegexpError: undefined name <x> reference""]
+[""\\k<x>("", ""RegexpError: undefined name <x> reference""]
+[""(?<y>a)\\k<x>["", ""RegexpError: undefined name <x> reference""]
+[""\\k<x>\\k<y>"", ""RegexpError: undefined name <x> reference""]
+[""\\k'x'["", ""RegexpError: undefined name <x> reference""]
+[""\\k<x+0>(?<x>a)"", ""RegexpError: undefined name <x> reference""]
+[""\\k<x-0>(?<x>a)"", ""RegexpError: undefined name <x> reference""]
+[""(?<x>a\\k<x>)"", ""(?<x>a\\k<x>)""]
+[""(?<x>a)\\k<x+0>"", ""(?<x>a)\\k<x+0>""]
+[""(?<x>a)|\\k<x>"", ""(?<x>a)|\\k<x>""]
+[""(?<x>a)(?<x>b)\\k<x>"", ""(?<x>a)(?<x>b)\\k<x>""]
+[""\\k<1>["", ""RegexpError: premature end of char-class""]
+[""\\k<1>"", ""RegexpError: invalid backref number/name""]
+[""(a)\\k<2>"", ""RegexpError: invalid backref number/name""]
+[""\\k<2>(a)(b)"", ""\\k<2>(a)(b)""]
+[""(?(<1>)a|b)"", ""RegexpError: invalid backref number/name""]
+[""(?(1)a|b)(a)"", ""(?(1)a|b)(a)""]
+[""\\k<-1>(a)"", ""RegexpError: invalid backref number/name""]
+[""\\g<-1>(a)"", ""RegexpError: invalid backref number/name""]
+[""(a)\\g<-2>"", ""RegexpError: invalid backref number/name""]
+[""(?(<-1>)a|b)"", ""RegexpError: invalid backref number/name""]
+[""(?<x>a)\\k<-1>"", ""RegexpError: numbered backref/call is not allowed. (use name)""]
+[""\\k<0>"", ""RegexpError: invalid group name <0>>""]
+[""\\k<0>xyz"", ""RegexpError: invalid group name <0>xyz>""]
+[""\\k'0'"", ""RegexpError: invalid group name <0'>""]
+[""(?(<0>)a)b"", ""RegexpError: invalid group name <0>)a)b>""]
+[""(?(0)a|b)"", ""RegexpError: invalid group name <0>""]
+", 0, 1);
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.

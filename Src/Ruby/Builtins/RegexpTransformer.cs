@@ -605,6 +605,10 @@ namespace IronRuby.Builtins {
 
             if (relative) {
                 value = _groupCount + 1 - value;
+                if (value <= 0) {
+                    // before the first group: Onigmo's ONIGERR_INVALID_BACKREF, \k<-1>(a), \g<-2>(a) and (?(<-1>)...) alike
+                    throw MakeError("invalid backref number/name");
+                }
             }
             if (value <= 0) {
                 throw MakeError("invalid group name <" + text + ">");
@@ -1593,6 +1597,7 @@ namespace IronRuby.Builtins {
                         if (closing == -1) {
                             Back();
                         }
+                        int conditionStart = _index;
 
                         var condition = new StringBuilder();
                         while (true) {
@@ -1611,8 +1616,14 @@ namespace IronRuby.Builtins {
 
                         string name = condition.ToString();
                         _backrefCount++;
+                        if (closing != -1) {
+                            RequireNonZeroGroup(name, conditionStart);
+                        }
                         int number = ResolveGroupNumber(name);
                         if (number >= 0) {
+                            // a group that comes later may be named; one the pattern does not have is Onigmo's "invalid backref
+                            // number/name" once it is read (CheckForwardBackreferences), not .NET's error
+                            _state.MaxForwardBackreference = Math.Max(_state.MaxForwardBackreference, number);
                             // (?(01)...), (?(<-1>)...) - .NET only understands a plain number
                             _sb.Append(number);
                         } else if (closing == -1) {
@@ -2293,6 +2304,7 @@ namespace IronRuby.Builtins {
             } else {
                 throw MakeError("invalid back reference");
             }
+            int nameStart = _index;
 
             var reference = new StringBuilder();
             while (true) {
@@ -2310,12 +2322,16 @@ namespace IronRuby.Builtins {
                 throw MakeError("group name is empty");
             }
 
-            // \k<0> and \k<-n> that reaches past the first group are rejected by ResolveGroupNumber.
+            RequireNonZeroGroup(name, nameStart);
+            // \k<-n> that reaches past the first group is rejected by ResolveGroupNumber.
             int number = ResolveGroupNumber(name);
             if (number >= 0) {
                 if (_hasNamedGroup) {
                     throw MakeError("numbered backref/call is not allowed. (use name)");
                 }
+                // \k<2>(a)(b) refers forward; a number the pattern has no group of is "invalid backref number/name" once it is
+                // read (CheckForwardBackreferences), as in Onigmo, not .NET's error
+                _state.MaxForwardBackreference = Math.Max(_state.MaxForwardBackreference, number);
                 AppendBackreference(number, true);
                 return;
             }
@@ -2324,6 +2340,8 @@ namespace IronRuby.Builtins {
                 ParseLevelBackreference(name);
                 return;
             }
+
+            RequireDefinedName(name);
 
             _backrefCount++;
             int count;
@@ -2350,6 +2368,27 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// \k<0> and (?(<0>)...) name no group, and Onigmo's message about it (fetch_name, ONIGERR_INVALID_GROUP_NAME) shows the
+        /// pattern from the name to its end, the closing bracket and all: "invalid group name <0>xyz>" for \k<0>xyz.
+        /// </summary>
+        private void RequireNonZeroGroup(string/*!*/ name, int nameStart) {
+            if (name.Length > 0 && name.Trim('0').Length == 0) {
+                throw MakeError("invalid group name <" + _rubyPattern.Substring(nameStart) + ">");
+            }
+        }
+
+        /// <summary>
+        /// Onigmo resolves a named backreference as it reads it, against the groups named so far (its own included, while it is
+        /// open): \k<x>(?<x>a) and (?<x>a)\k<y> are "undefined name <x> reference" there, before what follows is read
+        /// (\k<x>[ is not "premature end of char-class"). A copy a call expands is read where its group was.
+        /// </summary>
+        private void RequireDefinedName(string/*!*/ name) {
+            if (!_copyGroups && !_groupNameOccurrences.ContainsKey(name)) {
+                throw MakeError("undefined name <" + name + "> reference");
+            }
+        }
+
+        /// <summary>
         /// \k<name+n> and \k<name-n> refer to what the group captured at the subexpression call
         /// level n above or below the reference's own (\k<name-0>: the same level). Each level
         /// of an expanded call is a separate copy, so a group referred to this way is wrapped,
@@ -2358,6 +2397,9 @@ namespace IronRuby.Builtins {
         private void ParseLevelBackreference(string/*!*/ reference) {
             int separator = Math.Max(reference.LastIndexOf('+'), reference.LastIndexOf('-'));
             string name = reference.Substring(0, separator);
+            if (separator > 0) {
+                RequireDefinedName(name);
+            }
             string levelText = reference.Substring(separator + 1);
             int offset = 0;
             bool valid = separator > 0 && levelText.Length > 0;
