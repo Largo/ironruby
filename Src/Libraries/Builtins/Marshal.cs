@@ -1437,6 +1437,12 @@ namespace IronRuby.Builtins {
                     _symbol = sym;
                 }
 
+                /// <summary>
+                /// Encoded in an encoding that is not ASCII compatible (UTF-7, UTF-16LE): MRI's symbol then differs from the
+                /// plain one with the same characters, so `:K' in UTF-7 is not the ruby2_keywords flag.
+                /// </summary>
+                public bool IsForeign;
+
                 public string/*!*/ GetString() {
                     return _string ?? (_string = _symbol.ToString());
                 }
@@ -1809,8 +1815,13 @@ namespace IronRuby.Builtins {
             }
 
             private string/*!*/ ReadIdentifier() {
-                return ReadSymbolOrIdentifier(_reader.ReadByte(), false).GetString();
+                Symbol identifier = ReadSymbolOrIdentifier(_reader.ReadByte(), false);
+                _lastIdentifierForeign = identifier.IsForeign;
+                return identifier.GetString();
             }
+
+            // Whether the identifier ReadIdentifier read last is Symbol.IsForeign.
+            private bool _lastIdentifierForeign;
 
             // We don't want to intern identifiers unnecessarily, so we read them as CLR strings.
             private Symbol/*!*/ ReadSymbolOrIdentifier(int typeFlag, bool symbol) {
@@ -1877,6 +1888,7 @@ namespace IronRuby.Builtins {
                 } else {
                     result = new Symbol(encoding.Encoding.GetString(data, 0, data.Length), null);
                 }
+                result.IsForeign = !encoding.IsAsciiIdentity || encoding.IsDummy;
                 _symbols[slot] = result;
                 return result;
             }
@@ -2426,16 +2438,17 @@ namespace IronRuby.Builtins {
                 }
                 for (int i = 0; i < count; i++) {
                     string name = ReadIdentifier();
+                    bool foreign = _lastIdentifierForeign;
                     object value = ReadAnObject(false);
-                    SetIVar(obj, name, value);
+                    SetIVar(obj, name, value, foreign);
                 }
             }
 
-            private void SetIVar(object obj, string/*!*/ name, object value) {
+            private void SetIVar(object obj, string/*!*/ name, object value, bool foreignName = false) {
                 RubyEncoding encoding = ParseEncodingIVar(name, value);
                 if (encoding != null) {
                     ForceMarshalEncoding(obj, encoding);
-                } else if (name == Ruby2KeywordsIVarName) {
+                } else if (name == Ruby2KeywordsIVarName && !foreignName) {
                     // MRI's r_ivar: the flag Hash.ruby2_keywords_hash leaves, whatever its value
                     Hash hash = obj as Hash;
                     if (hash == null) {

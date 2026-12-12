@@ -1217,6 +1217,7 @@ namespace IronRuby.Tests {
                 Refinement_PublicRefinedMethod1,
                 Marshal_UserClassStructSize1,
                 Marshal_SymbolInvalidEncoding1,
+                Marshal_DumpDataAndForeignFlag1,
                 Regexp_RepeatRangeLimits1,
                 Regexp_UndefinedBackreference1,
                 Time_YearBeyondInt1,

@@ -13467,6 +13467,41 @@ p((""K"".dup.force_encoding(""UTF-16LE"").to_sym rescue $!))
         }
 
         /// <summary>
+        /// The ruby2_keywords flag of a dumped Hash is the instance variable :K, and a :K dumped in an encoding that is not
+        /// ASCII compatible (UTF-7) is another symbol in MRI, so it does not flag the hash (CRuby's
+        /// TestMarshal#test_marshal_with_ruby2_keywords_hash). An object backed by native data - a Time subclass that aliased
+        /// _dump_data to _dump and undefined _dump - is a 'd' record of what its #_dump_data answers, which loads only through a
+        /// #_load_data (TestMarshal#test_unloadable_data).
+        /// </summary>
+        public void Marshal_DumpDataAndForeignFlag1() {
+            TestOutput(@"
+def r2(key: 1) = key
+data = Marshal.dump(Hash.ruby2_keywords_hash(key: 42))
+h = Marshal.load(data.sub(/:\x06K(?=T\z)/, ""I\\&\x06:\x0dencoding\""\x0aUTF-7""))
+p Hash.ruby2_keywords_hash?(h)
+begin; r2(*[h]); rescue ArgumentError => e; p e.message; end
+p Hash.ruby2_keywords_hash?(Marshal.load(data))
+c = Class.new(Time) { alias_method :_dump_data, :_dump; undef_method :_dump }
+D = c
+d = Marshal.dump(c.at(0))
+p d[0, 5], d.include?(""D"")
+begin; Marshal.load(d); rescue TypeError => e; p e.message; end
+c.class_eval { def _load_data(x) = (@x = x.bytesize) }
+p Marshal.load(d).instance_variable_get(:@x)
+p((Marshal.dump(Class.new(Time) { undef_method :_dump }.new) rescue $!.class))
+", @"
+false
+""wrong number of arguments (given 1, expected 0)""
+true
+""\x04\bd:\x06""
+true
+""class D needs to have instance method '_load_data'""
+8
+TypeError
+");
+        }
+
+        /// <summary>
         /// The numbers of an interval are read as Onigmo's fetch_range_quantifier reads them, before it knows they make one: past
         /// 100000 is "too big number for repeat range" (a{100001, too), and an upper bound below the lower "upper is smaller than
         /// lower in repeat range" (CRuby's TestRegexp#test_parse_curly_brace and #test_too_big_number_for_repeat_range).
