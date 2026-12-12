@@ -327,7 +327,7 @@ namespace IronRuby.Builtins {
                 return AsInteger(result);
             }
             throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to Integer ({0}#to_i gives {1})",
-                className, RubyExceptions.MessageTypeName(context.GetClassName(result))));
+                className, context.GetClassName(result)));
         }
 
         /// <summary>
@@ -592,7 +592,7 @@ namespace IronRuby.Builtins {
             }
             string className = RubyExceptions.MessageTypeName(context.GetClassName(value));
             throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to String ({0}#to_str gives {1})",
-                className, RubyExceptions.MessageTypeName(context.GetClassName(result))));
+                className, context.GetClassName(result)));
         }
 
         private static bool IsStandardError(RubyContext/*!*/ context, Exception/*!*/ e) {
@@ -1556,6 +1556,24 @@ namespace IronRuby.Builtins {
         [RubyMethod("eql?")]
         public static bool ValueEquals(object self, object other) {
             return Object.Equals(self, other);
+        }
+
+        // An Integer's #hash is Kernel's in MRI too (rb_obj_hash, whose any_hash hashes the value):
+        // Integer.instance_method(:hash).owner is Kernel. Seeded per process, as in MRI (CVE-2011-4815),
+        // and the value Hash lookups use (EqualityComparer).
+        [RubyMethod("hash")]
+        public static int Hash(int self) {
+            return RubyUtils.GetFixnumHashCode(self);
+        }
+
+        [RubyMethod("hash")]
+        public static int Hash(long self) {
+            return RubyUtils.GetIntegerHashCode(self);
+        }
+
+        [RubyMethod("hash")]
+        public static int Hash([NotNull]BigInteger/*!*/ self) {
+            return RubyUtils.GetIntegerHashCode(self);
         }
 
         // This method is a binder intrinsic and the behavior of the binder needs to be adjusted appropriately if changed.

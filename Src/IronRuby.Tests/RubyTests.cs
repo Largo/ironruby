@@ -271,6 +271,9 @@ namespace IronRuby.Tests {
                 Kernel_OptimizedMethodRedefinition1,
                 Kernel_OptimizedMethodTable1,
                 Kernel_OptimizedMethodWarningOutsideLock1,
+                Method_RescueTailReturn1,
+                Dispatch_NotEqualsSymbolFloat1,
+                Conversion_GivesClassName1,
                 MatchData_MatchIndex1,
                 MatchData_MatchIndexAnyObject1,
                 Enumerator_WithIndexAnyOffset1,
@@ -1891,6 +1894,12 @@ namespace IronRuby.Tests {
                 Integer_BitwiseCoerce1,
                 Integer_FDivCoerced1,
                 Integer_RemainderCoerced1,
+                Integer_Identity1,
+                Numeric_ToCOwner1,
+                Numeric_StepOwner1,
+                Integer_HashOwner1,
+                Marshal_NumericCompatLoad1,
+                Coerce_SymbolName1,
                 Comparison_AnonymousClassName1,
             };
         }

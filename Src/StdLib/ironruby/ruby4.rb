@@ -14,7 +14,7 @@ module Kernel
     return nil if converted.nil?
     return converted if klass === converted
     ::Kernel.raise(::TypeError,
-      "can't convert #{obj.class} to #{name} (#{obj.class}##{method} gives #{__ir_conversion_result_name__(converted)})")
+      "can't convert #{obj.class} to #{name} (#{obj.class}##{method} gives #{__ir_message_type_name__(converted)})")
   end
 
   # __ir_responds_to__(obj, method) is KernelOps.RespondsTo: it asks the class obj has
@@ -166,10 +166,10 @@ module Kernel
   end
   private :__ir_message_type_name__
 
-  # What a failed conversion calls the thing the converter answered. MRI's
-  # rb_builtin_class_name names the three singleton values by themselves rather than by
-  # their class here - "gives nil", not "gives NilClass" - which is not what it does in
-  # messages that name the argument's type.
+  # How a "no implicit conversion of X into Y" message names X. MRI's rb_builtin_class_name
+  # names the three singleton values by themselves rather than by their class - "of nil",
+  # not "of NilClass". A "(X#to_y gives Z)" message names Z by its class (rb_obj_class),
+  # "gives NilClass" (CRuby 4.0): __ir_message_type_name__.
   def __ir_conversion_result_name__(value)
     case value
     when ::NilClass then "nil"
@@ -611,7 +611,7 @@ module Enumerable
         converted = n.__send__(:to_int)
         unless ::Integer === converted
           raise TypeError, "can't convert #{__ir_class_of__(n)} to Integer " \
-            "(#{__ir_class_of__(n)}#to_int gives #{__ir_conversion_result_name__(converted)})"
+            "(#{__ir_class_of__(n)}#to_int gives #{__ir_message_type_name__(converted)})"
         end
         n = converted
       end
@@ -700,7 +700,7 @@ module Enumerable
                 # means "not one after all", anything else is a broken promise.
                 unless converted.nil? || converted.is_a?(Array)
                   raise TypeError, "can't convert #{mapped.class} to Array " \
-                                   "(#{mapped.class}#to_ary gives #{__ir_conversion_result_name__(converted)})"
+                                   "(#{mapped.class}#to_ary gives #{__ir_message_type_name__(converted)})"
                 end
                 converted
               end
@@ -1302,7 +1302,7 @@ class Range
       end
       converted = n.to_int
       unless converted.is_a?(::Integer)
-        raise TypeError, "can't convert #{n.class} to Integer (#{n.class}#to_int gives #{__ir_conversion_result_name__(converted)})"
+        raise TypeError, "can't convert #{n.class} to Integer (#{n.class}#to_int gives #{__ir_message_type_name__(converted)})"
       end
       converted
     end
@@ -1979,7 +1979,7 @@ class Array
     end
     converted = value.to_int
     unless converted.is_a?(Integer)
-      raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{__ir_conversion_result_name__(converted)})"
+      raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{__ir_message_type_name__(converted)})"
     end
     converted
   end
@@ -5164,7 +5164,7 @@ class Array
       n = ::Math.__send__(:__int__, count)
       unless n.is_a?(::Integer)
         ::Kernel.raise(::TypeError,
-          "can't convert #{count.class} to Integer (#{count.class}#to_int gives #{__ir_conversion_result_name__(n)})")
+          "can't convert #{count.class} to Integer (#{count.class}#to_int gives #{__ir_message_type_name__(n)})")
       end
       return nil if n <= 0
     end
@@ -5671,7 +5671,7 @@ class Enumerator
     converted = offset.__send__(:to_int)
     unless ::Integer === converted
       ::Kernel.raise(::TypeError, "can't convert #{__ir_class_of__(offset)} to Integer " \
-        "(#{__ir_class_of__(offset)}#to_int gives #{__ir_conversion_result_name__(converted)})")
+        "(#{__ir_class_of__(offset)}#to_int gives #{__ir_message_type_name__(converted)})")
     end
     converted
   end
@@ -7348,7 +7348,7 @@ class MatchData
       n = value.__send__(:to_int)
       unless ::Integer === n
         ::Kernel.raise(::TypeError, "can't convert #{__ir_class_of__(value)} to Integer " \
-          "(#{__ir_class_of__(value)}#to_int gives #{__ir_conversion_result_name__(n)})")
+          "(#{__ir_class_of__(value)}#to_int gives #{__ir_message_type_name__(n)})")
       end
     end
     unless n.between?(-0x8000000000000000, 0x7fffffffffffffff)
@@ -7408,7 +7408,7 @@ class Integer
     converted = value.to_int
     unless converted.is_a?(::Integer)
       ::Kernel.raise(::TypeError,
-        "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{__ir_conversion_result_name__(converted)})")
+        "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{__ir_message_type_name__(converted)})")
     end
     converted
   end
@@ -8262,7 +8262,7 @@ class Data
     converted = key.to_str
     unless ::String === converted
       ::Kernel.raise(::TypeError,
-        "can't convert #{key.class} to String (#{key.class}#to_str gives #{__ir_conversion_result_name__(converted)})")
+        "can't convert #{key.class} to String (#{key.class}#to_str gives #{__ir_message_type_name__(converted)})")
     end
     converted
   end
@@ -9062,7 +9062,7 @@ module Process
     end
     result = value.to_int
     unless result.is_a?(Integer)
-      raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{__ir_conversion_result_name__(result)})"
+      raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{__ir_message_type_name__(result)})"
     end
     result
   end
@@ -13170,7 +13170,7 @@ class Struct
       end
       i = name.to_int
       unless i.is_a?(Integer)
-        raise TypeError, "can't convert #{name.class} to Integer (#{name.class}#to_int gives #{__ir_conversion_result_name__(i)})"
+        raise TypeError, "can't convert #{name.class} to Integer (#{name.class}#to_int gives #{__ir_message_type_name__(i)})"
       end
       i += size if i < 0
       (i >= 0 && i < size) ? i : nil
@@ -14456,7 +14456,7 @@ module Kernel
     end
     converted = object.to_hash
     unless converted.is_a?(::Hash)
-      ::Kernel.raise(::TypeError, "can't convert #{object.class} to Hash (#{object.class}#to_hash gives #{__ir_conversion_result_name__(converted)})")
+      ::Kernel.raise(::TypeError, "can't convert #{object.class} to Hash (#{object.class}#to_hash gives #{__ir_message_type_name__(converted)})")
     end
     converted
   end

@@ -14927,5 +14927,96 @@ joined: defined
 end
 ");
         }
+
+        /// <summary>
+        /// A begin/rescue whose value the method or block returns (IR_RESCUE_TAIL_RETURN): the value is returned once the statements
+        /// are marked as run to their end, so the rescue's finally restores nothing on a run that raises nothing. $! after it, inside
+        /// an outer rescue clause, with `rescue => e' entered, an explicit return, a throw through it and a block's.
+        /// </summary>
+        public void Method_RescueTailReturn1() {
+            TestOutput(@"
+def errinfo = $!&.message
+def tail_rescue(x) begin; x + 1; rescue StandardError; 0; end end
+def tail_e(x) begin; x == 1 ? raise(""te"") : x; rescue => e; [e.message, errinfo]; end end
+def tail_explicit(x) begin; return [:ret, errinfo] if x.odd?; x; rescue; 0; end end
+def tail_throw(x) begin; throw :tt, [:thrown, errinfo] if x.odd?; x; rescue; 0; end end
+r = []
+200.times do |i|
+  a = [tail_rescue(i % 2), errinfo]
+  b = begin; raise ""outer""; rescue; [tail_rescue(i % 2), tail_e(i % 2), tail_explicit(i % 2), errinfo]; end
+  c = [catch(:tt) { tail_throw(i % 2) }, [i % 2].map { |v| begin; v.odd? ? raise(""blk"") : v; rescue; [:blk, errinfo]; end }, errinfo]
+  r << [a, b, c] unless r.include?([a, b, c])
+end
+r.each { |x| p x }
+", @"
+[[1, nil], [1, 0, 0, ""outer""], [0, [0], nil]]
+[[2, nil], [2, [""te"", ""te""], [:ret, ""outer""], ""outer""], [[:thrown, nil], [[:blk, ""blk""]], nil]]
+");
+        }
+
+        /// <summary>
+        /// `a != b' of two Symbols or two Floats is bound as the negated builtin `==' (IR_NEQ_SYMBOL_FLOAT), as it is for nil, booleans,
+        /// plain objects, Integers and Strings: one rule rather than BasicObject#!= and a second dispatch. Mixed arguments, NaN and
+        /// -0.0, Symbol#== redefined and put back, Float#!= defined and removed.
+        /// </summary>
+        public void Dispatch_NotEqualsSymbolFloat1() {
+            TestOutput(@"
+$VERBOSE = nil
+def ne(a, b) = a != b
+syms = [:a, :b]; fls = [1.5, -0.0, 0.0, (0.0 / 0.0)]
+r = []
+300.times do
+  x = [ne(:a, :a), ne(:a, :b), ne(:a, ""a""), ne(:a, nil), ne(1.5, 1.5), ne(-0.0, 0.0), ne((0.0 / 0.0), (0.0 / 0.0)), ne(1.0, 1), ne(1.5, 3r/2), ne(2.5, nil),
+       syms.map { |s| s != :a }, fls.map { |f| f != 0.0 }]
+  r << x unless r.include?(x)
+end
+class Symbol; alias_method :__orig_eq, :==; def ==(o) = true; end
+r << [ne(:a, :b), syms.map { |s| s != :z }]
+class Symbol; alias_method :==, :__orig_eq; end
+class Float; def !=(o) = :float_neq; end
+r << [ne(1.5, 2.5), fls.map { |f| f != 1.5 }]
+class Float; remove_method :!=; end
+r << [ne(1.5, 2.5), ne(:a, :b)]
+r.each { |x| p x }
+", @"
+[false, true, true, true, false, false, true, false, false, true, [false, true], [true, false, false, true]]
+[false, [false, false]]
+[:float_neq, [:float_neq, :float_neq, :float_neq, :float_neq]]
+[true, true]
+");
+        }
+
+        /// <summary>
+        /// A conversion method that answers the wrong kind of object is named by the class of its answer, "gives NilClass", "gives
+        /// TrueClass", as CRuby 4.0 does (rb_obj_class) - Kernel#Integer's #to_i and the prelude's #to_int conversions said "gives
+        /// nil" and "gives true", which only a "no implicit conversion of nil" message says.
+        /// </summary>
+        public void Conversion_GivesClassName1() {
+            TestOutput(@"
+require 'ruby4'
+def m = (yield rescue ""#{$!.class}: #{$!.message}"")
+mk = ->(meth, v) { o = Object.new; o.define_singleton_method(meth) { v }; o }
+[nil, true, false].each do |v|
+  i = mk.(:to_int, v); ii = mk.(:to_i, v)
+  puts m { Integer(ii) }, m { [3, 1].min(i) }, m { [1, 2].first(i) }, m { [1, 2].fetch(i) }, m { Integer.try_convert(i) }
+end
+", @"
+TypeError: can't convert Object to Integer (Object#to_i gives NilClass)
+TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+
+TypeError: can't convert Object to Integer (Object#to_i gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_int gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_int gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_int gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_int gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_i gives FalseClass)
+TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
+TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
+TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
+TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
+");
+        }
     }
 }

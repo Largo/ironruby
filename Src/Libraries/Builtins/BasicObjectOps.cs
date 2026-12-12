@@ -240,8 +240,10 @@ namespace IronRuby.Builtins {
         [SameRubyMethod("ValueEquals")]
         public static bool IsEqual(object self, object other) {
             // Integer, Float, true/false etc. are CLR value types boxed per use: their identity is
-            // their value (CRuby's immediates). Everything else is identical only to itself.
-            if (self is ValueType) {
+            // their value (CRuby's immediates). Everything else is identical only to itself - a
+            // BigInteger too, which is a Bignum, an object in CRuby: (2**100).equal?(2**100) is false,
+            // as its object_id (each box has its own, RubyContext.GetInstanceData) says.
+            if (self is ValueType && !(self is System.Numerics.BigInteger)) {
                 return Object.Equals(self, other);
             }
             return ReferenceEquals(self, other);

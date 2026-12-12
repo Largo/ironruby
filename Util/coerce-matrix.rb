@@ -132,6 +132,12 @@ def emit_group(rk, r, op)
           out = show(r.__send__(op, a))
         rescue Exception => e
           out = "#{e.class}: #{e.message.to_s.split("\n").first}"
+          # A shift by BIG bits: CRuby tries to allocate the result and fails (NoMemoryError); ruby/spec's
+          # left_shift_spec lets another implementation say "shift width too big" from 2**32 on, as IronRuby does
+          # (ClrInteger.ShiftBeyondInt32). Either is the same answer here.
+          if (op == "<<" || op == ">>") && (e.is_a?(NoMemoryError) || e.is_a?(RangeError) && e.message == "shift width too big")
+            out = "shift too wide (NoMemoryError or RangeError)"
+          end
         end
         trace = Probe.log.empty? ? "" : " <#{Probe.log.join(',')}>"
         puts "#{rk} #{op} #{ak}\t#{out}#{trace}"

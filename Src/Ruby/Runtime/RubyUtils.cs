@@ -516,6 +516,8 @@ namespace IronRuby.Runtime {
             if (obj == null) return NilObjectId;
             if (obj is bool) return (bool)obj ? TrueObjectId : FalseObjectId;
             if (obj is int) return GetFixnumId((int)obj);
+            // An Integer an Int32 does not hold but CRuby's Fixnum does (-2**62 ... 2**62-1) has its id too: 2n + 1
+            if (obj is long && (long)obj >= -(1L << 62) && (long)obj < (1L << 62)) return ((long)obj << 1) + 1;
             if (obj is double) {
                 long id;
                 if (TryGetFlonumId((double)obj, out id)) return id;
