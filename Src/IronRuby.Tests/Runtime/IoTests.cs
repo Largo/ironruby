@@ -1687,23 +1687,24 @@ File.delete(path)
 require 'ruby4'
 require 'tmpdir'
 Dir.mktmpdir do |d|
-  [File::WRONLY, File::RDWR, File::WRONLY | File::CREAT, ""w"", ""r+"", File::RDONLY, ""r""].each do |mode|
+  { ""WRONLY"" => File::WRONLY, ""RDWR"" => File::RDWR, ""WRONLY|CREAT"" => File::WRONLY | File::CREAT, ""w"" => ""w"", ""r+"" => ""r+"",
+    ""RDONLY"" => File::RDONLY, ""r"" => ""r"" }.each do |label, mode|
     r = (IO.sysopen(d, mode) rescue $!)
     if r.is_a?(Integer)
-      p [mode, :fd]
+      p [label, :fd]
       IO.for_fd(r).close
     else
-      p [mode, r.class, r.message.sub(d, ""DIR"")]
+      p [label, r.class, r.message.sub(d, ""DIR"")]
     end
   end
 end
 ", @"
-[1, Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
-[2, Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
-[65, Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[""WRONLY"", Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[""RDWR"", Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[""WRONLY|CREAT"", Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
 [""w"", Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
 [""r+"", Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
-[0, :fd]
+[""RDONLY"", :fd]
 [""r"", :fd]
 ");
         }
