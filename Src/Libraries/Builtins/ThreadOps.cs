@@ -2188,10 +2188,9 @@ namespace IronRuby.Builtins {
             RubyThreadInfo mainInfo = null;
             if (context.MainThread != null && context.MainThread == Thread.CurrentThread) {
                 mainInfo = RubyThreadInfo.FromThread(context.MainThread);
-                mainInfo.Ended = true;
             }
             try {
-                KillOtherThreads(context);
+                KillOtherThreads(context, mainInfo);
             } finally {
                 // The CLR thread outlives this runtime when a host runs it: the next runtime it runs (a test's,
                 // an engine's after IronRuby.create_engine's was shut down) must see it alive again.
@@ -2201,7 +2200,7 @@ namespace IronRuby.Builtins {
             }
         }
 
-        private static void KillOtherThreads(RubyContext/*!*/ context) {
+        private static void KillOtherThreads(RubyContext/*!*/ context, RubyThreadInfo mainInfo) {
             List<Thread> killed = new List<Thread>();
             List<Thread> busy = new List<Thread>();
 
@@ -2232,6 +2231,13 @@ namespace IronRuby.Builtins {
                 } catch (Exception) {
                     // the thread finished in the meantime
                 }
+            }
+
+            // Dead to the others from here on, and not before their kills are on their way: a thread that polls
+            // `Thread.pass until mth.stop?` saw the main thread dead first and went on, where in MRI the kill comes
+            // first, the main thread holding the GVL until it waits for them (test_main_thread_status_at_exit).
+            if (mainInfo != null) {
+                mainInfo.Ended = true;
             }
 
             // MRI waits as long as it takes; don't let a thread stuck in an ensure clause hang the exit.
