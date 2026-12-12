@@ -158,8 +158,15 @@ namespace IronRuby.Builtins {
                 }
             }
 
+            // the characters of a \u{...} list before its last, which a quantifier after the list does not repeat
+            private int _listPrefix;
+
             private LengthKind CheckQuantifiedItem(out int length, out bool transparent) {
+                _listPrefix = 0;
                 LengthKind kind = CheckAtom(out length, out transparent);
+                int prefix = _listPrefix;
+                _listPrefix = 0;
+                length -= prefix;
                 bool quantified = false;
                 bool lastWasInterval = false;
                 while (true) {
@@ -197,6 +204,9 @@ namespace IronRuby.Builtins {
                     } else {
                         length *= lower;
                     }
+                }
+                if (kind == LengthKind.Fixed) {
+                    length += prefix;
                 }
                 return kind;
             }
@@ -337,6 +347,8 @@ namespace IronRuby.Builtins {
                             }
                             _i++;
                             length = count;
+                            // a quantifier after the list applies to its last character only (\u{61 62}{2} is ab{2})
+                            _listPrefix = Math.Max(count - 1, 0);
                         } else {
                             for (int n = 0; n < 4 && IsHexDigit(Peek()); n++) _i++;
                         }

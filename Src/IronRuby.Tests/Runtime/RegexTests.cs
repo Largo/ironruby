@@ -1819,6 +1819,25 @@ regular expression has redundant nested repeat operator '*'
         }
 
         /// <summary>
+        /// A quantifier after a \u{...} list in a look-behind repeats its last character only: \u{61 62}{2} is ab{2}, three
+        /// characters, as long as abb. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LookBehindUnicodeList1() {
+            TestOutput(@"
+['(?<=(\u{61 62}{2}|abb))c', '(?<=\u{61 62}{2})c', '(?<=\u{61 62})c', '(?<=(\u{61 62 63}?|ab))c', '(?<=\u{61 62}*)c', '(?<=(\u{61 62}{2}|ab))c'].each do |s|
+  p [s, (Regexp.new(s) =~ ""abbc"" rescue $!.message)]
+end
+", @"
+[""(?<=(\\u{61 62}{2}|abb))c"", 3]
+[""(?<=\\u{61 62}{2})c"", 3]
+[""(?<=\\u{61 62})c"", nil]
+[""(?<=(\\u{61 62 63}?|ab))c"", ""invalid pattern in look-behind: /(?<=(\\u{61 62 63}?|ab))c/""]
+[""(?<=\\u{61 62}*)c"", ""invalid pattern in look-behind: /(?<=\\u{61 62}*)c/""]
+[""(?<=(\\u{61 62}{2}|ab))c"", ""invalid pattern in look-behind: /(?<=(\\u{61 62}{2}|ab))c/""]
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.
