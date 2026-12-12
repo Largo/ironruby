@@ -754,6 +754,9 @@ namespace IronRuby.Builtins {
         [RubyMethod("%")]
         public static MutableString/*!*/ Format(StringFormatterSiteStorage/*!*/ storage, MutableString/*!*/ self, [NotNull]IList/*!*/ args) {
             StringFormatter formatter = new StringFormatter(storage, self.ConvertToString(), self.Encoding, args);
+            if (args is RubyArray) {
+                formatter.CheckArgumentArray();
+            }
             // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
             MutableString result = formatter.Format();
             GC.KeepAlive(formatter);

@@ -154,6 +154,10 @@ namespace IronRuby.Builtins {
 
         private readonly StringFormatterSiteStorage/*!*/ _siteStorage;
 
+        // String#% with an Array: the array's length when formatting began, or -1. MRI's format_args_check raises when an
+        // argument's #to_s or the like has changed the array by the time the next argument is read.
+        private int _argumentArrayLength = -1;
+
         #region Constructors
 
         // TODO: remove
@@ -184,6 +188,29 @@ namespace IronRuby.Builtins {
 
         #region Public API Surface
 
+        /// <summary>
+        /// The arguments are the elements of an Array (String#%), which a conversion along the way must not change.
+        /// </summary>
+        internal void CheckArgumentArray() {
+            _argumentArrayLength = _data.Count;
+        }
+
+        // MRI's CHECK_WIDTH for %c and %s: the text's bytes and the padding have to fit in an int, so sprintf("%*c",
+        // INT_MAX, 0x80) is "width too big" rather than an attempt to allocate it.
+        private void CheckWidth(string/*!*/ text, int pad) {
+            if (pad > 0 && (long)text.Length * 4 + pad > Int32.MaxValue &&
+                (_resultEncoding ?? _encoding).Encoding.GetByteCount(text) > Int32.MaxValue - pad) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("width too big"));
+            }
+        }
+
+        // MRI's format_args_check
+        private void CheckArgumentArrayUnchanged() {
+            if (_argumentArrayLength >= 0 && _data.Count != _argumentArrayLength) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(new RuntimeError("array modified during formatting"));
+            }
+        }
+
         public MutableString/*!*/ Format() {
             _index = 0;
             _buf = new StringBuilder();
@@ -196,6 +223,7 @@ namespace IronRuby.Builtins {
             }
 
             _buf.Append(_format, _index, _format.Length - _index);
+            CheckArgumentArrayUnchanged();
 
             // Leftover arguments raise under $DEBUG and only warn under $VERBOSE. A lone Hash
             // argument is assumed to carry keyword references even when the format string uses
@@ -524,6 +552,7 @@ namespace IronRuby.Builtins {
                 _useAbsolute = absoluteIndex.HasValue;
             }
 
+            CheckArgumentArrayUnchanged();
             int index = _useAbsolute.Value ? (absoluteIndex.Value - 1) : _relativeIndex++;
             if (index >= 0 && index < _data.Count) {
                 return _data[index];
@@ -1429,6 +1458,7 @@ namespace IronRuby.Builtins {
             // width counts characters, not UTF-16 code units
             int length = (text.Length > 0) ? 1 : 0;
             int pad = _opts.FieldWidth - length;
+            CheckWidth(text, pad);
             if (pad <= 0) {
                 _buf.Append(text);
             } else if (_opts.LeftAdj) {
@@ -1622,6 +1652,13 @@ namespace IronRuby.Builtins {
                     _resultEncoding = encoding;
                     return;
                 }
+                // MRI's rb_enc_check(result, str) takes the encoding of the argument while the result is still empty,
+                // one that is not ASCII compatible too: "%s" % "\u0141".encode("UTF-16LE") is that string.
+                if (_buf.Length == 0 && !_charBytesPut && !encoding.IsAsciiIdentity) {
+                    _argEncoding = encoding;
+                    _resultEncoding = encoding;
+                    return;
+                }
             } else if (encoding == _argEncoding) {
                 return;
             }
@@ -1666,6 +1703,7 @@ namespace IronRuby.Builtins {
             }
 
             int length = pairs ? CountCharacters(str) : str.Length;
+            CheckWidth(str, _opts.FieldWidth - length);
             if (!_opts.LeftAdj && _opts.FieldWidth > length) {
                 _buf.Append(' ', _opts.FieldWidth - length);
             }

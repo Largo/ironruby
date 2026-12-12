@@ -58,5 +58,31 @@ RegexpError
 #<RegexpError: invalid hex escape: /\x{41}/>
 ");
         }
+
+        public void Sprintf_ArrayModifiedAndWidth1() {
+            TestOutput(@"
+ary = [o = Object.new, ""x"", ""y""]
+o.define_singleton_method(:to_s) { ary.replace([]); ""X"" }
+begin; ""%s%s%s"" % ary; rescue => e; p e; end
+ary = [o = Object.new, ""x""]
+o.define_singleton_method(:to_s) { ary << ""z""; ""X"" }
+begin; ""%s%s"" % ary; rescue => e; p e; end
+p sprintf(""%s%s"", *[""a"", ""b""])
+begin; sprintf(""%*c"", 2**31 - 1, 0x80); rescue => e; p e; end
+begin; sprintf(""%*s"", 2**31 - 2, ""\u3042""); rescue => e; p e; end
+s = ""%s"" % ""\u0141"".encode(""UTF-16LE"")
+p s.encoding, s == ""\u0141"".encode(""UTF-16LE"")
+begin; ""a%s"" % ""\u0141"".encode(""UTF-16BE""); rescue => e; p e; end
+", @"
+#<RuntimeError: array modified during formatting>
+#<RuntimeError: array modified during formatting>
+""ab""
+#<ArgumentError: width too big>
+#<ArgumentError: width too big>
+#<Encoding:UTF-16LE>
+true
+#<Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16BE>
+");
+        }
     }
 }

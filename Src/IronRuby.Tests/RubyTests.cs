@@ -1220,6 +1220,7 @@ namespace IronRuby.Tests {
                 Regexp_RepeatRangeLimits1,
                 Regexp_UndefinedBackreference1,
                 Regexp_WideEncodingSource1,
+                Sprintf_ArrayModifiedAndWidth1,
                 Time_YearBeyondInt1,
                 Time_NewStringSignedYear1,
                 Time_NewStringFieldRange1,
