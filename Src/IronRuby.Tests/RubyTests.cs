@@ -490,6 +490,7 @@ namespace IronRuby.Tests {
                 JitCore_RaiseDeopt1,
                 JitYield_NoBlockBacktrace1,
                 JitYield_SignalAtEntry1,
+                Yield_ArgumentsBeforeNoBlock1,
                 JitCore_ReceiverSiteReview1,
                 JitCore_RactorIVarStore1,
                 JitCore_SiteCallEvalLabel1,
