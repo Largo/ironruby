@@ -2153,6 +2153,9 @@ t('the callee on self made private') {
   Walker.class_eval { public :visit }
   r
 }
+# the method changes above moved the version PrivWalker#walk's specialization was made at: warm it again, on
+# receivers of its own so that $pw.marks stays as it was
+N.times { |k| PrivWalker.new.walk(Seen.new, k % 60, 0) }
 t('a callee on self private from the start') { pw = $pw; [pw.walk(Seen.new, 2, 0), pw.marks, (pw.visit(1) rescue $!.class)] }
 t('hot again') { w = fresh_hot; [w.marks, w.log.size, w.via_ivar(1)] }
 ", @"
