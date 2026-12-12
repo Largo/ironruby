@@ -1184,6 +1184,7 @@ namespace IronRuby.Tests {
                 Source_InvalidBytesInEncoding1,
                 Kernel_SystemExceptionMessage1,
                 AtExit_ErrinfoAfterExit1,
+                AtExit_ShownCauses1,
                 String_LinesWideBrokenSeparator1,
                 String_ChilledWarningChangesReceiver1,
                 Process_SetrlimitValueName1,

@@ -5526,21 +5526,26 @@ namespace IronRuby.Runtime {
 
         private void RunShutdownHandlers(ref SystemExit lastSystemExit, ref Exception lastException) {
 
-            // `Signal.trap("EXIT")' runs before the at_exit blocks, as MRI's does.
+            // `Signal.trap("EXIT")' runs before the at_exit blocks, as MRI's rb_ec_teardown runs it. An
+            // exception out of it is put aside: the at_exit blocks run with $! cleared, and it is
+            // reported after them and becomes $!.
+            Exception trapError = null;
             var exitHandler = ExitSignalHandler;
             if (exitHandler != null) {
                 ExitSignalHandler = null;
                 try {
                     exitHandler();
-                } catch (SystemExit e) {
-                    CurrentException = e;
-                    lastSystemExit = e;
                 } catch (Exception e) {
-                    CurrentException = e;
-                    lastException = e;
-                    _runtimeErrorSink.WriteMessage(MutableString.CreateMutable(FormatException(e), RubyEncoding.UTF8));
+                    trapError = e;
+                    CurrentException = null;
                 }
             }
+
+            // MRI's rb_ec_exec_end_proc shares one set of shown causes among the reports of the at_exit
+            // blocks: the exception that was $! when they started and each one reported before are not
+            // reported again as a later one's cause.
+            var shownCauses = new HashSet<Exception>(ReferenceEqualityComparer<Exception>.Instance);
+            Exception errinfo = CurrentException;
 
             // Last registered, first run - one at a time, so that a handler registered by another
             // handler runs right after it rather than after all the rest.
@@ -5564,15 +5569,46 @@ namespace IronRuby.Runtime {
                         // it in errinfo for them.
                         CurrentException = e;
                         lastSystemExit = e;
+                        errinfo = e;
                     } catch (Exception e) {
-			            CurrentException = e;
+                        CurrentException = e;
                         lastException = e;
+                        if (errinfo != null) {
+                            shownCauses.Add(errinfo);
+                        }
+                        errinfo = e;
                         // TODO: GetIdentifierEncoding
-                        _runtimeErrorSink.WriteMessage(MutableString.CreateMutable(FormatException(e), RubyEncoding.UTF8));
+                        _runtimeErrorSink.WriteMessage(MutableString.CreateMutable(
+                            IsUnexpectedTopLevelReturn(handler, e) ? FormatUnexpectedReturn(handler) : FormatException(e, shownCauses),
+                            RubyEncoding.UTF8
+                        ));
                     }
                 }
             }
 
+            if (trapError != null) {
+                CurrentException = trapError;
+                var exit = trapError as SystemExit;
+                if (exit != null) {
+                    lastSystemExit = exit;
+                } else {
+                    lastException = trapError;
+                    _runtimeErrorSink.WriteMessage(MutableString.CreateMutable(FormatException(trapError), RubyEncoding.UTF8));
+                }
+            }
+        }
+
+        /// <summary>
+        /// A return from an at_exit block written at the top of a file is MRI's TAG_RETURN, not a
+        /// LocalJumpError: error_handle reports it as "file: unexpected return", without a line.
+        /// </summary>
+        private static bool IsUnexpectedTopLevelReturn(Proc/*!*/ handler, Exception/*!*/ e) {
+            var jump = e as LocalJumpError;
+            return jump != null && jump.Reason == "return" && handler.LocalScope.FlowControlScope is RubyTopLevelScope;
+        }
+
+        private static string/*!*/ FormatUnexpectedReturn(Proc/*!*/ handler) {
+            return (handler.SourcePath ?? "-") + ": unexpected return\n";
         }
 
         public override void Shutdown() {
@@ -5689,11 +5725,20 @@ namespace IronRuby.Runtime {
         /// </code>
         /// </remarks>
         public override string/*!*/ FormatException(Exception/*!*/ exception) {
+            return FormatException(exception, null);
+        }
+
+        /// <summary>
+        /// The report of <paramref name="exception"/>, leaving out the causes in <paramref name="shownCauses"/>
+        /// and adding those it reports to it (MRI's rb_error_write0 with a shown_causes set).
+        /// </summary>
+        internal string/*!*/ FormatException(Exception/*!*/ exception, HashSet<Exception> shownCauses) {
             StringBuilder sb = new StringBuilder();
             AppendExceptionReport(sb, exception);
 
             // MRI follows the report with the exception's causes, each reported the same way:
-            var shown = new HashSet<Exception>(ReferenceEqualityComparer<Exception>.Instance) { exception };
+            var shown = shownCauses ?? new HashSet<Exception>(ReferenceEqualityComparer<Exception>.Instance);
+            shown.Add(exception);
             Exception cause = exception;
             while ((cause = RubyExceptionData.GetInstance(cause).Cause) != null && shown.Add(cause)) {
                 AppendExceptionReport(sb, cause);

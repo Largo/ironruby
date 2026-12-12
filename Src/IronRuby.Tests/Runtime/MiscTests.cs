@@ -12519,6 +12519,44 @@ $log
         }
 
         /// <summary>
+        /// The reports of exceptions out of at_exit blocks share one set of shown causes, as MRI's
+        /// rb_ec_exec_end_proc does: an exception already reported, or $! when they started, is not
+        /// reported again as a later one's cause. An exception out of Signal.trap(:EXIT), which runs
+        /// first, is reported after the blocks, which run with $! cleared; a return from a block at
+        /// the top level is "unexpected return" (CRuby's TestException#test_multiple_error_handle,
+        /// test_cause_in_exit_handler and test_cause_at_end).
+        /// </summary>
+        public void AtExit_ShownCauses1() {
+            var engine = Ruby.CreateEngine();
+            var log = (RubyArray)engine.Execute(@"
+$log = []
+$err = +''
+o = Object.new
+def o.write(*a) = ($err << a.join; 0)
+$stderr = o
+at_exit { $err.each_line { |l| $log << l.chomp.sub(/\A\S*( '[^']*')?: /, '') } }
+Signal.trap(:EXIT) { $log << ""trap:#{$!.inspect}""; raise 'TRAP' }
+at_exit { $log << ""1:#{$!.inspect}"" }
+at_exit { raise 'E1' }
+at_exit { begin; raise 'middle'; rescue => e; raise 'outer', cause: e; end }
+at_exit { raise 'E3' }
+at_exit { return }
+$log
+");
+            try {
+                engine.Runtime.Shutdown();
+            } catch (SystemExit) {
+                // the exit status the errors set
+            }
+            var entries = new System.Collections.Generic.List<string>();
+            foreach (var entry in log) {
+                entries.Add(entry.ToString());
+            }
+            AssertEquals(String.Join("|", entries),
+                "trap:nil|1:#<RuntimeError: E1>|unexpected return|E3 (RuntimeError)|outer (RuntimeError)|middle (RuntimeError)|E1 (RuntimeError)");
+        }
+
+        /// <summary>
         /// Process.setrlimit takes a limit as MRI's rlimit_resource_value does: a Symbol or String names one of the RLIM_
         /// constants without its prefix (INFINITY, SAVED_MAX, SAVED_CUR), anything else is an ArgumentError naming it (CRuby's
         /// TestProcess#test_rlimit_value).
