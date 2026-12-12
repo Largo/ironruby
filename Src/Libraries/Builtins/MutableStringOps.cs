@@ -739,6 +739,18 @@ namespace IronRuby.Builtins {
             return context.HasNoInstanceVariablesOrSingleton(self);
         }
 
+        private const int MaxCapacityHint = 1 << 24;
+
+        // String.new(capacity: n) (the prelude's #initialize): the capacity is only a hint about how much room to reserve,
+        // which is taken when it is not absurd - a pointer [s].pack("p") wrote stays good while s grows within it, as in MRI.
+        [RubyMethod("__ir_reserve__", RubyMethodAttributes.PrivateInstance)]
+        public static MutableString/*!*/ Reserve(MutableString/*!*/ self, int capacity) {
+            if (capacity > self.Capacity && capacity <= MaxCapacityHint) {
+                self.EnsureCapacity(capacity);
+            }
+            return self;
+        }
+
         [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
         public static MutableString/*!*/ Reinitialize(MutableString/*!*/ self, [NotNull]byte[] other) {
             self.Clear();

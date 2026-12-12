@@ -178,5 +178,22 @@ historical binary regexp match /.../n against UTF-8 string
 [""bar"", ""baz""]
 ", 0, 3);
         }
+
+        public void String_CapacityPointer1() {
+            TestOutput(@"
+require 'ruby4'
+buf = String.new(capacity: 100)
+addr = [buf].pack('p')
+[0xDEAD_BEEF].pack('N', buffer: buf)
+[0xBABE_F00D].pack('@4N', buffer: buf)
+p buf, addr == [buf].pack('p')
+p String.new(""ab"", capacity: 10), String.new(capacity: 10).encoding
+", @"
+""\xDE\xAD\xBE\xEF\xBA\xBE\xF0\r""
+true
+""ab""
+#<Encoding:BINARY (ASCII-8BIT)>
+");
+        }
     }
 }

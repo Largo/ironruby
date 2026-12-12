@@ -2205,6 +2205,7 @@ class String
       __ir_initialize__(args[0])
     elsif !capacity.nil?
       clear
+      __ir_reserve__(capacity) if capacity > 0 && capacity < 0x8000_0000
     end
     force_encoding(encoding) if encoding
     self
