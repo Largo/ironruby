@@ -42,6 +42,10 @@ namespace IronRuby.Builtins {
         Truncate = 0x200,
         ErrorIfExists = 0x400,
 
+        // O_NOFOLLOW: opening a symbolic link is ELOOP (RubyFile.OpenFileStream). Only the open
+        // looks at it; the IO it makes does not keep it.
+        NoFollow = 0x1000,
+
         PreserveEndOfLines = 0x8000,
 
         Default = ReadOnly
@@ -439,7 +443,7 @@ namespace IronRuby.Builtins {
 
         /// <summary>
         /// The IOMode a numeric mode from Ruby - File.open(path, File::WRONLY | File::CREAT) -
-        /// stands for. Flags IronRuby has no representation for (O_NOFOLLOW, O_DIRECT, ...) are
+        /// stands for. Flags IronRuby has no representation for (O_DIRECT, ...) are
         /// dropped rather than refused, which is how the ones it already ignores behave.
         /// </summary>
         public static IOMode ToIOMode(int flags) {
@@ -452,6 +456,7 @@ namespace IronRuby.Builtins {
             if (Has(flags, CreateIfNotExists)) result |= IOMode.CreateIfNotExists;
             if (Has(flags, Truncate)) result |= IOMode.Truncate;
             if (Has(flags, ErrorIfExists)) result |= IOMode.ErrorIfExists;
+            if (Has(flags, NoFollow)) result |= IOMode.NoFollow;
             if (Has(flags, Binary)) result |= IOMode.PreserveEndOfLines;
             return result;
         }

@@ -1751,5 +1751,30 @@ Encoding::InvalidByteSequenceError
 #<IOError: ungetbyte failed>
 ");
         }
+
+        /// <summary>
+        /// O_NOFOLLOW refuses a symbolic link with ELOOP, as open(2) does (CRuby's TestIO#test_nofollow).
+        /// </summary>
+        public void File_OpenNoFollow1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  Dir.chdir(d) do
+    File.write(""f"", ""x"")
+    File.symlink(""f"", ""l"")
+    File.open(""f"", File::RDONLY | File::NOFOLLOW) { |f| p f.read }
+    begin
+      File.open(""l"", File::RDONLY | File::NOFOLLOW)
+    rescue SystemCallError => e
+      p e.message
+    end
+  end
+end
+", @"
+""x""
+""Too many levels of symbolic links @ rb_sysopen - l""
+");
+        }
     }
 }

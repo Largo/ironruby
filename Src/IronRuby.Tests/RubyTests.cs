@@ -1788,6 +1788,7 @@ namespace IronRuby.Tests {
                 IO_ReadAfterConversionError1,
                 IO_SysopenDirectoryForWriting1,
                 IO_ReadAfterConversionErrorLong1,
+                File_OpenNoFollow1,
                 IO_ReadLongLength1,
                 File_OpenDirectoryParentComponents1,
                 File_OpenErrorMessages1,
