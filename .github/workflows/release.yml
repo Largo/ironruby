@@ -69,7 +69,7 @@ jobs:
       tfms: both
 
   package:
-    name: ${{ matrix.rid }} ${{ matrix.tfm }}
+    name: ${{ matrix.rid }} ${{ matrix.tfm }} ${{ matrix.rep }}
     if: github.event_name != 'workflow_dispatch' || inputs.video_for == ''
     runs-on: ${{ matrix.os }}
     # macOS is untested (README, Platforms): a failure there does not hold the release back.
@@ -84,12 +84,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest,  rid: linux-x64, tfm: net10.0, sdk: 10.0.x, experimental: false }
-          - { os: windows-latest, rid: win-x64,   tfm: net10.0, sdk: 10.0.x, experimental: false }
-          - { os: macos-latest,   rid: osx-arm64, tfm: net10.0, sdk: 10.0.x, experimental: true }
-          - { os: ubuntu-latest,  rid: linux-x64, tfm: net11.0, sdk: 11.0.x, experimental: false }
-          - { os: windows-latest, rid: win-x64,   tfm: net11.0, sdk: 11.0.x, experimental: false }
-          - { os: macos-latest,   rid: osx-arm64, tfm: net11.0, sdk: 11.0.x, experimental: true }
+          # DIAGNOSTIC (not for merging): osx-arm64 net10.0 twice, the startup library's timings in detail
+          - { os: macos-latest,   rid: osx-arm64, tfm: net10.0, sdk: 10.0.x, experimental: true, rep: 1 }
+          - { os: macos-latest,   rid: osx-arm64, tfm: net10.0, sdk: 10.0.x, experimental: true, rep: 2 }
     defaults:
       run:
         shell: bash
@@ -208,6 +205,7 @@ jobs:
           # a startup library that fails to build (not one that is missing the SDK, or fails its checks) fails the
           # packaging, so that no release ships without it unnoticed (package-release.sh)
           IR_REQUIRE_STARTUP_LIBRARY: 1
+          IR_STARTUP_DIAG: 1
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             export IR_VERSION="${GITHUB_REF_NAME#v}"
@@ -364,7 +362,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: ironruby-${{ matrix.rid }}-${{ matrix.tfm }}
+          name: ironruby-${{ matrix.rid }}-${{ matrix.tfm }}-${{ matrix.rep }}
           path: |
             dist/*.tar.gz
             dist/*.zip
