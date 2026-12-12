@@ -1196,6 +1196,7 @@ namespace IronRuby.Tests {
                 Kernel_SystemExceptionMessage1,
                 AtExit_ErrinfoAfterExit1,
                 AtExit_ShownCauses1,
+                AtExit_TrapErrorStatus1,
                 String_LinesWideBrokenSeparator1,
                 String_ChilledWarningChangesReceiver1,
                 Process_SetrlimitValueName1,

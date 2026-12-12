@@ -1335,7 +1335,10 @@ namespace IronRuby.Prism {
                     new RubyRegex(MutableString.CreateBinary(pattern, encoding), options);
                 }
             } catch (RegexpError e) {
-                _errorSink.Add(_sourceUnit, e.Message, span, 0, Severity.FatalError);
+                // Ruby's message, not the CLR's: that one writes each byte of a character outside ASCII as \xHH
+                // (RubyRegex.CreatePatternError), which MRI's "premature end of char-class: /café[/" does not.
+                var message = RubyExceptionData.GetInstance(e).Message as MutableString;
+                _errorSink.Add(_sourceUnit, (message != null) ? message.ToString() : e.Message, span, 0, Severity.FatalError);
                 return false;
             }
             return true;

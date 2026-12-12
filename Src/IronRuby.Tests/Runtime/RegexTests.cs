@@ -1660,11 +1660,13 @@ puts catch(:tag) { t('/[/=~s') }
 puts catch(:tag) { t('/a[/') }
 puts catch(:tag) { t('/#{""\xcd""}/') }
 p catch(:tag) { t('/[a]\]/') }
+p catch(:tag) { t(""/caf\u00e9[/"") } == ""premature end of char-class: /caf\u00e9[/""
 ", @"
 premature end of char-class: /[/
 premature end of char-class: /a[/
 invalid multibyte character: /\xCD/
 :ok
+true
 ");
         }
 

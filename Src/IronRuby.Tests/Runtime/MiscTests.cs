@@ -12576,6 +12576,28 @@ $log
         }
 
         /// <summary>
+        /// An error out of Signal.trap(:EXIT) ends the program as an unhandled one does, with status 1, even when an at_exit
+        /// block run after it called exit: CRuby 4.0 exits 1 for `Signal.trap(:EXIT) { raise 'trap' }; at_exit { exit 3 }'.
+        /// </summary>
+        public void AtExit_TrapErrorStatus1() {
+            var engine = Ruby.CreateEngine();
+            engine.Execute(@"
+o = Object.new
+def o.write(*a) = 0
+$stderr = o
+Signal.trap(:EXIT) { raise 'trap' }
+at_exit { exit 3 }
+");
+            int status = -1;
+            try {
+                engine.Runtime.Shutdown();
+            } catch (SystemExit e) {
+                status = e.Status;
+            }
+            AssertEquals(status, 1);
+        }
+
+        /// <summary>
         /// Process.setrlimit takes a limit as MRI's rlimit_resource_value does: a Symbol or String names one of the RLIM_
         /// constants without its prefix (INFINITY, SAVED_MAX, SAVED_CUR), anything else is an ArgumentError naming it (CRuby's
         /// TestProcess#test_rlimit_value).
