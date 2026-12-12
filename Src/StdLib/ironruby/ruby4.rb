@@ -3788,10 +3788,11 @@ class String
 
   def __ir_byte_offset__(value)
     return value if value.is_a?(::Integer)
-    unless value.respond_to?(:to_int)
+    # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+    unless __ir_responds_to__(value, :to_int)
       ::Kernel.raise(::TypeError, "no implicit conversion from #{__ir_type_name__(value)} to integer")
     end
-    converted = value.to_int
+    converted = value.__send__(:to_int)
     unless converted.is_a?(::Integer)
       ::Kernel.raise(::TypeError, "can't convert #{__ir_type_name__(value)} to Integer")
     end
@@ -7404,11 +7405,12 @@ class Integer
       end
       return value.truncate
     end
-    unless value.respond_to?(:to_int)
+    # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+    unless __ir_responds_to__(value, :to_int)
       # nil, true and false are named by themselves in this one, as MRI names them
       ::Kernel.raise(::TypeError, "no implicit conversion of #{__ir_conversion_result_name__(value)} into Integer")
     end
-    converted = value.to_int
+    converted = value.__send__(:to_int)
     unless converted.is_a?(::Integer)
       ::Kernel.raise(::TypeError,
         "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{__ir_conversion_result_name__(converted)})")
@@ -13222,10 +13224,11 @@ class Struct
           i += 1
         end
       else
-        unless arg.respond_to?(:to_int)
+        # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+        unless __ir_responds_to__(arg, :to_int)
           raise TypeError, "no implicit conversion of #{arg.class} into Integer"
         end
-        index = arg.to_int
+        index = arg.__send__(:to_int)
         normalized = index < 0 ? index + count : index
         if normalized < 0
           raise IndexError, "offset #{index} too small for struct(size:#{count})"
