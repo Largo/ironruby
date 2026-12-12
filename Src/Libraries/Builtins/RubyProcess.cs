@@ -558,8 +558,11 @@ namespace IronRuby.Builtins {
                 bool targetsUs = target == Environment.ProcessId;
 
                 // trap(:TERM, "DEFAULT") after a handler is MRI's default again - a SignalException -
-                // and "SYSTEM_DEFAULT" is the OS's, which the real kill(2) below gives it.
-                bool standIn = targetsUs && !PosixSignals.HasRubyHandler(signal) && !PosixSignals.IsTrappedToSystemDefault(signal);
+                // and "SYSTEM_DEFAULT" is the OS's, which the real kill(2) below gives it. So is
+                // trap(:INT, "DEFAULT"), which the prelude installs: through the kernel its Interrupt
+                // came later, on the main thread's next safe point, and past a handle_interrupt mask.
+                bool standIn = targetsUs && (!PosixSignals.HasRubyHandler(signal) || PosixSignals.IsTrappedToDefault(signal)) &&
+                    !PosixSignals.IsTrappedToSystemDefault(signal);
 
                 if (standIn && PosixSignals.TerminatesByDefault(signal)) {
                     // SIGINT is the one MRI raises as Interrupt - what `rescue Interrupt` is
@@ -571,10 +574,12 @@ namespace IronRuby.Builtins {
 
                     // A signal is the main thread's: sent from another thread, it is raised there - where
                     // Thread.handle_interrupt(SignalException => :never) can defer it - and the sender goes on
-                    // (CRuby's TestThread#test_handle_interrupt_masks_sigint).
+                    // (CRuby's TestThread#test_handle_interrupt_masks_sigint). Delivered as Thread#raise delivers:
+                    // to the thread's running fiber, and waking Kernel#sleep through the run signal, which keeps a
+                    // :never mask held over a sleep.
                     System.Threading.Thread mainThread = self.Context.MainThread;
                     if (mainThread != null && mainThread != System.Threading.Thread.CurrentThread && mainThread.IsAlive) {
-                        RubyUtils.RaiseAsyncException(mainThread, signalled);
+                        ThreadOps.RaiseAsyncException(self.Context, mainThread, signalled);
                         continue;
                     }
                     throw signalled;

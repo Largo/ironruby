@@ -240,6 +240,15 @@ rescue Interrupt
 end
 puts inner
 begin
+  Thread.handle_interrupt(SignalException => :never) do
+    Thread.new { Process.kill(:INT, Process.pid) }.join
+    sleep 0.2
+    puts ""slept""
+  end
+rescue Interrupt
+  puts ""late""
+end
+begin
   Thread.new { p Process.kill(:INT, Process.pid) }.join
   sleep 1
   p :no
@@ -255,6 +264,8 @@ end
 ", @"
 outer
 false
+slept
+late
 1
 Interrupt
 #<SignalException: SIGTERM>

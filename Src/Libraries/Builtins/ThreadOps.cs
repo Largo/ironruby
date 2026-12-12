@@ -1119,7 +1119,7 @@ namespace IronRuby.Builtins {
         #endregion
         #region raise, fail
 
-        private static void RaiseAsyncException(RubyContext/*!*/ context, Thread thread, Exception exception) {
+        internal static void RaiseAsyncException(RubyContext/*!*/ context, Thread thread, Exception exception) {
             // MRI delivers the interrupt to the thread's running fiber, and each fiber here is a
             // CLR thread of its own.
             RubyThreadInfo ownerInfo = RubyThreadInfo.FromThread(thread);
