@@ -1841,5 +1841,32 @@ FrozenError
 ""c""
 ");
         }
+
+        /// <summary>
+        /// puts to a $stdout whose #write takes one argument hands it the line and its end one at a
+        /// time, with MRI's deprecation warning under -w (rb_io_writev; TestIO#test_puts_old_write).
+        /// </summary>
+        public void IO_PutsOldWrite1() {
+            TestOutput(@"
+require 'ruby4'
+capture = +""""
+def capture.write(str) = self << str
+$VERBOSE = true
+Warning[:deprecated] = true
+log = +""""
+def log.write(*s) = concat(*s)
+$stderr = log
+$stdout = capture
+puts ""hey""
+puts ""there\n""
+$stdout = STDOUT
+$stderr = STDERR
+p capture
+puts log.lines.map { |l| l.sub(/\A.*?warning: /, """") }
+", @"
+""hey\nthere\n""
+"""".write is outdated interface which accepts just one argument
+");
+        }
     }
 }
