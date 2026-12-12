@@ -12860,12 +12860,11 @@ class Thread
     __native_thread_id__
   end unless method_defined?(:native_thread_id)
 
+  # The operating system's id of the thread (gettid on Linux, as /proc/self/task lists it), which
+  # the thread records when it starts; a CLR thread that has not asked from itself falls back.
   def __native_thread_id__
-    if self == ::Thread.current
-      ::System::Environment.CurrentManagedThreadId
-    else
-      object_id
-    end
+    __ir_native_thread_id__ ||
+      (self == ::Thread.current ? ::System::Environment.CurrentManagedThreadId : object_id)
   end
   private :__native_thread_id__
 

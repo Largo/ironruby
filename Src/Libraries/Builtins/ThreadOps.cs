@@ -305,6 +305,12 @@ namespace IronRuby.Builtins {
             internal bool CreatedFromRuby { get; set; }
 
             /// <summary>
+            /// The operating system's id of the thread (Thread#native_thread_id), recorded by the thread itself when
+            /// it starts, or 0 until it has.
+            /// </summary>
+            internal long NativeThreadId { get; set; }
+
+            /// <summary>
             /// Set by a thread Ruby created while it runs Ruby code: from just before its block until it has
             /// cleaned up after it. Outside that the CLR reports the thread as WaitSleepJoin while it starts
             /// up and while it is torn down, where MRI's thread is "run".
@@ -1600,6 +1606,7 @@ namespace IronRuby.Builtins {
             Thread creator, Func<object> body, object interruptMasks) {
             RubyThreadInfo info = RubyThreadInfo.FromThread(Thread.CurrentThread);
             info.CreatedFromRuby = true;
+            info.NativeThreadId = GetCurrentNativeThreadId();
 
             info.Group = group;
             // before anything can be delivered, a Thread#raise that came before the thread ran included
@@ -1834,6 +1841,53 @@ namespace IronRuby.Builtins {
         public static int SleepForLibrary(int milliseconds) {
             return DoSleep(milliseconds);
         }
+
+        #region native_thread_id, name, name=
+
+        [DllImport("kernel32.dll", EntryPoint = "GetCurrentThreadId")]
+        private static extern int WindowsGetCurrentThreadId();
+
+        [DllImport("libc", EntryPoint = "gettid")]
+        private static extern int LinuxGetTid();
+
+        [DllImport("libc", EntryPoint = "pthread_threadid_np")]
+        private static extern int MacPthreadThreadId(IntPtr thread, out ulong id);
+
+        /// <summary>
+        /// The id MRI's native_thread_id answers for the calling thread: gettid() on Linux (what /proc/self/task lists),
+        /// pthread_threadid_np on macOS, GetCurrentThreadId on Windows. 0 where none is available.
+        /// </summary>
+        private static long GetCurrentNativeThreadId() {
+            try {
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
+                    return WindowsGetCurrentThreadId();
+                }
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
+                    return MacPthreadThreadId(IntPtr.Zero, out ulong id) == 0 ? (long)id : 0;
+                }
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) {
+                    return LinuxGetTid();
+                }
+            } catch (DllNotFoundException) {
+            } catch (EntryPointNotFoundException) {
+            }
+            return 0;
+        }
+
+        /// <summary>
+        /// The thread's native id, or nil when it has not recorded one (a CLR thread that has not asked from itself).
+        /// </summary>
+        [RubyMethod("__ir_native_thread_id__", RubyMethodAttributes.PrivateInstance)]
+        public static object GetNativeThreadId(Thread/*!*/ self) {
+            RubyThreadInfo info = RubyThreadInfo.FromThread(self);
+            long id = info.NativeThreadId;
+            if (id == 0 && self == Thread.CurrentThread) {
+                info.NativeThreadId = id = GetCurrentNativeThreadId();
+            }
+            return id != 0 ? Protocols.Normalize(id) : null;
+        }
+
+        #endregion
 
         #region name, name=
 
