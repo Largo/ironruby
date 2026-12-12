@@ -1753,6 +1753,41 @@ Encoding::InvalidByteSequenceError
         }
 
         /// <summary>
+        /// A write pipe whose reader is gone, with nothing written to it, flushes, closes and is
+        /// reopened onto without an error, as MRI's empty buffer is; a copy of STDERR reopened onto
+        /// it takes the pipe's mode and raises Errno::EPIPE rather than SIGPIPE (CRuby's
+        /// TestPipe#test_stdout_epipe). With bytes written the flush and the close still say
+        /// EPIPE.
+        /// </summary>
+        public void IO_EpipeAfterReopen1() {
+            TestOutput(@"
+require 'ruby4'
+r, w = IO.pipe
+r.close
+o = STDERR.dup
+o.reopen(w)
+begin
+  o.print ""foo\n""
+rescue => e
+  p e.class
+end
+o.close
+w.close
+p :closed
+r, w = IO.pipe
+w.sync = false
+w.write ""foo""
+r.close
+[-> { w.flush }, -> { w.close }].each { |f| f.call rescue p $!.class }
+", @"
+Errno::EPIPE
+:closed
+Errno::EPIPE
+Errno::EPIPE
+");
+        }
+
+        /// <summary>
         /// O_NOFOLLOW refuses a symbolic link with ELOOP, as open(2) does (CRuby's TestIO#test_nofollow).
         /// </summary>
         public void File_OpenNoFollow1() {

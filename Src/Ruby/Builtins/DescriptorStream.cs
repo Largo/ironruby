@@ -106,6 +106,10 @@ namespace IronRuby.Builtins {
         private readonly bool _writable;
         private readonly bool _ownsDescriptor;
 
+        // Whether bytes went out since the last Flush: only then can Flush report a reader that
+        // went away after them, as a flush of MRI's write buffer does.
+        private volatile bool _wroteSinceFlush;
+
         [DllImport("libc", EntryPoint = "isatty")]
         private static extern int sys_isatty(int fd);
 
@@ -224,7 +228,11 @@ namespace IronRuby.Builtins {
             // Not on a terminal: a pty master reports POLLHUP as soon as the child on the slave
             // side has gone, which can be a moment after it read the very bytes just written
             // (cat reading its ^D) - that is no failed write, and MRI raises nothing.
-            if (_writable && !_closed && !IsTerminal) {
+            //
+            // Only after a write: with nothing written since the last flush, MRI's buffer is
+            // empty and its flush (and the close or reopen that does one) raises nothing
+            // (test_pipe's test_stdout_epipe reopens STDOUT onto a pipe whose reader is gone).
+            if (_writable && !_closed && _wroteSinceFlush && !IsTerminal) {
                 var fds = new PollFd[1];
                 fds[0].fd = _descriptor;
                 fds[0].events = POLLOUT;
@@ -232,6 +240,7 @@ namespace IronRuby.Builtins {
                 if (ready > 0 && (fds[0].revents & (POLLERR | POLLHUP)) != 0) {
                     throw new IOException("write failed", EPIPE);
                 }
+                _wroteSinceFlush = false;
             }
         }
 
@@ -329,6 +338,7 @@ namespace IronRuby.Builtins {
                     throw new IOException("write failed", error);
                 }
                 written += n;
+                _wroteSinceFlush = true;
             }
         }
 
@@ -468,6 +478,7 @@ namespace IronRuby.Builtins {
             while (true) {
                 int written = (int)sys_write(_descriptor, chunk, (IntPtr)count);
                 if (written >= 0) {
+                    _wroteSinceFlush = true;
                     return written;
                 }
                 int error = Marshal.GetLastWin32Error();
