@@ -187,4 +187,4 @@ t("Method#to_proc public_send"){ BM.to_proc.public_send(:call, 1) }
 t("Method#call 9 arguments")   { BM.call(1, 2, 3, 4, 5, 6, 7, 8, 9) }
 t("Method#call arity")         { BM1.call }
 t("Method#[] arity")           { BM1[] }
-t("Method#=== arity")          { BM1 === nil rescue raise "x" }
+t("Method#=== arity")          { BM1.===() }

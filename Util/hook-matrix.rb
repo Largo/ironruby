@@ -160,13 +160,17 @@ t('method_added with module_function') {
 t('threads, fresh objects, no hook') {
   (1..4).map { |j| Thread.new { k = Class.new; 300.times.count { |i| o = k.new; dsm(o, :"t#{j}_#{i % 7}"); o.respond_to?(:"t#{j}_#{i % 7}") } } }.map(&:value)
 }
-# (the hook records what it sees; how many of the threads' definitions come after it depends on timing, so only the last,
-# made after the join, is shown: a stale "no hook" answer leaves it out)
+# (the hook records what it sees; how many of the threads' :x definitions come after it depends on timing, so those are
+# not shown. Each thread has made 50 without the hook, and so cached the "no hook" answer, before the hook is defined while
+# they go on; each then defines one tagged method after it, which must reach the hook: a thread's stale answer leaves its
+# tag out. The main thread's :y, made after the join, is shown last.)
 t('threads, hook defined while they run') {
-  k = Class.new; seen = Queue.new
-  th = (1..3).map { Thread.new { 200.times { dsm(k.new, :x) } } }
+  k = Class.new; seen = Queue.new; warmed = Queue.new; installed = Queue.new
+  th = (1..3).map { |j| Thread.new { 200.times { |i| dsm(k.new, :x); warmed << j if i == 49 }; installed.pop; dsm(k.new, :"after#{j}") } }
+  3.times { warmed.pop }
   k.send(:define_method, :singleton_method_added) { |n| seen << n }
+  3.times { installed << true }
   th.each(&:join); dsm(k.new, :y)
   names = []; names << seen.pop until seen.empty?
-  names.last
+  [names.grep(/\Aafter/).sort, names.last]
 }
