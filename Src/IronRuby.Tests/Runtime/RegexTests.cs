@@ -1996,6 +1996,48 @@ E end pattern in group: /a(?#unterminated**/
         }
 
         /// <summary>
+        /// A quantifier with nothing before it in its alternative is Onigmo's "target of repeat operator is not specified", not .NET's
+        /// "Quantifier following nothing": at the start of the pattern or a group, after '|', after an option group like (?i) (whose
+        /// rest is a new body) or a comment. An anchor, a look-around and an empty group can be repeated. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_RepeatTargetErrors1() {
+            TestOutput(@"
+[""***"", ""*"", ""+"", ""?"", ""{2}"", ""a|*"", ""x|{2,3}"", ""(*)"", ""(?:*)"", ""(|*)"", ""a(|+)"", ""(?=*)"", ""(?i)*"", ""(?i:*)"", ""(?i)+a"", ""a(?i)*"", ""(?i){2}"", ""(?\#c)*"", ""a(?\#c)*"", ""^*"", ""$+"", ""(?=a)*"", ""()*"", ""(?i:)*"", ""a{"", ""{"", ""{,}"", ""a**""].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+[""***"", ""RegexpError: target of repeat operator is not specified""]
+[""*"", ""RegexpError: target of repeat operator is not specified""]
+[""+"", ""RegexpError: target of repeat operator is not specified""]
+[""?"", ""RegexpError: target of repeat operator is not specified""]
+[""{2}"", ""RegexpError: target of repeat operator is not specified""]
+[""a|*"", ""RegexpError: target of repeat operator is not specified""]
+[""x|{2,3}"", ""RegexpError: target of repeat operator is not specified""]
+[""(*)"", ""RegexpError: target of repeat operator is not specified""]
+[""(?:*)"", ""RegexpError: target of repeat operator is not specified""]
+[""(|*)"", ""RegexpError: target of repeat operator is not specified""]
+[""a(|+)"", ""RegexpError: target of repeat operator is not specified""]
+[""(?=*)"", ""RegexpError: target of repeat operator is not specified""]
+[""(?i)*"", ""RegexpError: target of repeat operator is not specified""]
+[""(?i:*)"", ""RegexpError: target of repeat operator is not specified""]
+[""(?i)+a"", ""RegexpError: target of repeat operator is not specified""]
+[""a(?i)*"", ""RegexpError: target of repeat operator is not specified""]
+[""(?i){2}"", ""RegexpError: target of repeat operator is not specified""]
+[""(?#c)*"", ""RegexpError: target of repeat operator is not specified""]
+[""a(?#c)*"", ""a(?#c)*""]
+[""^*"", ""^*""]
+[""$+"", ""$+""]
+[""(?=a)*"", ""(?=a)*""]
+[""()*"", ""()*""]
+[""(?i:)*"", ""(?i:)*""]
+[""a{"", ""a{""]
+[""{"", ""{""]
+[""{,}"", ""{,}""]
+[""a**"", ""a**""]
+", 0, 1);
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.

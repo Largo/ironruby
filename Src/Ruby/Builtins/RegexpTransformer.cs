@@ -868,6 +868,9 @@ namespace IronRuby.Builtins {
 
         private void Parse(bool isSubexpression) {
             int lastEntityIndex = 0;
+            // whether the current alternative has a token a quantifier can repeat (Onigmo's "target of repeat operator is not
+            // specified" when not: *, a|+, (?i)*, (?#c)*)
+            bool hasTarget = false;
             // The group the next quantifier would apply to, when its loop needs RewriteLoop.
             LoopBody lastEntity = null;
             // Ruby allows a quantifier to be quantified again (a***, a+?*); .NET rejects that as a
@@ -901,6 +904,9 @@ namespace IronRuby.Builtins {
                         _escapeAtoms = 1;
                         ParseEscape();
                         atoms += _escapeAtoms;
+                        if (_escapeAtoms > 0) {
+                            hasTarget = true;
+                        }
                         break;
 
                     case '#':
@@ -919,6 +925,9 @@ namespace IronRuby.Builtins {
                     case '?':
                     case '*':
                     case '+': {
+                        if (!hasTarget) {
+                            throw MakeError("target of repeat operator is not specified");
+                        }
                         string inner = lastWasQuantifier ? _lastQuantifierKind : groupInner;
                         if (c != '?' && !lastWasQuantifier && Peek() != '+' &&
                             RewriteLoop(lastEntity, lastEntityIndex, c == '+' ? 1 : 0, -1, Peek() == '?')) {
@@ -950,6 +959,10 @@ namespace IronRuby.Builtins {
                     }
 
                     case '{': {
+                        int intervalMin, intervalMax, intervalEnd;
+                        if (!hasTarget && TryReadInterval(out intervalMin, out intervalMax, out intervalEnd)) {
+                            throw MakeError("target of repeat operator is not specified");
+                        }
                         CheckRepeatRange();
                         bool isExactCount;
                         string inner = lastWasQuantifier ? _lastQuantifierKind : groupInner;
@@ -1003,6 +1016,7 @@ namespace IronRuby.Builtins {
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         atoms++;
+                        hasTarget = true;
                         lastEntity = new LoopBody {
                             GroupCountBefore = _groupCount,
                             BackrefCountBefore = _backrefCount,
@@ -1016,6 +1030,10 @@ namespace IronRuby.Builtins {
                         pendingGroupInner = _plainGroupInner;
                         _plainGroupInner = null;
                         lastEntity.Source = _rubyPattern.Substring(entityStart, _index - entityStart);
+                        if (IsOptionsOnlyGroup(lastEntity.Source)) {
+                            // (?i) applies to the rest of the group, which Onigmo reads as a new body: nothing to repeat yet
+                            hasTarget = false;
+                        }
                         lastEntity.GroupCountAfter = _groupCount;
                         if (lastEntity.GroupCountBefore == _groupCount ||
                             (lastEntity.BackrefCountBefore == _backrefCount && lastEntity.EmptyCaptureCountBefore == _emptyCaptureCount)) {
@@ -1039,6 +1057,7 @@ namespace IronRuby.Builtins {
                         lastWasQuantifier = false;
                         lastEntity = null;
                         atoms++;
+                        hasTarget = true;
                         bool topLevelPosixClass;
                         // Onigmo takes an undecodable byte for a character a class negated at its top ([^l]) matches
                         bool negatedGroup = Peek() == '^';
@@ -1058,12 +1077,14 @@ namespace IronRuby.Builtins {
                         lastWasQuantifier = false;
                         lastEntity = null;
                         atoms++;
+                        hasTarget = true;
                         AppendAnyCharacter();
                         break;
 
                     case '|':
                         Append('|');
                         alternated = true;
+                        hasTarget = false;
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
@@ -1078,6 +1099,7 @@ namespace IronRuby.Builtins {
                         lastWasQuantifier = false;
                         lastEntity = null;
                         atoms++;
+                        hasTarget = true;
                         _sb.Append("(?:\\A|(?<=\\n)(?!\\z))");
                         break;
 
@@ -1095,6 +1117,7 @@ namespace IronRuby.Builtins {
                         lastWasQuantifier = false;
                         lastEntity = null;
                         atoms++;
+                        hasTarget = true;
                         if (c == ']' && _index > 1) {
                             // Onigmo's CLOSE_BRACKET_WITHOUT_ESC_WARN (a ']' that starts the pattern is allowed)
                             Warn("regular expression has ']' without escape", false);
@@ -1143,6 +1166,19 @@ namespace IronRuby.Builtins {
                         break;
                 }
             }
+        }
+
+        // (?imx-imx) with no body of its own
+        private static bool IsOptionsOnlyGroup(string/*!*/ source) {
+            if (source.Length < 4 || source[0] != '(' || source[1] != '?' || source[source.Length - 1] != ')') {
+                return false;
+            }
+            for (int i = 2; i < source.Length - 1; i++) {
+                if ("imxadu-".IndexOf(source[i]) < 0) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         /// <summary>

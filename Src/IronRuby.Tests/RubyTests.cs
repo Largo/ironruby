@@ -259,6 +259,7 @@ namespace IronRuby.Tests {
                 Regex_RecompileWarnings1,
                 Regex_BackreferenceErrors1,
                 Regex_WarningPreprocessedSource1,
+                Regex_RepeatTargetErrors1,
                 Regex_CommentNotAtom1,
                 Regex_ExtendedVerticalTab1,
                 Regex_ExtendedLiteralBrace1,
