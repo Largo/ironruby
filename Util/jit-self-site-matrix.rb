@@ -163,6 +163,26 @@ ensure
   restore
 end
 
+# identity and reads on chains in methods of their own, warmed on nodes and then given nil, an Integer and an object
+# whose `left' is a private reader (defined here, before the warm-up: a private method is left out of the accessor
+# agreement, and the read's class check meets it)
+class PrivLeft
+  attr_accessor :num
+  def initialize = (@num = 50; @left = :hidden)
+  private attr_reader :left
+end
+class Probe
+  def same_up(a, b) = a.parent.equal?(b)
+  def grand_same(a) = a.parent.equal?(a.parent.parent.left)
+  def lefty(n) = n.parent.parent.left
+end
+PROBE = Probe.new
+def probe_family
+  a = SNode.new(1); a.parent = SNode.new(2); a.parent.parent = SNode.new(3); a.parent.parent.left = a.parent
+  a
+end
+N.times { a = probe_family; PROBE.same_up(a, a.parent); PROBE.grand_same(a); PROBE.lefty(a) }
+
 tree = STree.new
 N.times { |k| num = (k % 300 == 7) ? -(k % 5) - 1 : (k * 7919) % 1000; tree.put(num); tree.last(num) }
 tree.down(3)
@@ -204,11 +224,12 @@ t('the callee removed: method_missing, then NoMethodError') {
 }
 
 t('identity on a chain: nil, an Integer, a node') {
-  s = STree.new; s.put(5)
-  a = SNode.new(1); a.parent = SNode.new(2); a.parent.parent = SNode.new(3); a.parent.parent.left = a.parent
+  a = probe_family
   b = SNode.new(4); b.parent = 7
   c = SNode.new(6)
-  [a.parent.equal?(a.parent.parent.left), (b.parent.equal?(7)), c.parent.equal?(nil)]
+  d = probe_family; d.parent.parent.left = SNode.new(9)
+  [PROBE.grand_same(a), PROBE.same_up(b, 7), PROBE.same_up(c, nil), PROBE.same_up(a, a), PROBE.grand_same(d),
+   (PROBE.grand_same(c) rescue $!.class)]
 }
 t('equal? redefined on the class of a link') {
   heat
@@ -225,9 +246,8 @@ t('a link of another class with a parent method of its own') {
   [(s.put(-1) rescue $!.class), odd.parent]
 }
 t('a private reader of the name on another class') {
-  priv = Class.new { attr_accessor :num; def initialize = (@num = 50; @left = :hidden); private attr_reader :left }.new
-  n = SNode.new(10); n.parent = SNode.new(20); n.parent.parent = priv
-  [(n.parent.parent.left rescue $!.class), (n.parent.equal?(priv.send(:left)))]
+  n = SNode.new(10); n.parent = SNode.new(20); n.parent.parent = PrivLeft.new
+  [(PROBE.lefty(n) rescue $!.class), PROBE.lefty(probe_family), PROBE.same_up(n, n.parent)]
 }
 t('hot again after everything') {
   s = STree.new
