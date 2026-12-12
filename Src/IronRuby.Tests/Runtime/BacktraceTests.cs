@@ -2201,8 +2201,7 @@ r.uniq.inspect";
                 AreEqual(engine.CreateScriptSourceFromString(script, "t.rb", SourceCodeKind.File).Execute().ToString(), expected);
             }
             AreEqual(Engine.CreateScriptSourceFromString(script, "t.rb", SourceCodeKind.File).Execute().ToString(), expected);
-
-
+        }
 
         /// <summary>
         /// A library method's call plan is kept for every later call of the method, so its frame is labelled with the method's name
