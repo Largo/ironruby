@@ -264,6 +264,17 @@ namespace IronRuby.Runtime {
         }
 
         // ReuseBfcForYield: the flow-control state is cleared, but the scope the last call kept (see ParkScope) stays.
+        /// <summary>
+        /// ResetForNextYield for a BlockParam that a [BlockNotKept] library method's next call takes over: the module the
+        /// last call evaluated the block in (instance_exec, class_exec) is forgotten too, since the next call may be to a
+        /// method that only yields - a literal block at a call site whose receivers differ.
+        /// </summary>
+        internal void ResetForNextCall() {
+            _methodLookupModule = null;
+            _callerFlags = (byte)(_callerFlags & ~LazySingletonFlag);
+            ResetForNextYield();
+        }
+
         internal void ResetForNextYield() {
             if ((_flow & ~CalledFlag) != 0) {
                 _targetFrame = null;
@@ -554,7 +565,7 @@ namespace IronRuby.Runtime {
             // reusable; the frame that made the Proc runs on this thread, as that call did.
             var reused = proc.YieldBlockParam;
             if (reused != null && reused.IsLibProcConverter) {
-                reused.ResetForNextYield();
+                reused.ResetForNextCall();
                 return reused;
             }
             return proc.YieldBlockParam = new BlockParam(proc, BlockCallerKind.Yield, true);

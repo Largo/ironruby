@@ -1129,6 +1129,49 @@ p C2.new.m(9)
 [[[1, 2], {}, :blk], [[9], {k: 3}, :blk], [[], {}, :blk], [[9], {}, :lit], [:arg1, :splat, :to_proc, :kw, :to_proc, :to_proc]]
 ");
         }
+
+        /// <summary>
+        /// A super in a block that instance_exec or instance_eval runs with another self calls the superclass method on that
+        /// self - the current one, once it is found an instance of the method's class - and a NoMethodError names it and has
+        /// it as the receiver, as MRI's vm_search_super_method has it; it ran on, and named, the method's self (main).
+        /// </summary>
+        public void Super_InstanceExecSelf1() {
+            TestOutput(@"
+class Obj; def initialize = (@a = 3); end
+o = Obj.new
+def sup_in(o) = o.instance_exec { super() }
+def sup_ev(o) = o.instance_eval { super }
+class K; def m(o) = o.instance_exec { super() }; def k(c) = c.class_exec { super() }; end
+[-> { sup_in(o) }, -> { sup_ev(o) }, -> { K.new.m(o) }, -> { K.new.k(String) }, -> { sup_in(nil) }].each do |f|
+  begin
+    f.()
+  rescue NoMethodError => e
+    p [e.message, e.name, e.receiver.class, e.receiver.equal?(o)]
+  rescue TypeError => e
+    p e.message
+  end
+end
+class P; def m(x) = [:p, equal?(x)]; def n = [:pn, @tag]; end
+class C < P
+  def initialize(t) = (@tag = t)
+  def m(o) = o.instance_exec { super(o) }
+  def n(o) = o.instance_exec { super() }
+  def z(o) = o.instance_exec { super() rescue [$!.receiver.equal?(o), $!.message] }
+end
+a = C.new(:a); b = C.new(:b)
+p a.m(b), a.n(b), a.z(b), a.n(a)
+", @"
+[""super: no superclass method 'sup_in' for an instance of Obj"", :sup_in, Obj, true]
+[""super: no superclass method 'sup_ev' for an instance of Obj"", :sup_ev, Obj, true]
+""self has wrong type to call super in this context: Obj (expected K)""
+""self has wrong type to call super in this context: Class (expected K)""
+[""super: no superclass method 'sup_in' for nil"", :sup_in, NilClass, false]
+[:p, true]
+[:pn, :b]
+[true, ""super: no superclass method 'z' for an instance of C""]
+[:pn, :a]
+");
+        }
     }
 
 }

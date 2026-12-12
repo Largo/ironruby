@@ -618,17 +618,30 @@ class Complex < Numeric
     c.__f_add__(c.__f_mul__(self.real, self.real), c.__f_mul__(self.imaginary, self.imaginary))
   end
 
-  # rb_complex_arg
+  # rb_complex_arg. MRI defines arg, angle and phase (rectangular and rect) with one C function, the same method to
+  # UnboundMethod#==, and names a frame by the name called: a def of each name, made the same method.
   def arg
     ::Math.atan2(self.imaginary, self.real)
   end
-  alias angle arg
-  alias phase arg
+
+  def angle
+    ::Math.atan2(self.imaginary, self.real)
+  end
+
+  def phase
+    ::Math.atan2(self.imaginary, self.real)
+  end
+  __ir_same_method__(:angle, :arg)
+  __ir_same_method__(:phase, :arg)
 
   def rectangular
     [self.real, self.imaginary]
   end
-  alias rect rectangular
+
+  def rect
+    [self.real, self.imaginary]
+  end
+  __ir_same_method__(:rect, :rectangular)
 
   def polar
     [abs, arg]
@@ -915,16 +928,29 @@ class Numeric
     ::Complex.__f_mul__(self, self)
   end
 
+  # (arg, angle and phase, rectangular and rect: a def of each name, the same method, as Complex's above)
   def arg
     ::Complex.__negative__(self) ? ::Math::PI : 0
   end
-  alias angle arg
-  alias phase arg
+
+  def angle
+    ::Complex.__negative__(self) ? ::Math::PI : 0
+  end
+
+  def phase
+    ::Complex.__negative__(self) ? ::Math::PI : 0
+  end
+  __ir_same_method__(:angle, :arg)
+  __ir_same_method__(:phase, :arg)
 
   def rectangular
     [self, 0]
   end
-  alias rect rectangular
+
+  def rect
+    [self, 0]
+  end
+  __ir_same_method__(:rect, :rectangular)
 
   def polar
     [abs, arg]
@@ -937,8 +963,18 @@ class Float
     return self if nan?
     ::Complex.__signbit__(self) ? ::Math::PI : 0
   end
-  alias angle arg
-  alias phase arg
+
+  def angle
+    return self if nan?
+    ::Complex.__signbit__(self) ? ::Math::PI : 0
+  end
+
+  def phase
+    return self if nan?
+    ::Complex.__signbit__(self) ? ::Math::PI : 0
+  end
+  __ir_same_method__(:angle, :arg)
+  __ir_same_method__(:phase, :arg)
 end
 
 # String#to_c is C# (MutableStringOps.ToComplex), which comes to Complex.__parse_string__

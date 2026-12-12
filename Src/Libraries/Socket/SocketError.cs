@@ -25,6 +25,7 @@ namespace IronRuby.StandardLibrary.Sockets {
     [HideMethod("message")] // SocketException overrides Message so we have to hide it here
     public static class SocketErrorOps {
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static Exception/*!*/ Create(RubyClass/*!*/ self, [DefaultParameterValue(null)]object message) {
             return RubyExceptionData.InitializeException(new SocketException(0), message ?? MutableString.CreateAscii("SocketError"));
 

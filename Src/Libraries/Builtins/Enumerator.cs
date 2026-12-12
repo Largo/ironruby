@@ -134,10 +134,14 @@ namespace IronRuby.Builtins {
 
         [RubyConstructor]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static Enumerator/*!*/ Create(RubyClass/*!*/ self, object targetObject, [DefaultProtocol, Optional]string targetName,
             params object[]/*!*/ targetArguments) {
 
-            return Reinitialize(new Enumerator(), targetObject, targetName, targetArguments);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            Enumerator kept = Reinitialize(new Enumerator(), targetObject, targetName, targetArguments);
+            GC.KeepAlive(self);
+            return kept;
         }
 
         /// <summary>

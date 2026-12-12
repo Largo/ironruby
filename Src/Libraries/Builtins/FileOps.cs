@@ -54,6 +54,7 @@ namespace IronRuby.Builtins {
         #region Construction
 
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyFile/*!*/ CreateFile(
             ConversionStorage<int?>/*!*/ toInt,
             ConversionStorage<IDictionary<object, object>>/*!*/ toHash,
@@ -65,7 +66,10 @@ namespace IronRuby.Builtins {
             [Optional]object optionsOrPermissions,
             [Keywords, DefaultParameterValue(null), DefaultProtocol]IDictionary<object, object> options) {
 
-            return Reinitialize(toInt, toHash, toPath, toStr, new RubyFile(self.Context), descriptorOrPath, optionsOrMode, optionsOrPermissions, options);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyFile kept = Reinitialize(toInt, toHash, toPath, toStr, new RubyFile(self.Context), descriptorOrPath, optionsOrMode, optionsOrPermissions, options);
+            GC.KeepAlive(toInt);
+            return kept;
         }
 
         // MRI's rb_file_initialize refuses a File that already has a stream - open or closed -
@@ -1216,6 +1220,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("join", RubyMethodAttributes.PublicSingleton)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static MutableString Join(ConversionStorage<MutableString>/*!*/ toPath, RubyClass/*!*/ self, params object[]/*!*/ parts) {
             MutableString result = null;
             int current = 0;
@@ -1650,12 +1655,16 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static string/*!*/ ResolvePath(RubyContext/*!*/ context, string/*!*/ path, string basedir, bool strict) {
             int links = 0;
-            return ResolvePath(context, path, basedir, strict, ref links);
+            return ResolvePath(context, path, basedir, strict, null, ref links);
         }
 
         // The symlink budget is shared across the whole resolution, not reset per component:
         // a link that points at itself ("a" -> "a") otherwise recurses until the stack dies.
-        private static string/*!*/ ResolvePath(RubyContext/*!*/ context, string/*!*/ path, string basedir, bool strict, ref int links) {
+        // <paramref name="fallback"/> is the link whose target this is, as in MRI's realpath_rec: a target
+        // that is not there while the link itself can be stat'ed resolves to the link. /proc/self/fd/N of
+        // a pipe reads "pipe:[1234]", and /dev/fd/N is that path.
+        private static string/*!*/ ResolvePath(RubyContext/*!*/ context, string/*!*/ path, string basedir, bool strict, string fallback,
+            ref int links) {
             // `..' is taken where it stands, after what comes before it is resolved, as MRI's realpath_rec does (and the
             // kernel): "link/../x" leaves the directory the link points at, and "sub/.." needs a directory sub. So the path
             // is made absolute without folding anything (File.expand_path folds `..' as text).
@@ -1691,6 +1700,11 @@ namespace IronRuby.Builtins {
                     Posix.StatData data;
                     int errno;
                     if (!Posix.TryStat(candidate, false, out data, out errno)) {
+                        Posix.StatData fallbackData;
+                        int fallbackErrno;
+                        if (errno == Posix.ENOENT && fallback != null && Posix.TryStat(fallback, true, out fallbackData, out fallbackErrno)) {
+                            return fallback;
+                        }
                         if (last && !strict && errno == Posix.ENOENT) {
                             break;
                         }
@@ -1713,10 +1727,10 @@ namespace IronRuby.Builtins {
                     }
 
                     if (target.StartsWith("/", StringComparison.Ordinal)) {
-                        candidate = ResolvePath(context, target, null, strict || !last, ref links);
+                        candidate = ResolvePath(context, target, null, strict || !last, candidate, ref links);
                         break;
                     }
-                    candidate = ResolvePath(context, target, resolved.Length == 0 ? "/" : resolved, strict || !last, ref links);
+                    candidate = ResolvePath(context, target, resolved.Length == 0 ? "/" : resolved, strict || !last, candidate, ref links);
                     break;
                 }
 
@@ -2335,8 +2349,12 @@ namespace IronRuby.Builtins {
             }
 
             [RubyConstructor]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static FileSystemInfo/*!*/ Create(ConversionStorage<MutableString>/*!*/ toPath, RubyClass/*!*/ self, object path) {
-                return Create(self.Context, Protocols.CastToPath(toPath, path));
+                // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+                FileSystemInfo kept = Create(self.Context, Protocols.CastToPath(toPath, path));
+                GC.KeepAlive(toPath);
+                return kept;
             }
 
             // Only reached by an instance File::Stat.allocate made (File::Stat.new is the

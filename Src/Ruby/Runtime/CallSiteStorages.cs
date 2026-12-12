@@ -16,6 +16,7 @@
 using System;
 using System.Collections;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using IronRuby.Compiler.Generation;
 using IronRuby.Runtime.Calls;
 using IronRuby.Runtime.Conversions;
@@ -131,13 +132,50 @@ namespace IronRuby.Runtime {
         [Emitted]
         public ConversionStorage(RubyContext/*!*/ context) : base(context) { }
 
+        // The sites of the other conversions asked of this storage (see GetSite), copied on write.
+        private CallSite<Func<CallSite, object, TResult>>[] _otherSites;
+
+        /// <summary>
+        /// The site of the conversion: the storage's Site for the first one asked of it, and a site of its own for any other.
+        /// A library method may ask one storage for two conversions - IO#gets and #readline the lenient to_str of a lone
+        /// argument (TryConvertToStr) and the strict one of a separator before a limit (ConvertToStr) - and the site made for
+        /// the first answered the second too, for the rest of the process: `f.readline(10)` after a `f.readline("x", 3)`
+        /// through the same storage was "no implicit conversion of Integer into String". A runtime's conversion actions are
+        /// one per kind (RubyMetaBinderFactory), so the kind is told by the action's type.
+        /// </summary>
         public CallSite<Func<CallSite, object, TResult>>/*!*/ GetSite(RubyConversionAction/*!*/ conversion) {
-            return RubyUtils.GetCallSite(ref Site, conversion);
+            var site = RubyUtils.GetCallSite(ref Site, conversion);
+            if (ReferenceEquals(site.Binder, conversion) || site.Binder.GetType() == conversion.GetType()) {
+                return site;
+            }
+            return GetOtherSite(conversion);
+        }
+
+        private CallSite<Func<CallSite, object, TResult>>/*!*/ GetOtherSite(RubyConversionAction/*!*/ conversion) {
+            while (true) {
+                var sites = Volatile.Read(ref _otherSites);
+                if (sites != null) {
+                    foreach (var other in sites) {
+                        if (other.Binder.GetType() == conversion.GetType()) {
+                            return other;
+                        }
+                    }
+                }
+                var site = CallSite<Func<CallSite, object, TResult>>.Create(conversion);
+                int count = (sites != null) ? sites.Length : 0;
+                var grown = new CallSite<Func<CallSite, object, TResult>>[count + 1];
+                if (sites != null) {
+                    Array.Copy(sites, grown, count);
+                }
+                grown[count] = site;
+                if (ReferenceEquals(Interlocked.CompareExchange(ref _otherSites, grown, sites), sites)) {
+                    return site;
+                }
+            }
         }
 
         internal CallSite<Func<CallSite, object, TResult>>/*!*/ GetDefaultConversionSite() {
-            return RubyUtils.GetCallSite(ref Site, ProtocolConversionAction.GetConversionAction(Context, typeof(TResult), true));
-
+            return GetSite(ProtocolConversionAction.GetConversionAction(Context, typeof(TResult), true));
         }
     }
 

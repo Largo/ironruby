@@ -78,7 +78,7 @@ ARGF_CLASS = Class.new do
     unless @__current__.nil? || @__current__.closed? || @__current__.equal?($stdin)
       @__current__.close
     end
-    finish_inplace
+    # the in-place output stays $stdout (see start_inplace)
     @__spent__ = true
     self
   end
@@ -355,14 +355,31 @@ ARGF_CLASS = Class.new do
 
   # ---- in-place editing ----
 
+  # MRI keeps the extension as a C string (argf_inplace_mode_get, argf_inplace_mode_set): a copy is read and a copy kept, of
+  # a String or what #to_str makes one (StringValue)
   def inplace_mode
-    @__inplace__
+    @__inplace__ && ::String.new(@__inplace__)
   end
 
   def inplace_mode=(extension)
-    @__inplace__ = extension.nil? ? nil : String(extension)
+    # nil and false turn in-place editing off (argf_inplace_mode_set's RTEST); "" turns it on
+    unless extension
+      @__inplace__ = nil
+    else
+      unless extension.is_a?(::String)
+        converted = ::String.try_convert(extension)
+        raise ::TypeError, "no implicit conversion of #{extension.class} into String" unless converted
+        extension = converted
+      end
+      @__inplace__ = ::String.new(extension)
+      register_inplace_exit
+    end
     self
   end
+  # $-i is ARGF.inplace_mode (SpecialGlobalVariableInfo.GetInplaceMode), whatever a program makes of ARGF's own methods
+  alias_method :__ir_inplace_mode__, :inplace_mode
+  alias_method :__ir_set_inplace_mode__, :inplace_mode=
+  private :__ir_inplace_mode__, :__ir_set_inplace_mode__
 
   def to_write_io
     raise IOError, "not opened for writing" unless @__output__
@@ -481,7 +498,7 @@ ARGF_CLASS = Class.new do
     if @__current__ && !@__current__.closed? && !@__current__.equal?($stdin)
       @__current__.close
     end
-    finish_inplace
+    # the in-place output stays $stdout (see start_inplace)
     @__spent__ = true
   end
 
@@ -536,9 +553,13 @@ ARGF_CLASS = Class.new do
     end
   end
 
-  # In-place editing: the file being read is moved aside and a new one takes
-  # its name, with $stdout pointed at it for as long as that file is current.
+  # In-place editing: the file being read is moved aside and a new one takes its name, with $stdout pointed at it until
+  # the next file is opened, as MRI's next_argv does: reading a file to its end, ARGF.close and ARGF.skip leave it there,
+  # so what `ruby -i -e "print ARGF.read.upcase" a b' prints after the last file is read goes to that file - restoring
+  # $stdout there wrote it to the terminal and left the file empty. The last one is closed at exit.
   def start_inplace(name)
+    finish_inplace
+    register_inplace_exit
     if @__inplace__.empty?
       backup = name + ".ARGF-inplace"
     else
@@ -554,6 +575,17 @@ ARGF_CLASS = Class.new do
     @__saved_stdout__ = $stdout
     $stdout = @__output__
     input
+  end
+
+  # The last file's output is closed (and a backup -i made without an extension deleted) at exit, after the program's
+  # own at_exit blocks, which still print into it, as MRI's ruby_finalize does after them. The global ARGF registers this
+  # as the prelude creates it, before any block of the program's (they run last first); one made with ARGF.class.new
+  # registers it when its in-place mode is turned on.
+  def register_inplace_exit
+    return if @__inplace_at_exit__
+    @__inplace_at_exit__ = true
+    argf = self
+    at_exit { argf.__send__(:finish_inplace) }
   end
 
   def finish_inplace
@@ -589,10 +621,12 @@ ARGF_CLASS.class_eval do
   private :marshal_dump
 end
 
+# ruby -i[extension] asks for in-place editing: the runtime holds the extension as $-i
+# until ARGF exists, and then $-i is ARGF.inplace_mode
+inplace = $-i
 Object.send(:remove_const, :ARGF) if Object.const_defined?(:ARGF, false)
 ARGF = ARGF_CLASS.new
 ARGF.send(:replace_argv!, ARGV)
-# ruby -i[extension] asks for in-place editing; CRuby reports the extension as
-# $-i, and the option parser leaves it there for ARGF to pick up.
-ARGF.inplace_mode = $-i if $-i
+ARGF.send(:register_inplace_exit)
+ARGF.inplace_mode = inplace if inplace
 Object.send(:remove_const, :ARGF_CLASS)
