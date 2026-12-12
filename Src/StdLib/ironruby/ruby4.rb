@@ -1297,10 +1297,11 @@ class Range
     # not an Integer has to offer #to_int and have it answer one.
     def __to_count__(n)
       return n if n.is_a?(::Integer)
-      unless n.respond_to?(:to_int)
+      # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+      unless __ir_responds_to__(n, :to_int)
         raise TypeError, "no implicit conversion of #{n.nil? ? "nil" : n.class} into Integer"
       end
-      converted = n.to_int
+      converted = n.__send__(:to_int)
       unless converted.is_a?(::Integer)
         raise TypeError, "can't convert #{n.class} to Integer (#{n.class}#to_int gives #{__ir_message_type_name__(converted)})"
       end
@@ -1971,13 +1972,14 @@ class Array
 
   def __array_to_int__(value)
     return value if value.is_a?(Integer)
-    unless value.respond_to?(:to_int)
+    # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+    unless __ir_responds_to__(value, :to_int)
       if value.nil?
         raise TypeError, "no implicit conversion of nil into Integer"
       end
       raise TypeError, "no implicit conversion of #{value.class} into Integer"
     end
-    converted = value.to_int
+    converted = value.__send__(:to_int)
     unless converted.is_a?(Integer)
       raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{__ir_message_type_name__(converted)})"
     end
@@ -1987,8 +1989,8 @@ class Array
   # MRI's rb_random_ulong_limited: ask the generator, coerce with #to_int, and
   # insist the answer addresses an existing element.
   def __array_rand_index__(random, limit)
-    value = random.rand(limit)
-    value = value.to_int unless value.is_a?(Integer)
+    # rb_random_ulong_limited: the generator's answer is converted implicitly (rb_to_int)
+    value = __array_to_int__(random.rand(limit))
     raise RangeError, "random number too small #{value}" if value < 0
     raise RangeError, "random number too big #{value}" if value >= limit
     value
@@ -3648,10 +3650,11 @@ module Kernel
 
       unless uplevel.nil?
         unless ::Integer === uplevel
-          unless uplevel.respond_to?(:to_int)
+          # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+          unless __ir_responds_to__(uplevel, :to_int)
             raise ::TypeError, "no implicit conversion of #{uplevel.class} into Integer"
           end
-          uplevel = uplevel.to_int
+          uplevel = uplevel.__send__(:to_int)
         end
         raise ::ArgumentError, "negative level (#{uplevel})" if uplevel < 0
         # IronRuby's Kernel#caller only takes the start argument, and its entries carry a
@@ -3785,10 +3788,11 @@ class String
 
   def __ir_byte_offset__(value)
     return value if value.is_a?(::Integer)
-    unless value.respond_to?(:to_int)
+    # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+    unless __ir_responds_to__(value, :to_int)
       ::Kernel.raise(::TypeError, "no implicit conversion from #{__ir_type_name__(value)} to integer")
     end
-    converted = value.to_int
+    converted = value.__send__(:to_int)
     unless converted.is_a?(::Integer)
       ::Kernel.raise(::TypeError, "can't convert #{__ir_type_name__(value)} to Integer")
     end
@@ -5018,13 +5022,23 @@ class SystemCallError
     entry ? entry[1] : "Unknown error #{errno}"
   end
 
-  # MRI converts the errno with Integer(), so a Float or an exactly-real Complex
-  # is truncated and a String is a TypeError.
+  # syserr_initialize reads the errno with NUM2LONG: a Float or an exactly-real Complex
+  # is truncated, a private #to_int is called (rb_check_funcall), a String is a TypeError,
+  # and what does not fit a long is a RangeError. The number it answers only picks the
+  # class and the message; #errno is the object given.
   def self.__coerce_errno__(errno)
     return nil if errno.nil?
-    return errno if errno.is_a?(::Integer)
+    if errno.is_a?(::Integer)
+      unless errno >= -0x8000_0000_0000_0000 && errno <= 0x7fff_ffff_ffff_ffff
+        ::Kernel.raise(::RangeError, "bignum too big to convert into 'long'")
+      end
+      return errno
+    end
     if errno.is_a?(::Float)
-      ::Kernel.raise(::FloatDomainError, errno.to_s) if errno.nan? || errno.infinite?
+      if errno.nan? || errno.infinite? || errno >= 9223372036854775808.0 || errno < -9223372036854775808.0
+        text = errno.nan? ? "NaN" : errno.infinite? ? (errno > 0 ? "Inf" : "-Inf") : format("%-.10g", errno)
+        ::Kernel.raise(::RangeError, "float #{text} out of range of integer")
+      end
       return errno.truncate
     end
     if defined?(::Complex) && errno.is_a?(::Complex)
@@ -5033,10 +5047,23 @@ class SystemCallError
       end
       return __coerce_errno__(errno.real)
     end
-    unless errno.respond_to?(:to_int)
+    # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+    unless __ir_responds_to__(errno, :to_int)
       ::Kernel.raise(::TypeError, "no implicit conversion of #{errno.class} into Integer")
     end
-    errno.to_int
+    __coerce_errno__(errno.__send__(:to_int))
+  end
+
+  # strerror(NUM2INT(error)): the message needs the number to fit an int.
+  def self.__errno_int__(errno)
+    return errno if errno.nil? || (errno >= -0x8000_0000 && errno <= 0x7fff_ffff)
+    ::Kernel.raise(::RangeError, "integer #{errno} too #{errno < 0 ? 'small' : 'big'} to convert to 'int'")
+  end
+
+  # syserr_initialize takes a lone argument for the errno only when it is a Fixnum;
+  # anything else is the message.
+  def self.__errno_only__(args)
+    args.size == 1 && args[0].is_a?(::Integer) && args[0] >= -0x4000_0000_0000_0000 && args[0] <= 0x3fff_ffff_ffff_ffff
   end
 
   def self.__coerce_message__(message)
@@ -5060,16 +5087,21 @@ class SystemCallError
 
   def self.new(*args)
     if equal?(::SystemCallError) && !args.empty?
-      if args.size == 1 && !args[0].is_a?(::String) && !args[0].respond_to?(:to_str)
-        message, errno = nil, __coerce_errno__(args[0])
+      if __errno_only__(args)
+        message, given = nil, args[0]
       else
-        message, errno = __coerce_message__(args[0]), __coerce_errno__(args[1])
+        message, given = __coerce_message__(args[0]), args[1]
       end
-      # A known errno names a subclass; an unknown one stays a plain
-      # SystemCallError that remembers the number for #errno.
+      errno = __coerce_errno__(given)
+      # A known errno names a subclass, whose #errno is its own number (MRI's answers
+      # the object given); an unknown one stays a plain SystemCallError, whose #errno
+      # is the object given, as in MRI.
       klass = ::Errno.__errno_classes__[errno]
-      return klass.new(message, args[2]) if klass
-      return super(message, errno, args[2])
+      if klass
+        __errno_int__(errno)
+        return klass.new(message, args[2])
+      end
+      return super(message, given, args[2])
     end
     super
   end
@@ -5080,13 +5112,14 @@ class SystemCallError
       if args.empty?
         ::Kernel.raise(::ArgumentError, "wrong number of arguments (given 0, expected 1..3)")
       end
-      if args.size == 1 && !args[0].is_a?(::String) && !args[0].respond_to?(:to_str)
-        message, location, errno = nil, nil, ::SystemCallError.__coerce_errno__(args[0])
+      if ::SystemCallError.__errno_only__(args)
+        message, location, given = nil, nil, args[0]
       else
         message = ::SystemCallError.__coerce_message__(args[0])
         location = args[2]
-        errno = ::SystemCallError.__coerce_errno__(args[1])
+        given = args[1]
       end
+      errno = ::SystemCallError.__coerce_errno__(given)
     else
       if args.size > 2
         ::Kernel.raise(::ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..2)")
@@ -5100,8 +5133,8 @@ class SystemCallError
       location = args[1]
     end
 
-    @__errno__ = errno
-    default = ::SystemCallError.__default_message__(klass, errno)
+    @__errno__ = klass.equal?(::SystemCallError) ? given : errno
+    default = ::SystemCallError.__default_message__(klass, ::SystemCallError.__errno_int__(errno))
     super(::SystemCallError.__build_message__(default, message, location))
   end
 
@@ -5614,10 +5647,11 @@ class Enumerator
       return value if value.nil? || value.respond_to?(:call)
       return value if value.is_a?(::Float) && value == ::Float::INFINITY
       return value if value.is_a?(::Integer)
-      unless value.respond_to?(:to_int)
+      # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+      unless __ir_responds_to__(value, :to_int)
         ::Kernel.raise(::TypeError, "no implicit conversion of #{value.class} into Integer")
       end
-      value.to_int
+      value.__send__(:to_int)
     end
 
     # Ruby 1.9: extra arguments are appended to the ones the enumerator was built
@@ -6717,10 +6751,11 @@ class Enumerator
 
     def __to_int__(value)
       return value if value.is_a?(::Integer)
-      unless value.respond_to?(:to_int)
+      # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+      unless __ir_responds_to__(value, :to_int)
         ::Kernel.raise(::TypeError, "no implicit conversion of #{value.class} into Integer")
       end
-      value.to_int
+      value.__send__(:to_int)
     end
     private :__to_int__
   end
@@ -7401,11 +7436,12 @@ class Integer
       end
       return value.truncate
     end
-    unless value.respond_to?(:to_int)
+    # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+    unless __ir_responds_to__(value, :to_int)
       # nil, true and false are named by themselves in this one, as MRI names them
       ::Kernel.raise(::TypeError, "no implicit conversion of #{__ir_conversion_result_name__(value)} into Integer")
     end
-    converted = value.to_int
+    converted = value.__send__(:to_int)
     unless converted.is_a?(::Integer)
       ::Kernel.raise(::TypeError,
         "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{__ir_message_type_name__(converted)})")
@@ -8859,10 +8895,11 @@ module Math
       return n.to_i
     end
     ::Kernel.raise(::TypeError, "no implicit conversion of nil into Integer") if n.nil?
-    unless n.respond_to?(:to_int)
+    # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+    unless __ir_responds_to__(n, :to_int)
       ::Kernel.raise(::TypeError, "no implicit conversion of #{n.class} into Integer")
     end
-    n.to_int
+    n.__send__(:to_int)
   end
   module_function :__int__
   private_class_method :__int__
@@ -9057,14 +9094,22 @@ module Process
   # different TypeErrors it reports for "no #to_int" and "#to_int gave something else".
   def self.__integer_value__(value)
     return value if value.is_a?(Integer)
-    unless value.respond_to?(:to_int)
-      raise TypeError, "no implicit conversion of #{value.class} into Integer"
+    # an implicit conversion, which a private #to_int makes too (rb_check_funcall);
+    # rb_to_int names nil, true and false by themselves
+    unless __ir_responds_to__(value, :to_int)
+      raise TypeError, "no implicit conversion of #{__ir_conversion_result_name__(value)} into Integer"
     end
-    result = value.to_int
+    result = value.__send__(:to_int)
     unless result.is_a?(Integer)
       raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{__ir_message_type_name__(result)})"
     end
     result
+  end
+
+  # NUM2PIDT and NUM2INT: rb_num2long, which has a message of its own for nil.
+  def self.__pid_value__(value)
+    raise TypeError, "no implicit conversion from nil to integer" if value.nil?
+    __integer_value__(value)
   end
 
   # A user or group name is allowed wherever an id is, and is looked up the way MRI
@@ -9110,7 +9155,7 @@ module Process
   unless respond_to?(:detach)
     # A pid that is not ours is not an error here: MRI's detach thread just ends with no status.
     def detach(pid)
-      pid = __integer_value__(pid)
+      pid = __pid_value__(pid)
       thread = Waiter.__send__(:__create__, pid) do |p|
         begin
           Process.wait2(p)[1]
@@ -9500,10 +9545,11 @@ module Process
         pgroup = nil
       else
         unless value.is_a?(Integer)
-          unless value.respond_to?(:to_int) && !value.is_a?(Symbol)
+          # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+          unless __ir_responds_to__(value, :to_int) && !value.is_a?(Symbol)
             raise TypeError, "no implicit conversion of #{value.class} into Integer"
           end
-          value = value.to_int
+          value = value.__send__(:to_int)
         end
         raise ArgumentError, "negative process group ID : #{value}" if value < 0
         pgroup = value
@@ -9647,6 +9693,8 @@ module Process
         if !(signal.is_a?(::Integer) || signal.is_a?(::String) || signal.is_a?(::Symbol)) && signal.respond_to?(:to_str)
           signal = ::Signal.__signal_name__(signal)
         end
+        # NUM2PIDT, which has a message of its own for nil
+        pids = pids.map { |pid| pid.is_a?(::Integer) ? pid : Process.__pid_value__(pid) }
         Process.__check__(__clr_kill__(signal, *pids))
       end
     end
@@ -9682,10 +9730,13 @@ module Process
           name = resource.to_str
           return __rlimit_by_name__(name, resource) if name.is_a?(String)
         end
-        unless resource.respond_to?(:to_int)
-          raise TypeError, "no implicit conversion of #{resource.class} into Integer"
+        # NUM2INT: nil has a message of its own (rb_num2long); an implicit conversion,
+        # which a private #to_int makes too (rb_check_funcall)
+        raise TypeError, "no implicit conversion from nil to integer" if resource.nil?
+        unless __ir_responds_to__(resource, :to_int)
+          raise TypeError, "no implicit conversion of #{__ir_conversion_result_name__(resource)} into Integer"
         end
-        value = resource.to_int
+        value = resource.__send__(:to_int)
         unless value.is_a?(Integer)
           raise TypeError, "can't convert #{resource.class} to Integer"
         end
@@ -9722,10 +9773,11 @@ module Process
         value = const_get("RLIM_#{name}")
       end
       unless value.is_a?(Integer)
-        unless value.respond_to?(:to_int)
-          raise TypeError, "no implicit conversion of #{value.class} into Integer"
+        # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+        unless __ir_responds_to__(value, :to_int)
+          raise TypeError, "no implicit conversion of #{__ir_conversion_result_name__(value)} into Integer"
         end
-        value = value.to_int
+        value = value.__send__(:to_int)
         unless value.is_a?(Integer)
           raise TypeError, "can't convert to Integer"
         end
@@ -9739,18 +9791,18 @@ module Process
 
   unless respond_to?(:getpgid)
     def getpgid(pid)
-      __check__(__getpgid__(pid.to_int))
+      __check__(__getpgid__(__pid_value__(pid)))
     end
     module_function :getpgid
 
     def setpgid(pid, pgid)
-      __check__(__setpgid__(pid.to_int, pgid.to_int))
+      __check__(__setpgid__(__pid_value__(pid), __pid_value__(pgid)))
       0
     end
     module_function :setpgid
 
     def getsid(pid = 0)
-      __check__(__getsid__(pid.to_int))
+      __check__(__getsid__(pid.nil? ? 0 : __pid_value__(pid)))
     end
     module_function :getsid
 
@@ -9818,13 +9870,13 @@ module Process
 
   unless respond_to?(:getpriority)
     def getpriority(which, who)
-      result = __getpriority__(which.to_int, who.to_int)
+      result = __getpriority__(__pid_value__(which), __pid_value__(who))
       result <= -1000 ? __check__(result + 1000) : result
     end
     module_function :getpriority
 
     def setpriority(which, who, priority)
-      __check__(__setpriority__(which.to_int, who.to_int, priority.to_int))
+      __check__(__setpriority__(__pid_value__(which), __pid_value__(who), __pid_value__(priority)))
       0
     end
     module_function :setpriority
@@ -9872,7 +9924,7 @@ module Process
   # waitpid(2) itself, so that a child that was killed is reported as killed rather
   # than as having exited with 128 plus the signal number.
   def self.__wait2__(pid, flags)
-    result = __waitpid__(__integer_value__(pid), __integer_value__(flags))
+    result = __waitpid__(__pid_value__(pid), flags.nil? ? 0 : __integer_value__(flags))
     return nil if result.nil?
     __check__(result)
     result
@@ -10170,10 +10222,11 @@ unless defined?(Random)
       end
       # A seed is an Integer however it was given: Random.new(42.5) and Random.new(42)
       # are the same generator, and #seed answers 42 for both.
-      unless seed.respond_to?(:to_int)
+      # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+      unless __ir_responds_to__(seed, :to_int)
         ::Kernel.raise(::TypeError, "no implicit conversion of #{seed.class} into Integer")
       end
-      @__seed__ = seed.to_int
+      @__seed__ = seed.__send__(:to_int)
       @__mt__ = ::Random.__send__(:__mt_class__).new(@__seed__)
     end
 
@@ -10454,7 +10507,7 @@ class Random
     def __ir_check_to_int__(v)
       return v if ::Integer === v
       return nil unless __ir_responds_to__(v, :to_int)
-      r = v.to_int
+      r = v.__send__(:to_int)
       return r if ::Integer === r || r.nil?
       ::Kernel.raise(::TypeError, "can't convert #{v.class} to Integer (#{v.class}#to_int gives #{r.class})")
     end
@@ -10591,10 +10644,11 @@ module Kernel
         return v unless v == false
       end
 
-      unless limit.respond_to?(:to_int)
+      # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+      unless __ir_responds_to__(limit, :to_int)
         ::Kernel.raise(::TypeError, "no implicit conversion of #{limit.class} into Integer")
       end
-      n = limit.to_int.abs
+      n = limit.__send__(:to_int).abs
       n == 0 ? ::Random.rand : ::Random.rand(n)
     end
     module_function :rand
@@ -11394,10 +11448,11 @@ class IO
           end
           value = value.to_i
         elsif !value.is_a?(::Integer)
-          unless value.respond_to?(:to_int)
+          # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+          unless __ir_responds_to__(value, :to_int)
             ::Kernel.raise(::TypeError, "no implicit conversion of #{::IO::Buffer.__class_name__(value)} into Integer")
           end
-          value = value.to_int
+          value = value.__send__(:to_int)
         end
         if wide
           if unsigned ? (value >= 0x1_0000_0000_0000_0000 || value <= -0x1_0000_0000_0000_0000) :
@@ -12588,11 +12643,12 @@ class IO
   # else, and anything that does not fit is out of range rather than convertible.
   def __advise_offset__(value)
     unless value.is_a?(::Integer)
-      unless value.respond_to?(:to_int)
+      # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+      unless __ir_responds_to__(value, :to_int)
         ::Kernel.raise(::TypeError,
                        "no implicit conversion of #{value.class} into Integer")
       end
-      value = value.to_int
+      value = value.__send__(:to_int)
     end
     if value > 0x7fffffffffffffff || value < -0x8000000000000000
       ::Kernel.raise(::RangeError, "bignum too big to convert into 'long long'")
@@ -12624,10 +12680,11 @@ class IO
   # there is no pread/pwrite underneath.
   def __io_to_int__(value)
     return value if value.is_a?(::Integer)
-    unless value.respond_to?(:to_int)
+    # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+    unless __ir_responds_to__(value, :to_int)
       ::Kernel.raise(::TypeError, "no implicit conversion of #{value.nil? ? 'nil' : value.class} into Integer")
     end
-    value.to_int
+    value.__send__(:to_int)
   end
   private :__io_to_int__
 
@@ -13216,10 +13273,11 @@ class Struct
           i += 1
         end
       else
-        unless arg.respond_to?(:to_int)
+        # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+        unless __ir_responds_to__(arg, :to_int)
           raise TypeError, "no implicit conversion of #{arg.class} into Integer"
         end
-        index = arg.to_int
+        index = arg.__send__(:to_int)
         normalized = index < 0 ? index + count : index
         if normalized < 0
           raise IndexError, "offset #{index} too small for struct(size:#{count})"
@@ -14006,10 +14064,11 @@ class Range
 
   def __range_count__(n)
     unless n.is_a?(Integer)
-      unless n.respond_to?(:to_int)
+      # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+      unless __ir_responds_to__(n, :to_int)
         raise TypeError, "no implicit conversion of #{n.class} into Integer"
       end
-      n = n.to_int
+      n = n.__send__(:to_int)
       unless n.is_a?(Integer)
         raise TypeError, "can't convert #{n.class} to Integer"
       end

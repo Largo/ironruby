@@ -553,5 +553,146 @@ namespace IronRuby.Builtins {
             }
             return count < 4 ? 0 : -1;
         }
+
+        /// <summary>
+        /// The pattern as MRI's rb_reg_preprocess writes it for Onigmo, which is what Onigmo's warnings show: a \u escape is
+        /// written as the character, or as \xHH (uppercase) when it is ASCII (\u{61} and \u0061 are \x61); a (?#...) comment
+        /// outside a class as (?#), and so is an extended-mode # comment with its line end ("a** # c\nb" under /x is
+        /// /a** (?#)b/). (?x) and (?-x) switch extended mode for the rest of their group, (?x:...) and (?-x:...) inside their
+        /// own. Everything else is copied, a malformed \u included.
+        /// </summary>
+        internal static byte[]/*!*/ PreprocessForWarning(byte[]/*!*/ bytes, RubyEncoding/*!*/ encoding, bool extended) {
+            if (encoding.MinBytesPerChar > 1 || (Array.IndexOf(bytes, (byte)'\\') < 0 && Array.IndexOf(bytes, (byte)'#') < 0)) {
+                return bytes;
+            }
+            var result = new List<byte>(bytes.Length);
+            var groups = new Stack<bool>();
+            int classDepth = 0;
+            int n = bytes.Length;
+            int i = 0;
+            while (i < n) {
+                byte c = bytes[i];
+                if (c == '\\' && i + 1 < n) {
+                    if (bytes[i + 1] == 'u') {
+                        int end;
+                        List<int> codepoints = ReadUnicodeEscape(bytes, i + 2, out end);
+                        if (codepoints != null) {
+                            foreach (int codepoint in codepoints) {
+                                if (codepoint < 0x80) {
+                                    result.AddRange(System.Text.Encoding.ASCII.GetBytes(String.Format(System.Globalization.CultureInfo.InvariantCulture, "\\x{0:X2}", codepoint)));
+                                } else {
+                                    result.AddRange(System.Text.Encoding.UTF8.GetBytes(Char.ConvertFromUtf32(codepoint)));
+                                }
+                            }
+                            i = end;
+                            continue;
+                        }
+                    }
+                    int length = 1 + WarningCharLength(bytes, i + 1, encoding);
+                    for (int k = 0; k < length; k++) result.Add(bytes[i + k]);
+                    i += length;
+                    continue;
+                }
+                if (classDepth > 0) {
+                    if (c == '[') classDepth++;
+                    else if (c == ']') classDepth--;
+                } else if (c == '[') {
+                    classDepth++;
+                } else if (c == '(' && i + 2 < n && bytes[i + 1] == '?' && bytes[i + 2] == '#') {
+                    int j = i + 3;
+                    while (j < n && bytes[j] != ')') {
+                        j += (bytes[j] == '\\' && j + 1 < n) ? 2 : 1;
+                    }
+                    if (j < n) {
+                        result.AddRange(System.Text.Encoding.ASCII.GetBytes("(?#)"));
+                        i = j + 1;
+                        continue;
+                    }
+                } else if (c == '#' && extended) {
+                    int j = i;
+                    while (j < n && bytes[j] != '\n') j++;
+                    result.AddRange(System.Text.Encoding.ASCII.GetBytes("(?#)"));
+                    i = Math.Min(j + 1, n);
+                    continue;
+                } else if (c == '(') {
+                    groups.Push(extended);
+                    if (i + 1 < n && bytes[i + 1] == '?') {
+                        // (?imx-imx) for the rest of this group, (?imx-imx:...) for its own
+                        int j = i + 2;
+                        bool on = true, x = extended;
+                        while (j < n && (bytes[j] == '-' || bytes[j] == 'i' || bytes[j] == 'm' || bytes[j] == 'x' || bytes[j] == 'a' || bytes[j] == 'd' || bytes[j] == 'u')) {
+                            if (bytes[j] == '-') on = false;
+                            else if (bytes[j] == 'x') x = on;
+                            j++;
+                        }
+                        if (j > i + 2 && j < n && bytes[j] == ')') {
+                            groups.Pop();
+                            extended = x;
+                        } else if (j > i + 2 && j < n && bytes[j] == ':') {
+                            extended = x;
+                        }
+                    }
+                } else if (c == ')' && groups.Count > 0) {
+                    extended = groups.Pop();
+                }
+                int size = WarningCharLength(bytes, i, encoding);
+                for (int k = 0; k < size; k++) result.Add(bytes[i + k]);
+                i += size;
+            }
+            return result.ToArray();
+        }
+
+        // \uHHHH or \u{H...H H...H}: the code points, or null when it is not well formed (MRI reports that as an error anyway)
+        private static List<int> ReadUnicodeEscape(byte[]/*!*/ bytes, int start, out int end) {
+            end = start;
+            int n = bytes.Length;
+            var result = new List<int>();
+            if (start < n && bytes[start] == '{') {
+                int j = start + 1;
+                while (true) {
+                    while (j < n && (bytes[j] == ' ' || bytes[j] == '\t')) j++;
+                    if (j < n && bytes[j] == '}') {
+                        break;
+                    }
+                    int value = 0, digits = 0;
+                    while (j < n && digits < 7 && HexValue(bytes[j]) >= 0) {
+                        value = value * 16 + HexValue(bytes[j]);
+                        digits++;
+                        j++;
+                    }
+                    if (digits == 0 || digits > 6 || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF)) {
+                        return null;
+                    }
+                    result.Add(value);
+                }
+                if (result.Count == 0) {
+                    return null;
+                }
+                end = j + 1;
+                return result;
+            }
+            int v = 0;
+            for (int k = 0; k < 4; k++) {
+                if (start + k >= n || HexValue(bytes[start + k]) < 0) {
+                    return null;
+                }
+                v = v * 16 + HexValue(bytes[start + k]);
+            }
+            if (v >= 0xD800 && v <= 0xDFFF) {
+                return null;
+            }
+            result.Add(v);
+            end = start + 4;
+            return result;
+        }
+
+        private static int HexValue(byte b) {
+            return (b >= '0' && b <= '9') ? b - '0' : (b >= 'a' && b <= 'f') ? b - 'a' + 10 : (b >= 'A' && b <= 'F') ? b - 'A' + 10 : -1;
+        }
+
+        // the bytes of the character at index, as the warning shows it (WarningCharacterLength)
+        private static int WarningCharLength(byte[]/*!*/ bytes, int index, RubyEncoding/*!*/ encoding) {
+            return (index < bytes.Length) ? WarningCharacterLength(bytes, index, encoding) : 0;
+        }
     }
 }

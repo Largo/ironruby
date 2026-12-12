@@ -1860,6 +1860,372 @@ p((Regexp.new('(?<=\10)(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\g<1>') =~ ""\babcdefghija"
         }
 
         /// <summary>
+        /// A regexp made with warnings warns again where a match compiles it again for a string in another encoding, as MRI's
+        /// rb_reg_prepare_re does: once per change of encoding (the compiled one takes the regexp's place), not for an ASCII-only string
+        /// of a US-ASCII one, not for a fixed-encoding one; a dup warns only then. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_RecompileWarnings1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+r = Regexp.new(""[^a]**"")
+puts ""-- ascii""; ""abc"" =~ r
+puts ""-- utf8""; ""é"" =~ r
+puts ""-- utf8 again""; ""ü"".scan(r) {}
+puts ""-- binary""; ""\xff"".b =~ r
+puts ""-- utf8 after binary""; ""é"".match?(r)
+puts ""-- latin1 ascii only""; ""abc"".dup.force_encoding(""ISO-8859-1"") =~ r
+puts ""-- latin1""; ""\xe9"".dup.force_encoding(""ISO-8859-1"") =~ r
+puts ""-- dup""; d = r.dup
+puts ""-- dup match""; d =~ ""é""
+puts ""-- no warnings""; Regexp.new(""[^a]*"") =~ ""é""
+puts ""-- fixed""; Regexp.new(""d**"".encode(""UTF-8""), Regexp::FIXEDENCODING) =~ ""é""
+", @"
+regular expression has redundant nested repeat operator '*': /[^a]**/
+-- ascii
+-- utf8
+regular expression has redundant nested repeat operator '*': /[^a]**/
+-- utf8 again
+-- binary
+regular expression has redundant nested repeat operator '*': /[^a]**/
+-- utf8 after binary
+regular expression has redundant nested repeat operator '*': /[^a]**/
+-- latin1 ascii only
+regular expression has redundant nested repeat operator '*': /[^a]**/
+-- latin1
+-- dup
+-- dup match
+regular expression has redundant nested repeat operator '*': /[^a]**/
+-- no warnings
+-- fixed
+regular expression has redundant nested repeat operator '*': /d**/
+", 0, 7);
+        }
+
+        /// <summary>
+        /// The errors of a backreference to no group, as Onigmo gives them: a name is resolved as \k reads it, against the groups
+        /// named so far (\k<x>[ is "undefined name <x> reference", not the class's error that comes later); a number, and a condition's,
+        /// against all the pattern's groups once it is read ("invalid backref number/name", not .NET's error); a relative one before the
+        /// first group is "invalid backref number/name" too; and \k<0> shows the rest of the pattern after the name (Onigmo's
+        /// fetch_name). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_BackreferenceErrors1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """").sub(/: \/.*\z/m, ""\n""))
+['a**\k<x>[', '\k<x>[', 'a\k<x>', '\k<x>(', '(?<y>a)\k<x>[', '\k<x>\k<y>', '\k\'x\'[', '\k<x+0>(?<x>a)', '\k<x-0>(?<x>a)',
+ '(?<x>a\k<x>)', '(?<x>a)\k<x+0>', '(?<x>a)|\k<x>', '(?<x>a)(?<x>b)\k<x>',
+ '\k<1>[', '\k<1>', '(a)\k<2>', '\k<2>(a)(b)', '(?(<1>)a|b)', '(?(1)a|b)(a)',
+ '\k<-1>(a)', '\g<-1>(a)', '(a)\g<-2>', '(?(<-1>)a|b)', '(?<x>a)\k<-1>',
+ '\k<0>', '\k<0>xyz', '\k\'0\'', '(?(<0>)a)b', '(?(0)a|b)'].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+regular expression has redundant nested repeat operator '*'
+[""a**\\k<x>["", ""RegexpError: undefined name <x> reference""]
+[""\\k<x>["", ""RegexpError: undefined name <x> reference""]
+[""a\\k<x>"", ""RegexpError: undefined name <x> reference""]
+[""\\k<x>("", ""RegexpError: undefined name <x> reference""]
+[""(?<y>a)\\k<x>["", ""RegexpError: undefined name <x> reference""]
+[""\\k<x>\\k<y>"", ""RegexpError: undefined name <x> reference""]
+[""\\k'x'["", ""RegexpError: undefined name <x> reference""]
+[""\\k<x+0>(?<x>a)"", ""RegexpError: undefined name <x> reference""]
+[""\\k<x-0>(?<x>a)"", ""RegexpError: undefined name <x> reference""]
+[""(?<x>a\\k<x>)"", ""(?<x>a\\k<x>)""]
+[""(?<x>a)\\k<x+0>"", ""(?<x>a)\\k<x+0>""]
+[""(?<x>a)|\\k<x>"", ""(?<x>a)|\\k<x>""]
+[""(?<x>a)(?<x>b)\\k<x>"", ""(?<x>a)(?<x>b)\\k<x>""]
+[""\\k<1>["", ""RegexpError: premature end of char-class""]
+[""\\k<1>"", ""RegexpError: invalid backref number/name""]
+[""(a)\\k<2>"", ""RegexpError: invalid backref number/name""]
+[""\\k<2>(a)(b)"", ""\\k<2>(a)(b)""]
+[""(?(<1>)a|b)"", ""RegexpError: invalid backref number/name""]
+[""(?(1)a|b)(a)"", ""(?(1)a|b)(a)""]
+[""\\k<-1>(a)"", ""RegexpError: invalid backref number/name""]
+[""\\g<-1>(a)"", ""RegexpError: invalid backref number/name""]
+[""(a)\\g<-2>"", ""RegexpError: invalid backref number/name""]
+[""(?(<-1>)a|b)"", ""RegexpError: invalid backref number/name""]
+[""(?<x>a)\\k<-1>"", ""RegexpError: numbered backref/call is not allowed. (use name)""]
+[""\\k<0>"", ""RegexpError: invalid group name <0>>""]
+[""\\k<0>xyz"", ""RegexpError: invalid group name <0>xyz>""]
+[""\\k'0'"", ""RegexpError: invalid group name <0'>""]
+[""(?(<0>)a)b"", ""RegexpError: invalid group name <0>)a)b>""]
+[""(?(0)a|b)"", ""RegexpError: invalid group name <0>""]
+", 0, 1);
+        }
+
+        /// <summary>
+        /// A warning shows the pattern as MRI's rb_reg_preprocess hands it to Onigmo: a \u escape as the character, or as \xHH when it
+        /// is ASCII; a (?#...) comment outside a class as (?#), and an extended-mode # comment, its line end included, too ((?x) and (?-x)
+        /// for the rest of their group, (?x:...) inside their own). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_WarningPreprocessedSource1() {
+            TestOutput(@"
+def Warning.warn(m, category: nil) = print(m.sub(/\A.*?warning: [^\/]*/, """"))
+u = ""\\"" + ""u""
+pats = [""#{u}{61}**"", ""#{u}{61 62}**"", ""#{u}0061**"", ""x#{u}0062**"", ""#{u}{e9}**"", ""#{u}00e9**"", ""#{u}{1F600}**"", ""\\x61**"", ""[#{u}{61}]**"", ""#{u}{zz}a**"",
+  'a**(?#hi)', ""a**(?#x\\)y)b"", '[(?#x)]a**', '(?#a)(?:b*)+', 'a(?#unterminated**']
+pats.each { |s| Regexp.new(s) rescue puts ""E #{$!.message}"" }
+[""a** # c\nb"", ""a**  # c\n # d\n b #e"", ""[#x]a** #y"", ""a**\\# z"", ""(?:a** # c\n)b # d""].each { |s| Regexp.new(s, Regexp::EXTENDED) }
+[""(?x) a** # c\nb"", ""a**(?x) # c\nb(?-x) # d"", ""(?x:a** # c\n)# d"", ""(?x)(?-x:a** # c\n)# d"", ""(?i)a** # c""].each { |s| Regexp.new(s) }
+", @"
+/\x61**/
+/\x61\x62**/
+/\x61**/
+/x\x62**/
+/é**/
+/é**/
+/😀**/
+/\x61**/
+/[\x61]**/
+E invalid Unicode list: /\u{zz}a**/
+/a**(?#)/
+/a**(?#)b/
+/[(?#x)]a**/
+/(?#)(?:b*)+/
+E end pattern in group: /a(?#unterminated**/
+/a** (?#)b/
+/a**  (?#) (?#) b (?#)/
+/[#x]a** (?#)/
+/a**\# z/
+/(?:a** (?#))b (?#)/
+/(?x) a** (?#)b/
+/a**(?x) (?#)b(?-x) # d/
+/(?x:a** (?#))# d/
+/(?x)(?-x:a** # c\x0a)(?#)/
+/(?i)a** # c/
+", 0, 23);
+        }
+
+        /// <summary>
+        /// A quantifier with nothing before it in its alternative is Onigmo's "target of repeat operator is not specified", not .NET's
+        /// "Quantifier following nothing": at the start of the pattern or a group, after '|', after an option group like (?i) (whose
+        /// rest is a new body) or a comment. An anchor, a look-around and an empty group can be repeated. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_RepeatTargetErrors1() {
+            TestOutput(@"
+[""***"", ""*"", ""+"", ""?"", ""{2}"", ""a|*"", ""x|{2,3}"", ""(*)"", ""(?:*)"", ""(|*)"", ""a(|+)"", ""(?=*)"", ""(?i)*"", ""(?i:*)"", ""(?i)+a"", ""a(?i)*"", ""(?i){2}"", ""(?\#c)*"", ""a(?\#c)*"", ""^*"", ""$+"", ""(?=a)*"", ""()*"", ""(?i:)*"", ""a{"", ""{"", ""{,}"", ""a**""].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+[""***"", ""RegexpError: target of repeat operator is not specified""]
+[""*"", ""RegexpError: target of repeat operator is not specified""]
+[""+"", ""RegexpError: target of repeat operator is not specified""]
+[""?"", ""RegexpError: target of repeat operator is not specified""]
+[""{2}"", ""RegexpError: target of repeat operator is not specified""]
+[""a|*"", ""RegexpError: target of repeat operator is not specified""]
+[""x|{2,3}"", ""RegexpError: target of repeat operator is not specified""]
+[""(*)"", ""RegexpError: target of repeat operator is not specified""]
+[""(?:*)"", ""RegexpError: target of repeat operator is not specified""]
+[""(|*)"", ""RegexpError: target of repeat operator is not specified""]
+[""a(|+)"", ""RegexpError: target of repeat operator is not specified""]
+[""(?=*)"", ""RegexpError: target of repeat operator is not specified""]
+[""(?i)*"", ""RegexpError: target of repeat operator is not specified""]
+[""(?i:*)"", ""RegexpError: target of repeat operator is not specified""]
+[""(?i)+a"", ""RegexpError: target of repeat operator is not specified""]
+[""a(?i)*"", ""RegexpError: target of repeat operator is not specified""]
+[""(?i){2}"", ""RegexpError: target of repeat operator is not specified""]
+[""(?#c)*"", ""RegexpError: target of repeat operator is not specified""]
+[""a(?#c)*"", ""a(?#c)*""]
+[""^*"", ""^*""]
+[""$+"", ""$+""]
+[""(?=a)*"", ""(?=a)*""]
+[""()*"", ""()*""]
+[""(?i:)*"", ""(?i:)*""]
+[""a{"", ""a{""]
+[""{"", ""{""]
+[""{,}"", ""{,}""]
+[""a**"", ""a**""]
+", 0, 1);
+        }
+
+        /// <summary>
+        /// A conditional group has two branches at most: (?(1)a|b|c) is "invalid conditional pattern" (not .NET's "Too many |"),
+        /// once the pattern is read and its references checked. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ConditionalBranches1() {
+            TestOutput(@"
+[""(?(1)a|b|c)(a)"", ""(?(1)|||)(a)"", ""(?(1)a|b)(a)"", ""(?(1)a|b|c)"", ""(?(2)a|b|c)(a)"", ""(?(1)a|b|c)(a)["", ""(?(1))(a)"", ""(?(1)|)(a)""].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+[""(?(1)a|b|c)(a)"", ""RegexpError: invalid conditional pattern""]
+[""(?(1)|||)(a)"", ""RegexpError: invalid conditional pattern""]
+[""(?(1)a|b)(a)"", ""(?(1)a|b)(a)""]
+[""(?(1)a|b|c)"", ""RegexpError: invalid backref number/name""]
+[""(?(2)a|b|c)(a)"", ""RegexpError: invalid backref number/name""]
+[""(?(1)a|b|c)(a)["", ""RegexpError: premature end of char-class""]
+[""(?(1))(a)"", ""(?(1))(a)""]
+[""(?(1)|)(a)"", ""(?(1)|)(a)""]
+");
+        }
+
+        /// <summary>
+        /// A conditional group's name has to be a group read before it, as a \k<name> does: (?(<a>)b) is "undefined name <a>
+        /// reference". Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ConditionalUndefinedName1() {
+            TestOutput(@"
+[""(?(<a>)b)"", ""(?<a>x)(?(<b>)y)"", ""(?(<x>)a|b|c)(?<x>y)"", ""(?<a>x)(?(<a>)y|z)"", ""(?<a>(?(<a>)y))""].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+[""(?(<a>)b)"", ""RegexpError: undefined name <a> reference""]
+[""(?<a>x)(?(<b>)y)"", ""RegexpError: undefined name <b> reference""]
+[""(?(<x>)a|b|c)(?<x>y)"", ""RegexpError: undefined name <x> reference""]
+[""(?<a>x)(?(<a>)y|z)"", ""(?<a>x)(?(<a>)y|z)""]
+[""(?<a>(?(<a>)y))"", ""(?<a>(?(<a>)y))""]
+");
+        }
+
+        /// <summary>
+        /// A group name, a \k or \g reference or a condition the pattern ends in is reported as Onigmo's fetch_name reports it: the
+        /// name as far as the pattern goes ("invalid group name <a>"), "group name is empty" for none, and its own messages for a condition
+        /// cut off or not closed. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_UnterminatedNames1() {
+            TestOutput(@"
+[""(?<a"", ""(?<ab"", ""(?'ab"", ""(?<"", ""(?<>a)"", ""\\k<a"", ""\\k<ab"", ""\\k<"", ""\\k'a"", ""\\g<"", ""\\g<a"", ""\\g'a"", ""(?(<a"", ""(?(<"", ""(?('a"", ""(?<a>x)\\k<a"", ""(?(1"", ""(?("", ""(?(1"", ""(?(12"", ""(?(a"", ""(?(1a"", ""(?(<1>"", ""(?(<1>x)"", ""(?(<a>"", ""(?(1x)"", ""(?(<1)"", ""(?<a>.)(?(<a>x)""].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+[""(?<a"", ""RegexpError: invalid group name <a>""]
+[""(?<ab"", ""RegexpError: invalid group name <ab>""]
+[""(?'ab"", ""RegexpError: invalid group name <ab>""]
+[""(?<"", ""RegexpError: end pattern with unmatched parenthesis""]
+[""(?<>a)"", ""RegexpError: group name is empty""]
+[""\\k<a"", ""RegexpError: invalid group name <a>""]
+[""\\k<ab"", ""RegexpError: invalid group name <ab>""]
+[""\\k<"", ""RegexpError: group name is empty""]
+[""\\k'a"", ""RegexpError: invalid group name <a>""]
+[""\\g<"", ""RegexpError: group name is empty""]
+[""\\g<a"", ""RegexpError: invalid group name <a>""]
+[""\\g'a"", ""RegexpError: invalid group name <a>""]
+[""(?(<a"", ""RegexpError: invalid group name <a>""]
+[""(?(<"", ""RegexpError: group name is empty""]
+[""(?('a"", ""RegexpError: invalid group name <a>""]
+[""(?<a>x)\\k<a"", ""RegexpError: invalid group name <a>""]
+[""(?(1"", ""RegexpError: invalid group name <1>""]
+[""(?("", ""RegexpError: undefined group option""]
+[""(?(1"", ""RegexpError: invalid group name <1>""]
+[""(?(12"", ""RegexpError: invalid group name <12>""]
+[""(?(a"", ""RegexpError: invalid conditional pattern""]
+[""(?(1a"", ""RegexpError: invalid group name <1a>""]
+[""(?(<1>"", ""RegexpError: undefined group option""]
+[""(?(<1>x)"", ""RegexpError: undefined group option""]
+[""(?(<a>"", ""RegexpError: undefined name <a> reference""]
+[""(?(1x)"", ""RegexpError: invalid group name <1x)>""]
+[""(?(<1)"", ""RegexpError: invalid group name <1)>""]
+[""(?<a>.)(?(<a>x)"", ""RegexpError: undefined group option""]
+");
+        }
+
+        /// <summary>
+        /// \g<+n> calls the n-th group after it (\g<+1>(a) matches "aa"), and one the pattern does not have is "undefined group <n>
+        /// reference"; -0 counts back nothing ("invalid group name <-0>", with the rest of the pattern for \k). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_RelativeCalls1() {
+            TestOutput(@"
+[""\\g<+1>(a)"", ""(a)\\g<+1>(b)"", ""(a)\\g<+1>"", ""\\g<+2>(a)"", ""(a)\\g<-0>"", ""\\k<-0>(a)"", ""\\k<-00>x"", ""(?(<-0>)a|b)(a)"", ""(a)\\g<-1>"", ""\\g<-1>(a)""].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+[""\\g<+1>(a)"", ""\\g<+1>(a)""]
+[""(a)\\g<+1>(b)"", ""(a)\\g<+1>(b)""]
+[""(a)\\g<+1>"", ""RegexpError: undefined group <1> reference""]
+[""\\g<+2>(a)"", ""RegexpError: undefined group <2> reference""]
+[""(a)\\g<-0>"", ""RegexpError: invalid group name <-0>""]
+[""\\k<-0>(a)"", ""RegexpError: invalid group name <-0>(a)>""]
+[""\\k<-00>x"", ""RegexpError: invalid group name <-00>x>""]
+[""(?(<-0>)a|b)(a)"", ""RegexpError: invalid group name <-0>)a|b)(a)>""]
+[""(a)\\g<-1>"", ""(a)\\g<-1>""]
+[""\\g<-1>(a)"", ""RegexpError: invalid backref number/name""]
+");
+        }
+
+        /// <summary>
+        /// A character class mode (a, d, u) is set, never turned off: (?-a) and (?d-u) are "undefined group option". Expected output is
+        /// CRuby 4.0's.
+        /// </summary>
+        public void Regex_OptionsOff1() {
+            TestOutput(@"
+[""(?d-u)"", ""(?u-u)"", ""(?a-u)"", ""(?-d)"", ""(?-a)"", ""(?i-d)"", ""(?i-m)"", ""(?-i)a"", ""(?a)"", ""(?d)"", ""(?u:x)"", ""(?-a:x)""].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+[""(?d-u)"", ""RegexpError: undefined group option""]
+[""(?u-u)"", ""RegexpError: undefined group option""]
+[""(?a-u)"", ""RegexpError: undefined group option""]
+[""(?-d)"", ""RegexpError: undefined group option""]
+[""(?-a)"", ""RegexpError: undefined group option""]
+[""(?i-d)"", ""RegexpError: undefined group option""]
+[""(?i-m)"", ""(?i-m)""]
+[""(?-i)a"", ""(?-i)a""]
+[""(?a)"", ""(?a)""]
+[""(?d)"", ""(?d)""]
+[""(?u:x)"", ""(?u:x)""]
+[""(?-a:x)"", ""RegexpError: undefined group option""]
+");
+        }
+
+        /// <summary>
+        /// A class the pattern ends in after && ([a&&) is "premature end of char-class". Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ClassIntersectionEnd1() {
+            TestOutput(@"
+[""[a&&"", ""[a&&b"", ""[&&"", ""[a&&b]"", ""[&&a]"", ""[a&&&&b]"", ""[a-z&&]""].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+[""[a&&"", ""RegexpError: premature end of char-class""]
+[""[a&&b"", ""RegexpError: premature end of char-class""]
+[""[&&"", ""RegexpError: premature end of char-class""]
+[""[a&&b]"", ""[a&&b]""]
+[""[&&a]"", ""[&&a]""]
+[""[a&&&&b]"", ""[a&&&&b]""]
+[""[a-z&&]"", ""[a-z&&]""]
+");
+        }
+
+        /// <summary>
+        /// A \p{ the pattern ends in reports the name as Onigmo does, one character short (\p{Alpha: "{Alph}"). Expected output is
+        /// CRuby 4.0's.
+        /// </summary>
+        public void Regex_UnterminatedProperty1() {
+            TestOutput(@"
+[""\\p{Alpha"", ""\\p{Al"", ""\\p{"", ""\\p{^Alpha"", ""\\P{Alpha"", ""\\p{A"", ""\\p{Alpha}"", ""\\p{Foo}""].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+[""\\p{Alpha"", ""RegexpError: invalid character property name {Alph}""]
+[""\\p{Al"", ""RegexpError: invalid character property name {A}""]
+[""\\p{"", ""RegexpError: invalid character property name {}""]
+[""\\p{^Alpha"", ""RegexpError: invalid character property name {Alph}""]
+[""\\P{Alpha"", ""RegexpError: invalid character property name {Alph}""]
+[""\\p{A"", ""RegexpError: invalid character property name {}""]
+[""\\p{Alpha}"", ""\\p{Alpha}""]
+[""\\p{Foo}"", ""RegexpError: invalid character property name {Foo}""]
+");
+        }
+
+        /// <summary>
+        /// A \k<name+n> whose level is no number (\k<a+x>, \k<a+>) is "invalid group name" with the rest of the pattern after the
+        /// name, as Onigmo's fetch_name shows it, before the name is looked up. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_InvalidLevelName1() {
+            TestOutput(@"
+[""\\k<a+x>(?<a>)"", ""(?<a>.)\\k<a-1x>"", ""(?<a>.)\\k<a-x>"", ""\\k<a+>"", ""(?<a>.)\\k<a+0>"", ""(?<a>.)\\k<a-1>""].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+[""\\k<a+x>(?<a>)"", ""RegexpError: invalid group name <a+x>(?<a>)>""]
+[""(?<a>.)\\k<a-1x>"", ""RegexpError: invalid group name <a-1x>>""]
+[""(?<a>.)\\k<a-x>"", ""RegexpError: invalid group name <a-x>>""]
+[""\\k<a+>"", ""RegexpError: invalid group name <a+>>""]
+[""(?<a>.)\\k<a+0>"", ""(?<a>.)\\k<a+0>""]
+[""(?<a>.)\\k<a-1>"", ""(?<a>.)\\k<a-1>""]
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.
