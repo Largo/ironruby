@@ -1516,6 +1516,11 @@ namespace IronRuby.Builtins {
                     "Thread.new is not available in the browser: .NET on WebAssembly runs on a single thread (so do Fiber and Enumerator#next, which are built on threads)"));
             }
             RubyThreadInfo creator = RubyThreadInfo.FromThread(Thread.CurrentThread);
+            // Only a thread can ask for its own native id, and the threads it starts may ask for its: the main
+            // thread's (the process id on Linux) from a thread it started, say.
+            if (creator.NativeThreadId == 0) {
+                creator.NativeThreadId = GetCurrentNativeThreadId();
+            }
             ThreadGroup group = creator.Group;
             // MRI's thread_create_core: a new thread joins its creator's group, which must be able to take it
             if (group != null && context.IsObjectFrozen(group)) {

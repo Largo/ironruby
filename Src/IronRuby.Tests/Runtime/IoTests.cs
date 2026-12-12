@@ -1512,6 +1512,7 @@ realdirpath: ./real/new
             }
             TestOutput(@"
 require 'ruby4'
+p Thread.new { Thread.main.native_thread_id }.value == Process.pid
 p Thread.current.native_thread_id == Process.pid
 t = Thread.start { sleep }
 sleep 0.001 until t.stop?
@@ -1531,6 +1532,7 @@ p File.read(""/proc/self/task/#{t2.native_thread_id}/comm"").chomp == ""bar""
 q << nil
 t2.join
 ", @"
+true
 true
 ""foo""
 nil
