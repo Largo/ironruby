@@ -443,6 +443,47 @@ nil
         }
 
         /// <summary>
+        /// MRI checks a lambda's arguments in the lambda's own frame, so the ArgumentError's backtrace starts with
+        /// "main.rb:1:in 'block in <main>'" at the line the lambda starts on, as a method's starts at its def
+        /// (test_method.rb, test_argument_error_location). It used to start at the caller.
+        /// </summary>
+        public void Backtrace_LambdaArityFrame1() {
+            TestOutput(@"
+eval <<~'EOS', nil, 'main.rb'
+  f = lambda do
+    1
+  end
+  g = ->(a, b = 1) { a }
+  [[f, [1]], [g, []], [g, [1, 2, 3]]].each do |l, args|
+    l.call(*args)
+  rescue ArgumentError => e
+    puts e.message, e.backtrace[0, 2]
+  end
+  def m
+    [1].each { yield 1 }
+  end
+  h = lambda { |a, b| a }
+  begin
+    m(&h)
+  rescue ArgumentError => e
+    puts e.backtrace[0]
+  end
+EOS
+", @"
+wrong number of arguments (given 1, expected 0)
+main.rb:1:in 'block in <main>'
+main.rb:6:in 'block in <main>'
+wrong number of arguments (given 0, expected 1..2)
+main.rb:4:in 'block in <main>'
+main.rb:6:in 'block in <main>'
+wrong number of arguments (given 3, expected 1..2)
+main.rb:4:in 'block in <main>'
+main.rb:6:in 'block in <main>'
+main.rb:13:in 'block in <main>'
+");
+        }
+
+        /// <summary>
         /// In code run in a host's scope every method main's singleton class held was labelled "Object#x", so a singleton
         /// method of main (`def self.x', a `def' in main.instance_eval) was too, where CRuby prints "x" (issue 177). The
         /// scope's copy of a top-level `def' now runs as Object's method, and the rest of main's singleton class is labelled

@@ -1382,7 +1382,7 @@ namespace IronRuby.Runtime {
                 int positional = argCount - (keywords != null ? 1 : 0);
                 int min = signature.MinPositionalCount, max = signature.MaxPositionalCount;
                 if (positional < min || (max >= 0 && positional > max)) {
-                    throw MakeWrongNumberOfArgumentsErrorN(positional, signature.DescribeExpectedArguments());
+                    throw WithLambdaFrame(MakeWrongNumberOfArgumentsErrorN(positional, signature.DescribeExpectedArguments()), proc);
                 }
                 return;
             }
@@ -1397,13 +1397,26 @@ namespace IronRuby.Runtime {
             }
 
             if (arity >= 0) {
-                throw MakeWrongNumberOfArgumentsError(argCount, arity);
+                throw WithLambdaFrame(MakeWrongNumberOfArgumentsError(argCount, arity), proc);
             }
             if (argCount < -arity - 1) {
                 // MRI spells an unbounded arity "expected 1+".
-                throw MakeWrongNumberOfArgumentsErrorN(argCount,
-                    (-arity - 1).ToString(System.Globalization.CultureInfo.InvariantCulture) + "+");
+                throw WithLambdaFrame(MakeWrongNumberOfArgumentsErrorN(argCount,
+                    (-arity - 1).ToString(System.Globalization.CultureInfo.InvariantCulture) + "+"), proc);
             }
+        }
+
+        /// <summary>
+        /// MRI checks a lambda's arguments in the lambda's own frame, so the backtrace of the ArgumentError starts there:
+        /// "main.rb:1:in 'block in &lt;main&gt;'", at the line the lambda starts on (as a method's starts at its def,
+        /// SetCalleeFrame), under the label its body was compiled with.
+        /// </summary>
+        private static Exception/*!*/ WithLambdaFrame(Exception/*!*/ error, Proc/*!*/ proc) {
+            string label = proc.Dispatcher.FrameLabel;
+            if (label != null && proc.SourcePath != null) {
+                RubyExceptionData.GetInstance(error).SetCalleeFrame(proc.SourcePath, proc.SourceLine, label);
+            }
+            return error;
         }
 
         [Emitted]

@@ -1706,6 +1706,7 @@ namespace IronRuby.Tests {
                 Backtrace_HostedTopLevelMethods1,
                 Backtrace_HostedSingletonLabels1,
                 Backtrace_TemporaryNameLabels1,
+                Backtrace_LambdaArityFrame1,
                 Backtrace_CompiledLines1,
                 Backtrace_CompiledLines2,
                 Backtrace_CompiledLines3,
