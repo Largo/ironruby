@@ -1896,5 +1896,40 @@ true can't be coerced into Rational
 Object can't be coerced into Rational
 ");
         }
+
+        /// <summary>
+        /// Numeric#to_c bound to a Complex answers it as it is (rb_complex_new1 canonicalizes).
+        /// </summary>
+        public void Numeric_ToCComplexReceiver1() {
+            TestOutput(@"
+require 'ruby4'
+to_c = Numeric.instance_method(:to_c)
+[Complex(1, 2), Complex(1.5, 0), Complex(0, 3r)].each { |c| r = to_c.bind(c).call; p [r, r.rectangular, r == c] }
+p to_c.bind(3).call, to_c.bind(1.5).call.rectangular
+", @"
+[(1+2i), [1, 2], true]
+[(1.5+0i), [1.5, 0], true]
+[(0+(3/1)*i), [0, (3/1)], true]
+(3+0i)
+[1.5, 0]
+");
+        }
+
+        /// <summary>
+        /// Numeric#step stays in the backtrace once its forwarders are optimized (no inlining, no tail call).
+        /// </summary>
+        public void Numeric_StepBacktrace1() {
+            TestOutput(@"
+require 'ruby4'
+def f(x) = (r = nil; x.step(x + 1) { r = caller(0, 2).map { |l| l[/'.*'/] } }; r)
+def g(x) = (r = nil; x.step(x + 2, 2) { r = caller(0, 2).map { |l| l[/'.*'/] } }; r)
+def h(x) = (r = nil; x.step(by: 1, to: x + 1) { r = caller(0, 2).map { |l| l[/'.*'/] } }; r)
+res = []
+30_000.times { |i| res << f(i & 3) << g(i & 3) << h(i & 3) if i % 2000 == 0 || i > 29_995; f(1); g(1); h(1) }
+p res.uniq
+", @"
+[[""'block in Object#f'"", ""'Numeric#step'""], [""'block in Object#g'"", ""'Numeric#step'""], [""'block in Object#h'"", ""'Numeric#step'""]]
+");
+        }
     }
 }

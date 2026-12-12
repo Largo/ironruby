@@ -1924,6 +1924,8 @@ namespace IronRuby.Tests {
                 Integer_HashOwner1,
                 Marshal_NumericCompatLoad1,
                 Coerce_SymbolName1,
+                Numeric_ToCComplexReceiver1,
+                Numeric_StepBacktrace1,
                 Comparison_AnonymousClassName1,
             };
         }
