@@ -2226,6 +2226,97 @@ end
         }
 
         /// <summary>
+        /// A backreference with a level to a group number (\k<1+0>, \k<-1+0>) resolves the number as one without a level does;
+        /// only a name (\k<y+0>) has to be defined. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_NumberedLevelReference1() {
+            TestOutput(@"
+[""(a)\\k<1+0>"", ""(a)\\k<1-0>"", ""(a)(b)\\k<-1+0>"", ""(?<x>a)\\k<x+0>"", ""(a)\\k<y+0>"", ""(?<x>a)\\k<1+0>""].each do |s|
+  p((Regexp.new(s).match(""aabb"") rescue $!))
+end
+", @"
+#<MatchData ""aa"" 1:""a"">
+#<MatchData ""aa"" 1:""a"">
+#<MatchData ""abb"" 1:""a"" 2:""b"">
+#<MatchData ""aa"" x:""a"">
+#<RegexpError: undefined name <y> reference: /(a)\k<y+0>/>
+#<RegexpError: numbered backref/call is not allowed. (use name): /(?<x>a)\k<1+0>/>
+");
+        }
+
+        /// <summary>
+        /// {} and {,} carry no count, so Onigmo reads their '{' as a literal character: a quantifier after them applies to the '}'
+        /// ({}* is '{' and '}*'), and it has a target even at the start of the pattern or of an alternative. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_EmptyBraces1() {
+            TestOutput(@"
+[""{}*"", ""{,}+"", ""x|{}*"", ""({}*)"", ""a{}*"", ""{}?"", ""*""].each do |s|
+  p((Regexp.new(s).match(""a{}}{,}}"") rescue $!))
+end
+", @"
+#<MatchData ""{}}"">
+#<MatchData ""{,}}"">
+#<MatchData ""{}}"">
+#<MatchData ""{}}"" 1:""{}}"">
+#<MatchData ""a{}}"">
+#<MatchData ""{}"">
+#<RegexpError: target of repeat operator is not specified: /*/>
+");
+        }
+
+        /// <summary>
+        /// A warning shows an extended-mode comment as (?#) only where extended mode is on: (?x) and (?-x) switch it for the rest of
+        /// the pattern, past the end of their group too, and (?x:...) and (?-x:...) inside their own. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_InlineOptionScope1() {
+            TestOutput(@"
+def Warning.warn(m, category: nil) = print(m.sub(/\A.*?warning: [^\/]*/, """"))
+[""(a**(?-x)b#c)d"", ""x(a**(?-x)b)d#e"", ""x(a**(?-x)b#c)d #e\nf"", ""a**((?-x)a)(?x)b#c"", ""a**(?-x:b(?x)c)#d"", ""x(?-x:a**b#c)d#e""].each { |s| Regexp.new(s, Regexp::EXTENDED) }
+Regexp.new(""a**(?-x)b#c(?x)d#e"")
+", @"
+/(a**(?-x)b#c)d/
+/x(a**(?-x)b)d#e/
+/x(a**(?-x)b#c)d #e\x0af/
+/a**((?-x)a)(?x)b(?#)/
+/a**(?-x:b(?x)c)(?#)/
+/x(?-x:a**b#c)d(?#)/
+/a**(?-x)b#c(?x)d(?#)/
+", 0, 7);
+        }
+
+        /// <summary>
+        /// A ']' straight after '[' is a member of the class only when another ']' closes it, and under /x a ']' in a comment does
+        /// not: [ ]#] (without the space) is an empty char-class there, and [ ]#\n] is not. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LeadingBracketComment1() {
+            TestOutput(@"
+def Warning.warn(m, category: nil) = print(m.sub(/\A.*?warning: /, """"))
+[""[]#]"", ""[]a]"", ""[]#\n]"", ""[]a#]"", ""[]\\#]"", ""[]#]]"", ""([]#)])"", ""[]]"", ""[]\\]]""].each do |s|
+  p((Regexp.new(s, Regexp::EXTENDED).match(""]#a"") rescue $!))
+end
+p Regexp.new(""[]#]"").match(""#"")
+", @"
+#<RegexpError: empty char-class: /[]#]/x>
+character class has ']' without escape: /[]a]/
+#<MatchData ""]"">
+character class has ']' without escape: /[](?#)]/
+#<MatchData ""]"">
+#<RegexpError: empty char-class: /[]a#]/x>
+character class has ']' without escape: /[]\#]/
+#<MatchData ""]"">
+#<RegexpError: empty char-class: /[]#]]/x>
+#<RegexpError: empty char-class: /([]#)])/x>
+character class has ']' without escape: /[]]/
+#<MatchData ""]"">
+character class has ']' without escape: /[]\]]/
+character class has duplicated range: /[]\]]/
+#<MatchData ""]"">
+character class has ']' without escape: /[]#]/
+#<MatchData ""#"">
+", 0, 7);
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.

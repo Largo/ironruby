@@ -1843,7 +1843,8 @@ namespace IronRuby.Builtins {
         /// The prelude's "does obj answer this message" (the conversions in rational.rb and complex.rb ask it of
         /// whatever they are handed - a BasicObject included, which has no #respond_to?): true if obj has the method
         /// in any visibility, otherwise what its #respond_to? says if it has a public or protected one. An object
-        /// that can have no singleton class (an Integer, a Float, a Symbol, a frozen String) is asked #respond_to?.
+        /// that can have no singleton class (an Integer, a Float, a Symbol, a frozen String) is looked up in its class, then
+        /// asked #respond_to?.
         /// The lookup is the one `class &lt;&lt; obj; self; end.method_defined?' made, but on the class obj has - its
         /// singleton class only if it already has one: making one to ask through gave every value converted (each
         /// Rational of every Time#subsec) a class of its own, which each call site it reached then had to bind afresh.
@@ -1854,15 +1855,17 @@ namespace IronRuby.Builtins {
 
             var context = respondToStorage.Context;
             var respondToSite = respondToStorage.GetCallSite();
-            if (!RubyUtils.CanDefineSingletonMethod(obj)) {
-                return Protocols.IsTrue(respondToSite.Target(respondToSite, obj, methodName));
-            }
 
-            // method_defined? || private_method_defined?, as Module#method_defined? answers them:
+            // method_defined? || private_method_defined?, as Module#method_defined? answers them - for an object
+            // with no singleton class (a frozen String, an Integer) its class's: a private #to_int converts
+            // a frozen String as it does an unfrozen one.
             string name = Protocols.CastToSymbol(stringCast, methodName);
             RubyClass cls = context.GetImmediateClassOf(obj);
             if (GetDefinedVisibility(cls, name) != RubyMethodVisibility.None) {
                 return true;
+            }
+            if (!RubyUtils.CanDefineSingletonMethod(obj)) {
+                return Protocols.IsTrue(respondToSite.Target(respondToSite, obj, methodName));
             }
 
             var respondTo = GetDefinedVisibility(cls, "respond_to?");

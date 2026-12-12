@@ -179,6 +179,14 @@ module Kernel
     end
   end
   private :__ir_conversion_result_name__
+
+  # rb_to_int's check of what #to_int answered (convert_type_with_id): anything but an
+  # Integer is "can't convert X to Integer (X#to_int gives Y)", both named by their class.
+  def __ir_int_result__(value, result)
+    return result if ::Integer === result
+    ::Kernel.raise(::TypeError, "can't convert #{__ir_message_type_name__(value)} to Integer (#{__ir_message_type_name__(value)}#to_int gives #{__ir_message_type_name__(result)})")
+  end
+  private :__ir_int_result__
 end
 
 module Kernel
@@ -3654,7 +3662,7 @@ module Kernel
           unless __ir_responds_to__(uplevel, :to_int)
             raise ::TypeError, "no implicit conversion of #{uplevel.class} into Integer"
           end
-          uplevel = uplevel.__send__(:to_int)
+          uplevel = __ir_int_result__(uplevel, uplevel.__send__(:to_int))
         end
         raise ::ArgumentError, "negative level (#{uplevel})" if uplevel < 0
         # IronRuby's Kernel#caller only takes the start argument, and its entries carry a
@@ -5051,7 +5059,7 @@ class SystemCallError
     unless __ir_responds_to__(errno, :to_int)
       ::Kernel.raise(::TypeError, "no implicit conversion of #{errno.class} into Integer")
     end
-    __coerce_errno__(errno.__send__(:to_int))
+    __coerce_errno__(__ir_int_result__(errno, errno.__send__(:to_int)))
   end
 
   # strerror(NUM2INT(error)): the message needs the number to fit an int.
@@ -5651,7 +5659,7 @@ class Enumerator
       unless __ir_responds_to__(value, :to_int)
         ::Kernel.raise(::TypeError, "no implicit conversion of #{value.class} into Integer")
       end
-      value.__send__(:to_int)
+      __ir_int_result__(value, value.__send__(:to_int))
     end
 
     # Ruby 1.9: extra arguments are appended to the ones the enumerator was built
@@ -6755,7 +6763,7 @@ class Enumerator
       unless __ir_responds_to__(value, :to_int)
         ::Kernel.raise(::TypeError, "no implicit conversion of #{value.class} into Integer")
       end
-      value.__send__(:to_int)
+      __ir_int_result__(value, value.__send__(:to_int))
     end
     private :__to_int__
   end
@@ -8899,7 +8907,7 @@ module Math
     unless __ir_responds_to__(n, :to_int)
       ::Kernel.raise(::TypeError, "no implicit conversion of #{n.class} into Integer")
     end
-    n.__send__(:to_int)
+    __ir_int_result__(n, n.__send__(:to_int))
   end
   module_function :__int__
   private_class_method :__int__
@@ -9549,7 +9557,7 @@ module Process
           unless __ir_responds_to__(value, :to_int) && !value.is_a?(Symbol)
             raise TypeError, "no implicit conversion of #{value.class} into Integer"
           end
-          value = value.__send__(:to_int)
+          value = __ir_int_result__(value, value.__send__(:to_int))
         end
         raise ArgumentError, "negative process group ID : #{value}" if value < 0
         pgroup = value
@@ -10226,7 +10234,7 @@ unless defined?(Random)
       unless __ir_responds_to__(seed, :to_int)
         ::Kernel.raise(::TypeError, "no implicit conversion of #{seed.class} into Integer")
       end
-      @__seed__ = seed.__send__(:to_int)
+      @__seed__ = __ir_int_result__(seed, seed.__send__(:to_int))
       @__mt__ = ::Random.__send__(:__mt_class__).new(@__seed__)
     end
 
@@ -10648,7 +10656,7 @@ module Kernel
       unless __ir_responds_to__(limit, :to_int)
         ::Kernel.raise(::TypeError, "no implicit conversion of #{limit.class} into Integer")
       end
-      n = limit.__send__(:to_int).abs
+      n = __ir_int_result__(limit, limit.__send__(:to_int)).abs
       n == 0 ? ::Random.rand : ::Random.rand(n)
     end
     module_function :rand
@@ -11452,7 +11460,7 @@ class IO
           unless __ir_responds_to__(value, :to_int)
             ::Kernel.raise(::TypeError, "no implicit conversion of #{::IO::Buffer.__class_name__(value)} into Integer")
           end
-          value = value.__send__(:to_int)
+          value = __ir_int_result__(value, value.__send__(:to_int))
         end
         if wide
           if unsigned ? (value >= 0x1_0000_0000_0000_0000 || value <= -0x1_0000_0000_0000_0000) :
@@ -12648,7 +12656,7 @@ class IO
         ::Kernel.raise(::TypeError,
                        "no implicit conversion of #{value.class} into Integer")
       end
-      value = value.__send__(:to_int)
+      value = __ir_int_result__(value, value.__send__(:to_int))
     end
     if value > 0x7fffffffffffffff || value < -0x8000000000000000
       ::Kernel.raise(::RangeError, "bignum too big to convert into 'long long'")
@@ -12684,7 +12692,7 @@ class IO
     unless __ir_responds_to__(value, :to_int)
       ::Kernel.raise(::TypeError, "no implicit conversion of #{value.nil? ? 'nil' : value.class} into Integer")
     end
-    value.__send__(:to_int)
+    __ir_int_result__(value, value.__send__(:to_int))
   end
   private :__io_to_int__
 
@@ -13277,7 +13285,7 @@ class Struct
         unless __ir_responds_to__(arg, :to_int)
           raise TypeError, "no implicit conversion of #{arg.class} into Integer"
         end
-        index = arg.__send__(:to_int)
+        index = __ir_int_result__(arg, arg.__send__(:to_int))
         normalized = index < 0 ? index + count : index
         if normalized < 0
           raise IndexError, "offset #{index} too small for struct(size:#{count})"

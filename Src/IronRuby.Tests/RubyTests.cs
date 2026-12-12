@@ -268,6 +268,10 @@ namespace IronRuby.Tests {
                 Regex_ClassIntersectionEnd1,
                 Regex_UnterminatedProperty1,
                 Regex_InvalidLevelName1,
+                Regex_NumberedLevelReference1,
+                Regex_EmptyBraces1,
+                Regex_InlineOptionScope1,
+                Regex_LeadingBracketComment1,
                 Regex_CommentNotAtom1,
                 Regex_ExtendedVerticalTab1,
                 Regex_ExtendedLiteralBrace1,
@@ -1848,6 +1852,8 @@ namespace IronRuby.Tests {
                 PrivateToInt_IO1,
                 SystemCallErrorArgs1,
                 ProcessNilIds1,
+                PrivateToInt_Results1,
+                PrivateToInt_FrozenString1,
                 Inspect_LibraryObject1,
                 Encode_UndefinedInCodePage1,
                 IO_ReadlineStorageConversions1,
@@ -1924,6 +1930,8 @@ namespace IronRuby.Tests {
                 Integer_HashOwner1,
                 Marshal_NumericCompatLoad1,
                 Coerce_SymbolName1,
+                Numeric_ToCComplexReceiver1,
+                Numeric_StepBacktrace1,
                 Comparison_AnonymousClassName1,
             };
         }

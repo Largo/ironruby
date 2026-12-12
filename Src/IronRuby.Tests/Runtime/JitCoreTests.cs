@@ -1698,7 +1698,7 @@ o = Ops.new
 N.times do |k|
   _g, _p, _u, c = family
   o.grand_color(c); o.parent_color(c); o.paint_parent(c, k.even? ? :red : :black); o.link_left(c, CNode.new(k))
-  o.deep(c); o.uncle(c); o.relink(CNode.new(k), c)
+  o.deep(c); o.uncle(c); r = CNode.new(k); r.left = CNode.new(-k) if k % 3 == 1; o.relink(r, c)
   a = CNode.new(10, :black); b = CNode.new(20); d = CNode.new(15)
   a.right = b; b.parent = a; b.left = d; d.parent = b
   o.rotate_left(a, a)
@@ -1722,9 +1722,13 @@ t('a rotation below a parent, left and right side') {
   [r1, top.right, b.left, r2, top2.left, b2.parent]
 }
 t('a chain the profile saw only nil in, then nodes and others') {
-  class Up; attr_reader :up; def parent=(v); @up = v; end; def parent = [:up, @up]; end
-  a = CNode.new(1); a.left = CNode.new(2); u = CNode.new(3); u.left = Up.new; w = CNode.new(4); w.left = Struct.new(:parent).new(0)
-  [o.relink(a, :n), a.left.parent, o.relink(u, :m), u.left.up, o.relink(w, :s), o.relink(CNode.new(5), :none)]
+  # the compiled store on a node first, before the classes below move the method version (an Up's `parent=' is no
+  # accessor: once it is defined, relink is compiled again only without the unsampled store)
+  a = CNode.new(1); a.left = CNode.new(2)
+  r = [o.relink(a, :n), a.left.parent, o.relink(a, :n2)]
+  Object.const_set(:Up, Class.new { attr_reader :up; def parent=(v); @up = v; end; def parent = [:up, @up] })
+  u = CNode.new(3); u.left = Up.new; w = CNode.new(4); w.left = Struct.new(:parent).new(0)
+  r + [o.relink(u, :m), u.left.up, o.relink(w, :s), o.relink(CNode.new(5), :none)]
 }
 t('a nil link in the chain') { c = CNode.new(9); [(o.parent_color(c) rescue $!.class), (o.paint_parent(c, :x) rescue $!.class), (o.grand_color(c) rescue $!.class)] }
 t('an object of another class in the chain') {
@@ -1754,7 +1758,7 @@ reads through two and three readers, hot                         => [:black, :re
 a write through a reader                                         => [:black, :black, :z, :z] (Array)
 a rotation, then the tree                                        => [N20, N10, N15, N10, N20, nil] (Array)
 a rotation below a parent, left and right side                   => [N0, N20, N10, N30, N20, N30] (Array)
-a chain the profile saw only nil in, then nodes and others       => [:n, :n, [:up, :m], :m, :s, nil] (Array)
+a chain the profile saw only nil in, then nodes and others       => [:n, :n, :n2, [:up, :m], :m, :s, nil] (Array)
 a nil link in the chain                                          => [NoMethodError, NoMethodError, NoMethodError] (Array)
 an object of another class in the chain                          => [:struct, :blue, :blue, :q, :q] (Array)
 a link that is not a node at all                                 => [NoMethodError, NoMethodError] (Array)
@@ -1914,6 +1918,26 @@ def mode_row(mode)
   [r, s.count, s.root.color, s.log.last, (s.put(-4) rescue $!.class), s.count]
 end
 
+# identity and reads on chains in methods of their own, warmed on nodes and then given nil, an Integer and an object
+# whose `left' is a private reader (defined here, before the warm-up: a private method is left out of the accessor
+# agreement, and the read's class check meets it)
+class PrivLeft
+  attr_accessor :num
+  def initialize = (@num = 50; @left = :hidden)
+  private attr_reader :left
+end
+class Probe
+  def same_up(a, b) = a.parent.equal?(b)
+  def grand_same(a) = a.parent.equal?(a.parent.parent.left)
+  def lefty(n) = n.parent.parent.left
+end
+PROBE = Probe.new
+def probe_family
+  a = SNode.new(1); a.parent = SNode.new(2); a.parent.parent = SNode.new(3); a.parent.parent.left = a.parent
+  a
+end
+N.times { a = probe_family; PROBE.same_up(a, a.parent); PROBE.grand_same(a); PROBE.lefty(a) }
+
 tree = STree.new
 N.times { |k| num = (k % 300 == 7) ? -(k % 5) - 1 : (k * 7919) % 1000; tree.put(num); tree.last(num) }
 tree.down(3)
@@ -1930,16 +1954,16 @@ t('the callee writes an ivar the caller reads after it') { mode_row(:count) }
 t('the callee replaces the root the caller compared with') { mode_row(:root) }
 
 t('identity on a chain: nil, an Integer, a node') {
-  s = STree.new; s.put(5)
-  a = SNode.new(1); a.parent = SNode.new(2); a.parent.parent = SNode.new(3); a.parent.parent.left = a.parent
+  a = probe_family
   b = SNode.new(4); b.parent = 7
   c = SNode.new(6)
-  [a.parent.equal?(a.parent.parent.left), (b.parent.equal?(7)), c.parent.equal?(nil)]
+  d = probe_family; d.parent.parent.left = SNode.new(9)
+  [PROBE.grand_same(a), PROBE.same_up(b, 7), PROBE.same_up(c, nil), PROBE.same_up(a, a), PROBE.grand_same(d),
+   (PROBE.grand_same(c) rescue $!.class)]
 }
 t('a private reader of the name on another class') {
-  priv = Class.new { attr_accessor :num; def initialize = (@num = 50; @left = :hidden); private attr_reader :left }.new
-  n = SNode.new(10); n.parent = SNode.new(20); n.parent.parent = priv
-  [(n.parent.parent.left rescue $!.class), (n.parent.equal?(priv.send(:left)))]
+  n = SNode.new(10); n.parent = SNode.new(20); n.parent.parent = PrivLeft.new
+  [(PROBE.lefty(n) rescue $!.class), PROBE.lefty(probe_family), PROBE.same_up(n, n.parent)]
 }
 t('hot again after everything') {
   s = STree.new
@@ -1956,12 +1980,12 @@ the callee raises                                                => [[ArgumentEr
 the callee throws past the caller                                => [[:thrown, -1], 2, :black, -1, -1, 3] (Array)
 the callee writes an ivar the caller reads after it              => [3, 1001, :black, [:odd, -1], -1, 1002] (Array)
 the callee replaces the root the caller compared with            => [3, 3, :red, [:odd, -1], ArgumentError, 3] (Array)
-identity on a chain: nil, an Integer, a node                     => [true, true, true] (Array)
-a private reader of the name on another class                    => [NoMethodError, false] (Array)
+identity on a chain: nil, an Integer, a node                     => [true, true, true, false, false, NoMethodError] (Array)
+a private reader of the name on another class                    => [NoMethodError, S2, true] (Array)
 hot again after everything                                       => [2002, 1508, 0, 10] (Array)
 ");
             int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
-            Assert(specializedHere >= 21, System.String.Format("methods specialized: {0} (expected at least 21)", specializedHere));
+            Assert(specializedHere >= 25, System.String.Format("methods specialized: {0} (expected at least 25)", specializedHere));
         }
         /// <summary>
         /// Calls of methods that are no leaf, on self, a local or an instance variable, taken by the screen where the typed body
@@ -2048,6 +2072,22 @@ class Walker
   end
 end
 
+# a walker whose `visit' is private from the start: the warmed walk calls it on self through its site
+class PrivWalker
+  attr_reader :marks
+  def initialize = (@marks = 0)
+  def walk(seen, v, depth)
+    return if depth > 3
+    return if seen.put(v, true)
+    visit(v)
+    walk(seen, v + 1, depth + 1)
+  end
+  def mark(v) = (@marks += 1 if v)
+  private def visit(v) = (mark(v); nil)
+end
+$pw = PrivWalker.new
+N.times { |k| $pw.walk(Seen.new, k % 60, 0) }
+
 $w = Walker.new
 s0 = Seen.new
 N.times { |k| $w.walk(s0, k % 400, 0); $w.wrap(Seen.new, k); $w.via_ivar(k % 700) }
@@ -2108,6 +2148,7 @@ t('the callee on self made private') {
   Walker.class_eval { public :visit }
   r
 }
+t('a callee on self private from the start') { pw = $pw; [pw.walk(Seen.new, 2, 0), pw.marks, (pw.visit(1) rescue $!.class)] }
 t('hot again') { w = fresh_hot; [w.marks, w.log.size, w.via_ivar(1)] }
 ", @"
 after the hot loop                                               => [3548, 2046, 2898, :fresh] (Array)
@@ -2122,6 +2163,7 @@ the receiver without the method: method_missing, NoMethodError   => [nil, NoMeth
 the receiver's method private                                    => [NoMethodError, 28830] (Array)
 the receiver nil                                                 => [NoMethodError, NoMethodError] (Array)
 the callee on self made private                                  => [nil, 28831] (Array)
+a callee on self private from the start                          => [nil, 8004, NoMethodError] (Array)
 hot again                                                        => [28830, 2267, :dup] (Array)
 ");
             int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
