@@ -44,28 +44,6 @@ namespace IronRuby.Builtins {
             : base(cls) { 
         }
 
-        #region hash
-
-        /// <summary>
-        /// Seeded per process, as in MRI (CVE-2011-4815).
-        /// </summary>
-        [RubyMethod("hash")]
-        public static int Hash(int self) {
-            return RubyUtils.GetFixnumHashCode(self);
-        }
-
-        [RubyMethod("hash")]
-        public static int Hash(long self) {
-            return RubyUtils.GetIntegerHashCode(self);
-        }
-
-        [RubyMethod("hash")]
-        public static int Hash([NotNull]BigInteger/*!*/ self) {
-            return RubyUtils.GetIntegerHashCode(self);
-        }
-
-        #endregion
-
         #region to_i, to_int, floor, ceil, round, truncate
 
         /// <summary>

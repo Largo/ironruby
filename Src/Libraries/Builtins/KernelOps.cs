@@ -1558,6 +1558,24 @@ namespace IronRuby.Builtins {
             return Object.Equals(self, other);
         }
 
+        // An Integer's #hash is Kernel's in MRI too (rb_obj_hash, whose any_hash hashes the value):
+        // Integer.instance_method(:hash).owner is Kernel. Seeded per process, as in MRI (CVE-2011-4815),
+        // and the value Hash lookups use (EqualityComparer).
+        [RubyMethod("hash")]
+        public static int Hash(int self) {
+            return RubyUtils.GetFixnumHashCode(self);
+        }
+
+        [RubyMethod("hash")]
+        public static int Hash(long self) {
+            return RubyUtils.GetIntegerHashCode(self);
+        }
+
+        [RubyMethod("hash")]
+        public static int Hash([NotNull]BigInteger/*!*/ self) {
+            return RubyUtils.GetIntegerHashCode(self);
+        }
+
         // This method is a binder intrinsic and the behavior of the binder needs to be adjusted appropriately if changed.
         [RubyMethod("hash")]
         public static int Hash([NotNull]IRubyObject/*!*/ self) {

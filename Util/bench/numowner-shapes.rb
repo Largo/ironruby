@@ -10,8 +10,8 @@ class H
   def fstep(x) = (c = 0; x.step(x + 2.0, 0.5) { |f| c += 1 if f }; c)
   def ito_c(x) = x.to_c.real
   def fto_c(x) = x.to_c.imaginary
-  def ihash(x) = x.hash & 1
-  def bhash(x) = x.hash & 1
+  def ihash(x) = x.hash && 1  # seeded per process: the checksum must not depend on it
+  def bhash(x) = x.hash && 1
 end
 
 def cpu

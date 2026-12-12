@@ -1786,5 +1786,40 @@ false
 [:numeric, 1.5]
 ");
         }
+
+        /// <summary>
+        /// Integer#hash is Kernel's, as in MRI (rb_obj_hash).
+        /// </summary>
+        public void Integer_HashOwner1() {
+            TestOutput(@"
+xs = [0, 1, -1, 2**31, 2**40, -(2**62), 2**62, 2**63 - 1, 2**64, -(2**70)]
+p xs.map { |x| x.hash.class }, xs.map { |x| x.hash == x.hash }
+p xs.map { |x| x.hash == (x + 0).hash }, xs.map { |x| x.hash == x.to_f.hash }.uniq
+p (2**64).hash == (2**64 + 1 - 1).hash, 5.hash == 5.0.hash, 1.method(:hash).owner, (2**70).method(:hash).owner
+p Integer.instance_methods(false).include?(:hash), 1.eql?(1), {2**64 => 1}[2**64], [1, 2**70].hash == [1, 2**70].hash
+module Kernel
+  alias __hash hash
+  def hash = 7
+end
+p 1.hash, (2**70).hash, 1.5.hash == 7, {1 => :a}[1]
+", @"
+[Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer]
+[true, true, true, true, true, true, true, true, true, true]
+[true, true, true, true, true, true, true, true, true, true]
+[false]
+true
+false
+Kernel
+Kernel
+false
+true
+1
+true
+7
+7
+false
+:a
+");
+        }
     }
 }
