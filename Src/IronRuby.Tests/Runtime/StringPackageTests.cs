@@ -84,5 +84,25 @@ true
 #<Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16BE>
 ");
         }
+
+        public void Regexp_LiteralFragments1() {
+            TestOutput(@"
+src = '/#{""\u1234""}#{""X""}/'.b.sub(""X"", ""\x82\xA0"".b).force_encoding(""Windows-31J"")
+begin; eval(src); rescue Exception => e; p e.class, e.message.encode(""UTF-8""); end
+src = '/\u{1234}#{nil}X/'.b.sub(""X"", ""\x82\xA0"".b).force_encoding(""Windows-31J"")
+begin; eval(src); rescue Exception => e; p e.class, e.message.encode(""UTF-8""); end
+begin; eval('/#{""\\\\""}y/'); rescue SyntaxError => e; p e.message[/too short.*/]; end
+begin; eval('s = """"; /\u#{ s }/'); rescue SyntaxError => e; p e.message[/too short.*/]; end
+p eval('/a#{""b""}c/')
+", @"
+Encoding::CompatibilityError
+""incompatible character encodings: UTF-8 and Windows-31J""
+RegexpError
+""encoding mismatch in dynamic regexp : UTF-8 and Windows-31J""
+""too short escape sequence: /\\/""
+""too short escape sequence: /\\u/""
+/abc/
+");
+        }
     }
 }

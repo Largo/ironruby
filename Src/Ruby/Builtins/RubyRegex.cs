@@ -219,6 +219,16 @@ namespace IronRuby.Builtins {
             if (regex._pattern.Encoding != RubyEncoding.Binary && regex._pattern.ContainsInvalidCharacters()) {
                 throw new RegexpError("invalid multibyte character: " + regex.Inspect().ToString());
             }
+            // MRI's reg_fragment_check runs rb_reg_preprocess on each piece of literal text: /\u#{s}/ and /#{"\\"}y/ are
+            // a "too short escape sequence" when they are compiled
+            if (regex._pattern.Encoding.IsAsciiIdentity) {
+                bool pinned;
+                string error = Preprocess(regex._pattern.ToByteArray(), regex._pattern.Encoding, (options & RubyRegexOptions.Extended) != 0,
+                    out pinned);
+                if (error != null) {
+                    throw new RegexpError(error + ": " + regex.PreprocessErrorSource());
+                }
+            }
             regex.RequireSingleEncoding();
             regex.GetClrPatternSource();
         }
