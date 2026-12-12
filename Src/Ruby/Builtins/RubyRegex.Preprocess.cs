@@ -558,15 +558,16 @@ namespace IronRuby.Builtins {
         /// The pattern as MRI's rb_reg_preprocess writes it for Onigmo, which is what Onigmo's warnings show: a \u escape is
         /// written as the character, or as \xHH (uppercase) when it is ASCII (\u{61} and \u0061 are \x61); a (?#...) comment
         /// outside a class as (?#), and so is an extended-mode # comment with its line end ("a** # c\nb" under /x is
-        /// /a** (?#)b/). (?x) and (?-x) switch extended mode for the rest of their group, (?x:...) and (?-x:...) inside their
-        /// own. Everything else is copied, a malformed \u included.
+        /// /a** (?#)b/). (?x) and (?-x) switch extended mode for the rest of the pattern, past the end of their group too,
+        /// and (?x:...) and (?-x:...) inside their own. Everything else is copied, a malformed \u included.
         /// </summary>
         internal static byte[]/*!*/ PreprocessForWarning(byte[]/*!*/ bytes, RubyEncoding/*!*/ encoding, bool extended) {
             if (encoding.MinBytesPerChar > 1 || (Array.IndexOf(bytes, (byte)'\\') < 0 && Array.IndexOf(bytes, (byte)'#') < 0)) {
                 return bytes;
             }
             var result = new List<byte>(bytes.Length);
-            var groups = new Stack<bool>();
+            // per open group, the mode to restore at its ')': only an options group (?x:...) has one
+            var groups = new Stack<bool?>();
             int classDepth = 0;
             int n = bytes.Length;
             int i = 0;
@@ -615,7 +616,7 @@ namespace IronRuby.Builtins {
                     i = Math.Min(j + 1, n);
                     continue;
                 } else if (c == '(') {
-                    groups.Push(extended);
+                    groups.Push(null);
                     if (i + 1 < n && bytes[i + 1] == '?') {
                         // (?imx-imx) for the rest of this group, (?imx-imx:...) for its own
                         int j = i + 2;
@@ -626,14 +627,24 @@ namespace IronRuby.Builtins {
                             j++;
                         }
                         if (j > i + 2 && j < n && bytes[j] == ')') {
+                            // the whole (?flags) token, which holds for the rest of the pattern (MRI does not
+                            // restore it where the enclosing group ends): its ')' closes no group
                             groups.Pop();
                             extended = x;
+                            for (int k = i; k <= j; k++) result.Add(bytes[k]);
+                            i = j + 1;
+                            continue;
                         } else if (j > i + 2 && j < n && bytes[j] == ':') {
+                            groups.Pop();
+                            groups.Push(extended);
                             extended = x;
                         }
                     }
                 } else if (c == ')' && groups.Count > 0) {
-                    extended = groups.Pop();
+                    bool? saved = groups.Pop();
+                    if (saved.HasValue) {
+                        extended = saved.Value;
+                    }
                 }
                 int size = WarningCharLength(bytes, i, encoding);
                 for (int k = 0; k < size; k++) result.Add(bytes[i + k]);
