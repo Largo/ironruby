@@ -1863,6 +1863,21 @@ namespace IronRuby.Runtime.Jit {
             if (ivar != null) {
                 return _hints.SelfSample != null && _context.TryGetInstanceVariable(_hints.SelfSample, ivar.Name, out sample);
             }
+            // `x.parent' as a receiver (IR_JIT_ATTR_CHAINS): what the sampled x's reader variable holds now - a profile,
+            // as for a local assigned from such a read (TrySampleOfLocal); the read or write checks the class it meets
+            var chained = receiver as MethodCall;
+            if (chained != null) {
+                if (!AttrChains || !IsAttrChain(chained, 1) || _sampleDepth > 4) { return false; }
+                object owner;
+                _sampleDepth++;
+                try {
+                    if (!TrySample(chained.Target, out owner) || !(owner is RubyObject)) { return false; }
+                } finally {
+                    _sampleDepth--;
+                }
+                string readerVariable = JitRuntime.SelfAttrSite.ReaderVariable(JitRuntime.ClassOf(_context, owner), chained.MethodName, true);
+                return readerVariable != null && _context.TryGetInstanceVariable(owner, readerVariable, out sample);
+            }
             var local = receiver as LocalVariable;
             if (local != null && _hints.ArgSamples != null && local.DefinitionLexicalDepth == _scopeDepth) {
                 int i = Array.IndexOf(_paramNames, local.Name);
@@ -1996,11 +2011,17 @@ namespace IronRuby.Runtime.Jit {
             if (!TrySample(target, out sample) || !(sample is RubyObject)) {
                 // A local nothing samples (UnsampledAttrVariable): ReadSelfAttr binds to whatever class the object has
                 // and deopts unless the name is the same variable's reader there. Its value is an object.
-                string name = UnsampledAttrVariable(target as LocalVariable, node.MethodName, false);
-                if (name == null || CanFallBack(target)) { return null; }
+                string name = UnsampledAttrVariable(target, node.MethodName, false);
+                // After the first effect (-X:JITResume) it is the fallback read the sampled one makes below: TryReadAttr binds
+                // to the class it meets and calls the method where that is not the variable's reader (IR_JIT_CHAIN_OBJECTS).
+                if (name == null || CanFallBack(target) && !ChainObjects) { return null; }
                 NoteUnsampledObject(target as LocalVariable);
                 JT lt;
                 var localReceiver = Coerce(Emit(target, out lt), lt, JT.Obj);
+                if (CanFallBack(target)) {
+                    type = JT.Obj;
+                    return EmitFallbackRead(node, localReceiver, name);
+                }
                 _canDeopt = true;
                 type = JT.Obj;
                 return Ast.Call(JitRuntime.M("ReadSelfAttr"), Ast.Constant(_context), localReceiver,
@@ -2071,6 +2092,17 @@ namespace IronRuby.Runtime.Jit {
             return TrySample(local, out sample) && sample is RubyObject;
         }
 
+        private string UnsampledAttrVariable(RExpr target, string/*!*/ name, bool writer) {
+            // a chain of attr_reader reads nothing samples (`y.left.parent = x' where the profiled y's left was nil,
+            // IR_JIT_ATTR_CHAINS): the strict agreement of every class's accessors of the name, as for a local below
+            var chained = target as MethodCall;
+            if (chained != null) {
+                if (!AttrChains || !JitRuntime.InlineUnsampled || !_refinements.IsEmpty || !IsAttrChain(chained, 1)) { return null; }
+                return AgreedAccessorVariable(JitStub.ClassesDefining(_context, name, true, true), name, writer, true);
+            }
+            return UnsampledAttrVariable(target as LocalVariable, name, writer);
+        }
+
         private string UnsampledAttrVariable(LocalVariable local, string/*!*/ name, bool writer) {
             if (!JitRuntime.InlineUnsampled || local == null || local.DefinitionLexicalDepth != _scopeDepth || !_refinements.IsEmpty) { return null; }
             RubyClass[] inlinedFor;
@@ -2098,7 +2130,13 @@ namespace IronRuby.Runtime.Jit {
                         using (cls.Context.ClassHierarchyLocker()) {
                             defined = cls.TryGetDefinedMethod(name, out own);
                         }
-                        if (defined && !(own is RubyLibraryMethodInfo)) { return null; }
+                        // a private method (the prelude's Random#left) is no evidence either way: an explicit receiver never
+                        // reaches it; nor is a CLR member (DictionaryEntry#key), whose objects are no Ruby objects. Either
+                        // class's object is met by the read's class check, and deopts (IR_JIT_CHAIN_OBJECTS).
+                        if (defined && !(own is RubyLibraryMethodInfo) &&
+                            !(ChainObjects && (own.IsPrivate || own is RubyMethodGroupInfo || own is RubyFieldInfo || own is RubyEventInfo))) {
+                            return null;
+                        }
                     }
                     continue;
                 }
@@ -2126,7 +2164,7 @@ namespace IronRuby.Runtime.Jit {
                 // A local nothing samples: the variable the writers of the name write (UnsampledAttrVariable). The store
                 // below is the sampled one's: WriteAttr checks the class it meets, and deopts before writing anything.
                 sample = null;
-                variableName = UnsampledAttrVariable(target as LocalVariable, node.Name, true);
+                variableName = UnsampledAttrVariable(target, node.Name, true);
                 if (variableName == null) { throw Bail("attribute assignment " + node.Name + " on an unprofiled receiver"); }
                 NoteUnsampledObject(target as LocalVariable);
             } else {

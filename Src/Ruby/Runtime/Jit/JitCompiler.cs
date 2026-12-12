@@ -2310,6 +2310,35 @@ namespace IronRuby.Runtime.Jit {
         /// process's first gen-1 collection after start-up, which a loop that allocates less moves into the next timed
         /// run; an ordinary compiled loop moves it the same way. Util/perf/LEDGER.md, perf/loopivar2.)
         /// </summary>
+        /// <summary>
+        /// IR_JIT_ATTR_CHAINS=0: an attr_reader read whose receiver is another read (`x.parent.color'), and an attr_writer
+        /// store into one (`x.parent.left = y'), are refused by the screen, and a receiver that is a call is not sampled
+        /// (TrySample), as before. CD's RedBlackTree#left_rotate and #right_rotate, and the first obstacle of #put.
+        /// </summary>
+        internal static readonly bool AttrChains = Environment.GetEnvironmentVariable("IR_JIT_ATTR_CHAINS") != "0";
+
+        // A chain of attr_reader reads, and a local nothing samples, taken for an object of a Ruby class where the profile has
+        // no sample of it (CD's RedBlackTree#put): `equal?', `==' and `!=' on a chain, and `equal?' on such a local, are
+        // IsIdentical's, and an attribute read of one after the first effect is TryReadAttr's fallback read.
+        // IR_JIT_CHAIN_OBJECTS=0 bails out of both, as before.
+        // IR_JIT_NONLEAF_CALLS=0: the screen takes a call on self only of a method that is a leaf (JitStub.IsLeafMethod), as
+        // before it took one of any method where EmitSelfSiteCall could make it (JitScreen.WalkCall)
+        internal static readonly bool NonLeafCalls = SelfSites && Environment.GetEnvironmentVariable("IR_JIT_NONLEAF_CALLS") != "0";
+
+        internal static readonly bool ChainObjects = AttrChains && Environment.GetEnvironmentVariable("IR_JIT_CHAIN_OBJECTS") != "0";
+
+        /// <summary>
+        /// `a.b.c': a call without arguments or a block on self, an instance variable, a local or another such call, at
+        /// most four deep - what TrySample can sample and EmitMethodAttrRead can read, if the profile finds readers.
+        /// </summary>
+        internal static bool IsAttrChain(MethodCall/*!*/ call, int depth) {
+            if (depth > 4 || call.Block != null || call.Arguments != null && !call.Arguments.IsEmpty || call.Target == null) { return false; }
+            var target = call.Target;
+            if (target is SelfReference || target is InstanceVariable || target is LocalVariable) { return true; }
+            var inner = target as MethodCall;
+            return inner != null && IsAttrChain(inner, depth + 1);
+        }
+
         internal static readonly bool LoopIVarWrites = Environment.GetEnvironmentVariable("IR_LOOP_IVAR_WRITES") != "0";
 
         /// <summary>
@@ -3867,6 +3896,11 @@ namespace IronRuby.Runtime.Jit {
             // a typed body which could not be made part of this one.
             if (_callees != null && (node.Target == null || node.Target is SelfReference)) {
                 var callee = _callees(node.MethodName, argc);
+                if (callee == JitCallee.Unbound) {
+                    var site = EmitSelfSiteCall(node, argc, out type);
+                    if (site != null) { return site; }
+                    callee = null;
+                }
                 if (callee != null) {
                     // a callee that resumes and is typed: where its value does not fit, only where it is dropped or returned
                     if (!JitResumeInterp.ThrowsResumeResult(callee.Code)) { return EmitDirectCall(node, callee, argc, out type); }
@@ -4155,6 +4189,17 @@ namespace IronRuby.Runtime.Jit {
                     // x = self or a node walked to): IsIdentical checks the receiver's `==' and deopts where it is not
                     // BasicObject's, as for a profiled one.
                     if (observed == null && JitRuntime.InlineUnsampled && IsLocalObject(node.Target)) { observed = typeof(RubyObject); }
+                    // `x.parent.equal?(x.parent.parent.left)' (CD's RedBlackTree#put): a chain of attr_reader reads
+                    // (IsAttrChain), whose value is what an accessor holds; IsIdentical deopts where its class's method is
+                    // not BasicObject's, as for a local above. IR_JIT_CHAIN_OBJECTS=0 refuses it, as before.
+                    // So is `x.equal?(@root)' on a local of the method nothing samples (x = insertion_result.new_node): only
+                    // `equal?', which hardly any class redefines, so that a local holding numbers or strings does not deopt
+                    // on every call through a redefined `=='.
+                    if (observed == null && ChainObjects && JitRuntime.InlineUnsampled && (node.Target is MethodCall &&
+                        IsAttrChain((MethodCall)node.Target, 1) || node.MethodName == "equal?" && node.Target is LocalVariable &&
+                        ((LocalVariable)node.Target).DefinitionLexicalDepth == _scopeDepth)) {
+                        observed = typeof(RubyObject);
+                    }
                     // `:on_nl == tk[:kind]', `options[:domain] == :both': a Symbol literal on either side. Symbol#== is
                     // identity; the other side, when it is the receiver, is taken to be a Symbol as well, which IsIdentical
                     // checks (its class's `==' BasicObject's or Symbol's), deopting for anything else (IsSymbolComparison).
@@ -5716,7 +5761,9 @@ namespace IronRuby.Runtime.Jit {
             if (attribute != null) {
                 if (op != null || attribute.IsSafeNavigation || _inKeywordDefault) { return No(node); }
                 var q = attribute.Qualifier;
-                if (!(q is SelfReference || q is InstanceVariable || q is LocalVariable) || !Walk(q)) { return No(node); }
+                // (`x.parent.left = y': a receiver that is a chain of attr_reader reads, IR_JIT_ATTR_CHAINS)
+                bool chained = q is MethodCall && JitCompiler.AttrChains && JitCompiler.IsAttrChain((MethodCall)q, 1);
+                if (!(q is SelfReference || q is InstanceVariable || q is LocalVariable || chained) || !Walk(q)) { return No(node); }
                 return Walk(assign.Right);
             }
             // `$x = v' (JitCompiler.EmitGlobalWrite)
@@ -5884,6 +5931,11 @@ namespace IronRuby.Runtime.Jit {
             // Not the method's own name with no arguments: a self-call, which the test below takes (of a method without
             // parameters) or refuses (of one with a rest or keywords, _arity -1: `def again(*r) = r.empty? ? 0 : again()'
             // was wrapped and profiled only to be declined).
+            // `x.parent.color': an attr_reader read whose receiver is another such read (JitCompiler.IsAttrChain), sampled
+            // through the reads before it (TrySample); IR_JIT_ATTR_CHAINS=0 refuses it, as before
+            if (argc == 0 && node.Target is MethodCall && JitCompiler.AttrChains && JitCompiler.IsAttrChain((MethodCall)node.Target, 1)) {
+                return Walk(node.Target) || No(node);
+            }
             if (argc == 0 && (node.Target == null || node.Target is SelfReference || node.Target is InstanceVariable ||
                 node.Target is LocalVariable) && !(node.Target == null && node.MethodName == _methodName && _arity <= 0)) {
                 // `x', `self.x', `@o.x', `o.x': an attr_reader read if the profile finds one (JitCompiler.EmitMethodAttrRead)
@@ -5909,8 +5961,18 @@ namespace IronRuby.Runtime.Jit {
                 // in the end would be wrapped, which costs them (Richards' add_input_and_check_priority calling `append').
                 // A call on an instance variable has no class to resolve on here; admitting it whatever the callee bought
                 // DeltaBlue's choose_method, and cost seven methods wrapped and declined and no measurable time.
-                if (_isLeafCallee == null || !_isLeafCallee(node.MethodName, node.Target == null || node.Target is SelfReference)) {
-                    return No(node);
+                bool onSelf = node.Target == null || node.Target is SelfReference;
+                if (_isLeafCallee == null || !_isLeafCallee(node.MethodName, onSelf)) {
+                    // `put_into_map(voxel_map, next_voxel, motion)' and `return if seen.put(next_voxel, true)' in CD's
+                    // CollisionDetector#recurse: a call of a method that is no leaf, on self or on a local or an instance
+                    // variable, where the typed body may make a call that runs Ruby code (_rubyCallPlaces, or an argument of a call
+                    // there: ConstructionPlace) - through its site
+                    // if the callee has no typed body to bind (JitCompiler.EmitSelfSiteCall, EmitReceiverSiteCall). Not in a
+                    // define_method body, which makes no such call (JitStub.SelfSites). IR_JIT_NONLEAF_CALLS=0 refuses it.
+                    if (!(JitCompiler.NonLeafCalls && _blockMethod == null && _isLeafCallee != null && node.Block == null &&
+                        argc <= JitSelfCallSite.MaxArity && ConstructionPlace(node))) {
+                        return No(node);
+                    }
                 }
                 if (argc > JitStub.MaxArity || node.Target != null && !Walk(node.Target)) { return No(node); }
                 for (int i = 0; i < argc; i++) {
