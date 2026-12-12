@@ -2537,13 +2537,26 @@ namespace IronRuby.Runtime {
         [Emitted] // ConstantVariable:
         public static object SetGlobalConstant(object value, RubyScope/*!*/ scope, string/*!*/ name, string sourcePath, int sourceLine,
             RubyEncoding/*!*/ encoding) {
+            WarnIfInRefinement(scope);
             RubyUtils.SetConstant(scope.RubyContext.ObjectClass, name, value, sourcePath, sourceLine, encoding);
             return value;
+        }
+
+        /// <summary>
+        /// A constant or class variable assigned in a `refine' block goes to the module around it, not to the
+        /// refinement, and MRI says so (vm_ensure_not_refinement_module, in setconstant and setclassvariable).
+        /// </summary>
+        private static void WarnIfInRefinement(RubyScope/*!*/ scope) {
+            var module = scope.SelfObject as RubyModule;
+            if (module != null && module.IsRefinement) {
+                scope.RubyContext.ReportWarning("not defined at the refinement, but at the outer class/module");
+            }
         }
 
         [Emitted] // ConstantVariable:
         public static object SetUnqualifiedConstant(object value, RubyScope/*!*/ scope, string/*!*/ name, string sourcePath, int sourceLine,
             RubyEncoding/*!*/ encoding) {
+            WarnIfInRefinement(scope);
             RubyUtils.SetConstant(scope.GetInnerMostModuleForConstantLookup(), name, value, sourcePath, sourceLine, encoding);
             return value;
         }
@@ -2551,6 +2564,7 @@ namespace IronRuby.Runtime {
         [Emitted] // ConstantVariable:
         public static object SetQualifiedConstant(object value, object target, RubyScope/*!*/ scope, string/*!*/ name,
             string sourcePath, int sourceLine, RubyEncoding/*!*/ encoding) {
+            WarnIfInRefinement(scope);
             RubyUtils.SetConstant(RubyUtils.GetModuleFromObject(scope, target), name, value, sourcePath, sourceLine, encoding);
             return value;
         }
@@ -6470,6 +6484,7 @@ namespace IronRuby.Runtime {
 
         [Emitted]
         public static object SetClassVariable(object value, RubyScope/*!*/ scope, string/*!*/ name) {
+            WarnIfInRefinement(scope);
             return SetClassVariableInternal(GetClassVariableOwner(scope, name), name, value);
         }
 

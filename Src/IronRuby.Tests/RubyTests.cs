@@ -1095,6 +1095,7 @@ namespace IronRuby.Tests {
                 Refinements16,
                 Refinements17,
                 Refinements_UndefOriginal1,
+                Refinements_SetConstWarning1,
 
                 Super1,
                 SuperParameterless1,
