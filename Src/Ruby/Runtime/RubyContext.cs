@@ -1079,14 +1079,9 @@ namespace IronRuby.Runtime {
 
                 obj.SetConstantNoMutateNoLock("ARGV", _inputProvider.CommandLineArguments);
 
-                if (_options.InplaceMode != null) {
-                    // CRuby reports -i's extension as $-i, which is where ARGF looks for it.
-                    _globalVariables["-i"] = new GlobalVariableInfo(
-                        MutableString.Create(_options.InplaceMode, GetPathEncoding()).Freeze()
-                    );
-                } else {
-                    _globalVariables["-i"] = new GlobalVariableInfo(null);
-                }
+                // -i's extension, which argf.rb reads from $-i and hands to ARGF; from then on $-i is ARGF.inplace_mode
+                InplaceModeValue = (_options.InplaceMode != null) ? MutableString.Create(_options.InplaceMode, GetPathEncoding()) : null;
+                _globalVariables["-i"] = Runtime.GlobalVariables.InplaceMode;
                 GlobalVariablesChanged();
 
                 // Hash
@@ -2983,6 +2978,35 @@ namespace IronRuby.Runtime {
                 );
             }
             return _exceptionFactory.Target(_exceptionFactory, exceptionClass, message != null ? MutableString.Create(message, RubyEncoding.UTF8) : null) as Exception;
+        }
+
+        // $-i before ARGF exists (see SpecialGlobalVariableInfo.GetInplaceMode)
+        internal object InplaceModeValue;
+
+        private CallSite<Func<CallSite, object, object>> _argfInplaceMode;
+        private CallSite<Func<CallSite, object, object, object>> _argfSetInplaceMode;
+
+        // ARGF's in-place extension, for $-i: argf.rb's private aliases, which a redefined ARGF#inplace_mode does not touch
+        internal CallSite<Func<CallSite, object, object>>/*!*/ ArgfInplaceModeSite {
+            get {
+                if (_argfInplaceMode == null) {
+                    Interlocked.CompareExchange(ref _argfInplaceMode,
+                        CallSite<Func<CallSite, object, object>>.Create(RubyCallAction.Make(this, "__ir_inplace_mode__", RubyCallSignature.WithImplicitSelf(0))),
+                        null);
+                }
+                return _argfInplaceMode;
+            }
+        }
+
+        internal CallSite<Func<CallSite, object, object, object>>/*!*/ ArgfSetInplaceModeSite {
+            get {
+                if (_argfSetInplaceMode == null) {
+                    Interlocked.CompareExchange(ref _argfSetInplaceMode,
+                        CallSite<Func<CallSite, object, object, object>>.Create(RubyCallAction.Make(this, "__ir_set_inplace_mode__", RubyCallSignature.WithImplicitSelf(1))),
+                        null);
+                }
+                return _argfSetInplaceMode;
+            }
         }
 
         /// <summary>

@@ -13989,6 +13989,82 @@ false
         }
 
         /// <summary>
+        /// $-i is ARGF.inplace_mode, as MRI's hooked opt_i_get and opt_i_set make it: setting it turns in-place editing on (nil turns it
+        /// off), and both read a copy of a String or of what #to_str makes one, which is kept as a copy; anything else is a TypeError.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void ARGF_InplaceGlobal1() {
+            TestOutput(@"
+require 'ruby4'
+p $-i
+$-i = "".bak""
+p $-i, ARGF.inplace_mode, $-i.frozen?
+ARGF.inplace_mode = """"
+p $-i
+$-i = nil
+p $-i, ARGF.inplace_mode
+begin; $-i = 1; rescue => e; p e; end
+p $-i
+s = +""x""; $-i = s; s << ""y""; p $-i, $-i.equal?(s), ARGF.inplace_mode.equal?($-i)
+begin; $-i = :sym; rescue => e; p e; end
+o = Object.new; def o.to_str = "".z""; $-i = o; p $-i
+p global_variables.include?(:$-i), defined?($-i)
+begin; ARGF.inplace_mode = 1; rescue => e; p e; end
+ARGF.inplace_mode = "".b""
+p ARGF.inplace_mode.equal?(ARGF.inplace_mode), ARGF.inplace_mode.frozen?
+x = ARGF.inplace_mode; x << ""zz""; p ARGF.inplace_mode
+s = +"".q""; ARGF.inplace_mode = s; s << ""!""; p ARGF.inplace_mode
+", @"
+nil
+"".bak""
+"".bak""
+false
+""""
+nil
+nil
+#<TypeError: no implicit conversion of Integer into String>
+nil
+""x""
+false
+false
+#<TypeError: no implicit conversion of Symbol into String>
+"".z""
+true
+""global-variable""
+#<TypeError: no implicit conversion of Integer into String>
+false
+false
+"".b""
+"".q""
+");
+        }
+
+        /// <summary>
+        /// Kernel#inspect of an object of a library class (here Fiddle::Handle, a RubyObject in C#) is MRI's rb_obj_inspect: its instance
+        /// variables when it has any, else "#<Class:0x...>", and never its #to_s. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Inspect_LibraryObject1() {
+            TestOutput(@"
+require 'ruby4'
+require 'fiddle'
+h = Fiddle::Handle.allocate
+puts h.inspect.sub(/0x\h+/, ""0xX"")
+h.instance_variable_set(:@a, 1)
+h.instance_variable_set(:@b, ""x"")
+puts h.inspect.sub(/0x\h+/, ""0xX"")
+def h.to_s = ""custom""
+puts h.inspect.sub(/0x\h+/, ""0xX""), h.to_s
+p Fiddle::Handle.instance_method(:inspect).owner
+", @"
+#<Fiddle::Handle:0xX>
+#<Fiddle::Handle:0xX @a=1, @b=""x"">
+#<Fiddle::Handle:0xX @a=1, @b=""x"">
+custom
+Kernel
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.

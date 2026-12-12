@@ -1605,6 +1605,202 @@ invalid Unicode Property \p: /\pL/
         }
 
         /// <summary>
+        /// A (?#...) comment is no token (Onigmo skips it as it fetches the next one): (?:a*(?#note))+ warns about the nested
+        /// repeat as (?:a*)+ does, and a quantifier after a comment applies to what came before it. Expected output is CRuby 4.0's
+        /// (the pattern after the warning, where CRuby writes a comment as (?#), is left out).
+        /// </summary>
+        public void Regex_CommentNotAtom1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """").sub(/: \/.*\z/m, ""\n""))
+%w[(?:a*(?#note))+ (?:a*(?#n)b)+ (?:(?#n)a*)+ a*(?#x)* a(?#x)*].each { |s| Regexp.new(s) }
+p Regexp.new(""a(?#x)*"").match(""aaa"")[0], Regexp.new(""(?:a*(?#n))+"").match(""aa"")[0]
+", @"
+regular expression has redundant nested repeat operator '*'
+regular expression has redundant nested repeat operator '*'
+regular expression has redundant nested repeat operator '*'
+regular expression has redundant nested repeat operator '*'
+""aaa""
+""aa""
+", 0, 4);
+        }
+
+        /// <summary>
+        /// Extended mode skips a space, \t, \n, \f and \r, as Onigmo does, but not \v, which stays a literal character.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ExtendedVerticalTab1() {
+            TestOutput(@"
+["" "", ""\t"", ""\n"", ""\v"", ""\f"", ""\r""].each { |c| r = Regexp.new(""a#{c}b"", Regexp::EXTENDED); p [c, r =~ ""ab"", r =~ ""a#{c}b""] }
+p(/a b/x =~ ""a\vb"", /a[ ]b/x =~ ""a b"")
+", @"
+["" "", 0, nil]
+[""\t"", 0, nil]
+[""\n"", 0, nil]
+[""\v"", nil, 0]
+[""\f"", 0, nil]
+[""\r"", 0, nil]
+nil
+0
+");
+        }
+
+        /// <summary>
+        /// In extended mode a { that Onigmo does not read as an interval (a{ 2}, a{1, 2}) is a literal, and the white space
+        /// skipped after it does not make one (a{2} for .NET); a {2} is still a repeat of a. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ExtendedLiteralBrace1() {
+            TestOutput(@"
+['a{ 2}', 'a {2}', 'a{2 }', 'a{1, 2}', 'a{ 1,2}', 'a{2}', 'a{,2}'].each do |s|
+  r = Regexp.new(s, Regexp::EXTENDED)
+  p [s, r =~ ""aa"", r =~ ""a{2}"", r =~ ""a{1,2}"", r =~ ""a{,2}""]
+end
+", @"
+[""a{ 2}"", nil, 0, nil, nil]
+[""a {2}"", 0, nil, nil, nil]
+[""a{2 }"", nil, 0, nil, nil]
+[""a{1, 2}"", nil, nil, 0, nil]
+[""a{ 1,2}"", nil, nil, 0, nil]
+[""a{2}"", 0, nil, nil, nil]
+[""a{,2}"", 0, 0, 0, 0]
+");
+        }
+
+        /// <summary>
+        /// A look-behind's length counts a character that is white space only to Unicode (U+00A0, U+2003) in extended
+        /// mode, which skips only a space, \t, \n, \f and \r. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LookBehindExtendedSpace1() {
+            TestOutput(@"
+def t(s, opt, str) = (Regexp.new(s, opt) =~ str rescue $!.class)
+p t(""(?<=x(?:a| ))b"", Regexp::EXTENDED, ""x b""), t(""(?<=x )b"", Regexp::EXTENDED, ""x b"")
+p t(""(?<=x(?:a| ))b"", Regexp::EXTENDED, ""xb""), t(""(?<=x (?:a| ))b"", Regexp::EXTENDED, ""x b""), t(""(?<=x \t\n)b"", Regexp::EXTENDED, ""xb"")
+", @"
+2
+2
+RegexpError
+2
+1
+");
+        }
+
+        /// <summary>
+        /// In a look-behind {n,n}? is a lazy interval that still takes n characters, while {n}? is the optional {n}:
+        /// the first is allowed, the second has no fixed length. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LookBehindLazyInterval1() {
+            TestOutput(@"
+%w[a{2,2}? a{2}? a{2,}? a{,2}? a{0,0}? a{3,3} (?:ab){2,2}?].each do |s|
+  p [s, (Regexp.new(""(?<=#{s})b"") =~ ""aaab"" rescue $!.message)]
+end
+", @"
+[""a{2,2}?"", 3]
+[""a{2}?"", ""invalid pattern in look-behind: /(?<=a{2}?)b/""]
+[""a{2,}?"", ""invalid pattern in look-behind: /(?<=a{2,}?)b/""]
+[""a{,2}?"", ""invalid pattern in look-behind: /(?<=a{,2}?)b/""]
+[""a{0,0}?"", 3]
+[""a{3,3}"", 3]
+[""(?:ab){2,2}?"", nil]
+");
+        }
+
+        /// <summary>
+        /// A relative call in a look-behind (\g<-1>) is measured as the group it calls, counted back from the groups before
+        /// it: (a+)(?<=\g<-1>) has no fixed length, (aa)(?<=\g<-1>) has. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LookBehindRelativeCall1() {
+            TestOutput(@"
+%w[(a+)(?<=\g<-1>) (aa)(?<=\g<-1>) (a+)(?<=\g<1>) (aa)(b+)(?<=\g<-2>) (aa)(b+)(?<=\g<-1>) (a+)(?<=(b)\g<-1>)].each do |s|
+  p [s, (Regexp.new(s) =~ ""aab"" rescue $!.message)]
+end
+", @"
+[""(a+)(?<=\\g<-1>)"", ""invalid pattern in look-behind: /(a+)(?<=\\g<-1>)/""]
+[""(aa)(?<=\\g<-1>)"", 0]
+[""(a+)(?<=\\g<1>)"", ""invalid pattern in look-behind: /(a+)(?<=\\g<1>)/""]
+[""(aa)(b+)(?<=\\g<-2>)"", nil]
+[""(aa)(b+)(?<=\\g<-1>)"", ""invalid pattern in look-behind: /(aa)(b+)(?<=\\g<-1>)/""]
+[""(a+)(?<=(b)\\g<-1>)"", nil]
+");
+        }
+
+        /// <summary>
+        /// A pattern whose backreference names no group (a**\1) is an error after its warnings too: Regexp.new reports
+        /// them before it raises, as MRI has by then. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_FailedPatternWarnings1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """").sub(/: \/.*\z/m, ""\n""))
+['a**\1', '(a**)\1', 'a{2}*\2'].each do |s|
+  begin
+    p Regexp.new(s).source
+  rescue RegexpError => e
+    puts ""#{e.class}: #{e.message.sub(/: \/.*/, '')}""
+  end
+end
+", @"
+regular expression has redundant nested repeat operator '*'
+RegexpError: invalid backref number/name
+regular expression has redundant nested repeat operator '*'
+""(a**)\\1""
+RegexpError: invalid backref number/name
+", 0, 2);
+        }
+
+        /// <summary>
+        /// A pattern with a call or a level backreference is scanned twice, and when the first scan fails the warnings
+        /// Onigmo gave before the error are still reported (a**\gx[). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_PrescanFailureWarnings1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """").sub(/: \/.*\z/m, ""\n""))
+['a**\gx[', 'a**(?<=\g<1>', '(a)\g<1>*+'].each do |s|
+  begin
+    p Regexp.new(s).source
+  rescue RegexpError => e
+    puts ""#{e.class}: #{e.message.sub(/: \/.*/, '')}""
+  end
+end
+", @"
+regular expression has redundant nested repeat operator '*'
+invalid subexp call
+RegexpError: premature end of char-class
+regular expression has redundant nested repeat operator '*'
+RegexpError: end pattern with unmatched parenthesis
+""(a)\\g<1>*+""
+", 0, 3);
+        }
+
+        /// <summary>
+        /// An interpolated regexp of literal text only (/a#{"b"}**/) is folded into one pattern that is warned about when
+        /// the code is compiled, as /ab**/ is; one with a variable part when it is made. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_FoldedInterpolationWarnings1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """").sub(/: \/.*\z/m, ""\n""))
+eval('p 1; r = /a#{""b""}**/; p r.source')
+eval('p 2; p(/#{""b""}#{""c""}**/.source)')
+eval('p 3; x = ""q""; p(/#{x}**/.source)')
+eval('p 4; p(/a#{1}+*/.source)')
+eval('p 5; def m = /m#{""x""}?*/; p 6')
+", @"
+regular expression has redundant nested repeat operator '*'
+1
+""ab**""
+regular expression has redundant nested repeat operator '*'
+2
+""bc**""
+3
+regular expression has redundant nested repeat operator '*'
+""q**""
+4
+nested repeat operator '+' and '*' was replaced with '*' in regular expression
+""a1+*""
+nested repeat operator '?' and '*' was replaced with '*' in regular expression
+5
+6
+", 0, 5);
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.

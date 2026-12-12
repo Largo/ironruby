@@ -355,15 +355,30 @@ ARGF_CLASS = Class.new do
 
   # ---- in-place editing ----
 
+  # MRI keeps the extension as a C string (argf_inplace_mode_get, argf_inplace_mode_set): a copy is read and a copy kept, of
+  # a String or what #to_str makes one (StringValue)
   def inplace_mode
-    @__inplace__
+    @__inplace__ && ::String.new(@__inplace__)
   end
 
   def inplace_mode=(extension)
-    @__inplace__ = extension.nil? ? nil : String(extension)
-    register_inplace_exit if @__inplace__
+    if extension.nil?
+      @__inplace__ = nil
+    else
+      unless extension.is_a?(::String)
+        converted = ::String.try_convert(extension)
+        raise ::TypeError, "no implicit conversion of #{extension.class} into String" unless converted
+        extension = converted
+      end
+      @__inplace__ = ::String.new(extension)
+      register_inplace_exit
+    end
     self
   end
+  # $-i is ARGF.inplace_mode (SpecialGlobalVariableInfo.GetInplaceMode), whatever a program makes of ARGF's own methods
+  alias_method :__ir_inplace_mode__, :inplace_mode
+  alias_method :__ir_set_inplace_mode__, :inplace_mode=
+  private :__ir_inplace_mode__, :__ir_set_inplace_mode__
 
   def to_write_io
     raise IOError, "not opened for writing" unless @__output__
@@ -603,10 +618,11 @@ ARGF_CLASS.class_eval do
   private :marshal_dump
 end
 
+# ruby -i[extension] asks for in-place editing: the runtime holds the extension as $-i
+# until ARGF exists, and then $-i is ARGF.inplace_mode
+inplace = $-i
 Object.send(:remove_const, :ARGF) if Object.const_defined?(:ARGF, false)
 ARGF = ARGF_CLASS.new
 ARGF.send(:replace_argv!, ARGV)
-# ruby -i[extension] asks for in-place editing; CRuby reports the extension as
-# $-i, and the option parser leaves it there for ARGF to pick up.
-ARGF.inplace_mode = $-i if $-i
+ARGF.inplace_mode = inplace if inplace
 Object.send(:remove_const, :ARGF_CLASS)

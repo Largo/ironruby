@@ -794,8 +794,10 @@ namespace IronRuby.Prism {
                         RegexOptions(matchLast), true, span);
                 }
                 case Pm.InterpolatedRegularExpressionNode interpRegex:
+                    WarnFoldedRegexp(interpRegex, interpRegex.Parts, RegexOptions(interpRegex), span);
                     return new RegularExpression(RegexParts(interpRegex.Parts, RegexOptions(interpRegex)), RegexOptions(interpRegex), span);
                 case Pm.InterpolatedMatchLastLineNode interpMatchLast:
+                    WarnFoldedRegexp(interpMatchLast, interpMatchLast.Parts, RegexOptions(interpMatchLast), span);
                     return new RegularExpression(RegexParts(interpMatchLast.Parts, RegexOptions(interpMatchLast)), RegexOptions(interpMatchLast), true, span);
 
                 case Pm.CallNode call: {
@@ -1435,6 +1437,30 @@ namespace IronRuby.Prism {
                 result.AddRange(StringParts(new[] { part }));
             }
             return result;
+        }
+
+        /// <summary>
+        /// An interpolated regexp whose parts are all literal text (/a#{"b"}**/) is folded into one pattern that MRI compiles
+        /// along with the file, as it does /ab**/, so Onigmo's warnings about it come then (WarnRegexp), for the folded text.
+        /// One with any other part is made, and warned about, when it is reached.
+        /// </summary>
+        private void WarnFoldedRegexp(Pm.PmNode/*!*/ node, Pm.PmNode/*!*/[]/*!*/ parts, RubyRegexOptions options, SourceSpan span) {
+            if (_errorSink == null) {
+                return;
+            }
+            var pattern = new List<byte>();
+            foreach (var part in parts) {
+                Pm.StringNode text = part as Pm.StringNode;
+                if (text == null && part is Pm.EmbeddedStatementsNode embedded) {
+                    var body = (embedded.Statements as Pm.StatementsNode)?.Body;
+                    text = (body != null && body.Length == 1) ? body[0] as Pm.StringNode : null;
+                }
+                if (text == null) {
+                    return;
+                }
+                pattern.AddRange(text.Unescaped);
+            }
+            WarnRegexp(pattern.ToArray(), options, RegexLiteralEncoding(node), span);
         }
 
         /// <summary>
