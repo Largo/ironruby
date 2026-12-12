@@ -14578,6 +14578,32 @@ p S.new(1, 2, 3).values_at(o)
         }
 
         /// <summary>
+        /// Array#sample and #shuffle convert what random: answers implicitly (rb_to_int in rb_random_ulong_limited):
+        /// a private #to_int is called, and anything else is a TypeError, not a NoMethodError. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void SampleRandomResult1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+z = Object.new; class << z; private def to_int = 0; end
+class R; def initialize(v) = @v = v; def rand(*) = @v; end
+p [1, 2, 3].sample(random: R.new(o)), [1, 2, 3].shuffle(random: R.new(z))
+[Object.new, nil, ""1""].each do |v|
+  p(([1, 2, 3].sample(random: R.new(v)) rescue $!), ([1, 2, 3].shuffle(random: R.new(v)) rescue $!))
+end
+", @"
+3
+[2, 3, 1]
+#<TypeError: no implicit conversion of Object into Integer>
+#<TypeError: no implicit conversion of Object into Integer>
+#<TypeError: no implicit conversion of nil into Integer>
+#<TypeError: no implicit conversion of nil into Integer>
+#<TypeError: no implicit conversion of String into Integer>
+#<TypeError: no implicit conversion of String into Integer>
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.

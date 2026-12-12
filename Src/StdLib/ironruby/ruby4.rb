@@ -1989,8 +1989,8 @@ class Array
   # MRI's rb_random_ulong_limited: ask the generator, coerce with #to_int, and
   # insist the answer addresses an existing element.
   def __array_rand_index__(random, limit)
-    value = random.rand(limit)
-    value = value.to_int unless value.is_a?(Integer)
+    # rb_random_ulong_limited: the generator's answer is converted implicitly (rb_to_int)
+    value = __array_to_int__(random.rand(limit))
     raise RangeError, "random number too small #{value}" if value < 0
     raise RangeError, "random number too big #{value}" if value >= limit
     value
