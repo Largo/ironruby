@@ -327,7 +327,7 @@ namespace IronRuby.Builtins {
                 return AsInteger(result);
             }
             throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to Integer ({0}#to_i gives {1})",
-                className, RubyExceptions.MessageTypeName(context.GetClassName(result))));
+                className, context.GetClassName(result)));
         }
 
         /// <summary>
@@ -592,7 +592,7 @@ namespace IronRuby.Builtins {
             }
             string className = RubyExceptions.MessageTypeName(context.GetClassName(value));
             throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to String ({0}#to_str gives {1})",
-                className, RubyExceptions.MessageTypeName(context.GetClassName(result))));
+                className, context.GetClassName(result)));
         }
 
         private static bool IsStandardError(RubyContext/*!*/ context, Exception/*!*/ e) {

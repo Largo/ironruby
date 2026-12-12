@@ -14985,5 +14985,38 @@ r.each { |x| p x }
 [true, true]
 ");
         }
+
+        /// <summary>
+        /// A conversion method that answers the wrong kind of object is named by the class of its answer, "gives NilClass", "gives
+        /// TrueClass", as CRuby 4.0 does (rb_obj_class) - Kernel#Integer's #to_i and the prelude's #to_int conversions said "gives
+        /// nil" and "gives true", which only a "no implicit conversion of nil" message says.
+        /// </summary>
+        public void Conversion_GivesClassName1() {
+            TestOutput(@"
+require 'ruby4'
+def m = (yield rescue ""#{$!.class}: #{$!.message}"")
+mk = ->(meth, v) { o = Object.new; o.define_singleton_method(meth) { v }; o }
+[nil, true, false].each do |v|
+  i = mk.(:to_int, v); ii = mk.(:to_i, v)
+  puts m { Integer(ii) }, m { [3, 1].min(i) }, m { [1, 2].first(i) }, m { [1, 2].fetch(i) }, m { Integer.try_convert(i) }
+end
+", @"
+TypeError: can't convert Object to Integer (Object#to_i gives NilClass)
+TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+
+TypeError: can't convert Object to Integer (Object#to_i gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_int gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_int gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_int gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_int gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_i gives FalseClass)
+TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
+TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
+TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
+TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
+");
+        }
     }
 }

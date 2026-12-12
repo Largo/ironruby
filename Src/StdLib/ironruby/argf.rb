@@ -180,7 +180,7 @@ ARGF_CLASS = Class.new do
       converted = limit.__send__(:to_int)
       unless ::Integer === converted
         ::Kernel.raise(::TypeError,
-          "can't convert #{limit.class} to Integer (#{limit.class}#to_int gives #{__ir_conversion_result_name__(converted)})")
+          "can't convert #{limit.class} to Integer (#{limit.class}#to_int gives #{__ir_message_type_name__(converted)})")
       end
       limit = converted
     end
