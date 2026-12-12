@@ -13,7 +13,8 @@
 #     --reuse            keep the runs whose output is in --out DIR already, and run only the others: a gate
 #                        stopped part-way (round twenty's hit a two-hour limit) picks up where it was. A run is
 #                        kept only if what it ran is the same: its command and launcher (the mode's spec), the
-#                        matrix file, and the build it ran (the tree's assemblies) or CRuby's version
+#                        matrix file, and the build it ran (the tree's assemblies) or CRuby's version; a run
+#                        the timeout killed, only under the same --timeout
 #
 # A SPEC is environment assignments and then ir arguments: "IR_LIGHT_FRAMES=0", "-X:NoJIT
 # -X:NoOSR". Every mode runs on both trees with IR_CONFIG=Release unless it sets IR_CONFIG
@@ -220,7 +221,9 @@ def run(unit, who, mode, tag = nil)
   # run would (its .sig). A DIFF's runs alone (a tag) are made again every time: they are the check on this
   # machine's load now.
   sig = signature(unit, who, mode)
-  if REUSE && tag.nil? && File.exist?("#{out}.txt") && File.exist?("#{out}.sig") && File.read("#{out}.sig") == sig
+  # A run the timeout killed is kept only under the same timeout: under a longer one it may finish.
+  if REUSE && tag.nil? && File.exist?("#{out}.txt") && File.exist?("#{out}.sig") &&
+     [sig, "#{sig}\nkilled after #{TIMEOUT}s"].include?(File.read("#{out}.sig"))
     return [File.binread("#{out}.txt"), nil]
   end
   File.delete("#{out}.sig") if File.exist?("#{out}.sig")
@@ -240,6 +243,7 @@ def run(unit, who, mode, tag = nil)
     return [text, Process.clock_gettime(Process::CLOCK_MONOTONIC) - t]
   end
   status = nil
+  killed = false
   deadline = t + TIMEOUT
   loop do
     _, status = Process.wait2(pid, Process::WNOHANG)
@@ -248,6 +252,7 @@ def run(unit, who, mode, tag = nil)
       Process.kill('KILL', -pid) rescue nil
       _, status = Process.wait2(pid)
       File.write("#{out}.err", "\n(killed after #{TIMEOUT}s)\n", mode: 'a')
+      killed = true
       break
     end
     sleep 0.05
@@ -255,7 +260,7 @@ def run(unit, who, mode, tag = nil)
   text = normalize(File.binread("#{out}.raw").force_encoding('BINARY').scrub, dir)
   text << "\n(exit #{status.exitstatus || "signal #{status.termsig}"})\n"
   File.binwrite("#{out}.txt", text)
-  File.write("#{out}.sig", sig)
+  File.write("#{out}.sig", killed ? "#{sig}\nkilled after #{TIMEOUT}s" : sig)
   [text, Process.clock_gettime(Process::CLOCK_MONOTONIC) - t]
 ensure
   FileUtils.rm_rf(dir) if dir
