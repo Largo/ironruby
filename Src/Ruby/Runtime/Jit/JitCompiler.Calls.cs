@@ -133,6 +133,11 @@ namespace IronRuby.Runtime.Jit {
         // before EmitSelfSiteCall
         internal static readonly bool SelfSites = Environment.GetEnvironmentVariable("IR_JIT_SELF_SITES") != "0";
 
+        // IR_JIT_NONLEAF_CALLS=0: the screen takes a call on self only of a method that is a leaf (JitStub.IsLeafMethod), as
+        // before it took one of any method where EmitSelfSiteCall could make it (JitScreen.WalkCall). After SelfSites, in
+        // this file: the static initializers of a partial class run in textual order only within one of its files.
+        internal static readonly bool NonLeafCalls = SelfSites && Environment.GetEnvironmentVariable("IR_JIT_NONLEAF_CALLS") != "0";
+
         /// <summary>
         /// `m(a, ...)' or `self.m(a, ...)', m a Ruby method of the receiver with no typed body to bind (JitCallee.Unbound: declined,
         /// or not compiled after the caller has waited for it - CD's RedBlackTree#put calls right_rotate in one case of four):

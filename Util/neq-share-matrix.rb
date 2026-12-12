@@ -169,7 +169,7 @@ r << neq_site(syms, :a) << neq_site2(syms, :b)
 class Symbol; alias_method :==, :__orig_eq; end
 r << neq_site(syms, :a)
 class Symbol; def !=(o) = :sym_neq; end
-r << err { syms.map { |s| s != :a } }
+r << err { syms.map { |s| s != :a } } << neq_site(syms, :a)
 class Symbol; remove_method :!=; end
 r << neq_site(syms, :a)
 row "20. Symbol#== and #!= redefined while hot, then put back", r

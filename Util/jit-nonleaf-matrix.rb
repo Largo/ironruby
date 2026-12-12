@@ -87,6 +87,22 @@ class Walker
   end
 end
 
+# a walker whose `visit' is private from the start: the warmed walk calls it on self through its site
+class PrivWalker
+  attr_reader :marks
+  def initialize = (@marks = 0)
+  def walk(seen, v, depth)
+    return if depth > 3
+    return if seen.put(v, true)
+    visit(v)
+    walk(seen, v + 1, depth + 1)
+  end
+  def mark(v) = (@marks += 1 if v)
+  private def visit(v) = (mark(v); nil)
+end
+$pw = PrivWalker.new
+N.times { |k| $pw.walk(Seen.new, k % 60, 0) }
+
 $w = Walker.new
 s0 = Seen.new
 N.times { |k| $w.walk(s0, k % 400, 0); $w.wrap(Seen.new, k); $w.via_ivar(k % 700) }
@@ -156,4 +172,5 @@ t('the callee on self made private') {
   Walker.class_eval { public :visit }
   r
 }
+t('a callee on self private from the start') { pw = $pw; [pw.walk(Seen.new, 2, 0), pw.marks, (pw.visit(1) rescue $!.class)] }
 t('hot again') { w = fresh_hot; [w.marks, w.log.size, w.via_ivar(1)] }

@@ -621,7 +621,12 @@ namespace IronRuby.Builtins {
                 if (!Tokenizer.IsDecimalDigit(text[i])) {
                     return -1;
                 }
-                value = value * 10 + (text[i] - '0');
+                int digit = text[i] - '0';
+                if (value > (Int32.MaxValue - digit) / 10) {
+                    // onig_scan_unsigned_number gives up past INT_MAX: \k<2147483648>, \g<...> and (?(<...>)...) alike
+                    throw MakeError("too big number");
+                }
+                value = value * 10 + digit;
             }
 
             if (relative && value == 0) {
@@ -1504,24 +1509,23 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            // {} and {,} carry no count: Ruby and .NET both read them as literal text, so they go
-            // through untouched and are not treated as a quantifier for the purposes below.
-            if (hasDigits) {
-                if (lastWasQuantifier) {
-                    // a*{2} == (?:a*){2}
-                    _sb.Insert(lastEntityIndex, "(?:");
-                    Append(')');
-                }
-                if (m == 1 && hasDigitsAfterComma) {
-                    // Ruby's {,m} means {0,m}; .NET has no such form and reads it as literal text.
-                    _sb.Append("{0");
-                    _sb.Append(_rubyPattern, _index, i);
-                } else {
-                    _sb.Append(_rubyPattern, _index - 1, i + 1);
-                    isExactCount = m == -1;
-                }
+            // {} and {,} carry no count: Onigmo reads the '{' as a literal character, an atom that a
+            // quantifier after the '}' does not reach ({}* is '{' and '}*'), so they are no quantifier here.
+            if (!hasDigits) {
+                return false;
+            }
+            if (lastWasQuantifier) {
+                // a*{2} == (?:a*){2}
+                _sb.Insert(lastEntityIndex, "(?:");
+                Append(')');
+            }
+            if (m == 1 && hasDigitsAfterComma) {
+                // Ruby's {,m} means {0,m}; .NET has no such form and reads it as literal text.
+                _sb.Append("{0");
+                _sb.Append(_rubyPattern, _index, i);
             } else {
                 _sb.Append(_rubyPattern, _index - 1, i + 1);
+                isExactCount = m == -1;
             }
             _index += i;
             return true;
@@ -2523,7 +2527,8 @@ namespace IronRuby.Builtins {
                 // a level that is no number (\k<a+x>, \k<a+>): Onigmo's fetch_name shows the pattern from the name to its end
                 throw MakeError("invalid group name <" + _rubyPattern.Substring(nameStart) + ">");
             }
-            if (separator > 0) {
+            if (separator > 0 && !IsGroupNumber(name)) {
+                // a name (\k<x+0>) must be defined; a number (\k<1+0>) is resolved below
                 RequireDefinedName(name);
             }
 
@@ -2534,6 +2539,8 @@ namespace IronRuby.Builtins {
                     if (_hasNamedGroup) {
                         throw MakeError("numbered backref/call is not allowed. (use name)");
                     }
+                    // \k<2+0> with no group 2 is "invalid backref number/name" once the pattern is read, as \k<2> is
+                    _state.MaxForwardBackreference = Math.Max(_state.MaxForwardBackreference, number);
                     key = "#" + number;
                 } else if (_groupNameCounts.ContainsKey(name)) {
                     key = name;
@@ -3442,7 +3449,7 @@ namespace IronRuby.Builtins {
             // It is an ordinary character there, so it may start a range ([ ]-a] is ']' to 'a') and
             // belongs to the first operand of an intersection ([ ]a&&a] is only 'a'); ParseCharacter
             // reads it.
-            if (Peek() == ']' && _rubyPattern.IndexOf(']', _index + 1) >= 0) {
+            if (Peek() == ']' && ClosingBracketFollows(_index + 1)) {
                 _leadingBracketIndex = _index;
             }
 
@@ -3459,6 +3466,32 @@ namespace IronRuby.Builtins {
         // intersection ::= intersection '&' '&' union
         //                | union
         // 
+        // Whether a ']' closes the class that a leading ']' opens (Onigmo's code_exist_check from the parser's
+        // position): under /x the rest of a line after an unescaped '#' does not count ([ ]a#] is an empty class
+        // there), and a backslash does not hide the ']' after it.
+        private bool ClosingBracketFollows(int start) {
+            for (int i = start; i < _rubyPattern.Length; i++) {
+                char c = _rubyPattern[i];
+                if (c == ']') {
+                    return true;
+                }
+                if (!_extended) {
+                    continue;
+                }
+                if (c == '\\') {
+                    if (i + 1 < _rubyPattern.Length && _rubyPattern[i + 1] == ']') {
+                        return true;
+                    }
+                    i++;
+                } else if (c == '#') {
+                    while (i + 1 < _rubyPattern.Length && _rubyPattern[i + 1] != '\n') {
+                        i++;
+                    }
+                }
+            }
+            return false;
+        }
+
         private CharacterSet/*!*/ ParseCharacterGroupIntersections() {
             CharacterSet result = null;
             int c;

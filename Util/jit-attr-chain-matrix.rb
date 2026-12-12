@@ -72,7 +72,7 @@ o = Ops.new
 N.times do |k|
   _g, _p, _u, c = family
   o.grand_color(c); o.parent_color(c); o.paint_parent(c, k.even? ? :red : :black); o.link_left(c, CNode.new(k))
-  o.deep(c); o.uncle(c); o.relink(CNode.new(k), c)
+  o.deep(c); o.uncle(c); r = CNode.new(k); r.left = CNode.new(-k) if k % 3 == 1; o.relink(r, c)
   a = CNode.new(10, :black); b = CNode.new(20); d = CNode.new(15)
   a.right = b; b.parent = a; b.left = d; d.parent = b
   o.rotate_left(a, a)
@@ -96,9 +96,13 @@ t('a rotation below a parent, left and right side') {
   [r1, top.right, b.left, r2, top2.left, b2.parent]
 }
 t('a chain the profile saw only nil in, then nodes and others') {
-  class Up; attr_reader :up; def parent=(v); @up = v; end; def parent = [:up, @up]; end
-  a = CNode.new(1); a.left = CNode.new(2); u = CNode.new(3); u.left = Up.new; w = CNode.new(4); w.left = Struct.new(:parent).new(0)
-  [o.relink(a, :n), a.left.parent, o.relink(u, :m), u.left.up, o.relink(w, :s), o.relink(CNode.new(5), :none)]
+  # the compiled store on a node first, before the classes below move the method version (an Up's `parent=' is no
+  # accessor: once it is defined, relink is compiled again only without the unsampled store)
+  a = CNode.new(1); a.left = CNode.new(2)
+  r = [o.relink(a, :n), a.left.parent, o.relink(a, :n2)]
+  Object.const_set(:Up, Class.new { attr_reader :up; def parent=(v); @up = v; end; def parent = [:up, @up] })
+  u = CNode.new(3); u.left = Up.new; w = CNode.new(4); w.left = Struct.new(:parent).new(0)
+  r + [o.relink(u, :m), u.left.up, o.relink(w, :s), o.relink(CNode.new(5), :none)]
 }
 t('a nil link in the chain') { c = CNode.new(9); [(o.parent_color(c) rescue $!.class), (o.paint_parent(c, :x) rescue $!.class), (o.grand_color(c) rescue $!.class)] }
 t('an object of another class in the chain') {

@@ -2388,6 +2388,26 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/nbody, round 24's review (2026-12-12, on 14e33a08) - CodeRabbit's findings on rounds 17+8 to 17+10.**
+  - NonLeafCalls read SelfSites from another file of the partial class JitCompiler. The order of static initializers
+    across a partial class's files is not defined by C#, so the switch could have been read as off. It worked only
+    because Roslyn emitted JitCompiler.Calls.cs first. It now sits after SelfSites in that file.
+  - Probes that did not reach what they were about:
+    - jit-attr-chain-matrix's relink was warmed only on nil links, so the compiled unsampled store never ran. Its
+      warm-up now mixes in nodes, and its row stores on a node before it defines the classes that move the method
+      version. A mutation that skips the unsampled store now breaks the matrix's hot loop.
+    - The reviewer's literal suggestion, defining Up before the warm-up, would make the accessor agreement refuse
+      relink altogether.
+    - jit-self-site-matrix's identity and private-reader rows now go through warmed Probe methods. PrivLeft's
+      private `left` is defined before the warm-up.
+    - jit-nonleaf-matrix has a PrivWalker whose `visit` is private from the start. Its warmed walk calls it.
+  - The three JitCore tests are regenerated from the matrices. JitCore_SelfSites1 now asks for 25 specialized methods:
+    28 as built, 21 with IR_JIT_SELF_SITES=0, 20 with IR_JIT_CHAIN_OBJECTS=0, 19 with IR_JIT_ATTR_CHAINS=0.
+  - Checks:
+    - The three matrices print CRuby 4.0.10's output as built, with each of the four switches off, IR_PARKED_SCOPES=0,
+      IR_LIGHT_FRAMES=0, -X:NoJIT -X:NoOSR and -X:NoJITCalls.
+    - IronRuby.Tests (Release net10.0, 1,843 tests): PASSED.
+
 - **round 24 (2026-12-12, on master e1ae1498 with #323) - perf/rescue, perf/crubydiff, perf/nbody** (claude/perf-rescue
   3acb460a, claude/perf-crubydiff 20ab548b, claude/perf-nbody b7ed972a). perf-rescue: a tail rescue returns without the
   $! restore (`IR_RESCUE_TAIL_RETURN`), `!=` of two Symbols or two Floats in one rule (`IR_NEQ_SYMBOL_FLOAT`, entry

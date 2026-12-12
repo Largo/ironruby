@@ -179,6 +179,14 @@ module Kernel
     end
   end
   private :__ir_conversion_result_name__
+
+  # rb_to_int's check of what #to_int answered (convert_type_with_id): anything but an
+  # Integer is "can't convert X to Integer (X#to_int gives Y)", both named by their class.
+  def __ir_int_result__(value, result)
+    return result if ::Integer === result
+    ::Kernel.raise(::TypeError, "can't convert #{__ir_message_type_name__(value)} to Integer (#{__ir_message_type_name__(value)}#to_int gives #{__ir_message_type_name__(result)})")
+  end
+  private :__ir_int_result__
 end
 
 module Kernel
@@ -3654,7 +3662,7 @@ module Kernel
           unless __ir_responds_to__(uplevel, :to_int)
             raise ::TypeError, "no implicit conversion of #{uplevel.class} into Integer"
           end
-          uplevel = uplevel.__send__(:to_int)
+          uplevel = __ir_int_result__(uplevel, uplevel.__send__(:to_int))
         end
         raise ::ArgumentError, "negative level (#{uplevel})" if uplevel < 0
         # IronRuby's Kernel#caller only takes the start argument, and its entries carry a
@@ -5051,7 +5059,7 @@ class SystemCallError
     unless __ir_responds_to__(errno, :to_int)
       ::Kernel.raise(::TypeError, "no implicit conversion of #{errno.class} into Integer")
     end
-    __coerce_errno__(errno.__send__(:to_int))
+    __coerce_errno__(__ir_int_result__(errno, errno.__send__(:to_int)))
   end
 
   # strerror(NUM2INT(error)): the message needs the number to fit an int.
@@ -5651,7 +5659,7 @@ class Enumerator
       unless __ir_responds_to__(value, :to_int)
         ::Kernel.raise(::TypeError, "no implicit conversion of #{value.class} into Integer")
       end
-      value.__send__(:to_int)
+      __ir_int_result__(value, value.__send__(:to_int))
     end
 
     # Ruby 1.9: extra arguments are appended to the ones the enumerator was built
@@ -6755,7 +6763,7 @@ class Enumerator
       unless __ir_responds_to__(value, :to_int)
         ::Kernel.raise(::TypeError, "no implicit conversion of #{value.class} into Integer")
       end
-      value.__send__(:to_int)
+      __ir_int_result__(value, value.__send__(:to_int))
     end
     private :__to_int__
   end
@@ -8899,7 +8907,7 @@ module Math
     unless __ir_responds_to__(n, :to_int)
       ::Kernel.raise(::TypeError, "no implicit conversion of #{n.class} into Integer")
     end
-    n.__send__(:to_int)
+    __ir_int_result__(n, n.__send__(:to_int))
   end
   module_function :__int__
   private_class_method :__int__
@@ -9549,7 +9557,7 @@ module Process
           unless __ir_responds_to__(value, :to_int) && !value.is_a?(Symbol)
             raise TypeError, "no implicit conversion of #{value.class} into Integer"
           end
-          value = value.__send__(:to_int)
+          value = __ir_int_result__(value, value.__send__(:to_int))
         end
         raise ArgumentError, "negative process group ID : #{value}" if value < 0
         pgroup = value
@@ -10226,7 +10234,7 @@ unless defined?(Random)
       unless __ir_responds_to__(seed, :to_int)
         ::Kernel.raise(::TypeError, "no implicit conversion of #{seed.class} into Integer")
       end
-      @__seed__ = seed.__send__(:to_int)
+      @__seed__ = __ir_int_result__(seed, seed.__send__(:to_int))
       @__mt__ = ::Random.__send__(:__mt_class__).new(@__seed__)
     end
 
@@ -10648,7 +10656,7 @@ module Kernel
       unless __ir_responds_to__(limit, :to_int)
         ::Kernel.raise(::TypeError, "no implicit conversion of #{limit.class} into Integer")
       end
-      n = limit.__send__(:to_int).abs
+      n = __ir_int_result__(limit, limit.__send__(:to_int)).abs
       n == 0 ? ::Random.rand : ::Random.rand(n)
     end
     module_function :rand
@@ -11452,7 +11460,7 @@ class IO
           unless __ir_responds_to__(value, :to_int)
             ::Kernel.raise(::TypeError, "no implicit conversion of #{::IO::Buffer.__class_name__(value)} into Integer")
           end
-          value = value.__send__(:to_int)
+          value = __ir_int_result__(value, value.__send__(:to_int))
         end
         if wide
           if unsigned ? (value >= 0x1_0000_0000_0000_0000 || value <= -0x1_0000_0000_0000_0000) :
@@ -12648,7 +12656,7 @@ class IO
         ::Kernel.raise(::TypeError,
                        "no implicit conversion of #{value.class} into Integer")
       end
-      value = value.__send__(:to_int)
+      value = __ir_int_result__(value, value.__send__(:to_int))
     end
     if value > 0x7fffffffffffffff || value < -0x8000000000000000
       ::Kernel.raise(::RangeError, "bignum too big to convert into 'long long'")
@@ -12684,7 +12692,7 @@ class IO
     unless __ir_responds_to__(value, :to_int)
       ::Kernel.raise(::TypeError, "no implicit conversion of #{value.nil? ? 'nil' : value.class} into Integer")
     end
-    value.__send__(:to_int)
+    __ir_int_result__(value, value.__send__(:to_int))
   end
   private :__io_to_int__
 
@@ -13175,6 +13183,10 @@ class Struct
   alias :__struct_values__ :values
   alias :__struct_aref__ :[]
   private :__struct_members__, :__struct_values__, :__struct_aref__
+  # #values as an UnboundMethod, for #values_at: a member reader of any name, __struct_values__ included,
+  # cannot shadow a constant
+  IR_STRUCT_VALUES = instance_method(:values)
+  private_constant :IR_STRUCT_VALUES
 
   # Without a block an index loop over the two, where a block per member through #each_with_index
   # and #[] made Struct.new(:x, :y).new(1, 2).to_h 549 ns against CRuby's 133 (perf/structtoh).
@@ -13249,47 +13261,58 @@ class Struct
     result
   end
 
+  # The struct's own methods are called through names a member cannot take (IR_STRUCT_VALUES,
+  # ::Kernel.raise, Struct.__index_arg__): Struct.new(:to_a, :raise, :__struct_values__) has readers of those names.
   def values_at(*args)
-    values = to_a
-    count = values.size
+    count = IR_STRUCT_VALUES.bind_call(self).size
     result = []
     args.each do |arg|
-      if arg.is_a?(Range)
+      # ::Range === arg rather than arg.is_a?: a BasicObject index has no #is_a? and still converts
+      if ::Range === arg
+        # rb_range_beg_len: each bound converted as an index is, a private #to_int included
         first = arg.begin
-        first = first.nil? ? 0 : first.to_int
+        first = first.nil? ? 0 : ::Struct.__send__(:__index_arg__, first)
         first += count if first < 0
-        raise RangeError, "#{arg} out of range" if first < 0
+        ::Kernel.raise RangeError, "#{arg} out of range" if first < 0
         last = arg.end
         if last.nil?
           last = count - 1
         else
-          last = last.to_int
+          last = ::Struct.__send__(:__index_arg__, last)
           last += count if last < 0
           last -= 1 if arg.exclude_end?
         end
         i = first
         while i <= last
-          result << (i < count ? values[i] : nil)
+          # each slot read when it is reached, as rb_struct_values_at does, not from a copy taken first
+          result << (i < count ? IR_STRUCT_VALUES.bind_call(self)[i] : nil)
           i += 1
         end
       else
-        # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
-        unless __ir_responds_to__(arg, :to_int)
-          raise TypeError, "no implicit conversion of #{arg.class} into Integer"
-        end
-        index = arg.__send__(:to_int)
+        index = ::Integer === arg ? arg : ::Struct.__send__(:__index_arg__, arg)
         normalized = index < 0 ? index + count : index
         if normalized < 0
-          raise IndexError, "offset #{index} too small for struct(size:#{count})"
+          ::Kernel.raise IndexError, "offset #{index} too small for struct(size:#{count})"
         end
         if normalized >= count
-          raise IndexError, "offset #{index} too large for struct(size:#{count})"
+          ::Kernel.raise IndexError, "offset #{index} too large for struct(size:#{count})"
         end
-        result << values[normalized]
+        # read after the conversion: an index's #to_int may set a slot
+        result << IR_STRUCT_VALUES.bind_call(self)[normalized]
       end
     end
     result
   end
+
+  # #values_at's index: an implicit conversion, which a private #to_int makes too (rb_check_funcall),
+  # asked of Struct rather than of the struct, whose members may be named like the helpers.
+  def self.__index_arg__(arg)
+    unless __ir_responds_to__(arg, :to_int)
+      ::Kernel.raise TypeError, "no implicit conversion of #{arg.class} into Integer"
+    end
+    __ir_int_result__(arg, arg.__send__(:to_int))
+  end
+  private_class_method :__index_arg__
 
   # #each / #each_pair / #select return an Enumerator when no block is given.
   alias :__struct_each__ :each

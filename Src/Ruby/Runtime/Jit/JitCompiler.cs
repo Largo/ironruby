@@ -2321,10 +2321,6 @@ namespace IronRuby.Runtime.Jit {
         // no sample of it (CD's RedBlackTree#put): `equal?', `==' and `!=' on a chain, and `equal?' on such a local, are
         // IsIdentical's, and an attribute read of one after the first effect is TryReadAttr's fallback read.
         // IR_JIT_CHAIN_OBJECTS=0 bails out of both, as before.
-        // IR_JIT_NONLEAF_CALLS=0: the screen takes a call on self only of a method that is a leaf (JitStub.IsLeafMethod), as
-        // before it took one of any method where EmitSelfSiteCall could make it (JitScreen.WalkCall)
-        internal static readonly bool NonLeafCalls = SelfSites && Environment.GetEnvironmentVariable("IR_JIT_NONLEAF_CALLS") != "0";
-
         internal static readonly bool ChainObjects = AttrChains && Environment.GetEnvironmentVariable("IR_JIT_CHAIN_OBJECTS") != "0";
 
         /// <summary>

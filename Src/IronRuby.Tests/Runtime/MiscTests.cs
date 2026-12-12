@@ -14788,6 +14788,175 @@ t(:uid_nil) { Process.uid = nil }
         }
 
         /// <summary>
+        /// A private #to_int is called by the implicit conversions, and what it answers must be an Integer, as rb_to_int checks:
+        /// anything else is "can't convert X to Integer (X#to_int gives Y)", and a #to_int that answers its receiver is no loop.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_Results1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+def conv(v) = (o = Object.new; o.define_singleton_method(:to_int) { v }; o.singleton_class.send(:private, :to_int); o)
+def t(l)
+  r = yield
+  puts ""#{l}: #{r.inspect}""
+rescue => e
+  puts ""#{l}: #{e.class}: #{e.message}""
+end
+path = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_private_to_int_results_#{$$}"")
+File.write(path, ""abc"")
+f = File.open(path)
+Warning[:experimental] = false
+[1.5, nil].each do |b|
+  t(""advise"") { f.advise(:normal, conv(b)) }
+  t(""pread"") { f.pread(conv(b), 0) }
+  t(""rand"") { rand(conv(b)) }
+  t(""warn"") { warn(""w"", uplevel: conv(b)) }
+  t(""Enumerator.new"") { Enumerator.new(conv(b)) { }.size }
+  t(""spawn"") { Process.wait(spawn(""true"", pgroup: conv(b))) }
+  t(""ldexp"") { Math.ldexp(0.0, conv(b)) }
+  t(""lazy"") { (1..3).lazy.take(conv(b)).force }
+  t(""SystemCallError"") { SystemCallError.new(""x"", conv(b)) }
+  t(""IO::Buffer"") { IO::Buffer.new(4).set_value(:U8, 0, conv(b)) }
+  t(""Random.new"") { Random.new(conv(b)).seed }
+  t(""values_at"") { Struct.new(:a).new(1).values_at(conv(b)) }
+end
+s = Object.new; s.define_singleton_method(:to_int) { s }; s.singleton_class.send(:private, :to_int)
+t(""SystemCallError self"") { SystemCallError.new(""x"", s) }
+f.close
+File.delete(path)
+", @"
+advise: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+pread: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+rand: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+warn: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+Enumerator.new: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+spawn: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+ldexp: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+lazy: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+SystemCallError: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+IO::Buffer: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+Random.new: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+values_at: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+advise: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+pread: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+rand: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+warn: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+Enumerator.new: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+spawn: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+ldexp: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+lazy: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+SystemCallError: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+IO::Buffer: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+Random.new: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+values_at: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+SystemCallError self: TypeError: can't convert Object to Integer (Object#to_int gives Object)
+");
+        }
+
+        /// <summary>
+        /// A private #to_int converts a frozen String as it does an unfrozen one: __ir_responds_to__ looks for the method in the class
+        /// of an object that can have no singleton class too. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_FrozenString1() {
+            TestOutput(@"
+require 'ruby4'
+class String; private def to_int = 2; end
+p [1, 2, 3].first(""ab"".freeze), [1, 2, 3].first(+""ab""), [1, 2, 3].sample(""ab"".freeze).size, [1, 2, 3].sample(+""ab"").size
+p ""ab"".respond_to?(:to_int), ""ab"".freeze.respond_to?(:to_int)
+", @"
+[1, 2]
+[1, 2]
+2
+2
+false
+false
+");
+        }
+
+        /// <summary>
+        /// An implicit conversion asks a #respond_to? other than Kernel's, and its false wins over a private #to_int, for a frozen
+        /// String as for an unfrozen one; with Kernel's, the method in any visibility or respond_to_missing? decides (MRI's
+        /// rb_check_funcall). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_UserRespondTo1() {
+            TestOutput(@"
+require 'ruby4'
+class String; private def to_int = 1; end
+class String; def respond_to?(m, p = false) = m == :to_int ? false : super; end
+p Integer.try_convert(""ab"".freeze), Integer.try_convert(""cd"")
+p(([1, 2, 3].first(""ab"".freeze) rescue $!), ([1, 2, 3].first(+""ab"") rescue $!))
+o = Object.new; def o.respond_to?(m, p = false) = false; o.singleton_class.class_eval { private def to_int = 2 }
+p(([1, 2, 3].first(o) rescue $!))
+q = Object.new; def q.respond_to_missing?(m, p) = m == :to_int; def q.method_missing(m, *a) = m == :to_int ? 2 : super
+p(([1, 2, 3].first(q) rescue $!), (Integer.try_convert(q) rescue $!))
+r = Object.new; r.singleton_class.class_eval { private def to_int = 2 }
+p [1, 2, 3].first(r), Integer.try_convert(r)
+class PS < String; private def respond_to?(m, p = false) = m == :to_int ? false : super; end
+u = Object.new; u.singleton_class.class_eval { private def respond_to?(m, p = false) = false; private def to_int = 2 }
+p Integer.try_convert(PS.new(""x"").freeze), Integer.try_convert(u), ([1, 2, 3].first(u) rescue $!)
+o1 = Object.new; o1.singleton_class.class_eval { private def respond_to?(m) = m == :to_int ? false : super; private def to_int = 0 }
+o2 = Object.new; o2.singleton_class.class_eval { private def respond_to?(m, priv = false) = priv ? super : false; private def to_int = 3 }
+p Integer.try_convert(o1), Integer.try_convert(o2)
+", @"
+nil
+nil
+#<TypeError: no implicit conversion of String into Integer>
+#<TypeError: no implicit conversion of String into Integer>
+#<TypeError: no implicit conversion of Object into Integer>
+[1, 2]
+2
+[1, 2]
+2
+nil
+nil
+#<TypeError: no implicit conversion of Object into Integer>
+nil
+3
+");
+        }
+
+        /// <summary>
+        /// Struct#values_at works for a struct whose members are named like the helpers it calls (__ir_int_result__, to_a, raise,
+        /// __struct_values__):
+        /// it calls them through names a member cannot take. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Struct_ValuesAtMemberNames1() {
+            TestOutput(@"
+require 'ruby4'
+S = Struct.new(:__ir_int_result__, :__ir_responds_to__, :to_a, :raise)
+s = S.new(1, 2, 3, 4)
+o = Object.new; def o.to_int = 1
+p s.values_at(0), s.values_at(o), s.values_at(-1), s.values_at(1..2)
+p((s.values_at(9) rescue $!), (s.values_at(""x"") rescue $!), (s.values_at(-9) rescue $!))
+V = Struct.new(:__struct_values__, :b)
+p V.new(nil, 2).values_at(0, 1), V.new(5, 6).values_at(-1..)
+W = Struct.new(:a)
+w = W.new(1); j = Object.new; j.define_singleton_method(:to_int) { w.a = 9; 0 }
+k = Object.new; class << k; private def to_int = 0; end
+bo = BasicObject.new; class << bo; private def to_int = 0; end
+n = Object.new; def n.to_int = nil
+p w.values_at(j), W.new(7).values_at(bo), W.new(7).values_at(k..k), (W.new(7).values_at(n..) rescue $!)
+", @"
+[1]
+[2]
+[4]
+[2, 3]
+#<IndexError: offset 9 too large for struct(size:4)>
+#<TypeError: no implicit conversion of String into Integer>
+#<IndexError: offset -9 too small for struct(size:4)>
+[nil, 2]
+[6]
+[9]
+[7]
+[7]
+#<TypeError: can't convert Object to Integer (Object#to_int gives NilClass)>
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.
