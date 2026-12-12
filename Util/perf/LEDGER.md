@@ -2475,7 +2475,8 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   IronRuby.Tests (Release net10.0, Util/parallel-tests.sh, 1,812 tests, with JOBS=2 beside the gate): all passed but
   JitCensus1 (the expectation above, updated) and JitCore_NonLeafCalls1 (a build before its threshold was set); both
   pass now. spec/language: 2,935 examples, 0 failures, the one known into/to error. gate-matrices.rb against 19626a87
-  on the 48 JIT matrices: running when this was committed; its result follows in the next commit.
+  on the 48 JIT matrices, in the six default modes and with IR_JIT_NONLEAF_CALLS=0: 643 same, 15 baseline, no DIFF
+  (PASS).
 
 - **perf/nbody round 17+9 (2026-12-12, on 2cc7633a) - CD's RedBlackTree#put compiles: self calls through their site,
   and objects reached through chains** (gap 3). Round 17+8 left `put` declined; with IR_JIT_VERBOSE the resume-mode
