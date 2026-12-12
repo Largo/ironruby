@@ -14734,6 +14734,60 @@ t { SystemCallError.new(""m"", Float::NAN) }
         }
 
         /// <summary>
+        /// Process's pids, priorities and rlimit resources are NUM2PIDT and NUM2INT, whose nil is "no implicit conversion from
+        /// nil to integer" (rb_num2long); getsid(nil) and waitpid's nil flags are the defaults, and true is named by itself, as
+        /// rb_to_int names it. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void ProcessNilIds1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+def t(l) = (p [l, yield] rescue p [l, $!])
+t(:detach) { Process.detach(nil) }
+t(:waitpid_flags) { Process.waitpid(2**30, nil) }
+t(:waitpid) { Process.waitpid(nil) }
+t(:wait) { Process.wait(nil) }
+t(:getrlimit) { Process.getrlimit(nil) }
+t(:getrlimit_t) { Process.getrlimit(true) }
+t(:setrlimit_v) { Process.setrlimit(:CORE, nil) }
+t(:setrlimit_t) { Process.setrlimit(:CORE, true) }
+t(:kill) { Process.kill(0, nil) }
+t(:kill_t) { Process.kill(0, true) }
+t(:kill_o) { Process.kill(0, Object.new) }
+t(:setpgid) { Process.setpgid(nil, 0) }
+t(:getpgid) { Process.getpgid(nil) }
+t(:getsid) { Process.getsid(nil).class }
+t(:getpri) { Process.getpriority(Process::PRIO_PROCESS, nil) }
+t(:getpri_t) { Process.getpriority(true, 0) }
+t(:setpri) { Process.setpriority(Process::PRIO_PROCESS, 0, nil) }
+t(:uid) { Process.uid = true }
+t(:uid_nil) { Process.uid = nil }
+", @"
+[:detach, #<TypeError: no implicit conversion from nil to integer>]
+[:waitpid_flags, #<Errno::ECHILD: No child processes>]
+[:waitpid, #<TypeError: no implicit conversion from nil to integer>]
+[:wait, #<TypeError: no implicit conversion from nil to integer>]
+[:getrlimit, #<TypeError: no implicit conversion from nil to integer>]
+[:getrlimit_t, #<TypeError: no implicit conversion of true into Integer>]
+[:setrlimit_v, #<TypeError: no implicit conversion of nil into Integer>]
+[:setrlimit_t, #<TypeError: no implicit conversion of true into Integer>]
+[:kill, #<TypeError: no implicit conversion from nil to integer>]
+[:kill_t, #<TypeError: no implicit conversion of true into Integer>]
+[:kill_o, #<TypeError: no implicit conversion of Object into Integer>]
+[:setpgid, #<TypeError: no implicit conversion from nil to integer>]
+[:getpgid, #<TypeError: no implicit conversion from nil to integer>]
+[:getsid, Integer]
+[:getpri, #<TypeError: no implicit conversion from nil to integer>]
+[:getpri_t, #<TypeError: no implicit conversion of true into Integer>]
+[:setpri, #<TypeError: no implicit conversion from nil to integer>]
+[:uid, #<TypeError: no implicit conversion of true into Integer>]
+[:uid_nil, #<TypeError: no implicit conversion of nil into Integer>]
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.

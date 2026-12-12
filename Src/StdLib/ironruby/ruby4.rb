@@ -9094,15 +9094,22 @@ module Process
   # different TypeErrors it reports for "no #to_int" and "#to_int gave something else".
   def self.__integer_value__(value)
     return value if value.is_a?(Integer)
-    # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+    # an implicit conversion, which a private #to_int makes too (rb_check_funcall);
+    # rb_to_int names nil, true and false by themselves
     unless __ir_responds_to__(value, :to_int)
-      raise TypeError, "no implicit conversion of #{value.class} into Integer"
+      raise TypeError, "no implicit conversion of #{__ir_conversion_result_name__(value)} into Integer"
     end
     result = value.__send__(:to_int)
     unless result.is_a?(Integer)
       raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{__ir_conversion_result_name__(result)})"
     end
     result
+  end
+
+  # NUM2PIDT and NUM2INT: rb_num2long, which has a message of its own for nil.
+  def self.__pid_value__(value)
+    raise TypeError, "no implicit conversion from nil to integer" if value.nil?
+    __integer_value__(value)
   end
 
   # A user or group name is allowed wherever an id is, and is looked up the way MRI
@@ -9148,7 +9155,7 @@ module Process
   unless respond_to?(:detach)
     # A pid that is not ours is not an error here: MRI's detach thread just ends with no status.
     def detach(pid)
-      pid = __integer_value__(pid)
+      pid = __pid_value__(pid)
       thread = Waiter.__send__(:__create__, pid) do |p|
         begin
           Process.wait2(p)[1]
@@ -9686,6 +9693,8 @@ module Process
         if !(signal.is_a?(::Integer) || signal.is_a?(::String) || signal.is_a?(::Symbol)) && signal.respond_to?(:to_str)
           signal = ::Signal.__signal_name__(signal)
         end
+        # NUM2PIDT, which has a message of its own for nil
+        pids = pids.map { |pid| pid.is_a?(::Integer) ? pid : Process.__pid_value__(pid) }
         Process.__check__(__clr_kill__(signal, *pids))
       end
     end
@@ -9721,9 +9730,11 @@ module Process
           name = resource.to_str
           return __rlimit_by_name__(name, resource) if name.is_a?(String)
         end
-        # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+        # NUM2INT: nil has a message of its own (rb_num2long); an implicit conversion,
+        # which a private #to_int makes too (rb_check_funcall)
+        raise TypeError, "no implicit conversion from nil to integer" if resource.nil?
         unless __ir_responds_to__(resource, :to_int)
-          raise TypeError, "no implicit conversion of #{resource.class} into Integer"
+          raise TypeError, "no implicit conversion of #{__ir_conversion_result_name__(resource)} into Integer"
         end
         value = resource.__send__(:to_int)
         unless value.is_a?(Integer)
@@ -9764,7 +9775,7 @@ module Process
       unless value.is_a?(Integer)
         # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
         unless __ir_responds_to__(value, :to_int)
-          raise TypeError, "no implicit conversion of #{value.class} into Integer"
+          raise TypeError, "no implicit conversion of #{__ir_conversion_result_name__(value)} into Integer"
         end
         value = value.__send__(:to_int)
         unless value.is_a?(Integer)
@@ -9780,18 +9791,18 @@ module Process
 
   unless respond_to?(:getpgid)
     def getpgid(pid)
-      __check__(__getpgid__(__integer_value__(pid)))
+      __check__(__getpgid__(__pid_value__(pid)))
     end
     module_function :getpgid
 
     def setpgid(pid, pgid)
-      __check__(__setpgid__(__integer_value__(pid), __integer_value__(pgid)))
+      __check__(__setpgid__(__pid_value__(pid), __pid_value__(pgid)))
       0
     end
     module_function :setpgid
 
     def getsid(pid = 0)
-      __check__(__getsid__(__integer_value__(pid)))
+      __check__(__getsid__(pid.nil? ? 0 : __pid_value__(pid)))
     end
     module_function :getsid
 
@@ -9859,13 +9870,13 @@ module Process
 
   unless respond_to?(:getpriority)
     def getpriority(which, who)
-      result = __getpriority__(__integer_value__(which), __integer_value__(who))
+      result = __getpriority__(__pid_value__(which), __pid_value__(who))
       result <= -1000 ? __check__(result + 1000) : result
     end
     module_function :getpriority
 
     def setpriority(which, who, priority)
-      __check__(__setpriority__(__integer_value__(which), __integer_value__(who), __integer_value__(priority)))
+      __check__(__setpriority__(__pid_value__(which), __pid_value__(who), __pid_value__(priority)))
       0
     end
     module_function :setpriority
@@ -9913,7 +9924,7 @@ module Process
   # waitpid(2) itself, so that a child that was killed is reported as killed rather
   # than as having exited with 128 plus the signal number.
   def self.__wait2__(pid, flags)
-    result = __waitpid__(__integer_value__(pid), __integer_value__(flags))
+    result = __waitpid__(__pid_value__(pid), flags.nil? ? 0 : __integer_value__(flags))
     return nil if result.nil?
     __check__(result)
     result
