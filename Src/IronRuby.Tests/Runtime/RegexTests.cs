@@ -2077,6 +2077,48 @@ end
         }
 
         /// <summary>
+        /// A group name, a \k or \g reference or a condition the pattern ends in is reported as Onigmo's fetch_name reports it: the
+        /// name as far as the pattern goes ("invalid group name <a>"), "group name is empty" for none, and its own messages for a condition
+        /// cut off or not closed. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_UnterminatedNames1() {
+            TestOutput(@"
+[""(?<a"", ""(?<ab"", ""(?'ab"", ""(?<"", ""(?<>a)"", ""\\k<a"", ""\\k<ab"", ""\\k<"", ""\\k'a"", ""\\g<"", ""\\g<a"", ""\\g'a"", ""(?(<a"", ""(?(<"", ""(?('a"", ""(?<a>x)\\k<a"", ""(?(1"", ""(?("", ""(?(1"", ""(?(12"", ""(?(a"", ""(?(1a"", ""(?(<1>"", ""(?(<1>x)"", ""(?(<a>"", ""(?(1x)"", ""(?(<1)"", ""(?<a>.)(?(<a>x)""].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+[""(?<a"", ""RegexpError: invalid group name <a>""]
+[""(?<ab"", ""RegexpError: invalid group name <ab>""]
+[""(?'ab"", ""RegexpError: invalid group name <ab>""]
+[""(?<"", ""RegexpError: end pattern with unmatched parenthesis""]
+[""(?<>a)"", ""RegexpError: group name is empty""]
+[""\\k<a"", ""RegexpError: invalid group name <a>""]
+[""\\k<ab"", ""RegexpError: invalid group name <ab>""]
+[""\\k<"", ""RegexpError: group name is empty""]
+[""\\k'a"", ""RegexpError: invalid group name <a>""]
+[""\\g<"", ""RegexpError: group name is empty""]
+[""\\g<a"", ""RegexpError: invalid group name <a>""]
+[""\\g'a"", ""RegexpError: invalid group name <a>""]
+[""(?(<a"", ""RegexpError: invalid group name <a>""]
+[""(?(<"", ""RegexpError: group name is empty""]
+[""(?('a"", ""RegexpError: invalid group name <a>""]
+[""(?<a>x)\\k<a"", ""RegexpError: invalid group name <a>""]
+[""(?(1"", ""RegexpError: invalid group name <1>""]
+[""(?("", ""RegexpError: undefined group option""]
+[""(?(1"", ""RegexpError: invalid group name <1>""]
+[""(?(12"", ""RegexpError: invalid group name <12>""]
+[""(?(a"", ""RegexpError: invalid conditional pattern""]
+[""(?(1a"", ""RegexpError: invalid group name <1a>""]
+[""(?(<1>"", ""RegexpError: undefined group option""]
+[""(?(<1>x)"", ""RegexpError: undefined group option""]
+[""(?(<a>"", ""RegexpError: undefined name <a> reference""]
+[""(?(1x)"", ""RegexpError: invalid group name <1x)>""]
+[""(?(<1)"", ""RegexpError: invalid group name <1)>""]
+[""(?<a>.)(?(<a>x)"", ""RegexpError: undefined group option""]
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.

@@ -1643,21 +1643,36 @@ namespace IronRuby.Builtins {
                         // brackets Onigmo requires around the name.
                         Append('(');
                         int delimiter = Read();
+                        if (delimiter == -1) {
+                            // "(?(" and nothing after it
+                            throw MakeError("undefined group option");
+                        }
                         int closing = (delimiter == '<') ? '>' : (delimiter == '\'') ? '\'' : -1;
                         if (closing == -1) {
                             Back();
                         }
                         int conditionStart = _index;
 
+                        // Onigmo's messages for a condition that is cut off or not closed: a name as far as the pattern goes
+                        // (fetch_name: (?(<a, (?(1 and (?(1x) show the rest of the pattern), none at all, or a bracketed
+                        // one not followed by ')' ((?(<1>x), "undefined group option")
                         var condition = new StringBuilder();
+                        bool unclosed = false;
                         while (true) {
                             c = Read();
                             if (c == -1) {
-                                throw MakeError("end pattern in group");
+                                if (closing == -1 && condition.Length == 0) {
+                                    throw MakeError("undefined group option");
+                                }
+                                if (closing == -1 && !Tokenizer.IsDecimalDigit(condition[0])) {
+                                    throw MakeError("invalid conditional pattern");
+                                }
+                                throw MakeError(condition.Length == 0 ? "group name is empty" :
+                                    "invalid group name <" + _rubyPattern.Substring(conditionStart) + ">");
                             }
                             if (c == (closing == -1 ? ')' : closing)) {
-                                if (closing != -1 && Read() != ')') {
-                                    throw MakeError("invalid conditional pattern");
+                                if (closing != -1) {
+                                    unclosed = !Read(')');
                                 }
                                 break;
                             }
@@ -1666,8 +1681,17 @@ namespace IronRuby.Builtins {
 
                         string name = condition.ToString();
                         _backrefCount++;
+                        if (closing == -1 && name.Length > 0 && Tokenizer.IsDecimalDigit(name[0]) && !IsGroupNumber(name)) {
+                            throw MakeError("invalid group name <" + _rubyPattern.Substring(conditionStart) + ">");
+                        }
                         if (closing != -1) {
                             RequireNonZeroGroup(name, conditionStart);
+                        }
+                        if (unclosed) {
+                            if (!IsGroupNumber(name) && !IsLevelSpecifier(name)) {
+                                RequireDefinedName(name);
+                            }
+                            throw MakeError("undefined group option");
                         }
                         int number = ResolveGroupNumber(name);
                         if (number >= 0) {
@@ -1950,7 +1974,11 @@ namespace IronRuby.Builtins {
         /// Reads a group name and emits the .NET spelling of the declaration. Returns the name.
         /// </summary>
         private string/*!*/ ParseGroupName(int c, int terminator, int opening) {
-            if (c == terminator || c == -1) {
+            if (c == -1) {
+                // "(?<" and nothing after it
+                throw MakeError("end pattern with unmatched parenthesis");
+            }
+            if (c == terminator) {
                 throw MakeError("group name is empty");
             }
             var name = new StringBuilder();
@@ -1962,7 +1990,8 @@ namespace IronRuby.Builtins {
                     closing = c;
                     break;
                 } else if (c == -1) {
-                    throw MakeError("unterminated group name");
+                    // Onigmo's fetch_name: the name as far as the pattern goes
+                    throw MakeError("invalid group name <" + name + ">");
                 }
             }
 
@@ -2167,7 +2196,8 @@ namespace IronRuby.Builtins {
                 if (c == terminator) {
                     break;
                 } else if (c == -1) {
-                    throw MakeError("invalid group name");
+                    // Onigmo's fetch_name: the name as far as the pattern goes, or none at all
+                    throw MakeError(reference.Length == 0 ? "group name is empty" : "invalid group name <" + reference + ">");
                 }
                 reference.Append((char)c);
             }
@@ -2370,7 +2400,8 @@ namespace IronRuby.Builtins {
                 if (c == terminator) {
                     break;
                 } else if (c == -1) {
-                    throw MakeError("invalid group name");
+                    // Onigmo's fetch_name: the name as far as the pattern goes, or none at all
+                    throw MakeError(reference.Length == 0 ? "group name is empty" : "invalid group name <" + reference + ">");
                 }
                 reference.Append((char)c);
             }
