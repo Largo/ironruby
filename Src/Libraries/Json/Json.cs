@@ -91,6 +91,10 @@ namespace IronRuby.StandardLibrary.Json {
             internal bool Strict;
             internal Proc AsJson;
 
+            // allow_duplicate_key: true writes a Hash whose String and Symbol keys say the same name as it is, false raises,
+            // and without the option it is a deprecation warning (JSON.on_mixed_keys_hash, in json.rb)
+            internal DuplicateKeyAction OnDuplicateKey = DuplicateKeyAction.Deprecated;
+
             internal static readonly GeneratorOptions Compact = new GeneratorOptions();
 
             /// <summary>The options as a Hash, for a JSON::State handed to an object's own to_json.</summary>
@@ -107,6 +111,9 @@ namespace IronRuby.StandardLibrary.Json {
                 hash[context.CreateAsciiSymbol("max_nesting")] = MaxNesting;
                 hash[context.CreateAsciiSymbol("strict")] = Strict;
                 hash[context.CreateAsciiSymbol("as_json")] = (object)AsJson ?? false;
+                if (OnDuplicateKey != DuplicateKeyAction.Deprecated) {
+                    hash[context.CreateAsciiSymbol("allow_duplicate_key")] = OnDuplicateKey == DuplicateKeyAction.Ignore;
+                }
                 return hash;
             }
 
@@ -133,6 +140,7 @@ namespace IronRuby.StandardLibrary.Json {
                     Depth = defaults.Depth,
                     Strict = defaults.Strict,
                     AsJson = defaults.AsJson,
+                    OnDuplicateKey = defaults.OnDuplicateKey,
                 };
 
                 foreach (var entry in hash) {
@@ -149,6 +157,9 @@ namespace IronRuby.StandardLibrary.Json {
                         case "escape_slash": result.ScriptSafe = RubyOps.IsTrue(entry.Value); break;
                         case "depth": if (entry.Value is int) { result.Depth = (int)entry.Value; } break;
                         case "strict": result.Strict = RubyOps.IsTrue(entry.Value); break;
+                        case "allow_duplicate_key":
+                            result.OnDuplicateKey = RubyOps.IsTrue(entry.Value) ? DuplicateKeyAction.Ignore : DuplicateKeyAction.Raise;
+                            break;
                         case "as_json": result.AsJson = RubyOps.IsTrue(entry.Value) ? ToProc(toProc, entry.Value) : null; break;
                         case "max_nesting":
                             if (entry.Value is int) {
@@ -197,20 +208,20 @@ namespace IronRuby.StandardLibrary.Json {
         [RubyMethod("generate", RubyMethodAttributes.PublicSingleton)]
         [RubyMethod("dump", RubyMethodAttributes.PublicSingleton)]
         public static MutableString/*!*/ Generate(ConversionStorage<MutableString>/*!*/ toS, ToJsonHookStorage/*!*/ toJson,
-            UnaryOpStorage/*!*/ toProc, object self, object obj, [Optional]object opts) {
+            UnaryOpStorage/*!*/ toProc, MixedKeysStorage/*!*/ mixedKeys, object self, object obj, [Optional]object opts) {
 
             var options = GeneratorOptions.Parse(toProc, opts, GeneratorOptions.Compact);
-            var writer = new Writer(toS, toJson, self, options);
+            var writer = new Writer(toS, toJson, mixedKeys, self, options);
             writer.WriteValue(obj, options.Depth);
             return MutableString.Create(writer.Builder.ToString(), RubyEncoding.UTF8);
         }
 
         [RubyMethod("pretty_generate", RubyMethodAttributes.PublicSingleton)]
         public static MutableString/*!*/ PrettyGenerate(ConversionStorage<MutableString>/*!*/ toS, ToJsonHookStorage/*!*/ toJson,
-            UnaryOpStorage/*!*/ toProc, object self, object obj, [Optional]object opts) {
+            UnaryOpStorage/*!*/ toProc, MixedKeysStorage/*!*/ mixedKeys, object self, object obj, [Optional]object opts) {
 
             var options = GeneratorOptions.Parse(toProc, opts, GeneratorOptions.Pretty());
-            var writer = new Writer(toS, toJson, self, options);
+            var writer = new Writer(toS, toJson, mixedKeys, self, options);
             writer.WriteValue(obj, options.Depth);
             return MutableString.Create(writer.Builder.ToString(), RubyEncoding.UTF8);
         }
@@ -220,17 +231,24 @@ namespace IronRuby.StandardLibrary.Json {
             public ToJsonHookStorage(RubyContext/*!*/ context) : base(context) { }
         }
 
+        /// <summary>The call site of JSON.__send__(:on_mixed_keys_hash, hash, do_raise), in json.rb.</summary>
+        public sealed class MixedKeysStorage : CallSiteStorage<Func<CallSite, object, object, object, object, object>> {
+            public MixedKeysStorage(RubyContext/*!*/ context) : base(context) { }
+        }
+
         private sealed class Writer {
             internal readonly StringBuilder/*!*/ Builder = new StringBuilder();
             private readonly ConversionStorage<MutableString>/*!*/ _toS;
             private readonly ToJsonHookStorage/*!*/ _toJson;
+            private readonly MixedKeysStorage/*!*/ _mixedKeys;
             private readonly object _jsonModule;
             private readonly GeneratorOptions/*!*/ _options;
 
-            internal Writer(ConversionStorage<MutableString>/*!*/ toS, ToJsonHookStorage/*!*/ toJson, object jsonModule,
-                GeneratorOptions/*!*/ options) {
+            internal Writer(ConversionStorage<MutableString>/*!*/ toS, ToJsonHookStorage/*!*/ toJson, MixedKeysStorage/*!*/ mixedKeys,
+                object jsonModule, GeneratorOptions/*!*/ options) {
                 _toS = toS;
                 _toJson = toJson;
+                _mixedKeys = mixedKeys;
                 _jsonModule = jsonModule;
                 _options = options;
             }
@@ -450,6 +468,11 @@ namespace IronRuby.StandardLibrary.Json {
                 EnterLevel(depth);
                 Builder.Append('{');
                 bool first = true;
+                // json_object_i: the kind of the first key (1 a String, 2 a Symbol, 3 anything else); a String or Symbol key
+                // of the other kind is json_inspect_hash_with_mixed_keys - JSON.on_mixed_keys_hash, once for the Hash,
+                // which raises or warns when two keys say the same name, unless allow_duplicate_key is true
+                int firstKeyKind = 0;
+                bool mixedKeys = false;
                 foreach (var entry in hash) {
                     if (!first) {
                         Builder.Append(',');
@@ -457,7 +480,19 @@ namespace IronRuby.StandardLibrary.Json {
                     first = false;
                     NewLine(_options.ObjectNl, depth + 1);
 
-                    WriteKey(CustomStringDictionary.ObjToNull(entry.Key));
+                    object key = CustomStringDictionary.ObjToNull(entry.Key);
+                    int keyKind = key is MutableString ? 1 : key is RubySymbol ? 2 : 3;
+                    if (firstKeyKind == 0) {
+                        firstKeyKind = keyKind;
+                    } else if (keyKind != 3 && keyKind != firstKeyKind && !mixedKeys) {
+                        mixedKeys = true;
+                        if (_options.OnDuplicateKey != DuplicateKeyAction.Ignore) {
+                            var site = _mixedKeys.GetCallSite("__send__", 3);
+                            site.Target(site, _jsonModule, _toS.Context.CreateAsciiSymbol("on_mixed_keys_hash"), hash,
+                                ScriptingRuntimeHelpers.BooleanToObject(_options.OnDuplicateKey == DuplicateKeyAction.Raise));
+                        }
+                    }
+                    WriteKey(key);
 
                     Builder.Append(_options.SpaceBefore);
                     Builder.Append(':');

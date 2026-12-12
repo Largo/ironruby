@@ -29,6 +29,27 @@ module JSON
     warn(frame ? "#{frame.path}:#{frame.lineno}: warning: #{message}" : "warning: #{message}", category: :deprecated)
   end
 
+  # json/common.rb's on_mixed_keys_hash, which the generator calls for a Hash with both String and Symbol
+  # keys: a GeneratorError or a deprecation warning for the first two keys whose to_s is the same
+  def self.on_mixed_keys_hash(hash, do_raise)
+    set = {}
+    hash.each_key do |key|
+      key_str = key.to_s
+
+      if set[key_str]
+        message = "detected duplicate key #{key_str.inspect} in #{hash.inspect}"
+        if do_raise
+          raise GeneratorError, message
+        else
+          deprecation_warning("#{message}.\nThis will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true`")
+        end
+      else
+        set[key_str] = true
+      end
+    end
+  end
+  private_class_method :on_mixed_keys_hash
+
   def self.__ir_json_frame__(frame)
     path = frame.path
     path.nil? || path == __FILE__ || path.start_with?(__dir__ + "/json/")
@@ -151,7 +172,6 @@ module JSON
       ascii_only: false,
       script_safe: false,
       strict: false,
-      allow_duplicate_key: false,
       max_nesting: 100,
       depth: 0,
       buffer_initial_length: 1024,
@@ -171,7 +191,8 @@ module JSON
     def ascii_only? = !!@__options__[:ascii_only]
     def script_safe? = !!@__options__[:script_safe]
     def strict? = !!@__options__[:strict]
-    def allow_duplicate_key? = !!@__options__[:allow_duplicate_key]
+
+    private def allow_duplicate_key? = @__options__[:allow_duplicate_key]
 
     # Circular references are refused whenever there is a nesting limit.
     def check_circular? = !@__options__[:max_nesting].zero?
@@ -200,14 +221,18 @@ module JSON
       opts = opts.to_h if !opts.is_a?(Hash) && opts.respond_to?(:to_h)
       opts.each do |key, value|
         key = key.to_sym
-        @__options__[key] = value if ATTRIBUTES.key?(key)
+        @__options__[key] = value if ATTRIBUTES.key?(key) || key == :allow_duplicate_key
       end
       self
     end
     alias merge configure
 
+    # allow_duplicate_key is kept only when it is given, as upstream's State keeps it: without it, a Hash
+    # whose String and Symbol keys say the same name is a deprecation warning, not an error
     def to_h
-      ATTRIBUTES.each_key.to_h { |name| [name, @__options__[name]] }
+      h = ATTRIBUTES.each_key.to_h { |name| [name, @__options__[name]] }
+      h[:allow_duplicate_key] = @__options__[:allow_duplicate_key] if @__options__.key?(:allow_duplicate_key)
+      h
     end
     alias to_hash to_h
 

@@ -1209,6 +1209,7 @@ namespace IronRuby.Tests {
                 Json_ParserParseEncoding1,
                 Json_ParserConfigFrozen1,
                 Json_DuplicateKeyLibraryOnly1,
+                Json_GenerateMixedKeys1,
                 NetHttp_Tls1,
                 NetHttp_TlsVerifyCallback1,
                 NetHttp_PlainNoOpenSsl1,

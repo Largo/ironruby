@@ -3049,6 +3049,57 @@ p((JSON.parse('{""a"":1,""a"":2}', allow_duplicate_key: false) rescue $!.message
         }
 
         /// <summary>
+        /// A Hash whose String and Symbol keys say the same name, generated: a GeneratorError with
+        /// allow_duplicate_key: false, a deprecation warning without the option, nothing with true, as the
+        /// json gem's JSON.on_mixed_keys_hash does. It was written with the name twice, whatever the option.
+        /// </summary>
+        public void Json_GenerateMixedKeys1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+def Warning.warn(message, category: nil)
+  puts ""#{category.inspect} #{message.sub(/\A[^:]*:(\d+): /, 'line \1: ')}""
+end
+Warning[:deprecated] = true
+def t(l) = (puts ""#{l}: #{yield.inspect}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+
+# a Hash whose String and Symbol keys say the same name: a GeneratorError with allow_duplicate_key: false,
+# a deprecation warning without the option, nothing with true
+t('false') { JSON.generate({ 'a' => 1, a: 2 }, allow_duplicate_key: false) }
+t('false nested') { JSON.generate([{ 'x' => { 'a' => 1, a: 2 } }], allow_duplicate_key: false) }
+t('false Integer and String') { JSON.generate({ 1 => 1, '1' => 2 }, allow_duplicate_key: false) }
+t('false String first') { JSON.generate({ '1' => 1, 1 => 2 }, allow_duplicate_key: false) }
+t('false distinct') { JSON.generate({ 'a' => 1, b: 2 }, allow_duplicate_key: false) }
+t('State false') { JSON::State.new(allow_duplicate_key: false).generate({ 'a' => 1, a: 2 }) }
+t('true') { JSON.generate({ 'a' => 1, a: 2 }, allow_duplicate_key: true) }
+t('default') { JSON.generate({ 'a' => 1, a: 2 }) }
+t('default State') { JSON::State.new.generate({ 'c' => 1, c: 2 }) }
+t('default to_json') { { 'b' => 1, b: 2 }.to_json }
+t('State') { [JSON::State.new.to_h.key?(:allow_duplicate_key), JSON::State.new(allow_duplicate_key: true).to_h[:allow_duplicate_key], JSON::State.new.send(:allow_duplicate_key?)] }
+t('private') { [JSON.respond_to?(:on_mixed_keys_hash), JSON.respond_to?(:on_mixed_keys_hash, true)] }
+", @"
+false: JSON::GeneratorError: detected duplicate key ""a"" in {""a"" => 1, a: 2}
+false nested: JSON::GeneratorError: detected duplicate key ""a"" in {""a"" => 1, a: 2}
+false Integer and String: JSON::GeneratorError: detected duplicate key ""1"" in {1 => 1, ""1"" => 2}
+false String first: ""{\""1\"":1,\""1\"":2}""
+false distinct: ""{\""a\"":1,\""b\"":2}""
+State false: JSON::GeneratorError: detected duplicate key ""a"" in {""a"" => 1, a: 2}
+true: ""{\""a\"":1,\""a\"":2}""
+:deprecated line 19: warning: detected duplicate key ""a"" in {""a"" => 1, a: 2}.
+This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true`
+default: ""{\""a\"":1,\""a\"":2}""
+:deprecated line 20: warning: detected duplicate key ""c"" in {""c"" => 1, c: 2}.
+This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true`
+default State: ""{\""c\"":1,\""c\"":2}""
+:deprecated line 21: warning: detected duplicate key ""b"" in {""b"" => 1, b: 2}.
+This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true`
+default to_json: ""{\""b\"":1,\""b\"":2}""
+State: [false, true, nil]
+private: [false, true]
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a
