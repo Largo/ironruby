@@ -2231,13 +2231,25 @@ namespace IronRuby.Builtins {
             }
             self.RequireByteReadable();
 
-            buffer = PrepareReadBuffer(self, buffer);
+            // MRI's io_read changes the buffer it is given only once the read is done: one that
+            // Thread#kill ends while it waits leaves the buffer as it was (test_read_buffer_error).
+            MutableString given = buffer;
+            if (given != null) {
+                given.RequireNotFrozen();
+            }
+            buffer = (given != null && bytes != 0) ? MutableString.CreateBinary() : PrepareReadBuffer(self, given);
             int bytesRead = self.AppendBytes(buffer, fully ? Math.Min(bytes, ReadChunk) : bytes);
             if (fully && bytesRead > 0) {
                 int more;
                 while (bytesRead < bytes && (more = self.AppendBytes(buffer, Math.Min(bytes - bytesRead, ReadChunk))) > 0) {
                     bytesRead += more;
                 }
+            }
+            if (given != null && !ReferenceEquals(given, buffer)) {
+                given.Clear();
+                given.SwitchToBytes();
+                given.Append(buffer.ConvertToBytes());
+                buffer = given;
             }
             return (bytesRead == 0 && bytes != 0) ? null : buffer;
         }

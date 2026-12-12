@@ -1811,5 +1811,35 @@ end
 ""Too many levels of symbolic links @ rb_sysopen - l""
 ");
         }
+
+        /// <summary>
+        /// IO#read(n, buffer) leaves the buffer as it was when Thread#kill ends the read while it
+        /// waits (CRuby's TestIO#test_read_buffer_error); a frozen buffer is still refused first.
+        /// </summary>
+        public void IO_ReadBufferKilled1() {
+            TestOutput(@"
+r, w = IO.pipe
+s = +""xxx""
+t = Thread.new { r.read(2, s) }
+Thread.pass until t.stop?
+t.kill
+t.join
+p s
+w.write ""abc""
+p r.read(2, s), s
+begin
+  r.read(1, """".freeze)
+rescue FrozenError => e
+  p e.class
+end
+p r.read(1)
+", @"
+""xxx""
+""ab""
+""ab""
+FrozenError
+""c""
+");
+        }
     }
 }
