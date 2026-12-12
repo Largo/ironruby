@@ -2245,6 +2245,26 @@ end
         }
 
         /// <summary>
+        /// {} and {,} carry no count, so Onigmo reads their '{' as a literal character: a quantifier after them applies to the '}'
+        /// ({}* is '{' and '}*'), and it has a target even at the start of the pattern or of an alternative. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_EmptyBraces1() {
+            TestOutput(@"
+[""{}*"", ""{,}+"", ""x|{}*"", ""({}*)"", ""a{}*"", ""{}?"", ""*""].each do |s|
+  p((Regexp.new(s).match(""a{}}{,}}"") rescue $!))
+end
+", @"
+#<MatchData ""{}}"">
+#<MatchData ""{,}}"">
+#<MatchData ""{}}"">
+#<MatchData ""{}}"" 1:""{}}"">
+#<MatchData ""a{}}"">
+#<MatchData ""{}"">
+#<RegexpError: target of repeat operator is not specified: /*/>
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.

@@ -1504,24 +1504,23 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            // {} and {,} carry no count: Ruby and .NET both read them as literal text, so they go
-            // through untouched and are not treated as a quantifier for the purposes below.
-            if (hasDigits) {
-                if (lastWasQuantifier) {
-                    // a*{2} == (?:a*){2}
-                    _sb.Insert(lastEntityIndex, "(?:");
-                    Append(')');
-                }
-                if (m == 1 && hasDigitsAfterComma) {
-                    // Ruby's {,m} means {0,m}; .NET has no such form and reads it as literal text.
-                    _sb.Append("{0");
-                    _sb.Append(_rubyPattern, _index, i);
-                } else {
-                    _sb.Append(_rubyPattern, _index - 1, i + 1);
-                    isExactCount = m == -1;
-                }
+            // {} and {,} carry no count: Onigmo reads the '{' as a literal character, an atom that a
+            // quantifier after the '}' does not reach ({}* is '{' and '}*'), so they are no quantifier here.
+            if (!hasDigits) {
+                return false;
+            }
+            if (lastWasQuantifier) {
+                // a*{2} == (?:a*){2}
+                _sb.Insert(lastEntityIndex, "(?:");
+                Append(')');
+            }
+            if (m == 1 && hasDigitsAfterComma) {
+                // Ruby's {,m} means {0,m}; .NET has no such form and reads it as literal text.
+                _sb.Append("{0");
+                _sb.Append(_rubyPattern, _index, i);
             } else {
                 _sb.Append(_rubyPattern, _index - 1, i + 1);
+                isExactCount = m == -1;
             }
             _index += i;
             return true;
