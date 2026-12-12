@@ -1682,6 +1682,8 @@ namespace IronRuby.Builtins {
                         } else if (IsLevelSpecifier(name)) {
                             throw MakeError("invalid group name <" + name + ">");
                         } else {
+                            // a name of a group read before it, as a \k<name> (Onigmo resolves it there too)
+                            RequireDefinedName(name);
                             _sb.Append(name);
                         }
                         Append(')');

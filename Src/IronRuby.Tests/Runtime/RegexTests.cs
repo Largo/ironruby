@@ -2059,6 +2059,24 @@ end
         }
 
         /// <summary>
+        /// A conditional group's name has to be a group read before it, as a \k<name> does: (?(<a>)b) is "undefined name <a>
+        /// reference". Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ConditionalUndefinedName1() {
+            TestOutput(@"
+[""(?(<a>)b)"", ""(?<a>x)(?(<b>)y)"", ""(?(<x>)a|b|c)(?<x>y)"", ""(?<a>x)(?(<a>)y|z)"", ""(?<a>(?(<a>)y))""].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+[""(?(<a>)b)"", ""RegexpError: undefined name <a> reference""]
+[""(?<a>x)(?(<b>)y)"", ""RegexpError: undefined name <b> reference""]
+[""(?(<x>)a|b|c)(?<x>y)"", ""RegexpError: undefined name <x> reference""]
+[""(?<a>x)(?(<a>)y|z)"", ""(?<a>x)(?(<a>)y|z)""]
+[""(?<a>(?(<a>)y))"", ""(?<a>(?(<a>)y))""]
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.
