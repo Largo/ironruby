@@ -2142,6 +2142,31 @@ end
         }
 
         /// <summary>
+        /// A character class mode (a, d, u) is set, never turned off: (?-a) and (?d-u) are "undefined group option". Expected output is
+        /// CRuby 4.0's.
+        /// </summary>
+        public void Regex_OptionsOff1() {
+            TestOutput(@"
+[""(?d-u)"", ""(?u-u)"", ""(?a-u)"", ""(?-d)"", ""(?-a)"", ""(?i-d)"", ""(?i-m)"", ""(?-i)a"", ""(?a)"", ""(?d)"", ""(?u:x)"", ""(?-a:x)""].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+[""(?d-u)"", ""RegexpError: undefined group option""]
+[""(?u-u)"", ""RegexpError: undefined group option""]
+[""(?a-u)"", ""RegexpError: undefined group option""]
+[""(?-d)"", ""RegexpError: undefined group option""]
+[""(?-a)"", ""RegexpError: undefined group option""]
+[""(?i-d)"", ""RegexpError: undefined group option""]
+[""(?i-m)"", ""(?i-m)""]
+[""(?-i)a"", ""(?-i)a""]
+[""(?a)"", ""(?a)""]
+[""(?d)"", ""(?d)""]
+[""(?u:x)"", ""(?u:x)""]
+[""(?-a:x)"", ""RegexpError: undefined group option""]
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.

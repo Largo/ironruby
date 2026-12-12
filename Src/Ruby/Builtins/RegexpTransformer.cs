@@ -1853,6 +1853,9 @@ namespace IronRuby.Builtins {
                     } else if (c == 'i') {
                         ignoreCase = !negative;
                     }
+                } else if ((c == 'a' || c == 'd' || c == 'u') && negative) {
+                    // a character class mode is set, never turned off: (?-a), (?d-u)
+                    throw MakeError("undefined group option");
                 } else if (c == 'a') {
                     mode = CharacterClassMode.Ascii;
                 } else if (c == 'd') {
