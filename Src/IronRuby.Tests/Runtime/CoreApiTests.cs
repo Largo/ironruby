@@ -180,6 +180,32 @@ nil
         }
 
         /// <summary>
+        /// Under $DEBUG (-d) an exception that ends a thread is raised in the main thread, as abort_on_exception has it
+        /// (MRI's thread_do_start; CRuby's TestThread#test_abort_on_exception).
+        /// </summary>
+        public void Thread_DebugAborts1() {
+            TestOutput(@"
+$DEBUG = true
+begin
+  t = Thread.new { Thread.current.report_on_exception = false; raise ""x"" }
+  Thread.pass until t.stop?
+  sleep 0.1
+  p 1
+rescue => e
+  p e.message
+end
+$DEBUG = false
+t = Thread.new { Thread.current.report_on_exception = false; raise ""y"" }
+Thread.pass until t.stop?
+sleep 0.1
+p 2
+", @"
+""x""
+2
+");
+        }
+
+        /// <summary>
         /// Kernel#set_trace_func works without -trace (it is a TracePoint underneath, as in MRI), and
         /// Thread#set_trace_func / #add_trace_func hook one thread, the latest added hook first.
         /// </summary>

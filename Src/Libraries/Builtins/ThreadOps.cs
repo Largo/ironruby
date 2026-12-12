@@ -1708,7 +1708,8 @@ namespace IronRuby.Builtins {
                         ReportThreadException(context, info, e);
                     }
 
-                    if (exiting || _globalAbortOnException || info.AbortOnException) {
+                    // MRI's thread_do_start: $DEBUG (-d) aborts as abort_on_exception does.
+                    if (exiting || _globalAbortOnException || info.AbortOnException || RubyOps.IsTrue(context.GetGlobalVariable("DEBUG"))) {
                         // MRI re-raises the exception on the main thread. Never rethrow it here:
                         // this is a background thread, and an unhandled exception on one takes the
                         // whole process down. Park it for the main thread instead - it is delivered

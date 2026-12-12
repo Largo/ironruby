@@ -1529,6 +1529,7 @@ namespace IronRuby.Tests {
                 ManyLocals2,
                 Block_ReturnTraceFrameCleanup1,
                 Thread_SetTraceFunc1,
+                Thread_DebugAborts1,
                 Fiber_ReclamationClrBoundary1,
                 Fiber_OwnSpecialVariables1,
                 Fiber_Keywords1,
