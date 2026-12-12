@@ -2310,6 +2310,25 @@ namespace IronRuby.Runtime.Jit {
         /// process's first gen-1 collection after start-up, which a loop that allocates less moves into the next timed
         /// run; an ordinary compiled loop moves it the same way. Util/perf/LEDGER.md, perf/loopivar2.)
         /// </summary>
+        /// <summary>
+        /// IR_JIT_ATTR_CHAINS=0: an attr_reader read whose receiver is another read (`x.parent.color'), and an attr_writer
+        /// store into one (`x.parent.left = y'), are refused by the screen, and a receiver that is a call is not sampled
+        /// (TrySample), as before. CD's RedBlackTree#left_rotate and #right_rotate, and the first obstacle of #put.
+        /// </summary>
+        internal static readonly bool AttrChains = Environment.GetEnvironmentVariable("IR_JIT_ATTR_CHAINS") != "0";
+
+        /// <summary>
+        /// `a.b.c': a call without arguments or a block on self, an instance variable, a local or another such call, at
+        /// most four deep - what TrySample can sample and EmitMethodAttrRead can read, if the profile finds readers.
+        /// </summary>
+        internal static bool IsAttrChain(MethodCall/*!*/ call, int depth) {
+            if (depth > 4 || call.Block != null || call.Arguments != null && !call.Arguments.IsEmpty || call.Target == null) { return false; }
+            var target = call.Target;
+            if (target is SelfReference || target is InstanceVariable || target is LocalVariable) { return true; }
+            var inner = target as MethodCall;
+            return inner != null && IsAttrChain(inner, depth + 1);
+        }
+
         internal static readonly bool LoopIVarWrites = Environment.GetEnvironmentVariable("IR_LOOP_IVAR_WRITES") != "0";
 
         /// <summary>
@@ -5705,7 +5724,9 @@ namespace IronRuby.Runtime.Jit {
             if (attribute != null) {
                 if (op != null || attribute.IsSafeNavigation || _inKeywordDefault) { return No(node); }
                 var q = attribute.Qualifier;
-                if (!(q is SelfReference || q is InstanceVariable || q is LocalVariable) || !Walk(q)) { return No(node); }
+                // (`x.parent.left = y': a receiver that is a chain of attr_reader reads, IR_JIT_ATTR_CHAINS)
+                bool chained = q is MethodCall && JitCompiler.AttrChains && JitCompiler.IsAttrChain((MethodCall)q, 1);
+                if (!(q is SelfReference || q is InstanceVariable || q is LocalVariable || chained) || !Walk(q)) { return No(node); }
                 return Walk(assign.Right);
             }
             // `$x = v' (JitCompiler.EmitGlobalWrite)
@@ -5873,6 +5894,11 @@ namespace IronRuby.Runtime.Jit {
             // Not the method's own name with no arguments: a self-call, which the test below takes (of a method without
             // parameters) or refuses (of one with a rest or keywords, _arity -1: `def again(*r) = r.empty? ? 0 : again()'
             // was wrapped and profiled only to be declined).
+            // `x.parent.color': an attr_reader read whose receiver is another such read (JitCompiler.IsAttrChain), sampled
+            // through the reads before it (TrySample); IR_JIT_ATTR_CHAINS=0 refuses it, as before
+            if (argc == 0 && node.Target is MethodCall && JitCompiler.AttrChains && JitCompiler.IsAttrChain((MethodCall)node.Target, 1)) {
+                return Walk(node.Target) || No(node);
+            }
             if (argc == 0 && (node.Target == null || node.Target is SelfReference || node.Target is InstanceVariable ||
                 node.Target is LocalVariable) && !(node.Target == null && node.MethodName == _methodName && _arity <= 0)) {
                 // `x', `self.x', `@o.x', `o.x': an attr_reader read if the profile finds one (JitCompiler.EmitMethodAttrRead)

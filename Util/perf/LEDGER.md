@@ -2352,6 +2352,34 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/nbody round 17+8 (2026-12-12, on master cbfa7440) - attribute reads and writes through a chain of readers in
+  a typed body** (gap 3, CD's RedBlackTree). Round 17+7 stopped `put` and the rotations at two things: attribute
+  writes on a chained receiver (`x.parent.color = :black`, `y.left.parent = x`) and non-leaf self calls
+  (`right_rotate(x.parent.parent)`). This takes the first, the smaller one. JitScreen.WalkCall now accepts an
+  argument-free read whose receiver is itself such a read, down to self, an ivar or a local, at most four deep
+  (JitCompiler.IsAttrChain), and the same chain as the receiver of an attribute assignment. JitCompiler.TrySample
+  samples `x.parent` through the reader variable of x's sample. Where the profile saw nil part way along the chain
+  (`y.left.parent = x` while y.left was nil), the read or write uses the variable every class's accessors of that
+  name agree on (UnsampledAttrVariable, as for a local nothing samples); ReadSelfAttr and WriteAttr check the class
+  they meet and deopt before writing anything. IR_JIT_ATTR_CHAINS=0 refuses the chains, as before. Census of AWFY
+  (Util/perf/census.rb, base = cbfa7440 without the change): 391 methods, 5 move from never to maybe:
+  RedBlackTree#put (now stopped at `call: tree_insert/2`), #remove, #left_rotate, #right_rotate and #remove_fixup.
+  Run under IR_JIT_VERBOSE, CD specializes left_rotate and right_rotate. `put` is still declined, at the call of
+  tree_insert followed by more of a body that does not resume, and at `equal?` on a receiver of unknown type: that
+  is the non-leaf self call, the next step. Time on this machine (4 CPUs), nothing else running: AWFY CD 15 s, on/off,
+  four runs in both orders: 313,044/285,896, 285,049/290,370, 283,073/290,173, 286,140/289,721 us. That is neutral
+  within noise, as expected while `put` and the fixups stay generic. `Util/jit-attr-chain-matrix.rb` (new: reads
+  two and three readers deep, a write through a reader, a rotation and one below a parent on both sides, a chain the
+  profile saw only nil in that then meets nodes, a class whose `parent=` writes another variable, and a Struct, a nil
+  link, an object of another class, a link that is not an object, a singleton reader, a frozen link, method_missing,
+  the reader and the writer redefined and made private, hot again): CRuby 4.0.10's output as built, with the switch
+  off, IR_PARKED_SCOPES=0, IR_LIGHT_FRAMES=0, -X:NoJIT -X:NoOSR and -X:NoJITCalls. Mutation: having the unsampled
+  chain bind `@name` without the agreement of the classes still prints CRuby's output; the runtime class check in
+  ReadSelfAttr/WriteAttr is what keeps such a binding correct, and the agreement only keeps the JIT from betting on a
+  name no accessor backs. JitCore_AttrChains1 (the matrix without its redefinitions, which warn under -w) fails with
+  the switch off: 3 methods specialized, 5 expected. IronRuby.Tests (Release net10.0, Util/parallel-tests.sh, 1,810
+  tests): PASSED. spec/language: 2,935 examples, 0 failures, the one known into/to error.
+
 - **perf/nbody round 17+6 (2026-12-07, on master 5aa1ad54 with #316) - a typed body's Integer narrowing inlined**
   (gap 4, candidate (a)'s first half; no JitCompiler.cs or JitStub.cs line). DOTNET_JitDisasm outside valgrind of
   Permute-shaped methods (`n1 = n - 1`, `@count += 1`, `n1.downto(0) { }`, an Int handed on to an Int parameter):
