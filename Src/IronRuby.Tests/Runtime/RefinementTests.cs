@@ -646,7 +646,7 @@ test.rb:3: warning: not defined at the refinement, but at the outer class/module
 test.rb:4: warning: not defined at the refinement, but at the outer class/module
 [:FOO]
 [:@@foo]
-");
+", 0, 2);
         }
 
         /// <summary>
