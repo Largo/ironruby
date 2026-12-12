@@ -1530,6 +1530,7 @@ namespace IronRuby.Tests {
                 Block_ReturnTraceFrameCleanup1,
                 Thread_SetTraceFunc1,
                 Thread_DebugAborts1,
+                Kernel_AbortPrintsErrinfo1,
                 Process_KillSelfFromThread1,
                 Thread_MainDeadAtExit1,
                 Fiber_ReclamationClrBoundary1,

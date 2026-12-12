@@ -290,6 +290,33 @@ log
         }
 
         /// <summary>
+        /// A bare Kernel#abort in a rescue clause prints the exception being handled as an uncaught one is printed, then
+        /// exits as exit(1) does (MRI's rb_f_abort, [Bug #16424]; CRuby's TestProcess#test_abort).
+        /// </summary>
+        public void Kernel_AbortPrintsErrinfo1() {
+            TestOutput(@"
+require 'stringio'
+err = $stderr = StringIO.new
+begin
+  raise ArgumentError, ""boom""
+rescue
+  begin
+    abort
+  rescue SystemExit => e
+    r = [e.message, e.status]
+  end
+end
+begin; abort; rescue SystemExit => e; r << e.message; end
+$stderr = STDERR
+puts err.string.lines.first[/in .*/]
+p r
+", @"
+in '<main>': boom (ArgumentError)
+[""exit"", 1, ""exit""]
+");
+        }
+
+        /// <summary>
         /// Kernel#set_trace_func works without -trace (it is a TracePoint underneath, as in MRI), and
         /// Thread#set_trace_func / #add_trace_func hook one thread, the latest added hook first.
         /// </summary>
