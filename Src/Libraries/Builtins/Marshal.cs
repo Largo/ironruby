@@ -1909,13 +1909,18 @@ namespace IronRuby.Builtins {
                     return ReadProcessStatus(theClass, count, objectRef);
                 }
                 if (typeof(Exception).IsAssignableFrom(type)) {
-                    // built from its attributes, which are not instance variables of the result
+                    // built from its attributes, which are not instance variables of the result; it is
+                    // in the link table before they are read, so that a cause can refer back to it
+                    var exception = (Exception)RubyUtils.CreateObject(theClass);
+                    if (objectRef >= 0) {
+                        _objects[objectRef] = exception;
+                    }
                     var attributes = new Dictionary<string, object>();
                     for (int i = 0; i < count; i++) {
                         string name = ReadIdentifier();
                         attributes[name] = ReadAnObject(false);
                     }
-                    return CreateException(theClass, attributes);
+                    return InitializeException(exception, theClass, attributes);
                 }
 
                 // The object is in the link table before its instance variables are read, so one
@@ -2049,8 +2054,7 @@ namespace IronRuby.Builtins {
                 return range;
             }
 
-            private object/*!*/ CreateException(RubyClass/*!*/ theClass, Dictionary<string, object>/*!*/ attributes) {
-                var exception = (Exception)RubyUtils.CreateObject(theClass);
+            private object/*!*/ InitializeException(Exception/*!*/ exception, RubyClass/*!*/ theClass, Dictionary<string, object>/*!*/ attributes) {
                 var data = RubyExceptionData.GetInstance(exception);
                 bool isNameError = theClass.IsSubclassOf(Context.GetClass(typeof(MemberAccessException)));
                 bool isNoMethodError = isNameError && theClass.IsSubclassOf(Context.GetClass(typeof(MissingMethodException)));
@@ -2073,7 +2077,15 @@ namespace IronRuby.Builtins {
                         case "cause":
                             var cause = pair.Value as Exception;
                             if (cause != null) {
+                                // MRI's exception_loader refuses a chain of causes that comes back
+                                // round (rb_exc_check_circular_cause), the exception itself included.
+                                var seen = new HashSet<Exception>(ReferenceEqualityComparer<Exception>.Instance) { exception };
                                 data.TrySetCause(cause);
+                                for (Exception e = cause; e != null; e = RubyExceptionData.GetInstance(e).Cause) {
+                                    if (!seen.Add(e)) {
+                                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("circular causes"));
+                                    }
+                                }
                             }
                             break;
 

@@ -5553,6 +5553,25 @@ true
         }
 
         /// <summary>
+        /// A loaded exception is in the link table before its attributes are read, so its cause can refer
+        /// back to it; a chain of causes that comes back round is an ArgumentError, as MRI's
+        /// exception_loader says (CRuby's TestException#test_marshal_circular_cause).
+        /// </summary>
+        public void Marshal_ExceptionCircularCause1() {
+            TestOutput(@"
+dump = ""\x04\bo:\x11RuntimeError\b:\tmesgI\""\berr\x06:\x06ET:\abt[\x00:\ncause@\x05"".b
+p((Marshal.load(dump) rescue $!))
+e = (raise 'a' rescue (raise 'b' rescue $!))
+f = Marshal.load(Marshal.dump([e, e.cause]))
+p f, f[0].cause.equal?(f[1])
+", @"
+#<ArgumentError: circular causes>
+[#<RuntimeError: b>, #<RuntimeError: a>]
+true
+");
+        }
+
+        /// <summary>
         /// MRI keeps the backtrace of a raise in "bt_locations" and Marshal writes it: as a link to "bt"
         /// while that is still the raise's, as the raise's strings once #set_backtrace replaced it, and not
         /// at all for an exception never raised or raised with a backtrace of #raise's argument. It and the

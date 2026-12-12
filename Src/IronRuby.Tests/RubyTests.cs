@@ -1352,6 +1352,7 @@ namespace IronRuby.Tests {
                 Marshal_SetIVars1,
                 Marshal_NameError1,
                 Marshal_ExceptionBtLocations1,
+                Marshal_ExceptionCircularCause1,
                 Marshal_LoadChecks1,
                 Integer_SqrtPowDigits1,
                 Prelude_DataStructErrors1,
