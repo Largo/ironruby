@@ -3437,6 +3437,19 @@ namespace IronRuby.Builtins {
             }
         }
 
+        // What a read the prelude converts (IO#__transcode__) gives back after a conversion error: the bytes it read
+        // and did not use, which MRI's read buffer still has. They were the stream's, so the limit #ungetbyte has on
+        // what a program may push back does not apply - a read of 64K left more than that, and #ungetbyte then failed
+        // with IOError before restoring anything, in place of the conversion error.
+        [RubyMethod("__ir_restore_bytes__", RubyMethodAttributes.PrivateInstance)]
+        public static void RestoreBytes(RubyIO/*!*/ self, [NotNull]MutableString/*!*/ bytes) {
+            self.RequireByteReadable();
+            byte[] data = bytes.ToByteArray();
+            if (data.Length > 0) {
+                PushBack(self, data, 0, data.Length);
+            }
+        }
+
         // What IO#read (ruby4.rb) puts before the rest of the stream: the text in the character
         // buffer, as bytes, or nil when there is none. Reading everything reaches the end of the
         // stream, where MRI frees the buffer.

@@ -12100,7 +12100,8 @@ class IO
         source = text.dup
         converter.primitive_convert(source, ::String.new, nil, nil)
         rest = converter.putback.b << source.b
-        ungetbyte(rest) unless rest.empty?
+        # (not #ungetbyte, whose limit on what a program pushes back would refuse a long rest)
+        __ir_restore_bytes__(rest) unless rest.empty?
       end
       ::Kernel.raise
     end
