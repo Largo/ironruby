@@ -3242,7 +3242,7 @@ namespace IronRuby.Builtins {
 
             // TODO: optimize
             // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
-            MutableString kept = EncodeInPlace(fallbackStorage, toHash, toStr, self.Clone(), toEncoding, fromEncoding, options);
+            MutableString kept = Encode(fallbackStorage, toHash, toStr, self.Clone(), self, toEncoding, fromEncoding, options);
             GC.KeepAlive(fallbackStorage);
             return kept;
         }
@@ -3256,6 +3256,19 @@ namespace IronRuby.Builtins {
             [Optional]object toEncoding,
             [Optional]object fromEncoding,
             [Keywords, DefaultParameterValue(null), DefaultProtocol]IDictionary<object, object> options) {
+            return Encode(fallbackStorage, toHash, toStr, self, self, toEncoding, fromEncoding, options);
+        }
+
+        /// <summary>
+        /// <paramref name="self"/> is converted in place; <paramref name="source"/> is the string the
+        /// program asked to convert (#encode converts a copy of it), which a :fallback must leave as it is.
+        /// </summary>
+        private static MutableString/*!*/ Encode(
+            CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ fallbackStorage,
+            ConversionStorage<IDictionary<object, object>>/*!*/ toHash,
+            ConversionStorage<MutableString>/*!*/ toStr,
+            MutableString/*!*/ self, MutableString/*!*/ source,
+            object toEncoding, object fromEncoding, IDictionary<object, object> options) {
 
             // The options are keywords only (Ruby 3.0's separation): a trailing positional Hash, or an object with
             // #to_hash, is an encoding to CRuby 4.0 and so "no implicit conversion of Hash into String". A keyword hash
@@ -3340,7 +3353,7 @@ namespace IronRuby.Builtins {
                 // are not valid in the encoding go through untouched rather than raising.
                 transcoded = Decorate(self, to, settings);
             } else {
-                transcoded = Transcode(fallbackStorage, toStr, self, from, to, settings);
+                transcoded = Transcode(fallbackStorage, toStr, self, source, from, to, settings);
             }
 
             if (settings.XmlMode == 'a') {
@@ -3521,7 +3534,7 @@ namespace IronRuby.Builtins {
         private static MutableString/*!*/ Transcode(
             CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ fallbackStorage,
             ConversionStorage<MutableString>/*!*/ toStr,
-            MutableString/*!*/ self, RubyEncoding/*!*/ from, RubyEncoding/*!*/ to, TranscodeSettings settings) {
+            MutableString/*!*/ self, MutableString/*!*/ source, RubyEncoding/*!*/ from, RubyEncoding/*!*/ to, TranscodeSettings settings) {
 
             // MRI has no converter between a byte string and a character encoding in either
             // direction, so a byte above 0x7F coming out of ASCII-8BIT, and a character above
@@ -3564,7 +3577,7 @@ namespace IronRuby.Builtins {
             if (settings.XmlMode == 0 && CanTakeWhole(text, to, binarySource || binaryTarget)) {
                 result.Append(text);
             } else {
-                TranscodeByCharacter(fallbackStorage, toStr, text, result, encoder, from, to, settings, binarySource, binaryTarget);
+                TranscodeByCharacter(fallbackStorage, toStr, source, text, result, encoder, from, to, settings, binarySource, binaryTarget);
             }
 
             if (spellAtEnd) {
@@ -3589,9 +3602,11 @@ namespace IronRuby.Builtins {
 
         private static void TranscodeByCharacter(
             CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ fallbackStorage,
-            ConversionStorage<MutableString>/*!*/ toStr, string/*!*/ text, MutableString/*!*/ result,
+            ConversionStorage<MutableString>/*!*/ toStr, MutableString/*!*/ source, string/*!*/ text, MutableString/*!*/ result,
             Encoding/*!*/ encoder, RubyEncoding/*!*/ from, RubyEncoding/*!*/ to, TranscodeSettings settings,
             bool binarySource, bool binaryTarget) {
+
+            int sourceLength = source.GetByteCount();
 
             var buffer = new char[2];
             for (int i = 0; i < text.Length; i++) {
@@ -3624,6 +3639,11 @@ namespace IronRuby.Builtins {
                 MutableString substitute = (settings.ReplaceUndefined && settings.Replacement != null)
                     ? null
                     : CallFallback(fallbackStorage, toStr, settings.Fallback, piece, from);
+                // MRI's transcoder reads on in the string it is converting, so a :fallback that
+                // changes its length is an error (Bug #22330, TestTranscode#test_fallback_modify_source_string).
+                if (settings.Fallback != null && source.GetByteCount() != sourceLength) {
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("string modified"));
+                }
                 if (substitute != null) {
                     string replacementText = substitute.ConvertToString();
                     // The substitute has to fit in the target encoding too.

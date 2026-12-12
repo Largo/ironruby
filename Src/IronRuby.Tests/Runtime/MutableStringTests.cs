@@ -2225,5 +2225,21 @@ p ""€"".encode('IBM864').bytes
 [167]
 ");
         }
+
+        /// <summary>
+        /// A :fallback that changes the length of the string being encoded is "string modified", as MRI's
+        /// transcoder says when its source moves under it (TestTranscode#test_fallback_modify_source_string).
+        /// </summary>
+        public void MutableString_EncodeFallbackModified1() {
+            TestOutput(@"
+s = ""あ"" * 3
+p((s.encode('US-ASCII', fallback: proc { s.clear; '?' }) rescue [$!.class, $!.message]))
+s = ""あ"" * 3
+p s.encode('US-ASCII', fallback: proc { s.replace(""い"" * 3); '?' })
+", @"
+[RuntimeError, ""string modified""]
+""???""
+");
+        }
     }
 }

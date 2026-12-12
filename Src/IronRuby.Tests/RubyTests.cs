@@ -67,6 +67,7 @@ namespace IronRuby.Tests {
                 MutableString_EachLineModifiedSeparator1,
                 MutableString_TranscodeErrorEscapes1,
                 MutableString_SingleByteTables1,
+                MutableString_EncodeFallbackModified1,
                 RubyArray_Ctors,
                 RubyArray_Basic,
                 RubyArray_Add,
