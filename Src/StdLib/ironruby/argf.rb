@@ -362,7 +362,8 @@ ARGF_CLASS = Class.new do
   end
 
   def inplace_mode=(extension)
-    if extension.nil?
+    # nil and false turn in-place editing off (argf_inplace_mode_set's RTEST); "" turns it on
+    unless extension
       @__inplace__ = nil
     else
       unless extension.is_a?(::String)

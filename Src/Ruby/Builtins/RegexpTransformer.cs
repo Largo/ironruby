@@ -903,10 +903,13 @@ namespace IronRuby.Builtins {
                         if (!_extended) {
                             goto default;
                         }
-                        // A comment runs to the end of the line; nothing of it reaches .NET.
+                        // A comment runs to the end of the line; nothing of it reaches .NET. Like white space it is no
+                        // token: what the token before it handed on stays for the token after ((?:a*)#x\n+ is (?:a*)+).
                         while ((c = Peek()) != -1 && c != '\n') {
                             Skip();
                         }
+                        pendingGroupInner = groupInner;
+                        _loopGuardPending = loopGuard;
                         break;
 
                     case '?':

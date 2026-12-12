@@ -158,8 +158,15 @@ namespace IronRuby.Builtins {
                 }
             }
 
+            // the characters of a \u{...} list before its last, which a quantifier after the list does not repeat
+            private int _listPrefix;
+
             private LengthKind CheckQuantifiedItem(out int length, out bool transparent) {
+                _listPrefix = 0;
                 LengthKind kind = CheckAtom(out length, out transparent);
+                int prefix = _listPrefix;
+                _listPrefix = 0;
+                length -= prefix;
                 bool quantified = false;
                 bool lastWasInterval = false;
                 while (true) {
@@ -197,6 +204,9 @@ namespace IronRuby.Builtins {
                     } else {
                         length *= lower;
                     }
+                }
+                if (kind == LengthKind.Fixed) {
+                    length += prefix;
                 }
                 return kind;
             }
@@ -337,6 +347,8 @@ namespace IronRuby.Builtins {
                             }
                             _i++;
                             length = count;
+                            // a quantifier after the list applies to its last character only (\u{61 62}{2} is ab{2})
+                            _listPrefix = Math.Max(count - 1, 0);
                         } else {
                             for (int n = 0; n < 4 && IsHexDigit(Peek()); n++) _i++;
                         }
@@ -360,8 +372,14 @@ namespace IronRuby.Builtins {
                             int start = _i - 1;
                             while (Peek() >= '0' && Peek() <= '9') _i++;
                             int number = ParseInt(start, _i);
-                            if (number <= 9 || number <= _owner._state.ByNumber.Count) {
-                                // a backreference
+                            if (number > 1000) {
+                                // the digits as literal text (ParseNumericEscape)
+                                length = _i - start;
+                                return LengthKind.Fixed;
+                            }
+                            // as ParseNumericEscape reads it: a backreference when it names a group before it, or is below 10
+                            // (a forward one); otherwise octal - (?<=\10)(a)...(j) is "\b" there, though the pattern has ten groups
+                            if (number <= 9 || number <= _groupCount) {
                                 throw Invalid();
                             }
                             // an octal escape, which takes up to three digits

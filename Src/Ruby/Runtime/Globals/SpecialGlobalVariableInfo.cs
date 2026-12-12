@@ -81,7 +81,9 @@ namespace IronRuby.Runtime {
                 var site = context.ArgfInplaceModeSite;
                 return site.Target(site, argf);
             }
-            return context.InplaceModeValue;
+            // a copy, as ARGF#inplace_mode answers: the extension changes only by another assignment
+            var value = context.InplaceModeValue as MutableString;
+            return (value != null) ? MutableString.Create(value) : null;
         }
 
         private static void SetInplaceMode(RubyContext/*!*/ context, object value) {
@@ -91,7 +93,10 @@ namespace IronRuby.Runtime {
                 site.Target(site, argf, value);
                 return;
             }
-            // (without argf.rb nothing converts: a String or nil)
+            // (without argf.rb nothing converts: a String, or nil or false, which turn it off)
+            if (value is bool && !(bool)value) {
+                value = null;
+            }
             if (value != null && !(value is MutableString)) {
                 throw RubyExceptions.CreateImplicitConversionError(context.GetClassDisplayName(value), "String");
             }
