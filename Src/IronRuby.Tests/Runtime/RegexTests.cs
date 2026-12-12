@@ -2038,6 +2038,27 @@ end
         }
 
         /// <summary>
+        /// A conditional group has two branches at most: (?(1)a|b|c) is "invalid conditional pattern" (not .NET's "Too many |"),
+        /// once the pattern is read and its references checked. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ConditionalBranches1() {
+            TestOutput(@"
+[""(?(1)a|b|c)(a)"", ""(?(1)|||)(a)"", ""(?(1)a|b)(a)"", ""(?(1)a|b|c)"", ""(?(2)a|b|c)(a)"", ""(?(1)a|b|c)(a)["", ""(?(1))(a)"", ""(?(1)|)(a)""].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+[""(?(1)a|b|c)(a)"", ""RegexpError: invalid conditional pattern""]
+[""(?(1)|||)(a)"", ""RegexpError: invalid conditional pattern""]
+[""(?(1)a|b)(a)"", ""(?(1)a|b)(a)""]
+[""(?(1)a|b|c)"", ""RegexpError: invalid backref number/name""]
+[""(?(2)a|b|c)(a)"", ""RegexpError: invalid backref number/name""]
+[""(?(1)a|b|c)(a)["", ""RegexpError: premature end of char-class""]
+[""(?(1))(a)"", ""(?(1))(a)""]
+[""(?(1)|)(a)"", ""(?(1)|)(a)""]
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.

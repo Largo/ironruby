@@ -115,6 +115,8 @@ namespace IronRuby.Builtins {
 
             public string RootPattern;
             public bool Collecting;
+            // a conditional group with more than two branches, an error once the pattern is read
+            public bool InvalidConditional;
             public int HiddenGroupCount;
             public RegexOptions ClrOptions = RegexOptions.Multiline | RegexOptions.CultureInvariant;
             public int MaxCallDepth = DefaultMaxCallDepth;
@@ -188,6 +190,9 @@ namespace IronRuby.Builtins {
 
         // The last quantifier as one of Onigmo's "popular" ones - ? * + ?? *? +? - or null.
         private string _lastQuantifierKind;
+
+        // the '|'s at the top of the group Parse has just read
+        private int _groupAlternatives;
 
         private static readonly string[] PopularQuantifiers = { "?", "*", "+", "??", "*?", "+?" };
 
@@ -354,6 +359,9 @@ namespace IronRuby.Builtins {
         private void CheckForwardBackreferences() {
             if (_state.MaxForwardBackreference > _state.ByNumber.Count) {
                 throw MakeError("invalid backref number/name");
+            }
+            if (_state.InvalidConditional) {
+                throw MakeError("invalid conditional pattern");
             }
         }
 
@@ -868,6 +876,8 @@ namespace IronRuby.Builtins {
 
         private void Parse(bool isSubexpression) {
             int lastEntityIndex = 0;
+            // the '|'s of this group's body, which a conditional group checks (_groupAlternatives)
+            int bars = 0;
             // whether the current alternative has a token a quantifier can repeat (Onigmo's "target of repeat operator is not
             // specified" when not: *, a|+, (?i)*, (?#c)*)
             bool hasTarget = false;
@@ -1047,6 +1057,7 @@ namespace IronRuby.Builtins {
                     case ')':
                         if (isSubexpression) {
                             _groupBodyQuantifier = (atoms == 1 && !alternated) ? (lastWasQuantifier ? _lastQuantifierKind : groupInner) : null;
+                            _groupAlternatives = bars;
                             return;
                         } else {
                             throw MakeError("unmatched close parenthesis");
@@ -1085,6 +1096,7 @@ namespace IronRuby.Builtins {
                         Append('|');
                         alternated = true;
                         hasTarget = false;
+                        bars++;
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         lastEntity = null;
@@ -1549,6 +1561,8 @@ namespace IronRuby.Builtins {
             bool plainGroup = false;
             // 1 for a positive look-behind, 2 for a negative one
             int lookBehind = 0;
+            // (?(cond)yes|no), which may have two branches at most
+            bool conditional = false;
             if (Read('?')) {
                 int c = Read();
                 if (c == '#') {
@@ -1671,6 +1685,7 @@ namespace IronRuby.Builtins {
                             _sb.Append(name);
                         }
                         Append(')');
+                        conditional = true;
                         break;
                     }
 
@@ -1726,6 +1741,11 @@ namespace IronRuby.Builtins {
             _groupDepth++;
             Parse(true);
             _groupDepth--;
+            if (conditional && _groupAlternatives > 1) {
+                // (?(1)a|b|c): Onigmo's ONIGERR_INVALID_CONDITION_PATTERN, not .NET's "Too many | in (?()|)" - once the
+                // pattern is read, after its references are checked (CheckForwardBackreferences)
+                _state.InvalidConditional = true;
+            }
             _plainGroupInner = plainGroup ? _groupBodyQuantifier : null;
             if (lookBehind != 0) {
                 CheckLookBehind(_rubyPattern.Substring(bodyStart, _index - 1 - bodyStart), lookBehind == 2, extendedInBody, groupsBeforeBody);
