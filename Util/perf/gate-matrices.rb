@@ -202,7 +202,9 @@ end
 def signature(unit, who, mode)
   cmd = command(unit, who, mode)
   parts = [cmd.join("\0")]
-  parts.concat(cmd.select { |w| File.file?(w) }.map { |f| "#{f} #{Digest::SHA256.file(f).hexdigest}" })
+  # the matrix itself too: int-matrix.rb runs through int-matrix.py, whose command does not name it
+  files = (cmd.select { |w| File.file?(w) } + [unit.file]).uniq
+  parts.concat(files.map { |f| "#{f} #{Digest::SHA256.file(f).hexdigest}" })
   if who.start_with?('cruby')
     parts << CRUBY_DESCRIPTION
   else
