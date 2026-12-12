@@ -813,6 +813,10 @@ namespace IronRuby.Builtins {
         /// literal's come from the parser instead, when the file is compiled.
         /// </summary>
         public void ReportWarnings(RubyContext/*!*/ context) {
+            // most patterns have none, and Encoding may scan the pattern (PatternHasNonAsciiEscape)
+            if (_warnings == null) {
+                return;
+            }
             ReportWarnings(context, _warnings, _pattern, Encoding);
         }
 
