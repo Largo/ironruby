@@ -13966,25 +13966,33 @@ p warnings { b.gets }
 require 'ruby4'
 require 'tmpdir'
 Dir.mktmpdir do |dir|
-  a, b = File.join(dir, ""a.txt""), File.join(dir, ""b.txt"")
-  File.write(a, ""a1\na2\n"")
-  File.write(b, ""b1\n"")
-  argf = ARGF.class.new(a, b)
-  argf.inplace_mode = """"
-  print argf.read.upcase
-  print ""more""
-  STDOUT.puts $stdout.equal?(STDOUT)
-  argf.close
-  STDOUT.puts $stdout.equal?(STDOUT)
-  $stdout.flush
-  STDOUT.puts File.read(a).inspect, File.read(b).inspect
-  $stdout = STDOUT
+  original = $stdout
+  begin
+    a, b = File.join(dir, ""a.txt""), File.join(dir, ""b.txt"")
+    File.write(a, ""a1\na2\n"")
+    File.write(b, ""b1\n"")
+    argf = ARGF.class.new(a, b)
+    argf.inplace_mode = """"
+    print argf.read.upcase
+    print ""more""
+    STDOUT.puts $stdout.equal?(STDOUT)
+    argf.close
+    STDOUT.puts $stdout.equal?(STDOUT)
+    $stdout.flush
+    STDOUT.puts File.read(a).inspect, File.read(b).inspect
+  ensure
+    redirected = $stdout
+    $stdout = original
+    redirected.close unless redirected.equal?(original) || redirected.closed?
+  end
 end
+puts :end
 ", @"
 false
 false
 """"
 ""A1\nA2\nB1\nmore""
+end
 ");
         }
 
