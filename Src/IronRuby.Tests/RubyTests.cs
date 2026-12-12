@@ -1849,6 +1849,7 @@ namespace IronRuby.Tests {
                 SystemCallErrorArgs1,
                 ProcessNilIds1,
                 PrivateToInt_Results1,
+                PrivateToInt_FrozenString1,
                 Inspect_LibraryObject1,
                 Encode_UndefinedInCodePage1,
                 IO_ReadlineStorageConversions1,

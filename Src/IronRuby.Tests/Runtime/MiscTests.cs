@@ -14857,6 +14857,26 @@ SystemCallError self: TypeError: can't convert Object to Integer (Object#to_int 
         }
 
         /// <summary>
+        /// A private #to_int converts a frozen String as it does an unfrozen one: __ir_responds_to__ looks for the method in the class
+        /// of an object that can have no singleton class too. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_FrozenString1() {
+            TestOutput(@"
+require 'ruby4'
+class String; private def to_int = 2; end
+p [1, 2, 3].first(""ab"".freeze), [1, 2, 3].first(+""ab""), [1, 2, 3].sample(""ab"".freeze).size, [1, 2, 3].sample(+""ab"").size
+p ""ab"".respond_to?(:to_int), ""ab"".freeze.respond_to?(:to_int)
+", @"
+[1, 2]
+[1, 2]
+2
+2
+false
+false
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.
