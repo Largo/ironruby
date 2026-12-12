@@ -1864,5 +1864,37 @@ false
 #<ZeroDivisionError: divided by 0>
 ");
         }
+
+        /// <summary>
+        /// A failed coercion names a Symbol by its inspect (coerce_failed), in the Rational/Complex/** paths too.
+        /// </summary>
+        public void Coerce_SymbolName1() {
+            TestOutput(@"
+require 'ruby4'
+s = ""dyn#{rand(1)}"".to_sym
+[-> { 2 ** :a }, -> { 2.0 ** :a }, -> { (2**70) ** :a }, -> { 2.pow(:a) }, -> { 2 ** s }, -> { 1r ** :a },
+ -> { 1r + :a }, -> { Complex(1, 2) + :a }, -> { Complex(1, 2) ** :a }, -> { 2 + :a }, -> { 2 ** nil },
+ -> { 2 ** ""x"" }, -> { 1r - true }, -> { 1r * Object.new }].each do |f|
+  f.call
+rescue TypeError => e
+  puts e.message.sub(/0x\h+/, """")
+end
+", @"
+:a can't be coerced into Integer
+:a can't be coerced into Float
+:a can't be coerced into Integer
+:a can't be coerced into Integer
+:dyn0 can't be coerced into Integer
+:a can't be coerced into Rational
+:a can't be coerced into Rational
+:a can't be coerced into Complex
+:a can't be coerced into Complex
+:a can't be coerced into Integer
+nil can't be coerced into Integer
+String can't be coerced into Integer
+true can't be coerced into Rational
+Object can't be coerced into Rational
+");
+        }
     }
 }

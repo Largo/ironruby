@@ -58,12 +58,14 @@ class Numeric
     x < 0 ? true : false
   end
 
-  # rb_special_const_p values are named by their inspect, everything else by its class.
+  # coerce_failed: rb_special_const_p values and Symbols - a dynamic one too - are named by
+  # their inspect, everything else by its class (":a can't be coerced into Integer", CRuby 4.0).
   def __ir_coerce_name__(value)
     case value
     when nil then "nil"
     when true then "true"
     when false then "false"
+    when ::Symbol then value.inspect
     else __ir_message_type_name__(value)
     end
   end
