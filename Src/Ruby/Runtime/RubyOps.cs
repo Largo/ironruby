@@ -1393,7 +1393,7 @@ namespace IronRuby.Runtime {
                 int positional = argCount - (keywords != null ? 1 : 0);
                 int min = signature.MinPositionalCount, max = signature.MaxPositionalCount;
                 if (positional < min || (max >= 0 && positional > max)) {
-                    throw MakeWrongNumberOfArgumentsErrorN(positional, signature.DescribeExpectedArguments());
+                    throw WithLambdaFrame(MakeWrongNumberOfArgumentsErrorN(positional, signature.DescribeExpectedArguments()), proc);
                 }
                 return;
             }
@@ -1408,13 +1408,26 @@ namespace IronRuby.Runtime {
             }
 
             if (arity >= 0) {
-                throw MakeWrongNumberOfArgumentsError(argCount, arity);
+                throw WithLambdaFrame(MakeWrongNumberOfArgumentsError(argCount, arity), proc);
             }
             if (argCount < -arity - 1) {
                 // MRI spells an unbounded arity "expected 1+".
-                throw MakeWrongNumberOfArgumentsErrorN(argCount,
-                    (-arity - 1).ToString(System.Globalization.CultureInfo.InvariantCulture) + "+");
+                throw WithLambdaFrame(MakeWrongNumberOfArgumentsErrorN(argCount,
+                    (-arity - 1).ToString(System.Globalization.CultureInfo.InvariantCulture) + "+"), proc);
             }
+        }
+
+        /// <summary>
+        /// MRI checks a lambda's arguments in the lambda's own frame, so the backtrace of the ArgumentError starts there:
+        /// "main.rb:1:in 'block in &lt;main&gt;'", at the line the lambda starts on (as a method's starts at its def,
+        /// SetCalleeFrame), under the label its body was compiled with.
+        /// </summary>
+        private static Exception/*!*/ WithLambdaFrame(Exception/*!*/ error, Proc/*!*/ proc) {
+            string label = proc.Dispatcher.FrameLabel;
+            if (label != null && proc.SourcePath != null) {
+                RubyExceptionData.GetInstance(error).SetCalleeFrame(proc.SourcePath, proc.SourceLine, label);
+            }
+            return error;
         }
 
         [Emitted]
@@ -1885,7 +1898,7 @@ namespace IronRuby.Runtime {
             // as for `alias': Object's, and its NameError, as in CRuby; a singleton method of main only in main's singleton class
             owner.WarnIfUndefiningCoreMethod(name);
             bool inMirror = mirror != null && mirror.ResolveMethod(name, VisibilityContext.AllVisible).Found;
-            if (!inMirror && !owner.ResolveMethod(name, VisibilityContext.AllVisible).Found) {
+            if (!inMirror && !owner.HasMethodToUndefine(name)) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefMethodError(mirror ?? owner, name));
             }
             if (inMirror) {
@@ -2548,13 +2561,26 @@ namespace IronRuby.Runtime {
         [Emitted] // ConstantVariable:
         public static object SetGlobalConstant(object value, RubyScope/*!*/ scope, string/*!*/ name, string sourcePath, int sourceLine,
             RubyEncoding/*!*/ encoding) {
+            WarnIfInRefinement(scope);
             RubyUtils.SetConstant(scope.RubyContext.ObjectClass, name, value, sourcePath, sourceLine, encoding);
             return value;
+        }
+
+        /// <summary>
+        /// A constant or class variable assigned in a `refine' block goes to the module around it, not to the
+        /// refinement, and MRI says so (vm_ensure_not_refinement_module, in setconstant and setclassvariable).
+        /// </summary>
+        private static void WarnIfInRefinement(RubyScope/*!*/ scope) {
+            var module = scope.SelfObject as RubyModule;
+            if (module != null && module.IsRefinement) {
+                scope.RubyContext.ReportWarning("not defined at the refinement, but at the outer class/module");
+            }
         }
 
         [Emitted] // ConstantVariable:
         public static object SetUnqualifiedConstant(object value, RubyScope/*!*/ scope, string/*!*/ name, string sourcePath, int sourceLine,
             RubyEncoding/*!*/ encoding) {
+            WarnIfInRefinement(scope);
             RubyUtils.SetConstant(scope.GetInnerMostModuleForConstantLookup(), name, value, sourcePath, sourceLine, encoding);
             return value;
         }
@@ -2562,6 +2588,7 @@ namespace IronRuby.Runtime {
         [Emitted] // ConstantVariable:
         public static object SetQualifiedConstant(object value, object target, RubyScope/*!*/ scope, string/*!*/ name,
             string sourcePath, int sourceLine, RubyEncoding/*!*/ encoding) {
+            WarnIfInRefinement(scope);
             RubyUtils.SetConstant(RubyUtils.GetModuleFromObject(scope, target), name, value, sourcePath, sourceLine, encoding);
             return value;
         }
@@ -6485,6 +6512,7 @@ namespace IronRuby.Runtime {
 
         [Emitted]
         public static object SetClassVariable(object value, RubyScope/*!*/ scope, string/*!*/ name) {
+            WarnIfInRefinement(scope);
             return SetClassVariableInternal(GetClassVariableOwner(scope, name), name, value);
         }
 

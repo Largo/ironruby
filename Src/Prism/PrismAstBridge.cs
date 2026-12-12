@@ -1281,6 +1281,9 @@ namespace IronRuby.Prism {
             if (_errorSink == null || _sourceUnit == null) {
                 return;
             }
+            if (!CheckStaticRegexp(pattern, options, encoding, span)) {
+                return;
+            }
             string text = System.Text.Encoding.UTF8.GetString(pattern);
             // The warnings only $VERBOSE shows (a duplicated range in a class, an unknown escape) are not looked for
             // without it; with it every literal is checked.
@@ -1296,6 +1299,46 @@ namespace IronRuby.Prism {
                         warning.IsVerbose ? Errors.RuntimeVerboseWarning : Errors.RuntimeWarning, Severity.Warning);
                 }
             }
+        }
+
+        /// <summary>
+        /// MRI compiles a regexp literal whose pattern is all literal text along with the file, so one Onigmo refuses
+        /// is a SyntaxError even where it is never reached: "premature end of char-class: /[/", "invalid multibyte
+        /// character: /\xCD/" for /#{"\xcd"}/. Prism checks the groups itself; the rest is checked here when a quick
+        /// look finds what may be wrong - a character class left open, or a byte above 0x7F (then only its encoding
+        /// and escapes are, CheckLiteralFragment) - since every other literal is read again when it is first reached.
+        /// False if the pattern was refused.
+        /// </summary>
+        private bool CheckStaticRegexp(byte[]/*!*/ pattern, RubyRegexOptions options, RubyEncoding/*!*/ encoding, SourceSpan span) {
+            int depth = 0;
+            bool nonAscii = false;
+            for (int i = 0; i < pattern.Length; i++) {
+                byte b = pattern[i];
+                if (b >= 0x80) {
+                    nonAscii = true;
+                } else if (b == '\\') {
+                    i++;
+                } else if (b == '[') {
+                    depth++;
+                } else if (b == ']' && depth > 0) {
+                    depth--;
+                }
+            }
+            if (!nonAscii && depth == 0) {
+                return true;
+            }
+            try {
+                RubyRegex.CheckLiteralFragment(MutableString.CreateBinary(pattern, encoding), options);
+                // The syntax only for a class left open: a pattern IronRuby cannot compile where Onigmo can is not to make
+                // the whole file fail. The literal's first use then finds it compiled (RubyRegex.SharedRegex).
+                if (depth > 0) {
+                    new RubyRegex(MutableString.CreateBinary(pattern, encoding), options);
+                }
+            } catch (RegexpError e) {
+                _errorSink.Add(_sourceUnit, e.Message, span, 0, Severity.FatalError);
+                return false;
+            }
+            return true;
         }
 
         /// <summary>

@@ -217,7 +217,8 @@ namespace IronRuby.Builtins {
             RubyEncoding encoding = RubyEncoding.GetRegexEncoding(options);
             regex._pattern = (encoding != null) ? MutableString.CreateBinary(fragment.ToByteArray(), encoding) : fragment;
             if (regex._pattern.Encoding != RubyEncoding.Binary && regex._pattern.ContainsInvalidCharacters()) {
-                throw new RegexpError("invalid multibyte character: " + regex.Inspect().ToString());
+                // the bytes that are not characters written as \xHH, as rb_reg_desc writes them
+                throw new RegexpError("invalid multibyte character: " + regex.Inspect(regex._pattern.Encoding).ToString());
             }
             // MRI's reg_fragment_check runs rb_reg_preprocess on each piece of literal text: /\u#{s}/ and /#{"\\"}y/ are
             // a "too short escape sequence" when they are compiled

@@ -5086,9 +5086,12 @@ class SystemCallError
     message.to_str
   end
 
-  # The location is shown only with a message, as in MRI.
+  # The location is shown only with a message, as in MRI. syserr_initialize makes the
+  # strerror text a string in the locale encoding and appends the rest to it, so the
+  # message is US-ASCII under LANG=C unless what is appended needs another encoding.
   def self.__build_message__(default, message, location)
     text = default.dup
+    text.force_encoding(::Encoding.find("locale")) if text.ascii_only?
     unless message.nil?
       text << " @ " << location.to_s unless location.nil?
       text << " - " << message

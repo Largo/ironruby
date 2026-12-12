@@ -1037,6 +1037,11 @@ namespace IronRuby.Builtins {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative level ({0})", skipFrames));
             }
 
+            // no frames asked for is an empty array however deep the level is (MRI's ec_backtrace_to_ary)
+            if (length == 0) {
+                return new RubyArray();
+            }
+
             // caller(n, length) and caller_locations(n, length): the frames past the last one asked for are not made
             // (most of the cost on a deep stack, after the CLR's walk itself).
             var frames = (length > 0) ? RubyExceptionData.CreateBacktrace(context, skipFrames, length) : RubyExceptionData.CreateBacktrace(context, skipFrames);
@@ -1228,11 +1233,25 @@ namespace IronRuby.Builtins {
         [RubyStackTraceHidden]
         [ReceivesKeywords]
         public static void RaiseException(RespondToStorage/*!*/ respondToStorage, UnaryOpStorage/*!*/ storage0, BinaryOpStorage/*!*/ storage1,
-            CallSiteStorage<Action<CallSite, Exception, object>>/*!*/ setBackTraceStorage,
+            CallSiteStorage<Action<CallSite, Exception, object>>/*!*/ setBackTraceStorage, UnaryOpStorage/*!*/ backtraceStorage,
             RubyScope/*!*/ scope, object self, params object[]/*!*/ args) {
 
             RubyContext context = scope.RubyContext;
             Exception exception = CreateExceptionToRaise(respondToStorage, storage0, storage1, setBackTraceStorage, context, args);
+
+            // MRI's setup_exception asks the exception for the backtrace it already has (rb_get_backtrace),
+            // which calls a #backtrace the program wrote in place of the built-in one. It does so under a tag of
+            // its own and drops what that call raises: `def backtrace(a)' still raises the exception asked for
+            // (TestException#test_wrong_backtrace).
+            var backtraceMethod = context.GetImmediateClassOf(exception).ResolveMethod("backtrace", VisibilityContext.AllVisible).Info;
+            if (backtraceMethod != null && !(backtraceMethod is RubyLibraryMethodInfo)) {
+                var site = backtraceStorage.GetCallSite("backtrace");
+                try {
+                    site.Target(site, exception);
+                } catch (Exception e) when (!(e is StackUnwinder)) {
+                    // ignored, as by setup_exception
+                }
+            }
             if ((TracePoint.ActiveEvents & (int)TraceEvents.Raise) != 0) {
                 TracePoint.OnException(TraceEvents.Raise, scope, context, exception);
             }

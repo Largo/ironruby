@@ -493,6 +493,16 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// Whether `undef' and undef_method find the method here: in the module and its ancestors, and in a
+        /// refinement also in the refined module, which MRI makes the refinement's superclass (`refine String
+        /// do undef + end' hides String#+ where the refinement is used).
+        /// </summary>
+        public bool HasMethodToUndefine(string/*!*/ name) {
+            return ResolveMethod(name, VisibilityContext.AllVisible).Found
+                || IsRefinement && _refinedModule.ResolveMethod(name, VisibilityContext.AllVisible).Found;
+        }
+
+        /// <summary>
         /// Copies a member in as this module's own, so that #owner reports the refinement.  Used by
         /// Refinement#import_methods, which cannot include the source module.
         /// </summary>

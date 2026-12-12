@@ -622,6 +622,65 @@ r = nil
         }
 
         /// <summary>
+        /// A constant or class variable assigned in a `refine' block goes to the module around it, with MRI's warning
+        /// (vm_ensure_not_refinement_module; CRuby's TestRefinement#test_warn_setconst_in_refinmenet).
+        /// </summary>
+        public void Refinements_SetConstWarning1() {
+            TestOutput(@"
+err = Object.new
+def err.write(*s) = (($w ||= +'') << s.join; s.join.bytesize)
+$stderr = err
+eval <<'RUBY', nil, 'test.rb', 1
+module RefConstM
+  refine String do
+    FOO = 123
+    @@foo = 456
+  end
+end
+RUBY
+$stderr = STDERR
+print $w
+p RefConstM.constants, RefConstM.class_variables
+", @"
+test.rb:3: warning: not defined at the refinement, but at the outer class/module
+test.rb:4: warning: not defined at the refinement, but at the outer class/module
+[:FOO]
+[:@@foo]
+", 0, 2);
+        }
+
+        /// <summary>
+        /// undef and undef_method in a refinement find the method in the refined class, which MRI makes the refinement's
+        /// superclass: `undef +' in `refine String' hides String#+ where the refinement is used (CRuby's
+        /// TestRefinement#test_undef_original_method). A method the class does not have is still a NameError.
+        /// </summary>
+        public void Refinements_UndefOriginal1() {
+            TestOutput(@"
+module NoPlus
+  refine String do
+    undef +
+  end
+end
+module NoUpcase
+  refine(String) { undef_method :upcase }
+end
+p ""a"" + ""b""
+module UsesNoPlus
+  using NoPlus
+  using NoUpcase
+  (""a"" + ""b"" rescue p($!.class))
+  (""a"".upcase rescue p($!.class))
+end
+p((Module.new { refine(String) { undef_method :nope } } rescue $!.class))
+", @"
+""ab""
+NoMethodError
+NoMethodError
+NameError
+");
+        }
+
+        /// <summary>
         /// "#{sym}" is the Symbol's name while Symbol#to_s is the built-in one, even under a refinement of it (MRI's
         /// vm_objtostring); a redefined Symbol#to_s is called as any other to_s, refinements included.
         /// </summary>
