@@ -11408,10 +11408,11 @@ class IO
           end
           value = value.to_i
         elsif !value.is_a?(::Integer)
-          unless value.respond_to?(:to_int)
+          # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+          unless __ir_responds_to__(value, :to_int)
             ::Kernel.raise(::TypeError, "no implicit conversion of #{::IO::Buffer.__class_name__(value)} into Integer")
           end
-          value = value.to_int
+          value = value.__send__(:to_int)
         end
         if wide
           if unsigned ? (value >= 0x1_0000_0000_0000_0000 || value <= -0x1_0000_0000_0000_0000) :
@@ -12602,11 +12603,12 @@ class IO
   # else, and anything that does not fit is out of range rather than convertible.
   def __advise_offset__(value)
     unless value.is_a?(::Integer)
-      unless value.respond_to?(:to_int)
+      # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+      unless __ir_responds_to__(value, :to_int)
         ::Kernel.raise(::TypeError,
                        "no implicit conversion of #{value.class} into Integer")
       end
-      value = value.to_int
+      value = value.__send__(:to_int)
     end
     if value > 0x7fffffffffffffff || value < -0x8000000000000000
       ::Kernel.raise(::RangeError, "bignum too big to convert into 'long long'")
@@ -12638,10 +12640,11 @@ class IO
   # there is no pread/pwrite underneath.
   def __io_to_int__(value)
     return value if value.is_a?(::Integer)
-    unless value.respond_to?(:to_int)
+    # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
+    unless __ir_responds_to__(value, :to_int)
       ::Kernel.raise(::TypeError, "no implicit conversion of #{value.nil? ? 'nil' : value.class} into Integer")
     end
-    value.to_int
+    value.__send__(:to_int)
   end
   private :__io_to_int__
 

@@ -14657,6 +14657,35 @@ true
         }
 
         /// <summary>
+        /// IO#advise, #pread and #pwrite offsets and IO::Buffer#set_value's value take a private #to_int, as
+        /// NUM2OFFT and rb_to_int do. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_IO1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+path = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_private_to_int_#{$$}"")
+File.write(path, ""abcdef"")
+File.open(path, ""r+"") { |f| p f.advise(:normal, o, o), f.pread(o, o), f.pwrite(""XY"", o) }
+p File.read(path)
+File.delete(path)
+Warning[:experimental] = false
+b = IO::Buffer.new(4)
+b.set_value(:U8, 0, o)
+p b.get_value(:U8, 0)
+", @"
+nil
+""cd""
+2
+""abXYef""
+2
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.
