@@ -3049,6 +3049,396 @@ p((JSON.parse('{""a"":1,""a"":2}', allow_duplicate_key: false) rescue $!.message
         }
 
         /// <summary>
+        /// A Hash whose String and Symbol keys say the same name, generated: a GeneratorError with
+        /// allow_duplicate_key: false, a deprecation warning without the option, nothing with true, as the
+        /// json gem's JSON.on_mixed_keys_hash does. It was written with the name twice, whatever the option.
+        /// </summary>
+        public void Json_GenerateMixedKeys1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+def Warning.warn(message, category: nil)
+  puts ""#{category.inspect} #{message.sub(/\A[^:]*:(\d+): /, 'line \1: ')}""
+end
+Warning[:deprecated] = true
+def t(l) = (puts ""#{l}: #{yield.inspect}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+
+# a Hash whose String and Symbol keys say the same name: a GeneratorError with allow_duplicate_key: false,
+# a deprecation warning without the option, nothing with true
+t('false') { JSON.generate({ 'a' => 1, a: 2 }, allow_duplicate_key: false) }
+t('false nested') { JSON.generate([{ 'x' => { 'a' => 1, a: 2 } }], allow_duplicate_key: false) }
+t('false Integer and String') { JSON.generate({ 1 => 1, '1' => 2 }, allow_duplicate_key: false) }
+t('false String first') { JSON.generate({ '1' => 1, 1 => 2 }, allow_duplicate_key: false) }
+t('false distinct') { JSON.generate({ 'a' => 1, b: 2 }, allow_duplicate_key: false) }
+t('State false') { JSON::State.new(allow_duplicate_key: false).generate({ 'a' => 1, a: 2 }) }
+t('true') { JSON.generate({ 'a' => 1, a: 2 }, allow_duplicate_key: true) }
+t('default') { JSON.generate({ 'a' => 1, a: 2 }) }
+t('default State') { JSON::State.new.generate({ 'c' => 1, c: 2 }) }
+t('default to_json') { { 'b' => 1, b: 2 }.to_json }
+t('State') { [JSON::State.new.to_h.key?(:allow_duplicate_key), JSON::State.new(allow_duplicate_key: true).to_h[:allow_duplicate_key], JSON::State.new.send(:allow_duplicate_key?)] }
+t('private') { [JSON.respond_to?(:on_mixed_keys_hash), JSON.respond_to?(:on_mixed_keys_hash, true)] }
+", @"
+false: JSON::GeneratorError: detected duplicate key ""a"" in {""a"" => 1, a: 2}
+false nested: JSON::GeneratorError: detected duplicate key ""a"" in {""a"" => 1, a: 2}
+false Integer and String: JSON::GeneratorError: detected duplicate key ""1"" in {1 => 1, ""1"" => 2}
+false String first: ""{\""1\"":1,\""1\"":2}""
+false distinct: ""{\""a\"":1,\""b\"":2}""
+State false: JSON::GeneratorError: detected duplicate key ""a"" in {""a"" => 1, a: 2}
+true: ""{\""a\"":1,\""a\"":2}""
+:deprecated line 19: warning: detected duplicate key ""a"" in {""a"" => 1, a: 2}.
+This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true`
+default: ""{\""a\"":1,\""a\"":2}""
+:deprecated line 20: warning: detected duplicate key ""c"" in {""c"" => 1, c: 2}.
+This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true`
+default State: ""{\""c\"":1,\""c\"":2}""
+:deprecated line 21: warning: detected duplicate key ""b"" in {""b"" => 1, b: 2}.
+This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true`
+default to_json: ""{\""b\"":1,\""b\"":2}""
+State: [false, true, nil]
+private: [false, true]
+");
+        }
+
+        /// <summary>
+        /// A ParserConfig converts max_nesting once, when it is made, and every parse keeps that Integer,
+        /// as the json gem's parser_config_init does; a parse converted it again.
+        /// </summary>
+        public void Json_ParserConfigMaxNesting1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# a ParserConfig converts max_nesting once, when it is made, and keeps the Integer
+limit = Object.new
+$calls = 0
+def limit.to_int = ($calls += 1) + 1
+config = JSON::Ext::ParserConfig.new(max_nesting: limit)
+p $calls, config.parse('[[1]]'), (config.parse('[[[1]]]') rescue $!.message), $calls
+p JSON::Ext::ParserConfig.new(max_nesting: 1.9).parse('[1]'), (JSON::Ext::ParserConfig.new(max_nesting: 1.9).parse('[[1]]') rescue $!.message)
+p JSON::Ext::ParserConfig.new(max_nesting: false).parse('[[[[1]]]]'), JSON::Ext::ParserConfig.new(max_nesting: 0).parse('[[1]]')
+p JSON::Parser.new('[[[1]]]', max_nesting: 2).then { |pr| [(pr.parse rescue $!.message), (pr.parse rescue $!.message)] }
+", @"
+1
+[[1]]
+""nesting of 3 is too deep""
+1
+[1]
+""nesting of 2 is too deep""
+[[[[1]]]]
+[[1]]
+[""nesting of 3 is too deep"", ""nesting of 3 is too deep""]
+");
+        }
+
+        /// <summary>
+        /// JSON.parse and JSON::Ext::Parser.parse read the options between the two conversions of the source's
+        /// encoding, as the json gem's cParser_m_parse does: a max_nesting that is no Integer is the error before
+        /// a second encode that raises.
+        /// </summary>
+        public void Json_ParseOptionsBetweenConversions1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# the options are read between the two conversions of the source's encoding: a max_nesting that is no
+# Integer is the error before a second encode that raises
+s = '[1]'.encode('UTF-16LE')
+def s.encode(*)
+  second = '[1]'.encode('UTF-16BE')
+  def second.encode(*) = raise(ArgumentError, 'second encode')
+  second
+end
+p((JSON::Parser.parse(s, max_nesting: 'bad') rescue [$!.class, $!.message]))
+p((JSON.parse(s, max_nesting: 'bad') rescue [$!.class, $!.message]))
+p((JSON.parse(s, max_nesting: 2) rescue [$!.class, $!.message]))
+", @"
+[TypeError, ""no implicit conversion of String into Integer""]
+[TypeError, ""no implicit conversion of String into Integer""]
+[ArgumentError, ""second encode""]
+");
+        }
+
+        /// <summary>
+        /// A duplicate key that on_load made of something other than a String is reported with its inspect
+        /// (duplicate key 7), as the json gem's rb_inspect does; it was an InvalidCastException.
+        /// </summary>
+        public void Json_DuplicateKeyFromOnLoad1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# a duplicate key that on_load made of something else is inspected as it is, Symbols as their names
+def t(l) = (puts ""#{l}: #{yield.inspect}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+seven = ->(v) { v.is_a?(String) ? 7 : v }
+t('Integer, false') { JSON.parse('{""a"":1,""b"":2}', on_load: seven, allow_duplicate_key: false) }
+t('Integer, true') { JSON.parse('{""a"":1,""b"":2}', on_load: seven, allow_duplicate_key: true) }
+t('Array') { JSON.parse('{""a"":1,""b"":2}', on_load: ->(v) { v.is_a?(String) ? [1, 's'] : v }, allow_duplicate_key: false) }
+t('Symbol') { JSON.parse('{""a"":1,""b"":2}', on_load: ->(v) { v.is_a?(String) ? :k : v }, allow_duplicate_key: false) }
+", @"
+Integer, false: JSON::ParserError: duplicate key 7 at line 1 column 1
+Integer, true: {7 => 2}
+Array: JSON::ParserError: duplicate key [1, ""s""] at line 1 column 1
+Symbol: JSON::ParserError: duplicate key ""k"" at line 1 column 1
+");
+        }
+
+        /// <summary>
+        /// A key on_load answers nil for is the Hash's nil key - kept, a duplicate, or rejected under
+        /// allow_duplicate_key: false as duplicate key nil - as in the json gem; it was an ArgumentNullException.
+        /// </summary>
+        public void Json_NilKeyFromOnLoad1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# a key on_load made nil is the Hash's nil key, duplicate or not
+def t(l) = (puts ""#{l}: #{yield.inspect}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+to_nil = ->(v) { v.is_a?(String) ? nil : v }
+t('nil key') { JSON.parse('{""a"":1}', on_load: to_nil) }
+t('nil keys, true') { JSON.parse('{""a"":1,""b"":2}', on_load: to_nil, allow_duplicate_key: true) }
+t('nil keys, false') { JSON.parse('{""a"":1,""b"":2}', on_load: to_nil, allow_duplicate_key: false) }
+t('nil and a key') { JSON.parse('{""a"":1,""b"":2}', on_load: ->(v) { v == 'a' ? nil : v }).to_a }
+t('freeze') { JSON.parse('{""a"":1}', on_load: to_nil, freeze: true).then { |h| [h, h.frozen?, h.key?(nil)] } }
+", @"
+nil key: {nil => 1}
+nil keys, true: {nil => 2}
+nil keys, false: JSON::ParserError: duplicate key nil at line 1 column 1
+nil and a key: [[nil, 1], [""b"", 2]]
+freeze: [{nil => 1}, true, true]
+");
+        }
+
+        /// <summary>
+        /// The generator's as_json is a Proc or what its to_proc answers, as in the json gem: an object whose
+        /// to_proc answers a Proc is called; one that answers something else, or has none, is a TypeError.
+        /// </summary>
+        public void Json_AsJsonToProc1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# as_json is a Proc, or what to_proc answers
+def t(l) = (puts ""#{l}: #{yield.inspect}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+converts = Object.new
+def converts.to_proc = ->(o, _k) { ""P#{o}"" }
+not_a_proc = Object.new
+def not_a_proc.to_proc = 1
+t('to_proc') { JSON.generate([1r], strict: true, as_json: converts) }
+t('to_proc not a Proc') { JSON.generate([1r], strict: true, as_json: not_a_proc) }
+t('no to_proc') { JSON.generate([1r], strict: true, as_json: Object.new) }
+t('Proc') { JSON.generate([1r], strict: true, as_json: proc { |o| o.to_s }) }
+t('Symbol') { JSON.generate([1r], strict: true, as_json: :to_s) }
+", @"
+to_proc: ""[\""P1/1\""]""
+to_proc not a Proc: TypeError: can't convert Object to Proc (Object#to_proc gives Integer)
+no to_proc: TypeError: no implicit conversion of Object into Proc
+Proc: ""[\""1/1\""]""
+Symbol: ArgumentError: wrong number of arguments (given 1, expected 0)
+");
+        }
+
+        /// <summary>
+        /// A Hash key of a String subclass is written as what its to_s answers, which must be a String, as the
+        /// json gem's convert_string_subclass does; it was written as its own characters.
+        /// </summary>
+        public void Json_StringSubclassKey1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# a key of a String subclass is written as what its to_s answers, which must be a String
+def t(l) = (puts ""#{l}: #{yield.inspect}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+class WireKey < String
+  def to_s = 'wire'
+end
+class BadKey < String
+  def to_s = 1
+end
+t('key') { JSON.generate({ WireKey.new('raw') => 1 }) }
+t('key strict') { JSON.generate({ WireKey.new('raw') => 1 }, strict: true) }
+t('key pretty') { JSON.pretty_generate({ WireKey.new('raw') => 1 }) }
+t('value') { JSON.generate([WireKey.new('raw')]) }
+t('to_s not a String') { JSON.generate({ BadKey.new('raw') => 1 }) }
+t('plain String') { JSON.generate({ 'raw' => 1 }) }
+", @"
+key: ""{\""wire\"":1}""
+key strict: ""{\""wire\"":1}""
+key pretty: ""{\n  \""wire\"": 1\n}""
+value: ""[\""raw\""]""
+to_s not a String: TypeError: can't convert BadKey to String (BadKey#to_s gives Integer)
+plain String: ""{\""raw\"":1}""
+");
+        }
+
+        /// <summary>
+        /// Under strict, as_json is asked about a String JSON cannot take as it is (one to transcode, or not
+        /// valid) before it is transcoded, as the json gem's ensure_valid_encoding does; a String in another
+        /// encoding was transcoded without asking.
+        /// </summary>
+        public void Json_AsJsonTranscode1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# under strict, as_json is asked about a String JSON cannot take as it is - in an encoding to transcode,
+# or not valid - before it is transcoded; without an answer of its own it is transcoded as usual
+def t(l) = (puts ""#{l}: #{yield}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+latin = 'é'.encode('ISO-8859-1')
+t('value') { JSON.generate([latin], strict: true, as_json: ->(_o, _k) { 'replacement' }) }
+t('key') { JSON.generate({ latin => 1 }, strict: true, as_json: ->(_o, _k) { 'rk' }) }
+t('same back') { JSON.generate([latin], strict: true, as_json: ->(o, _k) { o }) }
+t('no as_json') { JSON.generate([latin], strict: true) }
+t('not strict') { JSON.generate([latin], as_json: ->(_o, _k) { 'x' }) }
+t('UTF-8') { JSON.generate(['é'], strict: true, as_json: ->(_o, _k) { 'x' }) }
+t('ASCII in Latin-1') { JSON.generate(['a'.encode('ISO-8859-1')], strict: true, as_json: ->(_o, _k) { 'x' }) }
+t('answer in Latin-1') { JSON.generate([latin], strict: true, as_json: ->(_o, _k) { 'ü'.encode('ISO-8859-1') }) }
+t('invalid UTF-8') { JSON.generate([""\xff"".dup.force_encoding('UTF-8')], strict: true, as_json: ->(_o, _k) { 'ok' }) }
+", @"
+value: [""replacement""]
+key: {""rk"":1}
+same back: [""é""]
+no as_json: [""é""]
+not strict: [""é""]
+UTF-8: [""é""]
+ASCII in Latin-1: [""a""]
+answer in Latin-1: JSON::GeneratorError: source sequence is illegal/malformed utf-8
+invalid UTF-8: [""ok""]
+");
+        }
+
+        /// <summary>
+        /// State#generate and Coder#dump take false, as nil, for no IO and answer the JSON, as the json gem's
+        /// cState_generate does; false was written to.
+        /// </summary>
+        public void Json_StateGenerateFalse1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'; require 'stringio'
+
+# State#generate's and Coder#dump's IO: nil and false are none, and the JSON is the answer
+io = StringIO.new
+p JSON::State.new.generate([1], false), JSON::State.new.generate([1], nil), JSON::State.new.generate([1], io).equal?(io), io.string
+p JSON::Coder.new.dump([2], false), JSON::Coder.new.dump([2])
+", @"
+""[1]""
+""[1]""
+true
+""[1]""
+""[2]""
+""[2]""
+");
+        }
+
+        /// <summary>
+        /// A frozen JSON::State's options do not change: its setters, configure and merge are a FrozenError, as
+        /// in the json gem; a Coder's frozen State could be made non-strict.
+        /// </summary>
+        public void Json_StateFrozen1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# a frozen State's options do not change: a setter, configure, merge and []= are a FrozenError
+def t(l) = (puts ""#{l}: #{yield.inspect.gsub(/0x\h+/, 'X')}"" rescue puts ""#{l}: #{$!.class}: #{$!.message.gsub(/0x\h+/, 'X')}"")
+frozen = JSON::State.new.freeze
+t('setter') { frozen.indent = 'x' }
+t('strict=') { frozen.strict = true }
+t('configure') { frozen.configure(indent: 'x') }
+t('merge') { frozen.merge(indent: 'x') }
+t('unchanged') { [frozen.indent, frozen.strict] }
+t('receiver') { (frozen.indent = 'x') rescue $!.receiver.equal?(frozen) }
+t('Coder') { JSON::Coder.new.instance_variable_get(:@state).tap { |st| st.strict = false } }
+t('Coder dump') { JSON::Coder.new.dump([Object.new]) }
+t('not frozen') { st = JSON::State.new; st.indent = '  '; st.configure(space: ' '); [st.indent, st.space] }
+", @"
+setter: FrozenError: can't modify frozen JSON::Ext::Generator::State: #<JSON::Ext::Generator::State:X>
+strict=: FrozenError: can't modify frozen JSON::Ext::Generator::State: #<JSON::Ext::Generator::State:X>
+configure: FrozenError: can't modify frozen JSON::Ext::Generator::State: #<JSON::Ext::Generator::State:X>
+merge: FrozenError: can't modify frozen JSON::Ext::Generator::State: #<JSON::Ext::Generator::State:X>
+unchanged: ["""", false]
+receiver: true
+Coder: FrozenError: can't modify frozen JSON::Ext::Generator::State: #<JSON::Ext::Generator::State:X>
+Coder dump: JSON::GeneratorError: Object not allowed in JSON
+not frozen: [""  "", "" ""]
+");
+        }
+
+        /// <summary>
+        /// JSON.parse reads the options an options Hash answers through its default proc or default, as the
+        /// json gem's ParserOptions.prepare does; its fast path read only the keys the Hash had.
+        /// </summary>
+        public void Json_ParseOptionsDefault1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# options a Hash answers through its default proc or default are read, as ParserOptions.prepare reads them
+class MyArray < Array; end
+class MyHash < Hash; end
+by_proc = Hash.new { |_h, k| k == :array_class ? MyArray : nil }
+p JSON.parse('[1]', by_proc).class, JSON.load('[1]', nil, by_proc).class
+p((JSON.parse('{""a"":[1]}', Hash.new(MyHash)) rescue $!.message))
+p JSON.parse('{""a"":[1]}', { object_class: MyHash }).class, JSON.parse('[1]', {}).class
+", @"
+MyArray
+Array
+""undefined method 'call' for class MyHash""
+MyHash
+Array
+");
+        }
+
+        /// <summary>
+        /// A JSON::Ext::Parser.parse defined anew in its place is what JSON.parse, parse! and load call, with
+        /// options or without, as in the json gem; with options they took the C# parser's fast path.
+        /// </summary>
+        public void Json_ParserParseRedefined1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# JSON::Ext::Parser.parse defined anew in its place is what JSON.parse calls, with options or without
+p JSON.parse('[1]', {}), JSON::Ext::Parser.singleton_methods(false), JSON.constants.include?(:PARSE_REDEFINED)
+class << JSON::Ext::Parser
+  alias_method :original_parse, :parse
+  def parse(source, opts) = [:redefined, original_parse(source, opts)]
+end
+p JSON.parse('[1]'), JSON.parse('[1]', {}), JSON.parse('[1]', symbolize_names: true), JSON.load('[2]'), JSON.parse!('[3]')
+", @"
+[1]
+[:parse]
+false
+[:redefined, [1]]
+[:redefined, [1]]
+[:redefined, [1]]
+[:redefined, [2]]
+[:redefined, [3]]
+");
+        }
+
+        /// <summary>
+        /// The line and column of each duplicate-key warning, json 2.18's (newlines counted as its cursor_position counts them), now counted on from the last warning's position rather than walked back from each object, out of order for an outer object after its inner ones.
+        /// </summary>
+        public void Json_DuplicateKeyWarningPosition1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+MSGS = []
+JSON.singleton_class.prepend(Module.new { def deprecation_warning(message, *) = MSGS << message })
+docs = [
+  %Q({""a"":1,""a"":2}),
+  %Q([{""a"":1,""a"":2},\n {""b"":1,""b"":2},\n\n  {""c"":1,""c"":2}, {""d"":1,""d"":2}]),
+  %Q({""o"":{""i"":{""x"":1,""x"":2},\n""i2"":{""y"":1,""y"":2}},\n""o"":3}),
+  %Q(\n{""a"":1,""a"":2}),
+  %Q([\r\n{""a"":1,""a"":2}\r\n,\n{""a"":1,""a"":2}]),
+]
+docs.each { |d| JSON.parse(d) }
+MSGS.each { |m| puts m[/\A.*?key \S+|at line .*\z/] + "" "" + m[/at line .*\z/] }
+", @"
+detected duplicate key ""a"" at line 1 column 1
+detected duplicate key ""a"" at line 1 column 2
+detected duplicate key ""b"" at line 1 column 2
+detected duplicate key ""c"" at line 3 column 3
+detected duplicate key ""d"" at line 3 column 18
+detected duplicate key ""x"" at line 1 column 11
+detected duplicate key ""y"" at line 1 column 6
+detected duplicate key ""o"" at line 1 column 1
+detected duplicate key ""a"" at line 1 column 1
+detected duplicate key ""a"" at line 1 column 1
+detected duplicate key ""a"" at line 3 column 1
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a
