@@ -13183,6 +13183,10 @@ class Struct
   alias :__struct_values__ :values
   alias :__struct_aref__ :[]
   private :__struct_members__, :__struct_values__, :__struct_aref__
+  # #values as an UnboundMethod, for #values_at: a member reader of any name, __struct_values__ included,
+  # cannot shadow a constant
+  IR_STRUCT_VALUES = instance_method(:values)
+  private_constant :IR_STRUCT_VALUES
 
   # Without a block an index loop over the two, where a block per member through #each_with_index
   # and #[] made Struct.new(:x, :y).new(1, 2).to_h 549 ns against CRuby's 133 (perf/structtoh).
@@ -13257,10 +13261,10 @@ class Struct
     result
   end
 
-  # The struct's own methods are called through names a member cannot take (__struct_values__,
-  # ::Kernel.raise, Struct.__index_arg__): Struct.new(:to_a, :raise) has readers of those names.
+  # The struct's own methods are called through names a member cannot take (IR_STRUCT_VALUES,
+  # ::Kernel.raise, Struct.__index_arg__): Struct.new(:to_a, :raise, :__struct_values__) has readers of those names.
   def values_at(*args)
-    values = __struct_values__
+    values = IR_STRUCT_VALUES.bind_call(self)
     count = values.size
     result = []
     args.each do |arg|

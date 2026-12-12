@@ -14894,6 +14894,9 @@ q = Object.new; def q.respond_to_missing?(m, p) = m == :to_int; def q.method_mis
 p(([1, 2, 3].first(q) rescue $!), (Integer.try_convert(q) rescue $!))
 r = Object.new; r.singleton_class.class_eval { private def to_int = 2 }
 p [1, 2, 3].first(r), Integer.try_convert(r)
+class PS < String; private def respond_to?(m, p = false) = m == :to_int ? false : super; end
+u = Object.new; u.singleton_class.class_eval { private def respond_to?(m, p = false) = false; private def to_int = 2 }
+p Integer.try_convert(PS.new(""x"").freeze), Integer.try_convert(u), ([1, 2, 3].first(u) rescue $!)
 ", @"
 nil
 nil
@@ -14904,11 +14907,15 @@ nil
 2
 [1, 2]
 2
+nil
+nil
+#<TypeError: no implicit conversion of Object into Integer>
 ");
         }
 
         /// <summary>
-        /// Struct#values_at works for a struct whose members are named like the helpers it calls (__ir_int_result__, to_a, raise):
+        /// Struct#values_at works for a struct whose members are named like the helpers it calls (__ir_int_result__, to_a, raise,
+        /// __struct_values__):
         /// it calls them through names a member cannot take. Expected output is CRuby 4.0's.
         /// </summary>
         public void Struct_ValuesAtMemberNames1() {
@@ -14919,6 +14926,8 @@ s = S.new(1, 2, 3, 4)
 o = Object.new; def o.to_int = 1
 p s.values_at(0), s.values_at(o), s.values_at(-1), s.values_at(1..2)
 p((s.values_at(9) rescue $!), (s.values_at(""x"") rescue $!), (s.values_at(-9) rescue $!))
+V = Struct.new(:__struct_values__, :b)
+p V.new(nil, 2).values_at(0, 1), V.new(5, 6).values_at(-1..)
 ", @"
 [1]
 [2]
@@ -14927,6 +14936,8 @@ p((s.values_at(9) rescue $!), (s.values_at(""x"") rescue $!), (s.values_at(-9) r
 #<IndexError: offset 9 too large for struct(size:4)>
 #<TypeError: no implicit conversion of String into Integer>
 #<IndexError: offset -9 too small for struct(size:4)>
+[nil, 2]
+[6]
 ");
         }
 

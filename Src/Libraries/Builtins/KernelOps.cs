@@ -1863,8 +1863,11 @@ namespace IronRuby.Builtins {
             RubyClass cls = context.GetImmediateClassOf(obj);
             var respondTo = GetDefinedVisibility(cls, "respond_to?");
             bool askable = respondTo == RubyMethodVisibility.Public || respondTo == RubyMethodVisibility.Protected;
-            if (askable && !IsKernelLibraryMethod(context, cls, "respond_to?")) {
-                return Protocols.IsTrue(respondToSite.Target(respondToSite, obj, methodName));
+            // An override is asked in any visibility, as vm_call0 calls it in MRI: a private #respond_to? that
+            // answers false keeps a private #to_int from converting.
+            if (respondTo != RubyMethodVisibility.None && !IsKernelLibraryMethod(context, cls, "respond_to?")) {
+                var anySite = respondToStorage.GetCallSite("respond_to?", new RubyCallSignature(1, RubyCallFlags.HasImplicitSelf));
+                return Protocols.IsTrue(anySite.Target(anySite, obj, methodName));
             }
             if (GetDefinedVisibility(cls, name) != RubyMethodVisibility.None) {
                 return true;
