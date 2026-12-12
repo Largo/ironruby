@@ -2317,6 +2317,25 @@ character class has ']' without escape: /[]#]/
         }
 
         /// <summary>
+        /// A backreference with a level to a group the pattern does not have (\k<2+0> with one group) is "invalid backref
+        /// number/name" once the pattern is read, as \k<2> is; one to a later group (\k<1+0>(a)) is valid. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LevelReferenceBounds1() {
+            TestOutput(@"
+['(a)\k<2+0>', '(a)\k<2-1>', '\k<1+0>(a)', '(a)\k<1+0>', '(a)(b)\k<2+0>', '(a)\k<-2+0>'].each do |s|
+  p((Regexp.new(s).match(""aabb"") rescue $!))
+end
+", @"
+#<RegexpError: invalid backref number/name: /(a)\k<2+0>/>
+#<RegexpError: invalid backref number/name: /(a)\k<2-1>/>
+nil
+#<MatchData ""aa"" 1:""a"">
+#<MatchData ""abb"" 1:""a"" 2:""b"">
+#<RegexpError: invalid backref number/name: /(a)\k<-2+0>/>
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.

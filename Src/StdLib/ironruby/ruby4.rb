@@ -13257,8 +13257,10 @@ class Struct
     result
   end
 
+  # The struct's own methods are called through names a member cannot take (__struct_values__,
+  # ::Kernel.raise, Struct.__index_arg__): Struct.new(:to_a, :raise) has readers of those names.
   def values_at(*args)
-    values = to_a
+    values = __struct_values__
     count = values.size
     result = []
     args.each do |arg|
@@ -13266,7 +13268,7 @@ class Struct
         first = arg.begin
         first = first.nil? ? 0 : first.to_int
         first += count if first < 0
-        raise RangeError, "#{arg} out of range" if first < 0
+        ::Kernel.raise RangeError, "#{arg} out of range" if first < 0
         last = arg.end
         if last.nil?
           last = count - 1
@@ -13281,23 +13283,29 @@ class Struct
           i += 1
         end
       else
-        # an implicit conversion, which a private #to_int makes too (rb_check_funcall)
-        unless __ir_responds_to__(arg, :to_int)
-          raise TypeError, "no implicit conversion of #{arg.class} into Integer"
-        end
-        index = __ir_int_result__(arg, arg.__send__(:to_int))
+        index = ::Integer === arg ? arg : ::Struct.__send__(:__index_arg__, arg)
         normalized = index < 0 ? index + count : index
         if normalized < 0
-          raise IndexError, "offset #{index} too small for struct(size:#{count})"
+          ::Kernel.raise IndexError, "offset #{index} too small for struct(size:#{count})"
         end
         if normalized >= count
-          raise IndexError, "offset #{index} too large for struct(size:#{count})"
+          ::Kernel.raise IndexError, "offset #{index} too large for struct(size:#{count})"
         end
         result << values[normalized]
       end
     end
     result
   end
+
+  # #values_at's index: an implicit conversion, which a private #to_int makes too (rb_check_funcall),
+  # asked of Struct rather than of the struct, whose members may be named like the helpers.
+  def self.__index_arg__(arg)
+    unless __ir_responds_to__(arg, :to_int)
+      ::Kernel.raise TypeError, "no implicit conversion of #{arg.class} into Integer"
+    end
+    __ir_int_result__(arg, arg.__send__(:to_int))
+  end
+  private_class_method :__index_arg__
 
   # #each / #each_pair / #select return an Enumerator when no block is given.
   alias :__struct_each__ :each
