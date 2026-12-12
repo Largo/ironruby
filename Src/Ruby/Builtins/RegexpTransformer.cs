@@ -976,6 +976,15 @@ namespace IronRuby.Builtins {
                     }
 
                     case '(': {
+                        if (_index + 1 < _rubyPattern.Length && _rubyPattern[_index] == '?' && _rubyPattern[_index + 1] == '#') {
+                            // a (?#...) comment is no token (Onigmo skips it as it fetches the next one): what comes before it
+                            // is still the last token, for the nested-repeat warning ((?:a*(?#x))+ warns as (?:a*)+ does) and
+                            // for the group's atom count
+                            ParseGroup();
+                            pendingGroupInner = groupInner;
+                            _loopGuardPending = loopGuard;
+                            break;
+                        }
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         atoms++;

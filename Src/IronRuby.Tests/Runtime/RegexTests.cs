@@ -1605,6 +1605,26 @@ invalid Unicode Property \p: /\pL/
         }
 
         /// <summary>
+        /// A (?#...) comment is no token (Onigmo skips it as it fetches the next one): (?:a*(?#note))+ warns about the nested
+        /// repeat as (?:a*)+ does, and a quantifier after a comment applies to what came before it. Expected output is CRuby 4.0's
+        /// (the pattern after the warning, where CRuby writes a comment as (?#), is left out).
+        /// </summary>
+        public void Regex_CommentNotAtom1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """").sub(/: \/.*\z/m, ""\n""))
+%w[(?:a*(?#note))+ (?:a*(?#n)b)+ (?:(?#n)a*)+ a*(?#x)* a(?#x)*].each { |s| Regexp.new(s) }
+p Regexp.new(""a(?#x)*"").match(""aaa"")[0], Regexp.new(""(?:a*(?#n))+"").match(""aa"")[0]
+", @"
+regular expression has redundant nested repeat operator '*'
+regular expression has redundant nested repeat operator '*'
+regular expression has redundant nested repeat operator '*'
+regular expression has redundant nested repeat operator '*'
+""aaa""
+""aa""
+", 0, 4);
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.
