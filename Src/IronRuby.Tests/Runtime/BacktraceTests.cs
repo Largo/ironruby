@@ -2256,5 +2256,37 @@ e = ([1, 2].first(o) rescue $!); p e.backtrace.first(2).map { |l| l.sub(/^.*\//,
 [""Backtrace_ConversionArityFrame1.rb:3:in 'to_int'"", ""Backtrace_ConversionArityFrame1.rb:12:in 'Array#first'""]
 ");
         }
+
+        /// <summary>
+        /// An arity error keeps the frames of the method it was raised for (Object#m; a conversion method's and its library caller's,
+        /// to_int and Array#first) when an ArgumentError#initialize of the program's own makes the runtime build the exception again
+        /// through ArgumentError.new: the replacement takes them with the trace (or has them in a trace formatted already, read in an
+        /// ensure). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Backtrace_ArityFrameReplacedException1() {
+            TestOutput(@"
+require 'ruby4'
+def m(a) = a
+o = Object.new
+def o.to_int(x) = 1
+def labels = (yield; nil) rescue $!.backtrace_locations.first(3).map { |l| [l.lineno, l.label] }
+p labels { m }
+p labels { [1].first(o) }
+class ArgumentError
+  def initialize(*a) = super
+end
+p labels { m }
+p labels { [1].first(o) }
+p labels { begin; m; ensure; $!.backtrace; end }
+p labels { begin; [1].first(o); ensure; $!.backtrace; end }
+", @"
+[[3, ""Object#m""], [7, ""block in <main>""], [6, ""Object#labels""]]
+[[5, ""to_int""], [8, ""Array#first""], [8, ""block in <main>""]]
+[[3, ""Object#m""], [12, ""block in <main>""], [6, ""Object#labels""]]
+[[5, ""to_int""], [13, ""Array#first""], [13, ""block in <main>""]]
+[[3, ""Object#m""], [14, ""block in <main>""], [6, ""Object#labels""]]
+[[5, ""to_int""], [15, ""Array#first""], [15, ""block in <main>""]]
+");
+        }
     }
 }
