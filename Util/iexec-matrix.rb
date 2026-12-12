@@ -7,7 +7,13 @@
 #
 #   ruby Util/iexec-matrix.rb > /tmp/mri.txt
 #   ./ir.sh Util/iexec-matrix.rb > /tmp/ir.txt
-#   diff /tmp/mri.txt /tmp/ir.txt
+#   ./ir.sh -X:CompilationThreshold 0 Util/iexec-matrix.rb > /tmp/compiled.txt
+#   diff /tmp/mri.txt /tmp/ir.txt && diff /tmp/mri.txt /tmp/compiled.txt
+#
+# As built, a block of a file being loaded is compiled after 200 calls, in the background, so the warm row runs the
+# interpreted block with its call sites warm; with -X:CompilationThreshold 0 every block is compiled, synchronously, at
+# its first call, and both rows run the compiled one. (Util/perf/gate-matrices.rb ... --mode 'compiled=-X:CompilationThreshold 0'
+# runs the third.)
 $VERBOSE = nil
 $step = 0
 def show
@@ -145,6 +151,8 @@ t('exception from the block') { o.instance_exec { raise ArgumentError, "x#{@a}" 
 t('singleton made by instance_exec def is the receiver\'s') {
   x = Obj.new; x.instance_exec { def sm1 = 1 }; x.singleton_class.instance_methods(false)
 }
+# (singleton_methods is [] with an empty singleton class too: ObjectSpace finds one without making it)
+def singleton_class_made?(x) = ObjectSpace.each_object(Class).any? { |c| c.singleton_class? && c.attached_object.equal?(x) }
 t('instance_exec does not make a singleton class') {
-  x = Obj.new; x.instance_exec { 1 }; x.singleton_methods
+  x = Obj.new; x.instance_exec { 1 }; singleton_class_made?(x)
 }

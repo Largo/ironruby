@@ -1605,6 +1605,261 @@ invalid Unicode Property \p: /\pL/
         }
 
         /// <summary>
+        /// A (?#...) comment is no token (Onigmo skips it as it fetches the next one): (?:a*(?#note))+ warns about the nested
+        /// repeat as (?:a*)+ does, and a quantifier after a comment applies to what came before it. Expected output is CRuby 4.0's
+        /// (the pattern after the warning, where CRuby writes a comment as (?#), is left out).
+        /// </summary>
+        public void Regex_CommentNotAtom1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """").sub(/: \/.*\z/m, ""\n""))
+%w[(?:a*(?#note))+ (?:a*(?#n)b)+ (?:(?#n)a*)+ a*(?#x)* a(?#x)*].each { |s| Regexp.new(s) }
+p Regexp.new(""a(?#x)*"").match(""aaa"")[0], Regexp.new(""(?:a*(?#n))+"").match(""aa"")[0]
+", @"
+regular expression has redundant nested repeat operator '*'
+regular expression has redundant nested repeat operator '*'
+regular expression has redundant nested repeat operator '*'
+regular expression has redundant nested repeat operator '*'
+""aaa""
+""aa""
+", 0, 4);
+        }
+
+        /// <summary>
+        /// Extended mode skips a space, \t, \n, \f and \r, as Onigmo does, but not \v, which stays a literal character.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ExtendedVerticalTab1() {
+            TestOutput(@"
+["" "", ""\t"", ""\n"", ""\v"", ""\f"", ""\r""].each { |c| r = Regexp.new(""a#{c}b"", Regexp::EXTENDED); p [c, r =~ ""ab"", r =~ ""a#{c}b""] }
+p(/a b/x =~ ""a\vb"", /a[ ]b/x =~ ""a b"")
+", @"
+["" "", 0, nil]
+[""\t"", 0, nil]
+[""\n"", 0, nil]
+[""\v"", nil, 0]
+[""\f"", 0, nil]
+[""\r"", 0, nil]
+nil
+0
+");
+        }
+
+        /// <summary>
+        /// In extended mode a { that Onigmo does not read as an interval (a{ 2}, a{1, 2}) is a literal, and the white space
+        /// skipped after it does not make one (a{2} for .NET); a {2} is still a repeat of a. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ExtendedLiteralBrace1() {
+            TestOutput(@"
+['a{ 2}', 'a {2}', 'a{2 }', 'a{1, 2}', 'a{ 1,2}', 'a{2}', 'a{,2}'].each do |s|
+  r = Regexp.new(s, Regexp::EXTENDED)
+  p [s, r =~ ""aa"", r =~ ""a{2}"", r =~ ""a{1,2}"", r =~ ""a{,2}""]
+end
+", @"
+[""a{ 2}"", nil, 0, nil, nil]
+[""a {2}"", 0, nil, nil, nil]
+[""a{2 }"", nil, 0, nil, nil]
+[""a{1, 2}"", nil, nil, 0, nil]
+[""a{ 1,2}"", nil, nil, 0, nil]
+[""a{2}"", 0, nil, nil, nil]
+[""a{,2}"", 0, 0, 0, 0]
+");
+        }
+
+        /// <summary>
+        /// A look-behind's length counts a character that is white space only to Unicode (U+00A0, U+2003) in extended
+        /// mode, which skips only a space, \t, \n, \f and \r. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LookBehindExtendedSpace1() {
+            TestOutput(@"
+def t(s, opt, str) = (Regexp.new(s, opt) =~ str rescue $!.class)
+p t(""(?<=x(?:a| ))b"", Regexp::EXTENDED, ""x b""), t(""(?<=x )b"", Regexp::EXTENDED, ""x b"")
+p t(""(?<=x(?:a| ))b"", Regexp::EXTENDED, ""xb""), t(""(?<=x (?:a| ))b"", Regexp::EXTENDED, ""x b""), t(""(?<=x \t\n)b"", Regexp::EXTENDED, ""xb"")
+", @"
+2
+2
+RegexpError
+2
+1
+");
+        }
+
+        /// <summary>
+        /// In a look-behind {n,n}? is a lazy interval that still takes n characters, while {n}? is the optional {n}:
+        /// the first is allowed, the second has no fixed length. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LookBehindLazyInterval1() {
+            TestOutput(@"
+%w[a{2,2}? a{2}? a{2,}? a{,2}? a{0,0}? a{3,3} (?:ab){2,2}?].each do |s|
+  p [s, (Regexp.new(""(?<=#{s})b"") =~ ""aaab"" rescue $!.message)]
+end
+", @"
+[""a{2,2}?"", 3]
+[""a{2}?"", ""invalid pattern in look-behind: /(?<=a{2}?)b/""]
+[""a{2,}?"", ""invalid pattern in look-behind: /(?<=a{2,}?)b/""]
+[""a{,2}?"", ""invalid pattern in look-behind: /(?<=a{,2}?)b/""]
+[""a{0,0}?"", 3]
+[""a{3,3}"", 3]
+[""(?:ab){2,2}?"", nil]
+");
+        }
+
+        /// <summary>
+        /// A relative call in a look-behind (\g<-1>) is measured as the group it calls, counted back from the groups before
+        /// it: (a+)(?<=\g<-1>) has no fixed length, (aa)(?<=\g<-1>) has. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LookBehindRelativeCall1() {
+            TestOutput(@"
+%w[(a+)(?<=\g<-1>) (aa)(?<=\g<-1>) (a+)(?<=\g<1>) (aa)(b+)(?<=\g<-2>) (aa)(b+)(?<=\g<-1>) (a+)(?<=(b)\g<-1>)].each do |s|
+  p [s, (Regexp.new(s) =~ ""aab"" rescue $!.message)]
+end
+", @"
+[""(a+)(?<=\\g<-1>)"", ""invalid pattern in look-behind: /(a+)(?<=\\g<-1>)/""]
+[""(aa)(?<=\\g<-1>)"", 0]
+[""(a+)(?<=\\g<1>)"", ""invalid pattern in look-behind: /(a+)(?<=\\g<1>)/""]
+[""(aa)(b+)(?<=\\g<-2>)"", nil]
+[""(aa)(b+)(?<=\\g<-1>)"", ""invalid pattern in look-behind: /(aa)(b+)(?<=\\g<-1>)/""]
+[""(a+)(?<=(b)\\g<-1>)"", nil]
+");
+        }
+
+        /// <summary>
+        /// A pattern whose backreference names no group (a**\1) is an error after its warnings too: Regexp.new reports
+        /// them before it raises, as MRI has by then. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_FailedPatternWarnings1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """").sub(/: \/.*\z/m, ""\n""))
+['a**\1', '(a**)\1', 'a{2}*\2'].each do |s|
+  begin
+    p Regexp.new(s).source
+  rescue RegexpError => e
+    puts ""#{e.class}: #{e.message.sub(/: \/.*/, '')}""
+  end
+end
+", @"
+regular expression has redundant nested repeat operator '*'
+RegexpError: invalid backref number/name
+regular expression has redundant nested repeat operator '*'
+""(a**)\\1""
+RegexpError: invalid backref number/name
+", 0, 2);
+        }
+
+        /// <summary>
+        /// A pattern with a call or a level backreference is scanned twice, and when the first scan fails the warnings
+        /// Onigmo gave before the error are still reported (a**\gx[). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_PrescanFailureWarnings1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """").sub(/: \/.*\z/m, ""\n""))
+['a**\gx[', 'a**(?<=\g<1>', '(a)\g<1>*+'].each do |s|
+  begin
+    p Regexp.new(s).source
+  rescue RegexpError => e
+    puts ""#{e.class}: #{e.message.sub(/: \/.*/, '')}""
+  end
+end
+", @"
+regular expression has redundant nested repeat operator '*'
+invalid subexp call
+RegexpError: premature end of char-class
+regular expression has redundant nested repeat operator '*'
+RegexpError: end pattern with unmatched parenthesis
+""(a)\\g<1>*+""
+", 0, 3);
+        }
+
+        /// <summary>
+        /// An interpolated regexp of literal text only (/a#{"b"}**/) is folded into one pattern that is warned about when
+        /// the code is compiled, as /ab**/ is; one with a variable part when it is made. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_FoldedInterpolationWarnings1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """").sub(/: \/.*\z/m, ""\n""))
+eval('p 1; r = /a#{""b""}**/; p r.source')
+eval('p 2; p(/#{""b""}#{""c""}**/.source)')
+eval('p 3; x = ""q""; p(/#{x}**/.source)')
+eval('p 4; p(/a#{1}+*/.source)')
+eval('p 5; def m = /m#{""x""}?*/; p 6')
+", @"
+regular expression has redundant nested repeat operator '*'
+1
+""ab**""
+regular expression has redundant nested repeat operator '*'
+2
+""bc**""
+3
+regular expression has redundant nested repeat operator '*'
+""q**""
+4
+nested repeat operator '+' and '*' was replaced with '*' in regular expression
+""a1+*""
+nested repeat operator '?' and '*' was replaced with '*' in regular expression
+5
+6
+", 0, 5);
+        }
+
+        /// <summary>
+        /// An extended-mode # comment is no token, as white space is not: (?:a*)#note\n+ warns about the nested repeat as
+        /// (?:a*)+ does. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ExtendedCommentNotToken1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """").sub(/: \/.*\z/m, ""\n""))
+[""(?:a*)#note\n+"", ""(?:a*) #c\n #d\n+"", ""a*#x\n*"", ""(?:a*)#n\nb+""].each { |s| Regexp.new(s, Regexp::EXTENDED) }
+p Regexp.new(""a*#x\n*"", Regexp::EXTENDED).match(""aa"")[0]
+", @"
+regular expression has redundant nested repeat operator '*'
+regular expression has redundant nested repeat operator '*'
+regular expression has redundant nested repeat operator '*'
+regular expression has redundant nested repeat operator '*'
+""aa""
+", 0, 4);
+        }
+
+        /// <summary>
+        /// A quantifier after a \u{...} list in a look-behind repeats its last character only: \u{61 62}{2} is ab{2}, three
+        /// characters, as long as abb. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LookBehindUnicodeList1() {
+            TestOutput(@"
+['(?<=(\u{61 62}{2}|abb))c', '(?<=\u{61 62}{2})c', '(?<=\u{61 62})c', '(?<=(\u{61 62 63}?|ab))c', '(?<=\u{61 62}*)c', '(?<=(\u{61 62}{2}|ab))c'].each do |s|
+  p [s, (Regexp.new(s) =~ ""abbc"" rescue $!.message)]
+end
+", @"
+[""(?<=(\\u{61 62}{2}|abb))c"", 3]
+[""(?<=\\u{61 62}{2})c"", 3]
+[""(?<=\\u{61 62})c"", nil]
+[""(?<=(\\u{61 62 63}?|ab))c"", ""invalid pattern in look-behind: /(?<=(\\u{61 62 63}?|ab))c/""]
+[""(?<=\\u{61 62}*)c"", ""invalid pattern in look-behind: /(?<=\\u{61 62}*)c/""]
+[""(?<=(\\u{61 62}{2}|ab))c"", ""invalid pattern in look-behind: /(?<=(\\u{61 62}{2}|ab))c/""]
+");
+        }
+
+        /// <summary>
+        /// A numeric escape in a look-behind is read as the rest of the pattern reads it: \10 with fewer than ten groups
+        /// before it is an octal escape (one character), though the pattern has ten; \1 to \9, and a number of a group before it, are
+        /// backreferences, which a look-behind may not hold. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LookBehindNumericEscape1() {
+            TestOutput(@"
+['(?<=\10)(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\g<1>', '(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(?<=\10)', '(?<=\1)(a)', '(?<=\8)(a)(b)', '(?<=\08)x', '(a)(?<=\1)'].each do |s|
+  p [s, (Regexp.new(s).source rescue $!.message)]
+end
+p((Regexp.new('(?<=\10)(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\g<1>') =~ ""\babcdefghija"" rescue $!.class))
+", @"
+[""(?<=\\10)(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\\g<1>"", ""(?<=\\10)(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\\g<1>""]
+[""(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(?<=\\10)"", ""invalid pattern in look-behind: /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(?<=\\10)/""]
+[""(?<=\\1)(a)"", ""invalid pattern in look-behind: /(?<=\\1)(a)/""]
+[""(?<=\\8)(a)(b)"", ""invalid pattern in look-behind: /(?<=\\8)(a)(b)/""]
+[""(?<=\\08)x"", ""(?<=\\08)x""]
+[""(a)(?<=\\1)"", ""invalid pattern in look-behind: /(a)(?<=\\1)/""]
+1
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.
@@ -1683,6 +1938,118 @@ p [1].zip([2], [3])
 ", @"
 #<TypeError: wrong argument type Object (must respond to :each)>
 [[1, 2, 3]]
+");
+        }
+
+        /// <summary>
+        /// Enumerator#with_index takes its offset from any object, as MRI's C does: the type tests ask the classes (a BasicObject has
+        /// no #nil? or #is_a?, and an object's own #nil? is not consulted), a private #to_int converts it, and the errors name the class
+        /// through Kernel#class ("no implicit conversion of BasicObject into Integer", "(Object#to_int gives String)"), as
+        /// MatchData#match's do. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Enumerator_WithIndexAnyOffset1() {
+            TestOutput(@"
+require 'ruby4'
+class B < BasicObject; def to_int = 1; end
+pv = Object.new; def pv.to_int = 2; pv.singleton_class.send(:private, :to_int)
+bad = Object.new; def bad.to_int = ""x""
+n = Object.new; def n.nil? = true; def n.to_int = 3
+[B.new, BasicObject.new, pv, bad, n, Object.new, nil, 5, 1.5].each do |o|
+  e = [10, 20].each.with_index(o)
+  r = (e.to_a rescue $!)
+  r2 = ([10, 20].each.with_index(o) { } rescue $!)
+  p [e.class, r, r2.is_a?(Exception) ? r2 : :ok]
+end
+p((/a/.match(""a"").match(BasicObject.new) rescue $!))
+", @"
+[Enumerator, [[10, 1], [20, 2]], :ok]
+[Enumerator, #<TypeError: no implicit conversion of BasicObject into Integer>, #<TypeError: no implicit conversion of BasicObject into Integer>]
+[Enumerator, [[10, 2], [20, 3]], :ok]
+[Enumerator, #<TypeError: can't convert Object to Integer (Object#to_int gives String)>, #<TypeError: can't convert Object to Integer (Object#to_int gives String)>]
+[Enumerator, [[10, 3], [20, 4]], :ok]
+[Enumerator, #<TypeError: no implicit conversion of Object into Integer>, #<TypeError: no implicit conversion of Object into Integer>]
+[Enumerator, [[10, 0], [20, 1]], :ok]
+[Enumerator, [[10, 5], [20, 6]], :ok]
+[Enumerator, [[10, 1], [20, 2]], :ok]
+#<TypeError: no implicit conversion of BasicObject into Integer>
+");
+        }
+
+        /// <summary>
+        /// White space Onigmo keeps under /x (\v, U+0085, U+00A0, U+3000, U+2028) is a character, in a class and under a
+        /// quantifier, on every .NET: which of them IgnorePatternWhitespace drops differs between .NET 10 and .NET 11.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ExtendedOnigmoKeepsSpace1() {
+            TestOutput(@"
+[""\v"", ""\u0085"", ""\u00a0"", ""\u3000"", ""\u2028""].each do |w|
+  r = Regexp.new(""a#{w}b"", Regexp::EXTENDED)
+  p [w.ord, r =~ ""ab"", r =~ ""a#{w}b"", Regexp.new(""a#{w}*b"", Regexp::EXTENDED) =~ ""a#{w}#{w}b"", Regexp.new(""[#{w}]"", Regexp::EXTENDED) =~ w]
+end
+p(/a\vb/x =~ ""a\vb"", /(?i)a\v/x =~ ""A\v"")
+", @"
+[11, nil, 0, 0, 0]
+[133, nil, 0, 0, 0]
+[160, nil, 0, 0, 0]
+[12288, nil, 0, 0, 0]
+[8232, nil, 0, 0, 0]
+0
+0
+");
+        }
+
+        /// <summary>
+        /// An absent expression whose body has white space Onigmo keeps under /x (written to .NET as \uXXXX) is still a
+        /// fixed-length literal, so a match that starts after its first character finds it. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ExtendedSpaceAbsent1() {
+            TestOutput(@"
+p Regexp.new(""(?~a\v)"", Regexp::EXTENDED).match(""a\v"", 1)[0].ord
+p Regexp.new(""(?~a\u00a0)"", Regexp::EXTENDED).match(""a\u00a0"", 1)[0].ord
+p Regexp.new(""(?~ab)"", Regexp::EXTENDED).match(""ab"", 1)[0]
+", @"
+11
+160
+""b""
+");
+        }
+
+        /// <summary>
+        /// In extended mode Onigmo skips a space, \t, \n, \f and \r, but not a vertical tab, which stays a character a quantifier
+        /// applies to (Regex_ExtendedWhitespace1 skipped all of \t-\r). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_ExtendedVerticalTab2() {
+            TestOutput(@"
+p ["" "", ""\t"", ""\n"", ""\v"", ""\f"", ""\r""].map { |w| [Regexp.new(""a#{w}b"", Regexp::EXTENDED) =~ ""ab"", Regexp.new(""a#{w}b"", Regexp::EXTENDED) =~ ""a#{w}b""] }
+p Regexp.new(""a\v*b"", Regexp::EXTENDED) =~ ""a\v\vb"", Regexp.new(""(?:a\v)+"", Regexp::EXTENDED).match(""a\va\v"")[0].size
+", @"
+[[0, nil], [0, nil], [0, nil], [nil, 0], [0, nil], [0, nil]]
+0
+4
+");
+        }
+
+        /// <summary>
+        /// String#scrub and #scrub! refuse a replacement given with a block whatever the replacement is: the class is asked, not the
+        /// replacement, so a BasicObject is refused with ArgumentError (not a NoMethodError for nil?) and an object whose own #nil? says
+        /// true is refused too; nil with a block is the block form. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void String_ScrubReplacementAnyObject1() {
+            TestOutput(@"
+require 'ruby4'
+n = Object.new; def n.nil? = true
+p((""ok"".scrub!(BasicObject.new) { ""?"" } rescue $!))
+p((""ok"".scrub!(n) { ""?"" } rescue $!))
+p (+""ok"").scrub!(nil) { ""?"" }, (+""a\xFFb"").scrub!(nil) { ""?"" }, (+""a\xFFb"").scrub!(""*"")
+p((""ok"".scrub(BasicObject.new) { ""?"" } rescue $!), (""ok"".scrub(n) { ""?"" } rescue $!))
+", @"
+#<ArgumentError: both of block and replacement given>
+#<ArgumentError: both of block and replacement given>
+""ok""
+""a?b""
+""a*b""
+#<ArgumentError: both of block and replacement given>
+#<ArgumentError: both of block and replacement given>
 ");
         }
     }

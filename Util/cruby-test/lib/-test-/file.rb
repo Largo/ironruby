@@ -43,9 +43,42 @@ module Bug
         end
       end
 
+      # StringValueCStr(filename): a String (a subclass's included) as it is, anything else converted once by to_str,
+      # which must answer a String (rb_string_value); the macro stores the result back in the variable, which a
+      # second use then reads. rb_check_funcall finds a private to_str too, and asks a BasicObject, which has
+      # no #respond_to? or #class of its own, through Kernel's.
+      def self.__path__(filename)
+        return filename if ::String === filename
+        klass = ::Kernel.instance_method(:class).bind_call(filename)
+        unless __to_str_callable__(filename)
+          name = case filename when nil then "nil" when true then "true" when false then "false" else klass end
+          raise TypeError, "no implicit conversion of #{name} into String"
+        end
+        path = filename.__send__(:to_str)
+        unless ::String === path
+          raise TypeError, "can't convert #{klass} to String (#{klass}#to_str gives #{::Kernel.instance_method(:class).bind_call(path)})"
+        end
+        path
+      end
+
+      # rb_check_funcall's check before it calls to_str: a #respond_to? the object defines itself (not Kernel's) is asked
+      # first, with true for private methods when it takes a second argument, and a false answer means no conversion;
+      # then to_str must exist, private or not.
+      def self.__to_str_callable__(obj)
+        responder = begin
+          ::Kernel.instance_method(:method).bind_call(obj, :respond_to?)
+        rescue ::NameError
+          nil
+        end
+        if responder && responder.owner != ::Kernel
+          return false unless (responder.arity == 1 ? responder.call(:to_str) : responder.call(:to_str, true))
+        end
+        ::Kernel.instance_method(:respond_to?).bind_call(obj, :to_str, true)
+      end
+
       # rb_file_open(filename, "r"/"w"/"rb"/"wb")
       def self.rb_file_open(filename, read_or_write, binary_or_text)
-        ::File.open(filename.to_str, __mode__(read_or_write, binary_or_text))
+        ::File.open(__path__(filename), __mode__(read_or_write, binary_or_text))
       end
 
       # rb_io_fdopen(rb_cloexec_open(filename, O_RDONLY/O_WRONLY (| O_BINARY), 0), omode, filename):
@@ -55,9 +88,7 @@ module Bug
         mode = __mode__(read_or_write, binary_or_text)
         flags = (mode.start_with?("w") ? ::File::WRONLY : ::File::RDONLY)
         flags |= ::File::BINARY if mode.end_with?("b") && ::File::BINARY != 0
-        # StringValueCStr converts filename once: the macro stores the String back in the variable, which the
-        # second use (the IO's path) then reads
-        path = filename.to_str
+        path = __path__(filename)
         fd = begin
           IO.sysopen(path, flags, 0)
         rescue SystemCallError

@@ -25,7 +25,8 @@ end
 
 def t(name, &probe)
   seen = [labels(&probe)]
-  WARM.times { labels(&probe) }
+  # every distinct answer of the warm-up too: a frame missing from some calls in between is an answer of its own
+  WARM.times { v = labels(&probe); seen << v unless seen.include?(v) }
   sleep 0.3
   2.times { v = labels(&probe); seen << v unless seen.include?(v) }
   puts "#{name.ljust(40)} => #{seen.join('  |  ')}"
@@ -187,4 +188,4 @@ t("Method#to_proc public_send"){ BM.to_proc.public_send(:call, 1) }
 t("Method#call 9 arguments")   { BM.call(1, 2, 3, 4, 5, 6, 7, 8, 9) }
 t("Method#call arity")         { BM1.call }
 t("Method#[] arity")           { BM1[] }
-t("Method#=== arity")          { BM1 === nil rescue raise "x" }
+t("Method#=== arity")          { BM1.===() }

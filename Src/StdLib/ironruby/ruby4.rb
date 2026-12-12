@@ -160,7 +160,8 @@ module Kernel
   # MRI unified Fixnum and Bignum into Integer in 2.4; IronRuby still has the
   # split classes, so messages that name a class have to hide it.
   def __ir_message_type_name__(value)
-    name = value.class.to_s
+    # (Kernel#class asked directly: a BasicObject has no #class of its own)
+    name = __ir_class_of__(value).to_s
     (name == "Fixnum" || name == "Bignum") ? "Integer" : name
   end
   private :__ir_message_type_name__
@@ -4166,8 +4167,9 @@ class String
   # Replaces every byte that is not part of a valid character with the given
   # replacement (the encoding's own replacement character by default).
   def scrub(replacement = nil, &block)
-    # MRI refuses the pair before it looks at the string, valid or not
-    ::Kernel.raise(::ArgumentError, "both of block and replacement given") if block && !replacement.nil?
+    # MRI refuses the pair before it looks at the string, valid or not (the class asked, not replacement, which may be
+    # a BasicObject or answer #nil? itself)
+    ::Kernel.raise(::ArgumentError, "both of block and replacement given") if block && !(::NilClass === replacement)
     # String, not the receiver's class: since Ruby 3.0 only #dup, #clone and #+@ carry a
     # String subclass over to the result.
     return __ir_plain_copy__ if valid_encoding?
@@ -4354,7 +4356,7 @@ class String
   # A valid receiver is left alone - MRI does not even check it is frozen. The pair of a replacement and a block is
   # refused first, valid or not, as #scrub refuses it.
   def scrub!(replacement = nil, &block)
-    ::Kernel.raise(::ArgumentError, "both of block and replacement given") if block && !replacement.nil?
+    ::Kernel.raise(::ArgumentError, "both of block and replacement given") if block && !(::NilClass === replacement)
     return self if valid_encoding?
     replace(scrub(replacement, &block))
   end unless method_defined?(:scrub!)
@@ -5658,15 +5660,18 @@ class Enumerator
 
   # nil means "no offset", and anything else has to answer #to_int - a Float
   # offset is truncated rather than counted up in halves.
+  # (the classes are asked, not offset, which may be a BasicObject or answer #nil? itself; a private #to_int converts it,
+  # as an implicit conversion does)
   def __index_offset__(offset)
-    return 0 if offset.nil?
-    return offset if offset.is_a?(::Integer)
-    unless offset.respond_to?(:to_int)
-      ::Kernel.raise(::TypeError, "no implicit conversion of #{offset.class} into Integer")
+    return 0 if ::NilClass === offset
+    return offset if ::Integer === offset
+    unless __ir_responds_to__(offset, :to_int)
+      ::Kernel.raise(::TypeError, "no implicit conversion of #{__ir_conversion_result_name__(offset)} into Integer")
     end
-    converted = offset.to_int
-    unless converted.is_a?(::Integer)
-      ::Kernel.raise(::TypeError, "can't convert #{offset.class} to Integer")
+    converted = offset.__send__(:to_int)
+    unless ::Integer === converted
+      ::Kernel.raise(::TypeError, "can't convert #{__ir_class_of__(offset)} to Integer " \
+        "(#{__ir_class_of__(offset)}#to_int gives #{__ir_conversion_result_name__(converted)})")
     end
     converted
   end
@@ -5679,7 +5684,7 @@ class Enumerator
     unless block_given?
       # MRI answers the Enumerator before it reads the offset (RETURN_SIZED_ENUMERATOR, then NUM2LONG): one that is
       # no Integer is read when the Enumerator runs, `with_index(Object.new)' raising then
-      return to_enum(:with_index, *args) { size } unless args[0].nil? || args[0].is_a?(::Integer)
+      return to_enum(:with_index, *args) { size } unless ::NilClass === args[0] || ::Integer === args[0]
       offset = __index_offset__(args[0])
       # yield [value, index] pairs, lazily, via the generator form above
       source = self
@@ -12095,7 +12100,8 @@ class IO
         source = text.dup
         converter.primitive_convert(source, ::String.new, nil, nil)
         rest = converter.putback.b << source.b
-        ungetbyte(rest) unless rest.empty?
+        # (not #ungetbyte, whose limit on what a program pushes back would refuse a long rest)
+        __ir_restore_bytes__(rest) unless rest.empty?
       end
       ::Kernel.raise
     end

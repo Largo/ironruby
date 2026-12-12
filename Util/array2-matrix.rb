@@ -346,3 +346,11 @@ class CmpLog
   def <=>(o) = ($cmp_log << "#{v}<=>#{o.v}"; v <=> o.v)
 end
 show("minmax comparison order") { $cmp_log = []; [2, 5, 1, 4].map { |v| CmpLog.new(v) }.minmax; $cmp_log.join(" ") }
+# ... and after the call has run 3000 times at one site (past the JIT's and the DLR's thresholds, as aot-tier-matrix's
+# hot rows): every distinct sequence a call logged, which is one if the warmed path keeps the order
+show("minmax comparison order, hot") {
+  arr = [2, 5, 1, 4].map { |v| CmpLog.new(v) }
+  seen = []
+  3000.times { $cmp_log = []; arr.minmax; s = $cmp_log.join(" "); seen << s unless seen.include?(s) }
+  seen
+}

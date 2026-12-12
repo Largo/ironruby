@@ -24,6 +24,7 @@ using System.Text.Unicode;
 using IronRuby.Builtins;
 using IronRuby.Runtime;
 using IronRuby.Runtime.Calls;
+using IronRuby.Runtime.Conversions;
 using Microsoft.Scripting.Runtime;
 
 namespace IronRuby.StandardLibrary.Json {
@@ -91,6 +92,10 @@ namespace IronRuby.StandardLibrary.Json {
             internal bool Strict;
             internal Proc AsJson;
 
+            // allow_duplicate_key: true writes a Hash whose String and Symbol keys say the same name as it is, false raises,
+            // and without the option it is a deprecation warning (JSON.on_mixed_keys_hash, in json.rb)
+            internal DuplicateKeyAction OnDuplicateKey = DuplicateKeyAction.Deprecated;
+
             internal static readonly GeneratorOptions Compact = new GeneratorOptions();
 
             /// <summary>The options as a Hash, for a JSON::State handed to an object's own to_json.</summary>
@@ -107,6 +112,9 @@ namespace IronRuby.StandardLibrary.Json {
                 hash[context.CreateAsciiSymbol("max_nesting")] = MaxNesting;
                 hash[context.CreateAsciiSymbol("strict")] = Strict;
                 hash[context.CreateAsciiSymbol("as_json")] = (object)AsJson ?? false;
+                if (OnDuplicateKey != DuplicateKeyAction.Deprecated) {
+                    hash[context.CreateAsciiSymbol("allow_duplicate_key")] = OnDuplicateKey == DuplicateKeyAction.Ignore;
+                }
                 return hash;
             }
 
@@ -114,7 +122,7 @@ namespace IronRuby.StandardLibrary.Json {
                 return new GeneratorOptions { Indent = "  ", Space = " ", ObjectNl = "\n", ArrayNl = "\n" };
             }
 
-            internal static GeneratorOptions/*!*/ Parse(UnaryOpStorage/*!*/ toProc, object opts, GeneratorOptions/*!*/ defaults) {
+            internal static GeneratorOptions/*!*/ Parse(ConversionStorage<Proc>/*!*/ toProc, object opts, GeneratorOptions/*!*/ defaults) {
                 var hash = opts as Hash;
                 if (hash == null || hash.Count == 0) {
                     return defaults;
@@ -133,6 +141,7 @@ namespace IronRuby.StandardLibrary.Json {
                     Depth = defaults.Depth,
                     Strict = defaults.Strict,
                     AsJson = defaults.AsJson,
+                    OnDuplicateKey = defaults.OnDuplicateKey,
                 };
 
                 foreach (var entry in hash) {
@@ -149,6 +158,9 @@ namespace IronRuby.StandardLibrary.Json {
                         case "escape_slash": result.ScriptSafe = RubyOps.IsTrue(entry.Value); break;
                         case "depth": if (entry.Value is int) { result.Depth = (int)entry.Value; } break;
                         case "strict": result.Strict = RubyOps.IsTrue(entry.Value); break;
+                        case "allow_duplicate_key":
+                            result.OnDuplicateKey = RubyOps.IsTrue(entry.Value) ? DuplicateKeyAction.Ignore : DuplicateKeyAction.Raise;
+                            break;
                         case "as_json": result.AsJson = RubyOps.IsTrue(entry.Value) ? ToProc(toProc, entry.Value) : null; break;
                         case "max_nesting":
                             if (entry.Value is int) {
@@ -162,21 +174,15 @@ namespace IronRuby.StandardLibrary.Json {
                 return result;
             }
 
-            // configure_state_i: rb_convert_type(val, T_DATA, "Proc", "to_proc") - a Proc as it is, a Symbol its
-            // to_proc, anything else a TypeError (a Method, whose to_proc the gem's generator crashes on, too)
-            private static Proc/*!*/ ToProc(UnaryOpStorage/*!*/ toProc, object value) {
+            // configure_state_i: rb_convert_type(val, T_DATA, "Proc", "to_proc") - a Proc as it is, anything else its
+            // to_proc, which must answer a Proc ("no implicit conversion of Object into Proc", "can't convert ...")
+            private static Proc/*!*/ ToProc(ConversionStorage<Proc>/*!*/ toProc, object value) {
                 var proc = value as Proc;
                 if (proc != null) {
                     return proc;
                 }
-                if (value is RubySymbol) {
-                    var site = toProc.GetCallSite("to_proc");
-                    proc = site.Target(site, value) as Proc;
-                    if (proc != null) {
-                        return proc;
-                    }
-                }
-                throw RubyExceptions.CreateTypeError("no implicit conversion of {0} into Proc", toProc.Context.GetClassDisplayName(value));
+                var site = toProc.GetSite(ConvertToProcAction.Make(toProc.Context));
+                return site.Target(site, value);
             }
 
             private static string KeyName(object key) {
@@ -197,20 +203,22 @@ namespace IronRuby.StandardLibrary.Json {
         [RubyMethod("generate", RubyMethodAttributes.PublicSingleton)]
         [RubyMethod("dump", RubyMethodAttributes.PublicSingleton)]
         public static MutableString/*!*/ Generate(ConversionStorage<MutableString>/*!*/ toS, ToJsonHookStorage/*!*/ toJson,
-            UnaryOpStorage/*!*/ toProc, object self, object obj, [Optional]object opts) {
+            ConversionStorage<Proc>/*!*/ toProc, MixedKeysStorage/*!*/ mixedKeys, UnaryOpStorage/*!*/ keyToS,
+            object self, object obj, [Optional]object opts) {
 
             var options = GeneratorOptions.Parse(toProc, opts, GeneratorOptions.Compact);
-            var writer = new Writer(toS, toJson, self, options);
+            var writer = new Writer(toS, toJson, mixedKeys, keyToS, self, options);
             writer.WriteValue(obj, options.Depth);
             return MutableString.Create(writer.Builder.ToString(), RubyEncoding.UTF8);
         }
 
         [RubyMethod("pretty_generate", RubyMethodAttributes.PublicSingleton)]
         public static MutableString/*!*/ PrettyGenerate(ConversionStorage<MutableString>/*!*/ toS, ToJsonHookStorage/*!*/ toJson,
-            UnaryOpStorage/*!*/ toProc, object self, object obj, [Optional]object opts) {
+            ConversionStorage<Proc>/*!*/ toProc, MixedKeysStorage/*!*/ mixedKeys, UnaryOpStorage/*!*/ keyToS,
+            object self, object obj, [Optional]object opts) {
 
             var options = GeneratorOptions.Parse(toProc, opts, GeneratorOptions.Pretty());
-            var writer = new Writer(toS, toJson, self, options);
+            var writer = new Writer(toS, toJson, mixedKeys, keyToS, self, options);
             writer.WriteValue(obj, options.Depth);
             return MutableString.Create(writer.Builder.ToString(), RubyEncoding.UTF8);
         }
@@ -220,17 +228,26 @@ namespace IronRuby.StandardLibrary.Json {
             public ToJsonHookStorage(RubyContext/*!*/ context) : base(context) { }
         }
 
+        /// <summary>The call site of JSON.__send__(:on_mixed_keys_hash, hash, do_raise), in json.rb.</summary>
+        public sealed class MixedKeysStorage : CallSiteStorage<Func<CallSite, object, object, object, object, object>> {
+            public MixedKeysStorage(RubyContext/*!*/ context) : base(context) { }
+        }
+
         private sealed class Writer {
             internal readonly StringBuilder/*!*/ Builder = new StringBuilder();
             private readonly ConversionStorage<MutableString>/*!*/ _toS;
             private readonly ToJsonHookStorage/*!*/ _toJson;
+            private readonly MixedKeysStorage/*!*/ _mixedKeys;
+            private readonly UnaryOpStorage/*!*/ _keyToS;
             private readonly object _jsonModule;
             private readonly GeneratorOptions/*!*/ _options;
 
-            internal Writer(ConversionStorage<MutableString>/*!*/ toS, ToJsonHookStorage/*!*/ toJson, object jsonModule,
-                GeneratorOptions/*!*/ options) {
+            internal Writer(ConversionStorage<MutableString>/*!*/ toS, ToJsonHookStorage/*!*/ toJson, MixedKeysStorage/*!*/ mixedKeys,
+                UnaryOpStorage/*!*/ keyToS, object jsonModule, GeneratorOptions/*!*/ options) {
                 _toS = toS;
                 _toJson = toJson;
+                _mixedKeys = mixedKeys;
+                _keyToS = keyToS;
                 _jsonModule = jsonModule;
                 _options = options;
             }
@@ -336,19 +353,20 @@ namespace IronRuby.StandardLibrary.Json {
 
                 var str = obj as MutableString;
                 if (str != null && str.GetType() == typeof(MutableString)) {
-                    string content;
-                    if (TryStringContent(str, out content)) {
-                        WriteString(content);
-                        return;
-                    }
-                    if (!asJsonCalled) {
-                        // ensure_valid_encoding: under strict, as_json may answer a String that is valid, or something else
+                    if (!asJsonCalled && !IsJsonString(str)) {
+                        // ensure_valid_encoding: under strict, as_json may answer a String that is valid, or something
+                        // else, for a String JSON cannot take as it is - one not valid, or in an encoding to transcode
                         object coerced = CoerceInvalidString(str, false);
                         asJsonCalled = true;
                         if (coerced != null) {
                             obj = coerced;
                             goto start;
                         }
+                    }
+                    string content;
+                    if (TryStringContent(str, out content)) {
+                        WriteString(content);
+                        return;
                     }
                     throw MalformedString();
                 }
@@ -436,8 +454,7 @@ namespace IronRuby.StandardLibrary.Json {
                 }
                 var coercedString = coerced as MutableString;
                 if (coercedString != null) {
-                    string content;
-                    if (!TryStringContent(coercedString, out content)) {
+                    if (!IsJsonString(coercedString)) {
                         throw MalformedString();
                     }
                 } else if (isKey) {
@@ -450,6 +467,11 @@ namespace IronRuby.StandardLibrary.Json {
                 EnterLevel(depth);
                 Builder.Append('{');
                 bool first = true;
+                // json_object_i: the kind of the first key (1 a String, 2 a Symbol, 3 anything else); a String or Symbol key
+                // of the other kind is json_inspect_hash_with_mixed_keys - JSON.on_mixed_keys_hash, once for the Hash,
+                // which raises or warns when two keys say the same name, unless allow_duplicate_key is true
+                int firstKeyKind = 0;
+                bool mixedKeys = false;
                 foreach (var entry in hash) {
                     if (!first) {
                         Builder.Append(',');
@@ -457,7 +479,19 @@ namespace IronRuby.StandardLibrary.Json {
                     first = false;
                     NewLine(_options.ObjectNl, depth + 1);
 
-                    WriteKey(CustomStringDictionary.ObjToNull(entry.Key));
+                    object key = CustomStringDictionary.ObjToNull(entry.Key);
+                    int keyKind = key is MutableString ? 1 : key is RubySymbol ? 2 : 3;
+                    if (firstKeyKind == 0) {
+                        firstKeyKind = keyKind;
+                    } else if (keyKind != 3 && keyKind != firstKeyKind && !mixedKeys) {
+                        mixedKeys = true;
+                        if (_options.OnDuplicateKey != DuplicateKeyAction.Ignore) {
+                            var site = _mixedKeys.GetCallSite("__send__", 3);
+                            site.Target(site, _jsonModule, _toS.Context.CreateAsciiSymbol("on_mixed_keys_hash"), hash,
+                                ScriptingRuntimeHelpers.BooleanToObject(_options.OnDuplicateKey == DuplicateKeyAction.Raise));
+                        }
+                    }
+                    WriteKey(key);
 
                     Builder.Append(_options.SpaceBefore);
                     Builder.Append(':');
@@ -477,19 +511,22 @@ namespace IronRuby.StandardLibrary.Json {
                 bool asJsonCalled = false;
               start:
                 var keyString = key as MutableString;
+                if (keyString != null && keyString.GetType() != typeof(MutableString)) {
+                    keyString = StringSubclassKey(keyString);
+                }
                 if (keyString != null) {
-                    string content;
-                    if (TryStringContent(keyString, out content)) {
-                        WriteString(content);
-                        return;
-                    }
-                    if (!asJsonCalled) {
+                    if (!asJsonCalled && !IsJsonString(keyString)) {
                         object coerced = CoerceInvalidString(keyString, true);
                         if (coerced != null) {
                             // a valid String, as CoerceInvalidString has seen
                             WriteString(StringContent((MutableString)coerced));
                             return;
                         }
+                    }
+                    string content;
+                    if (TryStringContent(keyString, out content)) {
+                        WriteString(content);
+                        return;
                     }
                     throw MalformedString();
                 }
@@ -511,6 +548,19 @@ namespace IronRuby.StandardLibrary.Json {
                 } else {
                     WriteString(StringContent(Protocols.ConvertToString(_toS, key)));
                 }
+            }
+
+            // convert_string_subclass: a key of a String subclass is what its to_s answers, which must be a String
+            private MutableString/*!*/ StringSubclassKey(MutableString/*!*/ key) {
+                var site = _keyToS.GetCallSite("to_s");
+                object converted = site.Target(site, key);
+                var result = converted as MutableString;
+                if (result == null) {
+                    string className = _toS.Context.GetClassName(key);
+                    throw RubyExceptions.CreateTypeError(String.Format("can't convert {0} to String ({0}#to_s gives {1})",
+                        className, _toS.Context.GetClassName(converted)));
+                }
+                return result;
             }
 
             private void WriteArray(IList<object>/*!*/ list, int depth) {
@@ -601,6 +651,16 @@ namespace IronRuby.StandardLibrary.Json {
             }
             content = str.ConvertToString();
             return true;
+        }
+
+        // valid_json_string_p: ASCII only, or valid in UTF-8 (or US-ASCII) - a String JSON takes as it is, without
+        // transcoding, so strict's as_json is not asked about it
+        private static bool IsJsonString(MutableString/*!*/ str) {
+            if (str.IsAscii()) {
+                return true;
+            }
+            var encoding = str.Encoding;
+            return (encoding == RubyEncoding.UTF8 || encoding == RubyEncoding.Ascii) && !str.ContainsInvalidCharacters();
         }
 
         private static Exception/*!*/ MalformedString() {
@@ -738,8 +798,12 @@ namespace IronRuby.StandardLibrary.Json {
                         throw RubyExceptions.CreateObjectFrozenError(self.ImmediateClass.Context, self);
                     }
                     var hash = CheckOptions(self.ImmediateClass.Context, options);
-                    MaxNestingOption(integerCast, hash);
+                    int? maxNesting = MaxNestingOption(integerCast, hash);
                     self._options = hash != null ? new Hash(hash) : null;
+                    // parser_config_init keeps the int it made: a parse does not ask to_int again (0 is no limit)
+                    if (maxNesting.HasValue) {
+                        self._options[self.ImmediateClass.Context.CreateAsciiSymbol("max_nesting")] = maxNesting.Value;
+                    }
                 }
 
                 // cParserConfig_parse: the source's encoding is converted once
@@ -855,8 +919,13 @@ namespace IronRuby.StandardLibrary.Json {
             Func<object, object> additionsHook = null) {
 
             var context = decimalHook.Context;
-            var bytes = SourceBytes(encodeStorage, toStr, source, conversions);
+            // cParser_m_parse: convert_encoding, parser_config_init (max_nesting's TypeError or RangeError), then
+            // cParser_parse's convert_encoding - so the options are read before the last conversion
+            for (; conversions > 1; conversions--) {
+                source = ConvertEncoding(encodeStorage, toStr, source);
+            }
             int? maxNesting = MaxNestingOption(integerCast, options);
+            var bytes = SourceBytes(encodeStorage, toStr, source, conversions);
             var parser = new JsonParser(bytes, context);
             parser.SymbolizeNames = TruthyOption(context, options, "symbolize_names");
             parser.AllowControlCharacters = TruthyOption(context, options, "allow_control_characters");
@@ -884,12 +953,14 @@ namespace IronRuby.StandardLibrary.Json {
             } else {
                 // json.rb defines JSON.deprecation_warning, as the gem's json/common.rb does, which its parser.so always
                 // loads; the library loaded without json.rb (load_assembly) has nothing to warn with, so the parse goes on
-                var site = deprecationWarning.GetCallSite("deprecation_warning", 1);
-                parser.DeprecationWarning = message => {
-                    if (context.GetImmediateClassOf(self).ResolveMethod("deprecation_warning", VisibilityContext.AllVisible).Found) {
-                        site.Target(site, self, MutableString.Create(message, RubyEncoding.UTF8));
-                    }
-                };
+                if (context.GetImmediateClassOf(self).ResolveMethod("deprecation_warning", VisibilityContext.AllVisible).Found) {
+                    var site = deprecationWarning.GetCallSite("deprecation_warning", 1);
+                    parser.DeprecationWarning = message => {
+                        if (context.GetImmediateClassOf(self).ResolveMethod("deprecation_warning", VisibilityContext.AllVisible).Found) {
+                            site.Target(site, self, MutableString.Create(message, RubyEncoding.UTF8));
+                        }
+                    };
+                }
             }
 
             if (maxNesting.HasValue) {
@@ -1030,6 +1101,12 @@ namespace IronRuby.StandardLibrary.Json {
         private int _cursor;
         private int _currentNesting;
 
+        // How far WarningPosition has counted newlines, for the next warning: an array of many objects
+        // that each name a key twice would otherwise walk back over the document once for each.
+        private int _positionCursor = -1;
+        private int _positionNewlines;
+        private int _positionLastNewline = -1;
+
         // string_scan_table: what ends a run of plain string content - the quote, a backslash, a control character
         private static readonly SearchValues<byte> StringStops = SearchValues.Create(StringStopBytes());
 
@@ -1069,7 +1146,11 @@ namespace IronRuby.StandardLibrary.Json {
         /// </summary>
         internal DuplicateKeyAction OnDuplicateKey { get; set; }
 
-        /// <summary>JSON.deprecation_warning, for a duplicate key when allow_duplicate_key is not given.</summary>
+        /// <summary>
+        /// JSON.deprecation_warning, for a duplicate key when allow_duplicate_key is not given; null when
+        /// the JSON module has no such method (the library loaded without json.rb), so that no message or
+        /// position is worked out for nothing.
+        /// </summary>
         internal Action<string> DeprecationWarning { get; set; }
 
         /// <summary>
@@ -1246,7 +1327,7 @@ namespace IronRuby.StandardLibrary.Json {
 
         // raise_duplicate_key_error: "duplicate key " and the key's inspect, a Symbol's as its String's, at
         // the object's opening brace. The inspect is not a format: a key "%s" is not replaced by a fragment.
-        private Exception/*!*/ DuplicateKeyError(object/*!*/ key, int objectStart) {
+        private Exception/*!*/ DuplicateKeyError(object key, int objectStart) {
             _cursor = objectStart;
             int line, column;
             CursorPosition(out line, out column);
@@ -1255,12 +1336,9 @@ namespace IronRuby.StandardLibrary.Json {
 
         // emit_duplicate_key_warning: emit_parse_warning's message, the position of the object's opening
         // brace; the parse then goes on after the object.
-        private void DuplicateKeyWarning(object/*!*/ key, int objectStart) {
-            int end = _cursor;
-            _cursor = objectStart;
+        private void DuplicateKeyWarning(object key, int objectStart) {
             int line, column;
-            CursorPosition(out line, out column);
-            _cursor = end;
+            WarningPosition(objectStart, out line, out column);
             DeprecationWarning(
                 "detected duplicate key " + InspectKey(key) +
                 " in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true`" +
@@ -1268,15 +1346,41 @@ namespace IronRuby.StandardLibrary.Json {
             );
         }
 
-        // rb_inspect of json_find_duplicated_key's answer: a Symbol key is its String
-        private string/*!*/ InspectKey(object/*!*/ key) {
-            var symbol = key as RubySymbol;
-            var name = symbol != null ? symbol.String : (MutableString)key;
-            return MutableStringOps.Inspect(_context, name).ToString();
+        // CursorPosition's line and column for a cursor at <paramref name="cursor"/>, counted on from where
+        // the last call stopped (from the start again for a cursor before it: an outer object's warning
+        // comes after its inner objects'). The column is the distance from the last newline at or before
+        // the cursor, and the line the count of newlines up to the cursor, at least 1.
+        private void WarningPosition(int cursor, out int line, out int column) {
+            if (cursor < _positionCursor) {
+                _positionCursor = -1;
+                _positionNewlines = 0;
+                _positionLastNewline = -1;
+            }
+            for (int i = _positionCursor + 1; i <= cursor; i++) {
+                if (ByteAt(i) == '\n') {
+                    _positionNewlines++;
+                    _positionLastNewline = i;
+                }
+            }
+            _positionCursor = cursor;
+            column = cursor - _positionLastNewline;
+            line = Math.Max(1, _positionNewlines);
         }
 
-        // hash[key] = value, remembering the first key that was already there
-        private static void AddMember(Hash/*!*/ hash, object/*!*/ key, object value, ref object duplicate) {
+        // rb_inspect of json_find_duplicated_key's answer: a Symbol key is its String
+        private string/*!*/ InspectKey(object key) {
+            var symbol = key as RubySymbol;
+            if (symbol != null) {
+                return MutableStringOps.Inspect(_context, symbol.String).ToString();
+            }
+            // a key on_load made of something else is inspected as it is: duplicate key 7
+            return _context.Inspect(key).ToString();
+        }
+
+        // hash[key] = value, remembering the first key that was already there. A key on_load made nil is the
+        // Hash's nil (the sentinel it keeps for it), and so is the duplicate, which null would not tell from none.
+        private static void AddMember(Hash/*!*/ hash, object key, object value, ref object duplicate) {
+            key = CustomStringDictionary.NullToObj(key);
             int count = hash.Count;
             hash[key] = value;
             if (duplicate == null && hash.Count == count) {
@@ -1840,10 +1944,10 @@ namespace IronRuby.StandardLibrary.Json {
                                 _currentNesting--;
                                 if (duplicate != null) {
                                     if (OnDuplicateKey == DuplicateKeyAction.Raise) {
-                                        throw DuplicateKeyError(duplicate, objectStart);
+                                        throw DuplicateKeyError(CustomStringDictionary.ObjToNull(duplicate), objectStart);
                                     }
                                     if (OnDuplicateKey == DuplicateKeyAction.Deprecated && DeprecationWarning != null) {
-                                        DuplicateKeyWarning(duplicate, objectStart);
+                                        DuplicateKeyWarning(CustomStringDictionary.ObjToNull(duplicate), objectStart);
                                     }
                                 }
                                 return FreezeContainer(hash);

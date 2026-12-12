@@ -29,6 +29,27 @@ module JSON
     warn(frame ? "#{frame.path}:#{frame.lineno}: warning: #{message}" : "warning: #{message}", category: :deprecated)
   end
 
+  # json/common.rb's on_mixed_keys_hash, which the generator calls for a Hash with both String and Symbol
+  # keys: a GeneratorError or a deprecation warning for the first two keys whose to_s is the same
+  def self.on_mixed_keys_hash(hash, do_raise)
+    set = {}
+    hash.each_key do |key|
+      key_str = key.to_s
+
+      if set[key_str]
+        message = "detected duplicate key #{key_str.inspect} in #{hash.inspect}"
+        if do_raise
+          raise GeneratorError, message
+        else
+          deprecation_warning("#{message}.\nThis will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true`")
+        end
+      else
+        set[key_str] = true
+      end
+    end
+  end
+  private_class_method :on_mixed_keys_hash
+
   def self.__ir_json_frame__(frame)
     path = frame.path
     path.nil? || path == __FILE__ || path.start_with?(__dir__ + "/json/")
@@ -151,7 +172,6 @@ module JSON
       ascii_only: false,
       script_safe: false,
       strict: false,
-      allow_duplicate_key: false,
       max_nesting: 100,
       depth: 0,
       buffer_initial_length: 1024,
@@ -163,7 +183,7 @@ module JSON
     # State is a C struct, with no instance variables to show.
     ATTRIBUTES.each_key do |name|
       define_method(name) { @__options__[name] }
-      define_method(:"#{name}=") { |value| @__options__[name] = value }
+      define_method(:"#{name}=") { |value| __ir_check_frozen__; @__options__[name] = value }
     end
 
     # Upstream spells the predicates without the "is" and answers a boolean.
@@ -171,7 +191,14 @@ module JSON
     def ascii_only? = !!@__options__[:ascii_only]
     def script_safe? = !!@__options__[:script_safe]
     def strict? = !!@__options__[:strict]
-    def allow_duplicate_key? = !!@__options__[:allow_duplicate_key]
+
+    private def allow_duplicate_key? = @__options__[:allow_duplicate_key]
+
+    # rb_check_frozen: the options are a Hash of the State's own, which freezing the State does not freeze, so
+    # every change checks the State itself - a Coder's frozen State keeps its options
+    private def __ir_check_frozen__
+      ::Kernel.raise ::FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
+    end
 
     # Circular references are refused whenever there is a nesting limit.
     def check_circular? = !@__options__[:max_nesting].zero?
@@ -197,17 +224,22 @@ module JSON
     end
 
     def configure(opts)
+      __ir_check_frozen__
       opts = opts.to_h if !opts.is_a?(Hash) && opts.respond_to?(:to_h)
       opts.each do |key, value|
         key = key.to_sym
-        @__options__[key] = value if ATTRIBUTES.key?(key)
+        @__options__[key] = value if ATTRIBUTES.key?(key) || key == :allow_duplicate_key
       end
       self
     end
     alias merge configure
 
+    # allow_duplicate_key is kept only when it is given, as upstream's State keeps it: without it, a Hash
+    # whose String and Symbol keys say the same name is a deprecation warning, not an error
     def to_h
-      ATTRIBUTES.each_key.to_h { |name| [name, @__options__[name]] }
+      h = ATTRIBUTES.each_key.to_h { |name| [name, @__options__[name]] }
+      h[:allow_duplicate_key] = @__options__[:allow_duplicate_key] if @__options__.key?(:allow_duplicate_key)
+      h
     end
     alias to_hash to_h
 
@@ -217,13 +249,14 @@ module JSON
     end
 
     def []=(name, value)
+      __ir_check_frozen__
       @__options__[name.to_sym] = value
     end
 
-    # cState_generate: to an IO, if one is given, and then the IO is the answer
+    # cState_generate: to an IO, if one is given (nil and false are none), and then the IO is the answer
     def generate(obj, io = nil)
       json = JSON.generate(obj, to_h)
-      return json if io.nil?
+      return json unless io
       io.write(json)
       io
     end
@@ -269,6 +302,10 @@ module JSON
     map { |klass| klass.instance_method(:to_json) }.freeze
   __hide_constant__ :GENERIC_TO_JSON
 
+  # whether JSON::Ext::Parser.parse has been defined anew (JSON::Ext::Parser.singleton_method_added)
+  PARSE_REDEFINED = [false]
+  __hide_constant__ :PARSE_REDEFINED
+
   # json/common.rb's parsing API on top of the C# parser (JSON::Parser.parse). As upstream's, JSON.parse
   # makes object_class, array_class and create_additions on_load procs (ParserOptions.prepare), which
   # the parser calls with each value as it is completed - or, without create_additions, does what the
@@ -279,7 +316,9 @@ module JSON
     def parse(source, opts = nil)
       # the parser's own fast path only while JSON::Parser is the parser: JSON.parser = another, and
       # JSON.parse, parse! and load are its parse, as upstream's call Parser.parse
-      if Parser.equal?(Ext::Parser) && opts.is_a?(::Hash) &&
+      # nor for an options Hash with a default or a default proc, which can answer for keys it does not
+      # have (an array_class), as only prepare's opts[:x] asks it
+      if Parser.equal?(Ext::Parser) && !PARSE_REDEFINED[0] && opts.is_a?(::Hash) && !opts.default_proc && opts.default.nil? &&
           (opts.fetch(:create_additions, false) == false || !(opts[:object_class] || opts[:match_string]))
         # ParserOptions.prepare would make object_class, array_class and create_additions on_load procs;
         # the parser does what they do itself (JsonModule.Parse), without a call of a lambda for every key
@@ -444,6 +483,14 @@ module JSON
   module Ext
     class Parser
       define_singleton_method(:parse, ParserMethods::Parser.instance_method(:parse))
+
+      # JSON.parse's fast path does what this parse does; a parse defined in its place (not only a class
+      # put in its place, JSON.parser=) ends it, so JSON.parse calls that parse, as upstream's always does
+      def self.singleton_method_added(name)
+        PARSE_REDEFINED[0] = true if name == :parse
+        super
+      end
+      private_class_method :singleton_method_added
 
       def initialize(source, opts = nil)
         @source = source

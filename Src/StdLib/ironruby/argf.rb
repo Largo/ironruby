@@ -362,7 +362,8 @@ ARGF_CLASS = Class.new do
   end
 
   def inplace_mode=(extension)
-    if extension.nil?
+    # nil and false turn in-place editing off (argf_inplace_mode_set's RTEST); "" turns it on
+    unless extension
       @__inplace__ = nil
     else
       unless extension.is_a?(::String)
@@ -577,7 +578,9 @@ ARGF_CLASS = Class.new do
   end
 
   # The last file's output is closed (and a backup -i made without an extension deleted) at exit, after the program's
-  # own at_exit blocks, which still print into it: registered when in-place mode is turned on, before those.
+  # own at_exit blocks, which still print into it, as MRI's ruby_finalize does after them. The global ARGF registers this
+  # as the prelude creates it, before any block of the program's (they run last first); one made with ARGF.class.new
+  # registers it when its in-place mode is turned on.
   def register_inplace_exit
     return if @__inplace_at_exit__
     @__inplace_at_exit__ = true
@@ -624,5 +627,6 @@ inplace = $-i
 Object.send(:remove_const, :ARGF) if Object.const_defined?(:ARGF, false)
 ARGF = ARGF_CLASS.new
 ARGF.send(:replace_argv!, ARGV)
+ARGF.send(:register_inplace_exit)
 ARGF.inplace_mode = inplace if inplace
 Object.send(:remove_const, :ARGF_CLASS)

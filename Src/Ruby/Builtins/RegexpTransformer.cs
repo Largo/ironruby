@@ -318,6 +318,8 @@ namespace IronRuby.Builtins {
             string result;
             try {
                 result = transformer.Transform();
+                // a backreference to a group the pattern does not have is an error after the warnings too
+                transformer.CheckForwardBackreferences();
             } catch (Exception e) {
                 // Onigmo gives a warning as it parses, so one before what is wrong with the pattern is given too
                 if (transformer._warnings != null) {
@@ -325,7 +327,6 @@ namespace IronRuby.Builtins {
                 }
                 throw;
             }
-            transformer.CheckForwardBackreferences();
             hasGAnchor = transformer._hasGAnchor;
             asciiCtypeApplied = transformer._state.AsciiCtypeApplied;
             warnings = transformer._warnings;
@@ -806,7 +807,14 @@ namespace IronRuby.Builtins {
                     collector._extended = (_clrOptions & RegexOptions.IgnorePatternWhitespace) != 0;
                     collector._ignoreCase = (_clrOptions & RegexOptions.IgnoreCase) != 0;
                     _state.Collecting = true;
-                    collector.TransformBody();
+                    try {
+                        collector.TransformBody();
+                    } catch {
+                        // the pass that fails is the collecting one, and the warnings Onigmo gives before the error are its
+                        // (on success the rendering pass gives them again, and only its are reported)
+                        _warnings = collector._warnings;
+                        throw;
+                    }
                     _state.Collecting = false;
                     _state.OpenGroups.Clear();
                 }
@@ -895,10 +903,13 @@ namespace IronRuby.Builtins {
                         if (!_extended) {
                             goto default;
                         }
-                        // A comment runs to the end of the line; nothing of it reaches .NET.
+                        // A comment runs to the end of the line; nothing of it reaches .NET. Like white space it is no
+                        // token: what the token before it handed on stays for the token after ((?:a*)#x\n+ is (?:a*)+).
                         while ((c = Peek()) != -1 && c != '\n') {
                             Skip();
                         }
+                        pendingGroupInner = groupInner;
+                        _loopGuardPending = loopGuard;
                         break;
 
                     case '?':
@@ -976,6 +987,15 @@ namespace IronRuby.Builtins {
                     }
 
                     case '(': {
+                        if (_index + 1 < _rubyPattern.Length && _rubyPattern[_index] == '?' && _rubyPattern[_index + 1] == '#') {
+                            // a (?#...) comment is no token (Onigmo skips it as it fetches the next one): what comes before it
+                            // is still the last token, for the nested-repeat warning ((?:a*(?#x))+ warns as (?:a*)+ does) and
+                            // for the group's atom count
+                            ParseGroup();
+                            pendingGroupInner = groupInner;
+                            _loopGuardPending = loopGuard;
+                            break;
+                        }
                         lastEntityIndex = _sb.Length;
                         lastWasQuantifier = false;
                         atoms++;
@@ -1058,7 +1078,7 @@ namespace IronRuby.Builtins {
                         break;
 
                     default:
-                        if (_extended && (c == ' ' || (c >= '\t' && c <= '\r'))) {
+                        if (_extended && IsExtendedSpace(c)) {
                             // Onigmo skips white space in extended mode before it reads the next token, so the space is
                             // nothing at all: not an atom of the group's body, and no end of the entity a quantifier after
                             // it applies to ((?:a* )+ is (?:a*)+, a* * is a**). What the token before it handed on stays
@@ -1074,6 +1094,12 @@ namespace IronRuby.Builtins {
                         if (c == ']' && _index > 1) {
                             // Onigmo's CLOSE_BRACKET_WITHOUT_ESC_WARN (a ']' that starts the pattern is allowed)
                             Warn("regular expression has ']' without escape", false);
+                        }
+                        if (_extended && Char.IsWhiteSpace((char)c)) {
+                            // White space Onigmo keeps under /x (\v, U+0085, U+00A0...) goes to .NET escaped: which of
+                            // these IgnorePatternWhitespace drops differs between .NET versions (.NET 11 drops \v).
+                            _sb.Append("\\u").Append(c.ToString("X4", System.Globalization.CultureInfo.InvariantCulture));
+                            break;
                         }
                         if (Char.IsHighSurrogate((char)c) && Peek() >= 0xdc00 && Peek() <= 0xdfff) {
                             // A literal character above U+FFFF is a surrogate pair, and a quantifier
@@ -1103,10 +1129,24 @@ namespace IronRuby.Builtins {
                             AppendCharacterSet(CharacterSet.MakeCharacter(c, Escape(c)).WithCaseFolds(), true, false);
                             break;
                         }
+                        if (c == '{' && _extended) {
+                            // a { Onigmo read as no interval (a{ 2}) is a literal, and the white space dropped after it must
+                            // not make one for .NET (a{2})
+                            _sb.Append("\\{");
+                            break;
+                        }
                         Append((char)c);
                         break;
                 }
             }
+        }
+
+        /// <summary>
+        /// The white space extended mode skips: Onigmo's (and .NET's) space, \t, \n, \f and \r - not \v, which stays a literal
+        /// (Regexp.new("a\vb", Regexp::EXTENDED) matches "a\vb").
+        /// </summary>
+        internal static bool IsExtendedSpace(int c) {
+            return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r';
         }
 
         /// <summary>
@@ -1635,12 +1675,13 @@ namespace IronRuby.Builtins {
                 }
             }
             bool extendedInBody = _extended;
+            int groupsBeforeBody = _groupCount;
             _groupDepth++;
             Parse(true);
             _groupDepth--;
             _plainGroupInner = plainGroup ? _groupBodyQuantifier : null;
             if (lookBehind != 0) {
-                CheckLookBehind(_rubyPattern.Substring(bodyStart, _index - 1 - bodyStart), lookBehind == 2, extendedInBody);
+                CheckLookBehind(_rubyPattern.Substring(bodyStart, _index - 1 - bodyStart), lookBehind == 2, extendedInBody, groupsBeforeBody);
             }
             _characterClassMode = savedMode;
             _dotAll = savedDotAll;
@@ -1810,6 +1851,9 @@ namespace IronRuby.Builtins {
                     pattern[i + 6] == ')' && IsUnfoldableLatin1Letter(pattern[i + 5])) {
                     // one Latin-1 letter matched case-sensitively for a BINARY subject (AppendUnfoldedLatin1Letter)
                     i += 6;
+                } else if (c == '\\' && i + 5 < pattern.Length && pattern[i + 1] == 'u' && IsHexDigits(pattern, i + 2, 4)) {
+                    // one character as a \uXXXX escape: white space .NET would drop under /x (the default branch of Parse)
+                    i += 5;
                 } else if (c == '\\') {
                     // a meta character or a whitespace character, as Escape writes them
                     if (i + 1 == pattern.Length || !(IsMetaCharacter(pattern[i + 1]) || Char.IsWhiteSpace(pattern[i + 1]))) {
@@ -1822,6 +1866,15 @@ namespace IronRuby.Builtins {
                 length++;
             }
             return length;
+        }
+
+        private static bool IsHexDigits(string/*!*/ s, int start, int count) {
+            for (int i = start; i < start + count; i++) {
+                if (!Uri.IsHexDigit(s[i])) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         /// <summary>

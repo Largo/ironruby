@@ -466,9 +466,15 @@ row("14d. a second thread defining the constant while the first reads") do |r|
   stop = true
   seen = (reader.value rescue $!)
   r.call { [k1::C, k2::C, RA::C] }
-  r.call { raise written if written; :written }
-  # every value the reader saw is one the constant had: an Integer the writer set, or the inherited :ra
-  r.call { raise seen if seen.is_a?(Exception); seen.all? { |v| v == :ra || v == :k1 || v == :k2 || v.is_a?(Integer) } }
+  # a thread's error is reported as the row's value (Row#one rescues only NameError: raised again, a TypeError or a
+  # RuntimeError would end the script before the row prints)
+  r.call { written ? [written.class, written.message] : :written }
+  # every value the reader saw is one the constant had: an Integer the writer set (0..199 on k1, 0..-199 on k2), or
+  # :ra, :k1, :k2
+  r.call do
+    next [seen.class, seen.message] if seen.is_a?(Exception)
+    seen.all? { |v| v == :ra || v == :k1 || v == :k2 || (v.is_a?(Integer) && v.abs <= 199) }
+  end
 end
 
 puts 'end'

@@ -27,8 +27,9 @@ namespace IronRuby.Builtins {
         /// quantifier only with as many repetitions at least as at most, alternatives of different lengths only at its
         /// top (`(?&lt;=a|bc)`, also inside a (?:...) group, which Onigmo reads as its body; not `(?&lt;=(a|bc))`).
         /// </summary>
-        private void CheckLookBehind(string/*!*/ body, bool negative, bool extended) {
-            var checker = new LookBehindChecker(this, body, negative, extended);
+        // groupsBefore: the groups that capture before the body, for its relative calls (\g<-1>)
+        private void CheckLookBehind(string/*!*/ body, bool negative, bool extended, int groupsBefore) {
+            var checker = new LookBehindChecker(this, body, negative, extended) { _groupCount = groupsBefore };
             int length;
             if (checker.CheckAlternation(out length) == LengthKind.Variable || checker.Position != body.Length) {
                 throw MakeError("invalid pattern in look-behind");
@@ -49,6 +50,8 @@ namespace IronRuby.Builtins {
             private bool _extended;
             private int _i;
             private int _callDepth;
+            // the groups that capture before the current position, which a relative call counts back from (ResolveGroupNumber)
+            internal int _groupCount;
 
             public LookBehindChecker(RegexpTransformer/*!*/ owner, string/*!*/ s, bool negative, bool extended) {
                 _owner = owner;
@@ -146,7 +149,8 @@ namespace IronRuby.Builtins {
                         while (_i < _s.Length && _s[_i] != '\n') {
                             _i++;
                         }
-                    } else if (Char.IsWhiteSpace(c)) {
+                    } else if (IsExtendedSpace(c)) {
+                        // extended mode's white space, not Unicode's: a U+00A0 is a character like any other
                         _i++;
                     } else {
                         break;
@@ -154,8 +158,15 @@ namespace IronRuby.Builtins {
                 }
             }
 
+            // the characters of a \u{...} list before its last, which a quantifier after the list does not repeat
+            private int _listPrefix;
+
             private LengthKind CheckQuantifiedItem(out int length, out bool transparent) {
+                _listPrefix = 0;
                 LengthKind kind = CheckAtom(out length, out transparent);
+                int prefix = _listPrefix;
+                _listPrefix = 0;
+                length -= prefix;
                 bool quantified = false;
                 bool lastWasInterval = false;
                 while (true) {
@@ -176,10 +187,10 @@ namespace IronRuby.Builtins {
                         lower = (c == '+') ? 1 : 0;
                         upper = (c == '?') ? 1 : -1;
                         lastWasInterval = false;
-                    } else if (c == '{' && TryReadInterval(out lower, out upper)) {
+                    } else if (c == '{' && TryReadInterval(out lower, out upper, out bool comma)) {
                         lastWasInterval = true;
-                        if (lower != upper && Peek() == '?') {
-                            // a lazy interval; {n}? is a quantifier applied to {n}
+                        if (comma && Peek() == '?') {
+                            // a lazy interval ({n,n}? too); {n}? is a quantifier applied to {n}
                             _i++;
                         }
                     } else {
@@ -194,17 +205,21 @@ namespace IronRuby.Builtins {
                         length *= lower;
                     }
                 }
+                if (kind == LengthKind.Fixed) {
+                    length += prefix;
+                }
                 return kind;
             }
 
-            private bool TryReadInterval(out int lower, out int upper) {
+            private bool TryReadInterval(out int lower, out int upper, out bool comma) {
                 lower = upper = 0;
+                comma = false;
                 int j = _i + 1;
                 int a = j;
                 while (j < _s.Length && _s[j] >= '0' && _s[j] <= '9') j++;
                 bool hasLower = j > a;
                 int lowerEnd = j;
-                bool comma = j < _s.Length && _s[j] == ',';
+                comma = j < _s.Length && _s[j] == ',';
                 int b = comma ? j + 1 : j;
                 j = b;
                 while (j < _s.Length && _s[j] >= '0' && _s[j] <= '9') j++;
@@ -332,6 +347,8 @@ namespace IronRuby.Builtins {
                             }
                             _i++;
                             length = count;
+                            // a quantifier after the list applies to its last character only (\u{61 62}{2} is ab{2})
+                            _listPrefix = Math.Max(count - 1, 0);
                         } else {
                             for (int n = 0; n < 4 && IsHexDigit(Peek()); n++) _i++;
                         }
@@ -355,8 +372,14 @@ namespace IronRuby.Builtins {
                             int start = _i - 1;
                             while (Peek() >= '0' && Peek() <= '9') _i++;
                             int number = ParseInt(start, _i);
-                            if (number <= 9 || number <= _owner._state.ByNumber.Count) {
-                                // a backreference
+                            if (number > 1000) {
+                                // the digits as literal text (ParseNumericEscape)
+                                length = _i - start;
+                                return LengthKind.Fixed;
+                            }
+                            // as ParseNumericEscape reads it: a backreference when it names a group before it, or is below 10
+                            // (a forward one); otherwise octal - (?<=\10)(a)...(j) is "\b" there, though the pattern has ten groups
+                            if (number <= 9 || number <= _groupCount) {
                                 throw Invalid();
                             }
                             // an octal escape, which takes up to three digits
@@ -391,17 +414,22 @@ namespace IronRuby.Builtins {
                 int number;
                 if (Int32.TryParse(reference, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out number)) {
                     _owner._state.ByNumber.TryGetValue(number, out definition);
+                } else if (reference.Length > 1 && reference[0] == '-' &&
+                    Int32.TryParse(reference.Substring(1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out number)) {
+                    // relative to the groups before the call, as ParseSubexpressionCall resolves it: (a+)(?<=\g<-1>) calls (a+)
+                    _owner._state.ByNumber.TryGetValue(_groupCount + 1 - number, out definition);
                 } else if (reference.Length > 0 && reference[0] != '-' && reference[0] != '+') {
                     _owner._state.ByName.TryGetValue(reference, out definition);
                 }
                 if (definition == null || definition.Source == null) {
-                    // a group not read yet, or a relative call: not measured here
+                    // a group not read yet, or a call relative forward (\g<+1>): not measured here
                     return LengthKind.Fixed;
                 }
                 if (_callDepth > 8) {
                     return LengthKind.Variable;
                 }
-                var inner = new LookBehindChecker(_owner, definition.Source, _negative, _extended) { _callDepth = _callDepth + 1 };
+                // the called group's body, after its own number of groups (a copy counts from there, as ParseSubexpressionCall's does)
+                var inner = new LookBehindChecker(_owner, definition.Source, _negative, _extended) { _callDepth = _callDepth + 1, _groupCount = definition.Number };
                 int innerLength;
                 LengthKind kind = inner.CheckAlternation(out innerLength);
                 length = innerLength;
@@ -493,6 +521,9 @@ namespace IronRuby.Builtins {
                     }
                 }
 
+                if (capture) {
+                    _groupCount++;
+                }
                 if (capture && _negative) {
                     throw Invalid();
                 }
