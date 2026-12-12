@@ -14,6 +14,7 @@
 
 using System;
 using Microsoft.Scripting.Hosting;
+using IronRuby.Builtins;
 
 namespace IronRuby.Tests {
     /// <summary>
@@ -258,6 +259,34 @@ false
 Interrupt
 #<SignalException: SIGTERM>
 ");
+        }
+
+        /// <summary>
+        /// When the program ends the main thread is dead before the other threads are killed, so their ensure clauses see
+        /// it so (MRI's rb_ec_cleanup sets THREAD_KILLED first; CRuby's TestThread#test_main_thread_status_at_exit prints
+        /// "false false aborting").
+        /// </summary>
+        [Options(NoRuntime = true)]
+        public void Thread_MainDeadAtExit1() {
+            var engine = Ruby.CreateEngine();
+            var log = engine.Execute<RubyArray>(@"
+require 'ruby4'
+log = []
+q = Thread::Queue.new
+Thread.new(Thread.current) { |mth|
+  begin
+    q.push nil
+    sleep 0.01 until mth.stop?
+  ensure
+    log << ""#{mth.alive?} #{mth.status} #{Thread.current.status}""
+  end
+}
+q.pop
+log
+");
+            engine.Runtime.Shutdown();
+            AssertEquals(log.Count, 1);
+            AssertEquals(log[0].ToString(), "false false aborting");
         }
 
         /// <summary>

@@ -1531,6 +1531,7 @@ namespace IronRuby.Tests {
                 Thread_SetTraceFunc1,
                 Thread_DebugAborts1,
                 Process_KillSelfFromThread1,
+                Thread_MainDeadAtExit1,
                 Fiber_ReclamationClrBoundary1,
                 Fiber_OwnSpecialVariables1,
                 Fiber_Keywords1,

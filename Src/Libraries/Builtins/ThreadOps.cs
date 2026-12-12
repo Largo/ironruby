@@ -311,6 +311,12 @@ namespace IronRuby.Builtins {
             internal long NativeThreadId { get; set; }
 
             /// <summary>
+            /// Set on the main thread when the program has ended and the other threads are being killed: MRI's
+            /// rb_ec_cleanup marks it THREAD_KILLED first, so their ensure clauses see it dead.
+            /// </summary>
+            internal volatile bool Ended;
+
+            /// <summary>
             /// Set by a thread Ruby created while it runs Ruby code: from just before its block until it has
             /// cleaned up after it. Outside that the CLR reports the thread as WaitSleepJoin while it starts
             /// up and while it is torn down, where MRI's thread is "run".
@@ -794,7 +800,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("alive?")]
         public static bool IsAlive(Thread/*!*/ self) {
             RubyThreadInfo.RegisterCurrentThread();
-            return self.IsAlive;
+            return self.IsAlive && !RubyThreadInfo.FromThread(self).Ended;
         }
 
         /// <summary>
@@ -1239,7 +1245,7 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            if ((state & (ThreadState.Stopped|ThreadState.Aborted)) != 0) {
+            if ((state & (ThreadState.Stopped|ThreadState.Aborted)) != 0 || info.Ended) {
                 if (RubyThreadInfo.FromThread(thread).Exception == null) {
                     return RubyThreadStatus.Completed;
                 } else {
@@ -2174,6 +2180,9 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static void TerminateAllThreads(RubyContext/*!*/ context) {
             _terminatingContexts.AddOrUpdate(context, context);
+            if (context.MainThread != null && context.MainThread == Thread.CurrentThread) {
+                RubyThreadInfo.FromThread(context.MainThread).Ended = true;
+            }
 
             List<Thread> killed = new List<Thread>();
             List<Thread> busy = new List<Thread>();
