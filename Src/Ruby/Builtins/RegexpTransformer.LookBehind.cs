@@ -27,8 +27,9 @@ namespace IronRuby.Builtins {
         /// quantifier only with as many repetitions at least as at most, alternatives of different lengths only at its
         /// top (`(?&lt;=a|bc)`, also inside a (?:...) group, which Onigmo reads as its body; not `(?&lt;=(a|bc))`).
         /// </summary>
-        private void CheckLookBehind(string/*!*/ body, bool negative, bool extended) {
-            var checker = new LookBehindChecker(this, body, negative, extended);
+        // groupsBefore: the groups that capture before the body, for its relative calls (\g<-1>)
+        private void CheckLookBehind(string/*!*/ body, bool negative, bool extended, int groupsBefore) {
+            var checker = new LookBehindChecker(this, body, negative, extended) { _groupCount = groupsBefore };
             int length;
             if (checker.CheckAlternation(out length) == LengthKind.Variable || checker.Position != body.Length) {
                 throw MakeError("invalid pattern in look-behind");
@@ -49,6 +50,8 @@ namespace IronRuby.Builtins {
             private bool _extended;
             private int _i;
             private int _callDepth;
+            // the groups that capture before the current position, which a relative call counts back from (ResolveGroupNumber)
+            internal int _groupCount;
 
             public LookBehindChecker(RegexpTransformer/*!*/ owner, string/*!*/ s, bool negative, bool extended) {
                 _owner = owner;
@@ -393,17 +396,22 @@ namespace IronRuby.Builtins {
                 int number;
                 if (Int32.TryParse(reference, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out number)) {
                     _owner._state.ByNumber.TryGetValue(number, out definition);
+                } else if (reference.Length > 1 && reference[0] == '-' &&
+                    Int32.TryParse(reference.Substring(1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out number)) {
+                    // relative to the groups before the call, as ParseSubexpressionCall resolves it: (a+)(?<=\g<-1>) calls (a+)
+                    _owner._state.ByNumber.TryGetValue(_groupCount + 1 - number, out definition);
                 } else if (reference.Length > 0 && reference[0] != '-' && reference[0] != '+') {
                     _owner._state.ByName.TryGetValue(reference, out definition);
                 }
                 if (definition == null || definition.Source == null) {
-                    // a group not read yet, or a relative call: not measured here
+                    // a group not read yet, or a call relative forward (\g<+1>): not measured here
                     return LengthKind.Fixed;
                 }
                 if (_callDepth > 8) {
                     return LengthKind.Variable;
                 }
-                var inner = new LookBehindChecker(_owner, definition.Source, _negative, _extended) { _callDepth = _callDepth + 1 };
+                // the called group's body, after its own number of groups (a copy counts from there, as ParseSubexpressionCall's does)
+                var inner = new LookBehindChecker(_owner, definition.Source, _negative, _extended) { _callDepth = _callDepth + 1, _groupCount = definition.Number };
                 int innerLength;
                 LengthKind kind = inner.CheckAlternation(out innerLength);
                 length = innerLength;
@@ -495,6 +503,9 @@ namespace IronRuby.Builtins {
                     }
                 }
 
+                if (capture) {
+                    _groupCount++;
+                }
                 if (capture && _negative) {
                     throw Invalid();
                 }

@@ -1704,6 +1704,25 @@ end
         }
 
         /// <summary>
+        /// A relative call in a look-behind (\g<-1>) is measured as the group it calls, counted back from the groups before
+        /// it: (a+)(?<=\g<-1>) has no fixed length, (aa)(?<=\g<-1>) has. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LookBehindRelativeCall1() {
+            TestOutput(@"
+%w[(a+)(?<=\g<-1>) (aa)(?<=\g<-1>) (a+)(?<=\g<1>) (aa)(b+)(?<=\g<-2>) (aa)(b+)(?<=\g<-1>) (a+)(?<=(b)\g<-1>)].each do |s|
+  p [s, (Regexp.new(s) =~ ""aab"" rescue $!.message)]
+end
+", @"
+[""(a+)(?<=\\g<-1>)"", ""invalid pattern in look-behind: /(a+)(?<=\\g<-1>)/""]
+[""(aa)(?<=\\g<-1>)"", 0]
+[""(a+)(?<=\\g<1>)"", ""invalid pattern in look-behind: /(a+)(?<=\\g<1>)/""]
+[""(aa)(b+)(?<=\\g<-2>)"", nil]
+[""(aa)(b+)(?<=\\g<-1>)"", ""invalid pattern in look-behind: /(aa)(b+)(?<=\\g<-1>)/""]
+[""(a+)(?<=(b)\\g<-1>)"", nil]
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.

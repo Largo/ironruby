@@ -1658,12 +1658,13 @@ namespace IronRuby.Builtins {
                 }
             }
             bool extendedInBody = _extended;
+            int groupsBeforeBody = _groupCount;
             _groupDepth++;
             Parse(true);
             _groupDepth--;
             _plainGroupInner = plainGroup ? _groupBodyQuantifier : null;
             if (lookBehind != 0) {
-                CheckLookBehind(_rubyPattern.Substring(bodyStart, _index - 1 - bodyStart), lookBehind == 2, extendedInBody);
+                CheckLookBehind(_rubyPattern.Substring(bodyStart, _index - 1 - bodyStart), lookBehind == 2, extendedInBody, groupsBeforeBody);
             }
             _characterClassMode = savedMode;
             _dotAll = savedDotAll;

@@ -258,6 +258,7 @@ namespace IronRuby.Tests {
                 Regex_ExtendedLiteralBrace1,
                 Regex_LookBehindExtendedSpace1,
                 Regex_LookBehindLazyInterval1,
+                Regex_LookBehindRelativeCall1,
                 Kernel_OptimizedMethodRedefinition1,
                 Kernel_OptimizedMethodTable1,
                 MatchData_MatchIndex1,
