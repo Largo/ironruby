@@ -2448,7 +2448,7 @@ namespace IronRuby.Builtins {
             }
 
             if (IsLevelSpecifier(name)) {
-                ParseLevelBackreference(name);
+                ParseLevelBackreference(name, nameStart);
                 return;
             }
 
@@ -2506,12 +2506,9 @@ namespace IronRuby.Builtins {
         /// of an expanded call is a separate copy, so a group referred to this way is wrapped,
         /// in every copy, in a hidden group of its own for that level (see OpenLevelGroup).
         /// </summary>
-        private void ParseLevelBackreference(string/*!*/ reference) {
+        private void ParseLevelBackreference(string/*!*/ reference, int nameStart = -1) {
             int separator = Math.Max(reference.LastIndexOf('+'), reference.LastIndexOf('-'));
             string name = reference.Substring(0, separator);
-            if (separator > 0) {
-                RequireDefinedName(name);
-            }
             string levelText = reference.Substring(separator + 1);
             int offset = 0;
             bool valid = separator > 0 && levelText.Length > 0;
@@ -2521,6 +2518,13 @@ namespace IronRuby.Builtins {
                     break;
                 }
                 offset = offset * 10 + (d - '0');
+            }
+            if (separator > 0 && !valid && nameStart >= 0) {
+                // a level that is no number (\k<a+x>, \k<a+>): Onigmo's fetch_name shows the pattern from the name to its end
+                throw MakeError("invalid group name <" + _rubyPattern.Substring(nameStart) + ">");
+            }
+            if (separator > 0) {
+                RequireDefinedName(name);
             }
 
             string key = null;

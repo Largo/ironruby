@@ -2207,6 +2207,25 @@ end
         }
 
         /// <summary>
+        /// A \k<name+n> whose level is no number (\k<a+x>, \k<a+>) is "invalid group name" with the rest of the pattern after the
+        /// name, as Onigmo's fetch_name shows it, before the name is looked up. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_InvalidLevelName1() {
+            TestOutput(@"
+[""\\k<a+x>(?<a>)"", ""(?<a>.)\\k<a-1x>"", ""(?<a>.)\\k<a-x>"", ""\\k<a+>"", ""(?<a>.)\\k<a+0>"", ""(?<a>.)\\k<a-1>""].each do |s|
+  p [s, (Regexp.new(s).source rescue ""#{$!.class}: #{$!.message.sub(/: \/.*/m, '')}"")]
+end
+", @"
+[""\\k<a+x>(?<a>)"", ""RegexpError: invalid group name <a+x>(?<a>)>""]
+[""(?<a>.)\\k<a-1x>"", ""RegexpError: invalid group name <a-1x>>""]
+[""(?<a>.)\\k<a-x>"", ""RegexpError: invalid group name <a-x>>""]
+[""\\k<a+>"", ""RegexpError: invalid group name <a+>>""]
+[""(?<a>.)\\k<a+0>"", ""(?<a>.)\\k<a+0>""]
+[""(?<a>.)\\k<a-1>"", ""(?<a>.)\\k<a-1>""]
+");
+        }
+
+        /// <summary>
         /// An eval of the same text from the same place warns about a regexp literal as $VERBOSE says each time. The eval tree cache
         /// (EvalAstCache) kept the tree parsed without $VERBOSE, which had reported nothing because the warnings only $VERBOSE shows
         /// were not looked for; the same eval under $VERBOSE = true got that tree and no warning. Expected output is CRuby 4.0's.
