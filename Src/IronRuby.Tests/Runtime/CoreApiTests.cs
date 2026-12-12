@@ -276,7 +276,7 @@ q = Thread::Queue.new
 Thread.new(Thread.current) { |mth|
   begin
     q.push nil
-    sleep 0.01 until mth.stop?
+    sleep
   ensure
     log << ""#{mth.alive?} #{mth.status} #{Thread.current.status}""
   end

@@ -572,7 +572,7 @@ namespace IronRuby.Builtins {
                     // A signal is the main thread's: sent from another thread, it is raised there - where
                     // Thread.handle_interrupt(SignalException => :never) can defer it - and the sender goes on
                     // (CRuby's TestThread#test_handle_interrupt_masks_sigint).
-                    System.Threading.Thread mainThread = PosixSignals.MainThread;
+                    System.Threading.Thread mainThread = self.Context.MainThread;
                     if (mainThread != null && mainThread != System.Threading.Thread.CurrentThread && mainThread.IsAlive) {
                         RubyUtils.RaiseAsyncException(mainThread, signalled);
                         continue;
