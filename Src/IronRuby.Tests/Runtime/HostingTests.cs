@@ -1242,7 +1242,8 @@ end
             } finally {
                 Console.SetError(saved);
             }
-            return error.ToString();
+            // Console.Error.WriteLine ends a line with Environment.NewLine, "\r\n" on Windows
+            return error.ToString().Replace("\r\n", "\n");
         }
 
         private static string OptionError(params string[]/*!*/ args) {
