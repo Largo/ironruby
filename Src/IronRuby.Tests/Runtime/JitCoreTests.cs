@@ -1906,5 +1906,169 @@ hot again after everything                                       => [2002, 1508,
             int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
             Assert(specializedHere >= 21, System.String.Format("methods specialized: {0} (expected at least 21)", specializedHere));
         }
+        /// <summary>
+        /// Calls of methods that are no leaf, on self, a local or an instance variable, taken by the screen where the typed body
+        /// may make a call that runs Ruby code (IR_JIT_NONLEAF_CALLS: the shape of CD's CollisionDetector#recurse, `return if
+        /// seen.put(v, true)' and `visit(v)'), and made through their sites where the callee has no typed body: a callee that
+        /// raises, looks at its caller, removes what the caller calls next; receivers of other classes, without the method,
+        /// with it private, nil (Util/jit-nonleaf-matrix.rb has the row that redefines a method, which warns under -w).
+        /// </summary>
+        public void JitCore_NonLeafCalls1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def t(label)
+  print label.ljust(64), ' => '
+  begin
+    v = yield
+    puts ""#{v.inspect} (#{v.class})""
+  rescue Exception => e
+    puts ""#{e.class}: #{e.message.sub(/ for an instance of .*| for #<.*/, '')}""
+  end
+end
+
+N = 2000
+$mode = nil
+
+# a set with a `put' that is no leaf (it calls another method, which calls a third)
+class Seen
+  def initialize; @h = {}; @calls = 0; end
+  attr_reader :calls
+  def put(k, v)
+    @calls += 1
+    note(k)
+    old = @h[k]
+    @h[k] = v
+    old
+  end
+  def note(k) = check(k)
+  def check(k)
+    case $mode
+    when :raise then raise ArgumentError, ""from check #{k}""
+    when :caller then $where = caller(0, 4).map { |l| l[/'.*'/] }
+    when :remove then Walker.class_eval { remove_method :mark }
+    end
+    k
+  end
+end
+
+class Walker
+  attr_reader :log
+  def initialize; @log = []; @marks = 0; @seen = Seen.new; end
+  def marks = @marks
+  def mark(v)
+    @marks += 1
+    @log << v if v % 97 == 0
+    nil
+  end
+  def visit(v)
+    mark(v)
+    tally(v)
+    nil
+  end
+  def tally(v) = (@log << [:tally, v] if v % 501 == 0)
+
+  # the shape of CD's recurse: a non-leaf call on a local in `return if', non-leaf calls on self, recursion
+  def walk(seen, v, depth)
+    return if depth > 3
+    return if seen.put(v, true)
+    visit(v)
+    walk(seen, v + 1, depth + 1)
+    walk(seen, v * 2, depth + 1)
+  end
+
+  # a non-leaf call as an argument of a call that ends a statement, and as the body's value
+  def wrap(seen, v)
+    @log << describe(seen.put(v, :w))
+    visit(v)
+  end
+  def describe(x) = (x.nil? ? :fresh : [:old, x])
+
+  # on an instance variable
+  def via_ivar(v)
+    return :dup if @seen.put(v, 1)
+    visit(v)
+    :ok
+  end
+end
+
+$w = Walker.new
+s0 = Seen.new
+N.times { |k| $w.walk(s0, k % 400, 0); $w.wrap(Seen.new, k); $w.via_ivar(k % 700) }
+
+def fresh_hot
+  w = Walker.new
+  N.times { |k| w.walk(Seen.new, k % 50, 0); w.wrap(Seen.new, k); w.via_ivar(k % 30) }
+  w
+end
+
+t('after the hot loop') { [$w.marks, $w.log.size, s0.calls, $w.log.last] }
+t('walk on a fresh set') { w = Walker.new; s = Seen.new; w.walk(s, 3, 0); [w.marks, s.calls, w.log] }
+t('wrap: the value, the argument') { w = Walker.new; s = Seen.new; [w.wrap(s, 5), w.wrap(s, 5), w.log] }
+t('via an ivar') { w = Walker.new; [w.via_ivar(1), w.via_ivar(1), w.via_ivar(2), w.marks] }
+
+t('a callee raises inside the walk') {
+  w = fresh_hot; s = Seen.new
+  $mode = :raise
+  r = (w.walk(s, 7, 0) rescue $!.message)
+  $mode = nil
+  [r, w.marks, s.calls]
+}
+t('a callee looks at its caller') {
+  w = fresh_hot; s = Seen.new
+  $mode = :caller
+  w.walk(s, 9, 3)
+  $mode = nil
+  $where
+}
+t('a callee removes the method the caller calls next') {
+  w = fresh_hot; s = Seen.new
+  $mode = :remove
+  r = [(w.walk(s, 13, 2) rescue $!.class), w.marks]
+  $mode = nil
+  Walker.class_eval { def mark(v) = (@marks += 1; @log << v if v % 97 == 0; nil) }
+  r << w.walk(Seen.new, 1, 3) << w.marks
+}
+t('the receiver of another class') {
+  w = fresh_hot
+  h = Class.new { def put(k, v) = (k == 4 ? :seen : nil) }.new
+  [w.walk(h, 4, 0), w.walk(h, 5, 2), w.marks, w.wrap(h, 4), w.log.last]
+}
+t('the receiver without the method: method_missing, NoMethodError') {
+  w = fresh_hot
+  mm = Class.new { def method_missing(n, *a) = (n == :put ? nil : super); def respond_to_missing?(*) = true }.new
+  [w.walk(mm, 6, 3), (w.walk(Object.new, 6, 3) rescue $!.class), w.marks]
+}
+t('the receiver\'s method private') {
+  w = fresh_hot
+  pr = Class.new { private def put(_k, _v) = nil }.new
+  [(w.walk(pr, 6, 3) rescue $!.class), w.marks]
+}
+t('the receiver nil') { w = fresh_hot; [(w.walk(nil, 6, 3) rescue $!.class), (w.wrap(nil, 2) rescue $!.class)] }
+t('the callee on self made private') {
+  w = fresh_hot
+  Walker.class_eval { private :visit }
+  r = [w.walk(Seen.new, 2, 3), w.marks]
+  Walker.class_eval { public :visit }
+  r
+}
+t('hot again') { w = fresh_hot; [w.marks, w.log.size, w.via_ivar(1)] }
+", @"
+after the hot loop                                               => [3548, 2046, 2898, :fresh] (Array)
+walk on a fresh set                                              => [8, 9, []] (Array)
+wrap: the value, the argument                                    => [nil, nil, [:fresh, [:old, :w]]] (Array)
+via an ivar                                                      => [:ok, :dup, :ok, 2] (Array)
+a callee raises inside the walk                                  => [""from check 7"", 28830, 1] (Array)
+a callee looks at its caller                                     => [""'Seen#check'"", ""'Seen#note'"", ""'Seen#put'"", ""'Walker#walk'""] (Array)
+a callee removes the method the caller calls next                => [NoMethodError, 28830, nil, 28831] (Array)
+the receiver of another class                                    => [nil, nil, 28833, nil, [:old, :seen]] (Array)
+the receiver without the method: method_missing, NoMethodError   => [nil, NoMethodError, 28831] (Array)
+the receiver's method private                                    => [NoMethodError, 28830] (Array)
+the receiver nil                                                 => [NoMethodError, NoMethodError] (Array)
+the callee on self made private                                  => [nil, 28831] (Array)
+hot again                                                        => [28830, 2267, :dup] (Array)
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 25, System.String.Format("methods specialized: {0} (expected at least 25)", specializedHere));
+        }
     }
 }

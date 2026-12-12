@@ -507,6 +507,7 @@ namespace IronRuby.Tests {
                 JitCore_InlineNarrow1,
                 JitCore_AttrChains1,
                 JitCore_SelfSites1,
+                JitCore_NonLeafCalls1,
                 JitCore_RaiseDeopt1,
                 JitYield_NoBlockBacktrace1,
                 JitYield_SignalAtEntry1,

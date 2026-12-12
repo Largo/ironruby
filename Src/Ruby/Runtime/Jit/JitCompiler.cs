@@ -2321,6 +2321,10 @@ namespace IronRuby.Runtime.Jit {
         // no sample of it (CD's RedBlackTree#put): `equal?', `==' and `!=' on a chain, and `equal?' on such a local, are
         // IsIdentical's, and an attribute read of one after the first effect is TryReadAttr's fallback read.
         // IR_JIT_CHAIN_OBJECTS=0 bails out of both, as before.
+        // IR_JIT_NONLEAF_CALLS=0: the screen takes a call on self only of a method that is a leaf (JitStub.IsLeafMethod), as
+        // before it took one of any method where EmitSelfSiteCall could make it (JitScreen.WalkCall)
+        internal static readonly bool NonLeafCalls = SelfSites && Environment.GetEnvironmentVariable("IR_JIT_NONLEAF_CALLS") != "0";
+
         internal static readonly bool ChainObjects = AttrChains && Environment.GetEnvironmentVariable("IR_JIT_CHAIN_OBJECTS") != "0";
 
         /// <summary>
@@ -5946,8 +5950,18 @@ namespace IronRuby.Runtime.Jit {
                 // in the end would be wrapped, which costs them (Richards' add_input_and_check_priority calling `append').
                 // A call on an instance variable has no class to resolve on here; admitting it whatever the callee bought
                 // DeltaBlue's choose_method, and cost seven methods wrapped and declined and no measurable time.
-                if (_isLeafCallee == null || !_isLeafCallee(node.MethodName, node.Target == null || node.Target is SelfReference)) {
-                    return No(node);
+                bool onSelf = node.Target == null || node.Target is SelfReference;
+                if (_isLeafCallee == null || !_isLeafCallee(node.MethodName, onSelf)) {
+                    // `put_into_map(voxel_map, next_voxel, motion)' and `return if seen.put(next_voxel, true)' in CD's
+                    // CollisionDetector#recurse: a call of a method that is no leaf, on self or on a local or an instance
+                    // variable, where the typed body may make a call that runs Ruby code (_rubyCallPlaces, or an argument of a call
+                    // there: ConstructionPlace) - through its site
+                    // if the callee has no typed body to bind (JitCompiler.EmitSelfSiteCall, EmitReceiverSiteCall). Not in a
+                    // define_method body, which makes no such call (JitStub.SelfSites). IR_JIT_NONLEAF_CALLS=0 refuses it.
+                    if (!(JitCompiler.NonLeafCalls && _blockMethod == null && _isLeafCallee != null && node.Block == null &&
+                        argc <= JitSelfCallSite.MaxArity && ConstructionPlace(node))) {
+                        return No(node);
+                    }
                 }
                 if (argc > JitStub.MaxArity || node.Target != null && !Walk(node.Target)) { return No(node); }
                 for (int i = 0; i < argc; i++) {

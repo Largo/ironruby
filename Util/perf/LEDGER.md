@@ -2383,6 +2383,44 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/nbody round 17+10 (2026-12-12, on 19626a87) - the screen takes calls of methods that are no leaf where the
+  typed body may make a call that runs Ruby code** (gap 3, the step 19626a87's profile named). JitScreen.WalkCall
+  took a call on self or on a local or an instance variable only of a method that is a leaf (JitStub.IsLeafMethod). It
+  now also takes one of any method in a place where the typed body may make a call that runs Ruby code
+  (_rubyCallPlaces: the end of a statement of a body that may resume, or the body's value), or as an argument of a
+  call there (ConstructionPlace). Since 17+9 the compiler makes such a call through its site when the callee has no
+  typed body (EmitSelfSiteCall, EmitReceiverSiteCall). Not in a define_method body. IR_JIT_NONLEAF_CALLS=0 refuses
+  it, as before. Census of AWFY (static, base = the switch off): 391 methods, 49 go from never to maybe (CD's
+  put_into_map, Motion#delta and Simulator#initialize; DeltaBlue's planner and constraint methods; Havlak's graph
+  builders; Json's JsonArray#add; ...). **The two methods it was for still do not compile.**
+  `draw_motion_on_voxel_map` calls `recurse` with four arguments, one more than JitSelfCallSite takes (MaxArity 3).
+  `recurse` makes calls on the results of calls (`next_voxel.minus(HORIZONTAL).minus(VERTICAL)`), which neither the
+  screen nor the compiler take (TryReceiverCall wants a local or an instance variable). Those are the next two
+  steps here, in that order: a 4-argument JitSelfCallSite, then a receiver call on a call's value through its site
+  (the value is an object, typed Obj, so only the site path, deopting nothing).
+  Time on this machine (4 CPUs), nothing else running: AWFY 12 s, all fourteen, switch off/on in both orders.
+  Geomean on/off 0.996 and 0.990. Richards 0.91 and 0.95, Json 0.91 and 0.96, Havlak 1.02 and 0.955, DeltaBlue 1.05
+  and 1.01, CD 1.01 and 0.98, the rest within 3%. `Util/jit-nonleaf-matrix.rb` (new) covers:
+  - CD recurse's shape (`return if seen.put(v, true)`, a non-leaf `visit(v)`, recursion), a non-leaf call as an
+    argument and as the body's value, and one on an instance variable;
+  - callees three deep that raise, look at their caller (`caller`), redefine or remove what the caller calls next;
+  - receivers of another class, with method_missing, without the method, with it private, nil; a callee on self made
+    private.
+
+  It prints CRuby 4.0.10's output as built, with IR_JIT_NONLEAF_CALLS=0, IR_JIT_SELF_SITES=0, IR_PARKED_SCOPES=0,
+  IR_LIGHT_FRAMES=0, -X:NoJIT -X:NoOSR and -X:NoJITCalls. Mutation: dropping the world check after a self call through
+  its site is not caught here, because this matrix's effects happen under calls on other receivers;
+  jit-self-site-matrix catches it (17+9). JitCore_NonLeafCalls1 (the matrix without its redefinition row): 28 methods
+  specialized, 20 with the switch off; it asks for 25.
+  JitCensus1 changes: `def top = puts(1)` is now maybe (call: puts/1) where it was never at the screen. Kernel#puts is
+  a library method, which EmitSelfSiteCall does not make (FindCallee binds only Ruby methods), so some of the 49 are
+  admitted by the screen and declined by the compiler, which costs them the stub. The screen sees only the name; a
+  check of what the name resolves to in the declaring module, as IsLeafMethod does, would leave those out.
+  IronRuby.Tests (Release net10.0, Util/parallel-tests.sh, 1,812 tests, with JOBS=2 beside the gate): all passed but
+  JitCensus1 (the expectation above, updated) and JitCore_NonLeafCalls1 (a build before its threshold was set); both
+  pass now. spec/language: 2,935 examples, 0 failures, the one known into/to error. gate-matrices.rb against 19626a87
+  on the 48 JIT matrices: running when this was committed; its result follows in the next commit.
+
 - **perf/nbody round 17+9 (2026-12-12, on 2cc7633a) - CD's RedBlackTree#put compiles: self calls through their site,
   and objects reached through chains** (gap 3). Round 17+8 left `put` declined; with IR_JIT_VERBOSE the resume-mode
   compile stopped, in order, at: `x.parent.equal?(...)` and `!x.equal?(@root)` (identity on a chain and on a local
