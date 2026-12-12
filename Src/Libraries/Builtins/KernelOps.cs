@@ -3659,7 +3659,15 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("abort", RubyMethodAttributes.PrivateInstance)]
         [RubyMethod("abort", RubyMethodAttributes.PublicSingleton)]
-        public static void Abort(object/*!*/ self) {
+        public static void Abort(BinaryOpStorage/*!*/ writeStorage, object/*!*/ self) {
+            // MRI's rb_f_abort: in a rescue clause, a bare abort first prints the exception being handled ($!) as an
+            // uncaught one would be printed ([Bug #16424]), then exits as exit(1) does.
+            RubyContext context = writeStorage.Context;
+            Exception current = context.CurrentException;
+            if (current != null) {
+                var site = writeStorage.GetCallSite("write", 1);
+                site.Target(site, context.StandardErrorOutput, MutableString.Create(context.FormatException(current), RubyEncoding.UTF8));
+            }
             Exit(self, 1);
         }
 

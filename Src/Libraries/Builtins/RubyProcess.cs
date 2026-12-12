@@ -564,11 +564,20 @@ namespace IronRuby.Builtins {
                 if (standIn && PosixSignals.TerminatesByDefault(signal)) {
                     // SIGINT is the one MRI raises as Interrupt - what `rescue Interrupt` is
                     // written for - and with an empty message, not "SIGINT"; #signo still says 2.
-                    if (signal == PosixSignals.SignalInterrupt) {
-                        throw new Interrupt(String.Empty);
-                    }
                     string name = PosixSignals.ToName(signal);
-                    throw new SignalException((name != null) ? "SIG" + name : "SIG" + signal);
+                    Exception signalled = (signal == PosixSignals.SignalInterrupt)
+                        ? new Interrupt(String.Empty)
+                        : new SignalException((name != null) ? "SIG" + name : "SIG" + signal);
+
+                    // A signal is the main thread's: sent from another thread, it is raised there - where
+                    // Thread.handle_interrupt(SignalException => :never) can defer it - and the sender goes on
+                    // (CRuby's TestThread#test_handle_interrupt_masks_sigint).
+                    System.Threading.Thread mainThread = self.Context.MainThread;
+                    if (mainThread != null && mainThread != System.Threading.Thread.CurrentThread && mainThread.IsAlive) {
+                        RubyUtils.RaiseAsyncException(mainThread, signalled);
+                        continue;
+                    }
+                    throw signalled;
                 }
 
                 // PIPE, SYS and VTALRM: nothing happens, as in MRI, unless a #trap installed something.

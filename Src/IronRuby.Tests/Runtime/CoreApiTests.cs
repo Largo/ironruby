@@ -14,6 +14,7 @@
 
 using System;
 using Microsoft.Scripting.Hosting;
+using IronRuby.Builtins;
 
 namespace IronRuby.Tests {
     /// <summary>
@@ -176,6 +177,142 @@ IO::TimeoutError
 ""abcde""
 ""\n""
 nil
+");
+        }
+
+        /// <summary>
+        /// Under $DEBUG (-d) an exception that ends a thread is raised in the main thread, as abort_on_exception has it
+        /// (MRI's thread_do_start; CRuby's TestThread#test_abort_on_exception).
+        /// </summary>
+        public void Thread_DebugAborts1() {
+            TestOutput(@"
+$DEBUG = true
+begin
+  t = Thread.new { Thread.current.report_on_exception = false; raise ""x"" }
+  Thread.pass until t.stop?
+  sleep 0.1
+  p 1
+rescue => e
+  p e.message
+end
+$DEBUG = false
+t = Thread.new { Thread.current.report_on_exception = false; raise ""y"" }
+Thread.pass until t.stop?
+sleep 0.1
+p 2
+", @"
+""x""
+2
+");
+        }
+
+        /// <summary>
+        /// A signal a thread sends its own process, with no handler trapping it, is raised in the main thread - where
+        /// Thread.handle_interrupt(SignalException => :never) defers it until the block is left - and Process.kill returns
+        /// in the sending thread (CRuby's TestThread#test_handle_interrupt_masks_sigint).
+        /// </summary>
+        public void Process_KillSelfFromThread1() {
+            if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+waiting = Thread::Queue.new
+release = Thread::Queue.new
+inner = false
+Thread.new do
+  waiting.pop
+  Process.kill(:INT, Process.pid)
+  release.push(true)
+end
+begin
+  Thread.handle_interrupt(SignalException => :never) do
+    begin
+      waiting.push(true)
+      release.pop
+    rescue Interrupt
+      inner = true
+      raise
+    end
+  end
+rescue Interrupt
+  puts ""outer""
+end
+puts inner
+begin
+  Thread.new { p Process.kill(:INT, Process.pid) }.join
+  sleep 1
+  p :no
+rescue Interrupt => e
+  p e.class
+end
+begin
+  Thread.new { Process.kill(:TERM, Process.pid) }.join
+  sleep 1
+rescue SignalException => e
+  p e
+end
+", @"
+outer
+false
+1
+Interrupt
+#<SignalException: SIGTERM>
+");
+        }
+
+        /// <summary>
+        /// When the program ends the main thread is dead before the other threads are killed, so their ensure clauses see
+        /// it so (MRI's rb_ec_cleanup sets THREAD_KILLED first; CRuby's TestThread#test_main_thread_status_at_exit prints
+        /// "false false aborting").
+        /// </summary>
+        [Options(NoRuntime = true)]
+        public void Thread_MainDeadAtExit1() {
+            var engine = Ruby.CreateEngine();
+            var log = engine.Execute<RubyArray>(@"
+require 'ruby4'
+log = []
+q = Thread::Queue.new
+Thread.new(Thread.current) { |mth|
+  begin
+    q.push nil
+    sleep
+  ensure
+    log << ""#{mth.alive?} #{mth.status} #{Thread.current.status}""
+  end
+}
+q.pop
+log
+");
+            engine.Runtime.Shutdown();
+            AssertEquals(log.Count, 1);
+            AssertEquals(log[0].ToString(), "false false aborting");
+        }
+
+        /// <summary>
+        /// A bare Kernel#abort in a rescue clause prints the exception being handled as an uncaught one is printed, then
+        /// exits as exit(1) does (MRI's rb_f_abort, [Bug #16424]; CRuby's TestProcess#test_abort).
+        /// </summary>
+        public void Kernel_AbortPrintsErrinfo1() {
+            TestOutput(@"
+require 'stringio'
+err = $stderr = StringIO.new
+begin
+  raise ArgumentError, ""boom""
+rescue
+  begin
+    abort
+  rescue SystemExit => e
+    r = [e.message, e.status]
+  end
+end
+begin; abort; rescue SystemExit => e; r << e.message; end
+$stderr = STDERR
+puts err.string.lines.first[/in .*/]
+p r
+", @"
+in '<main>': boom (ArgumentError)
+[""exit"", 1, ""exit""]
 ");
         }
 

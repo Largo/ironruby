@@ -1476,7 +1476,11 @@ namespace IronRuby.Runtime {
         internal RubyModule/*!*/ GetOrCreateModule(NamespaceTracker/*!*/ tracker) {
             Assert.NotNull(tracker);
 
-            lock (ModuleCacheLock) {
+            // Not ModuleCacheLock: a constant lookup asks for a namespace's module while it holds the class hierarchy
+            // lock (RubyModule.TryGetConstantNoAutoloadCheck), and a thread creating the class of a CLR type takes the
+            // two the other way round (GetOrCreateClass), which deadlocked threads that started resolving constants
+            // together (CRuby's test/ruby/lbtest.rb). Only _namespaceCache is touched here, and CreateModule locks nothing.
+            lock (NamespaceCacheLock) {
                 return GetOrCreateModuleNoLock(tracker);
             }
         }

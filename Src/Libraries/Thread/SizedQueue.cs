@@ -37,12 +37,20 @@ namespace IronRuby.StandardLibrary.Threading {
 
         public SizedQueue([DefaultProtocol]int limit) {
             SetLimitChecked(limit);
+            _initialized = true;
         }
 
-        // What a Ruby subclass is allocated with (the class it is compiled to mirrors it), #initialize then setting the
-        // limit: without it `class Q < Thread::SizedQueue; end; Q.new(2)' could not allocate a Q. Not public, so that
-        // Thread::SizedQueue.new still wants its argument.
-        protected SizedQueue() {
+        // What Thread::SizedQueue.allocate makes, and a Ruby subclass is allocated with (the class it is compiled to
+        // mirrors it), #initialize then setting the limit: without it `class Q < Thread::SizedQueue; end; Q.new(2)' could
+        // not allocate a Q. Its max is 0 until then, as in MRI. Thread::SizedQueue.new goes through CreateSizedQueue,
+        // which wants the limit.
+        public SizedQueue() {
+            _limit = 0;
+        }
+
+        [RubyConstructor]
+        public static SizedQueue/*!*/ CreateSizedQueue(RubyClass/*!*/ self, [DefaultProtocol]int limit) {
+            return new SizedQueue(limit);
         }
 
         private void SetLimitChecked(int limit) {
@@ -94,6 +102,7 @@ namespace IronRuby.StandardLibrary.Threading {
         [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
         public static SizedQueue/*!*/ Reinitialize(SizedQueue/*!*/ self, [DefaultProtocol]int limit) {
             self.SetLimitChecked(limit);
+            self._initialized = true;
             return self;
         }
 
@@ -114,7 +123,8 @@ namespace IronRuby.StandardLibrary.Threading {
         [RubyMethod("enq")]
         [RubyMethod("push")]
         [RubyMethod("<<")]
-        public static SizedQueue/*!*/ Enqueue(SizedQueue/*!*/ self, object value, [Optional]bool nonBlocking) {
+        public static SizedQueue/*!*/ Enqueue(RubyContext/*!*/ context, SizedQueue/*!*/ self, object value, [Optional]bool nonBlocking) {
+            self.RequireInitialized(context);
             if (nonBlocking) {
                 lock (self._queue) {
                     self.CheckOpen();
@@ -136,6 +146,7 @@ namespace IronRuby.StandardLibrary.Threading {
         [RubyMethod("push")]
         [RubyMethod("<<")]
         public static object Enqueue(RubyContext/*!*/ context, SizedQueue/*!*/ self, object value, [Keywords, NotNull]Hash/*!*/ options) {
+            self.RequireInitialized(context);
             int ms = RubyQueue.GetTimeoutMilliseconds(context, RubyQueue.GetTimeoutOption(context, options));
             return self.Enqueue(value, ms) ? (object)self : null;
         }
@@ -158,8 +169,8 @@ namespace IronRuby.StandardLibrary.Threading {
         [RubyMethod("deq")]
         [RubyMethod("pop")]
         [RubyMethod("shift")]
-        public static object Dequeue(SizedQueue/*!*/ self, [Optional]bool nonBlocking) {
-            return RubyQueue.Dequeue(self, nonBlocking);
+        public static object Dequeue(RubyContext/*!*/ context, SizedQueue/*!*/ self, [Optional]bool nonBlocking) {
+            return RubyQueue.Dequeue(context, self, nonBlocking);
         }
 
         [RubyMethod("deq")]
@@ -184,8 +195,8 @@ namespace IronRuby.StandardLibrary.Threading {
         }
 
         [RubyMethod("clear")]
-        public static SizedQueue/*!*/ Clear(SizedQueue/*!*/ self) {
-            RubyQueue.Clear(self);
+        public static SizedQueue/*!*/ Clear(RubyContext/*!*/ context, SizedQueue/*!*/ self) {
+            RubyQueue.Clear(context, self);
             return self;
         }
 

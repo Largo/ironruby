@@ -1502,6 +1502,43 @@ realdirpath: ./real/new
         }
 
         /// <summary>
+        /// Linux: Thread#native_thread_id is the thread's gettid(), the id /proc/self/task lists (the main thread's is the
+        /// process id), and Thread#name= names the native thread, which a thread that has ended no longer has (CRuby's
+        /// TestThread#test_thread_name_native and #test_thread_name_after_join). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Thread_NativeIdAndName1() {
+            if (!OperatingSystem.IsLinux()) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+p Thread.current.native_thread_id == Process.pid
+t = Thread.start { sleep }
+sleep 0.001 until t.stop?
+t.name = ""foo""
+p File.read(""/proc/self/task/#{t.native_thread_id}/comm"").chomp
+t.kill.join
+p t.native_thread_id
+tid = nil
+t1 = Thread.new { tid = Thread.current.native_thread_id }
+t1.join
+sleep 0.001 while File.exist?(""/proc/self/task/#{tid}"")
+q = Thread::Queue.new
+t2 = Thread.new { q.pop }
+sleep 0.001 until t2.stop?
+t1.name = ""bar""
+p File.read(""/proc/self/task/#{t2.native_thread_id}/comm"").chomp == ""bar""
+q << nil
+t2.join
+", @"
+true
+""foo""
+nil
+false
+");
+        }
+
+        /// <summary>
         /// Linux: a link whose target is not there while the link itself can be stat'ed resolves to the link, as in MRI's
         /// realpath_rec (its fallback): /proc/PID/fd/N of a pipe reads "pipe:[1234]", and File.realpath of /dev/fd/N gives
         /// /proc/PID/fd/N rather than ENOENT. Expected output is CRuby 4.0's.
