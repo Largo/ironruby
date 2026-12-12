@@ -215,7 +215,8 @@ namespace IronRuby.Runtime.Calls {
         /// <summary>
         /// `a != b' with BasicObject#!= - which calls `==' and negates the answer (rb_obj_not_equal) - is bound as the negated
         /// `==' where that is one of the builtin comparisons that runs no Ruby code: identity for a plain Ruby object, nil, true
-        /// and false (BasicObject#==), Integer#== of two Integers, String#== of two Strings. It costs one rule rather than a rule,
+        /// and false (BasicObject#==), Integer#== of two Integers, String#== of two Strings, Symbol#== of two Symbols (identity)
+        /// and Float#== of two Floats (IR_NEQ_SYMBOL_FLOAT). It costs one rule rather than a rule,
         /// BasicObjectOps.ValueNotEquals and a second rule at the site that method calls `==' through; and as nothing runs inside,
         /// no frame of BasicObject#!= is missing from any backtrace.
         /// 
@@ -224,6 +225,9 @@ namespace IronRuby.Runtime.Calls {
         /// class's version alone (no singleton `!=' or `==' on any instance - defining one re-versions the class). Defining
         /// `==' or `!=' in the class or in any of its ancestors re-versions it, so the receiver test fails from then on.
         /// </summary>
+        // IR_NEQ_SYMBOL_FLOAT=0: `a != b' of a Symbol or a Float goes through BasicObject#!= and a second dispatch of `==', as it did.
+        private static readonly bool _NotEqualsSymbolFloat = System.Environment.GetEnvironmentVariable("IR_NEQ_SYMBOL_FLOAT") != "0";
+
         internal static bool TryBuildNotEquals(MetaObjectBuilder/*!*/ metaBuilder, CallArguments/*!*/ args, RubyMemberInfo/*!*/ method) {
             var signature = args.Signature;
             if (signature.HasBlock || signature.HasSplattedArgument || signature.HasRhsArgument || signature.ResolveOnly ||
@@ -236,7 +240,9 @@ namespace IronRuby.Runtime.Calls {
             object arg = args.GetSimpleArgument(0);
             var targetClass = args.TargetClass;
             bool rubyObject = target != null && target.GetType() == typeof(RubyObject);
-            if (!rubyObject && target != null && !(target is bool) && !(target is int) && (target.GetType() != typeof(MutableString) ||
+            bool symbolOrFloat = _NotEqualsSymbolFloat && (target is RubySymbol || target is double);
+            if (!rubyObject && target != null && !(target is bool) && !(target is int) &&
+                (target.GetType() != typeof(MutableString) && !symbolOrFloat ||
                 !RubyCallAction.HasPlainClrTypeTest(targetClass, "!=") || !RubyCallAction.HasPlainClrTypeTest(targetClass, "=="))) {
                 return false;
             }
@@ -259,6 +265,20 @@ namespace IronRuby.Runtime.Calls {
                 equal = rubyObject ?
                     (Expression)Ast.ReferenceEqual(targetExpression, argExpression) :
                     Ast.Call(typeof(object).GetMethod("Equals", new[] { typeof(object), typeof(object) }), targetExpression, argExpression);
+            } else if (target is RubySymbol) {
+                if (!(arg is RubySymbol) || !IsLibraryMethod(lookup.Info, "IronRuby.Builtins.SymbolOps", "Equals")) {
+                    return false;
+                }
+                // SymbolOps.Equals(RubySymbol, RubySymbol), the overload the call of `==' would take for two Symbols: identity
+                metaBuilder.AddTypeRestriction(typeof(RubySymbol), args.GetSimpleArgumentExpression(0));
+                equal = Ast.ReferenceEqual(targetExpression, argExpression);
+            } else if (target is double) {
+                if (!(arg is double) || !IsLibraryMethod(lookup.Info, "IronRuby.Builtins.ClrFloat", "Equal")) {
+                    return false;
+                }
+                // ClrFloat.Equal(double, double), the overload the call of `==' would take for two Floats (NaN is not equal to itself)
+                metaBuilder.AddTypeRestriction(typeof(double), args.GetSimpleArgumentExpression(0));
+                equal = Ast.Equal(Ast.Unbox(targetExpression, typeof(double)), Ast.Unbox(argExpression, typeof(double)));
             } else if (target is int) {
                 if (!(arg is int) || !IsLibraryMethod(lookup.Info, "IronRuby.Builtins.ClrInteger", "Equal")) {
                     return false;

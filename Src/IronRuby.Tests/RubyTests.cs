@@ -272,6 +272,7 @@ namespace IronRuby.Tests {
                 Kernel_OptimizedMethodTable1,
                 Kernel_OptimizedMethodWarningOutsideLock1,
                 Method_RescueTailReturn1,
+                Dispatch_NotEqualsSymbolFloat1,
                 MatchData_MatchIndex1,
                 MatchData_MatchIndexAnyObject1,
                 Enumerator_WithIndexAnyOffset1,

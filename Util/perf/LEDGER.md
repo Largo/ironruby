@@ -1165,6 +1165,9 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     Float one it found slower.
     Round of 2026-11-27 (see Landed, perf/neqrule): the negated-builtin rule for plain objects is
     shared by every class whose `==` is BasicObject's: a site over 2-60 classes no longer has a rule per class.
+    Round of 2026-12-12 (see Landed, perf/neqsymfloat): two Symbols and two Floats too (IR_NEQ_SYMBOL_FLOAT), 0.75-0.93.
+    Left: a receiver whose `==` runs Ruby code (Array, Hash, Struct, a user `==`), +235-275 instructions over its `==`,
+    which keeps BasicObject#!='s frame (CRuby shows it in a backtrace).
 11. **The method JIT refuses a constant whose value is nil** ("constant without a value":
     it cannot tell nil from an autoload that has not run). Richards' `NO_WORK = nil` and
     `NO_TASK = nil` keep three methods out. See Rejected for why fixing only that is not
@@ -1184,6 +1187,8 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     from compiled code, and a deopt that does not restart the body.
     Round fifteen landed it after all (perf/core2, see Landed), for its own shape and not
     for Richards: `NIL_CONST == x` in a small method is 0.63-0.66 of before. Closed.
+    Census of 2026-12-12: no method of the stdlib or the prelude refused as "constant without a value" (only an autoload
+    not yet run is); see Rejected.
 12. **One site, four receiver classes, two speeds**: `recv != other` in a loop over four
     plain classes takes about 105 ns or about 280 ns per iteration, the same binary, from
     one process to the next (three of six runs slow on 9f4d44f8). Two and three classes
@@ -2351,6 +2356,22 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
     fixed order. Undecided: a matter of what IronRuby promises under threads, as gap 20 is.
 
 ## Landed
+
+- **perf/neqsymfloat (2026-12-12, on master cbfa7440 with perf/rescue) - `a != b` of two Symbols or two Floats is one
+  rule** (gap 10; switch `IR_NEQ_SYMBOL_FLOAT`). Util/bench/neq-shapes.rb (new: `!=` beside `==` for receivers whose `==` is
+  not BasicObject's), callgrind count.sh, one shape a process: a `!=` cost 235-275 instructions more than its `==` - the
+  rule of BasicObject#!= and a second dispatch of `==` - for Symbol, Float, Array, a user `==`, Struct and Hash alike.
+  DispatchIntrinsics.TryBuildNotEquals bound the negated builtin `==` only for nil, booleans, plain objects, two Integers
+  and two Strings; it now does Symbol#== of two Symbols (SymbolOps.Equals: identity) and Float#== of two Floats
+  (ClrFloat.Equal: the CLR's double ==, NaN unequal to itself) as well, under the same receiver tests (a plain CLR type
+  test, `==' public and resolved without refinements, which BasicObject#!= does not see). Array, Hash, Struct and Ruby
+  `==' run Ruby code, whose backtrace has BasicObject#!='s frame in CRuby: left as they are. Callgrind, -X:NoJIT, off /
+  on: ne_sym 2,990 -> 2,562 (eq_sym 2,729), ne_float 2,981 -> 2,563 (eq_float 2,722), ne_ary 3,872 / 3,872. Time, ab.rb
+  -r 6, -X:NoJIT: ne_sym 58.8 -> 44.0 ns (0.75), ne_float 48.9 -> 45.6 (0.93), the rest level; with the JIT (-r 4):
+  ne_sym 51.3 -> 46.0, ne_float 51.0 -> 46.0 (0.90). CRuby 23.7 and 23.9. Util/neq-share-matrix.rb gains rows 17-24
+  (Symbols and Floats against mixed arguments, NaN, -0.0, Symbol#== and #!= and Float#== redefined while hot and put
+  back, a refinement of `==`, method_missing, threads): as CRuby 4.0.10 as built, switch off, IR_LIGHT_FRAMES=0,
+  IR_SHARED_NEQ=0, -X:NoJIT -X:NoOSR, -X:NoJITCalls and the R2R host. Test Dispatch_NotEqualsSymbolFloat1.
 
 - **perf/rescue (/perf-frame, 2026-12-12, on master cbfa7440) - a begin/rescue whose value is returned restores no `$!`
   on a run that raises nothing** (gap 22; switch `IR_RESCUE_TAIL_RETURN`). Measured first: with the method JIT a method
@@ -12067,6 +12088,12 @@ after master (#228 to #233) had been merged into both trees.
   See "Caught by the review and by the measurement (round twenty-one)".
 
 ## Rejected
+
+- **Gap 11 again (2026-12-12, on master cbfa7440) - nothing left to take.** The method JIT's "constant without a value"
+  refusal now stands only for an autoload that has not run: a constant whose value is nil compiles since perf/core2
+  (JitCompiler.Objects.cs: its storage's weak value is ConstantSiteCache.WeakNull). Census of Src/StdLib/ironruby and
+  Src/StdLib/ruby/4.0 (20,658 methods): no method refused for it, so a change could move none (/perf-step's rule); not
+  built. Round twenty-eight took gap 10 instead (see Landed, perf/neqsymfloat).
 
 - **round 21 (2026-12-07) - the Ruby classes' CLR types start-up emits, prebuilt in the startup library** (gap 26). Base
   happy-gauss 1d94b9fe merged with master 5aa1ad54, R2R host with the startup library. Asked: the largest single start-up

@@ -14953,5 +14953,37 @@ r.each { |x| p x }
 [[2, nil], [2, [""te"", ""te""], [:ret, ""outer""], ""outer""], [[:thrown, nil], [[:blk, ""blk""]], nil]]
 ");
         }
+
+        /// <summary>
+        /// `a != b' of two Symbols or two Floats is bound as the negated builtin `==' (IR_NEQ_SYMBOL_FLOAT), as it is for nil, booleans,
+        /// plain objects, Integers and Strings: one rule rather than BasicObject#!= and a second dispatch. Mixed arguments, NaN and
+        /// -0.0, Symbol#== redefined and put back, Float#!= defined and removed.
+        /// </summary>
+        public void Dispatch_NotEqualsSymbolFloat1() {
+            TestOutput(@"
+$VERBOSE = nil
+def ne(a, b) = a != b
+syms = [:a, :b]; fls = [1.5, -0.0, 0.0, (0.0 / 0.0)]
+r = []
+300.times do
+  x = [ne(:a, :a), ne(:a, :b), ne(:a, ""a""), ne(:a, nil), ne(1.5, 1.5), ne(-0.0, 0.0), ne((0.0 / 0.0), (0.0 / 0.0)), ne(1.0, 1), ne(1.5, 3r/2), ne(2.5, nil),
+       syms.map { |s| s != :a }, fls.map { |f| f != 0.0 }]
+  r << x unless r.include?(x)
+end
+class Symbol; alias_method :__orig_eq, :==; def ==(o) = true; end
+r << [ne(:a, :b), syms.map { |s| s != :z }]
+class Symbol; alias_method :==, :__orig_eq; end
+class Float; def !=(o) = :float_neq; end
+r << [ne(1.5, 2.5), fls.map { |f| f != 1.5 }]
+class Float; remove_method :!=; end
+r << [ne(1.5, 2.5), ne(:a, :b)]
+r.each { |x| p x }
+", @"
+[false, true, true, true, false, false, true, false, false, true, [false, true], [true, false, false, true]]
+[false, [false, false]]
+[:float_neq, [:float_neq, :float_neq, :float_neq, :float_neq]]
+[true, true]
+");
+        }
     }
 }
