@@ -45,16 +45,18 @@ module Bug
 
       # StringValueCStr(filename): a String (a subclass's included) as it is, anything else converted once by to_str,
       # which must answer a String (rb_string_value); the macro stores the result back in the variable, which a
-      # second use then reads
+      # second use then reads. rb_check_funcall finds a private to_str too, and asks a BasicObject, which has
+      # no #respond_to? or #class of its own, through Kernel's.
       def self.__path__(filename)
         return filename if ::String === filename
-        unless filename.respond_to?(:to_str)
-          name = case filename when nil then "nil" when true then "true" when false then "false" else filename.class end
+        klass = ::Kernel.instance_method(:class).bind_call(filename)
+        unless ::Kernel.instance_method(:respond_to?).bind_call(filename, :to_str, true)
+          name = case filename when nil then "nil" when true then "true" when false then "false" else klass end
           raise TypeError, "no implicit conversion of #{name} into String"
         end
-        path = filename.to_str
+        path = filename.__send__(:to_str)
         unless ::String === path
-          raise TypeError, "can't convert #{filename.class} to String (#{filename.class}#to_str gives #{path.class})"
+          raise TypeError, "can't convert #{klass} to String (#{klass}#to_str gives #{::Kernel.instance_method(:class).bind_call(path)})"
         end
         path
       end
