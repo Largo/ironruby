@@ -936,6 +936,37 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
    effect rule changed for a construction, and the gain estimated above is 2-4% of CD).
    They are still the next thing here, in that order, with jit-construct-matrix as the gate
    of each.
+   **Where CD's time goes after round 17+9 (2026-12-12, eefde5be, measured only).** With `put` compiled CD stayed
+   neutral, so the round profiled it. Setup: `Util/perf/profile.sh CD`, 20 s at steady state, 20,021 samples, Release
+   net10.0, 4 CPUs, nothing else running. Time: AWFY 15 s, CD 294 ms per iteration against CRuby 4.0.10's 612 ms
+   (0.48); TruffleRuby is not on this machine, but the table above puts it at 0.044 of CRuby (about 27 ms here, so
+   IronRuby is some 11x behind it). Allocation (`alloc.rb`): 250 MB per iteration, against CRuby's 1.33 M objects
+   per iteration (`GC.stat`), so about 190 B per CRuby object. Ranked, with self and inclusive shares:
+   (1) **Allocation and GC, about 30%.** Every `initialize` is 19.6% inclusive; JitRuntime.Construct2 is 13% of
+   that, mostly Vector2D/Vector3D made by `plus`/`minus`. Then come Begin/CommitInitialIVars 2.4%, memset 1.9% and
+   JIT_WriteBarrier 2.7%, plus about 11% in libcoreclr frames with no managed caller (the GC's threads). A Vector2D
+   here is a RubyObject, its ivar storage and two boxed Floats where CRuby has one 40 B slot with flonums.
+   (2) **The voxel walk runs generic.** `draw_motion_on_voxel_map` and `recurse` are 72% and 69% inclusive, with
+   `recurse` at 5.2% self. Its attribute reads and calls go through call sites:
+   RubyObjectAttributeReaderDispatcherWithScope 4.0% self, the method dispatchers about 3%, CallSite.Target 3.5%
+   self. `recurse` is screen-rejected at its self call of `put_into_map` (not a leaf), and
+   `draw_motion_on_voxel_map` at `recurse`. `put_into_map` (21% inclusive) is declined at `Vector.new` in the middle
+   of the body, then at "a constant folded after a call of a callee with a loop".
+   (3) **The tree, compiled but large.** `tree_insert` is 10.4% self and 15.7% inclusive (Node and InsertResult
+   constructions, `compare_to` inlined). Its resume-mode compile is refused at "a loop with no resume point of its
+   own around a call that may run Ruby code", so it runs its non-resuming body. `find_node` is 5.0% self and `get`
+   5.8% inclusive. `put` itself is 3.7% self and 30.2% inclusive: what round 17+9 compiled is that 3.7%, which is why
+   CD did not move.
+   (4) **`is_in_voxel` 9.9% self** (compiled, Bool), Float arithmetic on Vector3D fields read through attribute
+   readers. `Motion#find_intersection` is 5.1% inclusive and generic (screen: `squared_magnitude` on another object).
+   Most promising next step: let the screen take a non-leaf self call where EmitSelfSiteCall can make it (the end of
+   a statement of a body that resumes; `recurse`'s calls are all such statements: `return unless is_in_voxel(...)`,
+   `return if seen.put(...)`, `put_into_map(...)` and eight `recurse(...)`), so that `recurse` and
+   `draw_motion_on_voxel_map` compile. That takes away their dispatch, the attribute-reader dispatcher and the call
+   sites between them, perhaps 8-10% of CD, and the static census would see it. The larger bucket, allocation, needs
+   either Float ivars held unboxed in the object or construction of `plus`/`minus` results without the separate
+   ivar storage. That is a runtime change with a wider reach and its own matrix, worth more than any single JIT step
+   left here.
 4. **Permute: the `downto` block in `permute`** (the method is 15% self). `permute` is a
    light frame (`IR_LIGHT_FRAMES=why` says so; an earlier version of this entry said it
    was not, from the `RubyMethodScope::.ctor` line of the profile alone), and the method
