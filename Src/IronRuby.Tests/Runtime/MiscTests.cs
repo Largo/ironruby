@@ -14908,6 +14908,29 @@ nil
         }
 
         /// <summary>
+        /// Struct#values_at works for a struct whose members are named like the helpers it calls (__ir_int_result__, to_a, raise):
+        /// it calls them through names a member cannot take. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Struct_ValuesAtMemberNames1() {
+            TestOutput(@"
+require 'ruby4'
+S = Struct.new(:__ir_int_result__, :__ir_responds_to__, :to_a, :raise)
+s = S.new(1, 2, 3, 4)
+o = Object.new; def o.to_int = 1
+p s.values_at(0), s.values_at(o), s.values_at(-1), s.values_at(1..2)
+p((s.values_at(9) rescue $!), (s.values_at(""x"") rescue $!), (s.values_at(-9) rescue $!))
+", @"
+[1]
+[2]
+[4]
+[2, 3]
+#<IndexError: offset 9 too large for struct(size:4)>
+#<TypeError: no implicit conversion of String into Integer>
+#<IndexError: offset -9 too small for struct(size:4)>
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.

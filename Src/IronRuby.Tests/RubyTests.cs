@@ -1856,6 +1856,7 @@ namespace IronRuby.Tests {
                 PrivateToInt_Results1,
                 PrivateToInt_FrozenString1,
                 PrivateToInt_UserRespondTo1,
+                Struct_ValuesAtMemberNames1,
                 Inspect_LibraryObject1,
                 Encode_UndefinedInCodePage1,
                 IO_ReadlineStorageConversions1,
